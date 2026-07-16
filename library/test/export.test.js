@@ -155,3 +155,47 @@ test("export rejects a MIME type with a known extension but not allowed in stora
 
   await assert.rejects(penpot.exportAsBytes(context));
 });
+
+test("compact export normalizes the MIME type and writes the matching binary", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({ name: "file" });
+  context.addFileMedia(
+    { name: "photo", width: 1, height: 1 },
+    new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg; charset=binary" })
+  );
+  context.closeFile();
+
+  const entries = await readEntries(await penpot.exportAsBytes(context, { version: 2 }));
+  const chunks = [...entries.entries()].filter(([name]) => /^objects\/chunks\/\d+\.json$/.test(name));
+  const objects = [];
+  for (const [, entry] of chunks) {
+    for (const line of (await entry.getData(new TextWriter())).trim().split("\n")) {
+      objects.push(JSON.parse(line));
+    }
+  }
+  assert.equal(objects.length, 1);
+  const [id, object] = objects[0];
+  assert.equal(object.contentType, "image/jpeg");
+  assert.ok(entries.has(`objects/${id}.jpg`));
+});
+
+test("compact export rejects a media blob without a MIME type", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({ name: "file" });
+  context.addFileMedia({ name: "image", width: 1, height: 1 }, new Blob([new Uint8Array([1])]));
+  context.closeFile();
+
+  await assert.rejects(penpot.exportAsBytes(context, { version: 2 }));
+});
+
+test("compact export rejects a MIME type not allowed in storage", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({ name: "file" });
+  context.addFileMedia(
+    { name: "image", width: 1, height: 1 },
+    new Blob([new Uint8Array([1])], { type: "image/apng" })
+  );
+  context.closeFile();
+
+  await assert.rejects(penpot.exportAsBytes(context, { version: 2 }));
+});

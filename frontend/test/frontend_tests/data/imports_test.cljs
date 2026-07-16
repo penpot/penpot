@@ -8,6 +8,7 @@
   "Reading a penpot package and importing it as a job."
   (:require
    [app.common.json :as json]
+   [app.common.logging :as log]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.imports :as imp]
@@ -106,7 +107,237 @@
 (defn- manifest
   [& files]
   (json/encode {:type  "penpot/export-files"
+                :version 1
                 :files (mapv (fn [[id name]] {:id id :name name}) files)}))
+
+(defn- ^:async analyze-entries
+  [version files entries reads]
+  (let [seen (atom [])]
+    (await
+     (mock/with-mocks*
+       {http/send! (slurp-stub zip-magic)
+        uz/get-entry (mock/stub (fn [_ _]
+                                  (p/resolved #js {:content (json/encode {:type "penpot/export-files"
+                                                                          :version version
+                                                                          :files (mapv (fn [id] {:id id :name "File"}) files)})})))
+        uz/get-entries (mock/stub (fn [_] (p/resolved (clj->js entries))))
+        uz/read-as-text (mock/stub (fn [entry]
+                                     (swap! reads conj (.-filename entry))
+                                     (p/resolved (.-content entry))))
+        uz/close (mock/stub (fn [_] nil))}
+       (await (hva/observe (imp/analyze [{:uri uri :name "package.penpot"}])
+                           {:on-next #(swap! seen conj %)}))))
+    @seen))
+
+(t/deftest ^:async compact-chunks-count-distinct-referenced-objects
+  (let [file-id (uuid/next)
+        media-id (str (uuid/next))
+        thumb-id (str (uuid/next))
+        base (str "files/" file-id)
+        entries [{:filename (str base ".json") :compressedSize 100}
+                 {:filename (str base "/media.json") :compressedSize 2 :content "{\"chunks\":2}"}
+                 {:filename (str base "/media/chunks/0.json") :compressedSize 3
+                  :content (str "[\"one\",{\"mediaId\":\"" media-id "\"}]\n")}
+                 {:filename (str base "/media/chunks/1.json") :compressedSize 4
+                  :content (str "[\"two\",{\"mediaId\":\"" media-id "\",\"thumbnailId\":\"" thumb-id "\"}]\n")}
+                 {:filename (str base "/thumbnails.json") :compressedSize 5 :content "{\"chunks\":1}"}
+                 {:filename (str base "/thumbnails/chunks/0.json") :compressedSize 6
+                  :content (str "[\"three\",{\"mediaId\":\"" thumb-id "\"}]\n")}
+                 {:filename "objects.json" :compressedSize 999}
+                 {:filename "objects/chunks/0.json" :compressedSize 999}
+                 {:filename (str "objects/" media-id ".json") :compressedSize 10}
+                 {:filename (str "objects/" media-id ".png") :compressedSize 1000}
+                 {:filename (str "objects/" thumb-id ".png") :compressedSize 200}]
+        seen (await (analyze-entries 2 [file-id] entries (atom [])))]
+    (t/is (= [1330] (mapv :size seen)))))
+
+(t/deftest ^:async compact-plain-map-and-individual-references-are-sized
+  (let [file-id (uuid/next)
+        media-id (str (uuid/next))
+        thumb-id (str (uuid/next))
+        base (str "files/" file-id)
+        entries [{:filename (str base ".json") :compressedSize 100}
+                 {:filename (str base "/media.json") :compressedSize 10
+                  :content (str "{\"one\":{\"mediaId\":\"" media-id "\"}}")}
+                 {:filename (str base "/thumbnails/one.json") :compressedSize 20
+                  :content (str "{\"thumbnailId\":\"" thumb-id "\"}")}
+                 {:filename (str "objects/" media-id ".png") :compressedSize 1000}
+                 {:filename (str "objects/" thumb-id ".json") :compressedSize 5}
+                 {:filename (str "objects/" thumb-id ".png") :compressedSize 50}]
+        seen (await (analyze-entries 2 [file-id] entries (atom [])))]
+    (t/is (= [1185] (mapv :size seen)))))
+
+(t/deftest ^:async orphan-compact-chunks-do-not-attribute-objects
+  (let [file-id (uuid/next)
+        media-id (str (uuid/next))
+        thumb-id (str (uuid/next))
+        base (str "files/" file-id)
+        media-path (str base "/media/chunks/0.json")
+        thumb-path (str base "/thumbnails/chunks/0.json")
+        reads (atom [])
+        entries [{:filename (str base ".json") :compressedSize 100}
+                 {:filename media-path :compressedSize 3
+                  :content (str "[\"one\",{\"mediaId\":\"" media-id "\"}]\n")}
+                 {:filename thumb-path :compressedSize 4
+                  :content (str "[\"one\",{\"thumbnailId\":\"" thumb-id "\"}]\n")}
+                 {:filename (str "objects/" media-id ".png") :compressedSize 1000}
+                 {:filename (str "objects/" thumb-id ".png") :compressedSize 200}]
+        seen (await (analyze-entries 2 [file-id] entries reads))]
+    (t/is (= [107] (mapv :size seen)))
+    (t/is (not-any? #{media-path thumb-path} @reads))))
+
+(t/deftest ^:async unreadable-orphan-chunks-are-not-read
+  (let [file-id (uuid/next)
+        base (str "files/" file-id)
+        media-path (str base "/media/chunks/0.json")
+        thumb-path (str base "/thumbnails/chunks/0.json")
+        reads (atom [])
+        warnings (atom [])
+        entries [{:filename (str base ".json") :compressedSize 100}
+                 {:filename media-path :compressedSize 3 :content "[bad]\n"}
+                 {:filename thumb-path :compressedSize 4 :content "[bad]\n"}]
+        seen (await
+              (mock/with-mocks*
+                {log/emit-log (mock/stub (fn [props _ _ _ level _]
+                                           (when (= :warn level)
+                                             (swap! warnings conj @props))))}
+                (await (analyze-entries 2 [file-id] entries reads))))]
+    (t/is (= [107] (mapv :size seen)))
+    (t/is (not-any? #{media-path thumb-path} @reads))
+    (t/is (empty? @warnings))))
+
+(t/deftest ^:async compact-chunk-family-presence-is-scoped-and-order-independent
+  (let [first-id (uuid/next)
+        second-id (uuid/next)
+        object-id (str (uuid/next))
+        first-base (str "files/" first-id)
+        second-base (str "files/" second-id)
+        valid-path (str first-base "/media/chunks/0.json")
+        other-family (str first-base "/thumbnails/chunks/0.json")
+        other-file (str second-base "/media/chunks/0.json")
+        reads (atom [])
+        entries [{:filename (str first-base ".json") :compressedSize 100}
+                 {:filename (str second-base ".json") :compressedSize 200}
+                 {:filename valid-path :compressedSize 3
+                  :content (str "[\"one\",{\"mediaId\":\"" object-id "\"}]\n")}
+                 {:filename other-family :compressedSize 4 :content "[bad]\n"}
+                 {:filename other-file :compressedSize 5 :content "[bad]\n"}
+                 {:filename (str first-base "/media.json") :compressedSize 2 :content "{\"chunks\":1}"}
+                 {:filename (str second-base "/thumbnails.json") :compressedSize 6 :content "{}"}
+                 {:filename (str "objects/" object-id ".png") :compressedSize 1000}]
+        seen (await (analyze-entries 2 [first-id second-id] entries reads))]
+    (t/is (= [1109 211] (mapv :size seen)))
+    (t/is (some #{valid-path} @reads))
+    (t/is (not-any? #{other-family other-file} @reads))))
+
+(t/deftest ^:async invalid-family-header-is-not-absent
+  (let [file-id (uuid/next)
+        base (str "files/" file-id)
+        chunk-path (str base "/media/chunks/0.json")
+        reads (atom [])
+        entries [{:filename (str base ".json") :compressedSize 100}
+                 {:filename chunk-path :compressedSize 3 :content "[bad]\n"}
+                 {:filename (str base "/media.json") :compressedSize 2 :content "invalid"}]
+        seen (await (analyze-entries 2 [file-id] entries reads))]
+    (t/is (= [nil] (mapv :size seen)))
+    (t/is (some #{chunk-path} @reads))))
+
+(t/deftest ^:async compressed-family-header-is-present-only-for-its-file-and-family
+  (let [first-id (uuid/next)
+        second-id (uuid/next)
+        first-base (str "files/" first-id)
+        second-base (str "files/" second-id)
+        header (str first-base "/media.json.zstd")
+        chunk (str first-base "/media/chunks/0.json")
+        other-family (str first-base "/thumbnails/chunks/0.json")
+        other-file (str second-base "/media/chunks/0.json")
+        reads (atom [])
+        warnings (atom [])
+        entries [{:filename (str first-base ".json") :compressedSize 100}
+                 {:filename (str second-base ".json") :compressedSize 200}
+                 {:filename chunk :compressedSize 3 :content "[\"one\",{}]\n"}
+                 {:filename other-family :compressedSize 4 :content "[bad]\n"}
+                 {:filename other-file :compressedSize 5 :content "[bad]\n"}
+                 {:filename header :compressedSize 2}]
+        seen (await
+              (mock/with-mocks*
+                {log/emit-log (mock/stub (fn [props _ _ _ level _]
+                                           (when (= :warn level)
+                                             (swap! warnings conj @props))))}
+                (await (analyze-entries 2 [first-id second-id] entries reads))))]
+    (t/is (= [nil 205] (mapv :size seen)))
+    (t/is (some #{chunk} @reads))
+    (t/is (not-any? #{header other-family other-file} @reads))
+    (t/is (empty? @warnings))))
+
+(t/deftest ^:async compressed-chunk-requires-its-own-family-header
+  (let [first-id (uuid/next)
+        second-id (uuid/next)
+        first-base (str "files/" first-id)
+        second-base (str "files/" second-id)
+        chunk (str first-base "/thumbnails/chunks/0.json.zstd")
+        orphan (str second-base "/thumbnails/chunks/0.json.zstd")
+        reads (atom [])
+        warnings (atom [])
+        entries [{:filename (str first-base ".json") :compressedSize 100}
+                 {:filename (str second-base ".json") :compressedSize 200}
+                 {:filename chunk :compressedSize 3}
+                 {:filename orphan :compressedSize 4}
+                 {:filename (str first-base "/thumbnails.json") :compressedSize 2 :content "{\"chunks\":1}"}]
+        seen (await
+              (mock/with-mocks*
+                {log/emit-log (mock/stub (fn [props _ _ _ level _]
+                                           (when (= :warn level)
+                                             (swap! warnings conj @props))))}
+                (await (analyze-entries 2 [first-id second-id] entries reads))))]
+    (t/is (= [nil 204] (mapv :size seen)))
+    (t/is (not-any? #{chunk orphan} @reads))
+    (t/is (empty? @warnings))))
+
+(t/deftest ^:async unknown-codec-header-is-not-treated-as-absent
+  (let [file-id (uuid/next)
+        base (str "files/" file-id)
+        chunk (str base "/media/chunks/0.json")
+        header (str base "/media.json.unknown")
+        reads (atom [])
+        entries [{:filename (str base ".json") :compressedSize 100}
+                 {:filename chunk :compressedSize 3 :content "[\"one\",{}]\n"}
+                 {:filename header :compressedSize 2}]
+        seen (await (analyze-entries 2 [file-id] entries reads))]
+    (t/is (= [nil] (mapv :size seen)))
+    (t/is (some #{chunk} @reads))
+    (t/is (not (some #{header} @reads)))))
+
+(t/deftest ^:async compressed-individual-reference-leaves-size-unknown
+  (let [file-id (uuid/next)
+        path (str "files/" file-id "/media/one.json.zstd")
+        reads (atom [])
+        entries [{:filename (str "files/" file-id ".json") :compressedSize 100}
+                 {:filename path :compressedSize 3}]
+        seen (await (analyze-entries 2 [file-id] entries reads))]
+    (t/is (= [nil] (mapv :size seen)))
+    (t/is (not (some #{path} @reads)))))
+
+(t/deftest ^:async malformed-compact-line-only-hides-its-file-size
+  (let [good (uuid/next)
+        bad (uuid/next)
+        entries [{:filename (str "files/" good ".json") :compressedSize 100}
+                 {:filename (str "files/" bad ".json") :compressedSize 200}
+                 {:filename (str "files/" bad "/media.json") :compressedSize 1 :content "{\"chunks\":1}"}
+                 {:filename (str "files/" bad "/media/chunks/0.json") :compressedSize 2 :content "[bad]\n"}]
+        seen (await (analyze-entries 2 [good bad] entries (atom [])))]
+    (t/is (= [:success :success] (mapv :status seen)))
+    (t/is (= [100 nil] (mapv :size seen)))))
+
+(t/deftest ^:async binary-compact-references-are-not-read
+  (let [file-id (uuid/next)
+        path (str "files/" file-id "/media/chunks/0.json.zst")
+        reads (atom [])
+        entries [{:filename (str "files/" file-id ".json") :compressedSize 100}
+                 {:filename path :compressedSize 10 :content "not JSON"}]
+        seen (await (analyze-entries 3 [file-id] entries reads))]
+    (t/is (= [nil] (mapv :size seen)))
+    (t/is (not (some #{path} @reads)))))
 
 (t/deftest definitive-creation-errors-are-scoped-to-proven-rejections
   (t/is (dj/definitive-creation-error? :import (ex-info "invalid" {:type :validation :code :params-validation})))
@@ -393,7 +624,9 @@
      (mock/with-mocks*
        {http/send! (slurp-stub zip-magic)
         uz/get-entry (mock/stub (fn [_ _]
-                                  (p/resolved #js {:content (manifest [file-id "One"])})))
+                                  (p/resolved #js {:content (json/encode {:type "penpot/export-files"
+                                                                          :version 2
+                                                                          :files [{:id file-id :name "One"}]})})))
         uz/get-entries (mock/stub (fn [_] (p/resolved entries)))
         ;; every read counts how many are open at the same time
         uz/read-as-text
