@@ -289,6 +289,8 @@
                   "Shape expected to be main instance"
                   shape file page))
   (when-not (= (:component-file shape) (:id file))
+    (prn "shape" (:id shape) (:name shape) (:component-file shape))
+    (prn "file" (:id file) (:name file))
     (report-error :component-main-external
                   "Main instance should refer to a component in the same file"
                   shape file page))
@@ -651,11 +653,13 @@
         clean-path     (if (str/blank? clean-path)
                          "(empty)" ;; this may occur if the name contains only separators
                          clean-path)]
+
     (when-not (= container-name clean-path)
       (report-error :variant-container-bad-name
                     (str/ffmt "Variant container % has a bad name %" shape-id container-name)
                     shape file page
                     :clean-name clean-path))
+
     (run! (fn [child-id]
             (when-let [child (get objects child-id)]
               (cond
