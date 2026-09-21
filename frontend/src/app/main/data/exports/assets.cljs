@@ -11,6 +11,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.event :as ev]
+   [app.main.data.exports.selection :as selection]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
@@ -671,3 +672,36 @@
                      {::ev/name "export-shapes"
                       ::ev/origin origin
                       :num-shapes (count exports)}))))
+
+(defn export-selected-shapes
+  [{:keys [origin]}]
+  (ptk/reify ::export-selected-shapes
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [selected (dsh/lookup-selected state)
+            shapes   (dsh/lookup-shapes state selected)
+            plan     (selection/plan-export shapes
+                                            (:current-file-id state)
+                                            (:current-page-id state)
+                                            (get-in state [:export :in-progress]))]
+        (case (:status plan)
+          :empty-selection (rx/of (ntf/info (tr "workspace.export-selection.empty")))
+          :missing-settings (rx/of (ntf/info (tr "workspace.export-selection.no-settings")))
+          :busy (rx/of (ntf/info (tr "workspace.export-selection.busy")))
+          :ready
+          (let [exports (:exports plan)
+                ;; Single exports (both server and worker) expect the full
+                ;; name, suffix included. Batch exports append the preset
+                ;; suffix to each file name themselves.
+                exports (cond-> exports
+                          (= 1 (count exports))
+                          (update-in [0 :name] str (:suffix (first exports))))
+                request (request-export {:exports exports
+                                         :name (:name (dsh/lookup-page state))})]
+            (rx/concat
+             ;; Reserve the batch slot before the asynchronous job is created.
+             ;; Single-file exports manage their own lifecycle (including WASM).
+             (if (> (count exports) 1)
+               (rx/of #(assoc % :export {:in-progress true}))
+               (rx/empty))
+             (rx/of request (export-shapes-event exports origin)))))))))
