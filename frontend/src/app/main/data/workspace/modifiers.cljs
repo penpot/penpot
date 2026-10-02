@@ -867,6 +867,9 @@
             (assoc :ignore-tree ignore-tree)
             (assoc :translation? translation?)
             (assoc :attrs transform-attrs)
+            ;; Transforms only change geometry, which can't break the
+            ;; references between components
+            (assoc :skip-validation? true)
             (cond-> (some? page-id)
               (assoc :page-id page-id))
             (cond-> translation?
@@ -1067,7 +1070,10 @@
                 (assoc :ignore-tree ignore-tree)
                 ;; Attributes that can change in the transform. This
                 ;; way we don't have to check all the attributes
-                (assoc :attrs transform-attrs))
+                (assoc :attrs transform-attrs)
+                ;; Transforms only change geometry, which can't break the
+                ;; references between components
+                (assoc :skip-validation? true))
 
             update-shape
             (fn [shape]
