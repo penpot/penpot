@@ -34,6 +34,7 @@ Change pipeline, validation, and migrations:
 
 Components, variants, and debugging:
 - Components, variants, referential integrity, repair and diagnosis: `mem:common/components`.
+- Intended touched/sync semantics per operation (what touches, what sync writes, authored vs derived geometry, eager cascade, settled design decisions): `mem:common/component-sync-contract`.
 
 Text and tests:
 - Shared text data conversion, DraftJS compatibility, modern text content, and derived position data: `mem:common/text`.
