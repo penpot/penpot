@@ -41,6 +41,7 @@
    [common-tests.files.helpers-test]
    [common-tests.files.indices-test]
    [common-tests.files.page-diff-test]
+   [common-tests.files.repair-components-test]
    [common-tests.files.repair-test]
    [common-tests.files.shapes-builder-test]
    [common-tests.files.tokens-test]
@@ -90,6 +91,7 @@
    [common-tests.logic.composable-sync-test]
    [common-tests.logic.copying-and-duplicating-test]
    [common-tests.logic.duplicated-pages-test]
+   [common-tests.logic.library-asset-sync-test]
    [common-tests.logic.main-structure-propagation-test]
    [common-tests.logic.move-shapes-test]
    [common-tests.logic.multiple-nesting-levels-test]
@@ -184,6 +186,7 @@
    'common-tests.files.helpers-test
    'common-tests.files.indices-test
    'common-tests.files.page-diff-test
+   'common-tests.files.repair-components-test
    'common-tests.files.repair-test
    'common-tests.files.shapes-builder-test
    'common-tests.files.tokens-test
@@ -233,6 +236,7 @@
    'common-tests.logic.composable-sync-test
    'common-tests.logic.copying-and-duplicating-test
    'common-tests.logic.duplicated-pages-test
+   'common-tests.logic.library-asset-sync-test
    'common-tests.logic.main-structure-propagation-test
    'common-tests.logic.move-shapes-test
    'common-tests.logic.multiple-nesting-levels-test
@@ -248,8 +252,8 @@
    'common-tests.logic.token-test
    'common-tests.logic.variants-paste-test
    'common-tests.logic.variants-reparent-test
-   'common-tests.logic.variants-switch-test
    'common-tests.logic.variants-switch-target-test
+   'common-tests.logic.variants-switch-test
    'common-tests.logic.variants-test
    'common-tests.math-test
    'common-tests.media-test
