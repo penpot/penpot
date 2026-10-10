@@ -1,0 +1,1764 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<coverage generated="1790848379781" clover="3.2.0">
+  <project timestamp="1790848379781" name="All files">
+    <metrics statements="1641" coveredstatements="1080" conditionals="1092" coveredconditionals="623" methods="297" coveredmethods="215" elements="3030" coveredelements="1918" complexity="0" loc="1641" ncloc="1641" packages="8" files="31" classes="31"/>
+    <package name="editor">
+      <metrics statements="194" coveredstatements="89" conditionals="108" coveredconditionals="22" methods="53" coveredmethods="26"/>
+      <file name="Event.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/Event.js">
+        <metrics statements="4" coveredstatements="4" conditionals="0" coveredconditionals="0" methods="4" coveredmethods="4"/>
+        <line num="17" count="11" type="stmt"/>
+        <line num="18" count="74" type="stmt"/>
+        <line num="29" count="2" type="stmt"/>
+        <line num="30" count="9" type="stmt"/>
+      </file>
+      <file name="TextEditor.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/TextEditor.js">
+        <metrics statements="190" coveredstatements="85" conditionals="108" coveredconditionals="22" methods="49" coveredmethods="22"/>
+        <line num="42" count="10" type="stmt"/>
+        <line num="49" count="10" type="stmt"/>
+        <line num="56" count="10" type="stmt"/>
+        <line num="63" count="10" type="stmt"/>
+        <line num="70" count="10" type="stmt"/>
+        <line num="77" count="10" type="stmt"/>
+        <line num="87" count="10" type="stmt"/>
+        <line num="94" count="10" type="stmt"/>
+        <line num="101" count="10" type="stmt"/>
+        <line num="109" count="10" type="stmt"/>
+        <line num="119" count="10" type="stmt"/>
+        <line num="120" count="10" type="cond" truecount="2" falsecount="0"/>
+        <line num="121" count="1" type="stmt"/>
+        <line num="123" count="9" type="stmt"/>
+        <line num="124" count="9" type="stmt"/>
+        <line num="125" count="9" type="stmt"/>
+        <line num="137" count="9" type="stmt"/>
+        <line num="138" count="10" type="stmt"/>
+        <line num="139" count="10" type="stmt"/>
+        <line num="146" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="147" count="9" type="stmt"/>
+        <line num="151" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="152" count="9" type="stmt"/>
+        <line num="155" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="156" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="157" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="158" count="9" type="cond" truecount="2" falsecount="2"/>
+        <line num="159" count="9" type="stmt"/>
+        <line num="160" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="161" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="162" count="9" type="stmt"/>
+        <line num="163" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="164" count="0" type="stmt"/>
+        <line num="174" count="9" type="stmt"/>
+        <line num="175" count="9" type="stmt"/>
+        <line num="184" count="9" type="stmt"/>
+        <line num="185" count="9" type="stmt"/>
+        <line num="189" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="190" count="0" type="stmt"/>
+        <line num="192" count="9" type="stmt"/>
+        <line num="201" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="202" count="0" type="stmt"/>
+        <line num="204" count="1" type="stmt"/>
+        <line num="207" count="1" type="stmt"/>
+        <line num="208" count="1" type="stmt"/>
+        <line num="209" count="1" type="stmt"/>
+        <line num="212" count="1" type="stmt"/>
+        <line num="216" count="1" type="stmt"/>
+        <line num="217" count="1" type="stmt"/>
+        <line num="220" count="1" type="stmt"/>
+        <line num="221" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="222" count="0" type="stmt"/>
+        <line num="226" count="1" type="stmt"/>
+        <line num="227" count="1" type="stmt"/>
+        <line num="228" count="1" type="stmt"/>
+        <line num="237" count="9" type="stmt"/>
+        <line num="238" count="9" type="stmt"/>
+        <line num="250" count="9" type="stmt"/>
+        <line num="251" count="9" type="stmt"/>
+        <line num="252" count="9" type="stmt"/>
+        <line num="253" count="9" type="stmt"/>
+        <line num="260" count="0" type="stmt"/>
+        <line num="261" count="0" type="stmt"/>
+        <line num="262" count="0" type="stmt"/>
+        <line num="271" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="272" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="273" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="274" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="275" count="0" type="stmt"/>
+        <line num="276" count="0" type="stmt"/>
+        <line num="277" count="0" type="stmt"/>
+        <line num="287" count="0" type="stmt"/>
+        <line num="301" count="0" type="stmt"/>
+        <line num="309" count="4" type="stmt"/>
+        <line num="310" count="4" type="stmt"/>
+        <line num="319" count="1" type="stmt"/>
+        <line num="320" count="1" type="stmt"/>
+        <line num="328" count="4" type="stmt"/>
+        <line num="329" count="4" type="stmt"/>
+        <line num="330" count="4" type="stmt"/>
+        <line num="331" count="4" type="stmt"/>
+        <line num="340" count="5" type="stmt"/>
+        <line num="341" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="342" count="4" type="stmt"/>
+        <line num="344" count="5" type="stmt"/>
+        <line num="353" count="0" type="stmt"/>
+        <line num="354" count="0" type="stmt"/>
+        <line num="355" count="0" type="stmt"/>
+        <line num="364" count="0" type="stmt"/>
+        <line num="372" count="0" type="stmt"/>
+        <line num="373" count="0" type="stmt"/>
+        <line num="379" count="0" type="stmt"/>
+        <line num="387" count="0" type="stmt"/>
+        <line num="388" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="390" count="0" type="stmt"/>
+        <line num="393" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="394" count="0" type="stmt"/>
+        <line num="395" count="0" type="stmt"/>
+        <line num="396" count="0" type="stmt"/>
+        <line num="399" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="400" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="401" count="0" type="stmt"/>
+        <line num="403" count="0" type="stmt"/>
+        <line num="406" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="408" count="0" type="stmt"/>
+        <line num="409" count="0" type="stmt"/>
+        <line num="418" count="0" type="stmt"/>
+        <line num="419" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="421" count="0" type="stmt"/>
+        <line num="424" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="428" count="0" type="stmt"/>
+        <line num="429" count="0" type="stmt"/>
+        <line num="430" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="431" count="0" type="stmt"/>
+        <line num="433" count="0" type="stmt"/>
+        <line num="436" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="437" count="0" type="stmt"/>
+        <line num="446" count="0" type="stmt"/>
+        <line num="447" count="0" type="cond" truecount="0" falsecount="5"/>
+        <line num="448" count="0" type="stmt"/>
+        <line num="449" count="0" type="stmt"/>
+        <line num="450" count="0" type="cond" truecount="0" falsecount="5"/>
+        <line num="451" count="0" type="stmt"/>
+        <line num="452" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="453" count="0" type="stmt"/>
+        <line num="455" count="0" type="stmt"/>
+        <line num="457" count="0" type="stmt"/>
+        <line num="458" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="459" count="0" type="stmt"/>
+        <line num="460" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="461" count="0" type="stmt"/>
+        <line num="463" count="0" type="stmt"/>
+        <line num="465" count="0" type="stmt"/>
+        <line num="475" count="0" type="stmt"/>
+        <line num="490" count="0" type="stmt"/>
+        <line num="499" count="7" type="stmt"/>
+        <line num="503" count="2" type="stmt"/>
+        <line num="504" count="2" type="stmt"/>
+        <line num="505" count="2" type="stmt"/>
+        <line num="515" count="103" type="stmt"/>
+        <line num="524" count="6" type="stmt"/>
+        <line num="537" count="2" type="stmt"/>
+        <line num="547" count="0" type="stmt"/>
+        <line num="556" count="0" type="stmt"/>
+        <line num="563" count="5" type="stmt"/>
+        <line num="570" count="2" type="stmt"/>
+        <line num="580" count="2" type="stmt"/>
+        <line num="590" count="5" type="stmt"/>
+        <line num="601" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="602" count="1" type="stmt"/>
+        <line num="604" count="4" type="stmt"/>
+        <line num="614" count="0" type="stmt"/>
+        <line num="625" count="0" type="stmt"/>
+        <line num="626" count="0" type="stmt"/>
+        <line num="627" count="0" type="stmt"/>
+        <line num="628" count="0" type="stmt"/>
+        <line num="637" count="5" type="stmt"/>
+        <line num="638" count="5" type="stmt"/>
+        <line num="647" count="0" type="stmt"/>
+        <line num="648" count="0" type="stmt"/>
+        <line num="664" count="0" type="stmt"/>
+        <line num="669" count="0" type="stmt"/>
+        <line num="670" count="0" type="stmt"/>
+        <line num="671" count="0" type="stmt"/>
+        <line num="672" count="0" type="stmt"/>
+        <line num="681" count="0" type="stmt"/>
+        <line num="682" count="0" type="stmt"/>
+        <line num="683" count="0" type="stmt"/>
+        <line num="684" count="0" type="stmt"/>
+        <line num="695" count="0" type="stmt"/>
+        <line num="705" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="706" count="0" type="stmt"/>
+        <line num="708" count="0" type="stmt"/>
+        <line num="719" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="720" count="0" type="stmt"/>
+        <line num="722" count="0" type="stmt"/>
+        <line num="733" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="734" count="0" type="stmt"/>
+        <line num="735" count="0" type="stmt"/>
+        <line num="737" count="0" type="stmt"/>
+        <line num="749" count="0" type="stmt"/>
+        <line num="759" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="760" count="0" type="stmt"/>
+        <line num="762" count="0" type="stmt"/>
+        <line num="774" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="775" count="0" type="stmt"/>
+        <line num="777" count="0" type="stmt"/>
+        <line num="788" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="789" count="0" type="stmt"/>
+        <line num="791" count="0" type="stmt"/>
+      </file>
+    </package>
+    <package name="editor.clipboard">
+      <metrics statements="26" coveredstatements="12" conditionals="20" coveredconditionals="7" methods="6" coveredmethods="2"/>
+      <file name="copy.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/clipboard/copy.js">
+        <metrics statements="0" coveredstatements="0" conditionals="0" coveredconditionals="0" methods="1" coveredmethods="0"/>
+      </file>
+      <file name="cut.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/clipboard/cut.js">
+        <metrics statements="0" coveredstatements="0" conditionals="0" coveredconditionals="0" methods="1" coveredmethods="0"/>
+      </file>
+      <file name="index.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/clipboard/index.js">
+        <metrics statements="0" coveredstatements="0" conditionals="0" coveredconditionals="0" methods="0" coveredmethods="0"/>
+      </file>
+      <file name="paste.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/clipboard/paste.js">
+        <metrics statements="26" coveredstatements="12" conditionals="20" coveredconditionals="7" methods="4" coveredmethods="2"/>
+        <line num="25" count="0" type="stmt"/>
+        <line num="38" count="2" type="stmt"/>
+        <line num="54" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="55" count="0" type="stmt"/>
+        <line num="59" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="60" count="0" type="stmt"/>
+        <line num="81" count="2" type="stmt"/>
+        <line num="83" count="2" type="stmt"/>
+        <line num="84" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="85" count="0" type="stmt"/>
+        <line num="89" count="2" type="stmt"/>
+        <line num="95" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="97" count="0" type="stmt"/>
+        <line num="100" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="101" count="2" type="stmt"/>
+        <line num="102" count="2" type="stmt"/>
+        <line num="104" count="2" type="stmt"/>
+        <line num="105" count="2" type="cond" truecount="4" falsecount="1"/>
+        <line num="106" count="2" type="stmt"/>
+        <line num="108" count="0" type="stmt"/>
+        <line num="111" count="0" type="stmt"/>
+        <line num="112" count="0" type="stmt"/>
+        <line num="114" count="0" type="stmt"/>
+        <line num="115" count="0" type="cond" truecount="0" falsecount="5"/>
+        <line num="116" count="0" type="stmt"/>
+        <line num="118" count="0" type="stmt"/>
+      </file>
+    </package>
+    <package name="editor.commands">
+      <metrics statements="40" coveredstatements="0" conditionals="49" coveredconditionals="0" methods="5" coveredmethods="0"/>
+      <file name="deleteByCut.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/commands/deleteByCut.js">
+        <metrics statements="4" coveredstatements="0" conditionals="2" coveredconditionals="0" methods="1" coveredmethods="0"/>
+        <line num="17" count="0" type="stmt"/>
+        <line num="18" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="19" count="0" type="stmt"/>
+        <line num="21" count="0" type="stmt"/>
+      </file>
+      <file name="deleteContentBackward.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/commands/deleteContentBackward.js">
+        <metrics statements="10" coveredstatements="0" conditionals="16" coveredconditionals="0" methods="1" coveredmethods="0"/>
+        <line num="19" count="0" type="stmt"/>
+        <line num="21" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="25" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="26" count="0" type="stmt"/>
+        <line num="32" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="33" count="0" type="stmt"/>
+        <line num="38" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="42" count="0" type="stmt"/>
+        <line num="47" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="51" count="0" type="stmt"/>
+      </file>
+      <file name="deleteContentForward.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/commands/deleteContentForward.js">
+        <metrics statements="10" coveredstatements="0" conditionals="17" coveredconditionals="0" methods="1" coveredmethods="0"/>
+        <line num="18" count="0" type="stmt"/>
+        <line num="20" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="24" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="25" count="0" type="stmt"/>
+        <line num="31" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="32" count="0" type="stmt"/>
+        <line num="37" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="41" count="0" type="stmt"/>
+        <line num="46" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="51" count="0" type="stmt"/>
+      </file>
+      <file name="index.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/commands/index.js">
+        <metrics statements="0" coveredstatements="0" conditionals="0" coveredconditionals="0" methods="0" coveredmethods="0"/>
+      </file>
+      <file name="insertParagraph.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/commands/insertParagraph.js">
+        <metrics statements="4" coveredstatements="0" conditionals="2" coveredconditionals="0" methods="1" coveredmethods="0"/>
+        <line num="18" count="0" type="stmt"/>
+        <line num="19" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="20" count="0" type="stmt"/>
+        <line num="22" count="0" type="stmt"/>
+      </file>
+      <file name="insertText.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/commands/insertText.js">
+        <metrics statements="12" coveredstatements="0" conditionals="12" coveredconditionals="0" methods="1" coveredmethods="0"/>
+        <line num="18" count="0" type="stmt"/>
+        <line num="19" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="20" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="21" count="0" type="stmt"/>
+        <line num="22" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="23" count="0" type="stmt"/>
+        <line num="26" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="27" count="0" type="stmt"/>
+        <line num="28" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="29" count="0" type="stmt"/>
+        <line num="30" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="31" count="0" type="stmt"/>
+      </file>
+    </package>
+    <package name="editor.content">
+      <metrics statements="46" coveredstatements="46" conditionals="30" coveredconditionals="30" methods="9" coveredmethods="9"/>
+      <file name="Text.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/Text.js">
+        <metrics statements="46" coveredstatements="46" conditionals="30" coveredconditionals="30" methods="9" coveredmethods="9"/>
+        <line num="16" count="41" type="cond" truecount="4" falsecount="0"/>
+        <line num="17" count="1" type="stmt"/>
+        <line num="27" count="46" type="cond" truecount="2" falsecount="0"/>
+        <line num="39" count="11" type="stmt"/>
+        <line num="40" count="11" type="stmt"/>
+        <line num="41" count="11" type="stmt"/>
+        <line num="42" count="11" type="stmt"/>
+        <line num="55" count="2" type="stmt"/>
+        <line num="56" count="2" type="stmt"/>
+        <line num="57" count="2" type="stmt"/>
+        <line num="58" count="2" type="stmt"/>
+        <line num="59" count="2" type="stmt"/>
+        <line num="70" count="6" type="stmt"/>
+        <line num="71" count="6" type="stmt"/>
+        <line num="72" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="73" count="1" type="stmt"/>
+        <line num="75" count="5" type="stmt"/>
+        <line num="86" count="5" type="stmt"/>
+        <line num="87" count="5" type="stmt"/>
+        <line num="88" count="5" type="stmt"/>
+        <line num="100" count="5" type="stmt"/>
+        <line num="101" count="5" type="stmt"/>
+        <line num="102" count="5" type="stmt"/>
+        <line num="103" count="5" type="stmt"/>
+        <line num="115" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="116" count="1" type="stmt"/>
+        <line num="119" count="4" type="stmt"/>
+        <line num="120" count="4" type="stmt"/>
+        <line num="122" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="123" count="1" type="stmt"/>
+        <line num="127" count="3" type="stmt"/>
+        <line num="130" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="131" count="3" type="stmt"/>
+        <line num="135" count="3" type="cond" truecount="5" falsecount="0"/>
+        <line num="136" count="1" type="cond" truecount="3" falsecount="0"/>
+        <line num="137" count="1" type="stmt"/>
+        <line num="141" count="2" type="cond" truecount="4" falsecount="0"/>
+        <line num="142" count="1" type="cond" truecount="2" falsecount="0"/>
+        <line num="143" count="5" type="stmt"/>
+        <line num="147" count="3" type="stmt"/>
+        <line num="158" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="159" count="1" type="stmt"/>
+        <line num="162" count="2" type="stmt"/>
+        <line num="163" count="2" type="stmt"/>
+        <line num="165" count="2" type="stmt"/>
+        <line num="166" count="2" type="stmt"/>
+      </file>
+    </package>
+    <package name="editor.content.dom">
+      <metrics statements="528" coveredstatements="337" conditionals="386" coveredconditionals="248" methods="92" coveredmethods="72"/>
+      <file name="Color.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/Color.js">
+        <metrics statements="19" coveredstatements="2" conditionals="6" coveredconditionals="0" methods="5" coveredmethods="0"/>
+        <line num="6" count="13" type="stmt"/>
+        <line num="13" count="13" type="stmt"/>
+        <line num="21" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="22" count="0" type="stmt"/>
+        <line num="24" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="25" count="0" type="stmt"/>
+        <line num="27" count="0" type="stmt"/>
+        <line num="38" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="39" count="0" type="stmt"/>
+        <line num="41" count="0" type="stmt"/>
+        <line num="51" count="0" type="stmt"/>
+        <line num="61" count="0" type="stmt"/>
+        <line num="62" count="0" type="stmt"/>
+        <line num="63" count="0" type="stmt"/>
+        <line num="64" count="0" type="stmt"/>
+        <line num="65" count="0" type="stmt"/>
+        <line num="66" count="0" type="stmt"/>
+        <line num="76" count="0" type="stmt"/>
+        <line num="77" count="0" type="stmt"/>
+      </file>
+      <file name="Content.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/Content.js">
+        <metrics statements="92" coveredstatements="35" conditionals="49" coveredconditionals="11" methods="7" coveredmethods="5"/>
+        <line num="18" count="4" type="stmt"/>
+        <line num="19" count="4" type="stmt"/>
+        <line num="20" count="4" type="stmt"/>
+        <line num="21" count="4" type="stmt"/>
+        <line num="30" count="0" type="stmt"/>
+        <line num="34" count="0" type="stmt"/>
+        <line num="35" count="0" type="stmt"/>
+        <line num="36" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="37" count="0" type="stmt"/>
+        <line num="38" count="0" type="stmt"/>
+        <line num="41" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="43" count="0" type="stmt"/>
+        <line num="45" count="0" type="stmt"/>
+        <line num="57" count="0" type="stmt"/>
+        <line num="58" count="0" type="stmt"/>
+        <line num="60" count="0" type="stmt"/>
+        <line num="61" count="0" type="stmt"/>
+        <line num="62" count="0" type="stmt"/>
+        <line num="64" count="0" type="stmt"/>
+        <line num="65" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="70" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="71" count="0" type="stmt"/>
+        <line num="73" count="0" type="stmt"/>
+        <line num="75" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="76" count="0" type="stmt"/>
+        <line num="79" count="0" type="stmt"/>
+        <line num="83" count="0" type="stmt"/>
+        <line num="84" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="85" count="0" type="stmt"/>
+        <line num="86" count="0" type="stmt"/>
+        <line num="91" count="0" type="stmt"/>
+        <line num="92" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="93" count="0" type="stmt"/>
+        <line num="94" count="0" type="stmt"/>
+        <line num="98" count="0" type="stmt"/>
+        <line num="99" count="0" type="stmt"/>
+        <line num="101" count="0" type="stmt"/>
+        <line num="102" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="103" count="0" type="stmt"/>
+        <line num="104" count="0" type="stmt"/>
+        <line num="109" count="0" type="stmt"/>
+        <line num="110" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="111" count="0" type="stmt"/>
+        <line num="112" count="0" type="stmt"/>
+        <line num="118" count="0" type="stmt"/>
+        <line num="120" count="0" type="stmt"/>
+        <line num="123" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="124" count="0" type="stmt"/>
+        <line num="127" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="128" count="0" type="stmt"/>
+        <line num="129" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="130" count="0" type="stmt"/>
+        <line num="134" count="0" type="stmt"/>
+        <line num="144" count="2" type="stmt"/>
+        <line num="145" count="2" type="stmt"/>
+        <line num="147" count="2" type="stmt"/>
+        <line num="165" count="7" type="stmt"/>
+        <line num="167" count="7" type="stmt"/>
+        <line num="168" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="169" count="3" type="stmt"/>
+        <line num="170" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="171" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="172" count="2" type="stmt"/>
+        <line num="175" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="176" count="2" type="stmt"/>
+        <line num="177" count="2" type="stmt"/>
+        <line num="180" count="3" type="stmt"/>
+        <line num="184" count="7" type="stmt"/>
+        <line num="187" count="2" type="stmt"/>
+        <line num="188" count="2" type="stmt"/>
+        <line num="190" count="2" type="stmt"/>
+        <line num="206" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="207" count="0" type="stmt"/>
+        <line num="208" count="0" type="stmt"/>
+        <line num="209" count="0" type="stmt"/>
+        <line num="210" count="0" type="stmt"/>
+        <line num="212" count="0" type="stmt"/>
+        <line num="213" count="0" type="stmt"/>
+        <line num="214" count="0" type="stmt"/>
+        <line num="217" count="2" type="stmt"/>
+        <line num="218" count="2" type="stmt"/>
+        <line num="229" count="5" type="stmt"/>
+        <line num="230" count="5" type="stmt"/>
+        <line num="231" count="5" type="stmt"/>
+        <line num="232" count="7" type="cond" truecount="1" falsecount="1"/>
+        <line num="233" count="0" type="stmt"/>
+        <line num="235" count="7" type="stmt"/>
+        <line num="236" count="7" type="stmt"/>
+        <line num="237" count="7" type="cond" truecount="2" falsecount="0"/>
+        <line num="238" count="3" type="stmt"/>
+        <line num="240" count="7" type="stmt"/>
+        <line num="243" count="5" type="stmt"/>
+      </file>
+      <file name="Editor.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/Editor.js">
+        <metrics statements="7" coveredstatements="7" conditionals="6" coveredconditionals="6" methods="1" coveredmethods="1"/>
+        <line num="11" count="6" type="stmt"/>
+        <line num="12" count="6" type="stmt"/>
+        <line num="13" count="6" type="stmt"/>
+        <line num="22" count="7" type="cond" truecount="2" falsecount="0"/>
+        <line num="23" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="24" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="25" count="3" type="stmt"/>
+      </file>
+      <file name="Element.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/Element.js">
+        <metrics statements="20" coveredstatements="20" conditionals="16" coveredconditionals="16" methods="7" coveredmethods="7"/>
+        <line num="26" count="417" type="stmt"/>
+        <line num="37" count="430" type="stmt"/>
+        <line num="38" count="430" type="cond" truecount="2" falsecount="0"/>
+        <line num="39" count="417" type="stmt"/>
+        <line num="40" count="418" type="stmt"/>
+        <line num="43" count="430" type="cond" truecount="2" falsecount="0"/>
+        <line num="44" count="417" type="stmt"/>
+        <line num="45" count="417" type="stmt"/>
+        <line num="48" count="430" type="cond" truecount="4" falsecount="0"/>
+        <line num="49" count="56" type="stmt"/>
+        <line num="51" count="430" type="cond" truecount="2" falsecount="0"/>
+        <line num="52" count="422" type="cond" truecount="2" falsecount="0"/>
+        <line num="53" count="228" type="stmt"/>
+        <line num="55" count="194" type="stmt"/>
+        <line num="58" count="430" type="stmt"/>
+        <line num="69" count="775" type="stmt"/>
+        <line num="83" count="14" type="stmt"/>
+        <line num="94" count="16" type="cond" truecount="2" falsecount="0"/>
+        <line num="95" count="12" type="stmt"/>
+        <line num="97" count="4" type="stmt"/>
+      </file>
+      <file name="LineBreak.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/LineBreak.js">
+        <metrics statements="3" coveredstatements="3" conditionals="3" coveredconditionals="3" methods="2" coveredmethods="2"/>
+        <line num="9" count="10" type="stmt"/>
+        <line num="17" count="60" type="stmt"/>
+        <line num="27" count="113" type="cond" truecount="3" falsecount="0"/>
+      </file>
+      <file name="Paragraph.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/Paragraph.js">
+        <metrics statements="69" coveredstatements="60" conditionals="57" coveredconditionals="44" methods="15" coveredmethods="14"/>
+        <line num="29" count="8" type="stmt"/>
+        <line num="30" count="8" type="stmt"/>
+        <line num="31" count="8" type="stmt"/>
+        <line num="32" count="8" type="stmt"/>
+        <line num="59" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="60" count="0" type="stmt"/>
+        <line num="62" count="0" type="stmt"/>
+        <line num="63" count="0" type="stmt"/>
+        <line num="64" count="0" type="stmt"/>
+        <line num="77" count="16" type="stmt"/>
+        <line num="87" count="7" type="cond" truecount="2" falsecount="0"/>
+        <line num="88" count="6" type="stmt"/>
+        <line num="89" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="90" count="5" type="stmt"/>
+        <line num="100" count="295" type="cond" truecount="2" falsecount="0"/>
+        <line num="101" count="294" type="cond" truecount="2" falsecount="0"/>
+        <line num="102" count="217" type="cond" truecount="2" falsecount="0"/>
+        <line num="103" count="207" type="stmt"/>
+        <line num="115" count="150" type="cond" truecount="5" falsecount="0"/>
+        <line num="116" count="1" type="stmt"/>
+        <line num="117" count="149" type="stmt"/>
+        <line num="133" count="20" type="stmt"/>
+        <line num="145" count="61" type="cond" truecount="2" falsecount="0"/>
+        <line num="146" count="3" type="cond" truecount="4" falsecount="0"/>
+        <line num="147" count="2" type="stmt"/>
+        <line num="149" count="1" type="stmt"/>
+        <line num="152" count="58" type="cond" truecount="2" falsecount="0"/>
+        <line num="153" count="57" type="stmt"/>
+        <line num="155" count="65" type="cond" truecount="4" falsecount="0"/>
+        <line num="156" count="54" type="stmt"/>
+        <line num="160" count="1" type="stmt"/>
+        <line num="172" count="8" type="stmt"/>
+        <line num="182" count="74" type="cond" truecount="1" falsecount="1"/>
+        <line num="183" count="74" type="cond" truecount="1" falsecount="1"/>
+        <line num="184" count="74" type="cond" truecount="3" falsecount="1"/>
+        <line num="185" count="74" type="stmt"/>
+        <line num="186" count="74" type="cond" truecount="2" falsecount="0"/>
+        <line num="187" count="1" type="stmt"/>
+        <line num="189" count="73" type="cond" truecount="1" falsecount="1"/>
+        <line num="190" count="0" type="stmt"/>
+        <line num="192" count="73" type="stmt"/>
+        <line num="194" count="0" type="stmt"/>
+        <line num="206" count="7" type="stmt"/>
+        <line num="207" count="7" type="cond" truecount="1" falsecount="1"/>
+        <line num="208" count="7" type="stmt"/>
+        <line num="209" count="7" type="cond" truecount="1" falsecount="1"/>
+        <line num="210" count="7" type="stmt"/>
+        <line num="225" count="8" type="stmt"/>
+        <line num="226" count="8" type="cond" truecount="1" falsecount="1"/>
+        <line num="227" count="8" type="stmt"/>
+        <line num="228" count="8" type="cond" truecount="1" falsecount="1"/>
+        <line num="229" count="8" type="stmt"/>
+        <line num="243" count="1" type="stmt"/>
+        <line num="244" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="245" count="0" type="stmt"/>
+        <line num="246" count="0" type="stmt"/>
+        <line num="248" count="1" type="stmt"/>
+        <line num="249" count="1" type="stmt"/>
+        <line num="250" count="1" type="stmt"/>
+        <line num="260" count="1" type="stmt"/>
+        <line num="261" count="1" type="stmt"/>
+        <line num="262" count="1" type="stmt"/>
+        <line num="263" count="1" type="stmt"/>
+        <line num="264" count="2" type="stmt"/>
+        <line num="266" count="1" type="stmt"/>
+        <line num="267" count="1" type="stmt"/>
+        <line num="278" count="7" type="stmt"/>
+        <line num="279" count="7" type="stmt"/>
+        <line num="280" count="7" type="stmt"/>
+      </file>
+      <file name="Root.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/Root.js">
+        <metrics statements="13" coveredstatements="13" conditionals="10" coveredconditionals="8" methods="4" coveredmethods="4"/>
+        <line num="13" count="7" type="stmt"/>
+        <line num="14" count="7" type="stmt"/>
+        <line num="15" count="7" type="stmt"/>
+        <line num="16" count="7" type="stmt"/>
+        <line num="25" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="26" count="9" type="cond" truecount="1" falsecount="1"/>
+        <line num="27" count="9" type="cond" truecount="2" falsecount="0"/>
+        <line num="28" count="6" type="stmt"/>
+        <line num="40" count="79" type="cond" truecount="4" falsecount="0"/>
+        <line num="41" count="1" type="stmt"/>
+        <line num="43" count="78" type="stmt"/>
+        <line num="58" count="11" type="stmt"/>
+        <line num="69" count="5" type="stmt"/>
+      </file>
+      <file name="Style.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/Style.js">
+        <metrics statements="151" coveredstatements="68" conditionals="95" coveredconditionals="46" methods="21" coveredmethods="12"/>
+        <line num="12" count="12" type="stmt"/>
+        <line num="13" count="12" type="stmt"/>
+        <line num="14" count="12" type="stmt"/>
+        <line num="15" count="12" type="stmt"/>
+        <line num="25" count="17" type="cond" truecount="3" falsecount="1"/>
+        <line num="27" count="0" type="stmt"/>
+        <line num="31" count="0" type="stmt"/>
+        <line num="35" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="40" count="17" type="cond" truecount="3" falsecount="1"/>
+        <line num="41" count="0" type="stmt"/>
+        <line num="42" count="17" type="cond" truecount="2" falsecount="0"/>
+        <line num="43" count="11" type="stmt"/>
+        <line num="44" count="6" type="cond" truecount="1" falsecount="1"/>
+        <line num="45" count="0" type="stmt"/>
+        <line num="47" count="6" type="stmt"/>
+        <line num="61" count="0" type="stmt"/>
+        <line num="62" count="0" type="stmt"/>
+        <line num="63" count="0" type="stmt"/>
+        <line num="64" count="0" type="stmt"/>
+        <line num="66" count="0" type="stmt"/>
+        <line num="76" count="0" type="stmt"/>
+        <line num="77" count="0" type="stmt"/>
+        <line num="78" count="0" type="stmt"/>
+        <line num="80" count="0" type="stmt"/>
+        <line num="88" count="0" type="stmt"/>
+        <line num="89" count="0" type="stmt"/>
+        <line num="90" count="0" type="stmt"/>
+        <line num="99" count="12" type="stmt"/>
+        <line num="108" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="109" count="0" type="stmt"/>
+        <line num="110" count="0" type="stmt"/>
+        <line num="112" count="0" type="stmt"/>
+        <line num="121" count="0" type="stmt"/>
+        <line num="122" count="0" type="stmt"/>
+        <line num="123" count="0" type="stmt"/>
+        <line num="133" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="134" count="0" type="stmt"/>
+        <line num="135" count="0" type="stmt"/>
+        <line num="136" count="0" type="stmt"/>
+        <line num="137" count="0" type="stmt"/>
+        <line num="138" count="0" type="stmt"/>
+        <line num="140" count="0" type="stmt"/>
+        <line num="150" count="0" type="stmt"/>
+        <line num="151" count="0" type="stmt"/>
+        <line num="152" count="0" type="stmt"/>
+        <line num="153" count="0" type="stmt"/>
+        <line num="154" count="0" type="stmt"/>
+        <line num="155" count="0" type="stmt"/>
+        <line num="156" count="0" type="stmt"/>
+        <line num="157" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="158" count="0" type="stmt"/>
+        <line num="159" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="160" count="0" type="stmt"/>
+        <line num="161" count="0" type="stmt"/>
+        <line num="164" count="0" type="stmt"/>
+        <line num="165" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="166" count="0" type="stmt"/>
+        <line num="168" count="0" type="stmt"/>
+        <line num="171" count="0" type="stmt"/>
+        <line num="173" count="0" type="stmt"/>
+        <line num="190" count="0" type="stmt"/>
+        <line num="191" count="0" type="stmt"/>
+        <line num="195" count="0" type="stmt"/>
+        <line num="196" count="0" type="stmt"/>
+        <line num="197" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="198" count="0" type="stmt"/>
+        <line num="199" count="0" type="stmt"/>
+        <line num="201" count="0" type="stmt"/>
+        <line num="206" count="0" type="stmt"/>
+        <line num="207" count="0" type="stmt"/>
+        <line num="208" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="209" count="0" type="stmt"/>
+        <line num="212" count="0" type="stmt"/>
+        <line num="213" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="214" count="0" type="stmt"/>
+        <line num="217" count="0" type="stmt"/>
+        <line num="218" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="219" count="0" type="stmt"/>
+        <line num="222" count="0" type="stmt"/>
+        <line num="223" count="0" type="cond" truecount="0" falsecount="5"/>
+        <line num="225" count="0" type="stmt"/>
+        <line num="226" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="227" count="0" type="stmt"/>
+        <line num="228" count="0" type="stmt"/>
+        <line num="233" count="0" type="stmt"/>
+        <line num="246" count="94" type="cond" truecount="1" falsecount="1"/>
+        <line num="247" count="0" type="stmt"/>
+        <line num="249" count="94" type="cond" truecount="1" falsecount="1"/>
+        <line num="254" count="0" type="stmt"/>
+        <line num="256" count="94" type="cond" truecount="2" falsecount="0"/>
+        <line num="257" count="6" type="stmt"/>
+        <line num="260" count="94" type="stmt"/>
+        <line num="265" count="94" type="stmt"/>
+        <line num="276" count="32" type="cond" truecount="1" falsecount="1"/>
+        <line num="277" count="0" type="stmt"/>
+        <line num="278" count="0" type="stmt"/>
+        <line num="279" count="32" type="cond" truecount="1" falsecount="1"/>
+        <line num="280" count="0" type="stmt"/>
+        <line num="281" count="0" type="stmt"/>
+        <line num="282" count="32" type="cond" truecount="1" falsecount="1"/>
+        <line num="283" count="0" type="stmt"/>
+        <line num="284" count="0" type="stmt"/>
+        <line num="286" count="32" type="stmt"/>
+        <line num="298" count="471" type="cond" truecount="2" falsecount="0"/>
+        <line num="299" count="160" type="stmt"/>
+        <line num="301" count="311" type="stmt"/>
+        <line num="302" count="311" type="cond" truecount="2" falsecount="0"/>
+        <line num="303" count="1" type="stmt"/>
+        <line num="305" count="310" type="stmt"/>
+        <line num="306" count="310" type="cond" truecount="2" falsecount="0"/>
+        <line num="307" count="32" type="stmt"/>
+        <line num="308" count="278" type="cond" truecount="2" falsecount="0"/>
+        <line num="309" count="32" type="stmt"/>
+        <line num="311" count="246" type="cond" truecount="1" falsecount="1"/>
+        <line num="312" count="246" type="stmt"/>
+        <line num="314" count="0" type="stmt"/>
+        <line num="326" count="3" type="stmt"/>
+        <line num="339" count="47" type="stmt"/>
+        <line num="340" count="588" type="cond" truecount="2" falsecount="0"/>
+        <line num="341" count="519" type="stmt"/>
+        <line num="344" count="69" type="stmt"/>
+        <line num="345" count="69" type="cond" truecount="2" falsecount="0"/>
+        <line num="346" count="12" type="stmt"/>
+        <line num="349" count="57" type="cond" truecount="2" falsecount="0"/>
+        <line num="350" count="6" type="stmt"/>
+        <line num="353" count="57" type="stmt"/>
+        <line num="355" count="47" type="stmt"/>
+        <line num="372" count="32" type="stmt"/>
+        <line num="373" count="455" type="stmt"/>
+        <line num="378" count="455" type="cond" truecount="2" falsecount="0"/>
+        <line num="379" count="36" type="stmt"/>
+        <line num="382" count="32" type="stmt"/>
+        <line num="395" count="79" type="cond" truecount="2" falsecount="0"/>
+        <line num="399" count="32" type="stmt"/>
+        <line num="405" count="47" type="stmt"/>
+        <line num="416" count="3" type="stmt"/>
+        <line num="417" count="3" type="stmt"/>
+        <line num="418" count="3" type="stmt"/>
+        <line num="419" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="420" count="3" type="stmt"/>
+        <line num="423" count="3" type="stmt"/>
+        <line num="435" count="1" type="stmt"/>
+        <line num="436" count="1" type="stmt"/>
+        <line num="437" count="14" type="cond" truecount="2" falsecount="0"/>
+        <line num="438" count="1" type="stmt"/>
+        <line num="439" count="1" type="stmt"/>
+        <line num="441" count="13" type="stmt"/>
+        <line num="446" count="13" type="stmt"/>
+        <line num="449" count="1" type="stmt"/>
+        <line num="459" count="2" type="stmt"/>
+        <line num="470" count="2" type="cond" truecount="2" falsecount="0"/>
+      </file>
+      <file name="TextNode.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/TextNode.js">
+        <metrics statements="30" coveredstatements="25" conditionals="46" coveredconditionals="36" methods="5" coveredmethods="4"/>
+        <line num="24" count="99" type="cond" truecount="2" falsecount="0"/>
+        <line num="25" count="96" type="cond" truecount="2" falsecount="0"/>
+        <line num="35" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="46" count="11" type="cond" truecount="2" falsecount="0"/>
+        <line num="47" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="48" count="7" type="stmt"/>
+        <line num="58" count="82" type="cond" truecount="2" falsecount="0"/>
+        <line num="59" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="60" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="61" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="62" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="63" count="0" type="stmt"/>
+        <line num="90" count="59" type="cond" truecount="2" falsecount="0"/>
+        <line num="91" count="55" type="cond" truecount="4" falsecount="0"/>
+        <line num="92" count="17" type="stmt"/>
+        <line num="95" count="38" type="cond" truecount="2" falsecount="0"/>
+        <line num="98" count="15" type="stmt"/>
+        <line num="99" count="15" type="cond" truecount="2" falsecount="0"/>
+        <line num="100" count="5" type="stmt"/>
+        <line num="101" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="102" count="5" type="cond" truecount="2" falsecount="2"/>
+        <line num="103" count="0" type="stmt"/>
+        <line num="105" count="5" type="stmt"/>
+        <line num="108" count="23" type="cond" truecount="5" falsecount="0"/>
+        <line num="109" count="22" type="stmt"/>
+        <line num="110" count="22" type="cond" truecount="2" falsecount="0"/>
+        <line num="111" count="6" type="stmt"/>
+        <line num="112" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="113" count="5" type="stmt"/>
+        <line num="116" count="1" type="stmt"/>
+      </file>
+      <file name="TextNodeIterator.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/TextNodeIterator.js">
+        <metrics statements="73" coveredstatements="66" conditionals="62" coveredconditionals="47" methods="11" coveredmethods="11"/>
+        <line num="16" count="4" type="stmt"/>
+        <line num="32" count="601" type="cond" truecount="1" falsecount="1"/>
+        <line num="33" count="601" type="stmt"/>
+        <line num="46" count="403" type="cond" truecount="2" falsecount="0"/>
+        <line num="64" count="560" type="cond" truecount="2" falsecount="0"/>
+        <line num="65" count="85" type="stmt"/>
+        <line num="77" count="475" type="stmt"/>
+        <line num="78" count="475" type="stmt"/>
+        <line num="79" count="475" type="stmt"/>
+        <line num="80" count="522" type="cond" truecount="1" falsecount="1"/>
+        <line num="81" count="0" type="stmt"/>
+        <line num="83" count="522" type="cond" truecount="2" falsecount="0"/>
+        <line num="84" count="121" type="stmt"/>
+        <line num="88" count="121" type="stmt"/>
+        <line num="90" count="401" type="cond" truecount="2" falsecount="0"/>
+        <line num="91" count="119" type="stmt"/>
+        <line num="92" count="282" type="cond" truecount="1" falsecount="1"/>
+        <line num="93" count="282" type="stmt"/>
+        <line num="102" count="0" type="stmt"/>
+        <line num="107" count="74" type="stmt"/>
+        <line num="125" count="181" type="stmt"/>
+        <line num="126" count="181" type="cond" truecount="2" falsecount="0"/>
+        <line num="127" count="60" type="stmt"/>
+        <line num="133" count="121" type="cond" truecount="1" falsecount="1"/>
+        <line num="134" count="121" type="stmt"/>
+        <line num="140" count="121" type="cond" truecount="2" falsecount="0"/>
+        <line num="141" count="47" type="stmt"/>
+        <line num="143" count="74" type="cond" truecount="2" falsecount="0"/>
+        <line num="144" count="61" type="stmt"/>
+        <line num="152" count="13" type="stmt"/>
+        <line num="160" count="76" type="stmt"/>
+        <line num="167" count="76" type="stmt"/>
+        <line num="175" count="76" type="cond" truecount="2" falsecount="0"/>
+        <line num="176" count="4" type="stmt"/>
+        <line num="178" count="72" type="stmt"/>
+        <line num="179" count="72" type="stmt"/>
+        <line num="188" count="75" type="stmt"/>
+        <line num="193" count="19" type="stmt"/>
+        <line num="196" count="19" type="cond" truecount="1" falsecount="1"/>
+        <line num="201" count="0" type="stmt"/>
+        <line num="203" count="19" type="stmt"/>
+        <line num="212" count="47" type="cond" truecount="1" falsecount="1"/>
+        <line num="214" count="47" type="stmt"/>
+        <line num="221" count="47" type="cond" truecount="2" falsecount="0"/>
+        <line num="222" count="8" type="stmt"/>
+        <line num="225" count="39" type="stmt"/>
+        <line num="226" count="39" type="stmt"/>
+        <line num="235" count="13" type="cond" truecount="1" falsecount="1"/>
+        <line num="237" count="13" type="stmt"/>
+        <line num="244" count="13" type="cond" truecount="2" falsecount="0"/>
+        <line num="245" count="5" type="stmt"/>
+        <line num="248" count="8" type="stmt"/>
+        <line num="249" count="8" type="stmt"/>
+        <line num="260" count="2" type="stmt"/>
+        <line num="261" count="2" type="stmt"/>
+        <line num="262" count="3" type="stmt"/>
+        <line num="264" count="2" type="stmt"/>
+        <line num="275" count="17" type="stmt"/>
+        <line num="276" count="17" type="stmt"/>
+        <line num="277" count="17" type="stmt"/>
+        <line num="278" count="17" type="stmt"/>
+        <line num="279" count="17" type="stmt"/>
+        <line num="280" count="20" type="stmt"/>
+        <line num="281" count="20" type="stmt"/>
+        <line num="282" count="20" type="cond" truecount="1" falsecount="1"/>
+        <line num="283" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="284" count="0" type="stmt"/>
+        <line num="286" count="20" type="cond" truecount="1" falsecount="1"/>
+        <line num="287" count="20" type="cond" truecount="1" falsecount="1"/>
+        <line num="288" count="0" type="stmt"/>
+        <line num="291" count="0" type="stmt"/>
+        <line num="298" count="17" type="cond" truecount="1" falsecount="1"/>
+        <line num="299" count="17" type="stmt"/>
+      </file>
+      <file name="TextSpan.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/content/dom/TextSpan.js">
+        <metrics statements="51" coveredstatements="38" conditionals="36" coveredconditionals="31" methods="14" coveredmethods="12"/>
+        <line num="19" count="9" type="stmt"/>
+        <line num="20" count="9" type="stmt"/>
+        <line num="21" count="9" type="stmt"/>
+        <line num="22" count="9" type="stmt"/>
+        <line num="46" count="466" type="cond" truecount="2" falsecount="0"/>
+        <line num="47" count="463" type="cond" truecount="2" falsecount="0"/>
+        <line num="48" count="300" type="cond" truecount="2" falsecount="0"/>
+        <line num="49" count="299" type="stmt"/>
+        <line num="60" count="19" type="cond" truecount="2" falsecount="0"/>
+        <line num="108" count="189" type="cond" truecount="2" falsecount="0"/>
+        <line num="112" count="1" type="stmt"/>
+        <line num="114" count="188" type="cond" truecount="1" falsecount="1"/>
+        <line num="118" count="0" type="stmt"/>
+        <line num="121" count="188" type="stmt"/>
+        <line num="141" count="1" type="stmt"/>
+        <line num="155" count="48" type="stmt"/>
+        <line num="167" count="1" type="stmt"/>
+        <line num="184" count="7" type="stmt"/>
+        <line num="194" count="109" type="cond" truecount="2" falsecount="0"/>
+        <line num="195" count="108" type="cond" truecount="2" falsecount="0"/>
+        <line num="196" count="103" type="cond" truecount="2" falsecount="0"/>
+        <line num="197" count="80" type="stmt"/>
+        <line num="198" count="80" type="cond" truecount="1" falsecount="1"/>
+        <line num="199" count="80" type="cond" truecount="1" falsecount="1"/>
+        <line num="200" count="80" type="stmt"/>
+        <line num="202" count="23" type="stmt"/>
+        <line num="216" count="8" type="stmt"/>
+        <line num="217" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="218" count="6" type="stmt"/>
+        <line num="230" count="8" type="stmt"/>
+        <line num="231" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="232" count="6" type="stmt"/>
+        <line num="242" count="8" type="stmt"/>
+        <line num="243" count="8" type="stmt"/>
+        <line num="244" count="8" type="stmt"/>
+        <line num="245" count="8" type="stmt"/>
+        <line num="256" count="0" type="stmt"/>
+        <line num="257" count="0" type="stmt"/>
+        <line num="258" count="0" type="stmt"/>
+        <line num="259" count="0" type="stmt"/>
+        <line num="260" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="261" count="0" type="stmt"/>
+        <line num="262" count="0" type="stmt"/>
+        <line num="264" count="0" type="stmt"/>
+        <line num="274" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="275" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="276" count="2" type="stmt"/>
+        <line num="287" count="0" type="stmt"/>
+        <line num="288" count="0" type="stmt"/>
+        <line num="290" count="0" type="stmt"/>
+        <line num="291" count="0" type="stmt"/>
+      </file>
+    </package>
+    <package name="editor.controllers">
+      <metrics statements="777" coveredstatements="566" conditionals="494" coveredconditionals="311" methods="120" coveredmethods="94"/>
+      <file name="ChangeController.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/controllers/ChangeController.js">
+        <metrics statements="19" coveredstatements="19" conditionals="10" coveredconditionals="9" methods="6" coveredmethods="6"/>
+        <line num="18" count="13" type="stmt"/>
+        <line num="26" count="13" type="stmt"/>
+        <line num="33" count="13" type="stmt"/>
+        <line num="41" count="13" type="stmt"/>
+        <line num="42" count="13" type="cond" truecount="5" falsecount="0"/>
+        <line num="43" count="1" type="stmt"/>
+        <line num="45" count="12" type="cond" truecount="1" falsecount="1"/>
+        <line num="54" count="5" type="stmt"/>
+        <line num="60" count="7" type="stmt"/>
+        <line num="61" count="7" type="stmt"/>
+        <line num="62" count="7" type="stmt"/>
+        <line num="71" count="2" type="stmt"/>
+        <line num="72" count="2" type="stmt"/>
+        <line num="73" count="2" type="stmt"/>
+        <line num="81" count="6" type="stmt"/>
+        <line num="82" count="6" type="stmt"/>
+        <line num="89" count="2" type="cond" truecount="2" falsecount="0"/>
+        <line num="90" count="1" type="stmt"/>
+        <line num="92" count="2" type="stmt"/>
+      </file>
+      <file name="SafeGuard.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/controllers/SafeGuard.js">
+        <metrics statements="13" coveredstatements="13" conditionals="4" coveredconditionals="4" methods="5" coveredmethods="5"/>
+        <line num="11" count="5" type="stmt"/>
+        <line num="18" count="25" type="stmt"/>
+        <line num="25" count="25" type="stmt"/>
+        <line num="32" count="25" type="stmt"/>
+        <line num="42" count="25" type="stmt"/>
+        <line num="43" count="25" type="stmt"/>
+        <line num="44" count="25" type="stmt"/>
+        <line num="53" count="1" type="stmt"/>
+        <line num="62" count="575467" type="stmt"/>
+        <line num="69" count="24" type="stmt"/>
+        <line num="70" count="24" type="stmt"/>
+        <line num="79" count="575466" type="cond" truecount="2" falsecount="0"/>
+        <line num="80" count="1" type="stmt"/>
+      </file>
+      <file name="SelectionController.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/controllers/SelectionController.js">
+        <metrics statements="696" coveredstatements="499" conditionals="440" coveredconditionals="268" methods="93" coveredmethods="73"/>
+        <line num="76" count="69" type="stmt"/>
+        <line num="83" count="69" type="stmt"/>
+        <line num="90" count="69" type="stmt"/>
+        <line num="97" count="69" type="stmt"/>
+        <line num="102" count="69" type="stmt"/>
+        <line num="107" count="69" type="stmt"/>
+        <line num="112" count="69" type="stmt"/>
+        <line num="117" count="69" type="stmt"/>
+        <line num="124" count="69" type="stmt"/>
+        <line num="133" count="69" type="stmt"/>
+        <line num="141" count="69" type="stmt"/>
+        <line num="146" count="69" type="stmt"/>
+        <line num="153" count="69" type="stmt"/>
+        <line num="158" count="69" type="stmt"/>
+        <line num="163" count="69" type="stmt"/>
+        <line num="173" count="69" type="stmt"/>
+        <line num="181" count="69" type="cond" truecount="2" falsecount="0"/>
+        <line num="182" count="69" type="stmt"/>
+        <line num="183" count="69" type="stmt"/>
+        <line num="184" count="69" type="stmt"/>
+        <line num="185" count="69" type="stmt"/>
+        <line num="186" count="69" type="stmt"/>
+        <line num="189" count="69" type="stmt"/>
+        <line num="198" count="7" type="stmt"/>
+        <line num="207" count="2" type="stmt"/>
+        <line num="215" count="130" type="cond" truecount="1" falsecount="1"/>
+        <line num="216" count="0" type="stmt"/>
+        <line num="217" count="0" type="stmt"/>
+        <line num="232" count="202" type="stmt"/>
+        <line num="233" count="33" type="stmt"/>
+        <line num="235" count="33" type="cond" truecount="4" falsecount="0"/>
+        <line num="236" count="3" type="stmt"/>
+        <line num="238" count="30" type="stmt"/>
+        <line num="239" count="30" type="cond" truecount="2" falsecount="0"/>
+        <line num="240" count="3" type="stmt"/>
+        <line num="242" count="30" type="stmt"/>
+        <line num="253" count="15" type="stmt"/>
+        <line num="254" count="16" type="stmt"/>
+        <line num="255" count="16" type="stmt"/>
+        <line num="256" count="16" type="cond" truecount="2" falsecount="0"/>
+        <line num="257" count="2" type="stmt"/>
+        <line num="259" count="16" type="stmt"/>
+        <line num="270" count="28" type="stmt"/>
+        <line num="271" count="28" type="stmt"/>
+        <line num="272" count="28" type="stmt"/>
+        <line num="273" count="28" type="cond" truecount="2" falsecount="0"/>
+        <line num="274" count="13" type="stmt"/>
+        <line num="275" count="13" type="stmt"/>
+        <line num="276" count="13" type="stmt"/>
+        <line num="277" count="13" type="stmt"/>
+        <line num="282" count="15" type="stmt"/>
+        <line num="285" count="15" type="stmt"/>
+        <line num="286" count="34" type="stmt"/>
+        <line num="287" count="34" type="stmt"/>
+        <line num="293" count="15" type="stmt"/>
+        <line num="294" count="34" type="stmt"/>
+        <line num="297" count="15" type="cond" truecount="1" falsecount="1"/>
+        <line num="299" count="15" type="cond" truecount="1" falsecount="1"/>
+        <line num="300" count="15" type="stmt"/>
+        <line num="301" count="15" type="stmt"/>
+        <line num="302" count="15" type="stmt"/>
+        <line num="303" count="15" type="stmt"/>
+        <line num="304" count="15" type="stmt"/>
+        <line num="308" count="28" type="stmt"/>
+        <line num="318" count="33" type="stmt"/>
+        <line num="319" count="33" type="stmt"/>
+        <line num="320" count="33" type="stmt"/>
+        <line num="321" count="33" type="stmt"/>
+        <line num="322" count="33" type="stmt"/>
+        <line num="323" count="33" type="stmt"/>
+        <line num="324" count="33" type="stmt"/>
+        <line num="330" count="10578" type="cond" truecount="2" falsecount="0"/>
+        <line num="331" count="10503" type="stmt"/>
+        <line num="334" count="75" type="stmt"/>
+        <line num="335" count="75" type="stmt"/>
+        <line num="337" count="75" type="cond" truecount="2" falsecount="0"/>
+        <line num="341" count="57" type="stmt"/>
+        <line num="342" count="57" type="stmt"/>
+        <line num="343" count="57" type="stmt"/>
+        <line num="346" count="75" type="cond" truecount="2" falsecount="0"/>
+        <line num="350" count="56" type="stmt"/>
+        <line num="351" count="56" type="stmt"/>
+        <line num="352" count="56" type="stmt"/>
+        <line num="358" count="75" type="cond" truecount="1" falsecount="1"/>
+        <line num="359" count="0" type="stmt"/>
+        <line num="360" count="0" type="stmt"/>
+        <line num="361" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="362" count="0" type="stmt"/>
+        <line num="363" count="0" type="stmt"/>
+        <line num="365" count="0" type="stmt"/>
+        <line num="366" count="0" type="stmt"/>
+        <line num="369" count="75" type="cond" truecount="1" falsecount="1"/>
+        <line num="370" count="75" type="stmt"/>
+        <line num="371" count="75" type="stmt"/>
+        <line num="372" count="75" type="stmt"/>
+        <line num="373" count="75" type="stmt"/>
+        <line num="375" count="0" type="stmt"/>
+        <line num="376" count="0" type="stmt"/>
+        <line num="382" count="75" type="cond" truecount="4" falsecount="0"/>
+        <line num="383" count="57" type="stmt"/>
+        <line num="386" count="75" type="cond" truecount="1" falsecount="1"/>
+        <line num="387" count="0" type="stmt"/>
+        <line num="388" count="0" type="stmt"/>
+        <line num="389" count="0" type="stmt"/>
+        <line num="392" count="75" type="cond" truecount="1" falsecount="1"/>
+        <line num="393" count="0" type="stmt"/>
+        <line num="403" count="10575" type="stmt"/>
+        <line num="409" count="61" type="cond" truecount="2" falsecount="0"/>
+        <line num="412" count="33" type="cond" truecount="2" falsecount="0"/>
+        <line num="415" count="33" type="stmt"/>
+        <line num="422" count="28" type="stmt"/>
+        <line num="423" count="28" type="stmt"/>
+        <line num="425" count="61" type="stmt"/>
+        <line num="436" count="69" type="stmt"/>
+        <line num="438" count="69" type="cond" truecount="2" falsecount="0"/>
+        <line num="439" count="58" type="stmt"/>
+        <line num="440" count="58" type="stmt"/>
+        <line num="441" count="58" type="stmt"/>
+        <line num="447" count="69" type="cond" truecount="1" falsecount="1"/>
+        <line num="448" count="0" type="stmt"/>
+        <line num="449" count="0" type="stmt"/>
+        <line num="452" count="69" type="stmt"/>
+        <line num="459" count="2" type="stmt"/>
+        <line num="460" count="2" type="stmt"/>
+        <line num="461" count="2" type="stmt"/>
+        <line num="462" count="2" type="stmt"/>
+        <line num="463" count="2" type="stmt"/>
+        <line num="464" count="2" type="stmt"/>
+        <line num="465" count="2" type="stmt"/>
+        <line num="466" count="2" type="stmt"/>
+        <line num="467" count="2" type="stmt"/>
+        <line num="468" count="2" type="stmt"/>
+        <line num="477" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="478" count="1" type="stmt"/>
+        <line num="487" count="3" type="stmt"/>
+        <line num="503" count="4" type="stmt"/>
+        <line num="511" count="4" type="stmt"/>
+        <line num="520" count="5" type="cond" truecount="2" falsecount="0"/>
+        <line num="522" count="1" type="cond" truecount="3" falsecount="1"/>
+        <line num="523" count="1" type="stmt"/>
+        <line num="530" count="1" type="stmt"/>
+        <line num="531" count="1" type="stmt"/>
+        <line num="540" count="7" type="cond" truecount="2" falsecount="0"/>
+        <line num="545" count="5" type="stmt"/>
+        <line num="546" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="547" count="5" type="stmt"/>
+        <line num="549" count="5" type="stmt"/>
+        <line num="554" count="2" type="stmt"/>
+        <line num="555" count="2" type="stmt"/>
+        <line num="556" count="2" type="stmt"/>
+        <line num="558" count="2" type="cond" truecount="3" falsecount="1"/>
+        <line num="559" count="0" type="stmt"/>
+        <line num="562" count="2" type="stmt"/>
+        <line num="563" count="2" type="stmt"/>
+        <line num="565" count="2" type="cond" truecount="3" falsecount="1"/>
+        <line num="566" count="0" type="stmt"/>
+        <line num="569" count="2" type="stmt"/>
+        <line num="570" count="2" type="stmt"/>
+        <line num="572" count="2" type="cond" truecount="3" falsecount="1"/>
+        <line num="573" count="0" type="stmt"/>
+        <line num="577" count="2" type="stmt"/>
+        <line num="578" count="2" type="stmt"/>
+        <line num="579" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="581" count="7" type="stmt"/>
+        <line num="582" count="7" type="stmt"/>
+        <line num="584" count="7" type="stmt"/>
+        <line num="586" count="7" type="stmt"/>
+        <line num="595" count="1" type="stmt"/>
+        <line num="597" count="1" type="stmt"/>
+        <line num="598" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="599" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="600" count="1" type="stmt"/>
+        <line num="602" count="1" type="stmt"/>
+        <line num="603" count="1" type="stmt"/>
+        <line num="605" count="1" type="stmt"/>
+        <line num="607" count="1" type="stmt"/>
+        <line num="617" count="58" type="cond" truecount="2" falsecount="0"/>
+        <line num="619" count="58" type="cond" truecount="4" falsecount="0"/>
+        <line num="623" count="58" type="stmt"/>
+        <line num="640" count="59" type="cond" truecount="1" falsecount="1"/>
+        <line num="641" count="0" type="stmt"/>
+        <line num="643" count="59" type="cond" truecount="1" falsecount="1"/>
+        <line num="644" count="0" type="stmt"/>
+        <line num="646" count="59" type="cond" truecount="1" falsecount="1"/>
+        <line num="647" count="0" type="stmt"/>
+        <line num="649" count="0" type="stmt"/>
+        <line num="650" count="0" type="stmt"/>
+        <line num="651" count="0" type="stmt"/>
+        <line num="652" count="0" type="stmt"/>
+        <line num="654" count="0" type="stmt"/>
+        <line num="655" count="0" type="stmt"/>
+        <line num="656" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="657" count="0" type="stmt"/>
+        <line num="658" count="0" type="stmt"/>
+        <line num="659" count="0" type="stmt"/>
+        <line num="660" count="0" type="stmt"/>
+        <line num="662" count="0" type="stmt"/>
+        <line num="663" count="0" type="stmt"/>
+        <line num="664" count="0" type="stmt"/>
+        <line num="665" count="0" type="stmt"/>
+        <line num="668" count="59" type="stmt"/>
+        <line num="669" count="59" type="stmt"/>
+        <line num="670" count="59" type="stmt"/>
+        <line num="671" count="59" type="stmt"/>
+        <line num="676" count="59" type="cond" truecount="4" falsecount="0"/>
+        <line num="677" count="58" type="stmt"/>
+        <line num="679" count="1" type="stmt"/>
+        <line num="695" count="2" type="stmt"/>
+        <line num="704" count="2" type="stmt"/>
+        <line num="713" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="714" count="1" type="stmt"/>
+        <line num="716" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="717" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="721" count="2" type="cond" truecount="2" falsecount="0"/>
+        <line num="733" count="10578" type="stmt"/>
+        <line num="743" count="42" type="cond" truecount="1" falsecount="1"/>
+        <line num="744" count="0" type="stmt"/>
+        <line num="746" count="42" type="stmt"/>
+        <line num="755" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="756" count="0" type="stmt"/>
+        <line num="758" count="5" type="stmt"/>
+        <line num="767" count="6" type="cond" truecount="1" falsecount="1"/>
+        <line num="768" count="0" type="stmt"/>
+        <line num="770" count="6" type="stmt"/>
+        <line num="779" count="1" type="stmt"/>
+        <line num="788" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="797" count="227" type="cond" truecount="1" falsecount="1"/>
+        <line num="798" count="0" type="stmt"/>
+        <line num="800" count="227" type="stmt"/>
+        <line num="809" count="60" type="cond" truecount="1" falsecount="1"/>
+        <line num="810" count="0" type="stmt"/>
+        <line num="812" count="60" type="stmt"/>
+        <line num="821" count="1" type="stmt"/>
+        <line num="830" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="840" count="29" type="stmt"/>
+        <line num="850" count="45" type="stmt"/>
+        <line num="860" count="0" type="stmt"/>
+        <line num="870" count="1" type="stmt"/>
+        <line num="877" count="10" type="cond" truecount="1" falsecount="1"/>
+        <line num="878" count="0" type="stmt"/>
+        <line num="880" count="10" type="stmt"/>
+        <line num="889" count="7" type="cond" truecount="1" falsecount="1"/>
+        <line num="890" count="0" type="stmt"/>
+        <line num="892" count="7" type="stmt"/>
+        <line num="901" count="2" type="stmt"/>
+        <line num="902" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="903" count="2" type="stmt"/>
+        <line num="912" count="4" type="stmt"/>
+        <line num="913" count="4" type="cond" truecount="1" falsecount="1"/>
+        <line num="914" count="4" type="stmt"/>
+        <line num="923" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="924" count="0" type="stmt"/>
+        <line num="926" count="5" type="stmt"/>
+        <line num="935" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="936" count="0" type="stmt"/>
+        <line num="938" count="5" type="stmt"/>
+        <line num="948" count="0" type="stmt"/>
+        <line num="949" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="950" count="0" type="stmt"/>
+        <line num="960" count="1" type="stmt"/>
+        <line num="961" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="962" count="1" type="stmt"/>
+        <line num="972" count="0" type="stmt"/>
+        <line num="984" count="24" type="cond" truecount="2" falsecount="0"/>
+        <line num="993" count="0" type="stmt"/>
+        <line num="1004" count="0" type="stmt"/>
+        <line num="1013" count="0" type="stmt"/>
+        <line num="1022" count="0" type="stmt"/>
+        <line num="1031" count="0" type="stmt"/>
+        <line num="1040" count="9" type="stmt"/>
+        <line num="1052" count="0" type="stmt"/>
+        <line num="1061" count="0" type="stmt"/>
+        <line num="1071" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1081" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1091" count="4" type="cond" truecount="1" falsecount="1"/>
+        <line num="1092" count="4" type="stmt"/>
+        <line num="1103" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="1104" count="3" type="stmt"/>
+        <line num="1113" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="1114" count="5" type="stmt"/>
+        <line num="1123" count="5" type="cond" truecount="1" falsecount="1"/>
+        <line num="1124" count="5" type="stmt"/>
+        <line num="1128" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1129" count="0" type="stmt"/>
+        <line num="1131" count="0" type="stmt"/>
+        <line num="1135" count="4" type="stmt"/>
+        <line num="1144" count="7" type="cond" truecount="3" falsecount="1"/>
+        <line num="1145" count="0" type="stmt"/>
+        <line num="1148" count="7" type="stmt"/>
+        <line num="1150" count="7" type="stmt"/>
+        <line num="1151" count="7" type="cond" truecount="4" falsecount="0"/>
+        <line num="1153" count="3" type="stmt"/>
+        <line num="1154" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="1155" count="1" type="stmt"/>
+        <line num="1156" count="2" type="cond" truecount="2" falsecount="0"/>
+        <line num="1157" count="1" type="stmt"/>
+        <line num="1159" count="1" type="stmt"/>
+        <line num="1160" count="1" type="stmt"/>
+        <line num="1167" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="1169" count="4" type="stmt"/>
+        <line num="1170" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="1171" count="2" type="stmt"/>
+        <line num="1172" count="2" type="stmt"/>
+        <line num="1173" count="2" type="stmt"/>
+        <line num="1174" count="2" type="stmt"/>
+        <line num="1175" count="2" type="cond" truecount="2" falsecount="0"/>
+        <line num="1176" count="1" type="stmt"/>
+        <line num="1177" count="1" type="stmt"/>
+        <line num="1178" count="1" type="stmt"/>
+        <line num="1179" count="1" type="stmt"/>
+        <line num="1181" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1182" count="0" type="stmt"/>
+        <line num="1183" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1184" count="0" type="stmt"/>
+        <line num="1186" count="1" type="stmt"/>
+        <line num="1187" count="1" type="stmt"/>
+        <line num="1193" count="4" type="cond" truecount="1" falsecount="1"/>
+        <line num="1194" count="0" type="stmt"/>
+        <line num="1196" count="4" type="cond" truecount="1" falsecount="1"/>
+        <line num="1205" count="0" type="stmt"/>
+        <line num="1206" count="0" type="stmt"/>
+        <line num="1215" count="2" type="stmt"/>
+        <line num="1216" count="2" type="stmt"/>
+        <line num="1217" count="2" type="stmt"/>
+        <line num="1224" count="2" type="stmt"/>
+        <line num="1226" count="2" type="stmt"/>
+        <line num="1231" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1232" count="2" type="stmt"/>
+        <line num="1235" count="2" type="stmt"/>
+        <line num="1236" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1237" count="2" type="stmt"/>
+        <line num="1238" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1240" count="2" type="stmt"/>
+        <line num="1241" count="2" type="cond" truecount="2" falsecount="0"/>
+        <line num="1242" count="1" type="stmt"/>
+        <line num="1245" count="2" type="cond" truecount="3" falsecount="1"/>
+        <line num="1246" count="0" type="stmt"/>
+        <line num="1247" count="0" type="stmt"/>
+        <line num="1248" count="0" type="stmt"/>
+        <line num="1249" count="2" type="cond" truecount="2" falsecount="0"/>
+        <line num="1253" count="1" type="stmt"/>
+        <line num="1257" count="1" type="cond" truecount="2" falsecount="0"/>
+        <line num="1258" count="1" type="stmt"/>
+        <line num="1260" count="1" type="stmt"/>
+        <line num="1267" count="3" type="stmt"/>
+        <line num="1270" count="3" type="stmt"/>
+        <line num="1275" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="1276" count="3" type="stmt"/>
+        <line num="1281" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="1282" count="1" type="stmt"/>
+        <line num="1285" count="2" type="stmt"/>
+        <line num="1286" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1287" count="2" type="stmt"/>
+        <line num="1288" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1290" count="2" type="stmt"/>
+        <line num="1291" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1292" count="2" type="stmt"/>
+        <line num="1295" count="2" type="cond" truecount="4" falsecount="0"/>
+        <line num="1296" count="1" type="stmt"/>
+        <line num="1297" count="1" type="stmt"/>
+        <line num="1298" count="1" type="stmt"/>
+        <line num="1299" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1303" count="1" type="stmt"/>
+        <line num="1308" count="1" type="cond" truecount="2" falsecount="0"/>
+        <line num="1309" count="1" type="stmt"/>
+        <line num="1315" count="0" type="stmt"/>
+        <line num="1322" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1323" count="0" type="stmt"/>
+        <line num="1326" count="0" type="stmt"/>
+        <line num="1328" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1329" count="0" type="stmt"/>
+        <line num="1335" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="1336" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1337" count="0" type="stmt"/>
+        <line num="1338" count="0" type="stmt"/>
+        <line num="1339" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="1340" count="0" type="stmt"/>
+        <line num="1341" count="0" type="stmt"/>
+        <line num="1343" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1345" count="0" type="stmt"/>
+        <line num="1346" count="0" type="stmt"/>
+        <line num="1347" count="0" type="stmt"/>
+        <line num="1348" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="1349" count="0" type="stmt"/>
+        <line num="1350" count="0" type="stmt"/>
+        <line num="1352" count="0" type="stmt"/>
+        <line num="1355" count="0" type="stmt"/>
+        <line num="1358" count="0" type="stmt"/>
+        <line num="1360" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1361" count="0" type="stmt"/>
+        <line num="1364" count="0" type="stmt"/>
+        <line num="1365" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1366" count="0" type="stmt"/>
+        <line num="1367" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1370" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1371" count="0" type="stmt"/>
+        <line num="1372" count="0" type="stmt"/>
+        <line num="1374" count="0" type="cond" truecount="0" falsecount="4"/>
+        <line num="1375" count="0" type="stmt"/>
+        <line num="1376" count="0" type="stmt"/>
+        <line num="1377" count="0" type="stmt"/>
+        <line num="1378" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1382" count="0" type="stmt"/>
+        <line num="1386" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1387" count="0" type="stmt"/>
+        <line num="1394" count="0" type="stmt"/>
+        <line num="1403" count="1" type="stmt"/>
+        <line num="1408" count="1" type="stmt"/>
+        <line num="1422" count="15" type="cond" truecount="4" falsecount="0"/>
+        <line num="1423" count="8" type="stmt"/>
+        <line num="1427" count="7" type="cond" truecount="2" falsecount="0"/>
+        <line num="1430" count="15" type="cond" truecount="1" falsecount="1"/>
+        <line num="1431" count="0" type="stmt"/>
+        <line num="1434" count="7" type="stmt"/>
+        <line num="1435" count="7" type="stmt"/>
+        <line num="1445" count="8" type="cond" truecount="1" falsecount="1"/>
+        <line num="1446" count="0" type="stmt"/>
+        <line num="1449" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="1450" count="6" type="stmt"/>
+        <line num="1455" count="6" type="stmt"/>
+        <line num="1456" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1457" count="2" type="stmt"/>
+        <line num="1459" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1460" count="0" type="stmt"/>
+        <line num="1463" count="2" type="stmt"/>
+        <line num="1465" count="2" type="stmt"/>
+        <line num="1467" count="0" type="stmt"/>
+        <line num="1477" count="1" type="stmt"/>
+        <line num="1478" count="1" type="stmt"/>
+        <line num="1480" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1481" count="1" type="stmt"/>
+        <line num="1487" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1488" count="0" type="stmt"/>
+        <line num="1489" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1490" count="0" type="stmt"/>
+        <line num="1491" count="0" type="stmt"/>
+        <line num="1492" count="0" type="stmt"/>
+        <line num="1493" count="0" type="stmt"/>
+        <line num="1494" count="0" type="stmt"/>
+        <line num="1496" count="0" type="stmt"/>
+        <line num="1497" count="0" type="stmt"/>
+        <line num="1498" count="0" type="stmt"/>
+        <line num="1499" count="0" type="stmt"/>
+        <line num="1500" count="0" type="stmt"/>
+        <line num="1502" count="1" type="stmt"/>
+        <line num="1511" count="3" type="stmt"/>
+        <line num="1515" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="1521" count="1" type="stmt"/>
+        <line num="1522" count="1" type="stmt"/>
+        <line num="1525" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1528" count="2" type="stmt"/>
+        <line num="1529" count="2" type="stmt"/>
+        <line num="1543" count="2" type="stmt"/>
+        <line num="1552" count="0" type="stmt"/>
+        <line num="1554" count="0" type="stmt"/>
+        <line num="1555" count="0" type="stmt"/>
+        <line num="1557" count="0" type="stmt"/>
+        <line num="1558" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1559" count="0" type="stmt"/>
+        <line num="1576" count="2" type="stmt"/>
+        <line num="1577" count="2" type="stmt"/>
+        <line num="1578" count="2" type="stmt"/>
+        <line num="1579" count="2" type="stmt"/>
+        <line num="1586" count="1" type="stmt"/>
+        <line num="1587" count="1" type="stmt"/>
+        <line num="1588" count="1" type="stmt"/>
+        <line num="1589" count="1" type="stmt"/>
+        <line num="1596" count="0" type="stmt"/>
+        <line num="1597" count="0" type="stmt"/>
+        <line num="1602" count="0" type="stmt"/>
+        <line num="1603" count="0" type="stmt"/>
+        <line num="1610" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="1611" count="2" type="stmt"/>
+        <line num="1612" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1613" count="1" type="stmt"/>
+        <line num="1615" count="0" type="stmt"/>
+        <line num="1623" count="0" type="stmt"/>
+        <line num="1624" count="0" type="stmt"/>
+        <line num="1626" count="0" type="stmt"/>
+        <line num="1628" count="0" type="stmt"/>
+        <line num="1633" count="0" type="stmt"/>
+        <line num="1641" count="1" type="stmt"/>
+        <line num="1642" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1643" count="0" type="stmt"/>
+        <line num="1645" count="1" type="stmt"/>
+        <line num="1646" count="1" type="stmt"/>
+        <line num="1648" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1651" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1654" count="1" type="stmt"/>
+        <line num="1661" count="3" type="stmt"/>
+        <line num="1662" count="3" type="stmt"/>
+        <line num="1663" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="1664" count="0" type="stmt"/>
+        <line num="1666" count="3" type="stmt"/>
+        <line num="1667" count="3" type="stmt"/>
+        <line num="1668" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="1669" count="2" type="stmt"/>
+        <line num="1670" count="2" type="stmt"/>
+        <line num="1671" count="2" type="stmt"/>
+        <line num="1673" count="1" type="stmt"/>
+        <line num="1675" count="3" type="stmt"/>
+        <line num="1682" count="1" type="stmt"/>
+        <line num="1683" count="1" type="stmt"/>
+        <line num="1684" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1685" count="0" type="stmt"/>
+        <line num="1687" count="1" type="stmt"/>
+        <line num="1696" count="1" type="stmt"/>
+        <line num="1697" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1698" count="0" type="stmt"/>
+        <line num="1700" count="1" type="stmt"/>
+        <line num="1701" count="1" type="stmt"/>
+        <line num="1702" count="1" type="stmt"/>
+        <line num="1703" count="1" type="stmt"/>
+        <line num="1704" count="1" type="stmt"/>
+        <line num="1715" count="0" type="stmt"/>
+        <line num="1716" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1717" count="0" type="stmt"/>
+        <line num="1722" count="0" type="stmt"/>
+        <line num="1723" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1724" count="0" type="stmt"/>
+        <line num="1735" count="12" type="cond" truecount="2" falsecount="0"/>
+        <line num="1736" count="1" type="stmt"/>
+        <line num="1738" count="11" type="stmt"/>
+        <line num="1739" count="11" type="stmt"/>
+        <line num="1741" count="11" type="stmt"/>
+        <line num="1742" count="11" type="stmt"/>
+        <line num="1744" count="11" type="stmt"/>
+        <line num="1745" count="11" type="cond" truecount="2" falsecount="0"/>
+        <line num="1746" count="3" type="stmt"/>
+        <line num="1751" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="1752" count="4" type="stmt"/>
+        <line num="1753" count="4" type="stmt"/>
+        <line num="1755" count="4" type="stmt"/>
+        <line num="1756" count="4" type="stmt"/>
+        <line num="1758" count="4" type="stmt"/>
+        <line num="1759" count="4" type="stmt"/>
+        <line num="1760" count="4" type="stmt"/>
+        <line num="1761" count="4" type="stmt"/>
+        <line num="1763" count="4" type="stmt"/>
+        <line num="1768" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="1769" count="3" type="stmt"/>
+        <line num="1770" count="3" type="stmt"/>
+        <line num="1771" count="3" type="stmt"/>
+        <line num="1773" count="1" type="stmt"/>
+        <line num="1774" count="1" type="stmt"/>
+        <line num="1782" count="4" type="stmt"/>
+        <line num="1784" count="4" type="stmt"/>
+        <line num="1785" count="4" type="stmt"/>
+        <line num="1786" count="4" type="stmt"/>
+        <line num="1787" count="4" type="stmt"/>
+        <line num="1789" count="4" type="stmt"/>
+        <line num="1790" count="4" type="stmt"/>
+        <line num="1791" count="4" type="stmt"/>
+        <line num="1792" count="8" type="stmt"/>
+        <line num="1794" count="8" type="stmt"/>
+        <line num="1798" count="8" type="stmt"/>
+        <line num="1799" count="8" type="stmt"/>
+        <line num="1800" count="8" type="stmt"/>
+        <line num="1801" count="8" type="stmt"/>
+        <line num="1803" count="8" type="stmt"/>
+        <line num="1804" count="8" type="stmt"/>
+        <line num="1806" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="1807" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="1809" count="1" type="stmt"/>
+        <line num="1812" count="3" type="stmt"/>
+        <line num="1814" count="4" type="cond" truecount="1" falsecount="1"/>
+        <line num="1815" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="1821" count="1" type="stmt"/>
+        <line num="1824" count="3" type="stmt"/>
+        <line num="1828" count="0" type="stmt"/>
+        <line num="1835" count="8" type="stmt"/>
+        <line num="1838" count="8" type="cond" truecount="2" falsecount="0"/>
+        <line num="1839" count="2" type="stmt"/>
+        <line num="1840" count="2" type="cond" truecount="2" falsecount="0"/>
+        <line num="1841" count="1" type="stmt"/>
+        <line num="1844" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1845" count="1" type="stmt"/>
+        <line num="1848" count="1" type="cond" truecount="2" falsecount="2"/>
+        <line num="1850" count="0" type="stmt"/>
+        <line num="1855" count="7" type="cond" truecount="2" falsecount="0"/>
+        <line num="1856" count="4" type="stmt"/>
+        <line num="1860" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="1861" count="2" type="stmt"/>
+        <line num="1862" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1863" count="0" type="stmt"/>
+        <line num="1864" count="0" type="stmt"/>
+        <line num="1865" count="0" type="stmt"/>
+        <line num="1869" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="1873" count="1" type="stmt"/>
+        <line num="1874" count="1" type="stmt"/>
+        <line num="1875" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="1879" count="1" type="stmt"/>
+        <line num="1880" count="1" type="stmt"/>
+        <line num="1881" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="1885" count="0" type="stmt"/>
+        <line num="1886" count="0" type="stmt"/>
+        <line num="1887" count="0" type="stmt"/>
+        <line num="1888" count="0" type="stmt"/>
+        <line num="1889" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1890" count="0" type="stmt"/>
+        <line num="1895" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="1896" count="0" type="stmt"/>
+        <line num="1898" count="0" type="stmt"/>
+        <line num="1899" count="0" type="stmt"/>
+        <line num="1900" count="0" type="stmt"/>
+        <line num="1903" count="2" type="stmt"/>
+        <line num="1912" count="39" type="stmt"/>
+        <line num="1913" count="39" type="stmt"/>
+        <line num="1915" count="39" type="stmt"/>
+        <line num="1916" count="39" type="stmt"/>
+        <line num="1918" count="39" type="stmt"/>
+        <line num="1929" count="11" type="stmt"/>
+        <line num="1930" count="11" type="stmt"/>
+        <line num="1945" count="3" type="stmt"/>
+        <line num="1946" count="3" type="stmt"/>
+        <line num="1948" count="3" type="stmt"/>
+        <line num="1949" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="1950" count="0" type="stmt"/>
+        <line num="1953" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="1954" count="3" type="stmt"/>
+        <line num="1955" count="3" type="stmt"/>
+        <line num="1956" count="3" type="stmt"/>
+        <line num="1957" count="4" type="stmt"/>
+        <line num="1958" count="4" type="stmt"/>
+        <line num="1959" count="4" type="stmt"/>
+        <line num="1962" count="0" type="stmt"/>
+        <line num="1963" count="0" type="stmt"/>
+        <line num="1964" count="0" type="stmt"/>
+        <line num="1967" count="3" type="stmt"/>
+        <line num="1982" count="4" type="stmt"/>
+        <line num="1983" count="4" type="stmt"/>
+        <line num="1988" count="4" type="cond" truecount="4" falsecount="0"/>
+        <line num="1990" count="1" type="cond" truecount="2" falsecount="4"/>
+        <line num="1991" count="0" type="stmt"/>
+        <line num="1992" count="0" type="stmt"/>
+        <line num="1993" count="0" type="stmt"/>
+        <line num="1994" count="0" type="stmt"/>
+        <line num="1997" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="1998" count="1" type="stmt"/>
+        <line num="1999" count="1" type="stmt"/>
+        <line num="2000" count="1" type="stmt"/>
+        <line num="2001" count="1" type="stmt"/>
+        <line num="2002" count="1" type="stmt"/>
+        <line num="2005" count="1" type="cond" truecount="3" falsecount="1"/>
+        <line num="2006" count="1" type="stmt"/>
+        <line num="2007" count="1" type="stmt"/>
+        <line num="2008" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="2009" count="1" type="stmt"/>
+        <line num="2010" count="1" type="stmt"/>
+        <line num="2014" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="2015" count="0" type="stmt"/>
+        <line num="2016" count="0" type="stmt"/>
+        <line num="2024" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="2025" count="0" type="stmt"/>
+        <line num="2029" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="2032" count="0" type="cond" truecount="0" falsecount="2"/>
+        <line num="2036" count="0" type="stmt"/>
+        <line num="2037" count="0" type="stmt"/>
+        <line num="2038" count="0" type="stmt"/>
+        <line num="2039" count="0" type="stmt"/>
+        <line num="2040" count="0" type="stmt"/>
+        <line num="2045" count="0" type="stmt"/>
+        <line num="2046" count="0" type="stmt"/>
+        <line num="2048" count="0" type="stmt"/>
+        <line num="2049" count="0" type="stmt"/>
+        <line num="2055" count="3" type="cond" truecount="2" falsecount="0"/>
+        <line num="2056" count="2" type="stmt"/>
+        <line num="2057" count="2" type="stmt"/>
+        <line num="2058" count="2" type="stmt"/>
+        <line num="2059" count="2" type="stmt"/>
+        <line num="2060" count="2" type="stmt"/>
+        <line num="2061" count="6" type="stmt"/>
+        <line num="2063" count="6" type="stmt"/>
+        <line num="2064" count="6" type="stmt"/>
+        <line num="2065" count="6" type="stmt"/>
+        <line num="2069" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="2074" count="2" type="stmt"/>
+        <line num="2075" count="2" type="stmt"/>
+        <line num="2076" count="2" type="stmt"/>
+        <line num="2081" count="4" type="cond" truecount="2" falsecount="0"/>
+        <line num="2089" count="2" type="stmt"/>
+        <line num="2092" count="2" type="cond" truecount="1" falsecount="1"/>
+        <line num="2097" count="2" type="stmt"/>
+        <line num="2098" count="2" type="stmt"/>
+        <line num="2099" count="2" type="stmt"/>
+        <line num="2103" count="6" type="cond" truecount="2" falsecount="0"/>
+        <line num="2104" count="2" type="stmt"/>
+        <line num="2106" count="4" type="stmt"/>
+        <line num="2113" count="1" type="stmt"/>
+        <line num="2114" count="1" type="cond" truecount="1" falsecount="1"/>
+        <line num="2115" count="1" type="stmt"/>
+        <line num="2116" count="1" type="stmt"/>
+        <line num="2117" count="1" type="stmt"/>
+        <line num="2121" count="4" type="stmt"/>
+        <line num="2131" count="4" type="stmt"/>
+        <line num="2144" count="0" type="stmt"/>
+      </file>
+      <file name="SelectionDirection.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/controllers/SelectionDirection.js">
+        <metrics statements="1" coveredstatements="1" conditionals="0" coveredconditionals="0" methods="0" coveredmethods="0"/>
+        <line num="7" count="3" type="stmt"/>
+      </file>
+      <file name="StyleDeclaration.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/controllers/StyleDeclaration.js">
+        <metrics statements="48" coveredstatements="34" conditionals="40" coveredconditionals="30" methods="16" coveredmethods="10"/>
+        <line num="2" count="13" type="stmt"/>
+        <line num="3" count="13" type="stmt"/>
+        <line num="5" count="13" type="stmt"/>
+        <line num="8" count="63" type="stmt"/>
+        <line num="9" count="63" type="stmt"/>
+        <line num="12" count="63" type="stmt"/>
+        <line num="13" count="63" type="cond" truecount="1" falsecount="1"/>
+        <line num="14" count="63" type="cond" truecount="1" falsecount="1"/>
+        <line num="18" count="73" type="stmt"/>
+        <line num="21" count="0" type="stmt"/>
+        <line num="25" count="0" type="stmt"/>
+        <line num="29" count="0" type="stmt"/>
+        <line num="33" count="3" type="stmt"/>
+        <line num="37" count="220" type="cond" truecount="2" falsecount="0"/>
+        <line num="41" count="3" type="stmt"/>
+        <line num="42" count="3" type="cond" truecount="1" falsecount="1"/>
+        <line num="46" count="217" type="stmt"/>
+        <line num="47" count="217" type="cond" truecount="1" falsecount="1"/>
+        <line num="51" count="2" type="stmt"/>
+        <line num="55" count="1" type="stmt"/>
+        <line num="56" count="1" type="stmt"/>
+        <line num="57" count="1" type="stmt"/>
+        <line num="61" count="50" type="stmt"/>
+        <line num="66" count="16" type="cond" truecount="4" falsecount="0"/>
+        <line num="67" count="2" type="stmt"/>
+        <line num="68" count="14" type="cond" truecount="2" falsecount="2"/>
+        <line num="69" count="0" type="stmt"/>
+        <line num="70" count="14" type="cond" truecount="3" falsecount="1"/>
+        <line num="71" count="0" type="stmt"/>
+        <line num="73" count="14" type="stmt"/>
+        <line num="77" count="16" type="stmt"/>
+        <line num="78" count="16" type="cond" truecount="2" falsecount="0"/>
+        <line num="79" count="9" type="stmt"/>
+        <line num="80" count="7" type="cond" truecount="1" falsecount="1"/>
+        <line num="84" count="0" type="stmt"/>
+        <line num="85" count="7" type="cond" truecount="3" falsecount="1"/>
+        <line num="86" count="0" type="stmt"/>
+        <line num="87" count="7" type="cond" truecount="4" falsecount="0"/>
+        <line num="88" count="1" type="stmt"/>
+        <line num="89" count="6" type="cond" truecount="1" falsecount="1"/>
+        <line num="90" count="6" type="stmt"/>
+        <line num="95" count="0" type="stmt"/>
+        <line num="96" count="0" type="stmt"/>
+        <line num="97" count="0" type="stmt"/>
+        <line num="98" count="0" type="stmt"/>
+        <line num="99" count="0" type="stmt"/>
+        <line num="104" count="0" type="stmt"/>
+        <line num="105" count="0" type="stmt"/>
+      </file>
+    </package>
+    <package name="editor.layout">
+      <metrics statements="1" coveredstatements="1" conditionals="0" coveredconditionals="0" methods="0" coveredmethods="0"/>
+      <file name="LayoutType.js" path="/home/penpot/penpot/frontend/text-editor/src/editor/layout/LayoutType.js">
+        <metrics statements="1" coveredstatements="1" conditionals="0" coveredconditionals="0" methods="0" coveredmethods="0"/>
+        <line num="14" count="3" type="stmt"/>
+      </file>
+    </package>
+    <package name="test">
+      <metrics statements="29" coveredstatements="29" conditionals="5" coveredconditionals="5" methods="12" coveredmethods="12"/>
+      <file name="TextEditorMock.js" path="/home/penpot/penpot/frontend/text-editor/src/test/TextEditorMock.js">
+        <metrics statements="29" coveredstatements="29" conditionals="5" coveredconditionals="5" methods="12" coveredmethods="12"/>
+        <line num="19" count="60" type="stmt"/>
+        <line num="20" count="60" type="stmt"/>
+        <line num="21" count="60" type="stmt"/>
+        <line num="34" count="60" type="stmt"/>
+        <line num="35" count="60" type="stmt"/>
+        <line num="45" count="60" type="stmt"/>
+        <line num="46" count="60" type="stmt"/>
+        <line num="49" count="60" type="stmt"/>
+        <line num="56" count="60" type="stmt"/>
+        <line num="66" count="39" type="stmt"/>
+        <line num="67" count="39" type="stmt"/>
+        <line num="76" count="2" type="stmt"/>
+        <line num="79" count="2" type="stmt"/>
+        <line num="92" count="31" type="stmt"/>
+        <line num="110" count="1" type="stmt"/>
+        <line num="122" count="38" type="stmt"/>
+        <line num="123" count="19" type="stmt"/>
+        <line num="126" count="60" type="stmt"/>
+        <line num="127" count="60" type="stmt"/>
+        <line num="128" count="60" type="stmt"/>
+        <line num="137" count="60" type="stmt"/>
+        <line num="138" count="60" type="stmt"/>
+        <line num="139" count="60" type="stmt"/>
+        <line num="140" count="60" type="stmt"/>
+        <line num="141" count="60" type="stmt"/>
+        <line num="142" count="60" type="stmt"/>
+        <line num="146" count="10609" type="stmt"/>
+        <line num="150" count="449" type="stmt"/>
+        <line num="154" count="2" type="stmt"/>
+      </file>
+    </package>
+  </project>
+</coverage>

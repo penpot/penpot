@@ -3485,6 +3485,30 @@
                changes
                (map (d/getf objects) (:shapes obj)))))))
 
+(defn advance-copied-objects
+  "The clipboard's `objects` (`selected` and their children, copied from
+   `page` of `file`) with the copies nested in other copies advanced: each
+   copy head that the copy takes out of `n` copy levels, and its children,
+   get the shape ref `n` levels up the ref chain and the touched groups of
+   the chain they skip, so they keep the values the skipped mains gave them.
+   The head becomes a root copy, which cannot carry a swap slot, so only the
+   head loses the inherited slots; nested sub-heads keep them so they still
+   pair with the children of the new near main."
+  [file page libraries objects selected]
+  (let [container    (ctn/make-container page :page)
+        advance-copy (fn [objects shape]
+                       (if (and (ctk/instance-head? shape) (not (ctk/main-instance? shape)))
+                         (reduce-kv (fn [objects id refs]
+                                      (update objects id merge refs))
+                                    objects
+                                    (ctf/get-advanced-refs file container libraries (:id shape)
+                                                           (ctn/get-nesting-level-delta (:objects page) shape uuid/zero)
+                                                           shape))
+                         objects))]
+    (reduce advance-copy
+            objects
+            (mapcat #(ctn/get-child-heads objects %) selected))))
+
 (defn generate-duplicate-changes
   "Prepare objects to duplicate: generate new id, give them unique names,
   move to the desired position, and recalculate parents and frames as needed."

@@ -24,7 +24,6 @@
    [app.common.transit :as t]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
-   [app.common.types.file :as ctf]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctl]
@@ -68,30 +67,11 @@
    [potok.v2.core :as ptk]
    [promesa.core :as p]))
 
-(defn- advance-copy
-  "Advance the refs of the copy and its children. The head becomes a root
-   copy, which cannot carry a swap slot, so only the head loses the inherited
-   slots. Nested sub-heads keep them so they still pair with the children of
-   the new near main."
-  [file libraries page objects shape]
-  (if (and (ctk/instance-head? shape) (not (ctk/main-instance? shape)))
-    (reduce-kv (fn [objects id refs]
-                 (update objects id merge refs))
-               objects
-               (ctf/get-advanced-refs file (ctn/make-container page :page) libraries (:id shape)
-                                      (ctn/get-nesting-level-delta (:objects page) shape uuid/zero)
-                                      shape))
-    objects))
-
 (defn advance-copies
   "When copying an instance that is nested inside another one, we need to
    advance the shape refs to one or more levels of remote mains."
   [file libraries page selected data]
-  (let [heads (mapcat #(ctn/get-child-heads (:objects data) %) selected)]
-    (update data :objects
-            #(reduce (partial advance-copy file libraries page)
-                     %
-                     heads))))
+  (update data :objects #(cll/advance-copied-objects file page libraries % selected)))
 
 (defn copy-selected
   []
