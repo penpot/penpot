@@ -1223,34 +1223,33 @@
   Return a list of errors or `nil`"
   ([file libraries]
    (validate-file file libraries nil))
-  ([{:keys [data features] :as file} libraries options]
-   (when (contains? features "components/v2")
-     (binding [*errors* (volatile! [])
-               *checked-variant-component-ids* (volatile! #{})
-               *reported-pending-components* (volatile! #{})
-               *validate-touched* (boolean (:validate-touched options))]
+  ([{:keys [data] :as file} libraries options]
+   (binding [*errors* (volatile! [])
+             *checked-variant-component-ids* (volatile! #{})
+             *reported-pending-components* (volatile! #{})
+             *validate-touched* (boolean (:validate-touched options))]
 
-       ;; `reduce-kv` is used throughout this function (and `validate-file-affected`)
-       ;; instead of `(run! f (vals m))` or `(doseq [[k v] m])` because persistent
-       ;; maps implement `IKVReduce`, which drives iteration internally without
-       ;; first materialising an intermediate sequence of key-value pairs.
-       (reduce-kv
-        (fn [_ _ page]
-          (when (some? page)
-            (check-page file page libraries)))
-        nil
-        (:pages-index data))
+     ;; `reduce-kv` is used throughout this function (and `validate-file-affected`)
+     ;; instead of `(run! f (vals m))` or `(doseq [[k v] m])` because persistent
+     ;; maps implement `IKVReduce`, which drives iteration internally without
+     ;; first materialising an intermediate sequence of key-value pairs.
+     (reduce-kv
+      (fn [_ _ page]
+        (when (some? page)
+          (check-page file page libraries)))
+      nil
+      (:pages-index data))
 
-       (reduce-kv
-        (fn [_ _ component]
-          (check-component component file)
-          (check-objects-only-variant-boards component file))
-        nil
-        (:components data))
+     (reduce-kv
+      (fn [_ _ component]
+        (check-component component file)
+        (check-objects-only-variant-boards component file))
+      nil
+      (:components data))
 
-       (check-tokens file)
+     (check-tokens file)
 
-       (-> *errors* deref not-empty)))))
+     (-> *errors* deref not-empty))))
 
 (defn- get-shape-context
   "Context for `check-shape` when validation starts at the shape with
@@ -1352,32 +1351,30 @@
   "Validate only the pages and components touched by `changes`.
 
   Unlike `validate-file`, this does not check for a missing tokens-status.
-  Both validations run only for files with the components/v2 feature.
 
   Returns a list of errors or `nil`."
-  [{:keys [data features] :as file} libraries changes]
-  (when (contains? features "components/v2")
-    (let [{:keys [page-ids component-ids]} (extract-affected-ids changes)]
-      (binding [*errors* (volatile! [])
-                *checked-variant-component-ids* (volatile! #{})
-                *reported-pending-components* (volatile! #{})]
+  [{:keys [data] :as file} libraries changes]
+  (let [{:keys [page-ids component-ids]} (extract-affected-ids changes)]
+    (binding [*errors* (volatile! [])
+              *checked-variant-component-ids* (volatile! #{})
+              *reported-pending-components* (volatile! #{})]
 
-        (reduce-kv
-         (fn [_ page-id page]
-           (when (and (some? page) (contains? page-ids page-id))
-             (check-page file page libraries)))
-         nil
-         (:pages-index data))
+      (reduce-kv
+       (fn [_ page-id page]
+         (when (and (some? page) (contains? page-ids page-id))
+           (check-page file page libraries)))
+       nil
+       (:pages-index data))
 
-        (reduce-kv
-         (fn [_ id component]
-           (when (contains? component-ids id)
-             (check-component component file)
-             (check-objects-only-variant-boards component file)))
-         nil
-         (:components data))
+      (reduce-kv
+       (fn [_ id component]
+         (when (contains? component-ids id)
+           (check-component component file)
+           (check-objects-only-variant-boards component file)))
+       nil
+       (:components data))
 
-        (-> *errors* deref not-empty)))))
+      (-> *errors* deref not-empty))))
 
 (defn validate-file-affected!
   "Like `validate-file-affected` but raises on the first non-empty
