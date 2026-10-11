@@ -579,6 +579,7 @@
                              (assoc :name name))
                            (assoc :project-id project-id)
                            (dissoc :thumbnails)
+                           (bfc/check-components-v2)
                            (bfl/clean-page-flows recover-legacy?))
                   file (bfc/process-file system file)]
 
