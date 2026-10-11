@@ -2213,6 +2213,7 @@
                                       :referer (or (get manifest :referer) (get manifest :refer))}))
                    (dissoc :options)
                    (dissoc :tokens-source)
+                   (bfc/check-components-v2)
                    (bfl/clean-page-flows recover-legacy?))
           file  (bfc/process-file cfg file)
           file  (ctf/check-file file)]
