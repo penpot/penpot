@@ -1855,10 +1855,6 @@ msgstr "Seems that this is not a valid image."
 msgid "errors.member-is-muted"
 msgstr "The profile you inviting has emails muted (spam reports or high bounces)."
 
-#: src/app/main/errors.cljs:991
-msgid "errors.migration-in-progress"
-msgstr "Migration in progress"
-
 #: src/app/main/ui/static.cljs:392
 msgid "errors.module-load.desc-message"
 msgstr "Check your internet connection and any browser extension, proxy or antivirus that may block scripts, then reload the page."
