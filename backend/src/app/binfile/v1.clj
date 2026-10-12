@@ -486,6 +486,7 @@
                     (read-section options))))
               [:v1/metadata :v1/files :v1/rels :v1/sobjects])
 
+        (bfc/convert-deferred-swaps! cfg)
         (bfm/apply-pending-migrations! cfg)
 
         ;; Knowing that the ids of the created files are in index,
@@ -581,7 +582,7 @@
                            (dissoc :thumbnails)
                            (bfc/check-components-v2)
                            (bfl/clean-page-flows recover-legacy?))
-                  file (bfc/process-file system file)]
+                  file (bfc/process-imported-file system file)]
 
               ;; All features that are enabled and requires explicit migration
               ;; are added to the state for a posterior migration step.
