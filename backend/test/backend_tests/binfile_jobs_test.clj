@@ -25,7 +25,11 @@
    [clojure.java.io :as jio]
    [clojure.test :as t]
    [datoteka.fs :as fs]
-   [datoteka.io :as io]))
+   [datoteka.io :as io])
+  (:import
+   java.util.zip.ZipEntry
+   java.util.zip.ZipFile
+   java.util.zip.ZipOutputStream))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -37,6 +41,24 @@
 (defn- fixture-path
   []
   (-> fixture io/resource jio/file))
+
+(defn- fixture-with-entries
+  ([entries] (fixture-with-entries entries (constantly false)))
+  ([entries skip?]
+   (let [output (tmp/tempfile :suffix ".zip")]
+     (with-open [input (ZipFile. (fixture-path))
+                 out   (ZipOutputStream. (io/output-stream output))]
+       (doseq [entry (enumeration-seq (.entries input))
+               :when (not (skip? (.getName entry)))]
+         (.putNextEntry out (ZipEntry. (.getName entry)))
+         (with-open [stream (.getInputStream input entry)]
+           (jio/copy stream out))
+         (.closeEntry out))
+       (doseq [[path content] entries]
+         (.putNextEntry out (ZipEntry. path))
+         (.write out ^bytes content)
+         (.closeEntry out)))
+     output)))
 
 (defn- import-fixture!
   "A file in the default project of the profile, imported from the
@@ -382,6 +404,165 @@
         (t/is (= :job-interrupted (:code (ex-data raised))))
         (t/is (= [:before] @steps)
               "the core stopped at its next tap, the step after never ran")))))
+
+(t/deftest cancelling-during-the-v3-prescan-stops-before-storage-writes
+  (let [profile (th/create-profile* 1)
+        team    (teams/get-team th/*system*
+                                :profile-id (:id profile)
+                                :project-id (:default-project-id profile))
+        job-id  (th/create-job* :import-binfile {:profile-id (:id profile)})
+        context (job-context job-id)
+        reports (atom [])
+        before  (count (th/db-exec! ["SELECT id FROM storage_object"]))
+        cause   (ex-info "interrupted" {:type :interrupt :code :job-interrupted})
+        raised  (with-redefs [jobs/heartbeat
+                              (fn [_cfg & {:as options}]
+                                (swap! reports conj (:progress options))
+                                (when (= 2 (count @reports))
+                                  (throw cause))
+                                1)]
+                  (try
+                    (run-import! (job-cfg) context
+                                 {:profile-id (:id profile)
+                                  :project-id (:default-project-id profile)
+                                  :team team
+                                  :name "interrupted"
+                                  :input (fixture-path)
+                                  :version 3})
+                    nil
+                    (catch Throwable error error)))]
+    (t/is (= :job-interrupted (:code (ex-data raised))))
+    (t/is (= [{:stage :manifest} {:stage :manifest}] @reports))
+    (t/is (= before (count (th/db-exec! ["SELECT id FROM storage_object"]))))
+    (t/is (empty? (th/db-query :file {:project-id (:default-project-id profile)})))
+    (t/is (empty? (th/db-exec! ["SELECT id FROM file_media_object"])))
+    (t/is (empty? (th/db-exec! ["SELECT file_id FROM file_tagged_object_thumbnail"])))))
+
+(t/deftest v3-storage-progress-counts-only-referenced-entries
+  (let [profile (th/create-profile* 1)
+        team    (teams/get-team th/*system*
+                                :profile-id (:id profile)
+                                :project-id (:default-project-id profile))
+        job-id  (th/create-job* :import-binfile {:profile-id (:id profile)})
+        reports (atom [])]
+    (with-redefs [jobs/heartbeat (fn [_cfg & {:as options}]
+                                   (swap! reports conj (:progress options))
+                                   1)]
+      (run-import! (job-cfg) (job-context job-id)
+                   {:profile-id (:id profile)
+                    :project-id (:default-project-id profile)
+                    :team team
+                    :name "imported"
+                    :input (fixture-with-entries
+                            {(str "objects/" (uuid/next) ".json")
+                             (.getBytes "{}" "UTF-8")})
+                    :version 3}))
+    (let [counters (->> @reports
+                        (filter #(= :storage-objects (:stage %)))
+                        (mapv #(get-in % [:counters :storage-objects])))
+          total    (count counters)]
+      (t/is (pos? total))
+      (t/is (< total 10))
+      (t/is (= (mapv (fn [n] {:current n :total total}) (range 1 (inc total)))
+               counters)))))
+
+(t/deftest v3-ignores-invalid-metadata-of-a-foreign-file
+  (let [profile (th/create-profile* 1)
+        file-id (uuid/next)
+        entry   (str "files/" file-id "/media/" (uuid/next) ".json")
+        input   (fixture-with-entries {entry (.getBytes "{}" "UTF-8")})
+        result  (v3/import-files! (-> th/*system*
+                                      (assoc ::bfc/project-id (:default-project-id profile))
+                                      (assoc ::bfc/profile-id (:id profile))
+                                      (assoc ::bfc/team-id (:default-team-id profile))
+                                      (assoc ::bfc/input input)))]
+    (t/is (= 1 (count (:file-ids result))))))
+
+(t/deftest v3-does-not-persist-objects-referenced-only-by-a-foreign-file
+  (let [profile   (th/create-profile* 1)
+        file-id   (uuid/next)
+        page-id   (uuid/next)
+        frame-id  (uuid/next)
+        object-id (uuid/next)
+        content   (.getBytes (str "unique-image-content-" (uuid/next)) "UTF-8")
+        hash      (sto/calculate-hash (sto/content content))
+        thumb     (format "{\"fileId\":\"%s\",\"pageId\":\"%s\",\"frameId\":\"%s\",\"tag\":\"frame\",\"mediaId\":\"%s\"}"
+                          file-id page-id frame-id object-id)
+        metadata  (format "{\"id\":\"%s\",\"size\":%d,\"contentType\":\"image/png\",\"bucket\":\"file-object-thumbnail\",\"hash\":\"%s\"}"
+                          object-id (alength content) hash)
+        input     (fixture-with-entries
+                   {(str "files/" file-id "/thumbnails/frame/" page-id "/" frame-id ".json")
+                    (.getBytes thumb "UTF-8")
+                    (str "objects/" object-id ".json") (.getBytes metadata "UTF-8")
+                    (str "objects/" object-id ".png") content})
+        result    (v3/import-files! (-> th/*system*
+                                        (assoc ::bfc/project-id (:default-project-id profile))
+                                        (assoc ::bfc/profile-id (:id profile))
+                                        (assoc ::bfc/team-id (:default-team-id profile))
+                                        (assoc ::bfc/input input)))]
+    (t/is (= 1 (count (:file-ids result))))
+    (t/is (empty? (th/db-exec! ["SELECT id FROM storage_object WHERE metadata->>'hash' = ? OR metadata->>'~:hash' = ?"
+                                hash hash])))))
+
+(t/deftest v3-prescan-charges-the-text-budget-only-once
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (first (:files (v3/get-manifest th/*system* (fixture-path)))))
+        media-id  (uuid/next)
+        object-id (uuid/next)
+        foreign   (str "files/" (uuid/next) "/media/" (uuid/next) ".json")
+        content   (.getBytes (str "budget-media-" (uuid/next)) "UTF-8")
+        hash      (sto/calculate-hash (sto/content content))
+        media     (format "{\"id\":\"%s\",\"name\":\"budget-media\",\"width\":100,\"height\":100,\"mtype\":\"image/png\",\"isLocal\":true,\"mediaId\":\"%s\"}"
+                          media-id object-id)
+        metadata  (format "{\"id\":\"%s\",\"size\":%d,\"contentType\":\"image/png\",\"bucket\":\"file-media-object\",\"hash\":\"%s\"}"
+                          object-id (alength content) hash)
+        input     (fixture-with-entries
+                   {(str "files/" file-id "/media/" media-id ".json") (.getBytes media "UTF-8")
+                    (str "objects/" object-id ".json") (.getBytes metadata "UTF-8")
+                    (str "objects/" object-id ".png") content
+                    foreign (.getBytes "{}" "UTF-8")})
+        budget    (with-open [zip (ZipFile. (jio/file input))]
+                    (->> (enumeration-seq (.entries zip))
+                         (filter #(let [name (.getName ^ZipEntry %)]
+                                    (and (.endsWith ^String name ".json")
+                                         (not= name foreign))))
+                         (map #(.getSize ^ZipEntry %))
+                         (reduce +)))
+        cfg       (-> th/*system*
+                      (assoc ::bfc/project-id (:default-project-id profile))
+                      (assoc ::bfc/profile-id (:id profile))
+                      (assoc ::bfc/team-id (:default-team-id profile))
+                      (assoc ::bfc/input input))
+        result    (v3/import-files! (assoc cfg ::bfc/import-max-text-total-size budget))
+        new-id    (first (:file-ids result))
+        error     (try
+                    (v3/import-files! (assoc cfg ::bfc/import-max-text-total-size (dec budget)))
+                    nil
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= 1 (count (:file-ids result))))
+    (t/is (= ["budget-media"] (mapv :name (th/db-query :file-media-object {:file-id new-id}))))
+    (t/is (seq (th/db-query :file-tagged-object-thumbnail {:file-id new-id})))
+    (t/is (= :max-file-size-reached (:code error)))))
+
+(t/deftest v3-with-no-references-emits-no-storage-counter
+  (let [profile (th/create-profile* 1)
+        team    (teams/get-team th/*system*
+                                :profile-id (:id profile)
+                                :project-id (:default-project-id profile))
+        job-id  (th/create-job* :import-binfile {:profile-id (:id profile)})
+        reports (atom [])
+        input   (fixture-with-entries {} #(.contains ^String % "/thumbnails/"))]
+    (with-redefs [jobs/heartbeat (fn [_cfg & {:as options}]
+                                   (swap! reports conj (:progress options))
+                                   1)]
+      (run-import! (job-cfg) (job-context job-id)
+                   {:profile-id (:id profile)
+                    :project-id (:default-project-id profile)
+                    :team team
+                    :name "imported"
+                    :input input
+                    :version 3}))
+    (t/is (not-any? #(= :storage-objects (:stage %)) @reports))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; JOB-DEFS

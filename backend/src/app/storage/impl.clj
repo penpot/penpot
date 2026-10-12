@@ -90,6 +90,14 @@
             :code :invalid-storage-backend
             :context cfg))
 
+(defmulti readable-object? (fn [cfg _] (::sto/type cfg)))
+
+(defmethod readable-object? :default
+  [cfg _]
+  (ex/raise :type :internal
+            :code :invalid-storage-backend
+            :context cfg))
+
 ;; --- HELPERS
 
 (defn uuid->hex
@@ -243,4 +251,3 @@
 (defn content?
   [v]
   (satisfies? IContentObject v))
-

@@ -20,8 +20,11 @@
    java.io.InputStream
    java.io.OutputStream
    java.nio.file.AtomicMoveNotSupportedException
+   java.nio.file.attribute.BasicFileAttributes
    java.nio.file.CopyOption
    java.nio.file.Files
+   java.nio.file.LinkOption
+   java.nio.file.NoSuchFileException
    java.nio.file.Path
    java.nio.file.StandardCopyOption))
 
@@ -106,6 +109,20 @@
         ^Path full (fs/normalize (fs/join base path))]
     (fs/exists? full)))
 
+(defmethod impl/readable-object? :fs
+  [backend {:keys [id]}]
+  (assert (valid-backend? backend) "expected a valid backend instance")
+  (let [^Path base (fs/path (::directory backend))
+        ^Path full (fs/normalize (fs/join base (fs/path (impl/id->path id))))
+        ^"[Ljava.nio.file.LinkOption;" options (make-array LinkOption 0)]
+    (try
+      (Files/readAttributes full BasicFileAttributes options)
+      true
+      (catch NoSuchFileException _
+        ;; A missing storage root is a backend failure, not a missing blob.
+        (Files/readAttributes base BasicFileAttributes options)
+        false))))
+
 (defmethod impl/get-object-data :fs
   [backend {:keys [id] :as object}]
   (assert (valid-backend? backend) "expected a valid backend instance")
@@ -152,4 +169,3 @@
                   (catch Throwable _
                     (conj fail-ids id)))))
             #{} ids)))
-
