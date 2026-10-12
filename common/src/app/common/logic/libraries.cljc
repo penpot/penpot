@@ -433,19 +433,12 @@
         (pcb/update-shapes [shape-id] #(do (log/trace :msg "  -> promote to root")
                                            (assoc % :component-root true)))
 
-        (some? (ctk/get-swap-slot shape))
-        ; First level subinstances of a detached component can't have swap-slot
-        (pcb/update-shapes [shape-id] #(do (log/trace :msg "  -> remove swap-slot")
-                                           (ctk/remove-swap-slot %)))
-
         (ctk/swapped? shape)
         ; A swapped head left with no copy around it is a copy of its own component
         (generate-rehead-swapped container libraries shape)
 
-        (and (nil? (ctk/get-swap-slot shape))
-             (not (ctk/swapped? shape)))
+        (not (ctk/swapped? shape))
         ; Near shape-ref of shape and children need to be advanced one level
-        ; (except if the head is already swapped)
         (generate-advance-nesting-level nil container libraries (:id shape)))
 
       ;; Otherwise, detach the shape and all children
@@ -500,22 +493,12 @@
   [changes file container libraries shape-id]
   (log/trace :msg "  -> advance-nesting-level")
   (let [detached-ids (atom #{})
-        ;; Nested heads swapped in this copy with a swap slot, and their
-        ;; descendants, already point to the swapped-in main, so they must not
-        ;; be advanced. Below a head swapped as an override group only the
-        ;; descendants stay, as they refer into the head's own component.
         unchanged-ids (swapped-descendant-ids (:objects container) shape-id)
-        children  (let [objects       (:objects container)
-                        swapped-head? #(let [shape (get objects %)]
-                                         (and (ctk/instance-head? shape)
-                                              (some? (ctk/get-swap-slot shape))))]
-                    (->> (cfh/get-children-ids objects shape-id {:ignore-children-fn swapped-head?})
-                         (cons shape-id)
-                         (map (d/getf objects))
-                         (remove #(contains? unchanged-ids (:id %)))))
-        skip-near (fn [changes shape]
-                    (shape-log :trace (:id shape) container
-                               :msg "     * advancing" :shape-id (:id shape))
+        children  (->> (cfh/get-children-with-self (:objects container) shape-id)  ;; TODO: this function should be refactored to be a recursive tree traversal.
+                       (remove #(contains? unchanged-ids (:id %))))
+        skip-near (fn [changes shape]                                         ;;       this way we could shake the tree more easily when detaching shapes
+                    (shape-log :trace (:id shape) container                   ;;       and perhaps even allow to recover nested instances that have been
+                               :msg "     * advancing" :shape-id (:id shape)) ;;       swapped and so we can access the main instance again.
                     (if (contains? @detached-ids (:id shape))
                       (do (log/trace :msg "       (detached)")
                           changes)
@@ -525,9 +508,9 @@
                           (pcb/update-shapes [(:id shape)] #(do (log/trace :msg (str "       (advanced to " (:shape-ref ref-shape) ")"))
                                                                 (assoc % :shape-ref (:shape-ref ref-shape))))
 
-                          ;; When advancing level, the normal touched groups (not swap slots) of the
-                          ;; ref-shape must be merged into the current shape, because they refer to
-                          ;; the new referenced shape.
+                          ;; When advancing level, the touched groups of the ref-shape must be
+                          ;; merged into the current shape, because they refer to the new
+                          ;; referenced shape.
                           (some? ref-shape)
                           (pcb/update-shapes
                            [(:id shape)]
@@ -536,15 +519,7 @@
                                 (log/trace :msg (str "       (ref touched: " (:touched ref-shape) ")"))
                                 (assoc % :touched
                                        (set/union (:touched shape)
-                                                  (inherited-touched shape (ctk/normal-touched-groups ref-shape))))))
-
-                          ;; Swap slot must also be copied if the current shape has not any,
-                          ;; except if this is the first level subcopy.
-                          (and (some? (ctk/get-swap-slot ref-shape))
-                               (nil? (ctk/get-swap-slot shape))
-                               (not= (:id shape) shape-id))
-                          (pcb/update-shapes [(:id shape)] #(do (log/trace :msg (str "       (got swap-slot " (ctk/get-swap-slot ref-shape) ")"))
-                                                                (ctk/set-swap-slot % (ctk/get-swap-slot ref-shape))))
+                                                  (inherited-touched shape (or (:touched ref-shape) #{}))))))
 
                           ;; If we can't get the ref-shape (e.g. it's in an external library not linked),
                           ;: we can't do a suitable advance. So it's better to detach the shape and all its
@@ -1202,9 +1177,6 @@
                             children-inst
                             children-main
                             container
-                            component-container
-                            file
-                            libraries
                             only-inst
                             only-main
                             both
@@ -1423,9 +1395,6 @@
                             children-inst
                             children-main
                             container
-                            component-container
-                            file
-                            libraries
                             only-inst
                             only-main
                             both
@@ -1455,14 +1424,12 @@
   a swapped child pairs that way too, and takes `swapped-cb` in a normal sync,
   `both-cb` in a reset, and does not pair in an inverse sync, so the main
   child it replaces is removed and the swapped child is added in its place."
-  [changes shape-inst children-inst children-main container-inst container-main file libraries only-inst-cb only-main-cb both-cb swapped-cb moved-cb inverse? reset?]
+  [changes shape-inst children-inst children-main container-inst only-inst-cb only-main-cb both-cb swapped-cb moved-cb inverse? reset?]
   (shape-log :trace (:id shape-inst) container-inst :msg "Compare children")
   (let [pair?
         (fn [child-main child-inst]
-          (or (and (ctk/is-main-of? child-main child-inst)
-                   (not (and inverse? (ctk/swapped? child-inst))))
-              (and (ctf/match-swap-slot? child-main child-inst container-inst container-main file libraries)
-                   (not reset?))))
+          (and (ctk/is-main-of? child-main child-inst)
+               (not (and inverse? (ctk/swapped? child-inst)))))
 
         synced-pair?
         (fn [child-main child-inst]
@@ -2868,26 +2835,13 @@
       (pcb/update-shapes
        [shape-copy-id]
        (fn [shape-copy objects]
-         (let [component-page
-               (ctf/get-component-page main-container main-component)
-
-               component-swap-children
-               (->> shape-main
-                    :shapes
-                    (map #(get (:objects component-page) %))
-                    (filter #(some? (ctk/get-swap-slot %)))
-                    (group-by ctk/get-swap-slot))
-
-               ids-map
+         (let [ids-map
                (into {}
                      (comp
                       (map #(get objects %))
                       (keep
                        (fn [copy-shape]
-                         (let [main-shape
-                               (if (some? (ctk/get-swap-slot copy-shape))
-                                 (first (get component-swap-children (ctk/get-swap-slot copy-shape)))
-                                 (ctf/get-ref-shape main-container main-component copy-shape))]
+                         (let [main-shape (ctf/get-ref-shape main-container main-component copy-shape)]
                            [(:id main-shape) (:id copy-shape)]))))
                      (:shapes shape-copy))
 
@@ -3222,15 +3176,10 @@
   [changes objects shape file page libraries id-new-component
    index target-cell keep-props-values ignore-swapped?]
   (let [;; When we keep the touched properties, we can't delete the
-        ;; swapped children (we will keep them too). That includes the
-        ;; children swapped in an outer main, above the main of the shape
+        ;; swapped children (we will keep them too)
         ignore-swapped-fn
         (if ignore-swapped?
-          (let [outer-swaps (ctf/get-outer-swaps (ctn/make-container page :page) libraries shape)]
-            #(let [child (get objects %)]
-               (or (some? (ctk/get-swap-slot child))
-                   (ctk/swapped? child)
-                   (contains? outer-swaps %))))
+          #(ctk/swapped? (get objects %))
           (constantly false))
 
         ;; In the cases where the swapped shape was the first element of the masked group it would make the group to loose the
@@ -3265,37 +3214,14 @@
          (maybe-sync sync-typographies? done? #(generate-sync-file % file-id :typographies asset-id library-id libraries current-file-id early-return?))))))
 
 
-(defn generate-sync-head
-  [changes file-full libraries container id reset?]
-  (let [shape-inst (ctn/get-shape container id)
-        objects    (:objects container)
-        parent     (get objects (:parent-id shape-inst))
-        head       (ctn/get-component-shape objects parent)
-        changes
-        (-> changes
-            (pcb/with-container container)
-            (pcb/with-objects (:objects container))
-            (generate-sync-shape-direct file-full libraries container (:id head) reset?))]
-    changes))
-
 (defn generate-reset-component
+  "Reset the copy head to its near main. A swapped head turns back into the
+  component of the main shape it refers to, keeping its id."
   [changes file-full libraries container id]
-  (let [objects    (:objects container)
-        swap-slot  (-> (ctn/get-shape container id)
-                       (ctk/get-swap-slot))
-        changes
-        (-> changes
-            (pcb/with-container container)
-            (pcb/with-objects objects)
-            (generate-sync-shape-direct file-full libraries container id true))]
-
-    ;; If the shape has been swapped, the reset also have to undo the swap. As the
-    ;; shape has been reset and it's not touched now, by the sync above, if we
-    ;; do another reset of the parent, the shape will be reset as it is in the
-    ;; near main component.
-    (cond-> changes
-      (some? swap-slot)
-      (generate-sync-head file-full libraries container id true))))
+  (-> changes
+      (pcb/with-container container)
+      (pcb/with-objects (:objects container))
+      (generate-sync-shape-direct file-full libraries container id true)))
 
 (defn generate-duplicate-flows
   [changes shapes page ids-map]
@@ -3462,11 +3388,11 @@
 
 (defn generate-duplicate-shape-change
   ([changes objects page ids ids-map obj delta level-delta libraries library-data file-id]
-   (generate-duplicate-shape-change changes objects page ids ids-map obj delta level-delta libraries library-data file-id (:frame-id obj) (:parent-id obj) false false true nil))
+   (generate-duplicate-shape-change changes objects page ids ids-map obj delta level-delta libraries library-data file-id (:frame-id obj) (:parent-id obj) false false nil))
   ([changes objects page ids ids-map obj delta level-delta libraries library-data file-id variant-props]
-   (generate-duplicate-shape-change changes objects page ids ids-map obj delta level-delta libraries library-data file-id (:frame-id obj) (:parent-id obj) false false true variant-props))
+   (generate-duplicate-shape-change changes objects page ids ids-map obj delta level-delta libraries library-data file-id (:frame-id obj) (:parent-id obj) false false variant-props))
 
-  ([changes objects page ids ids-map obj delta level-delta libraries library-data file-id frame-id parent-id duplicating-component? child? remove-swap-slot? variant-props]
+  ([changes objects page ids ids-map obj delta level-delta libraries library-data file-id frame-id parent-id duplicating-component? child? variant-props]
    (cond
      (nil? obj)
      changes
@@ -3489,9 +3415,6 @@
                                       (ctk/instance-root? obj))
            duplicating-component? (or duplicating-component? (ctk/instance-head? obj))
            is-component-main?     (ctk/main-instance? obj)
-           subinstance-head?      (ctk/subinstance-head? obj)
-           instance-root?         (ctk/instance-root? obj)
-           parent-not-in-copy     (not (ctk/in-component-copy? parent))
 
            into-component?        (and duplicating-component?
                                        (ctn/in-any-component? objects parent))
@@ -3524,12 +3447,6 @@
                       :name name
                       :parent-id parent-id
                       :frame-id frame-id)
-
-               (cond-> (and (not instance-root?)
-                            subinstance-head?
-                            remove-swap-slot?
-                            parent-not-in-copy)
-                 (ctk/remove-swap-slot))
 
                (dissoc :shapes
                        :use-for-thumbnail)
@@ -3628,11 +3545,6 @@
                                                   new-id
                                                   duplicating-component?
                                                   true
-                                                  (and remove-swap-slot?
-                                                       ;; only remove swap slot of children when the current shape
-                                                       ;; is not a subinstance head nor a instance root
-                                                       (not subinstance-head?)
-                                                       (not instance-root?))
                                                   variant-props))
                changes
                (map (d/getf objects) (:shapes obj)))))))
@@ -3642,13 +3554,10 @@
    `page` of `file`) with the copies nested in other copies advanced: each
    copy head that the copy takes out of `n` copy levels, and its children,
    get the shape ref `n` levels up the ref chain and the touched groups of
-   the chain they skip, so they keep the values the skipped mains gave them.
-   The head becomes a root copy, which cannot carry a swap slot, so only the
-   head loses the inherited slots; nested sub-heads keep them so they still
-   pair with the children of the new near main."
+   the chain they skip, so they keep the values the skipped mains gave them."
   [file page libraries objects selected]
   (let [container     (ctn/make-container page :page)
-        advance-shape (fn [level-delta head-id objects shape]
+        advance-shape (fn [level-delta objects shape]
                         (let [new-shape-ref (ctf/advance-shape-ref file page libraries shape level-delta
                                                                    {:include-deleted? true})]
                           (cond-> objects
@@ -3660,17 +3569,14 @@
                                            (inherited-touched
                                             shape
                                             (ctf/get-touched-from-ref-chain-until-target-ref
-                                             container libraries shape new-shape-ref
-                                             :remove-slots? (= head-id (:id shape))))))))))
+                                             container libraries shape new-shape-ref))))))))
         detach-copy   (fn [objects shape]
                         (reduce #(update %1 %2 ctk/detach-shape)
                                 objects
                                 (cfh/get-children-ids-with-self objects (:id shape))))
         advance-copy  (fn [objects shape]
                         (if (and (ctk/instance-head? shape) (not (ctk/main-instance? shape)))
-                          (let [level-delta (if (nil? (ctk/get-swap-slot shape))
-                                              (ctn/get-nesting-level-delta (:objects page) shape uuid/zero)
-                                              0)]
+                          (let [level-delta (ctn/get-nesting-level-delta (:objects page) shape uuid/zero)]
                             (cond
                               (not (pos? level-delta))
                               objects
@@ -3683,7 +3589,7 @@
 
                               :else
                               (let [unchanged-ids (swapped-descendant-ids objects (:id shape))]
-                                (reduce (partial advance-shape level-delta (:id shape))
+                                (reduce (partial advance-shape level-delta)
                                         objects
                                         (->> (cfh/get-children-with-self objects (:id shape))
                                              (remove #(contains? unchanged-ids (:id %))))))))

@@ -229,7 +229,7 @@
   (let [;; ==== Setup
         ;; :copy-big-board [:name Big Board]                                 #--> :big-board
         ;;     :copy-h-board-with-ellipse [:name Board with ellipse]         @--> :h-board-with-ellipse
-        ;;         :copy-board-with-rectangle [:name Board with rectangle, :swap-slot-label :nested-h-ellipse] @--> :board-with-rectangle
+        ;;         :copy-board-with-rectangle [:name Board with rectangle] @--> :nested2-h-ellipse (swapped)
         ;;             :copy-nested-h-rectangle [:name Rectangle]            @--> :nested-h-rectangle
         ;;                 :copy-nested-rectangle [:name rectangle]          ---> :nested-rectangle
         file (-> (setup-file)
@@ -266,12 +266,13 @@
     ;; The first level copy becomes a root copy and advances one level.
     (t/is (ctk/instance-root? copy-h-board-with-ellipse))
     (t/is (= (:shape-ref copy-h-board-with-ellipse) (thi/id :board-with-ellipse)))
-    (t/is (nil? (ctk/get-swap-slot copy-h-board-with-ellipse)))
+    (t/is (not (ctk/swapped? copy-h-board-with-ellipse)))
 
-    ;; The nested copy swapped in the detached copy already points to the
-    ;; main of board-with-rectangle, so it and its children must not advance.
-    (t/is (= (:shape-ref copy-board-with-rectangle) (thi/id :board-with-rectangle)))
-    (t/is (= (ctk/get-swap-slot copy-board-with-rectangle) (thi/id :nested-h-ellipse)))
+    ;; The nested copy swapped in the detached copy advances by position and
+    ;; stays swapped. Its children follow the main of board-with-rectangle,
+    ;; so they must not advance.
+    (t/is (= (:shape-ref copy-board-with-rectangle) (thi/id :nested-h-ellipse)))
+    (t/is (ctk/swapped? copy-board-with-rectangle))
 
     (t/is (= (:shape-ref copy-nested-h-rectangle) (thi/id :nested-h-rectangle)))
     (t/is (= (:shape-ref copy-nested-rectangle) (thi/id :nested-rectangle)))))
@@ -286,7 +287,7 @@
         ;; :copy-huge-board [:name Huge Board]                               #--> :huge-board
         ;;     :copy-big-board [:name Big Board]                             @--> :big-board-in-huge
         ;;         :copy-h-board-with-ellipse [:name Board with ellipse]     @--> :h-board-in-huge
-        ;;             :copy-board-with-rectangle [:name Board with rectangle, :swap-slot-label :nested-h-ellipse] @--> :board-with-rectangle
+        ;;             :copy-board-with-rectangle [:name Board with rectangle] @--> :nested3-h-ellipse (swapped)
         ;;                 :copy-nested-h-rectangle [:name Rectangle]        @--> :nested-h-rectangle
         ;;                     :copy-nested-rectangle [:name rectangle]      ---> :nested-rectangle
         file (-> (setup-file)
@@ -333,15 +334,16 @@
     ;; The first level copy becomes a root copy and advances one level.
     (t/is (ctk/instance-root? copy-big-board))
     (t/is (= (:shape-ref copy-big-board) (thi/id :big-board)))
-    (t/is (nil? (ctk/get-swap-slot copy-big-board)))
+    (t/is (not (ctk/swapped? copy-big-board)))
 
     ;; The non-swapped nested copy under it advances one level too.
     (t/is (= (:shape-ref copy-h-board-with-ellipse) (thi/id :h-board-with-ellipse)))
 
-    ;; The nested copy swapped two levels down already points to the main
-    ;; of board-with-rectangle, so it and its children must not advance.
-    (t/is (= (:shape-ref copy-board-with-rectangle) (thi/id :board-with-rectangle)))
-    (t/is (= (ctk/get-swap-slot copy-board-with-rectangle) (thi/id :nested-h-ellipse)))
+    ;; The nested copy swapped two levels down advances by position and
+    ;; stays swapped. Its children follow the main of board-with-rectangle,
+    ;; so they must not advance.
+    (t/is (= (:shape-ref copy-board-with-rectangle) (thi/id :nested2-h-ellipse)))
+    (t/is (ctk/swapped? copy-board-with-rectangle))
 
     (t/is (= (:shape-ref copy-nested-h-rectangle) (thi/id :nested-h-rectangle)))
     (t/is (= (:shape-ref copy-nested-rectangle) (thi/id :nested-rectangle)))))
