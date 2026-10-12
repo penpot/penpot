@@ -95,8 +95,8 @@
    [frontend-tests.helpers.async-test]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.logic.bool-move-test]
-   [frontend-tests.logic.comp-remove-swap-slots-test]
    [frontend-tests.logic.comp-watcher-test]
+   [frontend-tests.logic.comp-move-swapped-copies-test]
    [frontend-tests.logic.components-and-tokens]
    [frontend-tests.logic.copy-paste-typography-test]
    [frontend-tests.logic.copying-and-duplicating-test]
@@ -430,8 +430,8 @@
    'frontend-tests.helpers-shapes-test
    'frontend-tests.helpers.async-test
    'frontend-tests.logic.bool-move-test
-   'frontend-tests.logic.comp-remove-swap-slots-test
    'frontend-tests.logic.comp-watcher-test
+   'frontend-tests.logic.comp-move-swapped-copies-test
    'frontend-tests.logic.components-and-tokens
    'frontend-tests.logic.copy-paste-typography-test
    'frontend-tests.logic.copying-and-duplicating-test
