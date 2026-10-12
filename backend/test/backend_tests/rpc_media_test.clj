@@ -569,10 +569,10 @@
         release    (promise)
         get-bytes  sto/get-object-bytes]
     (t/is (nil? (:error uploaded)))
-    (with-redefs [sto/get-object-bytes (fn [storage object]
+    (with-redefs [sto/get-object-bytes (fn [storage object & args]
                                          (deliver entered true)
                                          @release
-                                         (get-bytes storage object))]
+                                         (apply get-bytes storage object args))]
       (let [worker (future (db/tx-run! cfg media-cmd/assemble-chunks (:id prof) session-id))]
         (try
           (t/is (= true (deref entered 10000 :timeout)))
