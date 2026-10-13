@@ -59,6 +59,7 @@
    [frontend-tests.data.workspace-libraries-change-test]
    [frontend-tests.data.workspace-libraries-link-test]
    [frontend-tests.data.workspace-libraries-load-test]
+   [frontend-tests.data.workspace-font-variants-test]
    [frontend-tests.data.workspace-libraries-sync-test]
    [frontend-tests.data.workspace-libraries-test]
    [frontend-tests.data.workspace-library-colors-test]
@@ -404,6 +405,7 @@
    'frontend-tests.data.workspace-libraries-change-test
    'frontend-tests.data.workspace-libraries-link-test
    'frontend-tests.data.workspace-libraries-load-test
+   'frontend-tests.data.workspace-font-variants-test
    'frontend-tests.data.workspace-libraries-sync-test
    'frontend-tests.data.workspace-libraries-test
    'frontend-tests.data.workspace-library-colors-test
