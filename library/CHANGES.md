@@ -7,6 +7,9 @@
 - Validate shapes when they are created. Strokes require exactly one color source; use `strokeCapStart` and `strokeCapEnd` instead of `strokeCapRound`.
 - Reject duplicate shape IDs on a page and the reserved root ID before changing builder state.
 - Reject exports when a page object key is not a UUID or does not match the shape ID.
+- Generate files with the features and migrations of the Penpot version
+  the library is built with, instead of a fixed set from Penpot 2.7. The
+  files need that Penpot version or a later one to open.
 
 ## 1.4.0
 
