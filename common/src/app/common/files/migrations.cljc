@@ -2531,6 +2531,14 @@
                     {})]
     (cfcp/convert-swap-slots data libraries)))
 
+(defmethod migrate-data "0042-recompute-text-overrides"
+  [data _]
+  (some-> cfeat/*new* (swap! conj "components/text-overrides"))
+  (let [libraries (if (:libs data)
+                    (deref (:libs data))
+                    {})]
+    (cfcp/convert-text-overrides data libraries)))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2627,4 +2635,5 @@
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
          "0040-repair-collapsed-layout-children"
-         "0041-convert-swap-slots-to-swap-groups"]))
+         "0041-convert-swap-slots-to-swap-groups"
+         "0042-recompute-text-overrides"]))
