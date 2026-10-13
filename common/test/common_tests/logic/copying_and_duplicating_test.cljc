@@ -8,7 +8,7 @@
   (:require
    [app.common.files.changes-builder :as pcb]
    [app.common.geom.point :as gpt]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.duplicate :as cld]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
@@ -153,7 +153,7 @@
                           {:id flow-id
                            :name "Flow 1"
                            :starting-frame (:id frame)})
-        changes (cll/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
+        changes (cld/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
     (t/is (empty? (:redo-changes changes)))
     (t/is (empty? (:undo-changes changes)))))
 
@@ -179,14 +179,14 @@
   (let [page    (thf/current-page file)
         shape   (ths/get-shape file shape-tag)
         changes (-> (pcb/empty-changes nil)
-                    (cll/generate-duplicate-changes (:objects page)
+                    (cld/generate-duplicate-changes (:objects page)
                                                     page
                                                     #{(:id shape)}
                                                     delta
                                                     {(:id file) file}
                                                     (:data file)
                                                     (:id file))
-                    (cll/generate-duplicate-changes-update-indices (:objects page)
+                    (cld/generate-duplicate-changes-update-indices (:objects page)
                                                                    #{(:id shape)}))]
     (thf/apply-changes file changes :validate? true)))
 
