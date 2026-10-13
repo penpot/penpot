@@ -7,7 +7,7 @@
 (ns common-tests.logic.copying-and-duplicating-test
   (:require
    [app.common.files.changes-builder :as pcb]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.duplicate :as cld]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
@@ -152,6 +152,6 @@
                           {:id flow-id
                            :name "Flow 1"
                            :starting-frame (:id frame)})
-        changes (cll/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
+        changes (cld/generate-duplicate-flows (pcb/empty-changes nil) [frame] page {})]
     (t/is (empty? (:redo-changes changes)))
     (t/is (empty? (:undo-changes changes)))))

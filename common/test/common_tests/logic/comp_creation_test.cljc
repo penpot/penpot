@@ -11,6 +11,8 @@
    [app.common.files.shapes-helpers :as cfsh]
    [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
+   [app.common.logic.duplicate :as cld]
+   [app.common.logic.instances :as cli]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.components :as thc]
@@ -39,7 +41,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [frame1]
                                     (:objects page)
                                     (:id page)
@@ -71,7 +73,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [shape1]
                                     (:objects page)
                                     (:id page)
@@ -105,7 +107,7 @@
 
           ;; ==== Action
           [_ component-id changes]
-          (cll/generate-add-component (pcb/empty-changes)
+          (cli/generate-add-component (pcb/empty-changes)
                                       [frame1]
                                       (:objects page)
                                       (:id page)
@@ -137,7 +139,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [shape1 shape2]
                                     (:objects page)
                                     (:id page)
@@ -175,7 +177,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [frame1 frame2]
                                     (:objects page)
                                     (:id page)
@@ -213,7 +215,7 @@
 
         ;; ==== Action
         [_ component-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [frame1]
                                     (:objects page)
                                     (:id page)
@@ -252,7 +254,7 @@
 
         ;; ==== Action
         [_ component2-id changes]
-        (cll/generate-add-component (pcb/empty-changes)
+        (cli/generate-add-component (pcb/empty-changes)
                                     [copy1-root]
                                     (:objects page)
                                     (:id page)
@@ -316,7 +318,7 @@
 
         ;; ==== Action
         [_ changes]
-        (cll/generate-duplicate-component (pcb/empty-changes)
+        (cld/generate-duplicate-component (pcb/empty-changes)
                                           file
                                           (:id component)
                                           (uuid/next)
@@ -364,7 +366,7 @@
 
         ;; ==== Action
         [new-shape _]
-        (cll/generate-duplicate-component (pcb/empty-changes)
+        (cld/generate-duplicate-component (pcb/empty-changes)
                                           file
                                           (:id component)
                                           (uuid/next)
@@ -392,7 +394,7 @@
 
         ;; ==== Action
         [new-shape _]
-        (cll/generate-duplicate-component (pcb/empty-changes)
+        (cld/generate-duplicate-component (pcb/empty-changes)
                                           file
                                           (:id component)
                                           (uuid/next)
@@ -466,7 +468,7 @@
         file-deleted (thf/apply-changes file changes)
         page-deleted (thf/current-page file-deleted)
 
-        changes (cll/generate-restore-component (-> (pcb/empty-changes)
+        changes (cli/generate-restore-component (-> (pcb/empty-changes)
                                                     (pcb/with-library-data (:data file-deleted))
                                                     (pcb/with-objects (:objects page-deleted)))
                                                 (:data file-deleted)
@@ -518,7 +520,7 @@
                                                 {})
         file        (-> (thf/apply-changes file changes)
                         (ctf/update-file-data #(ctpl/delete-page % (:id page2))))
-        changes     (cll/generate-restore-component (pcb/empty-changes)
+        changes     (cli/generate-restore-component (pcb/empty-changes)
                                                     (:data file)
                                                     (thi/id :component1)
                                                     (:id file)
@@ -568,7 +570,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))  ;; This may not be moved to generate
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))  ;; This may not be moved to generate
                                                 (pcb/with-objects (:objects page))) ;; because in some cases the objects
                                             (:objects page)                         ;; not the same as those on the page
                                             (:id file)
@@ -612,7 +614,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id file)
@@ -647,7 +649,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id library)
@@ -692,7 +694,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id file)
@@ -738,7 +740,7 @@
 
         ;; ==== Action
         [new-shape changes]
-        (cll/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
+        (cli/generate-instantiate-component (-> (pcb/empty-changes nil (:id page))
                                                 (pcb/with-objects (:objects page)))
                                             (:objects page)
                                             (:id library)
@@ -780,7 +782,7 @@
         copy1-root (ths/get-shape file :copy1-root)
 
         ;; ==== Action
-        changes (cll/generate-detach-component (pcb/empty-changes)
+        changes (cli/generate-detach-component (pcb/empty-changes)
                                                (:id copy1-root)
                                                (:data file)
                                                (:id page)
@@ -813,7 +815,7 @@
   without any library data or objects in the changes builder."
   [file component-label]
   (let [page (thf/current-page file)]
-    (cll/generate-restore-component (pcb/empty-changes)
+    (cli/generate-restore-component (pcb/empty-changes)
                                     (:data file)
                                     (thi/id component-label)
                                     (:id file)
@@ -905,7 +907,7 @@
                       (pcb/with-page-id (:id page))
                       (pcb/with-library-data (:data file))
                       (pcb/with-objects (:objects page))
-                      (cll/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
+                      (cld/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
                                                       {(:id file) file} (:data file) (:id file)))
         file'     (thf/apply-changes file changes)
         v02'      (ths/get-shape file' :v02)]
@@ -926,7 +928,7 @@
         (pcb/with-page-id (:id page))
         (pcb/with-library-data (:data file))
         (pcb/with-objects (:objects page))
-        (cll/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
+        (cld/generate-duplicate-changes objects page #{shape-id} (gpt/point 0 0)
                                         {(:id file) file} (:data file) (:id file)))))
 
 (defn- pasted-id
@@ -970,7 +972,7 @@
                     (pcb/with-page-id (:id page))
                     (pcb/with-library-data (:data file))
                     (pcb/with-objects (:objects page))
-                    (cll/generate-duplicate-changes (:objects page) page #{(thi/id :copy1-root)}
+                    (cld/generate-duplicate-changes (:objects page) page #{(thi/id :copy1-root)}
                                                     (gpt/point 0 0)
                                                     {(:id file) file} (:data file) (:id file)))
         new-id  (pasted-id changes :copy1-root)

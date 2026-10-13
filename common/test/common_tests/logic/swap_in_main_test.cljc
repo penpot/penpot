@@ -9,6 +9,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.validate :as cfv]
    [app.common.logic.libraries :as cll]
+   [app.common.logic.swap :as clsw]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
@@ -69,7 +70,7 @@
         libraries {(:id file) file}
 
         [_new-shape _all-parents changes]
-        (cll/generate-component-swap (pcb/empty-changes nil (:id page))
+        (clsw/generate-component-swap (pcb/empty-changes nil (:id page))
                                      (:objects page)
                                      shape
                                      (:data file)
@@ -170,7 +171,7 @@
         shape     (ths/get-shape file :nested-a)
 
         [_new-shape _all-parents changes]
-        (cll/generate-component-swap (pcb/empty-changes nil (:id page))
+        (clsw/generate-component-swap (pcb/empty-changes nil (:id page))
                                      (:objects page)
                                      shape
                                      (:data library)
