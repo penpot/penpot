@@ -19,7 +19,7 @@
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.instances :as cli]
    [app.common.logic.variant-properties :as clvp]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
@@ -2716,7 +2716,7 @@
                                                      :outer :outer-root :inner-head
                                                      :outer-copy))
         page (thf/current-page file)
-        changes (cll/generate-detach-instance
+        changes (cli/generate-detach-instance
                  (-> (pcb/empty-changes nil)
                      (pcb/with-page page)
                      (pcb/with-objects (:objects page)))

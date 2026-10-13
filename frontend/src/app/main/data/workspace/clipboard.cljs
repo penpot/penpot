@@ -19,7 +19,7 @@
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.grid-layout :as gslg]
    [app.common.logging :as log]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.duplicate :as cld]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
    [app.common.svg :as csvg]
@@ -76,7 +76,7 @@
   "When copying an instance that is nested inside another one, we need to
    advance the shape refs to one or more levels of remote mains."
   [file libraries page selected data]
-  (update data :objects #(cll/advance-copied-objects file page libraries % selected)))
+  (update data :objects #(cld/advance-copied-objects file page libraries % selected)))
 
 (defn- write-text
   "Write `text` to the clipboard. The stream emits only the error toast,
@@ -1045,7 +1045,7 @@
                                  (gslg/get-drop-cell frame-id all-objects position))
 
                   changes      (-> (pcb/empty-changes it)
-                                   (cll/generate-duplicate-changes all-objects page selected delta
+                                   (cld/generate-duplicate-changes all-objects page selected delta
                                                                    libraries ldata file-id {:variant-props variant-props})
                                    (pcb/amend-changes (partial process-rchange media-idx))
                                    (pcb/amend-changes (partial change-add-obj-index objects selected index)))

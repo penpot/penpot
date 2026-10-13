@@ -10,7 +10,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.instances :as cli]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
@@ -1567,7 +1567,7 @@
     (if stale?
       (cthf/apply-changes
        file
-       (cll/generate-detach-instance
+       (cli/generate-detach-instance
         (-> (pcb/empty-changes nil)
             (pcb/with-page page)
             (pcb/with-objects (:objects page)))
