@@ -13,6 +13,7 @@
    [app.common.geom.shapes :as gsh]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
+   [app.common.logic.swap :as clsw]
    [app.common.logic.variants :as clv]
    [app.common.math :as mth]
    [app.common.test-helpers.components :as thc]
@@ -1525,7 +1526,7 @@
         orig-shapes (cfh/get-children-with-self (:objects page) (:id shape))
 
         [new-shape _ changes]
-        (cll/generate-component-swap (pcb/empty-changes)
+        (clsw/generate-component-swap (pcb/empty-changes)
                                      (:objects page)
                                      shape
                                      (:data file)
@@ -1659,7 +1660,7 @@
         parent          (get (:objects page) (:parent-id shape))
         index           (first (keep-indexed #(when (= %2 (:id shape)) %1) (:shapes parent)))
 
-        [_ _ changes]   (cll/generate-component-swap (pcb/empty-changes)
+        [_ _ changes]   (clsw/generate-component-swap (pcb/empty-changes)
                                                      (:objects page)
                                                      shape
                                                      (:data file)
