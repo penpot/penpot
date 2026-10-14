@@ -8,7 +8,6 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
-   [app.common.exceptions :as ex]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
@@ -229,13 +228,6 @@
   (and (some? (:shape-ref shape))
        (nil? (:component-id shape))))
 
-(defn in-component-copy-not-root?
-  "Check if the shape is inside a component non-main instance and
-  is not the root shape."
-  [shape]
-  (and (some? (:shape-ref shape))
-       (nil? (:component-root shape))))
-
 (defn main-instance-of?
   "Check if this shape is the root of the main instance of the given component."
   [shape-id page-id component]
@@ -358,20 +350,6 @@
          ;; Non instance, non copy. We allow
          (or (not (instance-head? shape))
              (not (in-component-copy? parent))))))
-
-(def ^:private all-touched-groups
-  (reduce-kv (fn [acc _ v]
-               (if (map? v)
-                 (into acc (vals v))
-                 (conj acc v)))
-             #{}
-             sync-attrs))
-
-(defn valid-touched-group?
-  [group]
-  (ex/ignoring
-   (or (contains? all-touched-groups group)
-       (= group :swap-group))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SYNC ATTRIBUTE COMPARISON
