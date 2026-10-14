@@ -96,6 +96,23 @@
         changes)
       changes)))
 
+(defn generate-remove-empty-properties
+  "Remove each property of the variant `variant-id` whose value is empty in
+  all its components."
+  [changes variant-id]
+  (let [data       (pcb/get-library-data changes)
+        objects    (pcb/get-objects changes)
+        components (cfv/find-variant-components data objects variant-id)
+        empty-pos  (filter (fn [pos]
+                             (every? #(empty? (get-in % [:variant-properties pos :value])) components))
+                           (range (count (-> components first :variant-properties))))]
+    ;; From the last one, so the positions of the others stay. Removing a
+    ;; property that is empty everywhere cannot make two variants equal:
+    ;; keep any duplicate a rename made, so its warning shows.
+    (reduce #(generate-remove-property %1 variant-id %2 :sanitize-set? false)
+            changes
+            (reverse empty-pos))))
+
 (defn generate-update-property-value
   "Update the value of the variant property at position 'pos' for the given component and its main instance."
   [changes component-id pos value]
