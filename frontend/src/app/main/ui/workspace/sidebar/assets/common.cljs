@@ -438,7 +438,9 @@
        (or (nil? component)
            (true? (:deleted component)))))
 
-(defn generate-components-menu-entries
+(defn use-components-menu-entries
+  "The entries of the component menu of `shapes`: a hook, as it reads the
+  current file and page from the context."
   [shapes & {:keys [for-design-tab?]}]
   (let [multi               (> (count shapes) 1)
         ;; Only the heads of the copies: the layers inside a copy also
