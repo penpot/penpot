@@ -121,7 +121,7 @@
           variant-id (cthi/id :v01)]
       (run file
            [(dwv/add-new-property variant-id {:fill-values? true})
-            (dwv/reorder-variant-poperties variant-id 0 3)
+            (dwv/reorder-variant-properties variant-id 0 3)
             (dwv/remove-property variant-id 0)]
            done
            (fn [state]

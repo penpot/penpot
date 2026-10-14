@@ -14,6 +14,16 @@
    [app.common.types.variant :as ctv]
    [cuerdas.core :as str]))
 
+(defn- set-variant-properties
+  "Set the variant properties of `component` to `props`, and the variant name
+  of its main to match them."
+  [changes component props]
+  (-> changes
+      (pcb/update-component (:id component) #(assoc % :variant-properties props)
+                            {:apply-changes-local-library? true})
+      (pcb/update-shapes [(:main-instance-id component)]
+                         #(assoc % :variant-name (ctv/properties-to-name props)))))
+
 (defn generate-update-property-name
   "Update the name of a variant property at position `pos` for all components in the variant.
    The new name may be added a suffix to ensure it is unique among the other property names."
@@ -73,12 +83,7 @@
                         sanitize-set? ctv/sanitize-properties-set)
 
             changes   (reduce (fn [changes [component props]]
-                                (-> changes
-                                    (pcb/update-component (:id component)
-                                                          #(assoc % :variant-properties props)
-                                                          {:apply-changes-local-library? true})
-                                    (pcb/update-shapes [(:main-instance-id component)]
-                                                       #(assoc % :variant-name (ctv/properties-to-name props)))))
+                                (set-variant-properties changes component props))
                               changes
                               (map vector components props-seq))
 
@@ -97,24 +102,18 @@
   (if (or (nil? component-id) (nil? pos))
     changes
     (if-let [value (ctv/prepare-property-value value)]
-      (let [data      (pcb/get-library-data changes)
-            objects   (pcb/get-objects changes)
-            component (ctcl/get-component data component-id true)]
+      (let [component (ctcl/get-component (pcb/get-library-data changes) component-id true)]
+        ;; The main must be in the objects of the changes
         (if (and component
-                 (contains? objects (:main-instance-id component))
+                 (contains? (pcb/get-objects changes) (:main-instance-id component))
                  (< pos (count (:variant-properties component))))
-          (let [main-id (:main-instance-id component)
-                name    (-> (:variant-properties component)
-                            (update pos assoc :value value)
-                            ctv/properties-to-name)]
-            (-> changes
-                (pcb/update-component component-id #(assoc-in % [:variant-properties pos :value] value)
-                                      {:apply-changes-local-library? true})
-                (pcb/update-shapes [main-id] #(assoc % :variant-name name))
-                (pcb/validate-shapes (pcb/get-page-id changes)
-                                     [main-id]
-                                     (str "generate-update-property-value: " component-id
-                                          " pos: " pos " value: " value))))
+          (-> changes
+              (set-variant-properties component
+                                      (update (:variant-properties component) pos assoc :value value))
+              (pcb/validate-shapes (pcb/get-page-id changes)
+                                   [(:main-instance-id component)]
+                                   (str "generate-update-property-value: " component-id
+                                        " pos: " pos " value: " value)))
           changes))
       changes)))
 
@@ -138,7 +137,7 @@
                                         " value: " value))))
         changes))))
 
-(defn generate-reorder-variant-poperties
+(defn generate-reorder-variant-properties
   "Change the order of the variant properties for all components in the variant.
    Move the property at the given position to some space between positions.
    Clamp the positions to the valid range of property indexes."
@@ -150,17 +149,10 @@
           related-components (cfv/find-variant-components data objects variant-id)
 
           changes'           (reduce (fn [changes component]
-                                       (let [props   (:variant-properties component)
-                                             props'  (d/reorder props from-pos to-space-between-pos)
-                                             main-id (:main-instance-id component)
-                                             name    (ctv/properties-to-name props')]
+                                       (let [props  (:variant-properties component)
+                                             props' (d/reorder props from-pos to-space-between-pos)]
                                          (if (not= props props')
-                                           (-> changes
-                                               (pcb/update-component (:id component)
-                                                                     #(assoc % :variant-properties props')
-                                                                     {:apply-changes-local-library? true})
-                                               (pcb/update-shapes [main-id]
-                                                                  #(assoc % :variant-name name)))
+                                           (set-variant-properties changes component props')
                                            changes)))
                                      changes
                                      related-components)]
@@ -174,7 +166,7 @@
         (pcb/validate-shapes changes'
                              (pcb/get-page-id changes')
                              [variant-id]
-                             (str "generate-reorder-variant-poperties: " variant-id
+                             (str "generate-reorder-variant-properties: " variant-id
                                   " from: " from-pos " to: " to-space-between-pos))))))
 
 (defn generate-add-new-property
