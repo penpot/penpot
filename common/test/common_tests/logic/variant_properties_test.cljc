@@ -379,7 +379,7 @@
     (t/is (thf/validates-shapes-last? changes (:id page) [(:main-instance-id comp01)]))))
 
 ;; =============================================================================
-;; generate-reorder-variant-poperties tests
+;; generate-reorder-variant-properties tests
 ;; =============================================================================
 
 (t/deftest test-reorder-variant-properties-no-op
@@ -394,27 +394,27 @@
                          (pcb/with-objects (:objects page)))]
 
     ;; variant-id nil
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes nil 0 1)]
+    (let [changes (clvp/generate-reorder-variant-properties base-changes nil 0 1)]
       (t/is (pcb/empty-changes? changes)))
 
     ;; variant-id non-existent
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes (uuid/next) 0 1)]
+    (let [changes (clvp/generate-reorder-variant-properties base-changes (uuid/next) 0 1)]
       (t/is (pcb/empty-changes? changes)))
 
     ;; from-pos nil
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes v-id nil 1)]
+    (let [changes (clvp/generate-reorder-variant-properties base-changes v-id nil 1)]
       (t/is (pcb/empty-changes? changes)))
 
     ;; to-space-between-pos nil
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes v-id 0 nil)]
+    (let [changes (clvp/generate-reorder-variant-properties base-changes v-id 0 nil)]
       (t/is (pcb/empty-changes? changes)))
 
     ;; from-pos negative is clamped to 0
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes v-id -1 1)]
+    (let [changes (clvp/generate-reorder-variant-properties base-changes v-id -1 1)]
       (t/is (pcb/empty-changes? changes)))
 
     ;; to-space-between-pos too large is clamped to last index
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes v-id 1 100)]
+    (let [changes (clvp/generate-reorder-variant-properties base-changes v-id 1 100)]
       (t/is (pcb/empty-changes? changes)))))
 
 (t/deftest test-reorder-variant-properties-move
@@ -427,7 +427,7 @@
                     (pcb/with-page-id (:id page))
                     (pcb/with-library-data (:data file))
                     (pcb/with-objects (:objects page))
-                    (clvp/generate-reorder-variant-poperties v-id 0 2))
+                    (clvp/generate-reorder-variant-properties v-id 0 2))
 
         file'   (thf/apply-changes file changes)
 
@@ -448,14 +448,14 @@
                          (pcb/with-library-data (:data file))
                          (pcb/with-objects (:objects page)))]
 
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes v-id 0 100)
+    (let [changes (clvp/generate-reorder-variant-properties base-changes v-id 0 100)
           file'   (thf/apply-changes file changes)
           comp01' (thc/get-component file' :c01)]
       (t/is (= "Property 2" (-> comp01' :variant-properties first :name)))
       (t/is (= "Property 1" (-> comp01' :variant-properties last :name)))
       (t/is (thf/validates-shapes-last? changes (:id page) [v-id])))
 
-    (let [changes (clvp/generate-reorder-variant-poperties base-changes v-id 1 -1)
+    (let [changes (clvp/generate-reorder-variant-properties base-changes v-id 1 -1)
           file'   (thf/apply-changes file changes)
           comp01' (thc/get-component file' :c01)]
       (t/is (= "Property 2" (-> comp01' :variant-properties first :name)))
@@ -472,7 +472,7 @@
                     (pcb/with-page-id (:id page))
                     (pcb/with-library-data (:data file))
                     (pcb/with-objects (:objects page))
-                    (clvp/generate-reorder-variant-poperties v-id 0 2))]
+                    (clvp/generate-reorder-variant-properties v-id 0 2))]
 
     ;; All the components of the variant change, so validate the container,
     ;; which checks every main instance and that all of them keep the same
