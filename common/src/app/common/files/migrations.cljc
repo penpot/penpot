@@ -2539,6 +2539,15 @@
                     {})]
     (cfcp/convert-text-overrides data libraries)))
 
+(defmethod migrate-data "0043-recompute-content-group-alone"
+  [data _]
+  ;; copy texts that older files mark with `:content-group` alone, which
+  ;; 0042 left; it converts nothing else again
+  (let [libraries (if (:libs data)
+                    (deref (:libs data))
+                    {})]
+    (cfcp/convert-text-overrides data libraries)))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2636,4 +2645,5 @@
          "0039-align-variant-component-names"
          "0040-repair-collapsed-layout-children"
          "0041-convert-swap-slots-to-swap-groups"
-         "0042-recompute-text-overrides"]))
+         "0042-recompute-text-overrides"
+         "0043-recompute-content-group-alone"]))
