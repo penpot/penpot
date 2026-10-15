@@ -355,13 +355,16 @@
                   (ctt/typography-keys (:type token)) (set/union attributes-to-remove ctt/typography-token-keys)
                   :else attributes-to-remove)]
             (when-let [sets (active-tokens state)]
+              ;; the shapes are pending while the tokens resolve, so a wait
+              ;; for the layout covers the update that follows
               (->> (resolve-sets sets (base-font-size state))
                    (rx/map (fn [resolved-tokens]
                              (-> (assoc params
                                         :attributes-to-remove attributes-to-remove
                                         :resolved-tokens resolved-tokens)
                                  (set-applied-token)
-                                 (with-meta (meta it))))))))
+                                 (with-meta (meta it)))))
+                   (wrf/with-pending :token (:shape-ids params)))))
 
           (when text-editing?
             (rx/of (ntf/show {:content (tr "workspace.tokens.error-text-edition")
