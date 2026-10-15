@@ -778,7 +778,8 @@
   "`shape` with the operations of `change` applied. The `:set` operations
   that ignore touched are applied in one step."
   [shape {:keys [page-id operations] :as change}]
-  (let [shape    (cttv/update-after-operations shape
+  (let [shape    (vary-meta shape dissoc ::ctn/touched)
+        shape    (cttv/update-after-operations shape
                                                (if (untouching-sets? operations)
                                                  (ctn/set-shape-attrs-ignoring-touched shape operations)
                                                  (reduce process-operation shape operations))
@@ -1455,8 +1456,10 @@
   (let [need-sync? (fn [operation]
                      ; We need to trigger a sync if the shape has changed any
                      ; attribute that participates in components synchronization.
-                     (and (= (:type operation) :set)
-                          (ctk/component-attr? (:attr operation))))
+                     (case (:type operation)
+                       :set    (ctk/component-attr? (:attr operation))
+                       :assign (some ctk/component-attr? (keys (:value operation)))
+                       false))
         any-sync? (some need-sync? operations)]
     (when any-sync?
       (if page-id
