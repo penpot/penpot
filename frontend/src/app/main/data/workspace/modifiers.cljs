@@ -651,9 +651,13 @@
         ids             (into (set (keys modif-tree)) xf:without-uuid-zero (keys transforms))
         ;; Their content moves with them, so it needs no new calculation
         moved-bool-ids  (rigid-bool-ids objects transforms ids)
+        ;; the guides move in a commit of their own, in the undo group of the
+        ;; shapes, so the copies' sync joins them both
+        undo-group      (or (:undo-group params) (uuid/next))
         options
         (-> params
             (dissoc :clear-local? :translation?)
+            (assoc :undo-group undo-group)
             (assoc :reg-objects? true)
             (assoc :ignore-tree ignore-tree)
             (assoc :translation? translation?)
@@ -686,7 +690,7 @@
           (conj (clear-local-transform))
 
           clear-local?
-          (conj (ptk/event ::dwg/move-frame-guides {:ids ids :transforms transforms}))
+          (conj (ptk/event ::dwg/move-frame-guides {:ids ids :transforms transforms :undo-group undo-group}))
 
           clear-local?
           (conj (ptk/event ::dwcm/move-frame-comment-threads transforms))
@@ -874,8 +878,14 @@
               (clp/calculate-ignore-tree objects (keys object-modifiers)
                                          (clp/modifiers-transform object-modifiers)))
 
+            ;; the guides move in a commit of their own, in the undo group of
+            ;; the shapes, so the copies' sync joins them both
+            undo-group
+            (or (:undo-group options) (uuid/next))
+
             options
             (-> options
+                (assoc :undo-group undo-group)
                 (assoc :reg-objects? true)
                 (assoc :ignore-tree ignore-tree)
                 (assoc :moved-bool-ids (ctm/moved-bool-ids objects object-modifiers))
@@ -901,7 +911,8 @@
 
         (rx/concat
          (if (seq frame-ids)
-           (rx/of (ptk/event ::dwg/move-frame-guides {:ids frame-ids :modifiers object-modifiers})
+           (rx/of (ptk/event ::dwg/move-frame-guides {:ids frame-ids :modifiers object-modifiers
+                                                      :undo-group undo-group})
                   (ptk/event ::dwcm/move-frame-comment-threads frame-ids))
            (rx/empty))
          (rx/of (dwsh/update-shapes ids update-shape options)))))))
