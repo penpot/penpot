@@ -738,7 +738,7 @@
 (defn- process-operations
   [objects {:keys [page-id id operations] :as change}]
   (if-let [shape (get objects id)]
-    (let [shape    (cond-> (reduce process-operation shape operations)
+    (let [shape    (cond-> (reduce process-operation (vary-meta shape dissoc ::ctn/touched) operations)
                      (writes-token-attrs? operations)
                      (mark-token-values-stale))
           touched? (-> shape meta ::ctn/touched)]
@@ -1354,8 +1354,10 @@
   (let [need-sync? (fn [operation]
                      ; We need to trigger a sync if the shape has changed any
                      ; attribute that participates in components synchronization.
-                     (and (= (:type operation) :set)
-                          (ctk/component-attr? (:attr operation))))
+                     (case (:type operation)
+                       :set    (ctk/component-attr? (:attr operation))
+                       :assign (some ctk/component-attr? (keys (:value operation)))
+                       false))
         any-sync? (some need-sync? operations)]
     (when any-sync?
       (if page-id
