@@ -71,6 +71,7 @@
    [frontend-tests.data.workspace-path-edition-test]
    [frontend-tests.data.workspace-position-data-test]
    [frontend-tests.data.workspace-reflow-test]
+   [frontend-tests.data.workspace-remote-cascade-test]
    [frontend-tests.data.workspace-remove-layout-wasm-test]
    [frontend-tests.data.workspace-shape-layout-test]
    [frontend-tests.data.workspace-shortcuts-test]
@@ -386,6 +387,7 @@
    'frontend-tests.data.workspace-path-edition-test
    'frontend-tests.data.workspace-position-data-test
    'frontend-tests.data.workspace-reflow-test
+   'frontend-tests.data.workspace-remote-cascade-test
    'frontend-tests.data.workspace-remove-layout-wasm-test
    'frontend-tests.data.workspace-shape-layout-test
    'frontend-tests.data.workspace-shortcuts-test
