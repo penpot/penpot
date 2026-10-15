@@ -229,6 +229,7 @@
    [frontend-tests.tokens.tokenscript-test]
    [frontend-tests.tokens.typography-form-test]
    [frontend-tests.tokens.workspace-tokens-remap-test]
+   [frontend-tests.ui.assets-components-test]
    [frontend-tests.ui.check-updates-test]
    [frontend-tests.ui.color-selection-test]
    [frontend-tests.ui.color-token-position-test]
@@ -572,6 +573,7 @@
    'frontend-tests.tokens.logic.tokens-source-test
    'frontend-tests.tokens.logic.tokens-status-test
    'frontend-tests.tokens.workspace-tokens-remap-test
+   'frontend-tests.ui.assets-components-test
    'frontend-tests.ui.check-updates-test
    'frontend-tests.ui.color-selection-test
    'frontend-tests.ui.color-token-position-test
