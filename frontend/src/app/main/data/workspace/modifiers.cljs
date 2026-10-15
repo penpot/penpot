@@ -632,9 +632,13 @@
         ignore-tree     (clp/calculate-ignore-tree objects (keys transforms) transform-shape)
         modif-tree      (propagate-structure-modifiers modif-tree objects)
         ids             (into (set (keys modif-tree)) xf:without-uuid-zero (keys transforms))
+        ;; the guides move in a commit of their own, in the undo group of the
+        ;; shapes, so the copies' sync joins them both
+        undo-group      (or (:undo-group params) (uuid/next))
         options
         (-> params
             (dissoc :clear-local? :translation?)
+            (assoc :undo-group undo-group)
             (assoc :reg-objects? true)
             (assoc :ignore-tree ignore-tree)
             (assoc :translation? translation?)
@@ -663,7 +667,7 @@
           (conj (clear-local-transform))
 
           clear-local?
-          (conj (ptk/event ::dwg/move-frame-guides {:ids ids :transforms transforms}))
+          (conj (ptk/event ::dwg/move-frame-guides {:ids ids :transforms transforms :undo-group undo-group}))
 
           clear-local?
           (conj (ptk/event ::dwcm/move-frame-comment-threads transforms))
@@ -834,8 +838,14 @@
             (clp/calculate-ignore-tree objects (keys object-modifiers)
                                        (clp/modifiers-transform object-modifiers))
 
+            ;; the guides move in a commit of their own, in the undo group of
+            ;; the shapes, so the copies' sync joins them both
+            undo-group
+            (or (:undo-group options) (uuid/next))
+
             options
             (-> options
+                (assoc :undo-group undo-group)
                 (assoc :reg-objects? true)
                 (assoc :ignore-tree ignore-tree)
                 ;; Attributes that can change in the transform. This
@@ -855,7 +865,8 @@
                     (cond-> (d/not-empty? pos-data)
                       (assoc-position-data pos-data shape)))))]
 
-        (rx/of (ptk/event ::dwg/move-frame-guides {:ids ids-with-children :modifiers object-modifiers})
+        (rx/of (ptk/event ::dwg/move-frame-guides {:ids ids-with-children :modifiers object-modifiers
+                                                   :undo-group undo-group})
                (ptk/event ::dwcm/move-frame-comment-threads ids-with-children)
                (dwsh/update-shapes ids update-shape options))))))
 
