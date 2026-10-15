@@ -610,7 +610,8 @@
 
 (defn update-shapes
   "Calculate the changes and undos to be done when a function is applied to a
-  single object"
+  single object. `ignore-touched` is a boolean, or the set of attributes whose
+  change on a copy is derived and touches nothing."
   ([changes ids update-fn]
    (update-shapes changes ids update-fn nil))
 
@@ -648,7 +649,9 @@
                    :else
                    (recur (conj rops (cond-> {:type :set :attr attr :val new-val
                                               :ignore-geometry ignore-geometry?
-                                              :ignore-touched ignore-touched}
+                                              :ignore-touched (if (set? ignore-touched)
+                                                                (contains? ignore-touched attr)
+                                                                ignore-touched)}
                                        derived? (assoc :derived true)))
                           (conj uops (cond-> {:type :set :attr attr :val old-val
                                               :ignore-touched true}
@@ -658,7 +661,7 @@
 
          ;; Apply :set operations without touched flags to the objects directly
          direct? #?(:clj false
-                    :cljs (and ignore-touched
+                    :cljs (and (true? ignore-touched)
                                (= (::applied-changes-count (meta changes))
                                   (count (:redo-changes changes)))))
 

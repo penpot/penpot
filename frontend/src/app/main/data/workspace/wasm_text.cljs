@@ -113,7 +113,7 @@
      (watch [_ state _]
        (let [objects (dsh/lookup-page-objects state)
              shape   (get objects id)
-             ;; Auto-grow size is derived from content; never mark geometry overrides.
+             ;; the size a text grows to is derived: it touches nothing
              apply-opts (assoc (or opts {}) :ignore-touched true :derived? true)
              resize-stream
              (if (and (some? shape)
@@ -164,8 +164,7 @@
             ;; When undo-id is present, extend the current undo transaction instead of
             ;; creating a new one, and commit it after the resize (single undo action).
             extend-tx? (some? undo-id)
-            ;; Auto-grow size is derived; hardcode here (debounce caller opts
-            ;; whitelist does not forward :ignore-touched).
+            ;; the size a text grows to is derived: it touches nothing
             apply-opts (cond-> {:ignore-touched true :derived? true}
                          (some? undo-group) (assoc :undo-group undo-group)
                          extend-tx? (assoc :undo-transation? false)
