@@ -732,8 +732,9 @@
 (defn set-shape-attr
   "Assign attribute to shape with touched logic.
 
-  The returned shape will contain a metadata associated with it
-  indicating if shape is touched or not."
+  The returned shape carries in its metadata (`::touched`) whether this or
+  an earlier attribute set on it changed something component sync reads;
+  `:position-data`, re-measured from the content, never does."
   [shape attr val & {:keys [ignore-touched ignore-geometry]}]
   (let [type      (get shape :type)
         group     (ctk/resolve-sync-group type attr)
@@ -756,6 +757,7 @@
         touched?
         (and group
              (not equal?)
+             (not= attr :position-data)
              (not (and ignore-geometry is-geometry?)))
 
         ;; Depending on the origin of the attribute change, we need or not to
@@ -799,18 +801,18 @@
       (assoc attr val)
 
       :always
-      (vary-meta assoc ::touched touched?))))
+      (vary-meta update ::touched #(or % touched?)))))
 
 (defn set-shape-attrs-ignoring-touched
   "`shape` with `operations`, `:set` operations that ignore touched, applied
   in one step (`cts/set-attrs`): what `set-shape-attr` does for each of them,
-  with the touched mark of the last one."
+  touched mark included."
   [shape operations]
   (let [type (get shape :type)]
     (loop [operations (seq operations)
            attrs      []
            pending    {}
-           touched?   nil]
+           touched?   (::touched (meta shape))]
       (if-let [{:keys [attr val ignore-geometry]} (first operations)]
         (let [group     (ctk/resolve-sync-group type attr)
               geometry? (geometry-attr? type attr group)
@@ -818,7 +820,9 @@
           (recur (next operations)
                  (conj attrs [attr val])
                  (assoc pending attr val)
-                 (and group
-                      (not (equal-attr? attr val shape-val geometry?))
-                      (not (and ignore-geometry geometry?)))))
+                 (or touched?
+                     (and group
+                          (not (equal-attr? attr val shape-val geometry?))
+                          (not= attr :position-data)
+                          (not (and ignore-geometry geometry?))))))
         (vary-meta (cts/set-attrs shape attrs) assoc ::touched touched?)))))
