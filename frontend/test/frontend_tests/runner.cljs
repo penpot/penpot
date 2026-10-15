@@ -79,6 +79,8 @@
    [frontend-tests.data.workspace-show-component-in-assets-test]
    [frontend-tests.data.workspace-sync-text-wasm-test]
    [frontend-tests.data.workspace-sync-barrier-test]
+   [frontend-tests.data.workspace-sync-wasm-text-test]
+   [frontend-tests.data.workspace-text-modifier-test]
    [frontend-tests.data.workspace-texts-test]
    [frontend-tests.data.workspace-thumbnails-test]
    [frontend-tests.data.workspace-thumbnails-wasm-test]
@@ -410,6 +412,7 @@
    'frontend-tests.data.workspace-font-variants-test
    'frontend-tests.data.workspace-frame-guides-undo-test
    'frontend-tests.data.workspace-libraries-sync-test
+   'frontend-tests.data.workspace-text-modifier-test
    'frontend-tests.data.workspace-libraries-test
    'frontend-tests.data.workspace-library-colors-test
    'frontend-tests.data.workspace-library-links-test
@@ -426,6 +429,7 @@
    'frontend-tests.data.workspace-shortcuts-test
    'frontend-tests.data.workspace-show-component-in-assets-test
    'frontend-tests.data.workspace-sync-text-wasm-test
+   'frontend-tests.data.workspace-sync-wasm-text-test
    'frontend-tests.data.workspace-texts-test
    'frontend-tests.data.workspace-thumbnails-test
    'frontend-tests.data.workspace-thumbnails-wasm-test
