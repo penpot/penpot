@@ -647,6 +647,13 @@
                                       :values (cttv/values-diff new-val old-val)})
                           (rest attrs))
 
+                   ;; the touched groups are written whole, with the
+                   ;; operation of their own
+                   (= attr :touched)
+                   (recur (conj rops {:type :set-touched :touched new-val})
+                          uops
+                          (rest attrs))
+
                    :else
                    (recur (conj rops (cond-> {:type :set :attr attr :val new-val
                                               :ignore-geometry ignore-geometry?
@@ -672,9 +679,12 @@
             shape
             (if (every? #(= :set (:type %)) operations)
               (cts/set-attrs shape (map (juxt :attr :val) operations))
-              (reduce (fn [shape {:keys [type attr val values]}]
+              (reduce (fn [shape {:keys [type attr val values touched]}]
                         (cond
                           (= type :set-token-values) (cttv/set-values shape values)
+                          (= type :set-touched)      (if (and (seq touched) (ctk/in-component-copy? shape))
+                                                       (assoc shape :touched touched)
+                                                       (dissoc shape :touched))
                           (nil? val) (dissoc shape attr)
                           :else (assoc shape attr val)))
                       shape
@@ -697,10 +707,10 @@
 
                      ;; a touch also clears :remote-synced
                      uops        (cond-> uops
-                                   (seq uops)
+                                   (seq rops)
                                    (conj {:type :set-touched :touched (:touched old-obj)})
 
-                                   (and (seq uops) (:remote-synced old-obj))
+                                   (and (seq rops) (:remote-synced old-obj))
                                    (conj {:type :set-remote-synced :remote-synced true}))
 
                      change      (cond-> {:type :mod-obj :id id}
@@ -991,9 +1001,8 @@
                                    {:type :set
                                     :attr :shape-ref
                                     :val (:shape-ref shape)}
-                                   {:type :set
-                                    :attr :touched
-                                    :val (:touched shape)}]})]
+                                   {:type :set-touched
+                                    :touched (:touched shape)}]})]
      (-> changes
          (update :redo-changes
                  (fn [redo-changes]
