@@ -249,6 +249,7 @@
    [frontend-tests.ui.ds-combobox-disabled-reason-test]
    [frontend-tests.ui.ds-controls-numeric-input-test]
    [frontend-tests.ui.ds-controls-radio-buttons-test]
+   [frontend-tests.ui.ds-input-with-meta-test]
    [frontend-tests.ui.ds-select-open-change-test]
    [frontend-tests.ui.editable-select-test]
    [frontend-tests.ui.error-boundary-test]
@@ -589,6 +590,7 @@
    'frontend-tests.ui.ds-combobox-disabled-reason-test
    'frontend-tests.ui.ds-controls-numeric-input-test
    'frontend-tests.ui.ds-controls-radio-buttons-test
+   'frontend-tests.ui.ds-input-with-meta-test
    'frontend-tests.ui.ds-select-open-change-test
    'frontend-tests.ui.editable-select-test
    'frontend-tests.ui.error-boundary-test
