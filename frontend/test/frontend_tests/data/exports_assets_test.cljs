@@ -735,6 +735,7 @@
            (t/is (= "Icon@2x" (:name @worker-msg)))
            (t/is (= "Icon@2x" (:name (first (:exports @worker-msg)))))
            (t/is (= "@2x" (:suffix (first (:exports @worker-msg)))))
+           (t/is (= 2 (:scale (first (:exports @worker-msg)))))
            (t/is (= [[filename mtype]] @downloads))
            (t/is (= (:id shape) (:object-id (first (:exports @worker-msg)))))
            (t/is (false? (get-in @store [:export :in-progress])))

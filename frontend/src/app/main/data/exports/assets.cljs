@@ -696,9 +696,8 @@
           :busy (rx/of (ntf/info (tr "workspace.export-selection.busy")))
           :ready
           (let [exports (:exports plan)
-                ;; Single exports (both server and worker) expect the full
-                ;; name, suffix included. Batch exports append the preset
-                ;; suffix to each file name themselves.
+                ;; Single-file exports expect the full name, including WASM.
+                ;; Batch exports append the preset suffix themselves.
                 exports (cond-> exports
                           (= 1 (count exports))
                           (update-in [0 :name] str (:suffix (first exports))))
