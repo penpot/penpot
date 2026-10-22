@@ -44,6 +44,9 @@
 (def commit?
   (ptk/type? ::commit))
 
+(def changes-applied?
+  (ptk/type? ::changes-applied))
+
 (defn- fix-page-id
   "For events that modifies the page, page-id does not comes
   as a property so we assign it from the `id` property."
@@ -126,89 +129,96 @@
   raises, the commit is never emitted, so a rejected edit is not saved or
   undone."
   [commit-event]
-  (ptk/reify ::apply-changes-locally
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [commit    (deref commit-event)
-            libraries (dsh/lookup-libraries state)
-            {:keys [file-id redo-changes ignore-wasm? source]} commit
-            pending   (when (= :remote source)
-                        (not-empty (pcm/pending-commits (:persistence state) file-id)))
+  ;; The file data before the commit, for the `::changes-applied` event
+  (let [old-data* (volatile! nil)]
+    (ptk/reify ::apply-changes-locally
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [commit    (deref commit-event)
+              libraries (dsh/lookup-libraries state)
+              {:keys [file-id redo-changes ignore-wasm? source]} commit
+              _         (vreset! old-data* (dm/get-in state [:files file-id :data]))
+              pending   (when (= :remote source)
+                          (not-empty (pcm/pending-commits (:persistence state) file-id)))
 
-            undo-changes
-            (if pending
-              (->> pending
-                   (map :undo-changes)
-                   (reverse)
-                   (mapcat identity)
-                   (vec))
-              nil)
+              undo-changes
+              (if pending
+                (->> pending
+                     (map :undo-changes)
+                     (reverse)
+                     (mapcat identity)
+                     (vec))
+                nil)
 
-            redo-changes
-            (if pending
-              (into redo-changes
-                    (mapcat :redo-changes)
-                    pending)
-              redo-changes)
-
-            ;; Only a local commit validates: it is the one that can break the
-            ;; references, with the libraries and the changes in state. Remote
-            ;; changes and pending replays run against other libraries or with
-            ;; commits not applied yet, so their `:validate-shapes` changes
-            ;; would reject valid data and drop the remote change.
-            redo-changes
-            (if (= :local source)
               redo-changes
-              (vec (cpc/skip-validate-changes redo-changes)))
+              (if pending
+                (into redo-changes
+                      (mapcat :redo-changes)
+                      pending)
+                redo-changes)
 
-            apply-changes
-            (fn [fdata]
-              (let [fdata (cpc/process-changes fdata undo-changes false libraries)
-                    fdata (cpc/process-changes fdata redo-changes false libraries)
-                    pids (into #{} xf:map-page-id redo-changes)]
-                (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
+              ;; Only a local commit validates: it is the one that can break the
+              ;; references, with the libraries and the changes in state. Remote
+              ;; changes and pending replays run against other libraries or with
+              ;; commits not applied yet, so their `:validate-shapes` changes
+              ;; would reject valid data and drop the remote change.
+              redo-changes
+              (if (= :local source)
+                redo-changes
+                (vec (cpc/skip-validate-changes redo-changes)))
 
-        (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
-          ;; Update the wasm model
-          (let [shape-changes (js/Map.)
+              apply-changes
+              (fn [fdata]
+                (let [fdata (cpc/process-changes fdata undo-changes false libraries)
+                      fdata (cpc/process-changes fdata redo-changes false libraries)
+                      pids (into #{} xf:map-page-id redo-changes)]
+                  (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
 
-                state
-                (binding [cts/*shape-changes* shape-changes]
-                  (update-in state [:files file-id :data] apply-changes))]
+          (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
+            ;; Update the wasm model
+            (let [shape-changes (js/Map.)
 
-            (let [objects (dm/get-in state [:files file-id :data :pages-index (:current-page-id state) :objects])]
-              (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes))))
+                  state
+                  (binding [cts/*shape-changes* shape-changes]
+                    (update-in state [:files file-id :data] apply-changes))]
 
-            state)
+              (let [objects (dm/get-in state [:files file-id :data :pages-index (:current-page-id state) :objects])]
+                (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes))))
 
-          ;; wasm renderer deactivated
-          (update-in state [:files file-id :data] apply-changes))))
+              state)
 
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [commit  (deref commit-event)
-            {:keys [file-id source]} commit
-            pending (when (= :remote source)
-                      (not-empty (pcm/pending-commits (:persistence state) file-id)))]
+            ;; wasm renderer deactivated
+            (update-in state [:files file-id :data] apply-changes))))
 
-        (rx/concat
-         ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
-         ;; Emit only for structural commits, after file data is in state.
-         (when-let [event (wasm-object-sync state commit)]
-           (rx/of event))
+      ptk/WatchEvent
+      (watch [_ state _]
+        (let [commit  (deref commit-event)
+              {:keys [file-id source]} commit
+              pending (when (= :remote source)
+                        (not-empty (pcm/pending-commits (:persistence state) file-id)))]
 
-         ;; The commit reaches persistence and undo only now, once the local
-         ;; application above has succeeded; the watch does not run otherwise.
-         (rx/of commit-event)
+          (rx/concat
+           ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
+           ;; Emit only for structural commits, after file data is in state.
+           (when-let [event (wasm-object-sync state commit)]
+             (rx/of event))
 
-         (if pending
-           (rx/concat
-            (->> (rx/from (reverse pending))
-                 (rx/map (fn [pending-commit] (update-indexes pending-commit :undo-changes))))
-            (rx/of (update-indexes commit :redo-changes))
-            (->> (rx/from pending)
-                 (rx/map (fn [pending-commit] (update-indexes pending-commit :redo-changes)))))
-           (rx/of (update-indexes commit :redo-changes))))))))
+           ;; The commit reaches persistence and undo only now, once the local
+           ;; application above has succeeded; the watch does not run otherwise.
+           (rx/of commit-event)
+
+           (rx/of (ptk/data-event ::changes-applied
+                                  {:commit commit
+                                   :old-data @old-data*}))
+
+           (if pending
+             (rx/concat
+              (->> (rx/from (reverse pending))
+                   (rx/map (fn [pending-commit] (update-indexes pending-commit :undo-changes))))
+              (rx/of (update-indexes commit :redo-changes))
+              (->> (rx/from pending)
+                   (rx/map (fn [pending-commit] (update-indexes pending-commit :redo-changes)))))
+             (rx/of (update-indexes commit :redo-changes)))))))))
 
 (defn commit*
   "Create a commit event instance"
