@@ -2072,3 +2072,12 @@
                  {:type :del-obj :id (uuid/next)}]]
     (t/is (= [:mod-obj :del-obj]
              (map :type (ch/skip-validate-changes changes))))))
+(t/deftest structural-changes-in-a-deleted-main-trigger-its-component-sync
+  (let [component-id (uuid/next)
+        id (uuid/next)
+        parent-id (uuid/next)]
+    (doseq [change [{:type :add-obj :id id :parent-id parent-id}
+                    {:type :del-obj :id id}
+                    {:type :mov-objects :parent-id parent-id :shapes [id]}]]
+      (t/is (= #{component-id}
+               (ch/components-changed {} (assoc change :component-id component-id)))))))
