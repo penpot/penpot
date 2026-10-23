@@ -127,6 +127,7 @@
 (declare update-layout-children)
 (declare update-swapped-placement)
 (declare orient-like)
+(declare reposition-shape)
 
 (defn pretty-file
   [file-id libraries current-file-id]
@@ -281,7 +282,7 @@
   "Offset the sync applies to the top-left of `dest-shape` when it copies the
   geometry of `origin-shape`."
   [dest-shape origin-shape dest-root origin-root]
-  (gpt/subtract (grc/rect->point (:selrect (ctk/reposition-shape origin-shape origin-root dest-root)))
+  (gpt/subtract (grc/rect->point (:selrect (reposition-shape origin-shape origin-root dest-root)))
                 (grc/rect->point (:selrect dest-shape))))
 
 (defn- follow-parent-modifiers
@@ -851,7 +852,7 @@
 
         ;; a new shape is synced with its main shape
         update-new-shape (fn [new-shape original-shape]
-                           (-> (ctk/reposition-shape new-shape root-main root-inst)
+                           (-> (reposition-shape new-shape root-main root-inst)
                                (assoc :shape-ref (:id original-shape))
                                (dissoc :touched)))
 
@@ -889,7 +890,7 @@
                            (ctn/get-shape main-container (:shape-ref child-inst)))
 
         update-new-shape (fn [new-shape original-shape]
-                           (cond-> (ctk/reposition-shape new-shape root-inst root-main)
+                           (cond-> (reposition-shape new-shape root-inst root-main)
                              (and (= (:id original-shape) (:id child-inst))
                                   (ctk/swapped? child-inst)
                                   (not swap-in-copy?))
@@ -1386,7 +1387,7 @@
         ;; the dest root before syncing.
         ;; In case of subinstances, the comparison is always done with the
         ;; near component, because this is that we are syncing with.
-        origin-shape (ctk/reposition-shape origin-shape origin-root dest-root)
+        origin-shape (reposition-shape origin-shape origin-root dest-root)
         touched      (get dest-shape :touched #{})
 
         ;; :type and :bool-type sync with different groups. The copy keeps
@@ -1502,7 +1503,7 @@
   (let [objects (:objects container)]
     (generate-take-placement changes
                              shape-inst
-                             (ctk/reposition-shape shape-main root-main root-inst)
+                             (reposition-shape shape-main root-main root-inst)
                              objects
                              (and (ctsl/any-layout-immediate-child? objects shape-inst)
                                   (not (ctsl/position-absolute? shape-inst))))))
@@ -1602,24 +1603,62 @@
              {:ignore-touched true}))]
     (pcb/concat-changes changes new-changes)))
 
+(defn reposition-shape
+  "Expresses the shape (belonging to the origin-root instance) in the frame of the
+  dest-root instance, making the geometry of both instances directly comparable —
+  and copyable.
+
+  If the dest root's geometry is NOT overridden (touched), the instance follows
+  the origin's transformation verbatim (including rotation and flips), so a
+  translation by the roots' (untransformed) position delta suffices — position is
+  free per-instance placement.
+
+  If the dest root's geometry IS overridden (e.g. the user rotated the copy as a
+  whole), the instance keeps its own placement transform, so the origin shape is
+  additionally transformed by the roots' relative transformation (rotation /
+  flips) around the dest root center — geometric changes then land expressed in
+  the dest instance's own frame instead of wiping its placement."
+  [shape origin-root dest-root]
+  (let [shape-pos        (fn [shape]
+                           (gpt/point (dm/get-in shape [:selrect :x])
+                                      (dm/get-in shape [:selrect :y])))
+
+        origin-root-pos  (shape-pos origin-root)
+        dest-root-pos    (shape-pos dest-root)
+        delta            (gpt/subtract dest-root-pos origin-root-pos)
+
+        shape            (gsh/move shape delta)]
+    (if-not (ctk/touched-group? dest-root :geometry-group)
+      shape
+      (if-let [turn (orient-like origin-root dest-root
+                                 (grc/rect->center (:selrect dest-root)))]
+        (turn shape)
+        shape))))
+
 (defn orient-like
   "Turn the subtree of `head` around `center` to match `target`'s matrix.
-   Flip flags can change during a rotation, so they cannot be applied as
-   separate transforms before that rotation."
+   Compose flip flags with the roots, independent of rotation step size."
   [head target center]
-  (when-not (and (= (:transform head) (:transform target))
-                 (mth/close? (or (:rotation head) 0) (or (:rotation target) 0) 0.01))
-    (let [relative (gmt/multiply (or (:transform target) (gmt/matrix))
-                                 (or (:transform-inverse head) (gmt/matrix)))
-          transform (gmt/transform-in center relative)
-          turned (gsh/apply-transform head transform)
-          angle (- (or (:rotation target) 0) (or (:rotation turned) 0))]
-      (when (or (not (gmt/unit? relative)) (not (mth/close? (mod angle 360) 0 0.01)))
-        (fn [shape]
-          (-> shape
-              (assoc-in [:modifiers :rotation] angle)
-              (gsh/apply-transform transform)
-              (dissoc :modifiers)))))))
+  (let [flip-x? (not= (boolean (:flip-x head)) (boolean (:flip-x target)))
+        flip-y? (not= (boolean (:flip-y head)) (boolean (:flip-y target)))]
+    (when-not (and (= (:transform head) (:transform target))
+                   (mth/close? (or (:rotation head) 0) (or (:rotation target) 0) 0.01)
+                   (not flip-x?) (not flip-y?))
+      (let [relative (gmt/multiply (or (:transform target) (gmt/matrix))
+                                   (or (:transform-inverse head) (gmt/matrix)))
+            transform (gmt/transform-in center relative)
+            turned (gsh/apply-transform head transform)
+            angle (- (or (:rotation target) 0) (or (:rotation turned) 0))]
+        (when (or (not (gmt/unit? relative)) (not (mth/close? (mod angle 360) 0 0.01))
+                  flip-x? flip-y?)
+          (fn [shape]
+            (let [flip-x (cond-> (:flip-x shape) flip-x? not)
+                  flip-y (cond-> (:flip-y shape) flip-y? not)]
+              (-> shape
+                  (assoc-in [:modifiers :rotation] angle)
+                  (gsh/apply-transform transform)
+                  (dissoc :modifiers)
+                  (assoc :flip-x flip-x :flip-y flip-y)))))))))
 
 (defn- maybe-sync
   [c enabled? done? f]

@@ -321,7 +321,7 @@
         previous-shape (-> previous-shape
                            (cll/resize-with-parent (get (:objects container) (:parent-id previous-shape))
                                                    (get (pcb/get-objects changes) (:parent-id current-shape)))
-                           (ctk/reposition-shape prev-root current-root))
+                           (cll/reposition-shape prev-root current-root))
         touched        (get previous-shape :touched #{})
         text-auto?     (and (cfh/text-shape? current-shape)
                             (contains? #{:auto-height :auto-width} (:grow-type current-shape)))
