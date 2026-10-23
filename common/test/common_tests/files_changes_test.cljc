@@ -699,7 +699,6 @@
           (t/is (= 1 (count objects)))
           (t/is (= [] (get-in objects [uuid/zero :shapes]))))))))
 
-
 (t/deftest move-objects-1
   (let [frame-a-id (uuid/custom 0 1)
         frame-b-id (uuid/custom 0 2)
@@ -927,7 +926,6 @@
             res (ch/process-changes data changes)]
         (t/is (= data res))))))
 
-
 (t/deftest mov-objects-regression-1
   (let [shape-1-id (uuid/custom 2 1)
         shape-2-id (uuid/custom 2 2)
@@ -1023,7 +1021,6 @@
                  (get-in data [:pages-index page-id :objects shape-1-id :frame-id])))
         (t/is (= (get-in res [:pages-index page-id :objects shape-2-id :frame-id])
                  (get-in data [:pages-index page-id :objects shape-2-id :frame-id])))))))
-
 
 (t/deftest move-objects-2
   (let [shape-1-id (uuid/custom 1 1)
@@ -1899,3 +1896,13 @@
                  {:type :del-obj :id (uuid/next)}]]
     (t/is (= [:mod-obj :del-obj]
              (map :type (ch/skip-validate-changes changes))))))
+
+(t/deftest structural-changes-in-a-deleted-main-trigger-its-component-sync
+  (let [component-id (uuid/next)
+        id (uuid/next)
+        parent-id (uuid/next)]
+    (doseq [change [{:type :add-obj :id id :parent-id parent-id}
+                    {:type :del-obj :id id}
+                    {:type :mov-objects :parent-id parent-id :shapes [id]}]]
+      (t/is (= #{component-id}
+               (ch/components-changed {} (assoc change :component-id component-id)))))))
