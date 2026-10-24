@@ -243,6 +243,7 @@
      [:shapes ::sm/any]
      [:index {:optional true} [:maybe :int]]
      [:after-shape {:optional true} ::sm/any]
+     [:restore-component-nesting {:optional true} :boolean]
      [:allow-altering-copies {:optional true} :boolean]]]
 
    [:reorder-children
@@ -858,15 +859,17 @@
   exist, the target is not the shape or one of its descendants, the move
   creates no component nesting loop and, unless `allow-altering-copies`
   (or the deprecated `syncing`) is set, neither the origin nor the target
-  is inside a component copy. The worker replays this on trimmed shapes:
-  see `app.worker.trim`."
-  [objects parent-id shape-id & {:keys [allow-altering-copies syncing]}]
+  is inside a component copy. With `restore-component-nesting`, an undo may
+  restore a component nesting that was already there before the move. The
+  worker replays this on trimmed shapes: see `app.worker.trim`."
+  [objects parent-id shape-id & {:keys [allow-altering-copies restore-component-nesting syncing]}]
   (let [shape  (get objects shape-id)
         parent (get objects parent-id)]
     (and (some? shape)
          (some? parent)
          (not ((calculate-invalid-targets objects shape-id) parent-id))
-         (not (cfh/components-nesting-loop? objects shape-id parent-id))
+         (or restore-component-nesting
+             (not (cfh/components-nesting-loop? objects shape-id parent-id)))
          (or
           ;; In some cases (like a component swap) it's allowed to
           ;; change the structure of a copy
@@ -883,7 +886,8 @@
 
 (defmethod process-change :mov-objects
   ;; FIXME: ignore-touched is no longer used, so we can consider it deprecated
-  [data {:keys [parent-id shapes index page-id component-id #_ignore-touched after-shape allow-altering-copies syncing]}]
+  [data {:keys [parent-id shapes index page-id component-id #_ignore-touched after-shape
+                allow-altering-copies restore-component-nesting syncing]}]
   (letfn [(insert-items [prev-shapes index shapes]
             (let [prev-shapes (or prev-shapes [])]
               (if index
@@ -941,6 +945,7 @@
             (into []
                   (remove #(valid-move? objects parent-id %
                                         :allow-altering-copies allow-altering-copies
+                                        :restore-component-nesting restore-component-nesting
                                         :syncing syncing))
                   shapes))
 
