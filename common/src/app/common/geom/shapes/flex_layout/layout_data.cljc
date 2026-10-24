@@ -306,7 +306,8 @@
 
             [total-width total-height] (->> layout-lines (reduce add-lines [0 0]))
 
-            base-p (flp/get-base-line parent layout-bounds total-width total-height num-lines)]
+            base-p (when (pos? num-lines)
+                     (flp/get-base-line parent layout-bounds total-width total-height num-lines))]
 
         (->> layout-lines
              (reduce (partial add-starts total-width total-height num-lines) [(transient []) base-p])
