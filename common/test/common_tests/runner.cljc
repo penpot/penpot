@@ -81,6 +81,7 @@
    [common-tests.logic.collapsed-layout-test]
    [common-tests.logic.comp-creation-test]
    [common-tests.logic.comp-detach-with-nested-test]
+   [common-tests.logic.comp-expected-geometry-test]
    [common-tests.logic.comp-flex-interactions-test]
    [common-tests.logic.comp-main-edit-breaks-copy-slots-test]
    [common-tests.logic.comp-move-swapped-copies-test]
@@ -237,6 +238,7 @@
    'common-tests.logic.collapsed-layout-test
    'common-tests.logic.comp-creation-test
    'common-tests.logic.comp-detach-with-nested-test
+   'common-tests.logic.comp-expected-geometry-test
    'common-tests.logic.comp-flex-interactions-test
    'common-tests.logic.comp-main-edit-breaks-copy-slots-test
    'common-tests.logic.comp-move-swapped-copies-test
