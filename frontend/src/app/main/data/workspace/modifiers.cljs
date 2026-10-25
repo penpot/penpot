@@ -645,6 +645,7 @@
             (assoc :undo-group undo-group)
             (assoc :reg-objects? true)
             (assoc :ignore-tree ignore-tree)
+            (assoc :settle-component-placement? true)
             (assoc :translation? translation?)
             (assoc :attrs clp/transform-attrs)
             (cond-> (some? page-id)
@@ -857,6 +858,7 @@
                 (assoc :undo-group undo-group)
                 (assoc :reg-objects? true)
                 (assoc :ignore-tree ignore-tree)
+                (assoc :settle-component-placement? true)
                 ;; Attributes that can change in the transform. This
                 ;; way we don't have to check all the attributes
                 (assoc :attrs clp/transform-attrs))
