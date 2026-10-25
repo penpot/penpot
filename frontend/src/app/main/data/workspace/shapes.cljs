@@ -11,6 +11,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
+   [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
    [app.common.types.component :as ctc]
@@ -247,7 +248,7 @@
      :keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index translation?
             skip-grid-reassignment? skip-component-sync? moved-bool-ids derived? resize-ids skip-validation?
-            extra-context ignore-save-lock]
+            extra-context ignore-save-lock settle-component-placement?]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -317,7 +318,12 @@
             (if (seq (:redo-changes changes))
               (let [changes (cond-> changes
                               reg-objects?     (pcb/resize-parents (or resize-ids ids) moved-bool-ids)
-                              ignore-save-lock (assoc :ignore-save-lock true))]
+                              ignore-save-lock (assoc :ignore-save-lock true)
+                              (and settle-component-placement? (not skip-component-sync?))
+                              (cll/generate-sync-transformed-placement
+                               (dsh/lookup-file state (:current-file-id state))
+                               (dsh/lookup-libraries state)
+                               (dsh/lookup-page state page-id) objects ids))]
                 (rx/of (dch/commit-changes changes)))
               (rx/empty))
 
