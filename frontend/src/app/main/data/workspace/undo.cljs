@@ -255,9 +255,9 @@
          (rx/map (constantly event)))))
 
 (defn append-undo
-  "Add changes to undo history. Stacked changes extend their applied undo
-   group when present, otherwise the current entry. An open transaction
-   accumulates changes unless they stack into another applied group. The
+  "Add changes to undo history. Delayed changes extend their applied undo
+   group across later edits or transactions, even without stacking.
+   Stacked changes without a matching group extend the current entry. The
    entry of a pending undo action goes to the action's history entry, or
    starts it."
   [entry stack?]
@@ -277,7 +277,7 @@
             in-group?      (fn [item group]
                              (or (= group (:undo-group item))
                                  (contains? (:undo-groups item) group)))
-            group-index    (when (and stack? (:undo-group entry)
+            group-index    (when (and (:undo-group entry)
                                       (not (in-group? transaction (:undo-group entry))))
                              (last (keep-indexed
                                     (fn [index item]
@@ -310,7 +310,8 @@
 
           ;; A delayed derived change still belongs to its primary action,
           ;; even after another edit or transaction has started.
-          (some? group-index)
+          (and (some? group-index)
+               (or stack? (< group-index index) transaction))
           (stack-undo-entry state entry group-index)
 
           (and (get-in state [:workspace-undo :transaction])
