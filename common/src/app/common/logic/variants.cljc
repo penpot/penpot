@@ -517,7 +517,8 @@
                               (some #(ctk/touched-group? % :geometry-group) orig-touched)
                               (cll/generate-sync-shape-direct
                                nil libraries (assoc container :objects (pcb/get-objects changes))
-                               (:id new-shape) false))]
+                               (:id new-shape) false))
+        changes             (clsw/generate-sync-swap-constraints changes page libraries (:id new-shape))]
     [changes (into [] (comp (keep :new) (map :parent-id)) pairs)]))
 
 (defn- shape-index
