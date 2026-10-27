@@ -164,6 +164,7 @@
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.shape-proxy-test]
    [frontend-tests.render-wasm.stale-text-selrects-test]
+   [frontend-tests.render-wasm.shape-test]
    [frontend-tests.render-wasm.store-raster-image-test]
    [frontend-tests.render-wasm.store-svg-image-test]
    [frontend-tests.render-wasm.text-editor-apply-styles-test]
@@ -471,6 +472,7 @@
    'frontend-tests.render-wasm.shape-proxy-test
    'frontend-tests.render-wasm.text-serialization-test
    'frontend-tests.render-wasm.stale-text-selrects-test
+   'frontend-tests.render-wasm.shape-test
    'frontend-tests.render-wasm.store-raster-image-test
    'frontend-tests.render-wasm.store-svg-image-test
    'frontend-tests.render-wasm.text-editor-apply-styles-test
