@@ -19,7 +19,8 @@
    [app.common.types.path.segment :as segment]
    [app.common.types.plugins :as ctpg]
    [app.common.types.variant :as ctv]
-   [clojure.walk :as walk]))
+   [clojure.walk :as walk]
+   [cuerdas.core :as str]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SCHEMA
