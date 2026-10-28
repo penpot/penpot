@@ -146,9 +146,11 @@
 (defn add-space-to-items
   ;; Distributes the remainder space between the lines
   [prop prop-min prop-max to-share items]
-  (let [;; A line without a value for `prop` counts as 0 (JS reads nil as 0)
-        num-items       (->> items (remove #(mth/close? (or (get % prop) 0) (get % prop-max))) count)
-        per-line-target (/ to-share num-items)]
+  (let [;; A line without a value for `prop` counts as its minimum, or 0
+        num-items       (->> items
+                             (remove #(mth/close? (or (get % prop) (get % prop-min) 0) (get % prop-max)))
+                             count)
+        per-line-target (if (pos? num-items) (/ to-share num-items) 0)]
 
     (loop [items (seq items)
            remainder to-share
