@@ -26,7 +26,7 @@
    [app.main :as main]
    [app.media]
    [app.media :as-alias mtx]
-   [app.metrics :as-alias metrics]
+   [app.metrics :as metrics]
    [app.migrations]
    [app.msgbus :as-alias mbus]
    [app.rpc :as-alias rpc]
@@ -39,6 +39,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
    [app.storage.tmp :as tmp]
+   [app.tasks.file-gc :as fgc]
    [app.util.blob :as blob]
    [app.util.services :as sv]
    [app.worker.runner]
@@ -57,6 +58,9 @@
    [yetti.request :as yreq]
    [yetti.response :as yres])
   (:import
+   io.prometheus.client.Collector$MetricFamilySamples
+   io.prometheus.client.Collector$MetricFamilySamples$Sample
+   io.prometheus.client.CollectorRegistry
    java.io.PipedInputStream
    java.io.PipedOutputStream
    java.nio.file.attribute.PosixFilePermissions
@@ -111,6 +115,18 @@
     (fs/create-dir dir)
     (with-redefs [tmp/default-tmp-dir (str dir)]
       (next))))
+
+(defn get-counter-total
+  "Sum every series with this exact Prometheus sample name."
+  [sample-name]
+  (let [^CollectorRegistry registry (metrics/get-registry (::metrics/metrics *system*))]
+    (->> (.metricFamilySamples registry)
+         (enumeration-seq)
+         (mapcat (fn [^Collector$MetricFamilySamples family] (.-samples family)))
+         (keep (fn [^Collector$MetricFamilySamples$Sample sample]
+                 (when (= sample-name (.-name sample))
+                   (.-value sample))))
+         (reduce + 0.0))))
 
 (defmacro with-audit-config
   "Rebind the flags and the values derived from them at boot. An optional
@@ -449,9 +465,10 @@
                                                      :vern 0
                                                      :file file
                                                      :features (:features file)
-                                                     :changes changes
+                                                     :redo-changes changes
                                                      :session-id session-id
-                                                     :profile-id profile-id})))))))
+                                                     :profile-id profile-id}
+                                                    :v1)))))))
 
 (defn add-rect-change
   "A change that adds a 10x10 rect `id` to the root of `page-id`."
@@ -723,6 +740,11 @@
    (jobs/invoke (-> *system*
                     (assoc ::jobs/name name)
                     (assoc ::jobs/params params)))))
+
+(defn run-legacy-file-gc
+  "Exercise the cleanup implementation without invoking the paused worker job."
+  [params]
+  (fgc/execute-file-gc *system* params))
 
 (def sql:pending-jobs
   "select * from job

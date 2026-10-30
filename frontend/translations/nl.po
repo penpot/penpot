@@ -9935,11 +9935,9 @@ msgstr "ACTIVA IN DIT BESTAND"
 msgid "workspace.libraries.this-file"
 msgstr "Dit bestand"
 
-#: src/app/main/data/workspace/notifications.cljs:282
-msgid "workspace.notifications.file-repaired"
-msgstr ""
-"We hebben een aantal problemen in dit bestand opgelost. In de "
-"versiegeschiedenis kun je een kopie van de originele versie vinden."
+#: src/app/main/data/persistence.cljs:1773, src/app/main/data/persistence.cljs:1782, src/app/main/data/persistence.cljs:1830
+msgid "workspace.notifications.file-repair-complete"
+msgstr "We hebben een aantal problemen in dit bestand opgelost."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
 msgid "workspace.options.grid.params.guide-defaults"

@@ -174,6 +174,14 @@
   (t/is (= "db" (c/get (read-config {} :default cf/default)
                        :file-data-backend))))
 
+(t/deftest read-config-resolves-automatic-snapshot-interval
+  (t/testing "the backend defaults to twenty revisions"
+    (t/is (= 20 (:auto-file-snapshot-every (read-config {} :default cf/default)))))
+
+  (t/testing "an environment override still takes precedence"
+    (t/is (= 5 (:auto-file-snapshot-every
+                (read-config {:auto-file-snapshot-every "5"} :default cf/default))))))
+
 (t/deftest audit-persistence-follows-consumer-flags
   (t/testing "a consumer flag enables persistence"
     (t/is (cf/persist-audit-events? #{:nexus}))

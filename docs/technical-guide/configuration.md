@@ -1016,7 +1016,7 @@ You can change the file data storage backend with `PENPOT_FILE_DATA_BACKEND` env
 
 The `legacy-db` value is still accepted as a **read-only** alias for the payloads written by versions before 2.11.0: the backend reads them, but it no longer writes file data there. **If you upgrade a deployment with `PENPOT_FILE_DATA_BACKEND=legacy-db`, remove the variable (or set it to `db`) before the upgrade**: the backend reads `legacy-db` as `db` and logs a warning, so saves keep working, but remove the variable anyway so the deployment does not claim a read-only backend.
 
-This also comes with an additional feature that allows offload the "inactive" files on file storage backend and leaves the database only for the active files. To enable it, you should use the `enable-tiered-file-data-storage` flag and `db` as file data storage backend.
+Tiered file data storage can move inactive file data from the database to object storage. Automatic offload is paused while the legacy `file-gc` job is paused. On builds that schedule offload, enable it with the `enable-tiered-file-data-storage` flag and use `db` as the file data storage backend.
 
 ```bash
 # Backend
@@ -1024,24 +1024,42 @@ PENPOT_FLAGS: [...] enable-tiered-file-data-storage
 PENPOT_FILE_DATA_BACKEND: db
 ```
 
-Once enabled, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to the objects storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
+When it runs, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to object storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment|revision"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
+
+### File revision retention
+
+Penpot keeps new save revisions and their payloads while a file is active or can still be restored from the trash. A retained revision carries no deletion date: it follows the file. Sending the file to the trash marks the file, not its retained revisions; the collector removes them only when the file expires. A manual version also follows the file, while an automatic version keeps its own retention, and restoring the file neither extends that retention nor brings back an older revision that already expired or a version deleted on purpose. The exception is data written before the upgrade: `0161` clears the trash dates that earlier releases wrote on those children, so a version deleted on purpose on a file that was in the trash can come back with the file. The History tab follows these same rules, so an automatic version can disappear before its file.
+
+Retention does not require a flag. The migration runner applies `0160-ensure-file-change-kind-and-revision-uniqueness` at startup; stop incompatible save servers and cleanup workers first. It only fits that window when the `file_change` data and indexes stay below 64 MiB in total across all partitions; above that, install it manually and register it as applied through `operations/2.21.0-unified.md` in the repository. The runner then applies `0161-clear-legacy-trash-dates`, which clears the deletion dates that earlier releases wrote on the children of files already in the trash; it has the same writer and cleanup-worker precondition and fails with a hint to the same runbook above 256 MiB in total across the `file_data` and `file_change` partitions. Do not run an older garbage collector against retained data if it can remove images that only revisions reference.
+
+Legacy `update-file` clients can receive a `:lagged` list with the whole retained history after their revision; it has no size cap. The `penpot_rpc_update_file_lagged_bytes` histogram reports how many bytes each such response returns, so operators can alert on large values. The `update-file-v2` path does not return that list.
+
+The legacy `file-gc` job is paused until its work moves to separate jobs that account for retained history. The cron does not schedule it, and any queued `file-gc-scheduler` and `file-gc` jobs finish without changing files. This pauses background repair, marking of unused file fragments, and scheduling of `offload-file-data` by `file-gc`. Compatible `objects-gc` and storage GC jobs still purge eligible data, including files whose time in the trash has expired.
 
 ### Autosave
 
 By default, Penpot stores manually saved versions indefinitely; these can be found in the History tab and can be renamed, restored, deleted, etc. Additionally, the default behavior of on-premise instances is to not keep automatic version history. This automatic behavior can be modified and adapted to each on-premise installation with the corresponding configuration.
 
+Starting in 2.21.0, a file can have only one snapshot (a saved copy) per revision. When you choose **Save version** again without changing the file, Penpot reuses an equivalent manual version without renaming it or opening History; a user version never changes owner or label. If an equivalent automatic version is available, including an operator backup, **Save version** makes it manual, subject to the usual permissions and quota. Operator backups are stored as retained automatic versions, with their label, and appear in History; a file whose revision already has a user version is reported by the team backup and can be restored by ID. A Save version that reuses an operator backup turns it into the user's version and consumes the operator label: the team restore by label no longer finds that revision, so restore it by ID, and taking the team backup again on the same revision reports the file as existing until it advances. Legacy administrative rows remain readable and restorable. If a snapshot already occupies that revision but differs from the current state, is deleted or expired, or is missing its data, **Save version** reports a conflict and leaves the snapshot untouched.
+
+Restoring a version or repairing a file no longer saves a copy of its previous state. Existing versions and periodic snapshots remain available under the same retention rules. During a restore, the server reads the current revision and checks it again after locking the file. If another save advances the revision between those checks, the restore stops without overwriting the new edit. If there is no saved version of the state you are replacing, revision retention does not guarantee that you can restore it.
+
+Files also store an explicit catch-up boundary when they are created, imported, duplicated or restored. The incremental catch-up endpoint requires that boundary before it serves a range; without it, it asks the client to reload. The `file-catch-up` feature flag remains off and is not a documented configuration option.
+
 <p class="advice">
 You need to be very careful when configuring automatic versioning, as it can significantly impact the size of your database. If you configure automatic versioning, you'll need to monitor this impact; if you're unsure about this management, we recommend leaving the default settings and using manual versioning.
 </p>
 
-This is how configuration looks for auto-file-snapshot
+With automatic versioning enabled, a save can take a snapshot of the previous state when the stored revision number is a multiple of 20 or the file has not changed for more than 3 hours. It does not create another snapshot if that revision already has one. The interval counts revisions, not save requests. The time limit is checked on save; it does not create snapshots on a timer.
+
+Enable automatic versioning and set these variables only if you want to override the defaults. For example, this configuration uses an interval of 5 revisions and a time limit of 1 hour:
 
 ```bash
 PENPOT_FLAGS: [...] enable-auto-file-snapshot               # Enable automatic version saving
 
 # Backend
-PENPOT_AUTO_FILE_SNAPSHOT_EVERY: 5             # How many save operations trigger the auto-save-version?
-PENPOT_AUTO_FILE_SNAPSHOT_TIMEOUT: "1h"       # How often is an automatic save forced even if the `every` trigger is not met?
+PENPOT_AUTO_FILE_SNAPSHOT_EVERY: 5
+PENPOT_AUTO_FILE_SNAPSHOT_TIMEOUT: "1h"
 ```
 
 Setting custom values for auto-file-snapshot does not change the behaviour for manual versions.

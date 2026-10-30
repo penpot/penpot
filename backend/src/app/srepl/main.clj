@@ -492,45 +492,53 @@
   (let [file-id (h/parse-uuid file-id)]
     (db/tx-run! sys/system
                 (fn [cfg]
-                  (let [file (bfc/get-file cfg file-id :realize? true)]
-                    (fsnap/create! cfg file {:label label :created-by "admin"}))))))
+                  (let [file (bfc/get-file cfg file-id :realize? true :lock-for-update? true)]
+                    (fsnap/create! cfg file {:label label
+                                             :created-by "system"
+                                             :keep? true}))))))
 
 (defn restore-file-snapshot!
-  [file-id & {:keys [label id]}]
+  "Restore an available snapshot by its UUID (`:id`). Find the ID with
+  `list-file-snapshots!`; labels and revision IDs are not selectors."
+  [file-id & {:keys [id]}]
   (let [file-id     (h/parse-uuid file-id)
-        snapshot-id (some-> id h/parse-uuid)]
-    (db/tx-run! sys/system
-                (fn [{:keys [::db/conn] :as system}]
-                  (cond
-                    (uuid? snapshot-id)
-                    (fsnap/restore! system file-id snapshot-id)
-
-                    (string? label)
-                    (->> (h/search-file-snapshots conn #{file-id} label)
-                         (map :id)
-                         (first)
-                         (fsnap/restore! system file-id))
-
-                    :else
-                    (throw (ex-info "snapshot id or label should be provided" {})))))))
+        snapshot-id (h/parse-uuid id)]
+    (when-not (uuid? snapshot-id)
+      (ex/raise :type :validation
+                :code :invalid-snapshot-id
+                :hint "provide a snapshot UUID as :id; use list-file-snapshots! to find it"))
+    (db/tx-run! sys/system fsnap/restore! file-id snapshot-id :operator true)))
 
 (defn list-file-snapshots!
+  "Print available administrative backups alongside the versions visible
+  in the public API. Use the snapshot ID for a single-file restore."
   [file-id & {:as _}]
   (let [file-id (h/parse-uuid file-id)]
     (db/tx-run! sys/system
                 (fn [cfg]
-                  (->> (fsnap/get-visible-snapshots cfg file-id)
-                       (print-table [:label :id :revn :created-at :created-by]))))))
+                  (print-table [:label :id :revn :created-at :created-by]
+                               (concat (fsnap/get-visible-snapshots cfg file-id)
+                                       (h/get-admin-file-snapshots cfg file-id)))))))
 
 (defn take-team-snapshot!
   [team-id & {:keys [label rollback?] :or {rollback? true}}]
-  (let [team-id (h/parse-uuid team-id)]
-    (-> (assoc sys/system ::db/rollback rollback?)
-        (db/tx-run! h/take-team-snapshot! team-id label))))
+  (let [team-id (h/parse-uuid team-id)
+        result  (-> (assoc sys/system ::db/rollback rollback?)
+                    (db/tx-run! h/take-team-snapshot! team-id label))]
+    (doseq [[outcome entries] (sort-by (comp name key) result)]
+      (when (seq entries)
+        (println (name outcome))
+        (print-table [:file-id :revn :label :id :code] entries)))
+    result))
 
 (defn restore-team-snapshot!
-  "Restore a snapshot on all files of the team. The snapshot should
-  exists for all files; if is not the case, an exception is raised."
+  "Restore one available administrative backup with this exact label for
+  each active file in an active project. Reject missing or ambiguous backups
+  before restoring any file; any restore failure rolls back the whole team.
+
+  Defaults to a dry run. Pass `:rollback? false` to commit the restore.
+  For an ambiguous file, use `list-file-snapshots!` and restore by ID, or
+  choose a different label for the team restore."
   [team-id label & {:keys [rollback?] :or {rollback? true}}]
   (let [team-id (h/parse-uuid team-id)]
     (-> (assoc sys/system ::db/rollback rollback?)

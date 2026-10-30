@@ -11,8 +11,10 @@
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as val]
    [app.common.logging :as l]
+   [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.db :as-alias db]
    [app.loggers.audit :as-alias audit]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
@@ -84,6 +86,23 @@
        (filter :changes)
        (mapv #(update % :changes blob/decode))))
 
+(defn- save-at-revision
+  [{:keys [file-id page-id] :as ctx} revn idle]
+  (let [shape-id    (uuid/next)
+        modified-at (ct/minus (ct/now) (ct/duration idle))]
+    (th/db-update! :file {:revn revn :modified-at modified-at} {:id file-id})
+    (let [out (update-file ctx {:revn revn
+                                :changes [(th/add-rect-change page-id shape-id)]})]
+      (t/is (nil? (:error out)))
+      (t/is (= (inc revn) (:revn (th/db-get :file {:id file-id})))))
+    shape-id))
+
+(defn- get-automatic-snapshot
+  [file-id revn]
+  (th/db-get :file-change
+             {:file-id file-id :label (str "internal/snapshot/" revn)}
+             {::db/remove-deleted false}))
+
 (defn- capture-messages
   [next]
   (let [messages (atom [])]
@@ -91,6 +110,52 @@
                               (swap! messages conj message))]
       (let [out (next)]
         {:out out :messages @messages}))))
+
+(t/deftest automatic-snapshot-uses-the-default-pre-save-revision-interval
+  (let [{:keys [file-id page-id profile-id] :as ctx} (create-file)
+        config (cf/decode-config
+                (select-keys cf/default [:auto-file-snapshot-every :auto-file-snapshot-timeout]))]
+    (binding [cf/config (merge cf/config config)
+              cf/flags (conj cf/flags :auto-file-snapshot)]
+      (doseq [revn [5 19]]
+        (t/testing (str "no snapshot when saving from revision " revn)
+          (save-at-revision ctx revn "0h")
+          (t/is (nil? (get-automatic-snapshot file-id revn)))))
+
+      (t/testing "the snapshot from revision twenty holds the pre-save content"
+        (let [objects  [:pages-index page-id :objects]
+              before   (get-in (get-file-data ctx) objects)
+              shape-id (save-at-revision ctx 20 "0h")
+              snapshot (get-automatic-snapshot file-id 20)]
+          (t/is (= 20 (:revn snapshot)))
+          (t/is (contains? (get-in (get-file-data ctx) objects) shape-id))
+          (when snapshot
+            (let [out (th/command! {::th/type :get-file-snapshot
+                                    ::rpc/profile-id profile-id
+                                    :file-id file-id
+                                    :id (:id snapshot)})]
+              (t/is (nil? (:error out)))
+              (t/is (= before (-> out :result :data (get-in objects)))))))))))
+
+(t/deftest automatic-snapshot-keeps-the-override-timeout-and-flag
+  (let [{:keys [file-id] :as ctx} (create-file)
+        config (assoc cf/config
+                      :auto-file-snapshot-every 5
+                      :auto-file-snapshot-timeout (ct/duration "3h"))]
+    (binding [cf/config config
+              cf/flags (conj cf/flags :auto-file-snapshot)]
+      (t/testing "the configured interval can still trigger a snapshot at five"
+        (save-at-revision ctx 5 "0h")
+        (t/is (some? (get-automatic-snapshot file-id 5))))
+
+      (t/testing "the timeout fires outside a revision boundary"
+        (save-at-revision ctx 6 "4h")
+        (t/is (some? (get-automatic-snapshot file-id 6))))
+
+      (t/testing "turning off the flag disables both triggers"
+        (binding [cf/flags (disj cf/flags :auto-file-snapshot)]
+          (save-at-revision ctx 10 "4h")
+          (t/is (nil? (get-automatic-snapshot file-id 10))))))))
 
 (t/deftest saves-the-commits-before-the-first-invalid-one
   (let [{:keys [page-id] :as ctx} (create-file)

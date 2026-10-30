@@ -32,12 +32,19 @@
    (io.prometheus.client
     Counter
     Counter$Child)
+   (java.util.concurrent
+    CompletableFuture
+    TimeoutException)
    (org.postgresql.util
     PGobject)
+   (software.amazon.awssdk.core.async
+    AsyncResponseTransformer)
    (software.amazon.awssdk.services.s3
     S3AsyncClient)
    (software.amazon.awssdk.services.s3.model
-    NoSuchKeyException)
+    GetObjectRequest
+    NoSuchKeyException
+    S3Exception)
    (software.amazon.awssdk.services.s3.presigner
     S3Presigner)))
 
@@ -1411,6 +1418,26 @@
   {::sto/type         :s3
    ::sto.s3/client    (reify S3AsyncClient)
    ::sto.s3/presigner (reify S3Presigner)})
+
+(defn- s3-byte-read-error
+  [cause]
+  (let [client  (reify S3AsyncClient
+                  (^CompletableFuture getObject [_ ^GetObjectRequest _request ^AsyncResponseTransformer _transformer]
+                    (CompletableFuture/failedFuture cause)))
+        backend (assoc (fake-s3-backend) ::sto.s3/client client)]
+    (try
+      (impl/get-object-bytes backend {:id (uuid/next)})
+      (catch Exception error error))))
+
+(t/deftest s3-get-object-bytes-distinguishes-a-missing-key-from-other-errors
+  (let [missing (s3-byte-read-error (-> (NoSuchKeyException/builder) (.build)))
+        timeout (TimeoutException. "snapshot bytes not available yet")
+        denied  (-> (S3Exception/builder) (.statusCode 403) (.build))]
+    (t/is (= ::impl/object-bytes-not-found (th/ex-code missing)))
+    (doseq [cause [timeout denied]]
+      (let [error (s3-byte-read-error cause)]
+        (t/is (ex/instance? (class cause) error))
+        (t/is (not= ::impl/object-bytes-not-found (th/ex-code error)))))))
 
 (t/deftest s3-exists-object-returns-true-on-found
   (with-mocks [mock {:target 'app.storage.s3/head-object

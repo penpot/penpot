@@ -13,6 +13,7 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.layout :as layout]
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.versions :as versions]
    [app.main.refs :as refs]
@@ -23,6 +24,206 @@
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
+
+(t/deftest save-version-reveals-the-returned-entry
+  (doseq [result [:created :promoted nil]]
+    (t/testing (str "Snapshot result: " result)
+      (let [file-id (uuid/next)
+            id      (uuid/next)
+            entry   {:id id :created-by "user" :profile-id (uuid/next) :label "Original name"}
+            history (if (= result :promoted) [] [entry])
+            requests (atom [])
+            errors   (atom [])
+            store    (ptk/store {:state {:current-file-id file-id
+                                         :workspace-layout #{:layers}
+                                         :workspace-versions {:filter (uuid/next)}}
+                                 :on-error #(swap! errors conj %)})]
+        (try
+          (with-redefs [refs/persistence (atom {:status :saved})
+                        layout/persist-layout-flags! (mock/stub identity)
+                        rp/cmd! (mock/stub (fn [cmd params]
+                                             (swap! requests conj [cmd params])
+                                             (case cmd
+                                               :create-file-snapshot (rx/of (if result
+                                                                              (assoc entry :snapshot-result result)
+                                                                              {:id id}))
+                                               :get-file-snapshots (rx/of history))))]
+            ;; The menu dispatches the same command with the History panel closed.
+            (ptk/emit! store (versions/create-version))
+            (let [{:keys [data editing filter reveal]} (:workspace-versions @store)]
+              (t/is (empty? @errors))
+              (t/is (= [:create-file-snapshot :get-file-snapshots] (mapv first @requests)))
+              (t/is (= {:file-id file-id :reuse-existing true}
+                       (select-keys (second (first @requests)) [:file-id :reuse-existing])))
+              (t/is (contains? (:workspace-layout @store) :document-history))
+              (t/is (nil? filter) "The author filter no longer hides the version")
+              (t/is (= id reveal))
+              (t/is (= [entry] data) "Show the original label and only one entry, even at the listing limit")
+              (t/is (= id editing))
+              (t/is (nil? (get-in @store [:workspace-global :preview-id])))))
+          (finally (rx/dispose! store)))))))
+
+(t/deftest saving-an-existing-version-refreshes-only-the-history-data
+  (doseq [listed? [true false]]
+    (t/testing (if listed? "Already in the list" "Absent from the capped list")
+      (let [file-id   (uuid/next)
+            entry     {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Original name"}
+            other     {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Other version"}
+            history   (cond-> [other] listed? (conj entry))
+            prior     (cond-> {:filter (:profile-id other) :status :loading :data [other]}
+                        listed? (assoc :editing (:id other)))
+            requests  (atom [])
+            store     (ptk/store {:state {:current-file-id file-id
+                                          :workspace-load-id (uuid/next)
+                                          :workspace-layout #{:layers}
+                                          :workspace-versions prior}
+                                  :on-error #(t/is false (str %))})]
+        (try
+          (with-redefs [refs/persistence (atom {:status :saved})
+                        layout/persist-layout-flags! (mock/stub identity)
+                        rp/cmd! (mock/stub (fn [cmd params]
+                                             (swap! requests conj [cmd params])
+                                             (case cmd
+                                               :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                               :get-file-snapshots (rx/of history))))]
+            (ptk/emit! store (versions/create-version))
+            (t/is (= [:create-file-snapshot :get-file-snapshots] (mapv first @requests)))
+            (t/is (= {:file-id file-id} (second (peek @requests))))
+            (t/is (= (assoc prior :status :loaded :data [other entry]) (:workspace-versions @store)))
+            (t/is (= #{:layers} (:workspace-layout @store)))
+            (t/is (nil? (get-in @store [:workspace-global :preview-id])))
+            (t/is (= {:type :toast :level :info :content "workspace.versions.create-existing"}
+                     (select-keys (:notification @store) [:type :level :content]))))
+          (finally (rx/dispose! store)))))))
+
+(t/deftest reuse-confirmation-yields-to-a-visible-rejection-or-repair
+  (doseq [[tag level scenario] [[:persistence-rejected :warning :visible]
+                                [:persistence-rejected-other-file :warning :visible]
+                                [:persistence-rejected-kept :warning :visible]
+                                [:file-repaired :info :visible]
+                                [:file-repaired-rejected :warning :visible]
+                                [:persistence-rejected :warning :dismissed]
+                                [:persistence-rejected :warning :hidden]
+                                [:unrelated :warning :unrelated]]]
+    (t/testing (str tag " " scenario)
+      (let [entry    {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Original name"}
+            response (rx/subject)
+            notice   {:tag tag :level level :content "Previous notice" :type :toast :timeout nil}
+            store    (ptk/store {:state {:current-file-id (uuid/next) :workspace-load-id (uuid/next)}
+                                 :on-error #(t/is false (str %))})]
+        (try
+          (with-redefs [refs/persistence (atom {:status :saved})
+                        rp/cmd! (mock/stub (fn [cmd _]
+                                             (case cmd
+                                               :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                               :get-file-snapshots (rx/take 1 response))))]
+            (when (= :dismissed scenario)
+              (ptk/emit! store (ntf/show notice)))
+            (ptk/emit! store (versions/create-version))
+            (ptk/emit! store (case scenario
+                               :dismissed (ntf/hide :tag tag)
+                               :hidden #(assoc % :notification (assoc notice :status :hide))
+                               (ntf/show notice)))
+            (rx/push! response [entry])
+            (t/is (= [entry] (get-in @store [:workspace-versions :data])))
+            (if (= :visible scenario)
+              (t/is (= (assoc notice :status :visible) (:notification @store)))
+              (t/is (= {:type :toast :level :info :content "workspace.versions.create-existing"}
+                       (select-keys (:notification @store) [:type :level :content])))))
+          (finally (rx/dispose! store)))))))
+
+(t/deftest reopening-the-same-file-discards-the-previous-version-refresh
+  (let [file-id  (uuid/next)
+        team-id  (uuid/next)
+        load-id  (uuid/next)
+        entry    {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Original name"}
+        response (rx/subject)
+        requests (atom [])
+        store    (ptk/store {:state {:current-file-id file-id
+                                     :workspace-load-id load-id
+                                     :workspace-layout #{:layers}}
+                             :on-error #(t/is false (str %))})]
+    (try
+      (with-redefs [refs/persistence (atom {:status :saved})
+                    layout/persist-layout-flags! (mock/stub identity)
+                    rp/cmd! (mock/stub (fn [cmd _]
+                                         (swap! requests conj cmd)
+                                         (case cmd
+                                           :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                           :get-file-snapshots (rx/take 1 response))))]
+        (ptk/emit! store (versions/create-version))
+        (t/is (= [:create-file-snapshot :get-file-snapshots] @requests))
+        (t/is (nil? (:notification @store)) "Wait for the list to refresh before showing the notice")
+        (ptk/emit! store #(ptk/update (dw/initialize-workspace team-id file-id) %))
+        (t/is (= file-id (:current-file-id @store)))
+        (t/is (not= load-id (:workspace-load-id @store)))
+        (let [before (select-keys @store [:workspace-versions :workspace-layout :notification])]
+          (rx/push! response [entry])
+          (t/is (= before (select-keys @store [:workspace-versions :workspace-layout :notification])))))
+      (finally (rx/dispose! store)))))
+
+(t/deftest snapshot-conflicts-warn-the-editor-and-reject-the-plugin
+  (doseq [[code notice-key] [[:snapshot-version-conflict "workspace.versions.create-conflict"]
+                             [:snapshot-reload-required "workspace.versions.create-reload-required"]]
+          type [:validation :restriction]]
+    (t/testing (name code)
+      (let [file-id  (uuid/next)
+            rejected (atom nil)
+            resolved (atom [])
+            requests (atom [])
+            store    (ptk/store {:state {:current-file-id file-id :workspace-layout #{:layers}}
+                                 :on-error #(t/is false (str %))})]
+        (try
+          (with-redefs [refs/persistence (atom {:status :saved})
+                        rp/cmd! (mock/stub (fn [cmd _]
+                                             (swap! requests conj cmd)
+                                             (rp/handle-response
+                                              {:status 409 :body {:type type :code code}})))]
+            (ptk/emit! store
+                       (versions/create-version)
+                       (versions/create-version-from-plugins file-id "Version" #(swap! resolved conj %) #(reset! rejected %)))
+            (t/is (= [:create-file-snapshot :create-file-snapshot] @requests))
+            (t/is (= notice-key (get-in @store [:notification :content])))
+            (t/is (= :warning (get-in @store [:notification :level])))
+            (t/is (= #{:layers} (:workspace-layout @store)))
+            (t/is (nil? (:workspace-versions @store)))
+            (t/is (nil? (get-in @store [:workspace-global :persistence-lock])))
+            (t/is (empty? @resolved))
+            (t/is (= {:type type :code code :status 409}
+                     (select-keys (ex-data @rejected) [:type :code :status]))))
+          (finally (rx/dispose! store)))))))
+
+(t/deftest plugin-save-version-uses-the-returned-metadata
+  (doseq [result [:existing :created :promoted nil]]
+    (t/testing (str "Snapshot result: " result)
+      (let [file-id  (uuid/next)
+            id       (uuid/next)
+            snapshot {:id id :label "Original name" :profile-id (uuid/next)
+                      :created-at (ct/now) :created-by "user"}
+            requests (atom [])
+            resolved (atom [])
+            rejected (atom [])
+            event    (versions/create-version-from-plugins
+                      file-id "Requested name" #(swap! resolved conj %) #(swap! rejected conj %))]
+        (with-redefs [refs/persistence (atom {:status :saved})
+                      rp/cmd! (mock/stub
+                               (fn [cmd params]
+                                 (swap! requests conj [cmd params])
+                                 (case cmd
+                                   :create-file-snapshot (rx/of (if result
+                                                                  (assoc snapshot :snapshot-result result)
+                                                                  {:id id}))
+                                   :get-file-snapshots (rx/of (if result [] [snapshot])))))]
+          (->> (ptk/watch event {:current-file-id file-id} (rx/empty))
+               (rx/subs! (fn [_])))
+          (t/is (empty? @rejected))
+          (t/is (= [snapshot] @resolved)
+                "The proxy gets the same ID, name and author even if omitted from the listing")
+          (t/is (= (cond-> [[:create-file-snapshot {:file-id file-id
+                                                    :label "Requested name"
+                                                    :reuse-existing true}]]
+                     (nil? result) (conj [:get-file-snapshots {:file-id file-id}]))
+                   @requests)))))))
 
 (t/deftest version-creation-rejects-save-failure-and-timeout
   (doseq [failure [:error :timeout]
@@ -227,6 +428,7 @@
               initialized (atom [])
               at-reject  (atom nil)
               store      (ptk/store {:state (cond-> {:current-file-id file-id
+                                                     :current-page-id (uuid/next)
                                                      :files {file-id backup}}
                                               preview?
                                               (assoc :files {file-id snapshot}
