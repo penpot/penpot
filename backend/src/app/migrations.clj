@@ -544,7 +544,13 @@
     :fn (mg/resource "app/migrations/sql/0159-add-file-data-storage-object-id.sql")}
 
    {:name "0159-consumer-generalization"
-    :fn (mg/resource "app/migrations/sql/0159-consumer-generalization.sql")}])
+    :fn (mg/resource "app/migrations/sql/0159-consumer-generalization.sql")}
+
+   {:name "0160-ensure-file-change-kind-and-revision-uniqueness"
+    :fn (mg/resource "app/migrations/sql/0160-ensure-file-change-kind-and-revision-uniqueness.sql")}
+
+   {:name "0161-clear-legacy-trash-dates"
+    :fn (mg/resource "app/migrations/sql/0161-clear-legacy-trash-dates.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

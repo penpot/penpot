@@ -185,6 +185,22 @@
 ;; TESTS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(t/deftest runner-completes-paused-legacy-file-gc-jobs-without-retry
+  (let [scheduled-at (ct/truncate (ct/now) :millisecond)
+        cfg          (mk-cfg {:defs (::jobs/defs th/*system*)})]
+    (try
+      (doseq [[name params] [["file-gc-scheduler" {:min-age "1h"}]
+                             ["file-gc" {:file-id (uuid/next) :revn 0}]]]
+        (t/testing name
+          (let [job-id (mk-job {:name name :params params
+                                :status "scheduled" :scheduled-at scheduled-at})]
+            (push-payload job-id scheduled-at)
+            (run-one cfg)
+            (t/is (= {:status "completed" :retry-num 0 :result nil :error nil}
+                     (select-keys (get-row job-id) [:status :retry-num :result :error]))))))
+      (finally
+        (rds/close (::rds/conn cfg))))))
+
 (t/deftest runner-executes-a-legacy-transit-payload
   (let [scheduled-at (ct/truncate (ct/now) :millisecond)
         job-id       (mk-job {:scheduled-at scheduled-at})

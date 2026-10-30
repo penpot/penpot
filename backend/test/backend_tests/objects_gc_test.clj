@@ -93,6 +93,48 @@
     (t/is (nil? (th/db-get :file-change {:file-id (:id file)}
                            {::db/remove-deleted false})))))
 
+(t/deftest deletes-the-undated-revision-of-an-expired-file
+  ;; A new revision has no deletion date: it follows the file, so the
+  ;; collector removes it once the file has been in the trash long enough.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        rev-id  (uuid/next)]
+    (th/db-insert! :file-change {:id rev-id
+                                 :file-id (:id file)
+                                 :kind fchanges/revision-kind})
+    (th/db-insert! :file-data {:file-id (:id file)
+                               :id rev-id
+                               :type "revision"
+                               :backend "db"})
+    (th/db-update! :file {:deleted-at (ct/in-past "10m")} {:id (:id file)})
+    (let [result (th/run-task! :objects-gc {})]
+      (t/is (pos? (:processed result)))
+      (t/is (nil? (th/db-get :file-change {:id rev-id} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id rev-id}
+                             {::db/remove-deleted false}))))))
+
+(t/deftest a-dated-main-of-a-live-file-survives-the-collector
+  ;; `0161` clears the main dates that earlier releases wrote on trashed
+  ;; files. Until it runs, or if a writer puts one back, a dated main of a
+  ;; live file must not be read as its own schedule: the main guard in the
+  ;; lock query is the last defense.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+
+    (th/db-update! :file-data {:deleted-at (ct/in-past "10m")}
+                   {:file-id (:id file) :id (:id file)})
+
+    (th/run-task! :objects-gc {})
+
+    (t/testing "the file content is still there"
+      (t/is (some? (th/db-get :file-data {:file-id (:id file) :id (:id file)}
+                              {::db/remove-deleted false}))))
+
+    (t/testing "and so is the file"
+      (t/is (some? (find-file (:id file)))))))
+
 (t/deftest deletes-the-pending-file-changes-of-several-chunks
   ;; More pending rows than the chunk size: the plan walks the cursor and each
   ;; chunk locks its own rows, one query per file, with a constant `file_id`
@@ -100,11 +142,10 @@
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})
-        ids     (repeatedly 5 uuid/next)
-        _       (doseq [id ids]
+        _       (dotimes [revn 5]
                   (th/db-insert! :file-change
-                                 {:id id
-                                  :file-id (:id file)
+                                 {:file-id (:id file)
+                                  :revn revn
                                   :kind fchanges/revision-kind
                                   :deleted-at (ct/in-past "10m")}))
         result  (th/run-task! :objects-gc {:chunk-size 2})]
@@ -124,9 +165,10 @@
                  (th/create-file* 2 opts)]
 
         _       (doseq [file files]
-                  (dotimes [_ 2]
+                  (dotimes [revn 2]
                     (th/db-insert! :file-change
                                    {:file-id (:id file)
+                                    :revn revn
                                     :kind fchanges/revision-kind
                                     :deleted-at (ct/in-past "10m")})))
 
@@ -296,6 +338,7 @@
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})
+        expiry  (ct/in-past "30m")
         sobject (sto/put-object! (::sto/storage th/*system*)
                                  {::sto/content (sto/content "file-data")
                                   :content-type "application/octet-stream"
@@ -303,19 +346,20 @@
                                   :file-id (:id file)
                                   :id (:id file)})]
 
-    ;; `main` always carries `id = file_id`: mark the real row as deleted
-    ;; instead of inventing a second main row.
+    ;; A main row goes to the trash with its file, not by itself.
+    (th/db-update! :file {:deleted-at expiry} {:id (:id file)})
     (th/db-update! :file-data
                    {:backend "storage"
                     :data nil
                     :storage-object-id (:id sobject)
-                    :deleted-at (ct/in-past "30m")}
+                    :deleted-at expiry}
                    {:file-id (:id file) :id (:id file)})
 
     (th/run-task! :objects-gc {})
 
     (t/testing "the row is purged"
-      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id file)}))))
+      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id file)}
+                             {::db/remove-deleted false}))))
 
     (t/testing "the storage object is touched for the storage GC"
       (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id sobject)})))))))

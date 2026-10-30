@@ -549,6 +549,10 @@
                              (db/plan conn [sql:get-file-object-thumbnails threshold]
                                       {:fetch-size 5}))))))
 
+;; Media and thumbnails follow the file, but their expiry is their own and
+;; this proc does not take the file lock. A restore that runs at the same
+;; instant can bring the file back after these rows are gone. The cascade
+;; delete rework owns that race; do not add the file lock here piecemeal.
 (def ^:private sql:get-file-media-objects
   "SELECT id FROM file_media_object
     WHERE deleted_at IS NOT NULL
@@ -608,18 +612,27 @@
 
 (def ^:private sql:get-file-data
   "SELECT file_id, id FROM file_data
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
+    WHERE (deleted_at IS NOT NULL AND deleted_at <= ?)
+       OR file_id IN (SELECT id FROM file
+                       WHERE deleted_at IS NOT NULL AND deleted_at <= ?)
     ORDER BY deleted_at ASC")
 
 (def ^:private sql:lock-file-data
-  "SELECT file_id, id, type, deleted_at, backend, storage_object_id
-     FROM file_data
-    WHERE (file_id, id) IN (SELECT file_id, id FROM unnest(?::uuid[], ?::uuid[]) AS u(file_id, id))
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+  "WITH expired_files AS MATERIALIZED (
+     SELECT id FROM file
+      WHERE id = ANY(?::uuid[])
+        AND deleted_at <= ?
+      ORDER BY id
+        FOR UPDATE SKIP LOCKED
+   )
+   SELECT fd.file_id, fd.id, fd.type, fd.deleted_at, fd.backend, fd.storage_object_id
+     FROM file_data AS fd
+    WHERE (fd.file_id, fd.id) IN (SELECT file_id, id FROM unnest(?::uuid[], ?::uuid[]) AS u(file_id, id))
+      AND (fd.deleted_at <= ?
+           OR fd.file_id IN (SELECT id FROM expired_files))
+      AND (fd.type <> 'main'
+           OR fd.file_id IN (SELECT id FROM expired_files))
+      FOR UPDATE OF fd SKIP LOCKED")
 
 (defn- delete-file-data-chunk
   [cfg rows]
@@ -629,7 +642,17 @@
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [file-ids (db/create-array conn "uuid" (map :file-id rows))
                         ids      (db/create-array conn "uuid" (map :id rows))]
-                    (->> (db/exec! conn [sql:lock-file-data file-ids ids threshold])
+                    ;; Serialize the file's main data and the undated
+                    ;; children with a trash restore. Fragment, snapshot and
+                    ;; legacy revision expiry are independent of the file.
+                    ;;
+                    ;; `main` and revision payloads of a live file carry no
+                    ;; date: they follow the file. A `main` date is not its own
+                    ;; schedule, so the lock only accepts the row when the file
+                    ;; is expired. That guard is the last defense for the dated
+                    ;; rows that migration 0161 clears after an upgrade.
+                    (->> (db/exec! conn [sql:lock-file-data file-ids threshold
+                                         file-ids ids threshold])
                          (reduce (fn [total {:keys [file-id id type deleted-at backend storage-object-id]}]
 
                                    (some->> storage-object-id
@@ -668,23 +691,28 @@
                   (transduce (comp (map (fn [row] {:file-id (:file-id row) :id (:id row)}))
                                    (partition-all chunk-size))
                              rf 0
-                             (db/plan conn [sql:get-file-data threshold]
+                             (db/plan conn [sql:get-file-data threshold threshold]
                                       {:fetch-size 5}))))))
 
 (def ^:private sql:get-file-change
   "SELECT id, file_id FROM file_change
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
+    WHERE (deleted_at IS NOT NULL AND deleted_at <= ?)
+       OR file_id IN (SELECT id FROM file
+                       WHERE deleted_at IS NOT NULL AND deleted_at <= ?)
     ORDER BY deleted_at ASC")
 
 (def ^:private sql:lock-file-change
-  "SELECT file_id, id, deleted_at FROM file_change
+  "WITH expired_file AS MATERIALIZED (
+     SELECT id FROM file
+      WHERE id = ?
+        AND deleted_at <= ?
+        FOR UPDATE SKIP LOCKED
+   )
+   SELECT file_id, id, deleted_at FROM file_change
     WHERE file_id = ?
       AND id = ANY(?::uuid[])
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+      AND (deleted_at <= ? OR file_id IN (SELECT id FROM expired_file))
+      FOR UPDATE SKIP LOCKED")
 
 (defn- delete-file-changes-chunk
   [cfg rows]
@@ -698,7 +726,8 @@
                   (->> (group-by :file-id rows)
                        (mapcat (fn [[file-id file-rows]]
                                  (let [ids (db/create-array conn "uuid" (map :id file-rows))]
-                                   (db/exec! conn [sql:lock-file-change file-id ids threshold]))))
+                                   (db/exec! conn [sql:lock-file-change file-id threshold
+                                                   file-id ids threshold]))))
                        (reduce (fn [total {:keys [id file-id deleted-at]}]
                                  (l/trc :obj "file-change"
                                         :id (str id)
@@ -730,7 +759,7 @@
                                                    :file-id (:file-id row)}))
                                    (partition-all chunk-size))
                              rf 0
-                             (db/plan conn [sql:get-file-change threshold]
+                             (db/plan conn [sql:get-file-change threshold threshold]
                                       {:fetch-size 5}))))))
 
 (defmethod ig/assert-key ::job-def
