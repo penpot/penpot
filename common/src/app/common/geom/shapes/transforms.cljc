@@ -287,8 +287,9 @@
 (defn- adjust-shape-flips
   "After some transformations the flip-x/flip-y flags can change we need
   to check this before adjusting the selrect. `points'` are the points
-  before the transformation and `points` the points after it."
-  [shape points' points]
+  before the transformation and `points` the points after it. `turn` is the
+  rotation in degrees the transform adds to the shape's own."
+  [shape points' points turn]
   (let [p0'     (nth points' 0)
         p0      (nth points 0)
 
@@ -319,15 +320,20 @@
         [flip-x? flip-y?]
         (cond
           (not area?) [flip-x? flip-y?]
-          (not mirror?) (if (and flip-x? flip-y?) [true true] [false false])
+          ;; Without a reflection both flags flip only for a half turn the
+          ;; rotation does not count, as a resize by -1 on both axes.
+          (not mirror?)
+          (let [edge-turn (mth/degrees (mth/atan2 (- (* (:x xv1) (:y xv2)) (* (:y xv1) (:x xv2)))
+                                                  (gpt/dot xv1 xv2)))
+                half?     (< (abs (- (mod (- edge-turn turn) 360) 180)) 1)]
+            [half? half?])
           (not= flip-x? flip-y?) [flip-x? flip-y?]
           ;; A mirror axis at 45 degrees to the edges turns both by a right
           ;; angle. Flip the axis that keeps the final turn along the new x
           ;; edge: flipping y keeps the x edge's direction, flipping x
           ;; reverses it.
           :else
-          (let [turn  (mth/radians (- (d/nilv (dm/get-in shape [:modifiers :rotation]) 0)
-                                      (d/nilv (:rotation shape) 0)))
+          (let [turn  (mth/radians (- turn (d/nilv (:rotation shape) 0)))
                 sign  (if (:flip-x shape) -1 1)
                 along (* sign (+ (* (mth/cos turn) (:x xv2)) (* (mth/sin turn) (:y xv2))))]
             [(neg? along) (not (neg? along))]))]
@@ -371,11 +377,12 @@
 (defn- apply-transform-generic
   "Given a new set of points transformed, set up the rectangle so it keeps
   its properties. We adjust de x,y,width,height and create a custom transform"
-  [shape transform-mtx]
+  [shape transform-mtx turn]
   (let [base      (gco/get-points-with-area shape)
         points    (gco/transform-points base transform-mtx)
 
-        shape     (adjust-shape-flips shape base points)
+        shape     (adjust-shape-flips shape base points
+                                      (+ turn (d/nilv (dm/get-in shape [:modifiers :rotation]) 0)))
 
         center    (gco/points->center points)
         selrect   (calculate-selrect points center)
@@ -472,22 +479,25 @@
   shape is returned unchanged when the transform would leave it with
   invalid geometry: a non-finite matrix, points that cannot be converted,
   or a result without selrect or with values outside the range the
-  backend accepts."
-  [shape transform-mtx]
-  (if (nil? transform-mtx)
-    shape
-    (let [source (when ^boolean (finite-matrix? transform-mtx)
-                   (normalize-points shape))
-          result (when (some? source)
-                   (if ^boolean (gmt/move? transform-mtx)
-                     (apply-transform-move source transform-mtx)
-                     (apply-transform-generic source transform-mtx)))]
-      (if ^boolean (safe-geometry? result)
-        result
-        (do
-          (l/wrn :hint "skipping transform that would invalidate shape geometry"
-                 :id (dm/get-prop shape :id))
-          shape)))))
+  backend accepts. `turn` is the rotation in degrees that the caller adds
+  to the shape after the transform."
+  ([shape transform-mtx]
+   (apply-transform shape transform-mtx 0))
+  ([shape transform-mtx turn]
+   (if (nil? transform-mtx)
+     shape
+     (let [source (when ^boolean (finite-matrix? transform-mtx)
+                    (normalize-points shape))
+           result (when (some? source)
+                    (if ^boolean (gmt/move? transform-mtx)
+                      (apply-transform-move source transform-mtx)
+                      (apply-transform-generic source transform-mtx turn)))]
+       (if ^boolean (safe-geometry? result)
+         result
+         (do
+           (l/wrn :hint "skipping transform that would invalidate shape geometry"
+                  :id (dm/get-prop shape :id))
+           shape))))))
 
 (defn- update-group-viewbox
   "Updates the viewbox for groups imported from SVG's"
@@ -607,7 +617,7 @@
        (cond-> shape
          (and (some? transform)
               (not (cfh/root? shape)))
-         (apply-transform transform)
+         (apply-transform transform (ctm/structure-rotation modifiers))
 
          (ctm/has-structure? modifiers)
          (ctm/apply-structure-modifiers modifiers)))
