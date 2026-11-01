@@ -172,20 +172,6 @@
   [objects modif-trees ids]
   (boolean (some (fn [id] (some #(content-changed? objects % id) modif-trees)) ids)))
 
-(defn- move-flex-children
-  "Move the layout `children` of `parent` as much as `parent` moves, from
-  its bounds in `bounds` to `transformed-parent-bounds`."
-  [modif-tree children objects bounds parent transformed-parent-bounds]
-  (let [delta     (gpt/to-vec (gpo/origin @(get bounds (:id parent)))
-                              (gpo/origin @transformed-parent-bounds))
-        modifiers (ctm/move-modifiers delta)]
-    (->> children
-         (keep (d/getf objects))
-         (remove gco/invalid-geometry?)
-         (reduce (fn [modif-tree child]
-                   (cgt/add-modifiers modif-tree (:id child) modifiers))
-                 modif-tree))))
-
 (defn- resized?
   "True when `id` has geometry modifiers in `modif-tree` that do more than
   move it."
@@ -229,41 +215,30 @@
 
         transformed-parent-bounds (delay (gtr/transform-bounds @(get bounds parent-id) modifiers))
 
-        children-modifiers
-        (if (or flex-layout? grid-layout?)
-          (->> (:shapes parent)
-               (filter #(ctl/position-absolute? objects %)))
-          (:shapes parent))
-
         children-layout
         (when (or flex-layout? grid-layout?)
           (->> (:shapes parent)
                (remove #(ctl/position-absolute? objects %))))
 
-        ;; :layout lays the flex children out, :move moves them and nil leaves them
-        flex-children
-        (when flex-layout?
-          (let [{:keys [dirty base]} settled]
-            (cond
-              (or (nil? settled)
-                  (contains? dirty parent-id)
-                  (resized? modif-tree parent-id)
-                  (resized? base parent-id)
-                  (children-changed? objects [modif-tree base] children-layout))
-              :layout
-
-              (geometry-changed? modif-tree parent-id)
-              :move)))]
+        ;; the flex children are laid out again only when the layout or they
+        ;; change; otherwise they follow the parent's modifiers
+        layout-flex?
+        (and flex-layout?
+             (let [{:keys [dirty base]} settled]
+               (or (nil? settled)
+                   (contains? dirty parent-id)
+                   (resized? modif-tree parent-id)
+                   (resized? base parent-id)
+                   (children-changed? objects [modif-tree base] children-layout))))]
 
     (cond-> modif-tree
+      ;; layout children keep their size along the parent's axes and follow
+      ;; its turn or skew; the layout then places them
       (and has-modifiers? parent? (not root?))
-      (set-children-modifiers children-modifiers objects bounds parent transformed-parent-bounds ignore-constraints)
+      (set-children-modifiers (:shapes parent) objects bounds parent transformed-parent-bounds ignore-constraints)
 
-      (= :layout flex-children)
+      layout-flex?
       (set-flex-layout-modifiers children-layout objects bounds parent transformed-parent-bounds)
-
-      (= :move flex-children)
-      (move-flex-children children-layout objects bounds parent transformed-parent-bounds)
 
       grid-layout?
       (set-grid-layout-modifiers objects bounds parent transformed-parent-bounds))))
