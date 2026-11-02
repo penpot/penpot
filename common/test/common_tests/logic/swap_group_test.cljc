@@ -52,6 +52,42 @@
     (t/is (= (:layout-grid-cells (tm/resolve-shape initial :grid-copy)) (:layout-grid-cells parent)))
     (t/is (= 3 (:column cell)))))
 
+(t/deftest swapping-a-child-of-a-copy-grid-with-its-own-cells-keeps-the-order
+  ;; :grid-copy holds, in reverse flow order, the copies of :child3, :child2
+  ;; and :child1, one per column. It keeps its own cells, and its copy of
+  ;; :child1 is hidden, so it has no cell and keeps its index.
+  (let [file          (-> (thf/sample-file :file1)
+                          (tho/add-simple-component :item :item-root :item-rect)
+                          (tho/add-simple-component :other :other-root :other-rect)
+                          (tho/add-grid-frame :grid-root :width 300 :height 100)
+                          (thc/instantiate-component :item :child1 :parent-label :grid-root)
+                          (thc/instantiate-component :item :child2 :parent-label :grid-root)
+                          (thc/instantiate-component :item :child3 :parent-label :grid-root)
+                          (tho/place-in-grid-columns :grid-root 3 {1 :child1 2 :child2 3 :child3})
+                          (thc/make-component :grid :grid-root)
+                          (thc/instantiate-component :grid :grid-copy))
+        copy          (ths/get-shape file :grid-copy)
+        copy-of       (fn [label]
+                        (d/seek #(= (thi/id label) (:shape-ref (ths/get-shape-by-id file %))) (:shapes copy)))
+        [c1 c2 c3]    (map copy-of [:child1 :child2 :child3])
+        cells         (update-vals (:layout-grid-cells copy)
+                                   (fn [cell] (update cell :shapes #(filterv (complement #{c1}) %))))
+        file          (-> file
+                          (ths/update-shape :grid-copy :shapes [c3 c2 c1])
+                          (ths/update-shape :grid-copy :layout-grid-cells cells)
+                          (ths/update-shape :grid-copy :touched #{:layout-grid-cells})
+                          (ths/update-shape-by-id c1 :hidden true))
+        page          (thf/current-page file)
+        [_ changes _] (clv/generate-component-swap-in-place (pcb/empty-changes nil (:id page))
+                                                            page
+                                                            {(:id file) file}
+                                                            (:data file)
+                                                            (ths/get-shape-by-id file c3)
+                                                            (:id (thc/get-component file :other))
+                                                            false)
+        file'         (thf/apply-changes file changes)]
+    (t/is (= [c3 c2 c1] (:shapes (ths/get-shape file' :grid-copy))))))
+
 (defn- setup
   []
   ;; {:star-main}  [:name Frame1]          # [Component :star]
