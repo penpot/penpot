@@ -399,7 +399,9 @@
                                             (:parent-id shape)
                                             (:frame-id shape)
                                             {(:id shape) (:id shape)} ;; keep the id of the original shape
-                                            {:force-frame? true})
+                                            ;; in its place, so the grid reorder keeps the
+                                            ;; index of the children without a cell
+                                            {:force-frame? true :index index})
 
         changes
         (cond-> changes
