@@ -28,13 +28,15 @@
    [clojure.set :as set]))
 
 (defn generate-instantiate-component
-  "Generate changes to create a new instance from a component."
+  "Generate changes to create a new instance from a component. With `:index`,
+  the instance takes that place among the children of its parent; else it
+  goes on top of them."
   ([changes objects file-id component-id position page libraries]
    (generate-instantiate-component changes objects file-id component-id position page libraries nil nil nil {}))
   ([changes objects file-id component-id position page libraries old-id parent-id frame-id params]
    (generate-instantiate-component changes objects file-id component-id position page libraries old-id parent-id frame-id {} params))
   ([changes objects file-id component-id position page libraries old-id parent-id frame-id ids-map
-    {:keys [force-frame? skip-validation?]
+    {:keys [force-frame? index skip-validation?]
      :or {force-frame? false}}]
 
    (let [component     (ctf/get-component libraries file-id component-id)
@@ -77,7 +79,8 @@
 
          ;; on copy/paste old id is used later to reorder the paster layers
          changes
-         (cond-> (pcb/add-object changes first-shape {:ignore-touched true})
+         (cond-> (pcb/add-object changes first-shape (cond-> {:ignore-touched true}
+                                                       (some? index) (assoc :index index)))
            (some? old-id) (pcb/amend-last-change #(assoc % :old-id old-id)))
 
          duplicated-parent?

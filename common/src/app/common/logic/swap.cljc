@@ -400,11 +400,14 @@
                                             (:parent-id shape)
                                             (:frame-id shape)
                                             {(:id shape) (:id shape)} ;; keep the id of the original shape
+                                            ;; in its place, so the grid reorder keeps the
+                                            ;; index of the children without a cell
                                             {:force-frame? true
-                                         ;; a swap inside a copy is not complete until
-                                         ;; generate-swap-in-copy sets its ref, so it is
-                                         ;; validated at the end
-                                         :skip-validation? inside-copy?})
+                                             :index index
+                                             ;; a swap inside a copy is not complete until
+                                             ;; generate-swap-in-copy sets its ref, so it is
+                                             ;; validated at the end
+                                             :skip-validation? inside-copy?})
 
         changes
         (cond-> changes
