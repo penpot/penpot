@@ -33,6 +33,7 @@
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
+   [okulary.core :as l]
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
