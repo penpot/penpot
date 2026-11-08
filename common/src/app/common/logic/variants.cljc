@@ -525,7 +525,8 @@
         ;; Each touched child of the original-shape, with the shape it refers
         ;; to in the main and the child of the new-shape that has the same
         ;; shape-path; the switched shape itself relates to the new root. A
-        ;; swapped child with no such new child is kept too, to be dropped
+        ;; swapped child with no such new child, or one that is no copy, is
+        ;; kept too, to be dropped
         pairs
         (keep (fn [old]
                 (let [root?    (= (:id old) (:id original-shape))
@@ -533,7 +534,9 @@
                                  orig-base-ref-shape
                                  (find-shape-ref-child-of container libraries old (:id orig-base-ref-shape)))
                       new      (get new-shapes-map (get o-ref-shapes-p-map (:id old-ref)))
-                      swapped? (and (not root?) (ctk/swapped? old))]
+                      swapped? (and (not root?) (ctk/swapped? old))
+                      ;; a swap is kept only where the new variant holds a copy
+                      new      (when (or (not swapped?) (ctk/instance-head? new)) new)]
                   (when (or new swapped?)
                     {:old old :old-ref old-ref :new new :swapped? swapped?})))
               orig-touched)
@@ -690,8 +693,8 @@
 (defn- kept-swapped-ids
   "The swapped shapes in the subtree of the copy head `shape` that a switch
    to the component `component-id` of `ldata` keeps: those whose place in
-   their main, by name and ancestor kinds, the new component has. The others
-   go with the old head."
+   their main, by name and ancestor kinds, the new component holds a copy
+   in. The others go with the old head."
   [page libraries ldata shape component-id]
   (let [objects      (:objects page)
         container    (ctn/make-container page :page)
@@ -704,7 +707,8 @@
         component    (ctkl/get-component ldata component-id)
         main         (ctf/get-component-root ldata component)
         main-objects (:objects (ctf/get-component-container ldata component))
-        new-paths    (into #{} (map :shape-path)
+        ;; the paths of the new main where it holds a copy
+        new-paths    (into #{} (comp (filter ctk/instance-head?) (map :shape-path))
                            (add-unique-path (reverse (cfh/get-children-with-self main-objects (:id main)))
                                             main-objects (:id main)))]
     (into #{}
