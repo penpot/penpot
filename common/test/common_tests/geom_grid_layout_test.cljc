@@ -503,3 +503,12 @@
           result (gld/set-flex-multi-span (auto-col-parent) tracks cmap cells frame-bounds {} :column)]
       (t/is (mth/close? 100.0 (:size (nth result 0)) 0.001))
       (t/is (mth/close? 100.0 (:size (nth result 1)) 0.001)))))
+
+(t/deftest grid-calculate-params-of-hidden-children-only-is-the-empty-grid
+  ;; hidden children take no part, as in a board with none
+  (let [empty  (glparams/calculate-params nil [] nil)
+        params (grid-params-for-children {:x 10 :y 20 :width 30 :height 30 :hidden true})
+        shape  (fn [params] (-> params
+                                (update :layout-grid-cells #(map (fn [cell] (dissoc cell :id)) (vals %)))
+                                (update :layout-grid-cells (partial sort-by (juxt :row :column)))))]
+    (t/is (= (shape empty) (shape params)))))
