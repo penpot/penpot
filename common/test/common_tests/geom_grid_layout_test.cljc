@@ -473,3 +473,12 @@
     (doseq [{:keys [size start-p]} (:column-tracks result)]
       (t/is (mth/finite? size))
       (t/is (mth/finite? (:x start-p))))))
+
+(t/deftest grid-calculate-params-of-hidden-children-only-is-the-empty-grid
+  ;; hidden children take no part, as in a board with none
+  (let [empty  (glparams/calculate-params nil [] nil)
+        params (grid-params-for-children {:x 10 :y 20 :width 30 :height 30 :hidden true})
+        shape  (fn [params] (-> params
+                                (update :layout-grid-cells #(map (fn [cell] (dissoc cell :id)) (vals %)))
+                                (update :layout-grid-cells (partial sort-by (juxt :row :column)))))]
+    (t/is (= (shape empty) (shape params)))))
