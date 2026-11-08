@@ -536,8 +536,15 @@
                       new      (get new-shapes-map (get o-ref-shapes-p-map (:id old-ref)))
                       swapped? (and (not root?) (ctk/swapped? old))
                       ;; a swap is kept only where the new variant holds a copy
-                      new      (when (or (not swapped?) (ctk/instance-head? new)) new)]
-                  (when (or new swapped?)
+                      new      (when (or (not swapped?) (ctk/instance-head? new)) new)
+                      ;; a main between the shape and the variant swapped it, so its
+                      ;; content and overrides belong to another component
+                      swapped-in-chain?
+                      (and (not root?) (not swapped?)
+                           (some #(and (ctk/swapped? %) (not= (:id %) (:id old-ref)))
+                                 (rest (ctf/get-ref-chain-until-target-ref container libraries old
+                                                                           (:id old-ref)))))]
+                  (when (and (not swapped-in-chain?) (or new swapped?))
                     {:old old :old-ref old-ref :new new :swapped? swapped?})))
               orig-touched)
 
