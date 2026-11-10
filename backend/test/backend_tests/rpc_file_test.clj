@@ -3136,6 +3136,90 @@
               share-links (:share-links (:result check))]
           (t/is (some #(= slink2-id (:id %)) share-links)))))))
 
+(t/deftest share-link-updates-are-independent-and-authorized
+  (let [owner   (th/create-profile* 1 {:is-active true})
+        editor  (th/create-profile* 2 {:is-active true})
+        admin   (th/create-profile* 3 {:is-active true})
+        proj-id (:default-project-id owner)
+        team-id (:default-team-id owner)
+
+        file    (th/create-file* 1 {:profile-id (:id owner)
+                                    :project-id proj-id
+                                    :is-shared false})
+
+        _       (th/create-team-role* {:team-id team-id
+                                       :profile-id (:id editor)
+                                       :role :editor})
+        _       (th/create-team-role* {:team-id team-id
+                                       :profile-id (:id admin)
+                                       :role :admin})
+
+        page-id (get-in file [:data :pages 0])
+        params  {::rpc/profile-id (:id owner)
+                 :file-id (:id file)
+                 :pages #{page-id}
+                 :who-comment "team"
+                 :who-inspect "team"}
+
+        first-link  (th/command! (assoc params ::th/type :create-share-link))
+        second-link (th/command! (assoc params ::th/type :create-share-link))
+        first-id    (get-in first-link [:result :id])
+        second-id   (get-in second-link [:result :id])]
+
+    (t/testing "matching settings create separate share-links"
+      (t/is (some? first-id))
+      (t/is (some? second-id))
+      (t/is (not= first-id second-id)))
+
+    (t/testing "the owner can update one link without changing its sibling"
+      (let [out     (th/command! {::th/type :update-share-link
+                                  ::rpc/profile-id (:id owner)
+                                  :id first-id
+                                  :pages #{}
+                                  :who-comment "all"
+                                  :who-inspect "team"})
+            updated (get-in out [:result])]
+        (t/is (nil? (:error out)))
+        (t/is (= #{} (:pages updated)))
+        (t/is (= "all" (:who-comment updated)))
+
+        (let [bundle (th/command! {::th/type :get-view-only-bundle
+                                  ::rpc/profile-id (:id owner)
+                                  :file-id (:id file)})
+              links  (:share-links (:result bundle))
+              sibling (some #(when (= second-id (:id %)) %) links)]
+          (t/is (= #{page-id} (:pages sibling)))
+          (t/is (= "team" (:who-comment sibling))))))
+
+    (t/testing "an editor cannot update a link created by another user"
+      (let [out (th/command! {::th/type :update-share-link
+                              ::rpc/profile-id (:id editor)
+                              :id second-id
+                              :pages #{}
+                              :who-comment "all"
+                              :who-inspect "all"})
+            err (:error out)]
+        (t/is (th/ex-info? err))
+        (t/is (= :authorization (:type (ex-data err))))
+
+        (let [bundle (th/command! {::th/type :get-view-only-bundle
+                                  ::rpc/profile-id (:id owner)
+                                  :file-id (:id file)})
+              link   (some #(when (= second-id (:id %)) %)
+                           (:share-links (:result bundle)))]
+          (t/is (= #{page-id} (:pages link)))
+          (t/is (= "team" (:who-comment link)))))
+
+    (t/testing "an admin can update another user's link"
+      (let [out (th/command! {::th/type :update-share-link
+                              ::rpc/profile-id (:id admin)
+                              :id second-id
+                              :pages #{}
+                              :who-comment "all"
+                              :who-inspect "all"})]
+        (t/is (nil? (:error out)))
+        (t/is (= #{} (get-in out [:result :pages]))))))))
+
 (t/deftest share-link-page-scope-enforcement
   (let [owner   (th/create-profile* 1 {:is-active true})
         viewer  (th/create-profile* 2 {:is-active true})
