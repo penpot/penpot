@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-09 10:07+0000\n"
+"PO-Revision-Date: 2026-11-10 13:51+0000\n"
 "Last-Translator: Alexis Morin <alexismo@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French (Canada) <https://hosted.weblate.org/projects/penpot/"
 "frontend/fr_CA/>\n"
@@ -9676,3 +9676,89 @@ msgid "mcp.oauth.failed"
 msgstr ""
 "Cette requête a expiré, a déjà été utilisée ou n'a pu être complétée. "
 "Démarrer la connexion de nouveau à partir du client MCP."
+
+#: src/app/main/data/dashboard.cljs:549
+msgid "dashboard.duplicate-unsaved-changes"
+msgid_plural "dashboard.duplicate-unsaved-changes"
+msgstr[0] ""
+"Le fichier a été dupliqué, mais la copie n'inclut pas les derniers "
+"changements car ils n'ont pas encore été sauvegardés."
+msgstr[1] ""
+"Les fichiers ont été dupliqués, mais les copies n'incluent pas les derniers "
+"changements car ils n'ont pas encore été sauvegardés."
+
+#: src/app/main/errors.cljs:706
+msgid "errors.save-permission-lost"
+msgid_plural "errors.save-permission-lost"
+msgstr[0] ""
+"Tu ne peux plus modifier ce fichier, alors 1 changement n'a pu être "
+"sauvegardé. Recharger la page pour voir le fichier tel qu'il est maintenant."
+msgstr[1] ""
+"Tu ne peux plus modifier ce fichier, alors %s changements n'ont pu être "
+"sauvegardés. Recharger la page pour voir le fichier tel qu'il est maintenant."
+
+#: src/app/main/data/persistence.cljs:701
+msgid "errors.save-rejected-changes-undone"
+msgstr ""
+"Certains changements n'ont pu être enregistrés, alors les derniers "
+"changements ont été défaits."
+
+#: src/app/main/data/persistence.cljs:686
+msgid "errors.save-rejected-changes-undone-in-file"
+msgstr ""
+"Certains changements à « %s » n'ont pu être sauvegardés, alors les derniers "
+"changements à ce fichier ont été défaits."
+
+#: src/app/main/data/persistence.cljs:696
+msgid "errors.save-rejected-damaged-data"
+msgstr ""
+"Cette page contient des données endommagées qui ne peuvent être réparées "
+"automatiquement, alors ses changements ne peuvent être sauvegardés et ont "
+"été défaits. Contacter le support."
+
+#: src/app/main/data/persistence.cljs:608
+msgid "errors.save-retrying-busy"
+msgstr "Le serveur est occupé. Tentative de sauvegarde en cours."
+
+#: src/app/main/errors.cljs:696
+msgid "errors.save-still-retrying-busy"
+msgstr ""
+"Les changements n'ont pas été sauvegardés car le serveur est occupé. Ils "
+"seront conservés et Penpot tentera de les sauvegarder. Garder cet onglet "
+"ouvert jusqu'à la sauvegarde."
+
+#: src/app/main/ui/mcp_authorize.cljs:149
+msgid "mcp.oauth.request"
+msgstr "%s veut se connecter à Penpot."
+
+#: src/app/main/ui/mcp_authorize.cljs:129
+msgid "mcp.oauth.title"
+msgstr "Connecter le MCP Penpot"
+
+#: src/app/main/ui/nitrate/nitrate_code_activation_modal.cljs:59
+msgid "nitrate.activation-code.used-error"
+msgstr "Ce code a déjà été utilisé."
+
+#: src/app/main/ui/nitrate/nitrate_code_activation_modal.cljs:119
+msgid "nitrate.code-activation.footer-download"
+msgstr "Télécharger la requête"
+
+#: src/app/main/ui/nitrate/nitrate_code_activation_modal.cljs:114
+msgid "nitrate.code-activation.footer-title"
+msgstr "Besoin d'un code?"
+
+#: src/app/main/data/workspace/path/shortcuts.cljs:69
+msgid "shortcuts.delete-node-and-segments"
+msgstr "Supprimer le nœud et les segments"
+
+#: src/app/main/data/workspace/path/shortcuts.cljs:151
+msgid "shortcuts.deselect-all"
+msgstr "Désélectionner tout"
+
+#: src/app/main/ui/shortcuts.cljs:714
+msgid "shortcuts.edit"
+msgstr "Modifier %s"
+
+#: src/app/main/ui/shortcuts.cljs:771
+msgid "shortcuts.edit-modal.reserved"
+msgstr "Penpot réserve cette combinaison. Elle ne peut être assignée."
