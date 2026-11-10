@@ -232,7 +232,10 @@
     ;; The same compact layout with the chunks written as zstd frames
     ;; (manifest version 3). When both compact flags are on this one
     ;; wins. Off by default for the same reason as the plain one.
-    :binfile-v3-compact-zstd})
+    :binfile-v3-compact-zstd
+
+    ;; Shared links visibility, expiration date, and password.
+    :shared-links})
 
 (def all-flags
   (set/union email login varia))

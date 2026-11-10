@@ -174,6 +174,32 @@
     (t/is (some? (nav-params events :dashboard-members)))
     (t/is (nil? (:team-id (nav-params events :dashboard-members))))))
 
+;; --- Share links
+
+(t/deftest creating-share-links-keeps-links-with-matching-settings-separate
+  (let [link-a    {:id (uuid/next)
+                   :pages #{file-id}
+                   :who-comment "team"
+                   :who-inspect "team"}
+        link-b    (assoc link-a :id (uuid/next))
+        next-state (ptk/update (dcm/share-link-created link-b)
+                               {:share-links [link-a]})]
+    (t/is (= [link-a link-b] (:share-links next-state)))))
+
+(t/deftest updating-share-link-replaces-only-the-link-with-the-matching-id
+  (let [link-a    {:id (uuid/next)
+                   :pages #{file-id}
+                   :who-comment "team"
+                   :who-inspect "team"}
+        link-b    {:id (uuid/next)
+                   :pages #{}
+                   :who-comment "all"
+                   :who-inspect "team"}
+        updated-a (assoc link-a :pages #{} :who-comment "all")
+        next-state (ptk/update (dcm/share-link-updated updated-a)
+                               {:share-links [link-a link-b]})]
+    (t/is (= [updated-a link-b] (:share-links next-state)))))
+
 ;; --- Team role changes
 
 (defn- role-state
