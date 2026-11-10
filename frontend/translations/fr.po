@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-10 13:51+0000\n"
+"PO-Revision-Date: 2026-11-11 14:51+0000\n"
 "Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
@@ -9636,3 +9636,9 @@ msgstr "Effacer la recherche"
 #: src/app/main/ui/dashboard/fonts.cljs:442, src/app/main/ui/dashboard/fonts.cljs:443
 msgid "dashboard.fonts.delete-variant"
 msgstr "Supprimer le style de police"
+
+#: src/app/main/ui/dashboard/import.cljs:634
+msgid "dashboard.import.queued.message"
+msgstr ""
+"Vos fichiers ont été téléversés. L'importation commencera dès qu'une place "
+"sera libre."
