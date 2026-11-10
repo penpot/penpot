@@ -1,9 +1,9 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-05 22:19+0000\n"
-"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
-"Language-Team: French "
-"<https://hosted.weblate.org/projects/penpot/frontend/fr/>\n"
+"PO-Revision-Date: 2026-11-10 13:51+0000\n"
+"Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
+"Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
+"fr/>\n"
 "Language: fr\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
@@ -2188,7 +2188,7 @@ msgstr "Appliquer"
 
 #: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:102
 msgid "import-shortcuts.diff-modal-text"
-msgstr "Les raccourcis suivants seront modifiés par la configuration importée."
+msgstr "Les raccourcis suivants seront modifiés :"
 
 #: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:98
 msgid "import-shortcuts.diff-modal-title"
@@ -4759,7 +4759,7 @@ msgstr "Action"
 
 #: src/app/main/ui/settings/restore_shortcuts_modal.cljs:94
 msgid "restore-shortcuts.modal-text"
-msgstr "Les raccourcis suivants seront restaurés à leurs valeurs par défaut."
+msgstr "Les raccourcis suivants seront restaurés à leurs valeurs par défaut :"
 
 #: src/app/main/ui/settings/restore_shortcuts_modal.cljs:90
 msgid "restore-shortcuts.modal-title"
@@ -5127,7 +5127,7 @@ msgstr "Plan de travail suivant"
 
 #: src/app/main/ui/settings/shortcuts.cljs:561
 msgid "shortcuts.no-disabled"
-msgstr "Il n'y a aucun raccourci désactivé"
+msgstr "Aucun raccourci désactivé."
 
 #: src/app/main/ui/settings/shortcuts.cljs:551
 msgid "shortcuts.no-personalized"
@@ -5135,11 +5135,11 @@ msgstr "Rendez-vous dans Tous pour commencer à personnaliser vos raccourcis."
 
 #: src/app/main/ui/settings/shortcuts.cljs:289, src/app/main/ui/settings/shortcuts.cljs:542
 msgid "shortcuts.no-shortcuts"
-msgstr "Aucun raccourci ne correspond à votre recherche"
+msgstr "Aucun raccourci ne correspond à votre recherche."
 
 #: src/app/main/ui/workspace/sidebar/shortcuts.cljs:158
 msgid "shortcuts.not-found"
-msgstr "Aucun raccourci trouvé"
+msgstr "Aucun raccourci trouvé."
 
 #: src/app/main/data/workspace/shortcuts.cljs:850
 msgid "shortcuts.opacity-0"
@@ -5844,7 +5844,7 @@ msgstr ""
 
 #: src/app/main/ui/settings/subscription.cljs:737
 msgid "subscription.settings.member-since"
-msgstr "Membre Penpot depuis %s"
+msgstr "Membre Penpot depuis %s."
 
 #: src/app/main/ui/settings/subscription.cljs:759, src/app/main/ui/settings/subscription.cljs:774, src/app/main/ui/settings/subscription.cljs:790, src/app/main/ui/settings/subscription.cljs:810
 msgid "subscription.settings.more-information"
@@ -8685,7 +8685,7 @@ msgstr "Remplacer par…"
 
 #: src/app/main/ui/workspace/sidebar/layers.cljs:613
 msgid "workspace.sidebar.layers.search"
-msgstr "Rechercher…"
+msgstr "Chercher…"
 
 #: src/app/main/ui/workspace/sidebar/layers.cljs:623
 msgid "workspace.sidebar.layers.search-and-replace"
@@ -9624,3 +9624,15 @@ msgstr ""
 #: src/app/main/ui/workspace/sidebar/versions.cljs:462
 msgid "workspace.versions.warning.text"
 msgstr "Les versions auto-enregistrées seront conservées %s jours."
+
+#: src/app/main/data/workspace/versions.cljs:315, src/app/main/ui/workspace/sidebar/versions.cljs:308
+msgid "workspace.versions.repair.version"
+msgstr "Avant la réparation automatique, %s"
+
+#: src/app/main/ui/dashboard/sidebar.cljs:228
+msgid "dashboard.clear-search"
+msgstr "Effacer la recherche"
+
+#: src/app/main/ui/dashboard/fonts.cljs:442, src/app/main/ui/dashboard/fonts.cljs:443
+msgid "dashboard.fonts.delete-variant"
+msgstr "Supprimer le style de police"
