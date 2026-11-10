@@ -268,11 +268,11 @@
 (defn- three-same-name-mains-file
   []
   (-> (cthf/sample-file :file1)
-      (tho/add-simple-component :c01 :m01 :r01
+      (ctho/add-simple-component :c01 :m01 :r01
                                 :root-params {:name "Tag" :x 0 :y 0 :width 100 :height 80})
-      (tho/add-simple-component :c02 :m02 :r02
+      (ctho/add-simple-component :c02 :m02 :r02
                                 :root-params {:name "Tag" :x 150 :y 0 :width 100 :height 80})
-      (tho/add-simple-component :c03 :m03 :r03
+      (ctho/add-simple-component :c03 :m03 :r03
                                 :root-params {:name "Tag" :x 300 :y 0 :width 100 :height 80})))
 
 (defn- path-named-main-file
@@ -430,15 +430,15 @@
   "A main component that is a fill child of a flex board."
   [sizing]
   (-> (cthf/sample-file :file1)
-      (tho/add-frame :board
-                     :x 0 :y 0 :width 300 :height 100
-                     :layout :flex
-                     :layout-flex-dir :row)
-      (tho/add-simple-component :c01 :m01 :r01
-                                :root-params {:parent-label :board
-                                              :width 100 :height 80
-                                              :layout-item-h-sizing sizing
-                                              :layout-item-v-sizing :fix})))
+      (ctho/add-frame :board
+                      :x 0 :y 0 :width 300 :height 100
+                      :layout :flex
+                      :layout-flex-dir :row)
+      (ctho/add-simple-component :c01 :m01 :r01
+                                 :root-params {:parent-label :board
+                                               :width 100 :height 80
+                                               :layout-item-h-sizing sizing
+                                               :layout-item-v-sizing :fix})))
 
 (t/deftest transform-in-variant-keeps-a-fill-main-at-its-size
   (t/async
@@ -448,7 +448,7 @@
           vid   (uuid/next)]
       (ths/run-store
        store done
-       [(dwv/transform-in-variant id vid nil [] false true true)]
+       [(dwv/transform-in-variant id vid)]
        (fn [state]
          (let [objects (page-objects (ths/get-file-from-state state))
                mains   (map objects (:shapes (get objects vid)))]
@@ -465,7 +465,7 @@
           vid   (uuid/next)]
       (ths/run-store
        store done
-       [(dwv/transform-in-variant id vid nil [] false true true)]
+       [(dwv/transform-in-variant id vid)]
        (fn [state]
          (let [objects (page-objects (ths/get-file-from-state state))
                mains   (map objects (:shapes (get objects vid)))]
