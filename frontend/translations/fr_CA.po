@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-10 13:51+0000\n"
+"PO-Revision-Date: 2026-11-11 14:51+0000\n"
 "Last-Translator: Alexis Morin <alexismo@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French (Canada) <https://hosted.weblate.org/projects/penpot/"
 "frontend/fr_CA/>\n"
@@ -9762,3 +9762,124 @@ msgstr "Modifier %s"
 #: src/app/main/ui/shortcuts.cljs:771
 msgid "shortcuts.edit-modal.reserved"
 msgstr "Penpot réserve cette combinaison. Elle ne peut être assignée."
+
+#: src/app/main/ui/settings/shortcuts.cljs:53
+msgid "shortcuts.reset-all"
+msgstr "Réinitialiser tout"
+
+#: src/app/main/ui/settings/shortcuts.cljs:44, src/app/main/ui/workspace/sidebar/shortcuts.cljs:143
+msgid "shortcuts.search"
+msgstr "Recherche de raccourcis"
+
+#: src/app/main/ui/settings/subscription.cljs:724
+msgid "subscription.settings.trial-ends-on"
+msgstr "L'essai gratuit prend fin le %s."
+
+#: src/app/main/ui/viewer.cljs:127
+msgid "viewer.go-to-first-board"
+msgstr "Aller au premier tableau"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:70
+msgid "viewer.thumbnails.scroll-left"
+msgstr "Défiler vers la gauche"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:76
+msgid "viewer.thumbnails.scroll-right"
+msgstr "Défiler vers la droite"
+
+#: src/app/main/ui/workspace/sidebar/assets/typographies.cljs:297
+msgid "workspace.assets.typography.multiple-texts-selected"
+msgstr "Sélectionne un texte pour créer un style de typographie"
+
+#: src/app/main/ui/workspace/colorpicker.cljs:447
+msgid "workspace.colorpicker.color-picker"
+msgstr "Choisir une couleur de l'écran"
+
+#: src/app/main/data/exports/assets.cljs:388, src/app/main/data/exports/assets.cljs:564
+msgid "workspace.export.unsaved-changes"
+msgstr ""
+"Certains changements ne sont pas encore sauvegardés, alors cet export ne les "
+"inclura pas."
+
+#: src/app/main/data/exports/assets.cljs:370, src/app/main/data/exports/assets.cljs:612
+msgid "workspace.export.unsaved-changes-included"
+msgstr ""
+"Certains changements ne sont pas encore enregistrés. Cet export les inclut."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:59
+msgid "workspace.file-restored.accept"
+msgstr "Ok"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:30
+msgid "workspace.file-restored.message"
+msgstr ""
+"%s a restauré une version précédente de ce fichier. Les modifications "
+"apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:31
+msgid "workspace.file-restored.message-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré une version précédente de ce fichier. Les "
+"modifications apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:28
+msgid "workspace.file-restored.message-date"
+msgstr ""
+"%s a restauré la version du %s. Les modifications apportées après ne sont "
+"plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:29
+msgid "workspace.file-restored.message-date-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré la version du %s. Les modifications "
+"apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:26
+msgid "workspace.file-restored.message-label"
+msgstr ""
+"%s a restauré la version du « %s ». Les modifications apportées après ne "
+"sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:27
+msgid "workspace.file-restored.message-label-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré la version du « %s ». Les modifications "
+"apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:50
+msgid "workspace.file-restored.title"
+msgstr "Ce fichier a été restauré"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:55
+msgid "workspace.file-restored.unsaved-changes"
+msgstr ""
+"Les dernières modifications n'ont pu être sauvegardées car une version de ce "
+"fichier a été restaurée."
+
+#: src/app/main/ui/workspace/left_header.cljs:133
+msgid "workspace.header.retrying"
+msgstr "Tentative de sauvegarde"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1050
+msgid "workspace.layout-grid.editor.columns"
+msgstr "Colonnes"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1051
+msgid "workspace.layout-grid.editor.rows"
+msgstr "Rangées"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:994
+msgid "workspace.layout-grid.editor.select-column"
+msgstr "Sélectionner une colonne"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:995
+msgid "workspace.layout-grid.editor.select-row"
+msgstr "Sélectionner une rangée"
+
+#: src/app/main/ui/workspace/viewport/grid_layout_editor.cljs:932
+msgid "workspace.layout-grid.editor.track-options"
+msgstr "Options de piste"
+
+#: src/app/main/ui/workspace/libraries.cljs:921
+msgid "workspace.libraries.add-shared-library"
+msgstr "Ajouter une bibliothèque partagée"
