@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-09 10:06+0000\n"
+"PO-Revision-Date: 2026-11-13 09:51+0000\n"
 "Last-Translator: AntonPalmqvist <apq@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Swedish <https://hosted.weblate.org/projects/penpot/frontend/"
 "sv/>\n"
@@ -9,7 +9,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 2026.11.2.dev0\n"
+"X-Generator: Weblate 2026.12.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -9523,3 +9523,88 @@ msgid "dashboard.import.importing.title"
 msgid_plural "dashboard.import.importing.title"
 msgstr[0] "Importerar 1 fil"
 msgstr[1] "Importerar %s filer"
+
+#: src/app/main/data/dashboard.cljs:549
+msgid "dashboard.duplicate-unsaved-changes"
+msgid_plural "dashboard.duplicate-unsaved-changes"
+msgstr[0] ""
+"Din fil har duplicerats, men kopian innehåller inte dina senaste ändringar "
+"eftersom de ännu inte har sparats."
+msgstr[1] ""
+"Dina filer har duplicerats, men kopiorna innehåller inte dina senaste "
+"ändringar eftersom de ännu inte har sparats."
+
+#: src/app/main/ui/dashboard/import.cljs:634
+msgid "dashboard.import.queued.message"
+msgstr ""
+"Dina filer har laddats upp. Importen påbörjas så snart en plats blir ledig."
+
+#: src/app/main/ui/dashboard/import.cljs:633
+msgid "dashboard.import.queued.title"
+msgstr "Väntar på att starta..."
+
+#: src/app/main/ui/dashboard/import.cljs:628
+msgid "dashboard.import.ready.message"
+msgstr "Dina filer kan importeras. Fortsätt med att ladda upp dem."
+
+#: src/app/main/ui/dashboard/import.cljs:627
+msgid "dashboard.import.ready.title"
+msgstr "Filer klara"
+
+#: src/app/main/ui/dashboard/import.cljs:331
+msgid "dashboard.import.status.ready"
+msgstr "Klar"
+
+#: src/app/main/ui/dashboard/import.cljs:568
+msgid "dashboard.import.steps.check"
+msgstr "Kontroll"
+
+#: src/app/main/ui/dashboard/import.cljs:570
+msgid "dashboard.import.steps.import"
+msgstr "Import"
+
+#: src/app/main/ui/dashboard/import.cljs:573
+msgid "dashboard.import.steps.label"
+msgstr "Importsteg"
+
+#: src/app/main/ui/dashboard/import.cljs:569
+msgid "dashboard.import.steps.upload"
+msgstr "Uppladdning"
+
+#: src/app/main/ui/dashboard/import.cljs:1130
+msgid "dashboard.import.title"
+msgstr "Importera fil"
+
+#: src/app/main/ui/dashboard/import.cljs:631
+msgid "dashboard.import.upload.message"
+msgstr ""
+"Skickar dina filer. Låt den här dialogrutan vara öppen tills uppladdningen "
+"är klar."
+
+#: src/app/main/ui/dashboard/import.cljs:630
+msgid "dashboard.import.upload.title"
+msgstr "Laddar upp dina filer..."
+
+#: src/app/main/data/exports/assets.cljs:64, src/app/main/data/exports/assets.cljs:93
+msgid "errors.export-failed"
+msgstr "Exporten misslyckades. Försök igen om en stund."
+
+#: src/app/main/data/exports/assets.cljs:377
+msgid "errors.export-too-large"
+msgstr "För stor för att exportera, prova en mindre storlek"
+
+#: src/app/main/errors.cljs:901
+msgid "errors.profile-props-too-large"
+msgstr ""
+"Dina profilinställningar är för stora för att kunna sparas. Ta bort några "
+"insticksprogram och försök igen."
+
+#: src/app/main/errors.cljs:706
+msgid "errors.save-permission-lost"
+msgid_plural "errors.save-permission-lost"
+msgstr[0] ""
+"Du kan inte längre redigera den här filen, så 1 ändring kunde inte sparas. "
+"Ladda om sidan för att se hur filen ser ut nu."
+msgstr[1] ""
+"Du kan inte längre redigera den här filen, så %s ändringar kunde inte "
+"sparas. Ladda om sidan för att se hur filen ser ut nu."
