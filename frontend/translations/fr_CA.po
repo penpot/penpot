@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-11 14:51+0000\n"
+"PO-Revision-Date: 2026-11-13 09:51+0000\n"
 "Last-Translator: Alexis Morin <alexismo@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French (Canada) <https://hosted.weblate.org/projects/penpot/"
 "frontend/fr_CA/>\n"
@@ -9,7 +9,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.11.2.dev0\n"
+"X-Generator: Weblate 2026.12.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -9883,3 +9883,128 @@ msgstr "Options de piste"
 #: src/app/main/ui/workspace/libraries.cljs:921
 msgid "workspace.libraries.add-shared-library"
 msgstr "Ajouter une bibliothèque partagée"
+
+#: src/app/main/ui/workspace/libraries.cljs:823
+msgid "workspace.libraries.assets-in-this-file"
+msgstr "ATOUTS DANS CE FICHIER"
+
+#: src/app/main/ui/workspace/libraries.cljs:864
+msgid "workspace.libraries.connected-libraries"
+msgstr "Bibliothèque connectée"
+
+#: src/app/main/ui/workspace/libraries.cljs:235
+msgid "workspace.libraries.connected-through"
+msgstr "Connectée via"
+
+#: src/app/main/ui/workspace/libraries.cljs:834
+msgid "workspace.libraries.empty.no-assets"
+msgstr "Aucun atout"
+
+#: src/app/main/ui/workspace/libraries.cljs:918
+msgid "workspace.libraries.empty.no-connected-libraries"
+msgstr "Aucune bibliothèque connectée."
+
+#: src/app/main/ui/workspace/libraries.cljs:849, src/app/main/ui/workspace/libraries.cljs:897
+msgid "workspace.libraries.set-as-tokens-source"
+msgstr "Activer en source de tokens"
+
+#: src/app/main/ui/workspace/libraries.cljs:674
+msgid "workspace.libraries.shared-library-added"
+msgstr "Ajoutée"
+
+#: src/app/main/ui/workspace/libraries.cljs:1159
+msgid "workspace.libraries.this-file"
+msgstr "Ce fichier"
+
+#: src/app/main/ui/workspace/libraries.cljs:219, src/app/main/ui/workspace/libraries.cljs:263
+msgid "workspace.libraries.token-sets"
+msgid_plural "workspace.libraries.token-sets"
+msgstr[0] "1 ensemble de tokens"
+msgstr[1] "%s ensembles de tokens"
+
+#: src/app/main/ui/workspace/libraries.cljs:222, src/app/main/ui/workspace/libraries.cljs:267
+msgid "workspace.libraries.token-themes"
+msgid_plural "workspace.libraries.token-themes"
+msgstr[0] "1 thème"
+msgstr[1] "%s thèmes"
+
+#: src/app/main/ui/workspace/libraries.cljs:216, src/app/main/ui/workspace/libraries.cljs:259
+msgid "workspace.libraries.tokens"
+msgid_plural "workspace.libraries.tokens"
+msgstr[0] "1 token"
+msgstr[1] "%s tokens"
+
+#: src/app/main/ui/workspace/libraries.cljs:842, src/app/main/ui/workspace/libraries.cljs:889
+msgid "workspace.libraries.tokens-source"
+msgstr "Source de tokens"
+
+#: src/app/main/data/persistence.cljs:669
+msgid "workspace.notifications.file-repaired"
+msgstr ""
+"Nous avons corrigé certains problèmes dans ce fichier. Une copie du fichier "
+"d'origine se trouve dans l'historique des versions."
+
+#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
+msgid "workspace.notifications.file-repaired-changes-undone"
+msgstr ""
+"Nous avons corrigé certains problèmes dans ce fichier. Une copie du fichier "
+"d'origine se trouve dans l'historique des versions. Certains changements "
+"n'ont pu être sauvegardés, alors les derniers changements ont été défaits."
+
+#: src/app/main/ui/exports/assets.cljs:327
+msgid "workspace.options.cancel-export"
+msgstr "Annuler"
+
+#: src/app/main/ui/workspace/sidebar/options/page.cljs:75
+msgid "workspace.options.canvas-background-section"
+msgstr "Section d'arrière-plan du canevas"
+
+#: src/app/main/ui/exports/assets.cljs:260
+msgid "workspace.options.exporting-busy"
+msgstr "Le service d'exportation est occupé. Essayer plus tard"
+
+#: src/app/main/ui/exports/assets.cljs:263
+msgid "workspace.options.exporting-cancelled"
+msgstr "Exportation annulée"
+
+#: src/app/main/ui/exports/assets.cljs:262
+msgid "workspace.options.exporting-cancelling"
+msgstr "Annulation…"
+
+#: src/app/main/ui/exports/assets.cljs:264
+msgid "workspace.options.exporting-queued"
+msgstr "En attente…"
+
+#: src/app/main/ui/workspace/sidebar/assets/typographies.cljs:300, src/app/main/ui/workspace/sidebar/options/menus/text.cljs:526
+msgid "workspace.options.font-not-available"
+msgstr ""
+"La police de caractères utilisée par ce texte (%s) n'est plus disponible. "
+"Téléverser la police à nouveau pour créer un style de typographie"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
+msgid "workspace.options.grid.params.guide-defaults"
+msgstr "Guides par défaut"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:516
+msgid "workspace.options.no-font-results"
+msgstr "Aucune police correspondante"
+
+#: src/app/main/ui/workspace/sidebar/options/page.cljs:99, src/app/main/ui/workspace/sidebar/options/page.cljs:106
+msgid "workspace.options.pixel-grid-color"
+msgstr "Couleur de la grille de pixels"
+
+#: src/app/main/ui/workspace/viewport/path_actions.cljs:132
+msgid "workspace.path.actions.handler-aligned"
+msgstr "Alligné"
+
+#: src/app/main/ui/workspace/viewport/path_actions.cljs:136
+msgid "workspace.path.actions.handler-independent"
+msgstr "Indépendant"
+
+#: src/app/main/ui/workspace/viewport/path_actions.cljs:128
+msgid "workspace.path.actions.handler-mirror"
+msgstr "Égal"
+
+#: src/app/main/ui/workspace/viewport/path_actions.cljs:121
+msgid "workspace.path.actions.handler-type"
+msgstr "Comportement des contrôles"
