@@ -1797,8 +1797,8 @@ mod tests {
     };
 
     /// Bounds of a 100x100 grid board sized by its content, with a 50px track on the
-    /// constrained axis, a 50% track on the other one, and a 30x30 child filling the
-    /// 50% track, after reflow. `is_column`: the 50% track is a column instead of a row.
+    /// constrained axis, a 50% track on the other one, and a 30x30 child in the cell,
+    /// after reflow. `is_column`: the 50% track is a column instead of a row.
     fn auto_grid_percent_bounds(is_column: bool, limits: SizeLimits) -> (Xywh, Xywh) {
         let mut state = State::new();
         state.shapes.initialize(10);
@@ -1809,14 +1809,6 @@ mod tests {
             (0.0, 0.0, 30.0, 30.0),
             TestLayout::None,
         );
-        {
-            let item = shape_mut(&mut state, child).layout_item.as_mut().unwrap();
-            if is_column {
-                item.h_sizing = Sizing::Fill;
-            } else {
-                item.v_sizing = Sizing::Fill;
-            }
-        }
         let percent = GridTrack {
             track_type: GridTrackType::Percent,
             value: 50.0,
@@ -1849,32 +1841,27 @@ mod tests {
 
     #[test]
     fn test_auto_grid_board_keeps_the_tracks_of_its_unconstrained_axis() {
-        // The 50% row measures 50 in the 100 high board, which then gets 50 high: the
-        // second pass, for the minimum width, keeps that row instead of measuring it again
-        // in the new height (25)
+        // The 50% row of a board that hugs its height is sized by its content, 30: the
+        // second pass, for the minimum width, keeps that row
         let min_w = SizeLimits {
             min_w: Some(200.0),
             ..NO_LIMITS
         };
         let (board, child) = auto_grid_percent_bounds(false, min_w);
-        assert_bounds(board, (0.0, 0.0, 200.0, 50.0), "board, percent row");
-        assert_bounds(
-            child,
-            (0.0, 0.0, 30.0, 50.0),
-            "child filling the percent row",
-        );
+        assert_bounds(board, (0.0, 0.0, 200.0, 30.0), "board, percent row");
+        assert_bounds(child, (0.0, 0.0, 30.0, 30.0), "child in the percent row");
 
         // The same row as without limits
         let (board, child) = auto_grid_percent_bounds(false, NO_LIMITS);
         assert_bounds(
             board,
-            (0.0, 0.0, 50.0, 50.0),
+            (0.0, 0.0, 50.0, 30.0),
             "board, percent row, no limits",
         );
         assert_bounds(
             child,
-            (0.0, 0.0, 30.0, 50.0),
-            "child filling the percent row, no limits",
+            (0.0, 0.0, 30.0, 30.0),
+            "child in the percent row, no limits",
         );
 
         let min_h = SizeLimits {
@@ -1882,12 +1869,8 @@ mod tests {
             ..NO_LIMITS
         };
         let (board, child) = auto_grid_percent_bounds(true, min_h);
-        assert_bounds(board, (0.0, 0.0, 50.0, 200.0), "board, percent column");
-        assert_bounds(
-            child,
-            (0.0, 0.0, 50.0, 30.0),
-            "child filling the percent column",
-        );
+        assert_bounds(board, (0.0, 0.0, 30.0, 200.0), "board, percent column");
+        assert_bounds(child, (0.0, 0.0, 30.0, 30.0), "child in the percent column");
     }
 
     #[test]
