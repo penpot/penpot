@@ -576,24 +576,31 @@
                (map #(vector (:old-id %) (-> % :obj :id))))
               (:redo-changes changes))
 
+        objects (pcb/get-objects changes)
+
+        ;; the new copies that no other copy holds
+        heads (filterv (fn [id]
+                         (let [shape (get objects id)]
+                           (and (ctk/instance-head? shape)
+                                (= 1 (count (ctn/get-parent-copy-heads objects shape))))))
+                       (keep ids-map ids))
+
         ;; Look for the instance roots from the new shapes, where they have
         ;; been pasted. A copy pasted inside another component is a nested
         ;; copy, so the root of the enclosing instance is validated instead
         ;; of the copy alone
         ids-to-validate
-        (ctn/get-all-instance-roots (pcb/get-objects changes)
-                                    (keep ids-map ids))
-
-        changes (if (seq ids-to-validate)
-                  (pcb/validate-shapes changes
-                                       (:id page)
-                                       ids-to-validate
-                                       (cond-> (str "generate-duplicate-changes: " ids)))
-                  changes)]
+        (ctn/get-all-instance-roots objects (keep ids-map ids))]
 
     (-> changes
+        ;; a copy laid out under another parent keeps the orientation it showed
+        (cll/generate-keep-advanced-placement (ctn/make-container (assoc page :objects objects) :page) libraries heads)
         (generate-duplicate-flows shapes page ids-map)
-        (generate-duplicate-guides shapes page ids-map delta))))
+        (generate-duplicate-guides shapes page ids-map delta)
+        (cond-> (seq ids-to-validate)
+          (pcb/validate-shapes (:id page)
+                               ids-to-validate
+                               (str "generate-duplicate-changes: " ids))))))
 
 (defn generate-duplicate-changes-update-indices
   "Updates the changes to correctly set the indexes of the duplicated objects,
