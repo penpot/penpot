@@ -290,17 +290,18 @@
    (ptk/reify ::propagate-workspace-tokens
      ptk/WatchEvent
      (watch [_ state _]
-       (some->> (resolve-active-tokens state)
-                (rx/mapcat
-                 (fn [sd-tokens]
-                   (let [undo-id (js/Symbol)
-                         commit  (rx/of (dwu/commit-undo-transaction undo-id))]
-                     (rx/concat
-                      (rx/of (dwu/start-undo-transaction undo-id :timeout false))
-                      ;; The transaction is closed even when the propagation fails
-                      (rx/catch #(rx/concat commit (rx/throw %))
-                                (buffered nil (propagate-tokens state sd-tokens scope)))
-                      commit)))))))))
+       (when-let [resolved (resolve-active-tokens state)]
+         ;; the transaction opens before the tokens resolve, so a transaction
+         ;; the caller opened around this event holds the propagation too
+         (let [undo-id (js/Symbol)
+               commit  (rx/of (dwu/commit-undo-transaction undo-id))]
+           (rx/concat
+            (rx/of (dwu/start-undo-transaction undo-id :timeout false))
+            ;; The transaction is closed even when the propagation fails
+            (->> resolved
+                 (rx/mapcat #(buffered nil (propagate-tokens state % scope)))
+                 (rx/catch #(rx/concat commit (rx/throw %))))
+            commit)))))))
 
 (defn- action-shape-ids
   "Ids of the shapes of the current page changed by the history entry of
