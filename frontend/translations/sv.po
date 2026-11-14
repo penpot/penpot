@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-13 09:51+0000\n"
+"PO-Revision-Date: 2026-11-15 01:51+0000\n"
 "Last-Translator: AntonPalmqvist <apq@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Swedish <https://hosted.weblate.org/projects/penpot/frontend/"
 "sv/>\n"
@@ -9608,3 +9608,145 @@ msgstr[0] ""
 msgstr[1] ""
 "Du kan inte längre redigera den här filen, så %s ändringar kunde inte "
 "sparas. Ladda om sidan för att se hur filen ser ut nu."
+
+#: src/app/main/data/persistence.cljs:701
+msgid "errors.save-rejected-changes-undone"
+msgstr ""
+"Vissa ändringar kunde inte sparas, så dina senaste ändringar har ogjorts."
+
+#: src/app/main/data/persistence.cljs:686
+msgid "errors.save-rejected-changes-undone-in-file"
+msgstr ""
+"Vissa ändringar i ”%s” kunde inte sparas, så dina senaste ändringar i den "
+"filen har ogjorts."
+
+#: src/app/main/data/persistence.cljs:696
+msgid "errors.save-rejected-damaged-data"
+msgstr ""
+"Den här sidan innehåller skadad data som inte kan repareras automatiskt; "
+"ändringar på sidan kan därför inte sparas och har ogjorts. Kontakta "
+"supporten."
+
+#: src/app/main/data/persistence.cljs:608
+msgid "errors.save-retrying-busy"
+msgstr "Servern är upptagen. Försöker spara dina ändringar igen."
+
+#: src/app/main/errors.cljs:697
+msgid "errors.save-still-retrying"
+msgstr ""
+"Dina ändringar har ännu inte sparats eftersom Penpot inte kan nå servern. De "
+"finns kvar, och Penpot kommer att fortsätta försöka spara dem. Låt den här "
+"fliken vara öppen tills de har sparats."
+
+#: src/app/main/errors.cljs:696
+msgid "errors.save-still-retrying-busy"
+msgstr ""
+"Dina ändringar har ännu inte sparats eftersom servern är upptagen. De finns "
+"kvar, och Penpot kommer att fortsätta försöka spara dem. Låt den här fliken "
+"vara öppen tills de har sparats."
+
+#: src/app/main/data/workspace/tokens/errors.cljs:62
+msgid "errors.tokens.division-by-zero"
+msgstr "Ogiltigt token-värde: division med noll"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:74
+msgid "errors.tokens.function-argument-out-of-range"
+msgstr ""
+"Ogiltigt token-värde: argumentet till %s() ligger utanför det tillåtna "
+"intervallet"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:66
+msgid "errors.tokens.incompatible-units"
+msgstr "Ogiltigt token-värde: enheterna %s kan inte kombineras"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:70
+msgid "errors.tokens.unknown-function"
+msgstr "Ogiltigt token-värde: okänd funktion %s"
+
+#: src/app/main/ui/exports/files.cljs:392
+msgid "files-download-modal.unsaved-changes"
+msgstr ""
+"Några av dina senaste ändringar har ännu inte sparats, så den här "
+"nedladdningen kommer inte att inkludera dem."
+
+#: src/app/main/ui/exports/files.cljs:467
+msgid "files-export-modal.cancel-export"
+msgstr "Avbryt export"
+
+#: src/app/main/ui/exports/files.cljs:471
+msgid "files-export-modal.done"
+msgstr "Klar"
+
+#: src/app/main/ui/exports/files.cljs:210
+msgid "files-export-modal.export-error"
+msgstr "Kunde inte exportera: %s"
+
+#: src/app/main/ui/exports/files.cljs:246
+msgid "files-export-modal.exported.message"
+msgstr "Kontrollera din mapp för nedladdade filer."
+
+#: src/app/main/ui/exports/files.cljs:239
+msgid "files-export-modal.exported.title"
+msgid_plural "files-export-modal.exported.title"
+msgstr[0] "1 fil exporterad"
+msgstr[1] "%s filer exporterade"
+
+#: src/app/main/ui/exports/files.cljs:245
+msgid "files-export-modal.exporting.message"
+msgstr "Varje fil laddas ner så snart den är klar."
+
+#: src/app/main/ui/exports/files.cljs:238
+msgid "files-export-modal.exporting.title"
+msgid_plural "files-export-modal.exporting.title"
+msgstr[0] "Exporterar 1 fil"
+msgstr[1] "Exporterar %s filer"
+
+#: src/app/main/ui/exports/files.cljs:179
+msgid "files-export-modal.status.exported"
+msgstr "Exporterade"
+
+#: src/app/main/ui/exports/files.cljs:186
+msgid "files-export-modal.status.waiting"
+msgstr "Väntar"
+
+#: src/app/main/ui/exports/files.cljs:381
+msgid "files-export-modal.title"
+msgstr "Exportera fil"
+
+#: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:113
+msgid "import-shortcuts.imported"
+msgstr "Importerad"
+
+#: src/app/main/ui/settings/shortcuts.cljs:511, src/app/main/ui/settings/shortcuts.cljs:513
+msgid "import-shortcuts.invalid-file"
+msgstr "Denna fil är inte en giltig export av genvägar."
+
+#: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:153
+msgid "import-shortcuts.skipped-entries"
+msgstr ""
+"Dessa poster kan inte importeras: de matchar inget kortkommando i Penpot "
+"eller använder en reserverad tangentkombination."
+
+#: src/app/main/ui/inspect/code.cljs:322, src/app/main/ui/inspect/code.cljs:365
+msgid "inspect.code.expand-panel"
+msgstr "Fäll ut panel"
+
+#: src/app/main/ui/exports/files.cljs:223
+msgid "jobs.export-cancelled"
+msgstr "Export avbruten"
+
+#: src/app/main/data/imports.cljs:376
+msgid "jobs.import-cancelled"
+msgstr "Import avbruten"
+
+#: src/app/main/ui/jobs/progress.cljs:26
+msgid "jobs.progress.stage.colors"
+msgstr "Bearbetar färgerna"
+
+#: src/app/main/ui/jobs/progress.cljs:25
+msgid "jobs.progress.stage.components"
+msgstr "Bearbetar komponenterna"
+
+#: src/app/main/ui/jobs/progress.cljs:21
+msgid "jobs.progress.stage.files"
+msgstr "Bearbetar filerna"
