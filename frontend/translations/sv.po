@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-15 01:51+0000\n"
+"PO-Revision-Date: 2026-11-16 07:44+0000\n"
 "Last-Translator: AntonPalmqvist <apq@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Swedish <https://hosted.weblate.org/projects/penpot/frontend/"
 "sv/>\n"
@@ -9750,3 +9750,319 @@ msgstr "Bearbetar komponenterna"
 #: src/app/main/ui/jobs/progress.cljs:21
 msgid "jobs.progress.stage.files"
 msgstr "Bearbetar filerna"
+
+#: src/app/main/ui/jobs/progress.cljs:32
+msgid "jobs.progress.stage.manifest"
+msgstr "Läser paketet"
+
+#: src/app/main/ui/jobs/progress.cljs:23
+msgid "jobs.progress.stage.media"
+msgstr "Bearbetar mediet"
+
+#: src/app/main/ui/jobs/progress.cljs:31
+msgid "jobs.progress.stage.metadata"
+msgstr "Läser metadatan"
+
+#: src/app/main/ui/jobs/progress.cljs:22
+msgid "jobs.progress.stage.pages"
+msgstr "Bearbetar sidorna"
+
+#: src/app/main/ui/jobs/progress.cljs:30
+msgid "jobs.progress.stage.relations"
+msgstr "Bearbetar biblioteksrelationerna"
+
+#: src/app/main/ui/jobs/progress.cljs:29
+msgid "jobs.progress.stage.storage-objects"
+msgstr "Bearbetar lagringsobjekt"
+
+#: src/app/main/ui/jobs/progress.cljs:24
+msgid "jobs.progress.stage.thumbnails"
+msgstr "Bearbetar minibilderna"
+
+#: src/app/main/ui/jobs/progress.cljs:28
+msgid "jobs.progress.stage.tokens"
+msgstr "Bearbetar tokens"
+
+#: src/app/main/ui/jobs/progress.cljs:27
+msgid "jobs.progress.stage.typographies"
+msgstr "Bearbetar typografierna"
+
+#: src/app/main/ui/jobs/progress.cljs:34
+msgid "jobs.progress.stage.unknown"
+msgstr "Jobbar"
+
+#: src/app/main/ui/jobs/progress.cljs:33
+msgid "jobs.progress.stage.upload"
+msgstr "Laddar upp fil…"
+
+#: src/app/main/ui/dashboard/import.cljs:328, src/app/main/ui/exports/files.cljs:103
+#, unused
+msgid "jobs.queued"
+msgstr "Väntande arbetsfack"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:96
+msgid "labels.expand"
+msgstr "Fäll ut"
+
+#: src/app/main/ui/mcp_authorize.cljs:155
+msgid "mcp.oauth.access"
+msgstr ""
+"Denna klient kan läsa och ändra designer via MCP-anslutningar som upprättats "
+"från Penpot."
+
+#: src/app/main/ui/mcp_authorize.cljs:153
+msgid "mcp.oauth.account"
+msgstr "Du är inloggad som %s."
+
+#: src/app/main/ui/mcp_authorize.cljs:162
+msgid "mcp.oauth.approve"
+msgstr "Tillåt access"
+
+#: src/app/main/ui/mcp_authorize.cljs:133
+msgid "mcp.oauth.cancelled"
+msgstr "Anslutning avbruten"
+
+#: src/app/main/ui/mcp_authorize.cljs:157
+msgid "mcp.oauth.enable"
+msgstr ""
+"Att bevilja åtkomst möjliggör MCP-integreringen och skapar din MCP-token, om "
+"det behövs."
+
+#: src/app/main/ui/mcp_authorize.cljs:137
+msgid "mcp.oauth.failed"
+msgstr ""
+"Denna begäran har löpt ut, har redan använts eller kunde inte slutföras. "
+"Starta anslutningen på nytt från din MCP-klient."
+
+#: src/app/main/ui/mcp_authorize.cljs:149
+msgid "mcp.oauth.request"
+msgstr "%s vill ansluta till Penpot."
+
+#: src/app/main/ui/mcp_authorize.cljs:129
+msgid "mcp.oauth.title"
+msgstr "Anslut till Penpot MCP"
+
+#: src/app/main/ui/shortcuts.cljs:714
+msgid "shortcuts.edit"
+msgstr "Redigera %s"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:995
+msgid "workspace.layout-grid.editor.select-row"
+msgstr "Välj rad"
+
+#: src/app/main/ui/workspace/viewport/grid_layout_editor.cljs:932
+msgid "workspace.layout-grid.editor.track-options"
+msgstr "Spårinställningar"
+
+#: src/app/main/ui/workspace/libraries.cljs:921
+msgid "workspace.libraries.add-shared-library"
+msgstr "Lägg till ett delat bibliotek"
+
+#: src/app/main/ui/workspace/libraries.cljs:823
+msgid "workspace.libraries.assets-in-this-file"
+msgstr "OBJEKT I DENNA FIL"
+
+#: src/app/main/ui/workspace/libraries.cljs:1159
+msgid "workspace.libraries.this-file"
+msgstr "Denna fil"
+
+#: src/app/main/data/persistence.cljs:669
+msgid "workspace.notifications.file-repaired"
+msgstr ""
+"Vi åtgärdade vissa problem i den här filen. Du hittar en kopia av den "
+"ursprungliga versionen i versionshistoriken."
+
+#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
+msgid "workspace.notifications.file-repaired-changes-undone"
+msgstr ""
+"Vi åtgärdade vissa problem i den här filen. Du hittar en kopia av den "
+"ursprungliga versionen i versionshistoriken. Vissa ändringar kunde inte "
+"sparas, så dina senaste ändringar har ogjorts."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
+msgid "workspace.options.grid.params.guide-defaults"
+msgstr "Standardstöd"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:516
+msgid "workspace.options.no-font-results"
+msgstr "Inga matchande typsnitt"
+
+#: src/app/main/ui/workspace/plugins.cljs:344
+msgid "workspace.plugins.permissions.allow-global"
+msgstr ""
+"Fortsätt kör medan du rör dig mellan instrumentpanelen och dina filer, och "
+"hitta och öppna dina projekt och filer."
+
+#: src/app/main/ui/workspace/plugins.cljs:365
+msgid "workspace.plugins.permissions.manage-delete"
+msgstr "Radera dina filer och projekt."
+
+#: src/app/main/ui/workspace/plugins.cljs:351
+msgid "workspace.plugins.permissions.manage-projects"
+msgstr "Skapa, byt namn på, fäst och duplicera dina projekt."
+
+#: src/app/main/ui/workspace/plugins.cljs:358
+msgid "workspace.plugins.permissions.manage-teams"
+msgstr "Se, skapa och byt namn på dina team, och flytta projekt mellan dem."
+
+#: src/app/main/ui/workspace/plugins.cljs:188
+msgid "workspace.plugins.remove-confirmation.message"
+msgstr ""
+"Är du säker på att du vill ta bort insticksprogrammet %s? Du kan installera "
+"det igen när som helst."
+
+#: src/app/main/ui/workspace/plugins.cljs:187
+msgid "workspace.plugins.remove-confirmation.title"
+msgstr "Ta bort insticksprogram"
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:46
+#, markdown
+msgid "workspace.save-failure.retrying"
+msgstr "**Redigering är inaktiverat** eftersom ändringar inte kan sparas."
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:47
+#, markdown
+msgid "workspace.save-failure.stopped"
+msgstr "**Redigering är inaktiverat** eftersom ändringar inte kan sparas."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/svg_attrs.cljs:53
+msgid "workspace.sidebar.options.svg-attrs.remove"
+msgstr "Ta bort attribut"
+
+#: src/app/main/ui/workspace/tokens/management/forms/shadow.cljs:253, src/app/main/ui/workspace/tokens/management/forms/typography.cljs:226
+msgid "workspace.tokens.detach-reference"
+msgstr "Koppla bort referens"
+
+#: src/app/main/ui/components/mcp_menu.cljs:136
+msgid "workspace.toolbar.mcp-copy-session-id"
+msgstr "Kopiera sessions-ID"
+
+#: src/app/main/ui/components/mcp_menu.cljs:33
+msgid "workspace.toolbar.mcp-session-copied"
+msgstr "Sessions-ID kopierad"
+
+#: src/app/main/ui/components/mcp_menu.cljs:132
+msgid "workspace.toolbar.mcp-session-id"
+msgstr "Sessions-ID: %s"
+
+#: src/app/main/ui/workspace/palette.cljs:211
+msgid "workspace.toolbar.palette-options"
+msgstr "Palettalternativ"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:371
+msgid "workspace.undo.entry.show-details"
+msgstr "Visa detaljer"
+
+#: src/app/main/data/workspace/versions.cljs:93
+msgid "workspace.versions.create-failed-unsaved"
+msgstr "Versionen skapades inte eftersom dina ändringar inte kunde sparas."
+
+#: src/app/main/data/workspace/versions.cljs:315, src/app/main/ui/workspace/sidebar/versions.cljs:308
+msgid "workspace.versions.repair.version"
+msgstr "Innan automatisk reparation, %s"
+
+#: src/app/main/ui/shortcuts.cljs:771
+msgid "shortcuts.edit-modal.reserved"
+msgstr "Denna kombination är reserverad av Penpot och kan inte tilldelas."
+
+#: src/app/main/ui/settings/shortcuts.cljs:53
+msgid "shortcuts.reset-all"
+msgstr "Återställ alla"
+
+#: src/app/main/ui/settings/shortcuts.cljs:44, src/app/main/ui/workspace/sidebar/shortcuts.cljs:143
+msgid "shortcuts.search"
+msgstr "Sök genvägar"
+
+#: src/app/main/ui/settings/subscription.cljs:724
+msgid "subscription.settings.trial-ends-on"
+msgstr "Din kostnadsfria provperiod avslutas den %s."
+
+#: src/app/main/ui/viewer.cljs:127
+msgid "viewer.go-to-first-board"
+msgstr "Gå till den första tavlan"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:70
+msgid "viewer.thumbnails.scroll-left"
+msgstr "Skrolla vänster"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:76
+msgid "viewer.thumbnails.scroll-right"
+msgstr "Skrolla höger"
+
+#: src/app/main/ui/workspace/sidebar/assets/typographies.cljs:297
+msgid "workspace.assets.typography.multiple-texts-selected"
+msgstr "Välj en text för att skapa en typografistil"
+
+#: src/app/main/data/exports/assets.cljs:388, src/app/main/data/exports/assets.cljs:564
+msgid "workspace.export.unsaved-changes"
+msgstr ""
+"Vissa av dina senaste ändringar har ännu inte sparats, så den här exporten "
+"kanske inte inkluderar dem."
+
+#: src/app/main/data/exports/assets.cljs:370, src/app/main/data/exports/assets.cljs:612
+msgid "workspace.export.unsaved-changes-included"
+msgstr ""
+"Vissa av dina senaste ändringar har ännu inte sparats. Denna export "
+"inkluderar dem."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:59
+msgid "workspace.file-restored.accept"
+msgstr "Uppfattat"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:30
+msgid "workspace.file-restored.message"
+msgstr ""
+"%s återställde en tidigare version av den här filen. Ändringar som gjorts "
+"efter den finns inte längre kvar i filen."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:31
+msgid "workspace.file-restored.message-anonymous"
+msgstr ""
+"En team-medlem återställde en tidigare version av den här filen. Ändringar "
+"som gjordes efter den finns inte längre kvar i filen."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:28
+msgid "workspace.file-restored.message-date"
+msgstr ""
+"%s återställde versionen från %s. Ändringar som gjorts efter den finns inte "
+"längre kvar i filen."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:29
+msgid "workspace.file-restored.message-date-anonymous"
+msgstr ""
+"En team-medlem återställde versionen från %s. Ändringar som gjorts efter den "
+"finns inte längre kvar i filen."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:26
+msgid "workspace.file-restored.message-label"
+msgstr ""
+"%s återställde versionen ”%s”. Ändringar som gjorts efter den finns inte "
+"längre kvar i filen."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:27
+msgid "workspace.file-restored.message-label-anonymous"
+msgstr ""
+"En team-medlem återställde versionen ”%s”. Ändringar som gjorts efter den "
+"finns inte längre kvar i filen."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:50
+msgid "workspace.file-restored.title"
+msgstr "Denna fil återställdes"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:55
+msgid "workspace.file-restored.unsaved-changes"
+msgstr ""
+"Dina senaste ändringar kunde inte sparas eftersom en version av filen "
+"återställdes."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1050
+msgid "workspace.layout-grid.editor.columns"
+msgstr "Kolumner"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1051
+msgid "workspace.layout-grid.editor.rows"
+msgstr "Rader"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:994
+msgid "workspace.layout-grid.editor.select-column"
+msgstr "Välj kolumn"
