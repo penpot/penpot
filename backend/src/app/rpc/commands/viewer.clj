@@ -228,12 +228,16 @@
                                 (select-keys (:components (:data realized-data))
                                              (referenced-component-ids realized-data (:pages perms))))))
 
-        ;; The tokens the allowed pages use, to resolve them and set the
-        ;; shapes that are out of date
-        tokens
-        (when (bfc/token-values? file)
-          (let [data (:data (fdata/realize-pointers cfg file))]
-            (cfo/get-pages-tokens data (bfc/get-tokens-source-lib cfg data) (vals (:pages-index data)))))
+        ;; The tokens of the out of date shapes and the page names
+        [tokens page-names]
+        (let [data   (:data (fdata/realize-pointers cfg file))
+              names  (d/update-vals (:pages-index data) :name)
+              tokens (when (bfc/token-values? file)
+                       (let [lib (bfc/get-tokens-source-lib cfg data)]
+                         (if (= :share-link (:type perms))
+                           (cfo/get-pages-tokens data lib (vals (:pages-index data)))
+                           (cfo/get-active-tokens data lib))))]
+          [tokens names])
 
         file    (update file :data select-keys view-only-data-keys)
 
@@ -290,6 +294,7 @@
      :profiles members
      :fonts fonts
      :tokens tokens
+     :page-names page-names
      :project project
      :share-links links
      :libraries libs
