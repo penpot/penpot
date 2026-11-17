@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-15 01:51+0000\n"
-"Last-Translator: Alexis Morin <alexismo@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-11-17 20:51+0000\n"
+"Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French (Canada) <https://hosted.weblate.org/projects/penpot/"
 "frontend/fr_CA/>\n"
 "Language: fr_CA\n"
@@ -9713,7 +9713,7 @@ msgstr ""
 msgid "errors.save-rejected-damaged-data"
 msgstr ""
 "Cette page contient des données endommagées qui ne peuvent être réparées "
-"automatiquement, alors ses changements ne peuvent être sauvegardés et ont "
+"automatiquement, alors ces changements ne peuvent être sauvegardés et ont "
 "été défaits. Contacter le support."
 
 #: src/app/main/data/persistence.cljs:608
