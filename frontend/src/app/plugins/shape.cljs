@@ -35,6 +35,7 @@
    [app.common.types.text :as txt]
    [app.common.types.token :as ctt]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.exports.assets :as de]
    [app.main.data.exports.wasm :as wasm.exports]
    [app.main.data.persistence :as dwp]
@@ -1704,6 +1705,7 @@
                             :profile-id (:profile-id @st/state)
                             :wait true
                             :is-wasm wasm-enabled?
+                            :tokenscript (contains? cf/flags :tokenscript)
                             :exports [(de/normalize-export {:file-id   file-id
                                                             :page-id   page-id
                                                             :object-id id

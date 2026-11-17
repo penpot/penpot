@@ -15,8 +15,10 @@
    ["@tokens-studio/sd-transforms" :as sd-transforms]
    ["style-dictionary$default" :as sd]
    ["tinycolor2$default" :as tinycolor]
+   [app.common.data :as d]
    [app.common.files.tokens :as cfo]
    [app.common.logging :as l]
+   [app.common.logic.tokenscript :as cts]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [cuerdas.core :as str]
@@ -683,15 +685,24 @@
   (and (empty? (:errors token))
        (some? (:resolved-value token))))
 
+(defn- resolve-with
+  "Promise of `tokens` resolved with tokenscript or with StyleDictionary."
+  [tokens tokenscript? base-font-size]
+  (if tokenscript?
+    (p/do (binding [cts/*base-font-size* (d/parse-double base-font-size 16)]
+            (cts/resolve-tokens tokens)))
+    (resolve-tokens tokens)))
+
 (defn resolve-for-reader
   "Promise of the resolved tokens a reader sets its shapes with: `tokens`,
   the tokens its pages use (a map of name to `{:name :type :value}`),
-  resolved. The tokens that don't resolve are left out, so their shapes
-  keep the values they hold; all of them when the resolution fails or
-  `resolve?` is false."
-  [tokens resolve?]
-  (if (and resolve? (seq tokens))
-    (-> (resolve-tokens tokens)
+  resolved with the same resolver as the workspace (`:tokenscript?`) and,
+  with tokenscript, the file's `:base-font-size` as the rem base. The
+  tokens that don't resolve are left out, so their shapes keep the values
+  they hold; all of them when the resolution fails."
+  [tokens {:keys [tokenscript? base-font-size]}]
+  (if (seq tokens)
+    (-> (resolve-with tokens tokenscript? base-font-size)
         (p/then (fn [resolved]
                   (into {} (filter (comp resolved? val)) resolved)))
         (p/catch (fn [cause]
@@ -699,3 +710,11 @@
                           :cause cause)
                    {})))
     (p/resolved {})))
+
+(defn resolve-page-for-reader
+  "Promise of the resolved tokens of `page`, a page fetched by a reader with
+  its `:tokens` and `:base-font-size` (see `resolve-for-reader`)."
+  [page tokenscript?]
+  (resolve-for-reader (:tokens page)
+                      {:tokenscript? tokenscript?
+                       :base-font-size (:base-font-size page)}))

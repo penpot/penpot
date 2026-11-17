@@ -19,6 +19,7 @@
    [exporter-tests.scheduler-test]
    [exporter-tests.shell-test]
    [exporter-tests.wasm-pool-test]
+   [exporter-tests.wasm-render-test]
    [exporter-tests.wasm-test]
    [goog.object :as gobj]))
 
@@ -34,6 +35,7 @@
    'exporter-tests.scheduler-test
    'exporter-tests.shell-test
    'exporter-tests.wasm-pool-test
+   'exporter-tests.wasm-render-test
    'exporter-tests.wasm-test])
 
 (assert (every? find-ns-obj test-namespaces)

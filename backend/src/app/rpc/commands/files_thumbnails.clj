@@ -190,16 +190,11 @@
             frame-ids (if (some? frame) (list frame-id) (map :id (ctt/get-frames (:objects page))))
 
             obj-ids   (map #(thc/fmt-object-id (:id file) page-id % "frame") frame-ids)
-            thumbs    (get-object-thumbnails conn id obj-ids)
-            tokens    (when (bfc/token-values? file)
-                        (cfo/get-pages-tokens data (bfc/get-tokens-source-lib cfg data) [page]))]
+            thumbs    (get-object-thumbnails conn id obj-ids)]
 
-        (cond-> (update page :objects filter-objects frame-id)
-          ;; The tokens of the page, so the thumbnail sets the shapes that
-          ;; are out of date
-          (some? tokens)
-          (assoc :tokens tokens)
-
+        ;; The tokens of the page, so the thumbnail sets the shapes that
+        ;; are out of date
+        (cond-> (bfc/assoc-page-tokens cfg file (update page :objects filter-objects frame-id))
           ;; If we have frame, we need to specify it on the page level
           (some? frame-id)
           (assoc :thumbnail-frame-id frame-id)

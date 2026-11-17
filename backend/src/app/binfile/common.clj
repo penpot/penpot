@@ -796,6 +796,19 @@
   [file]
   (contains? (:features file) "token-values/v1"))
 
+(defn assoc-page-tokens
+  "`page` of `file` with what a reader needs to set its out of date shapes:
+  the tokens they apply (`:tokens`) and the rem base they resolve with
+  (`:base-font-size`). Only for files with `token-values?`."
+  [cfg file page]
+  (let [data   (:data file)
+        tokens (when (token-values? file)
+                 (cfo/get-pages-tokens data (get-tokens-source-lib cfg data) [page]))]
+    (cond-> page
+      (some? tokens)
+      (assoc :tokens tokens
+             :base-font-size (ctf/get-base-font-size data)))))
+
 (defn embed-assets
   [cfg data file-id]
   (let [library-ids (get-libraries cfg [file-id])

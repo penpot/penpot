@@ -172,6 +172,23 @@
   [variants]
   (into @token-fonts (map (juxt :id identity)) (cfnt/custom-fonts variants)))
 
+(defn tokenscript?
+  "True when the tokens of the export resolve with tokenscript: the choice
+  of the workspace that asks for it, or the flag of the exporter when the
+  request doesn't carry one."
+  [params]
+  (if (contains? params :tokenscript)
+    (boolean (:tokenscript params))
+    (contains? cf/flags :tokenscript)))
+
+(defn reader-page-objects
+  "Promise of the objects `root-ids` of `page`, and their children, set to
+  the current values of their tokens; `fonts` find the fonts of the font
+  tokens."
+  [page params fonts root-ids]
+  (->> (ctr/resolve-page-for-reader page (tokenscript? params))
+       (p/fmap #(cltp/reader-objects page % fonts root-ids))))
+
 (defn- fetch-objects
   "Fetches the exported roots and their children, with the shapes set to the
   current values of their tokens. A shape depends on the layouts around it:
@@ -180,11 +197,7 @@
   [{:keys [objects] :as params} variants]
   (let [root-ids (into #{} (map :id) objects)]
     (->> (fetch-page params root-ids)
-         (p/mcat
-          (fn [page]
-            (->> (ctr/resolve-for-reader (:tokens page)
-                                         (not (contains? cf/flags :tokenscript)))
-                 (p/fmap #(cltp/reader-objects page % (reader-fonts variants) root-ids))))))))
+         (p/mcat #(reader-page-objects % params (reader-fonts variants) root-ids)))))
 
 ;; --- font resolution
 ;;
