@@ -606,9 +606,34 @@
                   (sort-by #(str/lower (:name %)))
                   (into [] (take limit)))}))
 
+(defn- tokens-source-revn
+  "`{:id :revn}` of the library the file of `data` takes its tokens from;
+  nil when it takes its own."
+  [cfg data]
+  (let [source-id (cfo/get-tokens-source data)]
+    (when (and (some? source-id) (not= source-id (:id data)))
+      {:id source-id
+       :revn (:revn (bfc/get-file cfg source-id :load-data? false :throw-if-not-exists? false))})))
+
+(defn- summary-tokens
+  "What a reader needs to set the component `samples` of the library `file`
+  to the current values of their tokens: the tokens they apply and the ones
+  these reference, the rem base and the revision of the tokens source, kept
+  to know when they change. Nil when the file doesn't keep the values of
+  its tokens or the samples apply none."
+  [cfg {:keys [data] :as file} samples]
+  (when (bfc/token-values? file)
+    (when-let [tokens (cfo/get-pages-tokens data
+                                            (bfc/get-tokens-source-lib cfg data)
+                                            (map #(select-keys % [:objects]) samples))]
+      (cond-> {:tokens tokens
+               :base-font-size (ctf/get-base-font-size data)}
+        (some? (cfo/get-tokens-source data))
+        (assoc :tokens-source (tokens-source-revn cfg data))))))
+
 (defn- calculate-library-summary
   "Calculate the file library summary (counters and samples)"
-  [{:keys [data] :as file}]
+  [cfg {:keys [data] :as file}]
   (let [load-objects
         (fn [sample]
           (mapv #(ctf/load-component-objects data %) sample))
@@ -625,13 +650,23 @@
         token-sets-count   (if (some? tokens-lib) (count (ctob/get-sets tokens-lib)) 0)
         token-themes-count (if (some? tokens-lib) (count (ctob/get-themes-no-hidden tokens-lib)) 0)]
 
-    {:components components-sample
-     :variants {:count (count variant-ids)}
-     :colors (sample-assets (:colors data) 3)
-     :typographies (sample-assets (:typographies data) 3)
-     :tokens-count tokens-count
-     :token-sets-count token-sets-count
-     :token-themes-count token-themes-count}))
+    (merge
+     {:components components-sample
+      :variants {:count (count variant-ids)}
+      :colors (sample-assets (:colors data) 3)
+      :typographies (sample-assets (:typographies data) 3)
+      :tokens-count tokens-count
+      :token-sets-count token-sets-count
+      :token-themes-count token-themes-count}
+     (summary-tokens cfg file (:sample components-sample)))))
+
+(defn- summary-tokens-current?
+  "False when `summary` carries the tokens of a tokens source that has
+  changed since: they are calculated again."
+  [cfg {:keys [tokens-source]}]
+  (or (nil? tokens-source)
+      (= (:revn tokens-source)
+         (:revn (bfc/get-file cfg (:id tokens-source) :load-data? false :throw-if-not-exists? false)))))
 
 (def ^:private file-summary-cache-key-ttl
   (ct/duration {:days 30}))
@@ -648,17 +683,18 @@
   (let [get-from-cache
         (fn [{:keys [::rds/conn]} cache-key]
           (when-let [result (rds/get conn cache-key)]
-            (let [file    (bfc/get-file cfg id :load-data? false)
-                  summary (t/decode-str result)]
-              (-> (assoc file :library-summary summary)
-                  (dissoc :data :migrations)
-                  (bfc/file->response)))))
+            (let [summary (t/decode-str result)]
+              (when (summary-tokens-current? cfg summary)
+                (let [file (bfc/get-file cfg id :load-data? false)]
+                  (-> (assoc file :library-summary summary)
+                      (dissoc :data :migrations)
+                      (bfc/file->response)))))))
 
         calculate-from-db
         (fn []
           (let [file   (bfc/get-file cfg id)
                 result (feat.fdata/with-pointers cfg
-                         (calculate-library-summary file))]
+                         (calculate-library-summary cfg file))]
             ;; The storage pointer is internal bookkeeping: this summary is an
             ;; RPC response and must not expose it. The applied migrations go
             ;; for the same reason: this endpoint is not where a client

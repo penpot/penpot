@@ -173,6 +173,7 @@
    [frontend-tests.tokens.lookup-test]
    [frontend-tests.tokens.progress-test]
    [frontend-tests.tokens.propagation-test]
+   [frontend-tests.tokens.previews-test]
    [frontend-tests.tokens.readers-test]
    [frontend-tests.tokens.referenced-token-value-test]
    [frontend-tests.tokens.shadow-form-test]
@@ -447,6 +448,7 @@
    'frontend-tests.tokens.context-menu-test
    'frontend-tests.tokens.export-modal-test
    'frontend-tests.tokens.correction-test
+   'frontend-tests.tokens.previews-test
    'frontend-tests.tokens.readers-test
    'frontend-tests.tokens.propagation-test
    'frontend-tests.tokens.progress-test

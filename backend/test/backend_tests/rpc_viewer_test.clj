@@ -7,6 +7,7 @@
 (ns backend-tests.rpc-viewer-test
   (:require
    [app.binfile.common :as bfc]
+   [app.common.data :as d]
    [app.common.features :as cfeat]
    [app.common.thumbnails :as thc]
    [app.common.types.file :as ctf]
@@ -1218,6 +1219,106 @@
 
       (t/testing "the frames keep their thumbnails"
         (t/is (= #{frame-id} (thumbnail-ids prof (:id file))))))))
+
+(defn- main-component-changes
+  "Changes that add a component whose main, the board `main-id` on
+  `page-id`, applies `applied-tokens`."
+  [file-id page-id main-id applied-tokens]
+  (let [component-id (uuid/next)]
+    [{:type :add-obj
+      :page-id page-id
+      :id main-id
+      :parent-id uuid/zero
+      :frame-id uuid/zero
+      :obj (-> (cts/setup-shape {:id main-id
+                                 :name "Board"
+                                 :type :frame
+                                 :main-instance true
+                                 :component-root true
+                                 :component-file file-id
+                                 :component-id component-id})
+               (assoc :applied-tokens applied-tokens))}
+     {:type :add-component
+      :path ""
+      :name "Board"
+      :main-instance-id main-id
+      :main-instance-page page-id
+      :id component-id}]))
+
+(defn- shared-library-summary
+  [prof file-id]
+  (let [{:keys [result error]} (th/command! {::th/type :get-team-shared-files
+                                             ::rpc/profile-id (:id prof)
+                                             :team-id (:default-team-id prof)})]
+    (t/is (nil? error))
+    (:library-summary (d/seek #(= file-id (:id %)) result))))
+
+(t/deftest library-summaries-carry-the-tokens-of-their-component-samples
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        library (th/create-file* 1 {:profile-id (:id prof)
+                                    :project-id (:default-project-id prof)
+                                    :is-shared true})
+        page-id (get-in library [:data :pages 0])]
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id library)
+                  :changes (concat (token-changes (uuid/next) tokens)
+                                   (main-component-changes (:id library) page-id (uuid/next)
+                                                           {:r1 "radius" :shadow "shadow"})))
+
+    (let [summary (shared-library-summary prof (:id library))]
+      (t/is (= 1 (get-in summary [:components :count])))
+      (t/is (= #{"radius" "base" "shadow" "brand"} (set (keys (:tokens summary))))
+            "the tokens the samples apply and the ones they reference")
+      (t/is (= {:name "radius" :type :border-radius :value "{base}"}
+               (get-in summary [:tokens "radius"])))
+      (t/is (= ctf/BASE-FONT-SIZE (:base-font-size summary))))
+
+    (t/testing "the summary of a single file carries them too"
+      (let [{:keys [result error]} (th/command! {::th/type :get-file-summary
+                                                 ::rpc/profile-id (:id prof)
+                                                 :id (:id library)})]
+        (t/is (nil? error))
+        (t/is (= #{"radius" "base" "shadow" "brand"} (set (keys (:tokens result)))))))))
+
+(t/deftest library-summaries-follow-the-tokens-of-their-tokens-source
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        source  (th/create-file* 1 {:profile-id (:id prof)
+                                    :project-id (:default-project-id prof)
+                                    :is-shared true})
+        library (th/create-file* 2 {:profile-id (:id prof)
+                                    :project-id (:default-project-id prof)
+                                    :is-shared true})
+        page-id (get-in library [:data :pages 0])
+        set-id  (uuid/next)]
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id source)
+                  :changes (token-changes set-id {"radius" [:border-radius "12"]}))
+    (th/link-file-to-library* {:file-id (:id library) :library-id (:id source)})
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id library)
+                  :changes (concat
+                            [{:type :set-tokens-source :file-id (:id library) :library-id (:id source)}
+                             {:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]
+                            (main-component-changes (:id library) page-id (uuid/next) {:r1 "radius"})))
+
+    (t/is (= {"radius" {:name "radius" :type :border-radius :value "12"}}
+             (:tokens (shared-library-summary prof (:id library)))))))
+
+(t/deftest library-summaries-without-token-values-carry-no-tokens
+  (without-token-values
+    (let [prof    (th/create-profile* 1 {:is-active true})
+          library (th/create-file* 1 {:profile-id (:id prof)
+                                      :project-id (:default-project-id prof)
+                                      :is-shared true})
+          page-id (get-in library [:data :pages 0])]
+      (update-file! :profile-id (:id prof)
+                    :file-id (:id library)
+                    :changes (concat (token-changes (uuid/next) tokens)
+                                     (main-component-changes (:id library) page-id (uuid/next) {:r1 "radius"})))
+      (let [summary (shared-library-summary prof (:id library))]
+        (t/is (= 1 (get-in summary [:components :count])))
+        (t/is (not (contains? summary :tokens)))
+        (t/is (not (contains? summary :base-font-size)))))))
 
 (t/deftest view-only-bundle-does-not-expose-the-storage-pointer
   ;; Both the file and its libraries are moved to cold storage, so their file

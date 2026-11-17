@@ -40,19 +40,12 @@
 
 (declare editor?)
 
-(defn- resolution-source
-  "What the resolution of the tokens of `state` depends on."
-  [state]
-  {:tokens-lib     (dsh/lookup-tokens-lib state)
-   :tokens-status  (dsh/lookup-tokens-status state)
-   :base-font-size (dwta/base-font-size state)})
-
 (defn current-resolution
-  "The active tokens of `state` resolved by the last check, when the
-  tokens, their status and the base font size haven't changed since;
-  nil otherwise."
+  "The active tokens of `state` resolved by the last check of the page or
+  propagation of the tokens, when the tokens, their status and the base
+  font size haven't changed since; nil otherwise."
   [state]
-  (let [source   (resolution-source state)
+  (let [source   (dwta/resolution-source state)
         snapshot (get state ::snapshot)]
     (when (and (some? snapshot)
                (identical? (:tokens-lib source) (:tokens-lib snapshot))
@@ -69,7 +62,7 @@
   (if-let [resolved (current-resolution state)]
     (rx/of [resolved {}])
     (if-let [sets (dwta/active-tokens state)]
-      (let [source (resolution-source state)]
+      (let [source (dwta/resolution-source state)]
         (->> (dwta/resolve-sets sets (:base-font-size source))
              (rx/map (fn [resolved]
                        [resolved
@@ -79,12 +72,16 @@
       (rx/empty))))
 
 (defn- set-snapshot
-  "Keep the resolution of the tokens with what it depends on, `source`."
+  "Keep the resolution of the tokens with what it depends on, `source`,
+  when the shapes keep the values of their tokens: only then can they be
+  out of date."
   [source resolved]
   (ptk/reify ::set-snapshot
     ptk/UpdateEvent
     (update [_ state]
-      (assoc state ::snapshot (assoc source :resolved resolved)))))
+      (cond-> state
+        (dwta/lazy? state)
+        (assoc ::snapshot (assoc source :resolved resolved))))))
 
 ;; --- Loop guard
 
@@ -481,6 +478,13 @@
                                         :remote? remote?
                                         :author-id author-id
                                         :undo-group undo-group})))))
+
+          ;; A propagation resolves the current tokens, for `current-resolution`
+          (->> stream
+               (rx/filter (ptk/type? ::dwtp/tokens-resolved))
+               (rx/map deref)
+               (rx/map (fn [{:keys [resolved] :as snapshot}]
+                         (set-snapshot (dissoc snapshot :resolved) resolved))))
 
           (->> stream
                (rx/filter (ptk/type? ::dw/page-shapes-loaded))
