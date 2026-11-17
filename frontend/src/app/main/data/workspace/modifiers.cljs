@@ -664,7 +664,7 @@
             (assoc :undo-group undo-group)
             (assoc :reg-objects? true)
             (assoc :ignore-tree ignore-tree)
-            (assoc :settle-component-placement? true)
+            (update :settle-component-placement? #(if (some? %) % true))
             (assoc :translation? translation?)
             (assoc :attrs clp/transform-attrs)
             ;; Transforms only change geometry, which can't break the
@@ -921,7 +921,7 @@
                 (assoc :reg-objects? true)
                 (assoc :ignore-tree ignore-tree)
                 (assoc :moved-bool-ids (ctm/moved-bool-ids objects object-modifiers))
-                (assoc :settle-component-placement? true)
+                (update :settle-component-placement? #(if (some? %) % true))
                 ;; Attributes that can change in the transform. This
                 ;; way we don't have to check all the attributes
                 (assoc :attrs clp/transform-attrs)
