@@ -493,6 +493,12 @@
   []
   (contains? cf/flags :lazy-token-propagation-drain))
 
+(defn tokens-resolved
+  "Event emitted when a propagation has resolved the active tokens of the
+  workspace: `resolved-tokens`, for `source` (see `dwta/resolution-source`)."
+  [source resolved-tokens]
+  (ptk/data-event ::tokens-resolved (assoc source :resolved resolved-tokens)))
+
 (defn- run-propagation
   "The work of a propagation, from the state when the previous one has
   finished. With `:action?` the undo action `:undo-group` is ended also
@@ -571,7 +577,10 @@
                           (->> (dwta/resolve-sets previous-tokens (dwta/base-font-size state))
                                (rx/map #(vector resolved-tokens (changed-tokens resolved-tokens %))))
                           (rx/of [resolved-tokens nil]))))
-                     (rx/mapcat propagate))
+                     (rx/mapcat (fn [[resolved-tokens :as resolution]]
+                                  (rx/concat
+                                   (rx/of (tokens-resolved (dwta/resolution-source state) resolved-tokens))
+                                   (propagate resolution)))))
                 finish)
               (rx/catch #(rx/concat
                           finish

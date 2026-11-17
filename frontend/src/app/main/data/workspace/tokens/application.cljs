@@ -69,6 +69,13 @@
              (ts/resolve-sets sets)))
     (sd/resolve-tokens (transduce (map second) merge (d/ordered-map) sets))))
 
+(defn resolution-source
+  "What the resolution of the active tokens of `state` depends on."
+  [state]
+  {:tokens-lib     (dsh/lookup-tokens-lib state)
+   :tokens-status  (dsh/lookup-tokens-status state)
+   :base-font-size (base-font-size state)})
+
 (defn lazy?
   "True when the shapes keep the values of their tokens (the
   `token-values/v1` feature): a change of the tokens then sets the current

@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.logging :as log]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.time :as ct]
    [app.config :as cf]
    [app.main.data.common :as dcm]
@@ -17,6 +18,7 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.project :as dpj]
    [app.main.data.team :as dtm]
+   [app.main.data.workspace.tokens.previews :as dwtpv]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
    [app.main.rasterizer :as thr]
@@ -44,6 +46,7 @@
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
+   [promesa.core :as p]
    [rumext.v2 :as mf]))
 
 (log/set-level! :debug)
@@ -148,6 +151,53 @@
 
 ;; --- Grid Item Library
 
+(defn- use-summary-resolution
+  "Resolved tokens of the library `summary`, the ones its component samples
+  apply; nil while they resolve or when it carries none."
+  [summary]
+  (let [tokens         (:tokens summary)
+        base-font-size (:base-font-size summary)
+        resolved*      (mf/use-state nil)]
+    (mf/with-effect [tokens base-font-size]
+      (when (seq tokens)
+        (let [mounted? (volatile! true)]
+          (p/then (ctr/resolve-for-reader tokens {:tokenscript? (contains? cf/flags :tokenscript)
+                                                  :base-font-size base-font-size})
+                  #(when @mounted? (reset! resolved* %)))
+          #(vreset! mounted? false))))
+    (deref resolved*)))
+
+(mf/defc library-components*
+  "The component samples of the library `summary`, set to the current values
+  of their tokens."
+  [{:keys [summary]}]
+  (let [components (:components summary)
+        resolved   (use-summary-resolution summary)]
+    [:div {:class (stl/css :library-asset-section)}
+     [:div {:class (stl/css :library-asset-title)}
+      [:span (tr "workspace.assets.components")]
+      [:span {:class (stl/css :library-num-assets)} (str "\u00A0(") (:count components) ")"]] ;; Unicode 00A0 is non-breaking space
+     [:div {:class (stl/css :library-asset-list)}
+      (for [component (:sample components)]
+        (let [root-id (:main-instance-id component)
+              ;; Components in the summary come loaded with objects, even in v2
+              objects (dwtpv/main-objects {:id (:main-instance-page component)
+                                           :objects (:objects component)}
+                                          root-id resolved @fonts/fontsdb)]
+          [:div {:class (stl/css :library-asset-item)
+                 :key (str "assets-component-" (:id component))}
+           [:& render/component-svg {:class (stl/css :library-asset-icon)
+                                     :root-shape (get objects root-id)
+                                     :objects objects}]
+           [:div {:class (stl/css :library-name-block)}
+            [:span {:class (stl/css :library-item-name)
+                    :title (:name component)}
+             (:name component)]]]))
+      (when (> (:count components) (count (:sample components)))
+        [:div {:class (stl/css :library-asset-item)}
+         [:div {:class (stl/css :library-name-block)}
+          [:span {:class (stl/css :library-item-name)} "(...)"]]])]]))
+
 (mf/defc grid-item-library*
   [{:keys [file can-restore]}]
   (mf/with-effect [file]
@@ -183,26 +233,7 @@
 
 
         (when (pos? (:count components))
-          [:div {:class (stl/css :library-asset-section)}
-           [:div {:class (stl/css :library-asset-title)}
-            [:span (tr "workspace.assets.components")]
-            [:span {:class (stl/css :library-num-assets)} (str "\u00A0(") (:count components) ")"]] ;; Unicode 00A0 is non-breaking space
-           [:div {:class (stl/css :library-asset-list)}
-            (for [component (:sample components)]
-              (let [root-id (:main-instance-id component)]
-                [:div {:class (stl/css :library-asset-item)
-                       :key (str "assets-component-" (:id component))}
-                 [:& render/component-svg {:class (stl/css :library-asset-icon)
-                                           :root-shape (get-in component [:objects root-id])
-                                           :objects (:objects component)}] ;; Components in the summary come loaded with objects, even in v2
-                 [:div {:class (stl/css :library-name-block)}
-                  [:span {:class (stl/css :library-item-name)
-                          :title (:name component)}
-                   (:name component)]]]))
-            (when (> (:count components) (count (:sample components)))
-              [:div {:class (stl/css :library-asset-item)}
-               [:div {:class (stl/css :library-name-block)}
-                [:span {:class (stl/css :library-item-name)} "(...)"]]])]])
+          [:> library-components* {:summary summary}])
 
         (when (pos? (:count colors))
           [:div {:class (stl/css :library-asset-section)}
