@@ -16,6 +16,7 @@
    [app.common.logic.tokens-resolution :as ctr]
    [app.common.schema :as sm]
    [app.common.transit :as t]
+   [app.common.types.file :as ctf]
    [app.common.types.page :as ctp]
    [app.common.types.shape-tree :as ctt]
    [app.common.types.shape.interactions :as ctsi]
@@ -28,8 +29,8 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.notifications :as ntf]
    [app.main.features :as features]
-   [app.main.fonts :as fonts]
    [app.main.features.pointer-map :as fpmap]
+   [app.main.fonts :as fonts]
    [app.main.render-viewer-wasm :as rwv]
    [app.main.repo :as rp]
    [app.main.router :as rt]
@@ -331,7 +332,9 @@
   pages."
   [{:keys [tokens] :as bundle} page-id]
   (let [page-id (or page-id (first (get-in bundle [:file :data :pages])))]
-    (->> (rx/from (ctr/resolve-for-reader tokens (not (contains? cf/flags :tokenscript))))
+    (->> (rx/from (ctr/resolve-for-reader tokens
+                                          {:tokenscript? (contains? cf/flags :tokenscript)
+                                           :base-font-size (ctf/get-base-font-size (get-in bundle [:file :data]))}))
          (rx/map (fn [resolved]
                    (-> bundle
                        (update-in [:file :data] set-token-values page-id resolved)

@@ -106,7 +106,7 @@
   (->> (fetch-data-for-thumbnail file-id revn strip-frames-with-thumbnails)
        (rx/mapcat
         (fn [{:keys [page] :as data}]
-          (->> (rx/from (ctr/resolve-for-reader (:tokens page) (not tokenscript)))
+          (->> (rx/from (ctr/resolve-page-for-reader page (boolean tokenscript)))
                (rx/map #(correct-page data %)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

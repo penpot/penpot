@@ -537,17 +537,9 @@
                 :code :object-not-found
                 :hint "object not found"))
 
-    (let [;; The page's tokens, for readers to set stale shapes
-          tokens (when (bfc/token-values? file)
-                   (cfo/get-pages-tokens (:data file)
-                                         (bfc/get-tokens-source-lib cfg (:data file))
-                                         [page]))]
-      (cond-> (prune-thumbnails page)
-        (some? tokens)
-        (assoc :tokens tokens)
-
-        (some? object-id)
-        (prune-for-reader object-id)))))
+    (cond-> (prune-thumbnails (bfc/assoc-page-tokens cfg file page))
+      (some? object-id)
+      (prune-for-reader object-id))))
 
 (def schema:get-page
   [:map {:title "get-page"}

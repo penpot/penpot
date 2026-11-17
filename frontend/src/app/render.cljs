@@ -133,8 +133,7 @@
   "Observable of the objects of `page`, a fetched page, with the shapes set
   to the current values of their tokens and reduced to `object-ids`."
   [page object-ids]
-  (->> (rx/from (ctr/resolve-for-reader (:tokens page)
-                                        (not (contains? cf/flags :tokenscript))))
+  (->> (rx/from (ctr/resolve-page-for-reader page (contains? cf/flags :tokenscript)))
        (rx/map #(cltp/reader-objects page % @fonts/fontsdb object-ids))))
 
 (defn- fetch-objects-bundle
