@@ -74,7 +74,8 @@
             (if (d/not-empty? ids)
               (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))]
                 ;; the reflow stacks on the latest undo entry, which a
-                ;; transaction of its own would not
+                ;; transaction of its own would not; the layout owns the
+                ;; places it gives, which no placement settle undoes
                 (cond
                   (and wasm? (not worker?))
                   (rx/of (dwm/apply-wasm-modifiers modif-tree
@@ -83,7 +84,8 @@
                                                    :skip-component-sync? skip-component-sync?
                                                    :undo-transation? false
                                                    :undo-group undo-group
-                                                   :ignore-touched true))
+                                                   :ignore-touched true
+                                                   :settle-component-placement? false))
 
                   worker?
                   ;; Async worker stream (not `rx/of` + nested event): otherwise
@@ -94,7 +96,8 @@
                                          :skip-component-sync? skip-component-sync?
                                          :undo-transation? false
                                          :undo-group undo-group
-                                         :ignore-touched true)
+                                         :ignore-touched true
+                                         :settle-component-placement? false)
 
                   :else
                   (rx/of (dwm/apply-modifiers {:page-id page-id
@@ -104,7 +107,8 @@
                                                :skip-component-sync? skip-component-sync?
                                                :undo-transation? false
                                                :ignore-touched true
-                                               :undo-group undo-group}))))
+                                               :undo-group undo-group
+                                               :settle-component-placement? false}))))
               (rx/empty))
 
             ;; The apply events above are dispatched and applied synchronously,
