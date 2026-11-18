@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-17 20:51+0000\n"
+"PO-Revision-Date: 2026-11-19 10:51+0000\n"
 "Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
@@ -9791,3 +9791,7 @@ msgstr ""
 "Cette page contient des données endommagées qui ne peuvent être réparées "
 "automatiquement, alors ces changements ne peuvent être sauvegardés et ont "
 "été défaits. Contacter le support."
+
+#: src/app/main/ui/dashboard/import.cljs:637
+msgid "dashboard.import.importing.message"
+msgstr "Reconstruction des pages, composants et ressources de votre projet."
