@@ -1,7 +1,8 @@
 msgid ""
 msgstr ""
 "PO-Revision-Date: 2026-11-19 10:51+0000\n"
-"Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
+"Last-Translator: Ingrid Pigueron "
+"<ingridpuxd@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
 "Language: fr\n"
@@ -9368,7 +9369,7 @@ msgstr "Fait"
 #: src/app/main/ui/workspace/viewport/top_bar.cljs:40
 #, markdown
 msgid "workspace.top-bar.view-only"
-msgstr "**Inspection du code** (Vue uniquement)"
+msgstr "**Inspection du code** (affichage seul)"
 
 #: src/app/main/ui/workspace/viewport/top_bar.cljs:39
 msgid "workspace.top-bar.webgl-context-lost"
@@ -9795,3 +9796,219 @@ msgstr ""
 #: src/app/main/ui/dashboard/import.cljs:637
 msgid "dashboard.import.importing.message"
 msgstr "Reconstruction des pages, composants et ressources de votre projet."
+
+#: src/app/main/ui/dashboard/import.cljs:598
+msgid "dashboard.import.importing.title"
+msgid_plural "dashboard.import.importing.title"
+msgstr[0] "Importation de 1 fichier"
+msgstr[1] "Importation de %s fichiers"
+
+#: src/app/main/ui/dashboard/import.cljs:628
+msgid "dashboard.import.ready.message"
+msgstr "Vos fichiers peuvent être importés. Continuez à les transférer."
+
+#: src/app/main/ui/dashboard/import.cljs:627
+msgid "dashboard.import.ready.title"
+msgstr "Fichiers prêts"
+
+#: src/app/main/ui/dashboard/import.cljs:331
+msgid "dashboard.import.status.ready"
+msgstr "Prêt"
+
+#: src/app/main/ui/dashboard/import.cljs:573
+msgid "dashboard.import.steps.label"
+msgstr "Étapes de l'importation"
+
+#: src/app/main/ui/dashboard/import.cljs:631
+msgid "dashboard.import.upload.message"
+msgstr ""
+"Envoi de vos fichiers en cours. Laissez cette boîte de dialogue ouverte tant "
+"que le transfert n'est pas terminé."
+
+#: src/app/main/ui/dashboard/import.cljs:630
+msgid "dashboard.import.upload.title"
+msgstr "Transfert de vos fichiers..."
+
+#: src/app/main/data/exports/assets.cljs:64, src/app/main/data/exports/assets.cljs:93
+msgid "errors.export-failed"
+msgstr "Échec de l'exportation. Réessayez dans un instant."
+
+#: src/app/main/errors.cljs:706
+msgid "errors.save-permission-lost"
+msgid_plural "errors.save-permission-lost"
+msgstr[0] ""
+"Impossible d'enregistrer 1 modification, car vous ne pouvez plus modifier ce "
+"fichier. Rechargez la page pour afficher l'état actuel du fichier."
+msgstr[1] ""
+"Impossible d'enregistrer %s modifications, car vous ne pouvez plus modifier "
+"ce fichier. Rechargez la page pour afficher l'état actuel du fichier."
+
+#: src/app/main/data/persistence.cljs:608
+msgid "errors.save-retrying-busy"
+msgstr "Le serveur est occupé. Réessayez d'enregistrer vos modifications."
+
+#: src/app/main/data/workspace/tokens/errors.cljs:62
+msgid "errors.tokens.division-by-zero"
+msgstr "Valeur de token non valide : division par 0"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:74
+msgid "errors.tokens.function-argument-out-of-range"
+msgstr "Valeur de token non valide : argument de %s() en dehors de la plage"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:66
+msgid "errors.tokens.incompatible-units"
+msgstr "Valeur de token non valide : impossible de combiner les unités %s"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:70
+msgid "errors.tokens.unknown-function"
+msgstr "Valeur de token non valide : fonction %s inconnue"
+
+#: src/app/main/ui/exports/files.cljs:238
+msgid "files-export-modal.exporting.title"
+msgid_plural "files-export-modal.exporting.title"
+msgstr[0] "Exportation de 1 fichier"
+msgstr[1] "Exportation de %s fichiers"
+
+#: src/app/main/ui/exports/files.cljs:381
+msgid "files-export-modal.title"
+msgstr "Exporter un fichier"
+
+#: src/app/main/ui/jobs/progress.cljs:21
+msgid "jobs.progress.stage.files"
+msgstr "Traitement des fichiers"
+
+#: src/app/main/ui/jobs/progress.cljs:31
+msgid "jobs.progress.stage.metadata"
+msgstr "Lecture des métadonnées"
+
+#: src/app/main/ui/jobs/progress.cljs:22
+msgid "jobs.progress.stage.pages"
+msgstr "Traitement des pages"
+
+#: src/app/main/ui/jobs/progress.cljs:29
+msgid "jobs.progress.stage.storage-objects"
+msgstr "Traitement des objets de stockage"
+
+#: src/app/main/ui/jobs/progress.cljs:24
+msgid "jobs.progress.stage.thumbnails"
+msgstr "Traitement des vignettes"
+
+#: src/app/main/ui/jobs/progress.cljs:28
+msgid "jobs.progress.stage.tokens"
+msgstr "Traitement des tokens"
+
+#: src/app/main/ui/jobs/progress.cljs:27
+msgid "jobs.progress.stage.typographies"
+msgstr "Traitement des typographies"
+
+#: src/app/main/ui/jobs/progress.cljs:33
+msgid "jobs.progress.stage.upload"
+msgstr "Transfert du fichier…"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:96
+msgid "labels.expand"
+msgstr "Développer"
+
+#: src/app/main/ui/mcp_authorize.cljs:153
+msgid "mcp.oauth.account"
+msgstr "Vous êtes connecté en tant que %s."
+
+#: src/app/main/ui/mcp_authorize.cljs:162
+msgid "mcp.oauth.approve"
+msgstr "Autoriser l'accès"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:26
+msgid "workspace.file-restored.message-label"
+msgstr ""
+"%s a restauré la version « %s ». Les modifications apportées après ne sont "
+"plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:31
+msgid "workspace.file-restored.message-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré une version précédente de ce fichier. Les "
+"modifications apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:29
+msgid "workspace.file-restored.message-date-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré la version à partir de %s. Les "
+"modifications apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:27
+msgid "workspace.file-restored.message-label-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré la version « %s ». Les modifications "
+"apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/mcp_authorize.cljs:149
+msgid "mcp.oauth.request"
+msgstr "%s souhaite se connecter à Penpot."
+
+#: src/app/main/ui/shortcuts.cljs:714
+msgid "shortcuts.edit"
+msgstr "Modifier %s"
+
+#: src/app/main/ui/shortcuts.cljs:771
+msgid "shortcuts.edit-modal.reserved"
+msgstr "Ce raccourci est réservé par Penpot et ne peut pas être attribué."
+
+#: src/app/main/ui/settings/shortcuts.cljs:53
+msgid "shortcuts.reset-all"
+msgstr "Tout réinitialiser"
+
+#: src/app/main/ui/settings/subscription.cljs:724
+msgid "subscription.settings.trial-ends-on"
+msgstr "Votre essai gratuit se termine le %s."
+
+#: src/app/main/ui/workspace/sidebar/assets/typographies.cljs:297
+msgid "workspace.assets.typography.multiple-texts-selected"
+msgstr "Sélectionner un texte pour créer un style de typographie"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:30
+msgid "workspace.file-restored.message"
+msgstr ""
+"%s a restauré une version précédente de ce fichier. Les modifications "
+"apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:28
+msgid "workspace.file-restored.message-date"
+msgstr ""
+"%s a restauré la version à partir de %s . Les modifications apportées après "
+"ne sont plus dans le fichier."
+
+#: src/app/main/ui/jobs/progress.cljs:34
+msgid "jobs.progress.stage.unknown"
+msgstr "Tâche en cours"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:50
+msgid "workspace.file-restored.title"
+msgstr "Ce fichier a été restauré"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1050
+msgid "workspace.layout-grid.editor.columns"
+msgstr "Colonnes"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1051
+msgid "workspace.layout-grid.editor.rows"
+msgstr "Lignes"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:994
+msgid "workspace.layout-grid.editor.select-column"
+msgstr "Sélectionner une colonne"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:995
+msgid "workspace.layout-grid.editor.select-row"
+msgstr "Sélectionner une ligne"
+
+#: src/app/main/ui/workspace/libraries.cljs:921
+msgid "workspace.libraries.add-shared-library"
+msgstr "Ajouter une bibliothèque partagée"
+
+#: src/app/main/ui/workspace/libraries.cljs:1159
+msgid "workspace.libraries.this-file"
+msgstr "Ce fichier"
+
+#: src/app/main/ui/workspace/palette.cljs:211
+msgid "workspace.toolbar.palette-options"
+msgstr "Options de la palette"
