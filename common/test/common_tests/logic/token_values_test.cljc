@@ -338,3 +338,16 @@
         shape (ths/get-shape file :rect1)]
     (t/is (= (:token-values shape)
              (-> shape transit/encode-str transit/decode-str :token-values)))))
+
+(t/deftest colors-are-compared-as-colors
+  (let [shape    {:applied-tokens {:fill "color" :font-family "family"}
+                  :token-values {:fill "#ffffff00" :font-family "red"}}
+        out-of-date #(cttv/out-of-date-attrs shape (resolved %) {})]
+    (t/is (empty? (out-of-date {"color" "rgba(255, 255, 255, 0)" "family" "red"}))
+          "the same color spelled in another way")
+    (t/is (empty? (out-of-date {"color" "#FFFFFF00" "family" "red"})))
+    (t/is (= #{:fill} (out-of-date {"color" "rgba(255, 255, 255, 0.5)" "family" "red"}))
+          "another alpha")
+    (t/is (= #{:fill} (out-of-date {"color" "#000000" "family" "red"})))
+    (t/is (= #{:font-family} (out-of-date {"color" "#ffffff00" "family" "Red"}))
+          "other attributes are compared as they are")))
