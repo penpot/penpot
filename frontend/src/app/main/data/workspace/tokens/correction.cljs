@@ -244,7 +244,7 @@
 
       editor
       (rx/concat
-       (dwta/commit-token-values state changes page-id objects targets)
+       (dwta/commit-token-values state changes page-id objects targets true)
        (dwtp/clear-thumbnails file-id page-id objects (keys targets) nil))
 
       :else
