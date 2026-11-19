@@ -223,6 +223,7 @@
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-errors-test]
    [frontend-tests.ui.dashboard-import-linking-test]
+   [frontend-tests.ui.delete-shared-test]
    [frontend-tests.ui.drawarea-test]
    [frontend-tests.ui.ds-combobox-disabled-reason-test]
    [frontend-tests.ui.ds-controls-numeric-input-test]
@@ -534,6 +535,7 @@
    'frontend-tests.ui.dashboard-fonts-test
    'frontend-tests.ui.dashboard-import-errors-test
    'frontend-tests.ui.dashboard-import-linking-test
+   'frontend-tests.ui.delete-shared-test
    'frontend-tests.ui.drawarea-test
    'frontend-tests.ui.ds-combobox-disabled-reason-test
    'frontend-tests.ui.ds-controls-numeric-input-test
