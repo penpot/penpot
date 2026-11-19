@@ -257,6 +257,7 @@
    [frontend-tests.ui.dashboard-import-status-test]
    [frontend-tests.ui.dashboard-move-files-test]
    [frontend-tests.ui.dashboard-search-test]
+   [frontend-tests.ui.delete-shared-test]
    [frontend-tests.ui.dialog-keyboard-test]
    [frontend-tests.ui.drawarea-test]
    [frontend-tests.ui.ds-combobox-disabled-reason-test]
@@ -613,6 +614,7 @@
    'frontend-tests.ui.dashboard-import-status-test
    'frontend-tests.ui.dashboard-move-files-test
    'frontend-tests.ui.dashboard-search-test
+   'frontend-tests.ui.delete-shared-test
    'frontend-tests.ui.dialog-keyboard-test
    'frontend-tests.ui.drawarea-test
    'frontend-tests.ui.ds-combobox-disabled-reason-test
