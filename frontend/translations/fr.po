@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-19 10:51+0000\n"
+"PO-Revision-Date: 2026-11-20 13:16+0000\n"
 "Last-Translator: Ingrid Pigueron "
 "<ingridpuxd@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
@@ -10012,3 +10012,16 @@ msgstr "Ce fichier"
 #: src/app/main/ui/workspace/palette.cljs:211
 msgid "workspace.toolbar.palette-options"
 msgstr "Options de la palette"
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:47
+#, markdown
+msgid "workspace.save-failure.stopped"
+msgstr ""
+"**La modification est désactivée**, car les modifications ne peuvent pas "
+"être enregistrées."
+
+#: src/app/main/ui/workspace/plugins.cljs:188
+msgid "workspace.plugins.remove-confirmation.message"
+msgstr ""
+"Voulez-vous vraiment supprimer l'extension %s ? Vous pouvez la réinstaller à "
+"tout moment."
