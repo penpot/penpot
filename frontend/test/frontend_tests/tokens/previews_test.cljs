@@ -41,9 +41,6 @@
              (thw/teardown-wasm-mocks!)
              (tohp/restore-features!))})
 
-(def ^:private stop-on-ready
-  (tohs/stop-on ::dwtc/tokens-ready))
-
 (defn- with-stale-main
   "`file` with a main component on the page `:page2` whose root applies the
   token `radius` and keeps 10, a previous value of it."
@@ -78,7 +75,7 @@
            (t/is (some? resolved) "the workspace keeps its resolution")
            (t/is (= 10 (main-radius state (:id file) nil)) "the stored value without one")
            (t/is (= 50 (main-radius state (:id file) resolved)))))
-       stop-on-ready))))
+       tohp/stop-on-ready))))
 
 ;; Scenario: the page is checked when opened, and then this session changes
 ;; the token, which sets only the current page. Proves: the workspace keeps
@@ -90,7 +87,7 @@
            store (ths/setup-store file)
            token (ctob/get-token (ctht/get-tokens-lib file) (cthi/id :set) (cthi/id :radius))]
        (ptk/emit! store (dwtc/initialize (:id file)))
-       (await (tohs/run-store* store [(dwtc/check-page {:opening? true})] stop-on-ready))
+       (await (tohs/run-store* store [(dwtc/check-page {:opening? true})] tohp/stop-on-ready))
        (let [state    (await (tohs/run-store*
                               store [(dwtl/update-token (cthi/id :set) (cthi/id :radius) (assoc token :value 70))]
                               (tohs/stop-on-propagations-done store)))
