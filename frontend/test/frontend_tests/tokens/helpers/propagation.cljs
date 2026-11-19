@@ -14,6 +14,7 @@
    [app.common.test-helpers.tokens :as ctht]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.config :as cf]
    [app.main.data.changes :as dch]
    [app.main.data.workspace.tokens.correction :as dwtc]
    [app.main.features :as features]
@@ -86,9 +87,13 @@
   []
   (set! features/global-enabled-features global-features))
 
-(defn with-lazy-flag
-  "Set up the next stores with `token-values-features`; it returns the
-  restore function to call when the test ends."
+(defn without-drain
+  "Run with the lazy token propagation on and its drain off; it returns
+  the restore function to call when the test ends."
   []
-  (enable-token-values!)
-  restore-features!)
+  (let [flags cf/flags]
+    (set! cf/flags (disj flags :lazy-token-propagation-drain))
+    (enable-token-values!)
+    (fn []
+      (set! cf/flags flags)
+      (restore-features!))))

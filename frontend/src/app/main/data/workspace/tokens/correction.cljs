@@ -12,7 +12,11 @@
   a page is opened, the out of date token attributes of the page are set
   again. Editors save the result; when other sessions have the page open
   only one of them does (`app.main.data.workspace.tokens.leader`). Users
-  that can't edit, and version previews, set them in memory only."
+  that can't edit, and version previews, set them in memory only.
+
+  A local change of the tokens that sets no page (undo, redo, a new set...)
+  stops the drain of the other pages; editors start it again
+  (`app.main.data.workspace.tokens.drain`)."
   (:require
    [app.common.files.changes-builder :as pcb]
    [app.common.logging :as l]
@@ -23,9 +27,12 @@
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.notifications :as-alias dwn]
    [app.main.data.workspace.pages :as-alias dwpg]
+   [app.main.data.workspace.thumbnails :as dwt]
    [app.main.data.workspace.tokens.application :as dwta]
+   [app.main.data.workspace.tokens.drain :as drain]
    [app.main.data.workspace.tokens.leader :as leader]
    [app.main.data.workspace.tokens.lookup :as lookup]
+   [app.main.data.workspace.tokens.page-values :as pv]
    [app.main.data.workspace.tokens.progress :as dwtpr]
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.features :as features]
@@ -245,7 +252,7 @@
       editor
       (rx/concat
        (dwta/commit-token-values state changes page-id objects targets true)
-       (dwtp/clear-thumbnails file-id page-id objects (keys targets) nil))
+       (dwt/clear-stale-thumbnails file-id page-id (pv/stale-thumbnail-ids objects (keys targets))))
 
       :else
       (rx/of (apply-in-memory file-id changes)))))
@@ -291,7 +298,9 @@
             ids      (if (or (nil? ids) (nil? changed))
                        (into #{} cat (vals (lookup/token-shape-ids objects)))
                        (into (set ids) (lookup/shapes-using objects (keys changed))))
-            targets  (-> (dwtp/out-of-date-targets objects ids resolved (and editor (or opening? (nil? changed))))
+            targets  (-> (cltp/out-of-date-targets objects resolved
+                                                   :ids ids
+                                                   :unassigned? (and editor (or opening? (nil? changed))))
                          (without-guarded objects resolved guard))
             background (stale-background page resolved guard)
             position (queue-position state opts)
@@ -385,6 +394,30 @@
                            (l/err :hint "unable to check the token values" :cause cause)
                            (rx/of (tokens-ready page-id))))))))))
 
+;; --- Drain
+
+(defn- drain-other-pages
+  "Event that sets in the background the pages other than the current one
+  that the tokens may leave out of date, when the drain is on for this
+  session (see `drain/restart`)."
+  []
+  (ptk/reify ::drain-other-pages
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when-let [sets (and (editor? state)
+                           (dwta/lazy? state)
+                           (drain/enabled?)
+                           (dwta/active-tokens state))]
+        (let [current (:current-page-id state)
+              pages   (into [] (remove #(= % current)) (:pages (dsh/lookup-file-data state)))]
+          (->> (if-let [resolved (current-resolution state)]
+                 (rx/of resolved)
+                 (dwta/resolve-sets sets (dwta/base-font-size state)))
+               (rx/map #(drain/restart % pages))
+               (rx/catch (fn [cause]
+                           (l/err :hint "unable to drain the other pages" :cause cause)
+                           (rx/empty)))))))))
+
 ;; --- Watcher
 
 (def ^:private shape-change-types
@@ -394,7 +427,7 @@
   "What a commit may leave out of date: the token change, and the shapes it
   changes on any page."
   [{:keys [redo-changes undo-changes source tags save-undo? undo-group]}]
-  {:tokens? (boolean (some #(contains? dwtp/token-change-types (:type %)) redo-changes))
+  {:tokens? (pv/tokens-change? redo-changes)
    ;; An edit of this session with a history entry
    :undo-group (when (and (= :local source) save-undo? (seq undo-changes))
                  undo-group)
@@ -439,11 +472,18 @@
 
         (->>
          (rx/merge
+          (rx/of (drain/forget))
+
+          ;; The pages of the last drain may not be the ones of the file any more
+          (->> stream
+               (rx/filter drain/leaves-file?)
+               (rx/map (fn [_] (drain/forget))))
+
           ;; The author of the last remote change of the tokens goes first
           (->> stream
                (rx/filter (ptk/type? ::dwn/handle-file-change))
                (rx/map deref)
-               (rx/filter #(some (fn [change] (contains? dwtp/token-change-types (:type change))) (:changes %)))
+               (rx/filter #(pv/tokens-change? (:changes %)))
                (rx/tap #(vreset! author* (:session-id %)))
                (rx/ignore))
 
@@ -457,6 +497,12 @@
                (rx/filter #(and (:local? %) (not (:layout? %))))
                (rx/filter #(seq (:ids %)))
                (rx/map #(clear-guard (:ids %))))
+
+          ;; A change of the tokens without propagation stops the drain; it starts again
+          (->> commits
+               (rx/filter #(and (:local? %) (:tokens? %)))
+               (rx/debounce leader/settle-ms)
+               (rx/map (fn [_] (drain-other-pages))))
 
           (->> commits
                (rx/tap (fn [{:keys [ids tokens? remote? undo-group]}]

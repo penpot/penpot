@@ -1,6 +1,5 @@
 (ns frontend-tests.tokens.logic.tokens-status-test
   (:require
-   [app.common.files.helpers :as cfh]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
@@ -14,6 +13,7 @@
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
+   [app.main.data.workspace.tokens.page-values :as pv]
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.wasm-text :as dwwt]
@@ -351,11 +351,14 @@
          (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
            (await (start-store store))
            (await
-            ;; Fails inside the propagation, once the shape buffer is started
-            (mock/with-mocks* {cfh/get-shape-id-root-frame
+            ;; Fails inside the propagation of the page
+            (mock/with-mocks* {pv/page-propagation
                                (mock/stub (fn [& _] (throw (ex-info "propagation failed" {}))))}
               (st/emit! (event))
               (await (async/wait-for #(seq @errors) "the error is reported"))))
+           ;; The scope reports the error; its run ends right after
+           (await (async/wait-for-store store #(empty? (dwtp/running-propagations @store))
+                                        "propagation ended"))
            (await (wait-action-done store "action done"))
            (assert-released store)
            (await (assert-later-edit-undoes-alone store))))
