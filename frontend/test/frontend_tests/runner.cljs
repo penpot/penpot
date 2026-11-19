@@ -247,6 +247,7 @@
    [frontend-tests.ui.copy-button-test]
    [frontend-tests.ui.dashboard-drag-test]
    [frontend-tests.ui.dashboard-fonts-test]
+   [frontend-tests.ui.dashboard-import-errors-test]
    [frontend-tests.ui.dashboard-import-linking-test]
    [frontend-tests.ui.dashboard-move-files-test]
    [frontend-tests.ui.dashboard-search-test]
@@ -593,6 +594,7 @@
    'frontend-tests.ui.copy-button-test
    'frontend-tests.ui.dashboard-drag-test
    'frontend-tests.ui.dashboard-fonts-test
+   'frontend-tests.ui.dashboard-import-errors-test
    'frontend-tests.ui.dashboard-import-linking-test
    'frontend-tests.ui.dashboard-move-files-test
    'frontend-tests.ui.dashboard-search-test
