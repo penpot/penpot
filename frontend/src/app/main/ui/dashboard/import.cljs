@@ -672,6 +672,24 @@
                  :style (when (some? pct)
                           #js {:width (str pct "%")})}]])])))
 
+(defn import-error-detail
+  "The text that explains why an entry could not be imported."
+  [err]
+  (cond
+    (= err (tr "dashboard.import.components-v1-error"))
+    err
+
+    (and (string? err)
+         (str/includes? (str/lower err) "check error"))
+    (tr "dashboard.import.import-error.check-error")
+
+    (and (string? err)
+         (str/includes? (str/lower err) "corrupt"))
+    (tr "dashboard.import.import-error.corrupt-file")
+
+    :else
+    (tr "dashboard.import.import-error.unknown-error")))
+
 (mf/defc import-files-stage*
   {::mf/private true}
   [{:keys [entries template status step errors? import-success-total auto-linked-count
@@ -732,21 +750,10 @@
                 [:> text* {:as "p"
                            :class (stl/css :import-error-detail)
                            :typography t/body-small}
-                 (cond
+                 (if (= :limit (:error-kind entry))
                    ;; a limit message is written for the user
-                   (= :limit (:error-kind entry))
                    err
-
-                   (and (string? err)
-                        (str/includes? (str/lower err) "check error"))
-                   (tr "dashboard.import.import-error.check-error")
-
-                   (and (string? err)
-                        (str/includes? (str/lower err) "corrupt"))
-                   (tr "dashboard.import.import-error.corrupt-file")
-
-                   :else
-                   (tr "dashboard.import.import-error.unknown-error"))])]))]]
+                   (import-error-detail err))])]))]]
 
        (imp/awaiting-analysis? status errors?)
        ;; while checking, the phase header carries the message: no rows,
