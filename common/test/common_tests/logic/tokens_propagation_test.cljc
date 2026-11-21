@@ -340,7 +340,11 @@
           "the shapes of a pruned page stop at the ones it holds")
     (t/is (= 12 (get-in objects' [(thi/id :rect1) :r1])))
     (t/is (= (get objects (thi/id :rect2)) (get objects' (thi/id :rect2)))
-          "the other boards are left as they are")))
+          "the other boards are left as they are")
+    (t/testing "a reader keeps the shapes it shows and their children"
+      (let [shown (cltp/reader-objects page resolved {} ids)]
+        (t/is (= #{(thi/id :rect1)} (set (keys shown))))
+        (t/is (= 12 (get-in shown [(thi/id :rect1) :r1])))))))
 
 (t/deftest geometry-left-to-the-renderer
   (let [file    (-> (thf/sample-file :file1)
@@ -380,3 +384,81 @@
     (t/is (= {:width 20} (:token-values (ths/get-shape file' :rect1))) "the values are recorded")
     (t/is (= {:height 32} (:token-values (ths/get-shape file' :hug))))
     (t/is (= 30 (:height (ths/get-shape file' :hug))) "the layout keeps the size")))
+
+;; --- Texts of the readers
+
+(defn- text-objects
+  "Objects of a page with an auto-width, an auto-height and a fixed text."
+  []
+  (-> (thf/sample-file :file1)
+      (ths/add-sample-shape :wide :type :text :grow-type :auto-width
+                            :x 0 :y 0 :width 42 :height 19
+                            :position-data [{:x 0 :y 19 :width 42 :height 19 :text "Hello"}])
+      (ths/add-sample-shape :tall :type :text :grow-type :auto-height
+                            :x 0 :y 100 :width 50 :height 19)
+      (ths/add-sample-shape :fixed :type :text :grow-type :fixed
+                            :x 0 :y 200 :width 50 :height 19)
+      (thf/current-page)
+      :objects))
+
+(t/deftest readers-resize-texts-on-the-axes-they-grow
+  (let [objects  (text-objects)
+        objects' (cltp/resize-texts objects {(thi/id :wide)  {:width 82 :height 38}
+                                             (thi/id :tall)  {:width 90 :height 38}
+                                             (thi/id :fixed) {:width 90 :height 38}})
+        wide     (get objects' (thi/id :wide))
+        tall     (get objects' (thi/id :tall))
+        fixed    (get objects' (thi/id :fixed))]
+    (t/is (mth/close? 82 (:width wide)))
+    (t/is (mth/close? 82 (get-in wide [:selrect :width])))
+    (t/is (mth/close? 38 (:height wide)))
+    (t/is (mth/close? 0 (:x wide)) "the text grows from its origin")
+    (t/is (= :auto-width (:grow-type wide)))
+    (t/is (nil? (:position-data wide)) "a resized text drops its position data")
+    (t/is (mth/close? 50 (:width tall)) "auto-height texts keep their width")
+    (t/is (mth/close? 38 (:height tall)))
+    (t/is (= (get objects (thi/id :fixed)) fixed) "fixed texts keep their size")))
+
+(t/deftest readers-keep-texts-of-their-size
+  (let [objects (text-objects)]
+    (t/is (identical? objects (cltp/resize-texts objects {(thi/id :wide) {:width 42 :height 19}})))
+    (t/is (identical? objects (cltp/resize-texts objects {})))))
+
+(t/deftest readers-restore-the-dropped-position-data
+  (let [objects   (text-objects)
+        wide-id   (thi/id :wide)
+        data      (get-in objects [wide-id :position-data])
+        dropped   (update objects wide-id dissoc :position-data)
+        resized   (cltp/resize-texts objects {wide-id {:width 82 :height 38}})]
+    (t/is (= {wide-id data} (cltp/dropped-position-data objects dropped)))
+    (t/is (= {} (cltp/dropped-position-data objects resized)) "only texts with the same box")
+    (t/is (= data (get-in (cltp/restore-position-data dropped {wide-id data}) [wide-id :position-data])))
+    (t/is (= [{:x 1}] (get-in (cltp/restore-position-data (assoc-in dropped [wide-id :position-data] [{:x 1}])
+                                                          {wide-id data})
+                              [wide-id :position-data]))
+          "texts with position data keep it")))
+
+;; The flex layout only runs on the JS runtime.
+#?(:cljs
+   (t/deftest readers-resize-texts-and-their-layouts
+     (let [objects  (-> (thf/sample-file :file1)
+                        (tho/add-frame :layout :x 0 :y 0 :width 52 :height 30
+                                       :layout :flex
+                                       :layout-flex-dir :row
+                                       :layout-item-h-sizing :auto
+                                       :layout-padding-type :multiple
+                                       :layout-padding {:p1 0 :p2 0 :p3 0 :p4 0}
+                                       :layout-gap {:row-gap 0 :column-gap 0})
+                        ;; The last child goes first
+                        (ths/add-sample-shape :sibling :parent-label :layout :x 42 :y 0 :width 10 :height 10)
+                        (ths/add-sample-shape :text :parent-label :layout :type :text :grow-type :auto-width
+                                              :x 0 :y 0 :width 42 :height 30
+                                              :layout-item-v-sizing :fill)
+                        (thf/current-page)
+                        :objects)
+           objects' (cltp/resize-texts objects {(thi/id :text) {:width 82 :height 38}})
+           text     (get objects' (thi/id :text))]
+       (t/is (mth/close? 82 (:width text)))
+       (t/is (mth/close? 30 (:height text)) "the axis the layout fills keeps its size")
+       (t/is (mth/close? 82 (:x (get objects' (thi/id :sibling)))) "the sibling is pushed")
+       (t/is (mth/close? 92 (:width (get objects' (thi/id :layout)))) "the hug board grows"))))

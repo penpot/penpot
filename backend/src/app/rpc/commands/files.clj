@@ -16,6 +16,7 @@
    [app.common.files.stats :as cfs]
    [app.common.files.tokens :as cfo]
    [app.common.logging :as l]
+   [app.common.logic.tokens-propagation :as cltp]
    [app.common.schema :as sm]
    [app.common.schema.desc-js-like :as-alias smdj]
    [app.common.time :as ct]
@@ -469,6 +470,27 @@
                                     [id-or-ids]
                                     id-or-ids)))))
 
+(defn- prune-for-reader
+  "`page` with the objects a reader needs to show `id-or-ids`. When the page
+  applies tokens, their layout scope (`cltp/layout-scope`), or the whole
+  page when they hold the root: a token out of date around them may change
+  them, and the reader sets those shapes before reducing the page to them.
+  Otherwise they and their children."
+  [page id-or-ids]
+  (let [objects (:objects page)
+        ids     (filterv #(contains? objects %)
+                         (if (uuid? id-or-ids) [id-or-ids] id-or-ids))]
+    (if (and (some? (:tokens page)) (seq ids))
+      (if-let [scope (cltp/layout-scope objects ids)]
+        (assoc page :objects
+               (into {}
+                     (keep (fn [id]
+                             (when-let [object (get objects id)]
+                               [id object])))
+                     scope))
+        page)
+      (prune-objects page ids))))
+
 (defn- prune-thumbnails
   "Given the page data, removes the `:thumbnail` prop from all
   shapes."
@@ -515,9 +537,17 @@
                 :code :object-not-found
                 :hint "object not found"))
 
-    (cond-> (prune-thumbnails page)
-      (some? object-id)
-      (prune-objects object-id))))
+    (let [;; The page's tokens, for readers to set stale shapes
+          tokens (when (bfc/token-values? file)
+                   (cfo/get-pages-tokens (:data file)
+                                         (bfc/get-tokens-source-lib cfg (:data file))
+                                         [page]))]
+      (cond-> (prune-thumbnails page)
+        (some? tokens)
+        (assoc :tokens tokens)
+
+        (some? object-id)
+        (prune-for-reader object-id)))))
 
 (def schema:get-page
   [:map {:title "get-page"}

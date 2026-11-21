@@ -154,6 +154,7 @@
    [frontend-tests.render-wasm.page-painted-test]
    [frontend-tests.render-wasm.process-objects-test]
    [frontend-tests.render-wasm.process-pending-test]
+   [frontend-tests.render-wasm.reader-texts-test]
    [frontend-tests.render-wasm.serialization-test]
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.shape-proxy-test]
@@ -293,6 +294,7 @@
    [frontend-tests.worker.index-test]
    [frontend-tests.worker.messages-test]
    [frontend-tests.worker.selection-test]
+   [frontend-tests.worker.thumbnails-test]
    [frontend-tests.worker.trim-test]
    [goog.object :as gobj]))
 
@@ -344,6 +346,7 @@
    'frontend-tests.worker.index-test
    'frontend-tests.worker.messages-test
    'frontend-tests.worker.selection-test
+   'frontend-tests.worker.thumbnails-test
    'frontend-tests.worker.trim-test
    'frontend-tests.data.svg-upload-test
    'frontend-tests.data.team-test
@@ -461,6 +464,7 @@
    'frontend-tests.render-wasm.page-painted-test
    'frontend-tests.render-wasm.process-objects-test
    'frontend-tests.render-wasm.process-pending-test
+   'frontend-tests.render-wasm.reader-texts-test
    'frontend-tests.render-wasm.serialization-test
    'frontend-tests.render-wasm.set-objects-async-test
    'frontend-tests.render-wasm.shape-proxy-test
