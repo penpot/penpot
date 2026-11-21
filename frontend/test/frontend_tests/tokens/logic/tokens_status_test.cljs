@@ -5,6 +5,7 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as tho]
+   [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
@@ -383,7 +384,11 @@
                     (ctob/add-token (thi/id :set-desktop)
                                     (ctob/make-token {:name "size" :value "24" :type :font-size})))
        :status-fn #(ctos/set-tokens-status % #{(thi/id :mobile)} #{(thi/id :set-mobile)}))
-      (ctho/add-text :text-1 "Hello" :text-params {:grow-type :auto-width :width 70 :height 14})
+      ;; Built with its size, so its selrect is 70x14 from the start
+      (cths/add-sample-shape :text-1
+                             :type :text :x 0 :y 0 :width 70 :height 14 :grow-type :auto-width
+                             :content (txt/change-text (:content (cts/setup-shape {:type :text :x 0 :y 0}))
+                                                       "Hello"))
       (tho/apply-token-to-shape :text-1 "size" [:font-size] [:font-size] "14")))
 
 (defn- font-size-of
@@ -392,6 +397,13 @@
        (txt/content->text+styles)
        (keep (comp :font-size first))
        (first)))
+
+(defn- propagated?
+  "True when no propagation is running and the text holds the size of its
+  token."
+  [store]
+  (and (empty? (dwtp/running-propagations @store))
+       (= "14" (font-size-of store))))
 
 (defn- text-size
   [store]
@@ -426,7 +438,7 @@
                           ([id opts] (request id (assoc opts :skip-component-sync? true))))}
        (st/emit! (tohs/watch-undo-stack)
                  (dwtp/propagate-workspace-tokens))
-       (await (async/wait-for-store store #(= [70 14] (text-size store)) "file propagated"))
+       (await (async/wait-for-store store #(propagated? store) "file propagated"))
        (await (wait-action-done store "nothing pending"))
        (st/emit! dwu/reinitialize-undo)
 
@@ -462,7 +474,7 @@
   [store font-ready]
   (st/emit! (tohs/watch-undo-stack)
             (dwtp/propagate-workspace-tokens))
-  (await (async/wait-for-store store #(= [70 14] (text-size store)) "file propagated"))
+  (await (async/wait-for-store store #(propagated? store) "file propagated"))
   (await (wait-action-done store "nothing pending"))
   (st/emit! dwu/reinitialize-undo)
 
@@ -617,18 +629,18 @@
       (ptk/emit! store (dwsl/finalize-shape-layout))
       (rx/dispose! store))))
 
-(t/deftest ^:async test-edit-before-the-layout-reflow-stays-apart
-  (t/testing "an edit made before the board is laid out again is its own entry"
+(t/deftest ^:async test-edit-after-the-layout-reflow-stays-apart
+  (t/testing "an edit made once the board is laid out again is its own entry"
     (let [store (ths/setup-store (setup-file-with-padding) {:renderer :svg})]
       (await
        (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
          (await (start-layout-store store))
          (st/emit! (dwtl/set-token-theme-active (thi/id :desktop) true))
-         ;; The reflow waits for the layout updates of the next 100 ms
+         ;; The board is laid out in the commit that sets the padding
          (await (async/wait-for-store store #(= 16 (padding-of store)) "padding propagated"))
-         (t/is (= 8 (child-x store)) "not laid out yet")
+         (t/is (= 16 (child-x store)) "laid out with the padding")
          (st/emit! (rename :rect-2 "during"))
-         (await (async/wait-for-store store #(= 16 (child-x store)) "laid out again"))
+         (await (async/wait-for-store store #(= "during" (:name (shape-of store :rect-2))) "edited"))
          (await (wait-action-done store "action done"))
          (t/is (= 2 (count (get-in @store [:workspace-undo :items]))))
 
