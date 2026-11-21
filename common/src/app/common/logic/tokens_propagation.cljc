@@ -812,3 +812,94 @@
     (if (empty? (:redo-changes changes))
       (:objects page)
       (pcb/lookup-objects changes))))
+
+(defn reader-objects
+  "The objects of `page`, fetched by a reader, set to `resolved-tokens` where
+  they may change the shapes `ids`, and reduced to `ids` and their
+  children: the backend sends the shapes around them too (their
+  `layout-scope`) when the page applies tokens."
+  [page resolved-tokens fonts ids]
+  (cond-> (correct-objects page resolved-tokens fonts :ids ids)
+    (seq ids)
+    (as-> objects
+          (into {}
+                (comp (mapcat #(cfh/get-children-with-self objects %))
+                      (filter some?)
+                      (map (juxt :id identity)))
+                ids))))
+
+;; --- Texts of the readers
+
+(defn auto-size-text?
+  "True when `shape` is a text whose size follows its content."
+  [shape]
+  (and (cfh/text-shape? shape)
+       (contains? #{:auto-width :auto-height} (:grow-type shape))))
+
+(defn- text-size
+  "Size of the text `shape` laid out to `measured`: auto-height texts keep
+  their width and the axes a layout fills keep their size."
+  [objects {:keys [selrect grow-type] :as shape} {:keys [width height]}]
+  (let [layout-child? (ctl/any-layout-immediate-child? objects shape)]
+    {:width  (if (or (not= :auto-width grow-type)
+                     (and layout-child? (ctl/fill-width? shape)))
+               (:width selrect)
+               width)
+     :height (if (and layout-child? (ctl/fill-height? shape))
+               (:height selrect)
+               height)}))
+
+(defn resize-texts
+  "`objects` with the texts that follow their content resized to `sizes`,
+  map of text id to its measured `{:width :height}` (auto-height texts
+  keep their width and the axes a layout fills keep their size), and the
+  layouts that hold them laid out again. The texts whose size changes lose
+  their position data."
+  [objects sizes]
+  (let [modif-tree
+        (into {}
+              (keep (fn [[id measured]]
+                      (let [shape (get objects id)]
+                        (when (auto-size-text? shape)
+                          (let [{:keys [width height]} (text-size objects shape measured)
+                                selrect                (:selrect shape)]
+                            (when (and (number? width)
+                                       (number? height)
+                                       (or (not (mth/close? width (:width selrect) 0.01))
+                                           (not (mth/close? height (:height selrect) 0.01))))
+                              [id {:modifiers (ctm/change-size shape width height)}]))))))
+              sizes)]
+    (if (empty? modif-tree)
+      objects
+      (-> (pcb/empty-changes nil uuid/zero)
+          (pcb/with-objects objects)
+          (apply-modif-tree modif-tree nil {:reset-position-data? true})
+          (pcb/lookup-objects)))))
+
+(defn dropped-position-data
+  "Map of the ids of the texts of `objects` without position data in
+  `corrected`, and with the same box, to the position data they had."
+  [objects corrected]
+  (if (identical? objects corrected)
+    {}
+    (into {}
+          (keep (fn [[id shape]]
+                  (when (and (cfh/text-shape? shape)
+                             (nil? (:position-data shape)))
+                    (let [stored (get objects id)]
+                      (when (and (some? (:position-data stored))
+                                 (= (:selrect stored) (:selrect shape)))
+                        [id (:position-data stored)])))))
+          corrected)))
+
+(defn restore-position-data
+  "`objects` with the texts of `position-data`, map of text id to position
+  data, that have none set to it."
+  [objects position-data]
+  (reduce-kv (fn [objects id data]
+               (if (and (contains? objects id)
+                        (nil? (get-in objects [id :position-data])))
+                 (assoc-in objects [id :position-data] data)
+                 objects))
+             objects
+             position-data))

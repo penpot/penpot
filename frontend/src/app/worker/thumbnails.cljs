@@ -10,6 +10,8 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.bounds :as gsb]
    [app.common.logging :as log]
+   [app.common.logic.tokens-propagation :as cltp]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as cc]
    [app.common.uri :as u]
@@ -17,6 +19,7 @@
    [app.main.fonts :as fonts]
    [app.main.render :as render]
    [app.render-wasm.api :as wasm.api]
+   [app.render-wasm.reader-texts :as rtx]
    [app.util.http :as http]
    [app.worker.impl :as impl]
    [app.worker.wasm :as wwasm]
@@ -50,7 +53,7 @@
                :http-status status
                :http-body body})))
 
-(defn- request-data-for-thumbnail
+(defn- fetch-data-for-thumbnail
   [file-id revn strip-frames-with-thumbnails]
   (let [path    "api/main/methods/get-file-data-for-thumbnail"
         params   {:file-id file-id
@@ -63,6 +66,48 @@
     (->> (http/send! request)
          (rx/map http/conditional-decode-transit)
          (rx/mapcat handle-response))))
+
+(defn correct-page
+  "Set the shapes of the thumbnail page to `resolved`, the resolved values of
+  their tokens (only the ones that may change the board of the thumbnail
+  when the page has one), and its background to its background token.
+  `:stale-position-data` keeps the position data its texts lose
+  (`cltp/dropped-position-data`)."
+  [{:keys [page] :as data} resolved]
+  (let [background (cltp/page-background page resolved)
+        objects    (cltp/correct-objects page resolved @fonts/fontsdb
+                                         :ids (some-> (:thumbnail-frame-id page) vector))
+        stale      (cltp/dropped-position-data (:objects page) objects)]
+    (-> data
+        (assoc-in [:page :objects] objects)
+        (cond-> (seq stale) (assoc :stale-position-data stale))
+        (cond-> (some? background) (assoc-in [:page :background] background)))))
+
+(defn- layout-texts
+  "Observable of `data` with the texts of its page without position data
+  laid out by the renderer (`rtx/layout-reader-texts`), in a job of the
+  wasm queue unless `queued?`, when it already runs in one."
+  [{:keys [page stale-position-data] :as data} queued?]
+  (let [objects (:objects page)]
+    (if (empty? (rtx/texts-without-position-data objects))
+      (rx/of data)
+      (let [layout #(->> (rtx/layout-reader-texts @wwasm/module objects stale-position-data)
+                         (rx/map (fn [objects] (assoc-in data [:page :objects] objects))))]
+        (if queued?
+          (layout)
+          (wwasm/submit layout))))))
+
+(defn- request-data-for-thumbnail
+  "Observable of the data of the thumbnail of the file, with the shapes set
+  to the current values of their tokens. The tokens resolve with
+  tokenscript when `tokenscript` is true, as in the main thread: the worker
+  doesn't have its flags."
+  [file-id revn strip-frames-with-thumbnails tokenscript]
+  (->> (fetch-data-for-thumbnail file-id revn strip-frames-with-thumbnails)
+       (rx/mapcat
+        (fn [{:keys [page] :as data}]
+          (->> (rx/from (ctr/resolve-for-reader (:tokens page) (not tokenscript)))
+               (rx/map #(correct-page data %)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SVG RENDERING (LEGACY RENDER)
@@ -98,8 +143,10 @@
       nil)))
 
 (defmethod impl/handler :thumbnails/generate-for-file
-  [{:keys [file-id revn] :as message} _]
-  (->> (request-data-for-thumbnail file-id revn true)
+  [{:keys [file-id revn tokenscript] :as message} _]
+  (fonts/register-custom-fonts (:custom-fonts message))
+  (->> (request-data-for-thumbnail file-id revn true tokenscript)
+       (rx/mapcat #(layout-texts % false))
        (rx/map render-thumbnail)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -107,9 +154,10 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn- render-thumbnail-with-wasm
-  [{:keys [file-id revn width] :as _message}]
+  [{:keys [file-id revn width tokenscript] :as _message}]
   (->> (rx/from @wwasm/module)
-       (rx/mapcat #(request-data-for-thumbnail file-id revn false))
+       (rx/mapcat #(request-data-for-thumbnail file-id revn false tokenscript))
+       (rx/mapcat #(layout-texts % true))
        (rx/mapcat
         (fn [{:keys [page] :as _file}]
           (rx/create
@@ -153,4 +201,5 @@
 
 (defmethod impl/handler :thumbnails/generate-for-file-wasm
   [message _]
+  (fonts/register-custom-fonts (:custom-fonts message))
   (wwasm/submit #(render-thumbnail-with-wasm message)))

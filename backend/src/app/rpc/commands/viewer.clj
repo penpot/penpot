@@ -11,6 +11,7 @@
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.helpers :as cfh]
+   [app.common.files.tokens :as cfo]
    [app.common.schema :as sm]
    [app.common.types.file :as ctf]
    [app.config :as cf]
@@ -225,10 +226,16 @@
                   (-> (update :data remove-not-allowed-pages (:pages perms))
                       (assoc-in [:data :components]
                                 (select-keys (:components (:data realized-data))
-                                             (referenced-component-ids realized-data (:pages perms)))))
+                                             (referenced-component-ids realized-data (:pages perms))))))
 
-                  :always
-                  (update :data select-keys view-only-data-keys))
+        ;; The tokens the allowed pages use, to resolve them and set the
+        ;; shapes that are out of date
+        tokens
+        (when (bfc/token-values? file)
+          (let [data (:data (fdata/realize-pointers cfg file))]
+            (cfo/get-pages-tokens data (bfc/get-tokens-source-lib cfg data) (vals (:pages-index data)))))
+
+        file    (update file :data select-keys view-only-data-keys)
 
         libs    (->> (bfc/get-file-libraries conn file-id)
                      (mapv (fn [{:keys [id] :as lib}]
@@ -282,6 +289,7 @@
     {:users members
      :profiles members
      :fonts fonts
+     :tokens tokens
      :project project
      :share-links links
      :libraries libs

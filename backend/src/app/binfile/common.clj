@@ -777,6 +777,25 @@
         (cfo/detach-tokens-source data))
       data)))
 
+(defn get-tokens-source-lib
+  "The tokens lib of the tokens source of the file of `data`: its own, or the
+  one of the library it takes the tokens from. Nil when that library no
+  longer exists."
+  [cfg data]
+  (let [source-id (cfo/get-tokens-source data)]
+    (if (or (nil? source-id) (= source-id (:id data)))
+      (cfo/get-tokens-lib data)
+      (some-> (get-file cfg source-id :read-only? true :throw-if-not-exists? false)
+              :data
+              cfo/get-tokens-lib))))
+
+(defn token-values?
+  "True when the shapes of `file` keep the values of their tokens (the
+  `token-values/v1` feature): its pages may be out of date, so readers set
+  them to the current values of their tokens."
+  [file]
+  (contains? (:features file) "token-values/v1"))
+
 (defn embed-assets
   [cfg data file-id]
   (let [library-ids (get-libraries cfg [file-id])

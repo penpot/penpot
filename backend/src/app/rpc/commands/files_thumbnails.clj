@@ -11,6 +11,7 @@
    [app.common.data.macros :as dm]
    [app.common.features :as cfeat]
    [app.common.files.helpers :as cfh]
+   [app.common.files.tokens :as cfo]
    [app.common.geom.shapes :as gsh]
    [app.common.schema :as sm]
    [app.common.thumbnails :as thc]
@@ -128,6 +129,16 @@
               (d/index-by :id (cfh/get-children-with-self objects frame-id))
               (into {} objects)))
 
+          ;; With the tokens of another file, a change of them doesn't
+          ;; clear the thumbnails of this one: the frames that apply
+          ;; tokens are rendered from their shapes, set to the current
+          ;; values by the reader
+          (stale-thumbnail? [objects frame-id]
+            (and (bfc/token-values? file)
+                 (not (cfo/effective-tokens-source? data id))
+                 (some (comp seq :applied-tokens)
+                       (cfh/get-children-with-self objects frame-id))))
+
           ;; function responsible of assoc available thumbnails
           ;; to frames and remove all children shapes from objects if
           ;; thumbnails is available
@@ -139,7 +150,8 @@
                 (let [frame-id  (:id frame)
                       object-id (thc/fmt-object-id (:id file) page-id frame-id "frame")
 
-                      frame     (if-let [media-id (get thumbnails object-id)]
+                      frame     (if-let [media-id (and (not (stale-thumbnail? objects frame-id))
+                                                       (get thumbnails object-id))]
                                   (-> frame
                                       (assoc :thumbnail-id media-id)
                                       (assoc :shapes []))
@@ -178,9 +190,16 @@
             frame-ids (if (some? frame) (list frame-id) (map :id (ctt/get-frames (:objects page))))
 
             obj-ids   (map #(thc/fmt-object-id (:id file) page-id % "frame") frame-ids)
-            thumbs    (get-object-thumbnails conn id obj-ids)]
+            thumbs    (get-object-thumbnails conn id obj-ids)
+            tokens    (when (bfc/token-values? file)
+                        (cfo/get-pages-tokens data (bfc/get-tokens-source-lib cfg data) [page]))]
 
         (cond-> (update page :objects filter-objects frame-id)
+          ;; The tokens of the page, so the thumbnail sets the shapes that
+          ;; are out of date
+          (some? tokens)
+          (assoc :tokens tokens)
+
           ;; If we have frame, we need to specify it on the page level
           (some? frame-id)
           (assoc :thumbnail-frame-id frame-id)

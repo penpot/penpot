@@ -16,6 +16,7 @@
   host must fetch or upload for text to render belongs here, not in host code."
   (:require-macros [app.common.fonts :refer [preload-gfonts]])
   (:require
+   [app.common.media :as cm]
    [app.common.types.typography :as cty]
    [app.common.uuid :as uuid]
    [cuerdas.core :as str]))
@@ -88,6 +89,40 @@
           variants (:variants font)]
       (:ttf-url (or (closest-variant variants weight style)
                     (first variants))))))
+
+;; --- CUSTOM (TEAM) FONTS
+
+(defn- custom-font-variant
+  [item]
+  {:id (str (:font-style item) "-" (:font-weight item))
+   :name (cm/font-display-variant (:variant-name item)
+                                  (:font-weight item)
+                                  (:font-style item))
+   :style (:font-style item)
+   :weight (str (:font-weight item))})
+
+(defn- custom-variant-order
+  [variant]
+  [(:weight variant)
+   (if (= "normal" (:style variant)) 1 2)])
+
+(defn custom-fonts
+  "Fonts of the fonts database from the team font `variants`, as the
+  `get-font-variants` command returns them: one per font, with the id
+  `custom-<font-id>`. `variant-fn`, of the variant and the item it comes
+  from, adds what the host needs to each variant."
+  ([variants] (custom-fonts variants (fn [variant _] variant)))
+  ([variants variant-fn]
+   (->> variants
+        (group-by :font-id)
+        (mapv (fn [[font-id [item :as items]]]
+                {:id (str custom-prefix font-id)
+                 :name (:font-family item)
+                 :family (:font-family item)
+                 :variants (->> items
+                                (map #(variant-fn (custom-font-variant %) %))
+                                (sort-by custom-variant-order)
+                                (vec))})))))
 
 ;; --- BUILTIN FONTS
 ;;

@@ -6,12 +6,21 @@
 
 (ns frontend-tests.data.viewer-test
   (:require
+   [app.common.logic.tokens-propagation :as cltp]
+   [app.common.math :as mth]
+   [app.common.test-helpers.compositions :as ctho]
+   [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.ids-map :as cthi]
+   [app.common.test-helpers.shapes :as cths]
    [app.common.uuid :as uuid]
    [app.main.data.viewer :as dv]
    [app.main.router :as rt]
+   [app.render-wasm.api :as wasm.api]
+   [app.render-wasm.reader-texts :as rtx]
    [beicon.v2.core :as rx]
    [cljs.test :as t]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 (def ^:private page-id
@@ -283,3 +292,90 @@
       (t/is (= 1 (count events)))
       (t/is (= first-page (:page-id params)))
       (t/is (true? (::rt/replace options))))))
+
+;; --- Texts left without position data by the token correction
+
+(def ^:private stored-data
+  [{:x 0 :y 19 :width 42 :height 19 :text "Hello"}])
+
+(defn- text-state
+  "Viewer state of a page with a hug board holding a text that lost its
+  position data, with the position data it had kept in the page."
+  []
+  (cthi/reset-idmap!)
+  (let [file    (-> (cthf/sample-file :file)
+                    (ctho/add-frame :board :x 0 :y 0 :width 52 :height 30
+                                    :layout :flex
+                                    :layout-flex-dir :row
+                                    :layout-item-h-sizing :auto
+                                    :layout-padding-type :multiple
+                                    :layout-padding {:p1 0 :p2 0 :p3 0 :p4 0}
+                                    :layout-gap {:row-gap 0 :column-gap 0})
+                    (cths/add-sample-shape :sibling :parent-label :board :x 42 :y 0 :width 10 :height 10)
+                    (cths/add-sample-shape :text :parent-label :board :type :text :grow-type :auto-width
+                                           :x 0 :y 0 :width 42 :height 19))
+        file-id (:id file)
+        page-id (cthf/current-page-id file)
+        file    (assoc-in file [:data :pages-index page-id ::dv/stale-position-data]
+                          {(cthi/id :text) stored-data})]
+    {:current-file-id file-id
+     :files {file-id file}
+     :viewer {:file file
+              :pages {page-id (get-in file [:data :pages-index page-id])}}}))
+
+(defn- ^:async page-position-data
+  "State after the events of `update-page-position-data`."
+  [state]
+  (let [file-id (:current-file-id state)
+        page-id (-> state :viewer :pages keys first)
+        events  (atom [])]
+    (await (async/observe (ptk/watch (dv/update-page-position-data file-id page-id) state (rx/subject))
+                          :on-next #(swap! events conj %)))
+    (reduce #(ptk/update %2 %1) state @events)))
+
+(defn- shown-objects
+  [state]
+  (-> state :viewer :pages vals first :objects))
+
+(t/deftest layout-changes-set-the-attributes-that-differ
+  (let [id      (uuid/next)
+        page-id (uuid/next)
+        objects {id {:id id :type :text :x 0 :width 42}}]
+    (t/is (= [{:type :mod-obj
+               :id id
+               :page-id page-id
+               :operations [{:type :set :attr :width :val 82 :ignore-touched true :ignore-geometry true}
+                            {:type :set :attr :position-data :val stored-data :ignore-touched true :ignore-geometry true}]}]
+             (dv/layout-changes objects
+                                (update objects id assoc :width 82 :position-data stored-data)
+                                page-id)))
+    (t/is (empty? (dv/layout-changes objects objects page-id)))))
+
+(t/deftest ^:async the-viewer-shows-the-texts-laid-out-by-the-renderer
+  (let [state   (text-state)
+        text-id (cthi/id :text)
+        layout  (fn [_ objects _]
+                  (rx/of (-> (cltp/resize-texts objects {text-id {:width 82 :height 38}})
+                             (assoc-in [text-id :position-data] stored-data))))
+        result  (atom nil)
+        _       (await (mock/with-mocks*
+                         {rtx/layout-reader-texts (mock/stub layout)}
+                         (reset! result (await (page-position-data state)))))
+        objects (shown-objects @result)
+        text    (get objects text-id)]
+    (t/is (mth/close? 82 (:width text)))
+    (t/is (mth/close? 82 (get-in text [:selrect :width])))
+    (t/is (mth/close? 82 (:x (nth (:points text) 1))))
+    (t/is (= stored-data (:position-data text)))
+    (t/is (mth/close? 82 (:x (get objects (cthi/id :sibling)))) "the layout follows the text")
+    (t/is (mth/close? 92 (:width (get objects (cthi/id :board)))))))
+
+(t/deftest ^:async without-the-renderer-the-viewer-keeps-the-position-data
+  (let [state   (text-state)
+        result  (atom nil)
+        _       (await (mock/with-mocks*
+                         {wasm.api/module (delay (js/Promise.resolve false))}
+                         (reset! result (await (page-position-data state)))))
+        text    (get (shown-objects @result) (cthi/id :text))]
+    (t/is (= stored-data (:position-data text)))
+    (t/is (mth/close? 42 (:width text)))))

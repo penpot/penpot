@@ -32,6 +32,8 @@
    [app.common.geom.point]
    [app.common.geom.rect]
    [app.common.logging :as l]
+   [app.common.logic.tokens-propagation :as cltp]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.transit :as t]
    [app.common.types.fills.impl]
    [app.common.types.objects-map]
@@ -129,13 +131,12 @@
 
 ;; --- shape bundle fetch (backend RPC)
 
-(defn- fetch-objects
-  "Fetches the exported roots and their children from the backend via the
-  `get-page` RPC (`:object-id`, as the browser render path does), using the
-  same auth the exporter uses elsewhere (management key + bearer)."
-  [{:keys [file-id page-id share-id token objects]}]
+(defn- fetch-page
+  "Fetches the page of the export from the backend via the `get-page` RPC,
+  only the roots `root-ids` and their children when given, using the same
+  auth the exporter uses elsewhere (management key + bearer)."
+  [{:keys [file-id page-id share-id token]} root-ids]
   (let [headers (rpc-headers token)
-        root-ids (into #{} (map :id) objects)
         body    (t/encode-str (cond-> {:file-id file-id
                                        :page-id page-id}
                                 (seq root-ids) (assoc :object-id root-ids)
@@ -159,8 +160,31 @@
                                     (p/rejected (ex-info "get-page failed"
                                                          {:status (.-status resp)
                                                           :body resp-body}))))))))
-         (p/fmap t/decode-str)
-         (p/fmap :objects))))
+         (p/fmap t/decode-str))))
+
+(def ^:private token-fonts
+  "Fonts to find the fonts of the font tokens: the builtin and google ones."
+  (delay (into {} (map (juxt :id identity)) (concat cfnt/local-fonts cfnt/catalog))))
+
+(defn reader-fonts
+  "Fonts to find the fonts of the font tokens: the builtin and google ones,
+  and the team ones of `variants` (as `get-font-variants` returns them)."
+  [variants]
+  (into @token-fonts (map (juxt :id identity)) (cfnt/custom-fonts variants)))
+
+(defn- fetch-objects
+  "Fetches the exported roots and their children, with the shapes set to the
+  current values of their tokens. A shape depends on the layouts around it:
+  when the page applies tokens the backend sends those too, they are set and
+  then the page is reduced to the roots. `variants` are the team fonts."
+  [{:keys [objects] :as params} variants]
+  (let [root-ids (into #{} (map :id) objects)]
+    (->> (fetch-page params root-ids)
+         (p/mcat
+          (fn [page]
+            (->> (ctr/resolve-for-reader (:tokens page)
+                                         (not (contains? cf/flags :tokenscript)))
+                 (p/fmap #(cltp/reader-objects page % (reader-fonts variants) root-ids))))))))
 
 ;; --- font resolution
 ;;
@@ -441,20 +465,22 @@
          :file-id (str (:file-id params))
          :page-id (str (:page-id params)))
   (->> (ensure-module!)
-       (p/mcat (fn [_] (fetch-objects params)))
-       (p/mcat (fn [scene]
+       (p/mcat (fn [_] (fetch-font-variants params)))
+       (p/mcat (fn [variants]
+                 (let [variants (or variants [])]
+                   (p/fmap (fn [scene] [variants scene])
+                           (fetch-objects params variants)))))
+       (p/mcat (fn [[variants scene]]
                  (l/dbg :hint "wasm render: scene fetched" :shapes (count scene))
                  (serialize/serialize-scene! scene)
                  (l/dbg :hint "wasm render: scene serialized")
                  ;; So fonts from a previous request don't leak into this one.
                  (wasm/clear-fonts!)
-                 (->> (p/all [(fetch-font-variants params)
-                              (provision-images! scene params)
+                 (->> (p/all [(provision-images! scene params)
                               (provision-fallback-fonts! scene)])
                       (p/mcat
-                       (fn [[variants _]]
-                         (let [variants     (or variants [])
-                               resolve-font (make-resolve-font variants params)
+                       (fn [_]
+                         (let [resolve-font (make-resolve-font variants params)
                                font-url     (make-font-url variants)]
                            ;; Before rendering, so the relayout below sees real
                            ;; font metrics. Deduped across objects: shapes
