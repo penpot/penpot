@@ -59,8 +59,6 @@
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
     "variants/v1"
-    ;; Enabled by a flag on newer versions. Known here so files that a
-    ;; newer version has opened keep opening on a shared database.
     "token-values/v1"})
 
 ;; A set of features enabled by default
@@ -139,6 +137,7 @@
     :feature-render-wasm "render-wasm/v1"
     :feature-variants "variants/v1"
     :feature-token-input "tokens/numeric-input"
+    :feature-token-values "token-values/v1"
     nil))
 
 (defn migrate-legacy-features
