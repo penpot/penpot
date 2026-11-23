@@ -9,20 +9,25 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
-   [app.common.files.migrations :as fmg :refer [xf:map-name]]
+   [app.common.files.migrations :as fmg]
    [app.db :as db]
    [app.db.sql :as-alias sql]))
 
+(def sql:applied-migrations-column
+  "An ordered array for a file ID expression in a SELECT list."
+  "ARRAY(SELECT name FROM file_migration WHERE file_id = %s ORDER BY created_at ASC) AS migrations")
+
+(defn decode-applied-migrations
+  [file]
+  (update file :migrations #(not-empty (db/decode-pgarray % (d/ordered-set)))))
+
 (def ^:private sql:get-file-migrations
-  "SELECT name FROM file_migration WHERE file_id = ? ORDER BY created_at ASC")
+  (str "SELECT " (format sql:applied-migrations-column "?")))
 
 (defn resolve-applied-migrations
   [cfg {:keys [id] :as file}]
-  (let [conn (db/get-connection cfg)]
-    (assoc file :migrations
-           (->> (db/plan conn [sql:get-file-migrations id])
-                (transduce xf:map-name conj (d/ordered-set))
-                (not-empty)))))
+  (let [{:keys [migrations]} (db/exec-one! cfg [sql:get-file-migrations id])]
+    (decode-applied-migrations (assoc file :migrations migrations))))
 
 (defn upsert-migrations!
   "Persist or update file migrations. Return the updated/inserted number

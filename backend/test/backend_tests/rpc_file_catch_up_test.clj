@@ -418,6 +418,14 @@
       (t/is (= {:head 3 :vern 0 :reload true} (:result (catch-up ctx 1)))))
     (t/is (= [2] (mapv :revn (get-in (catch-up ctx 1 :until 2) [:result :rows]))))))
 
+(t/deftest catch-up-distinguishes-snapshots-from-revisions-by-kind
+  (let [{:keys [file-id] :as ctx} (create-file)
+        _      (add-shape ctx)
+        row-id (save-rename ctx 1 "Renamed")]
+    (th/db-insert! :file-change {:file-id file-id :revn 2 :kind 1})
+    (th/db-update! :file-change {:label "Named revision"} {:file-id file-id :id row-id})
+    (t/is (= [row-id] (mapv :id (get-in (catch-up ctx 1) [:result :rows]))))))
+
 (t/deftest row-expiry-and-payload-eligibility-are-checked-independently
   (let [{:keys [file-id] :as ctx} (create-file)
         _      (add-shape ctx)

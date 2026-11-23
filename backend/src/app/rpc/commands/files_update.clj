@@ -601,11 +601,11 @@
       [edit])))
 
 (def ^:private sql:save-predecessors
-  "SELECT s.id, s.revn, s.kind, s.label, s.created_at,
+  "SELECT s.id, s.revn, s.kind, s.created_at,
           (s.deleted_at IS NULL OR s.deleted_at > now()) AS live
      FROM file_change AS s
     WHERE s.file_id = ? AND s.revn > ? AND s.revn <= ?
-      AND (s.label IS NULL OR s.kind = ?)
+      AND s.kind = ?
     ORDER BY s.revn
     LIMIT ?")
 
@@ -615,8 +615,8 @@
        (every? true? (map-indexed (fn [i row] (= (+ since i 1) (:revn row))) rows))))
 
 (defn- revision-candidate?
-  [{:keys [kind label]}]
-  (and (= fchanges/revision-kind kind) (nil? label)))
+  [{:keys [kind]}]
+  (= fchanges/revision-kind kind))
 
 (defn- recent-revision?
   [cutoff {:keys [created-at]}]
@@ -634,8 +634,8 @@
     :else
     (let [rows (db/exec! conn [sql:save-predecessors id since until
                                fchanges/revision-kind (inc catch-up-row-limit)])]
-      ;; A legacy row without a kind must not hide a duplicate. Age and
-      ;; expiry affect recovery but do not erase a complete identity proof.
+      ;; Age and expiry affect recovery but do not erase a complete
+      ;; identity proof.
       (if (and (contiguous-revisions? since until rows)
                (every? revision-candidate? rows))
         (let [cutoff (ct/minus timestamp catch-up-window)
@@ -1608,16 +1608,16 @@
 
 (def ^:private sql:catch-up-candidates
   "WITH candidates AS MATERIALIZED (
-     SELECT s.id, s.file_id, s.revn, s.session_id, s.kind, s.label, s.created_at,
+     SELECT s.id, s.file_id, s.revn, s.session_id, s.kind, s.created_at,
             (s.deleted_at IS NULL OR s.deleted_at > now()) AS live,
             octet_length(s.changes) AS redo_size
        FROM file_change AS s
       WHERE s.file_id = ? AND s.revn > ? AND s.revn <= ?
-        AND (s.label IS NULL OR s.kind = ?)
+        AND s.kind = ?
       ORDER BY s.revn
       LIMIT ?
    )
-   SELECT c.id, c.revn, c.session_id, c.kind, c.label, c.created_at, c.live, c.redo_size,
+   SELECT c.id, c.revn, c.session_id, c.kind, c.created_at, c.live, c.redo_size,
           sum(c.redo_size) OVER () <= ? AS within_budget,
           fd.metadata ->> 'catch-up-vern' AS vern,
           fd.metadata ->> 'catch-up-redo-sha256' AS digest,

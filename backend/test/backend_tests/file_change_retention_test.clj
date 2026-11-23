@@ -47,10 +47,8 @@
                                  :project-id (:default-project-id profile)})]))
 
 (defn- insert-change
-  "Inserts a `file_change` row directly, so the test builds the exact shape it
-  needs. A revision carries only `changes`, a snapshot carries `label`, and a
-  legacy payload row carries `data` without a label. Returns the new row id."
-  [file-id {:keys [label data changes created-at deleted-at created-by revn]
+  "Inserts a `file_change` row of the specified kind and returns its id."
+  [file-id {:keys [kind label data changes created-at deleted-at created-by revn]
             :or {revn 1}}]
   (let [created-at (or created-at (ct/now))
         id         (uuid/next)]
@@ -64,7 +62,7 @@
                     :version    0
                     :created-by (or created-by "system")
                     :label      label
-                    :kind       (if label fchanges/snapshot-kind fchanges/revision-kind)
+                    :kind       kind
                     :data       data
                     :changes    changes}
                    {::db/return-keys false})
@@ -74,7 +72,8 @@
   "A revision written under the old one-hour expiry policy. It predates the
   revision payload, so it has no row in `file_data`."
   [file-id created-at]
-  (insert-change file-id {:created-at created-at
+  (insert-change file-id {:kind       fchanges/revision-kind
+                          :created-at created-at
                           :changes    (blob/encode {:foo "bar"})
                           :deleted-at (ct/plus created-at revision-lifetime)}))
 
@@ -159,8 +158,8 @@
           file-id        (:id file)
           trash-date     (ct/plus test-now (ct/duration {:days 30}))
           version-date   (ct/plus test-now (ct/duration {:days 7}))
-          inherited-id   (insert-change file-id {:label "inherited" :deleted-at trash-date})
-          explicit-id    (insert-change file-id {:label "deleted" :deleted-at version-date :revn 2})]
+          inherited-id   (insert-change file-id {:kind fchanges/snapshot-kind :label "inherited" :deleted-at trash-date})
+          explicit-id    (insert-change file-id {:kind fchanges/snapshot-kind :label "deleted" :deleted-at version-date :revn 2})]
       (th/db-update! :file {:deleted-at trash-date} {:id file-id})
       (insert-file-data file-id inherited-id {:type "snapshot" :created-at test-now :deleted-at trash-date})
       (insert-file-data file-id explicit-id {:type "snapshot" :created-at test-now :deleted-at trash-date})
@@ -176,8 +175,8 @@
           file-id      (:id file)
           trash-at     (ct/in-future {:days 30})
           other-at     (ct/in-future {:days 7})
-          revision-id  (insert-change file-id {:deleted-at trash-at})
-          missing-id   (insert-change file-id {:label "missing" :deleted-at trash-at :revn 2})
+          revision-id  (insert-change file-id {:kind fchanges/revision-kind :deleted-at trash-at})
+          missing-id   (insert-change file-id {:kind fchanges/snapshot-kind :label "missing" :deleted-at trash-at :revn 2})
           fragment-id  (uuid/next)
           separate-id  (uuid/next)]
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
@@ -199,7 +198,7 @@
     (let [[_ file]    (create-file 1)
           file-id     (:id file)
           deadline    (ct/in-future {:days 7})
-          snapshot-id (insert-change file-id {:label "version" :deleted-at deadline})]
+          snapshot-id (insert-change file-id {:kind fchanges/snapshot-kind :label "version" :deleted-at deadline})]
       (insert-file-data file-id snapshot-id {:type "snapshot" :created-at test-now :deleted-at deadline})
       (restore-file file-id)
       (t/is (= deadline (:deleted-at (find-change snapshot-id))))
@@ -211,7 +210,7 @@
           file-id     (:id file)
           trash-at    (ct/in-future {:days 30})
           revision-at (ct/in-future {:days 7})
-          revision-id (insert-change file-id {:deleted-at revision-at})]
+          revision-id (insert-change file-id {:kind fchanges/revision-kind :deleted-at revision-at})]
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
       (insert-file-data file-id revision-id {:created-at test-now :deleted-at trash-at})
       (restore-file file-id)
@@ -238,7 +237,7 @@
           file-id     (:id file)
           trash-at    (ct/in-future {:days 30})
           version-at  (ct/in-future {:days 7})
-          snapshot-id (insert-change file-id {:label "version" :deleted-at trash-at})
+          snapshot-id (insert-change file-id {:kind fchanges/snapshot-kind :label "version" :deleted-at trash-at})
           locked      (promise)
           release     (promise)
           starting    (promise)]
@@ -442,7 +441,8 @@
           legacy-id (insert-revision file-id old-at)
           legacy-at (:deleted-at (find-change legacy-id))
 
-          auto-id   (insert-change file-id {:created-at old-at
+          auto-id   (insert-change file-id {:kind       fchanges/snapshot-kind
+                                            :created-at old-at
                                             :created-by "system"
                                             :label      "automatic"
                                             :deleted-at auto-at})
@@ -450,9 +450,9 @@
                                                        :created-at old-at
                                                        :deleted-at auto-at})
 
-          manual-id (insert-change file-id {:created-at old-at
+          manual-id (insert-change file-id {:kind       fchanges/snapshot-kind
+                                            :created-at old-at
                                             :created-by "user"
-                                            :label      "manual"
                                             :revn       2})]
 
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
@@ -484,7 +484,8 @@
           legacy-id (insert-revision file-id old-at)
           legacy-at (:deleted-at (find-change legacy-id))
 
-          auto-id   (insert-change file-id {:created-at old-at
+          auto-id   (insert-change file-id {:kind       fchanges/snapshot-kind
+                                            :created-at old-at
                                             :created-by "system"
                                             :label      "automatic"
                                             :deleted-at auto-at})
@@ -492,9 +493,9 @@
                                                        :created-at old-at
                                                        :deleted-at auto-at})
 
-          manual-id (insert-change file-id {:created-at old-at
+          manual-id (insert-change file-id {:kind       fchanges/snapshot-kind
+                                            :created-at old-at
                                             :created-by "user"
-                                            :label      "manual"
                                             :revn       2})
           _         (insert-file-data file-id manual-id {:type "snapshot"
                                                          :created-at old-at})
@@ -520,17 +521,14 @@
         (t/is (nil? (:deleted-at (find-file-data file-id main-id))))))))
 
 (t/deftest updating-a-snapshot-cannot-reach-a-revision
-  ;; The snapshot paths clear the deletion mark of the row they touch, which is
-  ;; only legitimate for durable history. They reach a row through
-  ;; `sql:snapshots`, which filters `label IS NOT NULL`, and a revision never
-  ;; carries one. This test pins that: the row has to keep the date it was born
-  ;; with, and the RPC has to reject the id. If a future change loosens that
-  ;; read filter, this goes red instead of the revision losing its date in
-  ;; silence.
+  ;; An otherwise visible row cannot be pinned or renamed as a snapshot
+  ;; just because it has a label.
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (insert-revision file-id (ct/in-past {:hours 2}))
+          revision-id    (insert-revision file-id test-now)
+          where          {:file-id file-id :id revision-id}
+          _              (th/db-update! :file-change {:label "Revision"} where)
           revision-at    (:deleted-at (find-change revision-id))
 
           out (th/command! {::th/type :update-file-snapshot
@@ -541,10 +539,22 @@
 
       (t/testing "the RPC rejects the id"
         (t/is (th/ex-info? (:error out)))
-        (t/is (= :not-found (:type (ex-data (:error out))))))
+        (t/is (th/ex-of-code? (:error out) :snapshot-not-found)))
 
       (t/testing "and the revision keeps the date it was born with"
-        (t/is (= revision-at (:deleted-at (find-change revision-id))))))))
+        (t/is (= revision-at (:deleted-at (find-change revision-id))))
+        (t/is (= "Revision" (:label (find-change revision-id))))))))
+
+(t/deftest deleting-a-snapshot-does-not-mark-a-revision
+  (let [[_ file] (create-file 1)
+        file-id  (:id file)
+        revision (insert-revision file-id (ct/now))
+        before   (:deleted-at (find-change revision))]
+    (th/run-task! :delete-object {:object :snapshot
+                                  :file-id file-id
+                                  :id revision
+                                  :deleted-at (ct/in-future "3h")})
+    (t/is (= before (:deleted-at (find-change revision))))))
 
 (t/deftest a-deleted-then-restored-file-does-not-leak-its-revisions
   ;; The lifecycle that leaked 358,517 rows in production: a file is edited, it
@@ -581,7 +591,8 @@
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ file] (create-file 1)
           file-id   (:id file)
-          version-id (insert-change file-id {:created-at test-now
+          version-id (insert-change file-id {:kind       fchanges/snapshot-kind
+                                             :created-at test-now
                                              :created-by "user"
                                              :label      "deleted version"})
           _          (insert-file-data file-id version-id {:type "snapshot"
@@ -623,7 +634,8 @@
           file-id     (:id file)
           old-at      (ct/in-past {:hours 2})
           trash-at    (ct/in-future {:days 7})
-          version-id  (insert-change file-id {:created-at old-at
+          version-id  (insert-change file-id {:kind       fchanges/snapshot-kind
+                                              :created-at old-at
                                               :created-by "system"
                                               :label      "automatic"
                                               :deleted-at trash-at})

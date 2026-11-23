@@ -38,7 +38,9 @@
   [cfg {:keys [::rpc/profile-id file-id] :as params}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (files/check-read-permissions! cfg profile-id file-id)
-                 (fsnap/get-visible-snapshots conn file-id))))
+                 (->> (fsnap/get-visible-snapshots conn file-id)
+                      (mapv (fn [snapshot]
+                              (update snapshot :label #(or % ""))))))))
 
 ;; --- COMMAND QUERY: get-file-snapshot
 
@@ -122,20 +124,9 @@
    ::db/transaction true}
   [cfg {:keys [::rpc/profile-id file-id label reuse-existing]}]
   (files/check-edition-permissions! cfg profile-id file-id)
-  ;; NOTE: the file is intentionally NOT realized here: the snapshot
-  ;; shares fragment rows with the live file (same as automatic
-  ;; snapshots) instead of storing a materialized copy. file-gc treats
-  ;; every unpurged snapshot as a liveness root, and readers
-  ;; (get-file-snapshot, restore!, reduce-snapshots) resolve pointers
-  ;; on demand.
-  ;; NOTE: the file is read with FOR UPDATE inside this transaction so
-  ;; snapshot creation serializes with a concurrent :file-gc pass
-  ;; (which takes FOR UPDATE + SKIP LOCKED on the same row) and with a
-  ;; concurrent save. Without the lock, a version pinned mid-pass could
-  ;; reference fragment rows the pass is recreating. The lock is
-  ;; exclusive, not shared, because the migration-on-read path may
-  ;; re-read the same row with FOR UPDATE; holding a shared lock while
-  ;; asking for the exclusive one deadlocks two concurrent readers.
+  ;; Share live fragments instead of storing a materialized copy. The
+  ;; exclusive file lock serializes this read with saves and fragment GC,
+  ;; and permits migration-on-read to persist the new data.
   (let [file        (bfc/get-file cfg file-id :lock-for-update? true)
         check-quota (fn []
                       (let [project (db/get-by-id cfg :project (:project-id file))]
@@ -159,6 +150,8 @@
    [:id ::sm/uuid]])
 
 (sv/defmethod ::restore-file-snapshot
+  "Restore a readable snapshot without creating a prior-state backup.
+  Reject a file that changed after this request observed its revision."
   {::doc/added "1.20"
    ::sm/params schema:restore-file-snapshot
    ::climit/id [[:restore-file-snapshot/by-profile ::rpc/profile-id]
@@ -169,8 +162,8 @@
   (let [expected-revn (:revn (bfc/get-minimal-file pool file-id))]
     (db/tx-run! cfg
                 (fn [cfg]
-                  (let [snapshot (fsnap/get-minimal-snapshot cfg file-id id)
-                        vern     (fsnap/restore! cfg file-id id :expected-revn expected-revn)]
+                  (let [{:keys [vern created-at created-by label]}
+                        (fsnap/restore! cfg file-id id :expected-revn expected-revn :with-version-info true)]
                     ;; Peers name the restored version by its label when a
                     ;; user named it, else by its date
                     (db/after-commit
@@ -181,9 +174,9 @@
                                                    :profile-id profile-id
                                                    :file-id file-id
                                                    :vern vern
-                                                   :created-at (:created-at snapshot)}
-                                            (= "user" (:created-by snapshot))
-                                            (assoc :label (:label snapshot)))))
+                                                   :created-at created-at}
+                                            (and (= "user" created-by) (some? label))
+                                            (assoc :label label))))
                     nil)))))
 
 (def ^:private schema:update-file-snapshot
@@ -193,14 +186,14 @@
    [:label ::sm/text]])
 
 (sv/defmethod ::update-file-snapshot
+  "Pin or rename a snapshot that has not expired and whose payload is readable."
   {::doc/added "1.20"
    ::doc/changes [["2.20" "The :file-id param is now required and an unknown snapshot answers :snapshot-not-found"]]
    ::sm/params schema:update-file-snapshot
    ::db/transaction true}
-  [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id id label]}]
-  (let [snapshot (fsnap/get-minimal-snapshot conn file-id id)]
-    (files/check-edition-permissions! conn profile-id (:file-id snapshot))
-    (fsnap/update! conn (assoc snapshot :label label))))
+  [cfg {:keys [::rpc/profile-id file-id id label]}]
+  (files/check-edition-permissions! cfg profile-id file-id)
+  (fsnap/update! cfg {:file-id file-id :id id :label label}))
 
 (def ^:private schema:remove-file-snapshot
   [:map {:title "remove-file-snapshot"}

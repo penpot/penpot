@@ -12,6 +12,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
    [app.http :as http]
    [app.jobs :as jobs]
@@ -560,7 +561,15 @@
                                       :project-id (:id project)
                                       :is-shared false})]
 
-      (check-snapshot-ok profile file "version1")
+      (th/db-insert! :file-change {:file-id (:id file) :revn 10 :label "Revision"
+                                   :kind fchanges/revision-kind :created-by "user"})
+      (th/db-insert! :file-change {:file-id (:id file) :revn 11 :label "System version"
+                                   :kind fchanges/snapshot-kind})
+      (th/db-insert! :file-change {:file-id (:id file) :revn 12 :label "Deleted version"
+                                   :kind fchanges/snapshot-kind :created-by "user"
+                                   :deleted-at (ct/now)})
+      (let [snapshot (:result (check-snapshot-ok profile file "version1"))]
+        (th/db-update! :file-change {:label nil} (select-keys snapshot [:file-id :id])))
       (advance-revision profile file "Second revision")
       (let [version (check-snapshot-ok profile file "version2")
             again   (th/command! {::th/type :create-file-snapshot
@@ -593,7 +602,10 @@
                                       :is-shared false})]
 
       ;; the quota adds up the versions of every file of the team
-      (check-snapshot-ok profile file-1 "version1")
+      (th/db-insert! :file-change {:file-id (:id file-2) :revn 10 :label "Revision"
+                                   :kind fchanges/revision-kind :created-by "user"})
+      (let [snapshot (:result (check-snapshot-ok profile file-1 "version1"))]
+        (th/db-update! :file-change {:label nil} (select-keys snapshot [:file-id :id])))
       (check-snapshot-ok profile file-2 "version2")
       (advance-revision profile file-1 "Third version")
       (check-snapshot-ok profile file-1 "version3")

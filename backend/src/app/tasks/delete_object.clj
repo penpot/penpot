@@ -13,6 +13,7 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.rpc.commands.files :as files]
@@ -68,7 +69,7 @@
   (db/update! conn :file-change
               {:deleted-at deleted-at
                :updated-at (ct/now)}
-              {:id id :file-id file-id}
+              {:id id :file-id file-id :kind fchanges/snapshot-kind}
               {::db/return-keys false})
 
   (db/update! conn :file-data
@@ -76,84 +77,92 @@
               {:id id :file-id file-id :type "snapshot"}
               {::db/return-keys false}))
 
+(defn- mark-file-and-dependents
+  [{:keys [::db/conn] :as cfg} {:keys [id is-shared]} deleted-at file-ids]
+
+  (l/trc :obj "file" :id (str id)
+         :deleted-at (ct/format-inst deleted-at))
+
+  (db/update! conn :file
+              {:deleted-at deleted-at
+               :deletion-state "trashed"
+               :is-shared false}
+              {:id id}
+              {::db/return-keys false})
+
+  (when (and is-shared
+             ;; Team deletions skip absorb entirely: every file dies
+             ;; in the same cascade, so no survivor can absorb.
+             (not *team-deletion*))
+    ;; NOTE: we don't prevent file deletion on absorb operation failure.
+    ;; Only live dependents outside this cascade matter: if the whole
+    ;; closure dies together there is nothing to absorb and the
+    ;; relations die with their files (both FKs are ON DELETE CASCADE).
+    ;; DEPRECATED `:file-ids`: jobs queued by the previous release
+    ;; already deleted the relations in the RPC, so the live lookup
+    ;; finds nothing. Trust their snapshot for one release; new jobs
+    ;; never carry the key.
+    (let [doomed     (or *deleting-file-ids* #{})
+          dependents (if (seq file-ids)
+                       (into [] (remove doomed) file-ids)
+                       (into [] (remove doomed)
+                             (files/get-referenced-files conn id)))]
+      (when (seq dependents)
+        ;; The relations are dropped unconditionally, before the absorb
+        ;; runs: they are dead weight once the library is being
+        ;; deleted, regardless of whether the absorb succeeds. A
+        ;; failure here fails the job instead of being swallowed,
+        ;; like every other write in the cascade.
+        (db/delete! conn :file-library-rel {:library-file-id id})
+        ;; Runs in the caller transaction: a nested transaction here
+        ;; would join it anyway, so the call goes directly. The
+        ;; savepoint contains an absorb failure: it rolls back the
+        ;; whole absorb and the cascade goes on.
+        ;; Nothing retries the absorb itself: the job succeeds and the
+        ;; dependents keep the data they had before the absorb ran.
+        (let [sp (db/savepoint conn "absorb-library")]
+          (try
+            (files/absorb-library cfg id :file-ids dependents)
+            (catch Throwable cause
+              (db/rollback! conn sp)
+              (l/warn :hint "error on absorbing library"
+                      :file-id id
+                      :cause cause))
+            (finally
+              (db/release! conn sp)))))))
+
+  ;; Leave data and history deadlines alone. The collector removes all
+  ;; remaining rows with the file once it enters purging.
+
+  ;; Mark file media objects to be deleted
+  (db/update! conn :file-media-object
+              {:deleted-at deleted-at}
+              {:file-id id}
+              {::db/return-keys false})
+
+  ;; Mark thumbnails to be deleted
+  (db/update! conn :file-thumbnail
+              {:deleted-at deleted-at}
+              {:file-id id}
+              {::db/return-keys false})
+
+  (db/update! conn :file-tagged-object-thumbnail
+              {:deleted-at deleted-at}
+              {:file-id id}
+              {::db/return-keys false})
+
+  (record :files id))
+
 (defn- delete-file
-  [{:keys [::db/conn] :as cfg} file deleted-at {:keys [file-ids]}]
-  (let [{:keys [id is-shared]} file
-        deleted-at (earliest-deadline deleted-at (:deleted-at file))]
-
-    (l/trc :obj "file" :id (str id)
-           :deleted-at (ct/format-inst deleted-at))
-
-    (db/update! conn :file
-                {:deleted-at deleted-at
-                 :is-shared false}
-                {:id id}
-                {::db/return-keys false})
-
-    (when (and is-shared
-               ;; Team deletions skip absorb entirely: every file dies
-               ;; in the same cascade, so no survivor can absorb.
-               (not *team-deletion*))
-      ;; NOTE: we don't prevent file deletion on absorb operation failure.
-      ;; Only live dependents outside this cascade matter: if the whole
-      ;; closure dies together there is nothing to absorb and the
-      ;; relations die with their files (both FKs are ON DELETE CASCADE).
-      ;; DEPRECATED `:file-ids`: jobs queued by the previous release
-      ;; already deleted the relations in the RPC, so the live lookup
-      ;; finds nothing. Trust their snapshot for one release; new jobs
-      ;; never carry the key.
-      (let [doomed     (or *deleting-file-ids* #{})
-            dependents (if (seq file-ids)
-                         (into [] (remove doomed) file-ids)
-                         (into [] (remove doomed)
-                               (files/get-referenced-files conn id)))]
-        (when (seq dependents)
-          ;; The relations are dropped unconditionally, before the absorb
-          ;; runs: they are dead weight once the library is being
-          ;; deleted, regardless of whether the absorb succeeds. A
-          ;; failure here fails the job instead of being swallowed,
-          ;; like every other write in the cascade.
-          (db/delete! conn :file-library-rel {:library-file-id id})
-          ;; Runs in the caller transaction: a nested transaction here
-          ;; would join it anyway, so the call goes directly. The
-          ;; savepoint contains an absorb failure: it rolls back the
-          ;; whole absorb and the cascade goes on.
-          ;; Nothing retries the absorb itself: the job succeeds and the
-          ;; dependents keep the data they had before the absorb ran.
-          (let [sp (db/savepoint conn "absorb-library")]
-            (try
-              (files/absorb-library cfg id :file-ids dependents)
-              (catch Throwable cause
-                (db/rollback! conn sp)
-                (l/warn :hint "error on absorbing library"
-                        :file-id id
-                        :cause cause))
-              (finally
-                (db/release! conn sp)))))))
-
-    ;; Mark file media objects to be deleted
-    (db/update! conn :file-media-object
-                {:deleted-at deleted-at}
-                {:file-id id}
-                {::db/return-keys false})
-
-    ;; Mark thumbnails to be deleted
-    (db/update! conn :file-thumbnail
-                {:deleted-at deleted-at}
-                {:file-id id}
-                {::db/return-keys false})
-
-    (db/update! conn :file-tagged-object-thumbnail
-                {:deleted-at deleted-at}
-                {:file-id id}
-                {::db/return-keys false})
-
-    (record :files id)))
+  [cfg {:keys [deletion-state] :as file} deleted-at file-ids]
+  (when-not (= "purging" deletion-state)
+    (mark-file-and-dependents cfg file (earliest-deadline deleted-at (:deleted-at file)) file-ids)))
 
 (def ^:private sql:lock-file-for-deletion
   ;; Older purge jobs carry the original request time. Compare it at
   ;; PostgreSQL's timestamp precision, not the application's precision.
-  "SELECT f.id, f.deleted_at, f.is_shared, p.deleted_at AS project_deleted_at,
+  "SELECT f.id, f.deleted_at, f.is_shared, f.deletion_state,
+          p.deleted_at AS project_deleted_at,
           f.deleted_at = ?::timestamptz AS current_deletion
      FROM file AS f
      JOIN project AS p ON (p.id = f.project_id)
@@ -161,25 +170,28 @@
       FOR UPDATE OF f")
 
 (defmethod delete-object :file
-  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at ::queued] :as params}]
+  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at file-ids ::queued]}]
   (when-let [file (db/exec-one! conn [sql:lock-file-for-deletion deleted-at id])]
     (when (or (not queued) (:current-deletion file))
-      (delete-file cfg file (earliest-deadline deleted-at (:project-deleted-at file)) params))))
+      (delete-file cfg file (earliest-deadline deleted-at (:project-deleted-at file)) file-ids))))
 
 (def ^:private sql:lock-project-files
-  "SELECT id, deleted_at, is_shared
+  "SELECT id, deleted_at, is_shared, deletion_state
      FROM file
     WHERE project_id = ?
     ORDER BY id
       FOR UPDATE")
 
+(def ^:private sql:lock-project-for-deletion
+  "SELECT deleted_at, deleted_at = ?::timestamptz AS current_deletion
+     FROM project
+    WHERE id = ?
+      FOR NO KEY UPDATE")
+
 (defmethod delete-object :project
   [{:keys [::db/conn] :as cfg} {:keys [id deleted-at ::queued]}]
-  (when-let [project (db/get* conn :project {:id id}
-                              {::db/remove-deleted false
-                               ::sql/columns [:deleted-at]
-                               ::sql/for-update true})]
-    (when (or (not queued) (= deleted-at (:deleted-at project)))
+  (when-let [project (db/exec-one! conn [sql:lock-project-for-deletion deleted-at id])]
+    (when (or (not queued) (:current-deletion project))
       (let [deleted-at (earliest-deadline deleted-at (:deleted-at project))]
         (l/trc :obj "project" :id (str id)
                :deleted-at (ct/format-inst deleted-at))
@@ -193,7 +205,7 @@
           ;; Avoid absorbing into files that die in the same cascade.
           (binding [*deleting-file-ids* (into #{} d/xf:map-id files)]
             (doseq [file files]
-              (delete-file cfg file deleted-at {}))))
+              (delete-file cfg file deleted-at nil))))
 
         (record :projects id)))))
 

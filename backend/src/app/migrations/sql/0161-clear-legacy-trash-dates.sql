@@ -65,8 +65,8 @@ UPDATE file_data AS fd
                   END
              FROM file_change AS fc
             WHERE fc.file_id = fd.file_id AND fc.id = fd.id
-              AND ((fd.type = 'snapshot' AND fc.label IS NOT NULL)
-                   OR (fd.type = 'revision' AND fc.label IS NULL))
+              AND ((fd.type = 'snapshot' AND fc.kind = 1)
+                   OR (fd.type = 'revision' AND fc.kind = 2))
          )
          ELSE NULL
        END
@@ -77,8 +77,8 @@ UPDATE file_data AS fd
    AND (fd.type NOT IN ('snapshot', 'revision')
         OR EXISTS (SELECT 1 FROM file_change AS fc
                     WHERE fc.file_id = fd.file_id AND fc.id = fd.id
-                      AND ((fd.type = 'snapshot' AND fc.label IS NOT NULL)
-                           OR (fd.type = 'revision' AND fc.label IS NULL))));
+                      AND ((fd.type = 'snapshot' AND fc.kind = 1)
+                           OR (fd.type = 'revision' AND fc.kind = 2))));
 
 UPDATE file_change AS fc
    SET deleted_at = NULL, updated_at = now()

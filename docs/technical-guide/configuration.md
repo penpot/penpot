@@ -1005,9 +1005,27 @@ PENPOT_OBJECTS_STORAGE_S3_ENDPOINT: <endpoint-uri>
 These settings are equally useful if you have a Minio storage system.
 </p>
 
+#### Permanent storage cleanup
+
+`storage-gc-deleted` removes objects already marked for deletion in batches. If one or more deletions fail, Penpot keeps all the database records for that batch and continues with later batches. The next run retries the failed batch, including objects already removed. `penpot_storage_gc_deleted_objects_total` counts only deletions that commit.
+
+When upgrading from a version that does not handle partial storage deletions, pause `storage-gc-deleted` scheduling and do not start manual runs. Let active runs finish or stop the old workers that run them. Do not resume the job until all workers that can pick it up have been updated and no old manual run is still active.
+
+#### Incomplete upload cleanup
+
+`storage-gc-pending` reclaims uploads that are at least 24 hours old and still pending. It skips uploads that hold a row lock and keeps the database record when physical deletion fails, so it can retry on the next run. Pending uploads and deletions hold a database connection while they wait for storage. They suspend PostgreSQL's idle-transaction timeout for those transactions only; storage I/O timeouts still apply. This does not reconcile an S3 write that completes after the uploader loses its PostgreSQL connection and row lock.
+
+When upgrading from `storage-pending-gc`:
+
+1. Pause the old scheduler and stop manual invocations. Let old runs finish, including runs that already removed their database rows but are still deleting blobs. Once no old runner can claim more work, cancel any remaining queued jobs with the old name. The new sweep visits the same pending rows, so do not requeue them.
+2. Drain old uploads and update all backends that can upload objects or consume the cleanup queue. Start updated instances with `disable-backend-worker` in `PENPOT_FLAGS` if any old worker or uploader is still running.
+3. Re-enable workers and manual cleanup only once all old workers, cleanup runs and uploads have stopped. Old runners do not recognize `storage-gc-pending`, and updated runners do not recognize `storage-pending-gc`.
+
 ### File Data Storage
 
 __Since version 2.11.0__
+
+`PENPOT_DEFAULT_BLOB_VERSION` selects the format for new persisted blobs: `4` is the default (Fressian with Zstd); `5` uses Fressian with LZ4. The backend reads both formats regardless of the write setting and rejects versions 1–3. This setting does not select a storage backend or convert existing blobs. See the [stored-data upgrade check](/technical-guide/getting-started/docker/#check-stored-data-before-upgrading-to-a-backend-that-requires-blob-v4-or-v5).
 
 You can change the file data storage backend with `PENPOT_FILE_DATA_BACKEND` environment variable. Possible values are:
 
@@ -1024,21 +1042,43 @@ PENPOT_FLAGS: [...] enable-tiered-file-data-storage
 PENPOT_FILE_DATA_BACKEND: db
 ```
 
-When it runs, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to object storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment|revision"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
+Once enabled, the offload job handles one file per run in a single transaction. It skips locked or deleted files and selects only rows stored in PostgreSQL with no deletion deadline. A system snapshot with a future deadline can still be opened but is not offloaded. If a selected row changes or disappears before offload can attach the upload, the job leaves that row alone and storage GC can reclaim the unused upload. If storage GC marks the upload first, offload keeps the PostgreSQL copy.
+
+`penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` count only moves that commit (label `type="main|snapshot|fragment|revision"`). `penpot_file_data_offload_timing_ms` measures the run (label `result="ok|skip|error"`). A run can report `ok` even if individual rows lost eligibility or there was nothing to move.
+
+When upgrading from a version that does not coordinate file data writes with `storage-gc-touched`, stop and drain old runs of that job, including manual runs. Keep the job paused until every backend that can write file data to object storage and every worker that can run the job has been updated, and all old writes have finished. Turning off tiered offload alone does not stop direct writes when `PENPOT_FILE_DATA_BACKEND=storage`.
+
+#### Fragment cleanup
+
+If `file-fragments-gc` finds file history that has not been indexed, it marks no fragments and completes with `waiting-for-index`. It requests indexing. If the file has no durable pending check or reconciliation is disabled, it also schedules another pass in one minute unless a pass is already queued in `new` state. That pass keeps its scheduled time. Waiting does not use the worker's retry budget; actual failures still do.
+
+For files with a durable pending check, `reconcile-file-fragments-gc` scans due checks once a minute in bounded batches. It waits at least five minutes between scheduling attempts for the same check and honors the file's inactivity deadline. It leaves existing save jobs in `new` state at their scheduled time and does not queue another recovery job while one is active. A pending check survives failed or aborted jobs, incomplete coverage, and recoverable trash. Only a successful pass that did not hit the candidate limit can clear the check it read. Permanent file deletion removes it. There is no global backfill, and installing the reconciler does not create pending checks for past changes.
+
+Apply database migration `0162-add-file-fragment-gc-pending` before starting updated workers. To schedule the reconciler, add `enable-file-fragments-gc-reconciliation` to `PENPOT_FLAGS` on workers for the tenant's `cron` and `default` queues after all `cron` runners recognize the new job. An older runner fails it with `no-job-definition`. Enable producers of pending checks only after the `default` runners support the generation in the fragment cleanup result and can confirm it. Removing the reconciliation flag stops recovery without dropping pending checks or changing the normal follow-ups from saves. Disabling `feature-fdata-pointer-map` also stops marking.
+
+With `enable-file-snapshots-purged-audit`, `objects-gc` records snapshot history purges in the same transaction that deletes the history. Marking a snapshot for deletion or deleting only its payload does not trigger a check. The `file-change-refs` consumer records pending checks even when pointer maps are off. With pointer maps on, it also tries to schedule a due check without moving an existing save job. If a file is locked, the consumer retries that batch without advancing its cursor.
+
+Enable the purge producer only after the reconciler is deployed, every writable worker that can run `file-change-refs` is updated, and all old `objects-gc` runs, including manual ones, have finished. An older consumer ignores the event but advances the shared cursor (ID `5`). Disabling pointer maps or draining HTTP traffic does not stop that consumer. For rollback, disable the purge producer and drain its runs, let the updated consumer commit through the last purge event before restarting older consumers, and keep the pending table.
+
+With `enable-file-read-migration-gc-audit`, a `get-file` request that persists a migration and drops fragment references asks for a cleanup check. Ordinary reads, `304 Not Modified` responses, and migrations that do not persist or that keep all fragment references do not request one. The request still uses the existing audit event, which is written after the migration commits. An audit failure can lose the signal while leaving the migration in place.
+
+Before enabling the read migration flag on web instances, update all workers that can advance cursor `5` and set up reconciliation. This order also applies if snapshot purge events are disabled. For rollback, turn off the read producer, let its in-flight requests finish, and let an updated consumer catch up before restarting older consumers.
+
+During a mixed-version rollout, workers with an older implementation of `file-fragments-gc` still consume retries when they find missing history coverage. Older result validators do not accept `waiting-for-index`. Rescheduling does not repair the index or bypass the coverage check.
 
 ### File revision retention
 
-Penpot keeps new save revisions and their payloads while a file is active or can still be restored from the trash. A retained revision carries no deletion date: it follows the file. Sending the file to the trash marks the file, not its retained revisions; the collector removes them only when the file expires. A manual version also follows the file, while an automatic version keeps its own retention, and restoring the file neither extends that retention nor brings back an older revision that already expired or a version deleted on purpose. For data written before the upgrade, `0161` and restore treat a child date equal to the file's trash date as inherited and preserve different version dates. The old schema did not record the date's origin, so equality cannot prove it. The History tab follows these same rules, so an automatic version can disappear before its file.
+Penpot keeps new save revisions and their payloads while a file is active or can still be restored from the trash. A retained revision carries no deletion date: it follows the file. Sending the file to the trash marks the file, not its retained revisions; the collector removes them only when the file enters permanent purge. A manual version also follows the file, while an automatic version keeps its own retention. Restoring the file does not extend either deadline or bring back an expired or deleted version. For data written before the upgrade, `0161-clear-legacy-trash-dates` and restore treat a child date equal to the file's trash date as inherited and preserve distinct version dates. The old schema did not record the date's origin, so equality cannot prove it.
 
-Retention does not require a flag. On an instance that can stop writers briefly, the migration runner applies `0160-ensure-file-change-kind-and-revision-uniqueness` at startup; it takes an exclusive lock on `file_change` and only fits that window when the `file_change` data and indexes stay below 64 MiB in total across all partitions. Above that, or when the instance cannot stop, use `operations/2.21.0-unified.md`, which upgrades during a rolling deploy without stopping. The runner then applies `0161-clear-legacy-trash-dates`, which reconciles inherited child dates on files in the trash; it has the same writer and cleanup-worker precondition and fails with a hint to the same runbook above 256 MiB in total across the `file_data` and `file_change` partitions. In that runbook, `0161` is pre-registered and its batches run after old writers and deletion jobs are drained, while `objects-gc` is paused. An old backend can still clear a version's own date if it restores the file during the rolling deploy; the new comparison applies after all old backends stop serving restores.
+Retention does not require a flag. For a stop-start upgrade, the migration runner applies `0160-ensure-file-change-kind-and-revision-uniqueness` under an exclusive lock; its limit is 64 MiB across the `file_change` partitions, including indexes. `0161-clear-legacy-trash-dates` applies the legacy date correction and has a 256 MiB limit across the `file_data` and `file_change` partitions. `0163-require-file-change-kind` replaces the snapshot quota index. Budget time for all pending steps. For large instances, use `operations/2.21.0-unified.md` to prepare the migration without running the large scans and index builds under the startup lock.
 
-Enable `file-catch-up` for production with `enable-file-catch-up` in `PENPOT_FLAGS` after verifying the semantic writers, retention and save backlog contract; with the flag off, an editor that misses a restore notification can remain stale. A save with the previous `vern` is rejected.
+Enable `file-catch-up` for production with `enable-file-catch-up` in `PENPOT_FLAGS` after verifying the semantic writers, retention and save backlog contract. With the flag off, an editor that misses a restore notification can remain stale. A save with the previous `vern` is rejected.
 
-Legacy `update-file` clients can receive a `:lagged` list with the whole retained history after their revision; it has no size cap. The `penpot_rpc_update_file_lagged_bytes` histogram reports how many bytes each such response returns, so operators can alert on large values. The `update-file-v2` path does not return that list.
+Legacy `update-file` clients can receive a `:lagged` list with the whole retained history after their revision; it has no size cap. The `penpot_rpc_update_file_lagged_bytes` histogram reports how many bytes each such response returns. The `update-file-v2` path does not return that list.
 
 New save revisions store an ordered list of the accepted commits in `file_data`. Each commit records its redo operations, its ID, the base revision reported by the editor when available, its undo group when known, and any tags that identify derived work such as reflow or repair. Penpot does not store the editor's undo operations. The flat redo list remains available to legacy `update-file` clients and to `file-catch-up`; the new payload does not rewrite existing history.
 
-The legacy `file-gc` job is paused until its work moves to separate jobs that account for retained history. The new cron does not schedule it, and queued `file-gc-scheduler` and `file-gc` jobs handled by new workers finish without changing files. This pauses background repair, marking of unused file fragments, and scheduling of `offload-file-data` by `file-gc`. Compatible `objects-gc` and storage GC jobs still purge eligible data, including files whose time in the trash has expired.
+The legacy `file-gc` pipeline stays paused. Cron does not schedule it, and queued `file-gc-scheduler` and `file-gc` jobs finish without changing files. Background repair and scheduling of `offload-file-data` through that pipeline remain paused. The separate `file-fragments-gc` job marks unused fragments with complete history coverage; `objects-gc` and storage GC still purge eligible data.
 
 ### Autosave
 
@@ -1049,6 +1089,10 @@ Starting in 2.21.0, a file can have only one snapshot (a saved copy) per revisio
 Restoring a version or repairing a file no longer saves a copy of its previous state. Existing versions and periodic snapshots remain available under the same retention rules. During a restore, the server reads the current revision and checks it again after locking the file. If another save advances the revision between those checks, the restore stops without overwriting the new edit. If there is no saved version of the state you are replacing, revision retention does not guarantee that you can restore it.
 
 Files also store an explicit catch-up boundary when they are created, imported, duplicated or restored. The incremental catch-up endpoint requires that boundary before it serves a range; without it, it asks the client to reload. The `file-catch-up` feature flag is off by default; the production prerequisite is described in File revision retention above.
+
+A batch restore from the trash skips a file if required data is missing or confirmed truncated, or if a pointer has invalid metadata. The skipped file stays in the trash, and other recoverable files can still be restored. If storage times out or the operation is interrupted, the whole batch fails without restoring any files.
+
+Once the file enters permanent purge, it cannot be restored. The purge also removes its media and thumbnails, even if those rows have no deletion date of their own. This does not change when a file becomes eligible for permanent purge or remove storage objects still referenced by another file. A media or thumbnail upload that finishes after the file was deleted cannot attach its object to the file. Storage cleanup handles the object if no other reference uses it.
 
 <p class="advice">
 You need to be very careful when configuring automatic versioning, as it can significantly impact the size of your database. If you configure automatic versioning, you'll need to monitor this impact; if you're unsure about this management, we recommend leaving the default settings and using manual versioning.

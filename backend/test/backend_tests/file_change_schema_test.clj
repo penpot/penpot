@@ -8,7 +8,9 @@
   (:require
    [app.db :as db]
    [backend-tests.helpers :as th]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import
+   java.sql.SQLException))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -67,7 +69,7 @@
                                       ORDER BY indexname"])
                 (mapv :name)))))
 
-(t/deftest file-change-keeps-the-data-column-and-a-kind-column
+(t/deftest file-change-keeps-the-legacy-payload-column
   ;; The `data` column is kept: the `legacy-db` backend reads old payloads
   ;; from it (migration 0157 moved the existing blobs). The dead
   ;; `data_ref_id`/`data_backend` columns stay gone: no code read them since
@@ -119,7 +121,7 @@
   (try
     (th/db-insert! :file-change row)
     nil
-    (catch java.sql.SQLException cause
+    (catch SQLException cause
       (.getSQLState cause))))
 
 (t/deftest inserts-require-an-explicit-and-known-kind
@@ -127,6 +129,7 @@
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})]
     (t/is (= "23502" (insert-sqlstate {:file-id (:id file)})))
+    (t/is (= "23502" (insert-sqlstate {:file-id (:id file) :kind nil})))
     (t/is (= "23514" (insert-sqlstate {:file-id (:id file) :kind 3})))))
 
 (t/deftest revision-numbers-are-unique-per-file-and-kind-including-expired-rows
@@ -135,8 +138,8 @@
                  :project-id (:default-project-id profile)}
         file-id (:id (th/create-file* 1 opts))
         other   (:id (th/create-file* 2 opts))
-        snap    {:file-id file-id :revn 42 :kind 1 :label "Snapshot"}
-        rev     {:file-id file-id :revn 42 :kind 2}]
+        snap    {:file-id file-id :revn 42 :kind 1}
+        rev     {:file-id file-id :revn 42 :kind 2 :label "Revision"}]
     (t/testing "a snapshot and a change can share a revision number"
       (th/db-insert! :file-change (assoc snap :deleted-at #inst "2000-01-01"))
       (th/db-insert! :file-change rev)
@@ -148,3 +151,22 @@
       (th/db-insert! :file-change (assoc snap :file-id other))
       (th/db-insert! :file-change (assoc rev :file-id other))
       (t/is (= 2 (query "SELECT count(*) FROM file_change WHERE file_id = ? AND revn = 42" other))))))
+
+(t/deftest user-snapshot-index-uses-kind-on-the-parent-and-all-attached-partitions
+  (let [tables (cons "file_change" (partition-names))
+        rows   (db/exec! th/*pool* ["SELECT c.relname AS table_name,
+                                          i.indisvalid AS valid,
+                                          i.indnatts AS columns,
+                                          pg_get_indexdef(i.indexrelid, 1, false) AS key,
+                                          pg_get_expr(i.indpred, i.indrelid) AS predicate
+                                     FROM pg_partition_tree(to_regclass('file_change__user_snapshots__idx')) t
+                                     JOIN pg_index i ON i.indexrelid = t.relid
+                                     JOIN pg_class c ON c.oid = i.indrelid
+                                    ORDER BY c.relname"])]
+    (t/is (= (mapv (fn [table] {:table-name table
+                                :valid true
+                                :columns 1
+                                :key "file_id"
+                                :predicate "((kind = 1) AND (created_by = 'user'::text) AND (deleted_at IS NULL))"})
+                   tables)
+             rows))))

@@ -420,6 +420,7 @@
         (let [label      (str operation " after " failure ", preview=" preview?)
               file-id    (uuid/next)
               version-id (uuid/next)
+              opening    {:current-file-id file-id :workspace-load-id (uuid/next)}
               backup     {:id file-id :revn 10}
               snapshot   {:id file-id :revn 5}
               rejected   (atom [])
@@ -427,23 +428,24 @@
               requests   (atom [])
               initialized (atom [])
               at-reject  (atom nil)
-              store      (ptk/store {:state (cond-> {:current-file-id file-id
-                                                     :current-page-id (uuid/next)
-                                                     :files {file-id backup}}
+              store      (ptk/store {:state (cond-> (assoc opening
+                                                           :current-page-id (uuid/next)
+                                                           :files {file-id backup})
                                               preview?
                                               (assoc :files {file-id snapshot}
                                                      :workspace-global {:read-only? true :preview-id version-id}
-                                                     :workspace-versions {:backup backup}))
+                                                     :workspace-versions {:backup backup
+                                                                          :preview {:opening opening
+                                                                                    :phase :preview
+                                                                                    :token (uuid/next)}}))
                                      :on-error #(swap! rejected conj %)})
               reject     (fn [cause]
                            (reset! at-reject
                                    {:file (get-in @store [:files file-id])
                                     :preview-id (get-in @store [:workspace-global :preview-id])})
                            (swap! rejected conj cause))
-              event      (if (= operation :ui)
-                           (#'versions/restore-version version-id)
-                           (versions/restore-version-from-plugin
-                            file-id version-id #(swap! resolved conj %) reject))]
+              plugin-event (versions/restore-version-from-plugin
+                            file-id version-id #(swap! resolved conj %) reject)]
           (t/testing label
             (with-redefs [refs/persistence (atom {:status (case failure
                                                             :saving :error :timeout :saving :saved)})
@@ -457,7 +459,11 @@
                                                   (fn [state]
                                                     (swap! initialized conj (get-in state [:files file-id]))
                                                     state)))]
-              (ptk/emit! store event)
+              (if (= operation :ui)
+                (do
+                  (ptk/emit! store (versions/enter-restore version-id))
+                  (ptk/emit! store (versions/confirm-restore (:token (versions/get-version-controls @store)))))
+                (ptk/emit! store plugin-event))
               (t/is (empty? @resolved))
               (t/is (= (if (= failure :restore) [:restore-file-snapshot] []) @requests)
                     "Do not restore a version without saving")
@@ -480,24 +486,56 @@
 
 (t/deftest successful-restore-clears-preview-only-after-loading
   (let [file-id (uuid/next)
-        state   {:current-file-id file-id
-                 :current-team-id (uuid/next)
-                 :current-page-id (uuid/next)
-                 :workspace-global {:read-only? true :preview-id (uuid/next)}
-                 :workspace-versions {:backup {:id file-id}}}
+        opening {:current-file-id file-id :workspace-load-id (uuid/next)}
+        token   (uuid/next)
+        event   (#'versions/initialize-version opening token)
+        state   (ptk/update event
+                            (assoc opening
+                                   :current-team-id (uuid/next)
+                                   :current-page-id (uuid/next)
+                                   :workspace-global {:read-only? true :preview-id (uuid/next)}
+                                   :workspace-versions {:backup {:id file-id}
+                                                        :restore {:opening opening
+                                                                  :phase :restoring
+                                                                  :token token}}))
         stream  (rx/subject)
         events  (atom [])
         cleanup #(filter (ptk/type? ::versions/clear-preview-state) @events)
-        sub     (->> (ptk/watch (#'versions/initialize-version) state stream)
+        sub     (->> (ptk/watch event state stream)
                      (rx/subs! #(swap! events conj %)))]
     (try
+      (t/is (= :loading (:phase (versions/get-version-controls state))))
       (t/is (empty? (cleanup)))
-      (rx/push! stream (ptk/data-event ::dw/bundle-fetched nil))
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id (uuid/next)}))
+      (t/is (empty? (cleanup)) "A different file cannot complete this restore")
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id file-id}))
       (t/is (= 1 (count (cleanup))))
       (let [result (ptk/update (first (cleanup)) state)]
         (t/is (nil? (get-in result [:workspace-global :read-only?])))
         (t/is (nil? (get-in result [:workspace-global :preview-id])))
         (t/is (nil? (get-in result [:workspace-versions :backup]))))
+      (finally
+        (rx/dispose! sub)))))
+
+(t/deftest leaving-the-workspace-cancels-the-pending-restore-wait
+  (let [file-id (uuid/next)
+        team-id (uuid/next)
+        page-id (uuid/next)
+        other   (uuid/next)
+        opening {:current-file-id file-id :workspace-load-id (uuid/next)}
+        state   (assoc opening :current-team-id team-id :current-page-id page-id)
+        stream  (rx/subject)
+        events  (atom [])
+        ended   (atom false)
+        sub     (->> (ptk/watch (#'versions/initialize-version opening nil) state stream)
+                     (rx/subs! #(swap! events conj %) nil #(reset! ended true)))]
+    (try
+      (t/is (not @ended))
+      (rx/push! stream (dw/finalize-workspace team-id file-id))
+      (t/is @ended "The wait must stop without another bundle")
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id other}))
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id file-id}))
+      (t/is (= [::dw/initialize-file] (mapv ptk/type @events)))
       (finally
         (rx/dispose! sub)))))
 

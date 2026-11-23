@@ -16,6 +16,8 @@
    [app.http :as-alias http]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
+   [app.loggers.audit.consumers :as consumers]
+   [app.loggers.audit.consumers.file-change :as file-change-consumer]
    [app.media.svg :as svg]
    [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
@@ -35,6 +37,8 @@
                        th/init-system))
 
 (t/use-fixtures :each th/database-reset)
+
+(def ^:private submit-audit audit/submit)
 
 (t/deftest authenticate-success
   (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
@@ -2706,6 +2710,29 @@
           (t/is (= "custom-val" (get-in event [:context :custom-key])))
           (t/is (= "admin-console" (get-in event [:context :initiator])))
           (t/is (string? (get-in event [:context :initiator]))))))))
+
+(t/deftest management-audit-ingest-cannot-signal-get-file-fragment-gc
+  (th/with-audit-config (conj cf/flags :feature-fdata-pointer-map :file-read-migration-gc-audit)
+    [audit/submit submit-audit
+     nitrate/call (constantly nil)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)}))
+          params  (with-meta {::th/type :push-audit-events
+                              :events [{:name "get-file"
+                                        :profile-id (:id profile)
+                                        :props {:id file-id}
+                                        :context {:initiator "app" :fragment-gc-needed true}}]}
+                    {::http/request (assoc http-request ::http/auth-key-id :admin-console)})]
+      (t/is (th/success? (th/management-command! params)))
+      (let [[event :as events] (mapv consumers/decode-row (th/db-query :audit-log {:name "get-file"}))]
+        (t/is (= 1 (count events)))
+        (t/is (= "backend" (:source event)))
+        (t/is (= "admin-console" (get-in event [:context :initiator])))
+        (t/is (true? (get-in event [:context :fragment-gc-needed]))))
+      (consumers/run-pass th/*system* file-change-consumer/consumer)
+      (t/is (nil? (th/db-get :file-fragment-gc-pending {:file-id file-id})))
+      (t/is (nil? (th/db-get :job {:name "file-fragments-gc" :label (str file-id)}))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Tests: send-renewal-email

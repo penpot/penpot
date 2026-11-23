@@ -236,7 +236,7 @@
     [:jobs-user-ttl {:optional true} ::ct/duration]
     [:jobs-request-timeout {:optional true} ::ct/duration]
     [:telemetry-enabled {:optional true} ::sm/boolean]
-    [:default-blob-version {:optional true} ::sm/int]
+    [:default-blob-version {:optional true} [:and ::sm/int [:enum 4 5]]]
     [:allow-demo-users {:optional true} ::sm/boolean]
     [:error-report-webhook {:optional true} :string]
     [:user-feedback-destination {:optional true} :string]
@@ -416,18 +416,16 @@
                       ;; When telemetry-enabled config is true, add :telemetry flag
                       (true? (c/get config :telemetry-enabled))
                       (conj :enable-telemetry))]
-    ;; :audit-log is no longer configurable: persistence follows the
-    ;; consumer flags, so a stale enable-audit-log in the environment is
-    ;; dropped instead of lingering in the set as a misleading no-op.
+    ;; A stale enable-audit-log in the environment does not control
+    ;; persistence or any consumer.
     (-> (flags/parse flags/default extra-flags (:flags config))
         (disj :audit-log))))
 
 (defn persist-audit-events?
-  "True when at least one audit-log consumer is enabled. The result is
-  computed once at boot into `audit-persist?`; event paths read that value
-  instead of checking the flags on every event."
-  [flags]
-  (boolean (some #{:nexus :admin-console} flags)))
+  "Full rows are required by the permanent file-change-refs consumer,
+  independently of external destinations."
+  [_flags]
+  true)
 
 (defn read-env
   [prefix]

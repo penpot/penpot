@@ -9,9 +9,8 @@
 
   The content of `file_data.data` (and `file.data` on the `legacy-db`
   backend, or the `file-data` object on storage) is not text: it is a blob
-  encoded with `app.util.blob` (versions 1, 3, 4 and 5; transit+json or
-  fressian plus lz4/zstd). That is why it cannot be inspected with SQL
-  directly.
+  encoded with `app.util.blob` (v4: Fressian with Zstd; v5: Fressian with
+  LZ4). SQL can inspect the header but cannot decode the contents.
 
   Two uses:
 

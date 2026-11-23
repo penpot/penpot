@@ -243,7 +243,7 @@
   "INSERT INTO file_tagged_object_thumbnail (file_id, object_id, tag, media_id)
    VALUES (?, ?, ?, ?)
        ON CONFLICT (file_id, object_id, tag)
-       DO UPDATE SET updated_at=?, media_id=?, deleted_at=?
+       DO UPDATE SET updated_at=?, media_id=?, deleted_at=NULL
    RETURNING *")
 
 (defn- persist-thumbnail!
@@ -261,18 +261,17 @@
                       :bucket "file-object-thumbnail"})))
 
 (defn- create-file-object-thumbnail!
-  [{:keys [::sto/storage] :as cfg} file object-id media tag]
-  (let [file-id   (:id file)
-        timestamp (ct/now)
+  [{:keys [::sto/storage] :as cfg} file-id object-id media tag]
+  (let [timestamp (ct/now)
         media     (persist-thumbnail! storage media timestamp)
         [th1 th2] (db/tx-run! cfg (fn [{:keys [::db/conn]}]
+                                    (files/get-minimal-file conn file-id ::db/for-update true)
                                     (let [th1 (db/exec-one! conn [sql:get-file-object-thumbnail file-id object-id tag])
                                           th2 (db/exec-one! conn [sql:create-file-object-thumbnail
                                                                   file-id object-id tag
                                                                   (:id media)
                                                                   timestamp
-                                                                  (:id media)
-                                                                  (:deleted-at file)])]
+                                                                  (:id media)])]
                                       [th1 th2])))]
 
     (when (and (some? th1)
@@ -307,8 +306,8 @@
   (media.v/check-media-size media)
 
   (db/run! cfg files/check-edition-permissions! profile-id file-id)
-  (when-let [file (files/get-minimal-file cfg file-id {::db/check-deleted false})]
-    (create-file-object-thumbnail! cfg file object-id media (or tag "frame"))))
+  (when (files/get-minimal-file cfg file-id {::db/check-deleted false})
+    (create-file-object-thumbnail! cfg file-id object-id media (or tag "frame"))))
 
 ;; --- MUTATION COMMAND: delete-file-object-thumbnail
 
@@ -413,7 +412,6 @@
 
   (when-not (db/read-only? (::db/pool cfg))
     (let [storage (::sto/storage cfg)
-          file    (bfc/get-file cfg file-id :include-deleted? true :load-data? false)
           props   (db/tjson (or (:props params) {}))
           {:keys [path mtype]} (svg/sanitize-svg-upload (:media params))
           hash    (sto/calculate-hash path)
@@ -431,7 +429,8 @@
           revn    (:revn params)
 
           result  (db/tx-run! cfg
-                              (fn [{:keys [::db/conn]}]
+                              (fn [{:keys [::db/conn] :as cfg}]
+                                (files/get-minimal-file conn file-id ::db/for-update true)
                                 (let [thumb (db/get* conn :file-thumbnail
                                                      {:file-id file-id :revn revn}
                                                      {::db/remove-deleted false
@@ -439,10 +438,11 @@
                                   (if (some? thumb)
                                     (do
                                       (when (not= (:id media) (:media-id thumb))
-                                        (sto/touch-object! storage (:media-id thumb)))
+                                        (sto/touch-object! (sto/resolve cfg ::db/reuse-conn true)
+                                                           (:media-id thumb)))
                                       (db/update! conn :file-thumbnail
                                                   {:media-id (:id media)
-                                                   :deleted-at (:deleted-at file)
+                                                   :deleted-at nil
                                                    :updated-at tnow
                                                    :props props}
                                                   {:file-id file-id :revn revn}))
@@ -451,7 +451,6 @@
                                                  :revn revn
                                                  :created-at tnow
                                                  :updated-at tnow
-                                                 :deleted-at (:deleted-at file)
                                                  :props props
                                                  :media-id (:id media)}))
                                   media)))]

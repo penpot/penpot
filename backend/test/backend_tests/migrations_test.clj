@@ -673,13 +673,13 @@
                 (clear-legacy-trash-dates conn))))
 
 (defn- insert-legacy-change!
-  [file-id {:keys [label deleted-at revn] :or {revn 1}}]
+  [file-id {:keys [label kind deleted-at revn] :or {revn 1}}]
   (let [id (uuid/next)]
     (th/db-insert! :file-change
                    {:id         id
                     :file-id    file-id
                     :revn       revn
-                    :kind       (if label fchanges/snapshot-kind fchanges/revision-kind)
+                    :kind       (or kind (if label fchanges/snapshot-kind fchanges/revision-kind))
                     :label      label
                     :created-at (ct/in-past {:days 1})
                     :updated-at (ct/in-past {:days 1})
@@ -714,9 +714,11 @@
         file-id  (:id file)
         trash-at (ct/in-future {:days 30})
         own-at   (ct/in-future {:days 7})
-        own-id   (insert-legacy-change! file-id {:label "deleted" :deleted-at own-at})
+        own-id   (insert-legacy-change! file-id {:kind fchanges/snapshot-kind :deleted-at own-at})
         trash-id (insert-legacy-change! file-id {:label "inherited" :deleted-at trash-at :revn 2})
-        rev-id   (insert-legacy-change! file-id {:deleted-at own-at})]
+        rev-id   (insert-legacy-change! file-id {:kind fchanges/revision-kind
+                                                 :label "Named revision"
+                                                 :deleted-at own-at})]
     (th/db-update! :file {:deleted-at trash-at} {:id file-id})
     (insert-legacy-data! file-id own-id "snapshot" trash-at)
     (insert-legacy-data! file-id trash-id "snapshot" trash-at)

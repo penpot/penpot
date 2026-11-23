@@ -1185,9 +1185,13 @@ msgstr "Restore all projects and files"
 msgid "dashboard.restore-all-deleted-button"
 msgstr "Restore All"
 
-#: src/app/main/data/dashboard.cljs:1026
+#, unused
 msgid "dashboard.restore-files-success-notification"
 msgstr "%s files have been successfully restored."
+
+#: src/app/main/data/dashboard.cljs:981
+msgid "dashboard.restore-finished-notification"
+msgstr "The restore operation finished."
 
 #: src/app/main/ui/dashboard/deleted.cljs:96
 msgid "dashboard.restore-project-button"
@@ -1201,7 +1205,7 @@ msgstr "You're going to restore %s project and all the files contained in it."
 msgid "dashboard.restore-project-confirmation.title"
 msgstr "Restore Project"
 
-#: src/app/main/data/dashboard.cljs:1025, src/app/main/data/dashboard.cljs:1063, src/app/main/ui/dashboard/file_menu.cljs:239
+#, unused
 msgid "dashboard.restore-success-notification"
 msgstr "%s has been successfully restored."
 

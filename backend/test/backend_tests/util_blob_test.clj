@@ -6,9 +6,13 @@
 
 (ns backend-tests.util-blob-test
   (:require
+   [app.common.exceptions :as ex]
+   [app.config :as cf]
    [app.util.blob :as blob]
+   [backend-tests.fixtures.blobs :as fixtures]
    [clojure.string :as str]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import java.nio.ByteBuffer))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; encode-str / decode-str round-trip
@@ -93,29 +97,45 @@
         decoded (blob/decode-str encoded)]
     (t/is (= data decoded))))
 
-(t/deftest encode-str-with-version-1
-  (let [data {:simple "data"}
-        encoded (blob/encode-str data {:version 1})
-        decoded (blob/decode-str encoded)]
-    (t/is (= data decoded))))
+(t/deftest encode-defaults-to-version-4-without-a-configured-version
+  (binding [cf/config (dissoc cf/config :default-blob-version)]
+    (t/is (= 4 (.getShort (ByteBuffer/wrap (blob/encode {})))))))
 
-(t/deftest encode-str-with-version-3
-  (let [data {:simple "data"}
-        encoded (blob/encode-str data {:version 3})
-        decoded (blob/decode-str encoded)]
-    (t/is (= data decoded))))
+(defn- assert-bounded-decode-counts-the-entire-serialized-value
+  [version]
+  (let [data    {:name (apply str (repeat 20000 "x"))}
+        encoded (blob/encode data {:version version})
+        result  (blob/decode-bounded encoded 30000)
+        size    (:uncompressed-size result)]
+    (t/is (= data (:data result)))
+    (t/is (< 20000 size 30000))
+    (t/is (= result (blob/decode-bounded encoded size)))
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"uncompressed size exceeds limit"
+                            (blob/decode-bounded encoded (dec size))))))
 
-(t/deftest bounded-decode-counts-the-entire-serialized-value
-  (let [data  {:name (apply str (repeat 20000 "x"))}
-        blobs (mapv #(blob/encode data {:version %}) [1 3 4 5])]
-    (doseq [[version encoded] (map vector [1 3 4 5] blobs)]
-      (t/testing (str "blob version " version)
-        (let [decode (requiring-resolve 'app.util.blob/decode-bounded)
-              result (decode encoded 30000)
-              size   (:uncompressed-size result)]
-          (t/is (= data (:data result)))
-          (t/is (< 20000 size 30000))
-          (t/is (= result (decode encoded size)))
-          (t/is (thrown-with-msg? clojure.lang.ExceptionInfo
-                                  #"uncompressed size exceeds limit"
-                                  (decode encoded (dec size)))))))))
+(t/deftest bounded-decode-counts-the-entire-v4-serialized-value
+  (assert-bounded-decode-counts-the-entire-serialized-value 4))
+
+(t/deftest bounded-decode-counts-the-entire-v5-serialized-value
+  (assert-bounded-decode-counts-the-entire-serialized-value 5))
+
+(t/deftest encode-uses-configured-version-5
+  (binding [cf/config (assoc cf/config :default-blob-version 5)]
+    (t/is (= 5 (.getShort (ByteBuffer/wrap (blob/encode {})))))))
+
+(defn- assert-retired-version-rejected
+  [version]
+  (let [expected {:code :unsupported-blob-version :version version}
+        error    #(select-keys (ex-data %) [:code :version])]
+    (t/is (= expected (error (ex/try! (blob/encode-str {} {:version version})))))
+    (t/is (= expected (error (ex/try! (blob/decode (fixtures/retired-blob version))))))))
+
+(t/deftest rejects-blob-version-1
+  (assert-retired-version-rejected 1))
+
+(t/deftest rejects-blob-version-2
+  (assert-retired-version-rejected 2))
+
+(t/deftest rejects-blob-version-3
+  (assert-retired-version-rejected 3))

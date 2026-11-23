@@ -16,6 +16,7 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
    [app.system :as sys]))
 
@@ -94,11 +95,11 @@
 
 
 (def ^:private sql:available-admin-snapshots
-  ;; Match the administrative visibility predicate in fsnap/load-snapshot
+  ;; Match the operator visibility predicate in fsnap/load-snapshot
   ;; without loading the payload. Restore rechecks visibility by ID.
   "SELECT id, file_id, label, revn, created_at, created_by
      FROM file_change
-    WHERE label IS NOT NULL
+    WHERE kind = 1
       AND created_by = 'admin'
       AND (deleted_at IS NULL OR deleted_at >= ?::timestamptz)")
 
@@ -106,7 +107,7 @@
   ;; Operator backups are automatic (`system`) now; legacy rows are `admin`.
   "SELECT id, file_id, label, revn, created_at, created_by
      FROM file_change
-    WHERE label IS NOT NULL
+    WHERE kind = 1
       AND created_by IN ('system', 'admin')
       AND (deleted_at IS NULL OR deleted_at >= ?::timestamptz)")
 
@@ -138,6 +139,27 @@
                 :label label
                 :file-ids ambiguous))
     candidates))
+
+(def ^:private sql:snapshots-with-file
+  "WITH files AS (
+     SELECT f.id AS file_id,
+            (SELECT fc.id
+               FROM file_change AS fc
+              WHERE fc.label = ?
+                AND fc.kind = ?
+                AND fc.file_id = f.id
+              ORDER BY fc.created_at DESC
+              LIMIT 1) AS id
+       FROM file AS f
+   ) SELECT * FROM files
+      WHERE file_id = ANY(?)
+        AND id IS NOT NULL")
+
+(defn search-file-snapshots
+  "Find the newest snapshot with the given stored label for each file."
+  [conn file-ids label]
+  (db/exec! conn [sql:snapshots-with-file label fchanges/snapshot-kind
+                  (db/create-array conn "uuid" file-ids)]))
 
 (defn take-team-snapshot!
   [system team-id label]

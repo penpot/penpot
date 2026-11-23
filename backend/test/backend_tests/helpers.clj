@@ -41,6 +41,7 @@
    [app.storage.tmp :as tmp]
    [app.tasks.file-gc :as fgc]
    [app.util.blob :as blob]
+   [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
    [app.worker.runner]
    [clojure.java.io :as io]
@@ -239,6 +240,7 @@
                            :app.worker/dispatcher
                            :app.loggers.audit.consumers.nexus/consumer
                            :app.loggers.audit.consumers.admin-console/consumer
+                           :app.loggers.audit.consumers.file-change/consumer
                            :app.loggers.audit.consumers.telemetry/consumer)
                    (remove-job-runners))
         _      (ig/load-namespaces system)
@@ -892,6 +894,12 @@
   [e code]
   (let [data (ex-data e)]
     (= code (:code data))))
+
+(defn fragment-pointer
+  ([file-id fragment-id]
+   (pmap/create fragment-id {:file-id file-id :kind :components :created-at (ct/now)}))
+  ([file-id fragment-id page-id]
+   (pmap/create fragment-id {:file-id file-id :kind :page :page-id page-id :created-at (ct/now)})))
 
 (defn ex-with-code?
   [e code]

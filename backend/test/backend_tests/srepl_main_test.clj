@@ -140,6 +140,16 @@
               (t/is (= page-name (:page-name head)))
               (t/is (= (inc previous-revn) (:revn head))))))))))
 
+(t/deftest srepl-snapshot-restore-rejects-a-file-in-permanent-purge
+  (with-redefs [sys/system th/*system*]
+    (let [profile  (th/create-profile* 1)
+          file-id  (create-snapshot-test-file profile 1)
+          snapshot (create-snapshot file-id {:label "Operator backup" :created-by "system"})]
+      (th/db-update! :file {:deleted-at (ct/now) :deletion-state "purging"} {:id file-id})
+      (t/is (= :object-not-found
+               (:code (get-restore-error #(srepl/restore-file-snapshot! file-id :id (:id snapshot))))))
+      (t/is (= "purging" (:deletion-state (th/db-get :file {:id file-id} {::db/remove-deleted false})))))))
+
 (t/deftest legacy-admin-backups-are-listed-in-srepl-but-not-exposed-by-public-rpcs
   (with-redefs [sys/system th/*system*]
     (let [profile  (th/create-profile* 1)

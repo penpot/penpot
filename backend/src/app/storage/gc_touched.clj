@@ -221,6 +221,31 @@
         (some->> (seq doomed) (mark-delete-in-bulk conn))
         [(count frozen) (count doomed)]))))
 
+(def ^:private sql:lock-touched-file-data
+  "SELECT id, deleted_at
+     FROM storage_object
+    WHERE id = ANY(?::uuid[])
+      AND status = 'valid'
+      AND touched_at <= ?
+    ORDER BY id
+      FOR NO KEY UPDATE SKIP LOCKED")
+
+(defn- process-file-data
+  [conn timestamp objects]
+  (let [ids    (db/create-array conn "uuid" (map :id objects))
+        locked (db/exec! conn [sql:lock-touched-file-data ids timestamp])
+        {marked true live false} (group-by (comp some? :deleted-at) locked)
+        ;; In READ COMMITTED this statement sees any attach committed
+        ;; before we took the lock. In-flight attaches keep their touch
+        ;; for a later scan, and new attaches wait for our decision.
+        {frozen true doomed false} (group-by #(has-file-data-refs? conn %) live)
+        clear  (into [] (map :id) (concat frozen marked))]
+    ;; A touch on an already marked row must not move its deletion date
+    ;; or leave it eligible for every iteration of this scan.
+    (some->> (seq clear) (mark-freeze-in-bulk conn))
+    (some->> (seq doomed) (map :id) (mark-delete-in-bulk conn))
+    [(count frozen) (count doomed)]))
+
 ;; NOTE: upload-session chunks are 1:1 with their mapping and never
 ;; shared, but the scan owns the liveness decision anyway: a referenced
 ;; chunk freezes, so gc-deleted never meets a live NO ACTION reference.
@@ -233,7 +258,6 @@
     (= bucket "file-object-thumbnail")   (process-objects conn has-file-object-thumbnails-refs? bucket objects)
     (= bucket "file-thumbnail")          (process-objects conn has-file-thumbnails-refs? bucket objects)
     (= bucket "profile")                 (process-objects conn has-profile-refs? bucket objects)
-    (= bucket "file-data")               (process-objects conn has-file-data-refs? bucket objects)
     (= bucket sto/tempfile-bucket)       (process-objects conn (constantly false) sto/tempfile-bucket objects)
     (= bucket sto/upload-session-bucket) (process-objects conn has-upload-session-chunk-refs? sto/upload-session-bucket objects)
     (= bucket sto/job-resource-bucket)   (process-objects conn has-job-resource-refs? bucket objects)
@@ -250,13 +274,19 @@
   (defer-in-bulk conn poison-ids (ct/plus (ct/now) {:days 1})))
 
 (defn process-chunk
-  [{:keys [::db/conn]} chunk]
-  (reduce-kv (fn [[nfo ndo] bucket objects]
-               (let [[nfo' ndo'] (process-bucket conn bucket objects)]
-                 [(+ nfo nfo')
-                  (+ ndo ndo')]))
-             [0 0]
-             (d/group-by lookup-bucket identity #{} chunk)))
+  [{:keys [::db/conn ::timestamp] :as cfg} chunk]
+  (db/set-tx-isolation cfg :read-committed)
+  (let [buckets     (d/group-by lookup-bucket identity #{} chunk)
+        [nfo ndo]   (reduce-kv (fn [[nfo ndo] bucket objects]
+                                 (let [[nfo' ndo'] (process-bucket conn bucket objects)]
+                                   [(+ nfo nfo') (+ ndo ndo')]))
+                               [0 0]
+                               (dissoc buckets "file-data"))]
+    ;; Do not wait for other buckets while holding any file-data locks.
+    (if-let [objects (get buckets "file-data")]
+      (let [[nfo' ndo'] (process-file-data conn timestamp objects)]
+        [(+ nfo nfo') (+ ndo ndo')])
+      [nfo ndo])))
 
 (def ^:private sql:get-touched-storage-objects
   "SELECT so.*
@@ -350,4 +380,3 @@
                      (ct/now)
                      (ct/minus (ct/now) (::min-age cfg)))]
      (process-touched (assoc cfg ::timestamp threshold)))))
-

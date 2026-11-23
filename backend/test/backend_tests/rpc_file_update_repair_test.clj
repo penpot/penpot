@@ -117,18 +117,15 @@
 
 (defn- change-rows
   [file-id]
-  (->> (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false})
-       (filter (fn [row]
-                 (and (some? (:changes row))
-                      (nil? (:label row)))))
+  (->> (th/db-query :file-change {:file-id file-id :kind fchanges/revision-kind}
+                    {::db/remove-deleted false})
        (sort-by :created-at)
        (vec)))
 
-(defn- label-rows
+(defn- snapshot-rows
   [file-id]
-  (->> (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false})
-       (filter :label)
-       (vec)))
+  (th/db-query :file-change {:file-id file-id :kind fchanges/snapshot-kind}
+               {::db/remove-deleted false}))
 
 (defn- setup-file
   [& {:keys [is-shared] :or {is-shared false}}]
@@ -272,7 +269,7 @@
             image    (create-image (:id source))
             broken   (break-frame ctx)
             before   (set (map :id (change-rows file-id)))
-            labels   (set (map :id (label-rows file-id)))
+            labels   (set (map :id (snapshot-rows file-id)))
             payloads #(set (map (juxt :id :type)
                                 (th/db-query :file-data {:file-id file-id}
                                              {::db/remove-deleted false})))
@@ -304,7 +301,7 @@
         (t/is (= (select-keys broken [:revn :data])
                  (select-keys (stored-file file-id) [:revn :data])))
         (t/is (= before (set (map :id (change-rows file-id)))))
-        (t/is (= labels (set (map :id (label-rows file-id)))))
+        (t/is (= labels (set (map :id (snapshot-rows file-id)))))
         (t/is (= data-ids (payloads)))
         (t/is (empty? (th/db-query :file-media-object {:file-id file-id})))))))
 
@@ -341,7 +338,7 @@
             (t/is (identical? fault (:error out)))))
         (t/is (empty? @messages))
         (t/is (empty? (filter #(> (:revn %) n) (change-rows file-id))))
-        (t/is (not-any? #(= (str "internal/repair/" n) (:label %)) (label-rows file-id)))
+        (t/is (not-any? #(= (str "internal/repair/" n) (:label %)) (snapshot-rows file-id)))
         (t/is (= n (:revn (stored-file file-id))))))))
 
 (t/deftest does-not-repair-new-damage-next-to-preexisting-damage
@@ -363,7 +360,7 @@
                        (dissoc result :rejected)))
               (t/is (empty? @messages))
               (t/is (empty? (filter #(> (:revn %) n) (change-rows file-id))))
-              (t/is (not-any? #(= (str "internal/repair/" n) (:label %)) (label-rows file-id)))))
+              (t/is (not-any? #(= (str "internal/repair/" n) (:label %)) (snapshot-rows file-id)))))
           (t/testing "only the valid prefix on another page is saved"
             (let [result (:result (update-file-v2 ctx n [good bad-edit]))
                   stored (stored-file file-id)
@@ -531,10 +528,10 @@
             args  {:file-id file-id :label "Named version"}
             [created saved] (http-file-request origin token file-id :create-file-snapshot args)
             fields [:id :label :revn :kind :created-by :profile-id :deleted-at :updated-at]
-            before (mapv #(select-keys % fields) (label-rows file-id))
+            before (mapv #(select-keys % fields) (snapshot-rows file-id))
             [conflict error] (http-file-request origin token file-id :create-file-snapshot
                                                 (assoc args :label "Legacy attempt"))
-            after (mapv #(select-keys % fields) (label-rows file-id))]
+            after (mapv #(select-keys % fields) (snapshot-rows file-id))]
         (t/is (= 200 created))
         (t/is (= 409 conflict))
         (t/is (= {:type :restriction :code :snapshot-reload-required}
@@ -936,7 +933,7 @@
         (t/is (th/success? out))
         (t/is (= 2 (count rows)))
         (t/is (not-any? #(= (str "internal/repair/" (:revn broken)) (:label %))
-                        (label-rows file-id)))
+                        (snapshot-rows file-id)))
         (doseq [row rows]
           (let [payload (th/db-get :file-data
                                    {:file-id file-id
@@ -963,7 +960,7 @@
             stored           (stored-file file-id)
             shape            (get-in stored [:data :pages-index page-id :objects shape-a])
             frame            (get-in stored [:data :pages-index page-id :objects (:frame-id shape)])
-            labels           (label-rows file-id)
+            labels           (snapshot-rows file-id)
             repair           (filter #(= (str "internal/repair/" n) (:label %)) labels)]
         (t/is (th/success? out))
         (t/is (nil? (cfv/validate-file stored {})))
@@ -1139,7 +1136,7 @@
                                    :session-id session))
             rows    (change-rows file-id)
             new     (subvec rows before)
-            labels  (label-rows file-id)
+            labels  (snapshot-rows file-id)
             repair  (filter #(= (str "internal/repair/" n) (:label %)) labels)
             msgs    (filter #(= :file-change (:type (:message %))) @calls)
             stored  (stored-file file-id)]
@@ -1199,7 +1196,7 @@
           n      (:revn broken)
           out    (update-file (:id profile) file-id n
                               [(set-attr page-id shape-b :name "renamed")])
-          labels (label-rows file-id)
+          labels (snapshot-rows file-id)
           snaps  (filter #(= n (:revn %)) labels)]
       (t/is (th/success? out))
       (t/is (empty? snaps)))))
@@ -1212,7 +1209,7 @@
           _      (th/db-update! :file {:modified-at (ct/in-past {:days 1})} {:id file-id})
           out    (update-file (:id profile) file-id n
                               [(set-attr page-id shape-b :name "renamed")])
-          rows   (filter #(= n (:revn %)) (label-rows file-id))
+          rows   (filter #(= n (:revn %)) (snapshot-rows file-id))
           snap   (fsnap/get-snapshot th/*system* file-id (:id (first rows)))]
       (t/is (th/success? out))
       (t/is (= [(str "internal/snapshot/" n)] (mapv :label rows)))
@@ -1240,7 +1237,7 @@
             before (count (change-rows file-id))
             out    (update-file (:id profile) file-id revn
                                 [(set-attr page-id shape-b :name "ok")])
-            labels (label-rows file-id)]
+            labels (snapshot-rows file-id)]
         (t/is (th/success? out))
         (t/is (= 1 (- (count (change-rows file-id)) before)))
         (t/is (empty? (filter #(re-find #"^internal/repair/" (str (:label %))) labels)))))))

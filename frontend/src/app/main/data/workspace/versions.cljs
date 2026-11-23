@@ -227,38 +227,40 @@
     (update [_ state] (dw/clear-version-preview state))))
 
 (defn- initialize-version
-  ([] (initialize-version nil))
-  ([token]
-   (let [current? #(or (nil? token) (active-session? % :restore token))]
-     (ptk/reify ::initialize-version
-       ptk/UpdateEvent
-       (update [_ state]
-         (if (and token (current? state))
-           (assoc-in state [:workspace-versions :restore :phase] :loading)
-           state))
+  [opening token]
+  (let [file-id  (:current-file-id opening)
+        current? #(and (= opening (get-opening %))
+                       (or (nil? token) (active-session? % :restore token)))]
+    (ptk/reify ::initialize-version
+      ptk/UpdateEvent
+      (update [_ state]
+        (if (and token (current? state))
+          (assoc-in state [:workspace-versions :restore :phase] :loading)
+          state))
 
-       ptk/WatchEvent
-       (watch [_ state stream]
-         (when (current? state)
-           (let [{:keys [current-file-id current-team-id current-page-id]} state]
-             (rx/merge
-              (cond->> (->> stream
-                            (rx/filter (ptk/type? ::dw/bundle-fetched))
-                            (rx/filter #(or (nil? token) (= current-file-id (:file-id @%))))
-                            (rx/take 1)
-                            ;; Keep historical content read-only until the
-                            ;; restored file has loaded, not just until the
-                            ;; RPC succeeds.
-                            (rx/mapcat #(rx/of (clear-preview-state)
-                                               (dwpg/initialize-page current-file-id current-page-id))))
-                token (rx/take-until (workspace-replacement stream)))
+      ptk/WatchEvent
+      (watch [_ state stream]
+        (when (current? state)
+          (let [{:keys [current-team-id current-page-id]} state]
+            (rx/merge
+             (->> stream
+                  (rx/filter #(and (ptk/type? ::dw/bundle-fetched %)
+                                   (= file-id (:file-id @%))))
+                  (rx/take 1)
+                  (rx/take-until (workspace-replacement stream))
+                  ;; A newer load of this file can win. Keep the preview
+                  ;; read-only until an accepted bundle arrives.
+                  (rx/mapcat #(rx/concat
+                               (rx/of (clear-preview-state))
+                               (when current-page-id
+                                 (rx/of (dwpg/initialize-page file-id current-page-id))))))
 
-              (rx/of (dw/initialize-file current-team-id current-file-id))))))
+             (rx/of (dw/initialize-file current-team-id file-id))))))
 
-       ptk/EffectEvent
-       (effect [_ state _]
-         (when (current? state)
-           (th/clear-queue!)))))))
+      ptk/EffectEvent
+      (effect [_ state _]
+        (when (current? state)
+          (th/clear-queue!))))))
 
 (defn delete-version
   [id]
@@ -365,36 +367,36 @@
   (close-restore token :confirm-restore))
 
 (defn- restore-version
-  ([id] (restore-version id nil))
-  ([id token]
-   (assert (uuid? id) "expected valid uuid for `id`")
-   (let [accepted (volatile! false)]
-     (ptk/reify ::restore-version
-       ptk/UpdateEvent
-       (update [_ state]
-         (let [restore (get-active-session state :restore)]
-           (if (and token (= token (:token restore)) (= :confirm-restore (:phase restore)))
-             (do
-               (vreset! accepted true)
-               (assoc-in state [:workspace-versions :restore :phase] :restoring))
-             state)))
+  [id token]
+  (assert (uuid? id) "expected valid uuid for `id`")
+  (let [accepted (volatile! false)]
+    (ptk/reify ::restore-version
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [restore (get-active-session state :restore)]
+          (if (and (= token (:token restore)) (= :confirm-restore (:phase restore)))
+            (do
+              (vreset! accepted true)
+              (assoc-in state [:workspace-versions :restore :phase] :restoring))
+            state)))
 
-       ptk/WatchEvent
-       (watch [_ state stream]
-         (when (or (nil? token) @accepted)
-           (let [file-id (:current-file-id state)]
-             (rx/concat
-              (rx/of ::dwp/force-persist
-                     (dw/remove-layout-flag :document-history))
+      ptk/WatchEvent
+      (watch [_ state stream]
+        (when @accepted
+          (let [opening (get-opening state)
+                file-id (:current-file-id opening)]
+            (->> (rx/concat
+                  (rx/of ::dwp/force-persist
+                         (dw/remove-layout-flag :document-history))
 
-              (cond->> (->> (dwp/wait-persisted-or-error)
-                            (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
-                            (rx/map #(initialize-version token))
-                            (rx/catch (fn [cause]
-                                        (rx/concat
-                                         (rx/of (if token (close-restore token :restoring) (exit-preview)))
-                                         (rx/throw cause)))))
-                token (rx/take-until (workspace-replacement stream)))))))))))
+                  (->> (dwp/wait-persisted-or-error)
+                       (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
+                       (rx/map #(initialize-version opening token))
+                       (rx/catch (fn [cause]
+                                   (rx/concat
+                                    (rx/of (close-restore token :restoring))
+                                    (rx/throw cause))))))
+                 (rx/take-until (workspace-replacement stream)))))))))
 
 (defn confirm-restore
   [token]
@@ -535,25 +537,31 @@
 
   (ptk/reify ::restore-version-from-plugins
     ptk/WatchEvent
-    (watch [_ _ _]
-      (->> (rx/concat
-            (rx/of (ev/event {::ev/name "restore-version"
-                              ::ev/origin "plugins"})
-                   ::dwp/force-persist)
+    (watch [_ state _]
+      (let [opening (get-opening state)
+            open?   (= file-id (:current-file-id opening))
+            preview (when open? (get-active-session state :preview))]
+        (->> (rx/concat
+              (rx/of (ev/event {::ev/name "restore-version"
+                                ::ev/origin "plugins"})
+                     ::dwp/force-persist)
 
-            (->> (dwp/wait-persisted-or-error)
-                 (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
-                 (rx/map #(initialize-version)))
+              (->> (dwp/wait-persisted-or-error)
+                   (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
+                   (rx/mapcat #(if open?
+                                 (rx/of (initialize-version opening nil))
+                                 (rx/empty))))
 
-            (->> (rx/of 1)
-                 (rx/tap resolve)
-                 (rx/ignore)))
+              (->> (rx/of 1)
+                   (rx/tap resolve)
+                   (rx/ignore)))
 
-           ;; Restore the live file before rejecting the plugin promise.
-           (rx/catch (fn [error]
-                       (rx/concat
-                        (rx/of (exit-preview))
-                        (->> (rx/of error)
-                             (rx/observe-on :async)
-                             (rx/tap reject)
-                             (rx/ignore)))))))))
+             ;; Restore the live file before rejecting the plugin promise.
+             (rx/catch (fn [error]
+                         (rx/concat
+                          (when preview
+                            (rx/of (exit-preview (:token preview))))
+                          (->> (rx/of error)
+                               (rx/observe-on :async)
+                               (rx/tap reject)
+                               (rx/ignore))))))))))

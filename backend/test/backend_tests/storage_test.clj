@@ -534,6 +534,43 @@
     (let [row (th/db-exec-one! ["select deleted_at from storage_object where id = ?" (:id object1)])]
       (t/is (ct/is-before-or-equal? (:deleted-at row) (ct/plus now {:seconds 1}))))))
 
+(defn- upload-unattached-file-data
+  [storage]
+  (sto/put-object! storage {::sto/content (sto/content "file data")
+                            ::sto/touch true
+                            :bucket "file-data"
+                            :content-type "application/octet-stream"
+                            :file-id (uuid/next)
+                            :id (uuid/next)}))
+
+(t/deftest touched-gc-rechecks-file-data-touch-after-the-scan
+  (let [storage   (sto/resolve th/*system*)
+        object-id (:id (upload-unattached-file-data storage))
+        threshold (ct/in-future {:minutes 1})
+        retouched (ct/plus threshold {:minutes 1})
+        chunk     (:chunk (gc-touched/get-chunk th/*pool* threshold))]
+    (t/is (= [object-id] (mapv :id chunk)))
+    (binding [ct/*clock* (ct/fixed-clock retouched)]
+      (sto/touch-object! storage object-id))
+    (t/is (= [0 0]
+             (db/tx-run! (assoc th/*system* ::gc-touched/timestamp threshold)
+                         gc-touched/process-chunk chunk)))
+    (t/is (some? (sto/get-object storage object-id)))))
+
+(t/deftest touched-gc-does-not-move-a-file-data-deletion-deadline
+  (let [storage   (sto/resolve th/*system*)
+        object-id (:id (upload-unattached-file-data storage))]
+    (t/is (= 1 (:delete (th/run-task! :storage-gc-touched {:skip-delay true}))))
+    (let [deleted-at (:deleted-at (th/db-get :storage-object {:id object-id}
+                                             {::db/remove-deleted false}))]
+      (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 1}))]
+        (sto/touch-object! storage object-id)
+        (t/is (zero? (:delete (th/run-task! :storage-gc-touched {:skip-delay true})))))
+      (let [row (th/db-get :storage-object {:id object-id} {::db/remove-deleted false})]
+        (t/is (some? deleted-at))
+        (t/is (= deleted-at (:deleted-at row)))
+        (t/is (nil? (:touched-at row)))))))
+
 (t/deftest storage-gc-touched-null-metadata
   ;; A NULL metadata column (predates any normalization) flows through
   ;; the lookup fallback with a warning instead of breaking the GC loop.
@@ -777,7 +814,7 @@
         (t/is (some? ex))
 
         ;; the pending row stays behind and is reclaimed asynchronously
-        ;; by the :storage-pending-gc task
+        ;; by the :storage-gc-pending job
         (let [rows (th/db-query :storage-object {:status "pending"})]
           (t/is (= 1 (count rows)))
 
@@ -785,7 +822,7 @@
                          {:created-at (ct/in-past {:days 2})}
                          {:id (:id (first rows))})
 
-          (let [res (th/run-task! :storage-pending-gc {})]
+          (let [res (th/run-task! :storage-gc-pending {})]
             (t/is (= 1 (:processed res))))
 
           (let [row (th/db-exec-one! ["select count(*) from storage_object"])]
@@ -802,7 +839,7 @@
         path    (sto/get-object-path storage object)]
 
     ;; valid objects are never reclaimed
-    (let [res (th/run-task! :storage-pending-gc {})]
+    (let [res (th/run-task! :storage-gc-pending {})]
       (t/is (= 0 (:processed res))))
 
     ;; simulate a crash: the object was created but never promoted
@@ -812,13 +849,164 @@
 
     (t/is (fs/exists? path))
 
-    (let [res (th/run-task! :storage-pending-gc {})]
+    (let [res (th/run-task! :storage-gc-pending {})]
       (t/is (= 1 (:processed res))))
 
     ;; both the row and the orphaned blob are removed
     (let [row (th/db-exec-one! ["select count(*) from storage_object where id = ?" (:id object)])]
       (t/is (= 0 (:count row))))
     (t/is (not (fs/exists? path)))))
+
+(defn- age-pending-upload
+  [id interval]
+  (th/db-exec-one!
+   ["UPDATE storage_object SET created_at = now() - ?::interval
+      WHERE id = ? AND status = 'pending'" interval id]))
+
+(defn- with-aged-upload
+  [id after-insert run]
+  (let [insert db/insert!]
+    (with-redefs [db/insert! (fn [ds table row & opts]
+                               (let [result (apply insert ds table row opts)]
+                                 (when (and (= :storage-object table) (= id (:id row)))
+                                   ;; The insert already committed via the storage pool.
+                                   (age-pending-upload id "25 hours")
+                                   (after-insert))
+                                 result))]
+      (run))))
+
+(t/deftest pending-gc-skips-an-aged-upload-that-is-writing
+  (let [storage (configure-storage-backend (sto/resolve th/*system*))
+        id      (uuid/next)
+        put     impl/put-object
+        params  {::sto/id id
+                 ::sto/content (sto/content "content")
+                 :content-type "text/plain"}]
+    (with-aged-upload
+      id (constantly nil)
+      #(with-redefs [impl/put-object
+                     (fn [backend object content]
+                       (let [result (put backend object content)]
+                         (when (= id (:id object))
+                           ;; The real bytes exist, but promotion has not run.
+                           (t/is (= "pending" (:status (th/db-get :storage-object {:id id}))))
+                           (t/is (= {:processed 0} (th/run-task! :storage-gc-pending {}))))
+                         result))]
+         (t/is (= id (:id (sto/put-object! storage params))))))
+    (t/is (= {:processed 0} (th/run-task! :storage-gc-pending {})))
+    (let [object (sto/get-object storage id)]
+      (t/is (some? object))
+      (when object
+        (t/is (= "content" (String. ^bytes (sto/get-object-bytes storage object) "UTF-8")))))))
+
+(t/deftest pending-gc-wins-before-the-uploader-starts-writing
+  (let [storage (configure-storage-backend (sto/resolve th/*system*))
+        id      (uuid/next)
+        put     impl/put-object
+        delete  impl/del-object
+        writes  (volatile! 0)
+        params  {::sto/id id
+                 ::sto/content (sto/content "content")
+                 :content-type "text/plain"}]
+    (with-aged-upload
+      id
+      #(with-redefs [impl/del-object
+                     (fn [backend object]
+                       (when (= id (:id object))
+                         ;; A separate transaction can still see the row,
+                         ;; but cannot lock it while physical deletion runs.
+                         (db/tx-run! th/*system*
+                                     (fn [{:keys [::db/conn]}]
+                                       (t/is (= "pending" (:status (db/get* conn :storage-object {:id id}))))
+                                       (t/is (nil? (db/exec-one! conn ["SELECT id FROM storage_object
+                                                                      WHERE id = ? FOR UPDATE SKIP LOCKED" id]))))))
+                       (delete backend object))]
+         (t/is (= {:processed 1} (th/run-task! :storage-gc-pending {}))))
+      #(with-redefs [impl/put-object (fn [backend object content]
+                                       (vswap! writes inc)
+                                       (put backend object content))]
+         (let [cause (try
+                       (sto/put-object! storage params)
+                       nil
+                       (catch clojure.lang.ExceptionInfo cause cause))]
+           (t/is (th/ex-of-code? cause :pending-upload-unavailable)))))
+    (t/is (zero? @writes))
+    (t/is (nil? (th/db-get :storage-object {:id id})))
+    (t/is (not (impl/exists-object? (impl/resolve-backend storage :fs) {:id id})))))
+
+(defn- with-short-db-idle-timeout
+  [run]
+  (let [tx-run db/tx-run!
+        conn   (volatile! nil)]
+    (with-redefs [db/tx-run! (fn [cfg f & args]
+                               (apply tx-run cfg
+                                      (fn [tx & args]
+                                        (let [connection (::db/conn tx)]
+                                          (db/exec-one! connection ["SET LOCAL idle_in_transaction_session_timeout = '1s'"])
+                                          (vreset! conn connection)
+                                          (apply f tx args)))
+                                      args))]
+      (run #(-> (db/exec-one! @conn ["SHOW idle_in_transaction_session_timeout"])
+                :idle-in-transaction-session-timeout)))))
+
+(t/deftest pending-upload-suspends-the-db-idle-timeout-during-its-write
+  (let [storage (configure-storage-backend (sto/resolve th/*system*))
+        put     impl/put-object]
+    (with-short-db-idle-timeout
+      (fn [get-timeout]
+        (with-redefs [impl/put-object (fn [backend object content]
+                                        (t/is (= "0" (get-timeout)))
+                                        (put backend object content))]
+          (let [object (sto/put-object! storage {::sto/content (sto/content "content")
+                                                 :content-type "text/plain"})]
+            (t/is (= "valid" (:status (th/db-get :storage-object {:id (:id object)}))))))))))
+
+(t/deftest pending-gc-suspends-the-db-idle-timeout-during-physical-deletion
+  (let [storage (configure-storage-backend (sto/resolve th/*system*))
+        object  (sto/put-object! storage {::sto/content (sto/content "content")
+                                          :content-type "text/plain"})
+        delete  impl/del-object]
+    (th/db-exec-one! ["UPDATE storage_object
+                        SET status = 'pending', created_at = now() - interval '25 hours'
+                      WHERE id = ?" (:id object)])
+    (with-short-db-idle-timeout
+      (fn [get-timeout]
+        (with-redefs [impl/del-object (fn [backend object]
+                                        (t/is (= "0" (get-timeout)))
+                                        (delete backend object))]
+          (t/is (= {:processed 1} (th/run-task! :storage-gc-pending {}))))))))
+
+(t/deftest pending-gc-retains-a-failed-object-and-retries-on-the-next-pass
+  (let [storage (configure-storage-backend (sto/resolve th/*system*))
+        upload  (fn [suffix]
+                  (sto/put-object! storage {::sto/id (parse-uuid (str "00000000-0000-0000-0000-00000000000" suffix))
+                                            ::sto/content (sto/content "content")
+                                            :content-type "text/plain"}))
+        failed  (upload 1)
+        later   (upload 2)
+        missing (upload 3)
+        delete  impl/del-object
+        path    #(sto/get-object-path storage %)]
+    ;; All three tie on age, so advancing past the failed row needs its ID.
+    (th/db-exec-one! ["UPDATE storage_object
+                        SET status = 'pending', created_at = now() - interval '25 hours'"])
+    (delete (impl/resolve-backend storage :fs) missing)
+
+    (with-redefs [impl/del-object (fn [backend object]
+                                    (if (= (:id failed) (:id object))
+                                      (throw (java.io.IOException. "simulated delete failure"))
+                                      (delete backend object)))]
+      (t/is (= {:processed 2} (th/run-task! :storage-gc-pending {}))))
+
+    (t/is (= "pending" (:status (th/db-get :storage-object {:id (:id failed)}))))
+    (t/is (fs/exists? (path failed)))
+    (t/is (nil? (th/db-get :storage-object {:id (:id later)})))
+    (t/is (not (fs/exists? (path later))))
+    (t/is (nil? (th/db-get :storage-object {:id (:id missing)})))
+
+    (t/is (= {:processed 1} (th/run-task! :storage-gc-pending {})))
+    (t/is (nil? (th/db-get :storage-object {:id (:id failed)})))
+    (t/is (not (fs/exists? (path failed))))))
 
 (t/deftest pending-objects-excluded-from-gc-touched
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -1420,24 +1608,33 @@
    ::sto.s3/presigner (reify S3Presigner)})
 
 (defn- s3-byte-read-error
-  [cause]
+  [object cause & {:keys [normalize-missing]}]
   (let [client  (reify S3AsyncClient
                   (^CompletableFuture getObject [_ ^GetObjectRequest _request ^AsyncResponseTransformer _transformer]
                     (CompletableFuture/failedFuture cause)))
-        backend (assoc (fake-s3-backend) ::sto.s3/client client)]
+        backend (cond-> (assoc (fake-s3-backend) ::sto.s3/client client)
+                  normalize-missing (assoc ::sto/normalize-missing true))]
     (try
-      (impl/get-object-bytes backend {:id (uuid/next)})
+      (impl/get-object-bytes backend object)
       (catch Exception error error))))
 
 (t/deftest s3-get-object-bytes-distinguishes-a-missing-key-from-other-errors
-  (let [missing (s3-byte-read-error (-> (NoSuchKeyException/builder) (.build)))
+  (let [object  {:id (uuid/next)}
+        missing (s3-byte-read-error object (-> (NoSuchKeyException/builder) (.build)))
         timeout (TimeoutException. "snapshot bytes not available yet")
         denied  (-> (S3Exception/builder) (.statusCode 403) (.build))]
     (t/is (= ::impl/object-bytes-not-found (th/ex-code missing)))
     (doseq [cause [timeout denied]]
-      (let [error (s3-byte-read-error cause)]
+      (let [error (s3-byte-read-error object cause)]
         (t/is (ex/instance? (class cause) error))
         (t/is (not= ::impl/object-bytes-not-found (th/ex-code error)))))))
+
+(t/deftest s3-byte-read-normalizes-a-missing-key-for-trash-restore
+  (let [object  {:id (uuid/next)}
+        missing (-> (NoSuchKeyException/builder) (.statusCode 404) (.build))
+        error   (s3-byte-read-error object missing :normalize-missing true)]
+    (t/is (= :object-not-found (th/ex-code error)))
+    (t/is (= (:id object) (:object-id (ex-data error))))))
 
 (t/deftest s3-exists-object-returns-true-on-found
   (with-mocks [mock {:target 'app.storage.s3/head-object

@@ -163,6 +163,10 @@ debug.dump_tree(true, true);
 
 And a bunch of other utilities (see the file for more).
 
+## Workspace file loads
+
+Starting a new workspace or file load cancels the previous bundle load, including in-flight fragment and thumbnail requests and scheduled HTTP retries. This also applies when reloading the same file. Only the current load can apply a bundle or surface a load error. A restore keeps its preview until an accepted bundle for that file arrives and stops waiting if the user leaves the workspace. A superseded bundle cannot clear the preview or discard pending edits, and a restore reply cannot restart the load or clear the preview of a different file.
+
 ## Workspace visual debug
 
 Debugging a problem in the viewport algorithms for grouping and

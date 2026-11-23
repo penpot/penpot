@@ -10,10 +10,17 @@
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.metrics :as mtx]
+   [app.metrics.definition :as-alias mdef]
    [app.storage :as sto]
    [app.storage.impl :as impl]
    [backend-tests.helpers :as th]
-   [clojure.test :as t]))
+   [clojure.test :as t]
+   [datoteka.fs :as fs])
+  (:import
+   (io.prometheus.client
+    Counter
+    Counter$Child)))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -60,6 +67,17 @@
 (defn- find-object
   [id]
   (th/db-get :storage-object {:id id} {::db/remove-deleted false}))
+
+(defn- blob-exists?
+  [object]
+  (fs/exists? (sto/get-object-path (::sto/storage th/*system*) object)))
+
+(defn- get-deleted-counter
+  [backend]
+  (let [metrics   (mtx/instance th/*system*)
+        collector (mtx/get-collector metrics :storage-gc-deleted-objects)
+        instance  (::mdef/instance collector)]
+    (.get ^Counter$Child (.labels ^Counter instance (into-array String [(name backend)])))))
 
 (t/deftest deletes-the-pending-objects
   (let [objects (mapv (fn [_] (put-object! (ct/in-past "10m"))) (range 3))
@@ -157,6 +175,50 @@
     (t/testing "the objects after the failed chunk are gone"
       (t/is (every? #(nil? (find-object (:id %))) recent)))))
 
+(t/deftest partial-physical-deletion-keeps-the-whole-chunk-for-a-later-pass
+  (let [chunk     (mapv (fn [_] (put-object! (ct/in-past "30m"))) (range chunk-size))
+        failed    (first chunk)
+        failed-id (:id failed)
+        later     (put-object! (ct/in-past "5m"))
+        backend   (:backend failed)
+        before    (get-deleted-counter backend)
+        delete    impl/del-objects-in-bulk]
+    (t/is (every? blob-exists? chunk))
+
+    (with-redefs [impl/del-objects-in-bulk
+                  (fn [backend ids]
+                    (if (contains? ids failed-id)
+                      (conj (delete backend (disj ids failed-id)) failed-id)
+                      (delete backend ids)))]
+      (t/is (= {:deleted 1} (th/run-task! :storage-gc-deleted {}))))
+
+    (t/is (every? (comp :deleted-at find-object :id) chunk))
+    (t/is (blob-exists? failed))
+    (t/is (not-any? blob-exists? (rest chunk)))
+    (t/is (nil? (find-object (:id later))))
+    (t/is (not (blob-exists? later)))
+    (t/is (= 1.0 (- (get-deleted-counter backend) before)))
+
+    ;; The rest of the first chunk is already missing from storage.
+    (t/is (= {:deleted chunk-size} (th/run-task! :storage-gc-deleted {})))
+    (t/is (not-any? (comp find-object :id) chunk))
+    (t/is (not (blob-exists? failed)))
+    (t/is (= (double (inc chunk-size)) (- (get-deleted-counter backend) before)))))
+
+(t/deftest deleted-gc-skips-an-object-locked-by-another-transaction
+  (let [locked (put-object! (ct/in-past "30m"))
+        free   (put-object! (ct/in-past "5m"))]
+    (db/tx-run! th/*system*
+                (fn [{:keys [::db/conn]}]
+                  (db/exec-one! conn ["SELECT id FROM storage_object WHERE id = ? FOR UPDATE" (:id locked)])
+                  (t/is (= {:deleted 1} (th/run-task! :storage-gc-deleted {})))
+                  (t/is (some? (find-object (:id locked))))
+                  (t/is (blob-exists? locked))
+                  (t/is (nil? (find-object (:id free))))))
+    (t/is (= {:deleted 1} (th/run-task! :storage-gc-deleted {})))
+    (t/is (nil? (find-object (:id locked))))
+    (t/is (not (blob-exists? locked)))))
+
 (defn- blocked-by-file-data!
   "Puts an object referenced by a `file_data` row, so the `NO ACTION`
   foreign key of `storage_object_id` refuses the physical delete."
@@ -214,7 +276,8 @@
       (t/is (= 1 (:deleted result))))
 
     (t/testing "the object referenced by the file data row is still alive"
-      (t/is (some? (find-object (:id blocked)))))
+      (t/is (some? (find-object (:id blocked))))
+      (t/is (blob-exists? blocked)))
 
     (t/testing "the other objects of the failed chunk are still alive"
       (t/is (every? #(some? (find-object (:id %))) others)))

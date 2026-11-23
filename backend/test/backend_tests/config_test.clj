@@ -137,6 +137,18 @@
   (with-redefs [cf/read-env (constantly env)]
     (cf/read-config :default default)))
 
+(t/deftest default-blob-version-is-4
+  (t/is (= 4 (:default-blob-version (read-config {} :default cf/default)))))
+
+(t/deftest accepts-supported-blob-version-from-environment
+  (let [config (read-config {:default-blob-version "5"} :default cf/default)]
+    (t/is (= 5 (:default-blob-version config)))
+    (t/is (cf/validate-config config))))
+
+(t/deftest rejects-retired-blob-version-in-config
+  (let [config (read-config {:default-blob-version "3"} :default cf/default)]
+    (t/is (not (cf/validate-config config)))))
+
 (defn- read-config-with-warning
   "Reads the configuration and collects the warnings it emits. Logging is
   emitted asynchronously, so the record is awaited (bounded)."
@@ -182,16 +194,9 @@
     (t/is (= 5 (:auto-file-snapshot-every
                 (read-config {:auto-file-snapshot-every "5"} :default cf/default))))))
 
-(t/deftest audit-persistence-follows-consumer-flags
-  (t/testing "a consumer flag enables persistence"
-    (t/is (cf/persist-audit-events? #{:nexus}))
-    (t/is (cf/persist-audit-events? #{:admin-console})))
-  (t/testing "other sinks alone do not enable persistence"
-    (doseq [flags [#{} #{:webhooks} #{:telemetry} #{:error-reporting}
-                   #{:audit-log-logger}]]
-      (t/is (not (cf/persist-audit-events? flags)) (str flags))))
-  (t/testing "the boot value is derived from the loaded flags"
-    (t/is (= (cf/persist-audit-events? cf/flags) cf/audit-persist?)))
+(t/deftest audit-persistence-does-not-require-an-external-consumer
+  (t/is (cf/persist-audit-events? #{}))
+  (t/is cf/audit-persist?)
   (t/testing "a stale enable-audit-log in the environment is dropped"
     (let [flags (#'cf/parse-flags {:flags #{"enable-audit-log" "enable-nexus"}})]
       (t/is (not (contains? flags :audit-log)))
