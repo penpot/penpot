@@ -15,6 +15,7 @@
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.tokens :as tht]
    [app.common.types.text :as txt]
+   [app.common.types.token-values :as cttv]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
@@ -384,6 +385,28 @@
     (t/is (= {:width 20} (:token-values (ths/get-shape file' :rect1))) "the values are recorded")
     (t/is (= {:height 32} (:token-values (ths/get-shape file' :hug))))
     (t/is (= 30 (:height (ths/get-shape file' :hug))) "the layout keeps the size")))
+
+(t/deftest unassigned-shapes-are-marked-stale-for-the-changed-tokens
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-rect :legacy)
+                    (apply-tokens :legacy {:r1 "radius" :opacity "half"})
+                    (tho/add-rect :assigned)
+                    (apply-tokens :assigned {:r1 "radius"})
+                    (ths/update-shape :assigned :token-values {:r1 8}))
+        page    (thf/current-page file)
+        ids     [(thi/id :legacy) (thi/id :assigned)]
+        mark    (fn [token-names]
+                  (thf/apply-changes file (-> (pcb/empty-changes nil (:id page))
+                                              (pcb/with-page page)
+                                              (cltp/mark-unassigned (:objects page) ids (resolved {"radius" 12 "half" 0.5}) token-names))))]
+    (t/testing "the changed tokens are stale, the others hold their values"
+      (let [file' (mark ["radius"])]
+        (t/is (= {:opacity 0.5} (:token-values (ths/get-shape file' :legacy))))
+        (t/is (= #{:r1} (cttv/out-of-date-attrs (ths/get-shape file' :legacy) (resolved {"radius" 12 "half" 0.5}) {})))
+        (t/is (= {:r1 8} (:token-values (ths/get-shape file' :assigned))) "an assigned shape is left as it is")))
+
+    (t/testing "any token changed: every attribute is stale"
+      (t/is (= {} (:token-values (ths/get-shape (mark nil) :legacy)))))))
 
 ;; --- Texts of the readers
 
