@@ -1,8 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-20 13:16+0000\n"
-"Last-Translator: Ingrid Pigueron "
-"<ingridpuxd@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-11-24 14:51+0000\n"
+"Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
 "Language: fr\n"
@@ -10025,3 +10024,166 @@ msgid "workspace.plugins.remove-confirmation.message"
 msgstr ""
 "Voulez-vous vraiment supprimer l'extension %s ? Vous pouvez la réinstaller à "
 "tout moment."
+
+#: src/app/main/ui/dashboard/import.cljs:600
+msgid "dashboard.import.importing.done"
+msgid_plural "dashboard.import.importing.done"
+msgstr[0] "1 complété"
+msgstr[1] "%s complétés"
+
+#: src/app/main/ui/dashboard/import.cljs:633
+msgid "dashboard.import.queued.title"
+msgstr "En attente de commencer…"
+
+#: src/app/main/data/exports/assets.cljs:377
+msgid "errors.export-too-large"
+msgstr "Trop grand pour être exporté, essayez une échelle plus petite"
+
+#: src/app/main/errors.cljs:901
+msgid "errors.profile-props-too-large"
+msgstr ""
+"La configuration de votre profil est trop lourde pour être sauvegardée. "
+"Supprimez des extensions et essayez à nouveau."
+
+#: src/app/main/errors.cljs:697
+msgid "errors.save-still-retrying"
+msgstr ""
+"Les changements n'ont pu être sauvegardés, car Penpot ne peut joindre le "
+"serveur. Penpot va tenter de les sauvegarder à nouveau. Maintenez cet onglet "
+"ouvert jusqu'à ce qu'ils soient sauvegardés."
+
+#: src/app/main/errors.cljs:696
+msgid "errors.save-still-retrying-busy"
+msgstr ""
+"Les changements n'ont pas été sauvegardés, car le serveur est occupé. Penpot "
+"va tenter de les sauvegarder à nouveau. Gardez cet onglet ouvert jusqu'à ce "
+"qu'ils soient sauvegardés."
+
+#: src/app/main/ui/exports/files.cljs:392
+msgid "files-download-modal.unsaved-changes"
+msgstr ""
+"Quelques-uns de vos derniers changements n'ont pas encore été sauvegardés, "
+"donc ce téléchargement ne les inclura pas."
+
+#: src/app/main/ui/exports/files.cljs:245
+msgid "files-export-modal.exporting.message"
+msgstr "Chaque fichier se télécharge dès qu'il est prêt."
+
+#: src/app/main/ui/settings/shortcuts.cljs:511, src/app/main/ui/settings/shortcuts.cljs:513
+msgid "import-shortcuts.invalid-file"
+msgstr "Ce fichier n'est pas une exportation de raccourcis valide."
+
+#: src/app/main/ui/jobs/progress.cljs:32
+msgid "jobs.progress.stage.manifest"
+msgstr "Lecture de l'archive"
+
+#: src/app/main/ui/jobs/progress.cljs:23
+msgid "jobs.progress.stage.media"
+msgstr "Traitement des médias"
+
+#: src/app/main/ui/jobs/progress.cljs:30
+msgid "jobs.progress.stage.relations"
+msgstr "Traitement des liaisons avec les bibliothèques"
+
+#: src/app/main/ui/dashboard/import.cljs:328, src/app/main/ui/exports/files.cljs:103
+#, unused
+msgid "jobs.queued"
+msgstr "En attente d'une place"
+
+#: src/app/main/ui/mcp_authorize.cljs:155
+msgid "mcp.oauth.access"
+msgstr ""
+"Ce client peut lire et modifier les designs via les connexions MCP établies "
+"depuis Penpot."
+
+#: src/app/main/ui/mcp_authorize.cljs:133
+msgid "mcp.oauth.cancelled"
+msgstr "Connexion annulée"
+
+#: src/app/main/ui/mcp_authorize.cljs:137
+msgid "mcp.oauth.failed"
+msgstr ""
+"Cette requête a expiré, a déjà été utilisée ou n'a pu être complétée. "
+"Démarrez la connexion de nouveau à partir du client MCP."
+
+#: src/app/main/ui/mcp_authorize.cljs:129
+msgid "mcp.oauth.title"
+msgstr "Connecter le MCP Penpot"
+
+#: src/app/main/ui/settings/shortcuts.cljs:44, src/app/main/ui/workspace/sidebar/shortcuts.cljs:143
+msgid "shortcuts.search"
+msgstr "Recherche de raccourcis"
+
+#: src/app/main/ui/viewer.cljs:127
+msgid "viewer.go-to-first-board"
+msgstr "Aller au premier plan de travail"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:70
+msgid "viewer.thumbnails.scroll-left"
+msgstr "Défiler vers la gauche"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:76
+msgid "viewer.thumbnails.scroll-right"
+msgstr "Défiler vers la droite"
+
+#: src/app/main/data/exports/assets.cljs:388, src/app/main/data/exports/assets.cljs:564
+msgid "workspace.export.unsaved-changes"
+msgstr ""
+"Certains changements n'ont pas encore été sauvegardés, donc cet export ne "
+"les inclura pas."
+
+#: src/app/main/data/exports/assets.cljs:370, src/app/main/data/exports/assets.cljs:612
+msgid "workspace.export.unsaved-changes-included"
+msgstr ""
+"Certains changements n'ont pas encor été enregistrés. Cet export les inclut."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:59
+msgid "workspace.file-restored.accept"
+msgstr "Compris"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:55
+msgid "workspace.file-restored.unsaved-changes"
+msgstr ""
+"Les dernières modifications n'ont pu être sauvegardées, car une version de "
+"ce fichier a été restaurée."
+
+#: src/app/main/ui/workspace/viewport/grid_layout_editor.cljs:932
+msgid "workspace.layout-grid.editor.track-options"
+msgstr "Options de piste"
+
+#: src/app/main/ui/workspace/libraries.cljs:823
+msgid "workspace.libraries.assets-in-this-file"
+msgstr "RESSOURCES DANS CE FICHIER"
+
+#: src/app/main/data/persistence.cljs:669
+msgid "workspace.notifications.file-repaired"
+msgstr ""
+"Nous avons corrigé certains problèmes dans ce fichier. Une copie du fichier "
+"d'origine se trouve dans l'historique des versions."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
+msgid "workspace.options.grid.params.guide-defaults"
+msgstr "Guides par défaut"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:516
+msgid "workspace.options.no-font-results"
+msgstr "Aucune police correspondante"
+
+#: src/app/main/ui/workspace/plugins.cljs:365
+msgid "workspace.plugins.permissions.manage-delete"
+msgstr "Supprimer vos fichiers et projets."
+
+#: src/app/main/ui/workspace/plugins.cljs:351
+msgid "workspace.plugins.permissions.manage-projects"
+msgstr "Créer, renommer, épingler et dupliquer vos projets."
+
+#: src/app/main/ui/workspace/plugins.cljs:358
+msgid "workspace.plugins.permissions.manage-teams"
+msgstr ""
+"Voir, créer et renommer vos équipes et déplacer des projets entre celles-ci."
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:46
+#, markdown
+msgid "workspace.save-failure.retrying"
+msgstr ""
+"**Modification désactivée** car les changements ne peuvent être sauvegardés."
