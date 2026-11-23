@@ -764,6 +764,32 @@
                       (when (seq attrs) [id attrs]))))))
         (or ids (keys objects))))
 
+(defn mark-unassigned
+  "Changes that make the unassigned shapes `ids` of `objects` keep the
+  values of their tokens without setting them: the attributes of the tokens
+  `token-names` (any token when nil) stale, so readers and editors set
+  them, and the others the values of `resolved-tokens` that the shapes
+  hold."
+  [changes objects ids resolved-tokens token-names]
+  (let [names   (some-> token-names set)
+        ids     (filterv (fn [id]
+                           (let [shape (get objects id)]
+                             (and (seq (:applied-tokens shape))
+                                  (not (cttv/assigned? shape)))))
+                         ids)
+        held    (fn [[attr token-name]]
+                  (when (and (some? names) (not (contains? names token-name)))
+                    (when-let [value (get-in resolved-tokens [token-name :resolved-value])]
+                      [attr value])))]
+    (if (empty? ids)
+      changes
+      (-> changes
+          (pcb/with-objects objects)
+          (pcb/update-shapes ids
+                             (fn [shape]
+                               (assoc shape :token-values (into {} (keep held) (:applied-tokens shape))))
+                             {:ignore-touched true})))))
+
 (defn- top-shape-id
   "Id of the topmost shape of `objects` under the root that holds `id`; nil
   for the root."

@@ -670,8 +670,10 @@
          (ptk/data-event ::ev/event {::ev/name "bulk-create-tokens" :type type}))))))
 
 (defn update-token
+  "Change the token `id` of the set `set-id` (the selected one when nil)
+  with `params`. Its commits take `undo-group` when given."
   ([id params] (update-token nil id params))
-  ([set-id id params]
+  ([set-id id params & {:keys [undo-group]}]
    (assert (uuid? id) "expected uuid for `id`")
 
    (ptk/reify ::update-token
@@ -693,7 +695,8 @@
                                (pcb/with-library-data data)
                                (pcb/set-token (ctob/get-id token-set)
                                               id
-                                              token'))]
+                                              token')
+                               (cond-> (some? undo-group) (assoc :undo-group undo-group)))]
              (toggle-token-path (str (name token-type) "." (:name token)))
              (rx/of (dwtp/commit-token-changes changes)
                     (ev/event (-> {::ev/name "edit-token" :type token-type}

@@ -82,7 +82,7 @@
 ;; the new resolution, so the main of the other page shows the new value.
 (t/deftest ^:async a-local-change-of-the-tokens-shows-in-the-mains-of-other-pages
   (await
-   (mock/with-mocks* {cf/flags (disj cf/flags :lazy-token-propagation-drain)}
+   (mock/with-mocks* {cf/flags (tohp/flags-without-drain)}
      (let [file  (with-stale-main (toht/radius-file))
            store (ths/setup-store file)
            token (ctob/get-token (ctht/get-tokens-lib file) (cthi/id :set) (cthi/id :radius))]
