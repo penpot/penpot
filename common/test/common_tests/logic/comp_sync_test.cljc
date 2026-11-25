@@ -1304,7 +1304,7 @@
 
 (defn- constraints-attrs
   [changes]
-  (into #{} (filter #{:constraints-h :constraints-v}) (changes-attrs changes)))
+  (into #{} (filter #{:constraints-h :constraints-v :fixed-scroll}) (changes-attrs changes)))
 
 (defn- file-with-relocated-copy
   "A component with a copy dragged into a board; the relocation writes
@@ -1382,3 +1382,45 @@
     ;; ==== Check
     (t/is (contains? (constraints-attrs sync-changes) :constraints-h))
     (t/is (= :right (:constraints-h (ths/get-shape file' :copy-child))))))
+
+(t/deftest test-sync-keeps-fixed-scroll-default
+  ;; A missing :fixed-scroll and an explicit false are the same value; the
+  ;; sync must not write an operation for that difference.
+  (let [;; ==== Setup
+        file         (-> (thf/sample-file :file1)
+                         (tho/add-frame :main-root :x 0 :y 0 :width 100 :height 100)
+                         (tho/add-rect :main-child :parent-label :main-root :x 10 :y 10
+                                       :width 10 :height 10)
+                         (thc/make-component :component1 :main-root)
+                         (thc/instantiate-component :component1 :copy-root
+                                                    :children-labels [:copy-child]))
+
+        ;; ==== Action
+        updated-file (ths/update-shape file :main-root :fixed-scroll false)
+        sync-changes (sync-file-changes updated-file)]
+
+    ;; ==== Check
+    (t/is (false? (:fixed-scroll (ths/get-shape updated-file :main-root))))
+    (t/is (nil? (:fixed-scroll (ths/get-shape updated-file :copy-root))))
+    (t/is (empty? (:redo-changes sync-changes)))
+    (t/is (= #{} (constraints-attrs sync-changes)))))
+
+(t/deftest test-sync-fixed-scroll-changed-inside-main
+  ;; An explicit :fixed-scroll on the main is a real change and must sync.
+  (let [;; ==== Setup
+        file         (-> (thf/sample-file :file1)
+                         (tho/add-frame :main-root :x 0 :y 0 :width 100 :height 100)
+                         (tho/add-rect :main-child :parent-label :main-root :x 10 :y 10
+                                       :width 10 :height 10)
+                         (thc/make-component :component1 :main-root)
+                         (thc/instantiate-component :component1 :copy-root
+                                                    :children-labels [:copy-child]))
+
+        ;; ==== Action
+        updated-file (ths/update-shape file :main-root :fixed-scroll true)
+        sync-changes (sync-file-changes updated-file)
+        file'        (thf/apply-changes updated-file sync-changes)]
+
+    ;; ==== Check
+    (t/is (contains? (constraints-attrs sync-changes) :fixed-scroll))
+    (t/is (true? (:fixed-scroll (ths/get-shape file' :copy-root))))))
