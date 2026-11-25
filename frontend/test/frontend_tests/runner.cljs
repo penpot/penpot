@@ -124,6 +124,7 @@
    [frontend-tests.plugins.wait-for-save-test]
    [frontend-tests.render-dimensions-test]
    [frontend-tests.render-wasm.call-test]
+   [frontend-tests.render-wasm.font-holds-test]
    [frontend-tests.render-wasm.fonts-test]
    [frontend-tests.render-wasm.process-objects-test]
    [frontend-tests.render-wasm.serialization-test]
@@ -360,6 +361,7 @@
    'frontend-tests.plugins.value-objects-test
    'frontend-tests.plugins.wait-for-save-test
    'frontend-tests.render-wasm.call-test
+   'frontend-tests.render-wasm.font-holds-test
    'frontend-tests.render-wasm.fonts-test
    'frontend-tests.render-wasm.process-objects-test
    'frontend-tests.render-wasm.serialization-test
