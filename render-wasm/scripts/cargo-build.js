@@ -1,14 +1,14 @@
 // Usage: cargo build --message-format=json-render-diagnostics ... |
-//        node scripts/cargo-build.cjs <build-info.json> <root Cargo.toml>
-const fs = require("node:fs");
-const path = require("node:path");
-const readline = require("node:readline");
+//        node scripts/cargo-build.js <build-info.json> <root Cargo.toml>
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
 
 async function main() {
   const [infoFile, manifestFile] = process.argv.slice(2);
   if (!infoFile || !manifestFile) {
     throw new Error(
-      "Usage: cargo-build.cjs <build-info.json> <root Cargo.toml>",
+      "Usage: cargo-build.js <build-info.json> <root Cargo.toml>",
     );
   }
   const manifest = path.resolve(manifestFile);

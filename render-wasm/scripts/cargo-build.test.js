@@ -1,12 +1,12 @@
-const assert = require("node:assert/strict");
-const { spawn, spawnSync } = require("node:child_process");
-const { once } = require("node:events");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { test } = require("node:test");
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
 
-const helper = path.join(__dirname, "cargo-build.cjs");
+const helper = path.join(import.meta.dirname, "cargo-build.js");
 const finished = { reason: "build-finished", success: true };
 
 function fixture(t) {
@@ -213,7 +213,7 @@ test("captures exported setup values after sourcing the actual build environment
       "-c",
       'source "$1" frontend --offline; export EMSDK_NODE="/setup/node"; CFLAGS="not exported"; shift; exec "$@"',
       "cargo-build-test",
-      path.resolve(__dirname, "..", "_build_env"),
+      path.resolve(import.meta.dirname, "..", "_build_env"),
       process.execPath,
       helper,
       f.info,
@@ -502,10 +502,10 @@ function runSetup(t, prepared) {
       "-c",
       'source "$1" frontend; setup',
       "setup-test",
-      path.resolve(__dirname, "..", "_build_env"),
+      path.resolve(import.meta.dirname, "..", "_build_env"),
     ],
     {
-      cwd: path.resolve(__dirname, ".."),
+      cwd: path.resolve(import.meta.dirname, ".."),
       env,
       encoding: "utf8",
     },

@@ -177,7 +177,7 @@ function build {
     (
         set -o pipefail;
         cargo build --message-format=json-render-diagnostics "${CARGO_ARGS[@]}" \
-            | node ./scripts/cargo-build.cjs "$RENDER_WASM_BUILD_INFO" "$PWD/Cargo.toml";
+            | node ./scripts/cargo-build.js "$RENDER_WASM_BUILD_INFO" "$PWD/Cargo.toml";
     )
 }
 

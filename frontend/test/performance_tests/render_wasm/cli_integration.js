@@ -23,21 +23,21 @@
 //   pnpm run build:renderer-benchmarks:runner
 //   pnpm run build:renderer-benchmarks:tests
 //   RENDER_WASM_RUNNER_BOOT=target/performance/render-wasm/runner.cjs \
-//     node --test test/performance_tests/render_wasm/cli_integration.cjs
+//     node --test test/performance_tests/render_wasm/cli_integration.js
 //
 // The normal unit test build does not build this CLI.
 
-const assert = require("node:assert/strict");
-const { execFile, spawn, spawnSync } = require("node:child_process");
-const { once } = require("node:events");
-const { setTimeout: pause } = require("node:timers/promises");
-const { randomUUID } = require("node:crypto");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { before, test } = require("node:test");
-const { pathToFileURL } = require("node:url");
-const { promisify } = require("node:util");
+import assert from "node:assert/strict";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as pause } from "node:timers/promises";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { before, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 const testOptions = { timeout: 60000 };
