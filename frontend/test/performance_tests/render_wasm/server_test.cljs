@@ -31,7 +31,7 @@
                (reset! temporary-root root)
                (write-file (path/join dir "index.html") "<!doctype html><title>selected</title>")
                (write-file (path/join dir "browser" "browser.js") "export const selected = true;")
-               (write-file (path/join dir "cases.cjs") "module.exports = {};")
+               (write-file (path/join dir "cases.js") "export default {};")
                (write-file (path/join dir "renderer" "render-wasm.wasm")
                            (js/Buffer.from (to-array wasm-bytes)))
                (write-file (path/join root "selected-outside" "secret.txt") "private sibling")
@@ -81,7 +81,7 @@
       (t/is (re-matches #"http://127\.0\.0\.1:[0-9]+" (:base-url host)))
       (let [index   (await (request host "/?unused=query" "GET"))
             browser (await (request host "/browser/browser.js" "GET"))
-            cjs     (await (request host "/cases.cjs" "GET"))
+            cjs     (await (request host "/cases.js" "GET"))
             wasm    (await (request host "/renderer/render-wasm.wasm" "GET"))
             head    (await (request host "/renderer/render-wasm.wasm" "HEAD"))]
         (t/is (= 200 (:status index)))
