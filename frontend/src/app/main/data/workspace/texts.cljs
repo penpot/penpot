@@ -10,15 +10,19 @@
    [app.common.attrs :as attrs]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.exceptions :as ex]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.math :as mth]
+   [app.common.render-wasm.api.select :as wselect]
+   [app.common.transit :as t]
    [app.common.types.fills :as types.fills]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.shape.text :as cts]
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
@@ -42,8 +46,10 @@
    [app.render-wasm.api :as wasm.api]
    [app.render-wasm.api.fonts :as wasm.fonts]
    [app.render-wasm.text-editor :as wasm.text-editor]
+   [app.render-wasm.text-paste :as text-paste]
    [app.util.clipboard :as clipboard]
    [app.util.text-editor :as ted]
+   [app.util.text.clipboard :as text-clipboard]
    [app.util.text.content :as tc]
    [app.util.text.content.styles :as styles]
    [app.util.timers :as ts]
@@ -90,7 +96,10 @@
   (ptk/reify ::initialize-text-reflow
     ptk/WatchEvent
     (watch [_ _ stream]
-      (let [stopper      (rx/filter (ptk/type? ::finalize-text-reflow) stream)
+      (let [;; A workspace reload starts a new one, which replaces this one
+            stopper      (rx/filter #(or (ptk/type? ::finalize-text-reflow %)
+                                         (ptk/type? ::initialize-text-reflow %))
+                                    stream)
             page-stopper (rx/filter page-finalize? stream)]
         (->> stream
              (rx/filter (ptk/type? :text/reflow))
@@ -291,6 +300,16 @@
             (update :workspace-editor-state dissoc id)
             (update :workspace-new-text-shapes disj id))))))
 
+(defn editor-shape-content
+  "The `:content` of the text `shape` after editing it with the legacy
+  editor: the `exported` editor content with the root attrs of the
+  shape. The editor keeps paragraph data as it was set, nil values
+  included, so the result goes through `ensure-valid-text-content` like
+  the other commit paths."
+  [exported shape]
+  (ensure-valid-text-content
+   (d/merge exported (dissoc (:content shape) :children))))
+
 (defn finalize-editor-state
   [id update-name?]
   (ptk/reify ::finalize-editor-state
@@ -307,8 +326,7 @@
               new-shape?   (contains? (:workspace-new-text-shapes state) id)]
           (if (ted/content-has-text? content)
             (if (features/active-feature? state "render-wasm/v1")
-              (let [content  (d/merge (ted/export-content content)
-                                      (dissoc (:content shape) :children))
+              (let [content  (editor-shape-content (ted/export-content content) shape)
                     new-size (dwwt/get-wasm-text-new-size shape content)]
                 (rx/merge
                  (rx/of (update-editor-state shape nil))
@@ -328,8 +346,7 @@
                               (ctm/change-size shape (:width new-size) (:height new-size))))))
                      {:undo-group (when new-shape? id)})))))
 
-              (let [content (d/merge (ted/export-content content)
-                                     (dissoc (:content shape) :children))
+              (let [content   (editor-shape-content (ted/export-content content) shape)
                     modifiers (get-in state [:workspace-text-modifier id])]
                 (rx/merge
                  (rx/of (update-editor-state shape nil))
@@ -443,6 +460,30 @@
         result (if (empty? result) txt/default-text-attrs result)]
     result))
 
+(defn- v2-editor-live?
+  "False for a missing or disposed v2 editor. A component can still hold
+  the instance for one render after closing the editor disposed it, and
+  reading its style then throws."
+  [editor]
+  (and (some? editor)
+       (try
+         (.-currentStyle ^js editor)
+         true
+         (catch :default _ false))))
+
+(defn- styled-runs
+  "The text runs of `content` with their styles, without node ids or the
+  style keys set to nil."
+  [content]
+  (mapv (fn [[style text]] [(d/without-nils style) text])
+        (txt/content->text+styles content)))
+
+(defn same-styled-text?
+  "True when text contents `a` and `b` hold the same text with the same
+  styles."
+  [a b]
+  (= (styled-runs a) (styled-runs b)))
+
 (defn v2-current-text-values
   [{:keys [editor-instance attrs]}]
   (let [result (-> (.-currentStyle editor-instance)
@@ -462,7 +503,7 @@
   [{:keys [editor-styles editor-state editor-instance attrs shape] :as options}]
   (cond
     (some? editor-styles) (v3-current-text-values options)
-    (some? editor-instance) (v2-current-text-values options)
+    (v2-editor-live? editor-instance) (v2-current-text-values options)
     (some? editor-state) (v1-current-paragraph-values options)
     :else (shape-current-values shape txt/is-paragraph-node? attrs)))
 
@@ -479,7 +520,7 @@
   [{:keys [editor-styles editor-state editor-instance attrs shape] :as options}]
   (cond
     (some? editor-styles) (v3-current-text-values options)
-    (some? editor-instance) (v2-current-text-values options)
+    (v2-editor-live? editor-instance) (v2-current-text-values options)
     (some? editor-state) (v1-current-text-values options)
     :else (shape-current-values shape txt/is-text-node? attrs)))
 
@@ -818,50 +859,83 @@
 
                     shape))]
 
-          (let [ids (into #{} (filter changed-text?) (keys props))]
-            (rx/of (dwu/start-undo-transaction undo-id)
-                   (dwsh/update-shapes ids update-fn {:with-objects? true
-                                                      :reg-objects? true
-                                                      :stack-undo? true
-                                                      :ignore-touched true})
-                   (ptk/data-event :layout/update {:ids ids})
-                   (dwu/commit-undo-transaction undo-id))))))))
+          (let [changed-ids (into #{} (filter changed-text?) (keys props))
+                ;; Automatic size heals record no undo step, their parents'
+                ;; reflow included, and do not sync to component copies.
+                heal-ids    (into #{}
+                                  (filter (or (::resize-text-no-undo-ids state) #{}))
+                                  changed-ids)
+                ids         (into #{} (remove heal-ids) changed-ids)
+                opts        {:with-objects? true
+                             :reg-objects? true
+                             :stack-undo? true
+                             :ignore-touched true}]
+            (rx/concat
+             (rx/of (dwu/start-undo-transaction undo-id)
+                    (dwsh/update-shapes ids update-fn opts))
+             (if (seq heal-ids)
+               (rx/of (dwsh/update-shapes heal-ids update-fn
+                                          (assoc opts
+                                                 :save-undo? false
+                                                 :skip-component-sync? true)))
+               (rx/empty))
+             (rx/of (ptk/data-event :layout/update {:ids ids}))
+             (if (seq heal-ids)
+               (rx/of (ptk/data-event :layout/update {:ids heal-ids
+                                                      :save-undo? false
+                                                      :skip-component-sync? true}))
+               (rx/empty))
+             (rx/of (dwu/commit-undo-transaction undo-id)))))))))
+
+(defn- track-no-undo-id
+  "Keep `id` in the no-undo set at `key` when `opts` ask for no undo step,
+  drop it otherwise (the latest request for a shape wins)."
+  [state key id opts]
+  (if (false? (:save-undo? opts))
+    (update state key (fnil conj #{}) id)
+    (update state key disj id)))
 
 (defn resize-text
-  [id new-width new-height]
+  "Resize an auto-grow text to its measured size. The requests are batched
+  and committed together; `opts` with `:save-undo? false` commit this one
+  without an undo step."
+  ([id new-width new-height]
+   (resize-text id new-width new-height nil))
+  ([id new-width new-height opts]
+   (let [cur-event   (js/Symbol)
+         reflow-task (wrf/task :text-resize [id])]
+     (ptk/reify ::resize-text
+       ptk/UpdateEvent
+       (update [_ state]
+         (-> state
+             (update ::resize-text-debounce-props (fnil assoc {}) id [new-width new-height])
+             (update ::resize-text-reflow-tasks (fnil conj []) reflow-task)
+             (track-no-undo-id ::resize-text-no-undo-ids id opts)
+             (cond-> (nil? (::resize-text-debounce-event state))
+               (assoc ::resize-text-debounce-event cur-event))))
 
-  (let [cur-event   (js/Symbol)
-        reflow-task (wrf/task :text-resize [id])]
-    (ptk/reify ::resize-text
-      ptk/UpdateEvent
-      (update [_ state]
-        (-> state
-            (update ::resize-text-debounce-props (fnil assoc {}) id [new-width new-height])
-            (update ::resize-text-reflow-tasks (fnil conj []) reflow-task)
-            (cond-> (nil? (::resize-text-debounce-event state))
-              (assoc ::resize-text-debounce-event cur-event))))
-
-      ptk/WatchEvent
-      (watch [_ state stream]
-        (wrf/start! reflow-task)
-        (if (= (::resize-text-debounce-event state) cur-event)
-          (let [stopper (->> stream (rx/filter (ptk/type? ::dw/finalize-workspace)))]
-            (rx/concat
-             (rx/merge
-              (->> stream
-                   (rx/filter (ptk/type? ::resize-text))
-                   (rx/debounce 50)
-                   (rx/take 1)
-                   (rx/map #(commit-resize-text))
-                   (rx/take-until stopper))
-              (rx/of (resize-text id new-width new-height)))
-             (rx/of (fn [state]
-                      (wrf/finish-tasks! (::resize-text-reflow-tasks state))
-                      (dissoc state
-                              ::resize-text-debounce-props
-                              ::resize-text-reflow-tasks
-                              ::resize-text-debounce-event)))))
-          (rx/empty))))))
+       ptk/WatchEvent
+       (watch [_ state stream]
+         (wrf/start! reflow-task)
+         (if (= (::resize-text-debounce-event state) cur-event)
+           (let [stopper (->> stream (rx/filter (ptk/type? ::dw/finalize-workspace)))]
+             (rx/concat
+              (rx/merge
+               (->> stream
+                    (rx/filter (ptk/type? ::resize-text))
+                    (rx/debounce 50)
+                    (rx/take 1)
+                    (rx/map #(commit-resize-text))
+                    (rx/take-until stopper))
+               (rx/of (resize-text id new-width new-height opts)))
+              (rx/of (fn [state]
+                       (wrf/finish-tasks! (::resize-text-reflow-tasks state))
+                       (dissoc state
+                               ::resize-text-debounce-props
+                               ::resize-text-reflow-tasks
+                               ::resize-text-no-undo-ids
+                               ::resize-text-debounce-event)))))
+           (rx/empty)))))))
 
 (defn save-default-font
   [data]
@@ -1006,51 +1080,68 @@
 
     ptk/WatchEvent
     (watch [_ state _]
-      (let [position-data (::update-position-data state)]
-        (rx/of (dwsh/update-shapes
-                (keys position-data)
-                (fn [shape]
-                  (-> shape
-                      (assoc :position-data (get position-data (:id shape)))))
-                {:stack-undo? true :reg-objects? false}))))))
+      (let [position-data (::update-position-data state)
+            ;; Automatic size heals record no undo step and do not sync to
+            ;; component copies.
+            no-undo-ids   (or (::update-position-data-no-undo-ids state) #{})
+            update-fn     (fn [shape]
+                            (-> shape
+                                (assoc :position-data (get position-data (:id shape)))))
+            opts          {:stack-undo? true :reg-objects? false}
+            ids           (into [] (remove no-undo-ids) (keys position-data))
+            heal-ids      (into [] (filter no-undo-ids) (keys position-data))]
+        (rx/concat
+         (rx/of (dwsh/update-shapes ids update-fn opts))
+         (if (seq heal-ids)
+           (rx/of (dwsh/update-shapes heal-ids update-fn
+                                      (assoc opts
+                                             :save-undo? false
+                                             :skip-component-sync? true)))
+           (rx/empty)))))))
 
 (defn update-position-data
-  [id position-data]
+  "Store the measured position-data of a text. The requests are batched and
+  committed together; `opts` with `:save-undo? false` commit this one
+  without an undo step."
+  ([id position-data]
+   (update-position-data id position-data nil))
+  ([id position-data opts]
+   (let [cur-event   (js/Symbol)
+         reflow-task (wrf/task :text-position [id])]
+     (ptk/reify ::update-position-data
+       ptk/UpdateEvent
+       (update [_ state]
+         (let [state (assoc-in state [:workspace-text-modifier id :position-data] position-data)]
+           (-> state
+               (update ::update-position-data-reflow-tasks (fnil conj []) reflow-task)
+               (track-no-undo-id ::update-position-data-no-undo-ids id opts)
+               (cond-> (nil? (::update-position-data-debounce state))
+                 (assoc ::update-position-data-debounce cur-event))
+               (cond-> (some? (::update-position-data-debounce state))
+                 (assoc-in [::update-position-data id] position-data)))))
 
-  (let [cur-event   (js/Symbol)
-        reflow-task (wrf/task :text-position [id])]
-    (ptk/reify ::update-position-data
-      ptk/UpdateEvent
-      (update [_ state]
-        (let [state (assoc-in state [:workspace-text-modifier id :position-data] position-data)]
-          (-> state
-              (update ::update-position-data-reflow-tasks (fnil conj []) reflow-task)
-              (cond-> (nil? (::update-position-data-debounce state))
-                (assoc ::update-position-data-debounce cur-event))
-              (cond-> (some? (::update-position-data-debounce state))
-                (assoc-in [::update-position-data id] position-data)))))
-
-      ptk/WatchEvent
-      (watch [_ state stream]
-        (wrf/start! reflow-task)
-        (if (= (::update-position-data-debounce state) cur-event)
-          (let [stopper (text-work-stopper stream)]
-            (rx/concat
-             (rx/merge
-              (->> stream
-                   (rx/filter (ptk/type? ::update-position-data))
-                   (rx/debounce 50)
-                   (rx/take 1)
-                   (rx/map #(commit-position-data))
-                   (rx/take-until stopper))
-              (rx/of (update-position-data id position-data)))
-             (rx/of (fn [state]
-                      (wrf/finish-tasks! (::update-position-data-reflow-tasks state))
-                      (dissoc state
-                              ::update-position-data-debounce
-                              ::update-position-data
-                              ::update-position-data-reflow-tasks)))))
-          (rx/empty))))))
+       ptk/WatchEvent
+       (watch [_ state stream]
+         (wrf/start! reflow-task)
+         (if (= (::update-position-data-debounce state) cur-event)
+           (let [stopper (text-work-stopper stream)]
+             (rx/concat
+              (rx/merge
+               (->> stream
+                    (rx/filter (ptk/type? ::update-position-data))
+                    (rx/debounce 50)
+                    (rx/take 1)
+                    (rx/map #(commit-position-data))
+                    (rx/take-until stopper))
+               (rx/of (update-position-data id position-data opts)))
+              (rx/of (fn [state]
+                       (wrf/finish-tasks! (::update-position-data-reflow-tasks state))
+                       (dissoc state
+                               ::update-position-data-debounce
+                               ::update-position-data
+                               ::update-position-data-no-undo-ids
+                               ::update-position-data-reflow-tasks)))))
+           (rx/empty)))))))
 
 (defn update-attrs
   [id attrs]
@@ -1181,14 +1272,19 @@
    (assert (or (nil? ids) (and (set? ids) (every? uuid? ids))))
    (ptk/reify ::apply-typography
      ptk/WatchEvent
-     (watch [_ state _]
+     (watch [_ state stream]
        (let [editor-state (:workspace-editor-state state)
+             objects      (dsh/lookup-page-objects state)
              ids          (d/nilv ids (dsh/lookup-selected state))
              attrs        (-> typography
                               (assoc :typography-ref-file file-id)
                               (assoc :typography-ref-id (:id typography))
                               (dissoc :id :name))
-             undo-id (js/Symbol)]
+             auto-ids     (into []
+                                (comp (mapcat #(resolve-text-ids objects %))
+                                      (remove #(= :fixed (:grow-type (get objects %)))))
+                                ids)
+             undo-id      (js/Symbol)]
 
          (rx/concat
           (rx/of (dwu/start-undo-transaction undo-id))
@@ -1196,6 +1292,9 @@
                (rx/map (fn [id]
                          (let [editor (get editor-state id)]
                            (update-text-attrs {:id id :editor editor :attrs attrs})))))
+          ;; WASM does not re-measure on its own; the new font may still be loading.
+          (when (features/active-feature? state "render-wasm/v1")
+            (await-font-resize stream auto-ids))
           (rx/of (dwu/commit-undo-transaction undo-id))))))))
 
 (defn generate-typography-name
@@ -1258,13 +1357,16 @@
 
 (defn- add-geometry-undo-to-commit
   "Adds geometry undo/redo to a commit so undo restores both content and geometry.
-  old-geom and final-geom are maps with :selrect :points and optionally :width :height."
+  old-geom and final-geom are maps with :selrect :points and optionally :width :height.
+  Uses :ignore-touched so auto-grow size from content edit is not a geometry override
+  on component copies (mirrors commit-resize-text)."
   [base objects id old-geom final-geom attrs]
   (let [objects-with-old (update objects id #(merge % old-geom))
         final-shape-fn   (fn [shape] (merge shape final-geom))]
     (-> base
         (pcb/with-objects objects-with-old)
-        (pcb/update-shapes [id] final-shape-fn {:attrs attrs}))))
+        (pcb/update-shapes [id] final-shape-fn {:attrs attrs
+                                                :ignore-touched true}))))
 
 (defn- build-finalize-commit-changes
   "Builds the commit changes for text finalization (content + geometry undo).
@@ -1313,7 +1415,15 @@
     (ptk/reify ::v2-update-text-shape-content
       ptk/WatchEvent
       (watch [it state _]
-        (if (features/active-feature? state "render-wasm/v1")
+        (cond
+          ;; The shape is gone (e.g. a rollback): only forget the edit session
+          (not (contains? (dsh/lookup-page-objects state) id))
+          (rx/of (fn [state]
+                   (-> state
+                       (update :workspace-new-text-shapes disj id)
+                       (update :workspace-text-session-geom (fnil dissoc {}) id))))
+
+          (features/active-feature? state "render-wasm/v1")
           (let [;; v3 editor always passes :finalize? from keyword opts; when absent
                 ;; that binds nil and :or defaults do not apply — coerce so undo flags
                 ;; stay strict booleans for changes-builder schema validation.
@@ -1395,7 +1505,9 @@
               ;; Push the auto-grow geometry to WASM/app state; the commit persists it via `resize-geom`.
               ;; Skipped for a no-op finalize: applying it would record an undo transaction.
               (when (and (some? resize-modifiers) (not finalize-no-op?))
-                (dwm/apply-wasm-modifiers resize-modifiers {:undo-group (when new-shape? id)})))
+                (dwm/apply-wasm-modifiers resize-modifiers
+                                          {:undo-group (when new-shape? id)
+                                           :ignore-touched true})))
 
              (when finalize?
                (rx/concat
@@ -1437,6 +1549,7 @@
                               (update :workspace-new-text-shapes disj id)
                               (update :workspace-text-session-geom (fnil dissoc {}) id)))))))))
 
+          :else
           (let [modifiers    (get-in state [:workspace-text-modifier id])
                 new-shape?   (contains? (:workspace-new-text-shapes state) id)]
             (rx/of
@@ -1452,6 +1565,17 @@
                                          (cond-> (or (some? width) (some? height))
                                            (gsh/transform-shape (ctm/change-size shape width height))))))
                                  {:undo-group (when new-shape? id)}))))))))
+
+(defn- editor-content-update
+  "Event saving `content` from the WASM editor, renaming the shape after its text."
+  [shape-id content & {:keys [finalize?]}]
+  (let [text (txt/content->text content)
+        name (when (not= text "")
+               (txt/generate-shape-name text))]
+    (v2-update-text-shape-content shape-id content
+                                  :update-name? true
+                                  :name name
+                                  :finalize? finalize?)))
 
 (defn- layout-item
   "The ancestor of `shape` (or `shape` itself) that is a direct child of its board."
@@ -1504,13 +1628,7 @@
   "Commits `content` from the WASM editor to the text `shape-id` and, while
   editing, previews its new size in the layout."
   [shape-id content & {:keys [finalize?]}]
-  (let [text         (txt/content->text content)
-        name         (when (not= text "")
-                       (txt/generate-shape-name text))
-        update-event (v2-update-text-shape-content shape-id content
-                                                   :update-name? true
-                                                   :name name
-                                                   :finalize? finalize?)]
+  (let [update-event (editor-content-update shape-id content :finalize? finalize?)]
     (if finalize?
       update-event
       (ptk/reify ::v3-update-editor-content
@@ -1526,6 +1644,17 @@
   (when-let [{:keys [shape-id content]} (wasm.text-editor/text-editor-sync-content)]
     (v3-update-editor-content shape-id content :finalize? finalize?)))
 
+(defn v3-apply-pending-caret-styles
+  "Event saving an insertion made at `before` that consumed the pending caret style:
+   the inserted text gets that style as its own span. Nil when nothing changed."
+  [shape-id before]
+  (let [range (wasm.text-editor/typed-range before (wasm.text-editor/caret-position))]
+    ;; Sync first so the cached content stays index-aligned with WASM.
+    (wasm.text-editor/text-editor-sync-content)
+    (if-let [{:keys [content]} (wasm.api/apply-pending-caret-styles! shape-id range)]
+      (v3-update-editor-content shape-id content)
+      (v3-sync-editor-content))))
+
 (defn- sync-editor-content-stream
   "Stream of the sync event for `reason`, after asking WASM to repaint."
   [reason]
@@ -1535,19 +1664,27 @@
       (rx/of event)
       (rx/empty))))
 
-(defn- editor-selected-text
-  "Plain text of the current WASM editor selection, or nil when there is none."
-  []
+(defn editor-selection-clipboard-data
+  "Clipboard items for the WASM editor selection, or nil when nothing is selected.
+  The HTML also carries the styled content for pasting it in Penpot."
+  [state]
   (when (and (wasm.text-editor/text-editor-has-focus?)
              (wasm.text-editor/text-editor-has-selection?))
     (let [text (wasm.text-editor/text-editor-export-selection)]
-      (when (seq text) text))))
-
-(defn- write-selection-to-clipboard
-  "Write `text` as plain text and HTML; Windows apps often prefer CF_HTML."
-  [text]
-  (clipboard/to-clipboard-multi {"text/plain" text
-                                 "text/html"  (clipboard/plain-text->html text)}))
+      (when (seq text)
+        (let [shape-id (wasm.text-editor/text-editor-get-active-shape-id)
+              content  (when (features/active-feature? state "text-editor-wasm/v1-html-paste")
+                         (wasm.text-editor/selection-content shape-id))
+              geometry (when (some? content)
+                         (wasm.text-editor/content-geometry shape-id content
+                                                            (wasm.text-editor/selection-start)))
+              payload  (when (some? content)
+                         (text-clipboard/payload->html content
+                                                       (:current-file-id state)
+                                                       (:current-team-id state)
+                                                       geometry))]
+          {"text/plain" text
+           "text/html"  (clipboard/plain-text->html text payload)})))))
 
 (defn- on-clipboard-error
   [cause]
@@ -1565,9 +1702,9 @@
   []
   (ptk/reify ::v3-copy-selection
     ptk/WatchEvent
-    (watch [_ _ _]
-      (if-let [text (editor-selected-text)]
-        (->> (rx/from (write-selection-to-clipboard text))
+    (watch [_ state _]
+      (if-let [data (editor-selection-clipboard-data state)]
+        (->> (rx/from (clipboard/to-clipboard-multi data))
              (rx/ignore)
              (rx/catch on-clipboard-error))
         (rx/empty)))))
@@ -1577,9 +1714,9 @@
   []
   (ptk/reify ::v3-cut-selection
     ptk/WatchEvent
-    (watch [_ _ _]
-      (if-let [text (editor-selected-text)]
-        (->> (rx/from (write-selection-to-clipboard text))
+    (watch [_ state _]
+      (if-let [data (editor-selection-clipboard-data state)]
+        (->> (rx/from (clipboard/to-clipboard-multi data))
              (rx/mapcat (fn [_]
                           ;; Delete only once the text is safely on the clipboard,
                           ;; so a refused clipboard cannot lose the selection.
@@ -1588,23 +1725,210 @@
              (rx/catch on-clipboard-error))
         (rx/empty)))))
 
+(defn payload-content
+  "The content of a Penpot text `payload` without what the current file cannot reach.
+   A payload without team counts as coming from the current team."
+  [state {:keys [content file-id team-id]}]
+  (let [current-file-id (:current-file-id state)]
+    (text-clipboard/clean-content
+     content
+     {:valid-file-ids (conj (set (keys (dsh/lookup-libraries state))) current-file-id)
+      :same-file?     (= file-id current-file-id)
+      :same-team?     (or (nil? team-id) (= team-id (:current-team-id state)))})))
+
+(defn- decode-copied-shapes
+  "The copied shapes data in clipboard `text`, or nil when it holds something else."
+  [text]
+  (when (str/starts-with? (str/trim (or text "")) "{")
+    (let [data (ex/ignoring (t/decode-str text))]
+      (when (and (map? data)
+                 (= :copied-shapes (:type data))
+                 (map? (:objects data))
+                 (set? (:selected data)))
+        data))))
+
+(defn copied-text-geometry
+  "The geometry (see `text-editor/content-geometry`) of each selected text in
+   `objects` with gradient or image spans, by id, for a shape copy; nil when none."
+  [state objects selected]
+  (when (features/active-feature? state "text-editor-wasm/v1-html-paste")
+    (not-empty
+     (into {}
+           (keep (fn [id]
+                   (let [{:keys [content] :as shape} (get objects id)]
+                     (when (cfh/text-shape? shape)
+                       (some->> (wasm.text-editor/content-geometry id content {:para 0 :offset 0})
+                                (vector id))))))
+           selected))))
+
+(defn- text-origins
+  "The span origins of `text` in `text-geometry`, nil for each span without one."
+  [text-geometry {:keys [id content]}]
+  (or (get-in text-geometry [id :origins])
+      (mapv #(mapv (constantly nil) (:children %))
+            (-> content :children first :children))))
+
+(defn- pasteable-text?
+  "True when a copied text shape, which other apps or plugins may have written, can
+   be pasted into the text editor."
+  [{:keys [x y content]}]
+  (and (number? x) (number? y) (cts/valid-content? content)))
+
+(defn- copied-shapes->payload
+  "A text payload joining the content of the copied text shapes, top to bottom and
+   left to right; nil when none of the copied shapes is a text or it is not valid."
+  [{:keys [objects selected file-id team-id text-geometry]}]
+  (let [texts (->> selected
+                   (keep #(get objects %))
+                   (filter cfh/text-shape?))]
+    (when (and (seq texts) (every? pasteable-text? texts))
+      (let [texts   (sort-by (juxt :y :x) texts)
+            payload (cond-> {:file-id file-id
+                             :team-id team-id
+                             :content (assoc-in (:content (first texts))
+                                                [:children 0 :children]
+                                                (into [] (mapcat #(-> % :content :children first :children)) texts))}
+                      (some? text-geometry)
+                      (assoc :geometry {:origins (into [] (mapcat (partial text-origins text-geometry)) texts)}))]
+        (when (text-clipboard/valid-payload? payload)
+          payload)))))
+
+(defn- penpot-paste
+  [state payload]
+  (let [content (payload-content state payload)]
+    {:penpot?  true
+     :content  content
+     :geometry (:geometry payload)
+     :fragment (text-paste/content->fragment content)}))
+
+(defn- clipboard->paste
+  "What to paste for clipboard `html` and `text`, or nil: text and text shapes copied
+   in Penpot keep their styles; any other text takes the caret style."
+  [state html text]
+  (let [html-paste? (features/active-feature? state "text-editor-wasm/v1-html-paste")
+        payload     (when html-paste? (text-clipboard/html->payload html))
+        shapes      (when (and html-paste? (nil? payload)) (decode-copied-shapes text))]
+    (cond
+      (some? payload)
+      (penpot-paste state payload)
+
+      (some? shapes)
+      (some->> (copied-shapes->payload shapes) (penpot-paste state))
+
+      :else
+      (when-let [fragment (or (when (and html-paste? (< 0 (count html) text-clipboard/max-paste-html-length))
+                                (some-> (text-clipboard/html->fragment html)
+                                        (text-clipboard/without-overrides)))
+                              (text-clipboard/text->fragment text))]
+        {:penpot? false
+         :fragment fragment}))))
+
+(defn- target-geometry
+  "Where the gradient and image spans of `pasted`, inserted at `start`, begin in `shape`
+   with `content`, laid over the box it gets once resized to its text; nil when none."
+  [{:keys [id grow-type]} content pasted start]
+  (when-let [geometry (wasm.text-editor/content-geometry id pasted start)]
+    (if (= :fixed grow-type)
+      geometry
+      ;; Auto-sized boxes only fit their text when resized (for the editor, when it
+      ;; closes), which drops the vertical-align offset in the measured origins.
+      (let [{:keys [width height]} (wasm.api/get-text-dimensions id)
+            fit (fn [{:keys [box] :as origin}]
+                  (let [offset (case (some-> (:vertical-align content) name)
+                                 "center" (/ (- (:height box) height) 2)
+                                 "bottom" (- (:height box) height)
+                                 0)]
+                    (-> origin
+                        (update :y - offset)
+                        (assoc :box {:width  (if (= :auto-width grow-type) width (:width box))
+                                     :height height}))))]
+        (update geometry :origins (partial mapv (partial mapv #(some-> % fit))))))))
+
+(defn- move-pasted-fills
+  "`content`, the shape's after restyling the paste, with the pasted gradients and
+   images keeping their place on their spans. Pushes the result to WASM."
+  [shape content {:keys [geometry] :as paste} start]
+  (let [pasted (:content paste)
+        target (when (some? geometry) (target-geometry shape content pasted start))]
+    (if (some? target)
+      (let [content (text-paste/move-span-fills content pasted start geometry target)]
+        (wasm.api/set-shape-text-content (:id shape) content)
+        content)
+      content)))
+
+(defn move-new-text-fills
+  "Event moving the gradients and images of `payload`, just pasted on the canvas as the
+   text `id`, so they keep their place on their spans."
+  [id {:keys [geometry]}]
+  (ptk/reify ::move-new-text-fills
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [{:keys [content] :as shape} (dsh/lookup-shape state id)
+            start  {:para 0 :offset 0}
+            target (when (and (some? shape) (some? geometry) (wasm.api/initialized?))
+                     (wselect/use-shape id)
+                     (wasm.api/set-shape-text-content id content)
+                     (target-geometry shape content content start))]
+        (if (some? target)
+          (rx/of (dwsh/update-shapes
+                  [id]
+                  #(update % :content text-paste/move-span-fills content start geometry target)
+                  {:attrs #{:content}}))
+          (rx/empty))))))
+
+(defn- insert-fragment
+  "Insert the text of `fragment` at the caret and restyle it: with its own styles
+   or overrides, else with the pending caret style. Returns the event saving it."
+  [state {:keys [fragment penpot?] :as paste}]
+  (let [shape-id (wasm.text-editor/text-editor-get-active-shape-id)
+        start    (wasm.text-editor/selection-start)
+        styled?  (or penpot? (text-paste/styled? fragment))
+        pending? (some? (wasm.text-editor/get-pending-caret-styles shape-id))]
+    (when styled?
+      (wasm.text-editor/clear-pending-caret-styles!))
+    (wasm.text-editor/text-editor-insert-text (text-paste/fragment->text fragment))
+    (cond
+      (nil? start)
+      (v3-sync-editor-content)
+
+      styled?
+      (do
+        ;; Sync first so the cached content stays index-aligned with WASM.
+        (wasm.text-editor/text-editor-sync-content)
+        (if-let [{:keys [content]} (wasm.api/apply-paste-styles shape-id fragment start penpot?)]
+          (let [shape (dsh/lookup-shape state shape-id)]
+            (v3-update-editor-content shape-id (move-pasted-fills shape content paste start)))
+          (v3-sync-editor-content)))
+
+      pending?
+      (v3-apply-pending-caret-styles shape-id start)
+
+      :else
+      (v3-sync-editor-content))))
+
+(defn v3-paste
+  "Paste clipboard `html` and `text` at the caret, replacing the selection."
+  [html text]
+  (ptk/reify ::v3-paste
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if-let [paste (when (wasm.text-editor/text-editor-has-focus?)
+                       (clipboard->paste state html text))]
+        (let [event (insert-fragment state paste)]
+          (wasm.api/request-render-preserving-target "text-paste")
+          (if (some? event) (rx/of event) (rx/empty)))
+        (rx/empty)))))
+
 (defn v3-paste-text
-  "Insert the system clipboard text at the caret, replacing the selection."
+  "Paste the system clipboard at the caret, replacing the selection."
   []
   (ptk/reify ::v3-paste-text
     ptk/WatchEvent
     (watch [_ _ _]
       (if-not (wasm.text-editor/text-editor-has-focus?)
         (rx/empty)
-        (->> (rx/from (clipboard/read-text))
-             (rx/mapcat (fn [text]
-                          (if (seq text)
-                            (do
-                              ;; Pasted text keeps the surrounding style.
-                              (wasm.text-editor/clear-pending-caret-styles!)
-                              (wasm.text-editor/text-editor-insert-text text)
-                              (sync-editor-content-stream "text-paste"))
-                            (rx/empty))))
+        (->> (rx/from (clipboard/read-html-and-text))
+             (rx/map (fn [{:keys [html text]}] (v3-paste html text)))
              (rx/catch on-clipboard-error))))))
 
 (defn v3-select-all

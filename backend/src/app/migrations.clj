@@ -507,6 +507,9 @@
    {:name "0154-add-upload-session-chunk-table"
     :fn (mg/resource "app/migrations/sql/0154-add-upload-session-chunk-table.sql")}
 
+   {:name "0154-add-job-table"
+    :fn (mg/resource "app/migrations/sql/0154-add-job-table.sql")}
+
    {:name "0155-normalize-storage-object-metadata"
     :fn (mg/resource "app/migrations/sql/0155-normalize-storage-object-metadata.sql")}
 
@@ -532,7 +535,16 @@
     :fn (mg/resource "app/migrations/sql/0157-migrate-legacy-file-data.sql")}
 
    {:name "0158-del-forbidden-file-library-rels"
-    :fn (mg/resource "app/migrations/sql/0158-del-forbidden-file-library-rels.sql")}])
+    :fn (mg/resource "app/migrations/sql/0158-del-forbidden-file-library-rels.sql")}
+
+   {:name "0158-partition-file-change"
+    :fn (mg/resource "app/migrations/sql/0158-partition-file-change.sql")}
+
+   {:name "0159-add-file-data-storage-object-id"
+    :fn (mg/resource "app/migrations/sql/0159-add-file-data-storage-object-id.sql")}
+
+   {:name "0159-consumer-generalization"
+    :fn (mg/resource "app/migrations/sql/0159-consumer-generalization.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

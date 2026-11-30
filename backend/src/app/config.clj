@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.flags :as flags]
+   [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uri :as u]
@@ -77,6 +78,11 @@
 
    :telemetry-uri "https://telemetry.penpot.app/"
 
+   :jobs-lease (ct/duration {:minutes 30})
+   :jobs-retention (ct/duration {:days 7})
+   :jobs-user-ttl (ct/duration {:days 7})
+   :jobs-request-timeout (ct/duration {:minutes 2})
+
    :media-max-file-size (* 1024 1024 30) ; 30MiB
    :font-max-file-size  (* 1024 1024 30) ; 30MiB
 
@@ -97,11 +103,43 @@
 
    :quotes-upload-sessions-per-profile 5
    :quotes-upload-chunks-per-session 20
+   :quotes-export-jobs-per-profile 10
+   :quotes-import-jobs-per-profile 10
    :upload-max-chunk-size (* 1024 1024 30) ; 30MiB
 
    ;; SSRF protection
    :ssrf-allowed-hosts #{}
    :ssrf-extra-blocked-cidrs #{}})
+
+(def schema:tenant
+  "Tenant identifier: hostname-label-style, lowercase (letters, digits
+  and hyphens). The value is normalized to lowercase when the
+  configuration is read, so an operator writing `PENPOT_TENANT=ACME` and
+  one writing `acme` name the same tenant: the value is compared as an
+  exact string in the keys and rows it lands in, and one uppercase
+  letter would otherwise split one tenant into two.
+
+  It is interpolated into Redis keys separated by dots (msgbus
+  topics, rate-limit buckets, exporter job keys, which are also matched
+  with a glob pattern), so `.` and whitespace are rejected at startup
+  because one tenant would then be able to read or overwrite another's
+  keys.
+
+  `%`, `_` and `:` are rejected too, and the reason they were added is
+  gone: the job queue used to be filtered with a LIKE over a
+  `<tenant>:<queue>` prefix and now has a `tenant` column. They are kept
+  because narrowing the rule is a startup contract change with no real
+  tenant asking for it, and a tenant that has one would have to be
+  renamed. Tenants using those characters must be renamed before
+  upgrading."
+  [:re #"^[a-z0-9-]+$"])
+
+(defn- normalize-tenant
+  "Lowercase the configured tenant before it is validated, so
+  `PENPOT_TENANT=ACME` and `acme` mean the same tenant everywhere."
+  [config]
+  (cond-> config
+    (string? (:tenant config)) (update :tenant str/lower)))
 
 (def schema:config
   (do #_sm/optional-keys
@@ -109,8 +147,9 @@
     [:flags {:optional true} [::sm/set :string]]
     [:admins {:optional true} [::sm/set ::sm/email]]
     [:secret-key {:optional true} :string]
+    [:secret-key-file {:optional true} :string]
 
-    [:tenant {:optional false} :string]
+    [:tenant {:optional false} schema:tenant]
     [:is-saas ::sm/boolean]
     [:public-uri {:optional false} ::sm/uri]
     [:host {:optional false} :string]
@@ -130,6 +169,10 @@
     [:admin-console-shared-key {:optional true} :string]
     [:nexus-shared-key {:optional true} :string]
     [:media-processor-shared-key {:optional true} :string]
+    [:exporter-shared-key-file {:optional true} :string]
+    [:admin-console-shared-key-file {:optional true} :string]
+    [:nexus-shared-key-file {:optional true} :string]
+    [:media-processor-shared-key-file {:optional true} :string]
     [:management-api-key {:optional true} :string]
 
     [:telemetry-uri {:optional true} :string]
@@ -173,22 +216,29 @@
 
     [:deletion-delay {:optional true} ::ct/duration]
     [:file-clean-delay {:optional true} ::ct/duration]
+    [:jobs-lease {:optional true} ::ct/duration]
+    [:jobs-retention {:optional true} ::ct/duration]
+    [:jobs-user-ttl {:optional true} ::ct/duration]
+    [:jobs-request-timeout {:optional true} ::ct/duration]
     [:telemetry-enabled {:optional true} ::sm/boolean]
     [:default-blob-version {:optional true} ::sm/int]
     [:allow-demo-users {:optional true} ::sm/boolean]
     [:error-report-webhook {:optional true} :string]
     [:user-feedback-destination {:optional true} :string]
+    [:mcp-feedback-email {:optional true} ::sm/email]
 
     [:default-rpc-rlimit {:optional true} [::sm/vec :string]]
     [:rpc-rlimit-config {:optional true} ::fs/path]
     [:rpc-climit-config {:optional true} ::fs/path]
 
-    [:audit-log-archive-uri {:optional true} :string]
+    [:nexus-uri {:optional true} ::sm/uri]
     [:audit-log-http-handler-concurrency {:optional true} ::sm/int]
 
     [:default-executor-parallelism {:optional true} ::sm/int] ;; REVIEW
     [:worker-default-parallelism {:optional true} ::sm/int]
     [:worker-webhook-parallelism {:optional true} ::sm/int]
+    [:worker-cron-parallelism {:optional true} ::sm/int]
+    [:worker-binfile-parallelism {:optional true} ::sm/int]
 
     [:database-password {:optional true} [:maybe :string]]
     [:database-uri {:optional true} ::sm/uri]
@@ -196,6 +246,12 @@
     [:database-readonly {:optional true} ::sm/boolean]
     [:database-min-pool-size {:optional true} ::sm/int]
     [:database-max-pool-size {:optional true} ::sm/int]
+    ;; pgjdbc prepared statement cache (see app.db). Size is in bytes and is
+    ;; converted to the whole MiB the driver accepts. Absent keys mean the
+    ;; driver defaults; see docs/technical-guide/configuration.md.
+    [:database-prepared-statement-cache-threshold {:optional true} [::sm/int {:min -1}]]
+    [:database-prepared-statement-cache-queries {:optional true} [::sm/int {:min 0}]]
+    [:database-prepared-statement-cache-size {:optional true} [::sm/int {:min 0}]]
 
     [:quotes-teams-per-profile {:optional true} ::sm/int]
     [:quotes-access-tokens-per-profile {:optional true} ::sm/int]
@@ -207,6 +263,8 @@
     [:quotes-font-variants-per-team {:optional true} ::sm/int]
     [:quotes-comment-threads-per-file {:optional true} ::sm/int]
     [:quotes-comments-per-file {:optional true} ::sm/int]
+    [:quotes-export-jobs-per-profile {:optional true} ::sm/int]
+    [:quotes-import-jobs-per-profile {:optional true} ::sm/int]
     [:quotes-snapshots-per-file {:optional true} ::sm/int]
     [:quotes-snapshots-per-team {:optional true} ::sm/int]
     [:quotes-team-access-requests-per-team {:optional true} ::sm/int]
@@ -339,7 +397,18 @@
                       ;; When telemetry-enabled config is true, add :telemetry flag
                       (true? (c/get config :telemetry-enabled))
                       (conj :enable-telemetry))]
-    (flags/parse flags/default extra-flags (:flags config))))
+    ;; :audit-log is no longer configurable: persistence follows the
+    ;; consumer flags, so a stale enable-audit-log in the environment is
+    ;; dropped instead of lingering in the set as a misleading no-op.
+    (-> (flags/parse flags/default extra-flags (:flags config))
+        (disj :audit-log))))
+
+(defn persist-audit-events?
+  "True when at least one audit-log consumer is enabled. The result is
+  computed once at boot into `audit-persist?`; event paths read that value
+  instead of checking the flags on every event."
+  [flags]
+  (boolean (some #{:nexus :admin-console} flags)))
 
 (defn read-env
   [prefix]
@@ -362,13 +431,85 @@
 (def explain-config
   (sm/explainer schema:config))
 
+(defn- normalize-file-data-backend
+  "The file data moved to `file_data` (migration `0157-migrate-legacy-file-data`), so
+  `file.data` and `file_change.data` are read-only leftovers and the `legacy-db`
+  back end is read-only: a write against it fails on every save. Accepting it would
+  start a healthy instance that cannot save a single file, so it reads as `db`,
+  which serves the legacy rows too. Warn instead of aborting: the operator may
+  still be halfway through the migration."
+  [config]
+  (if (= "legacy-db" (c/get config :file-data-backend))
+    (do
+      (l/warn :hint "file-data-backend=legacy-db is read-only, using db"
+              :file-data-backend "legacy-db"
+              :replacement "db")
+      (assoc config :file-data-backend "db"))
+    config))
+
+(def ^:private key-file->key
+  {:secret-key-file                 :secret-key
+   :exporter-shared-key-file        :exporter-shared-key
+   :admin-console-shared-key-file   :admin-console-shared-key
+   :nexus-shared-key-file           :nexus-shared-key
+   :media-processor-shared-key-file :media-processor-shared-key})
+
+(def ^:private max-key-file-size 4096)
+
+(defn- raise-key-file-error
+  [variable path hint]
+  (ex/raise :type :validation
+            :code :invalid-key-file
+            :hint hint
+            :variable variable
+            :path path))
+
+(defn- get-key-file-value
+  "Reads a secret from a regular file of at most `max-key-file-size` bytes.
+  Unicode White_Space and BOM are removed so a wrapped base64 value works.
+  An empty value is an error: it would silently disable the credential."
+  [variable path]
+  (let [file (io/file path)]
+    (when-not (.isFile file)
+      (raise-key-file-error variable path "configuration key file is missing or not a regular file"))
+    (when (> (.length file) max-key-file-size)
+      (raise-key-file-error variable path "configuration key file is too large"))
+    (let [value (try
+                  (str/replace (slurp file)
+                               #"[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+" "")
+                  (catch Exception cause
+                    (l/warn :hint "unable to read configuration key file"
+                            :variable variable
+                            :path path
+                            :cause cause)
+                    nil))]
+      (when (empty? value)
+        (raise-key-file-error variable path "configuration key file is missing or empty"))
+      value)))
+
+(defn- resolve-key-files
+  [config prefix]
+  (reduce-kv
+   (fn [result file-key key]
+     (if-let [path (c/get config file-key)]
+       (if (contains? result key)
+         result
+         (let [variable (str/upper (str/snake (str prefix "_" (name file-key))))]
+           (assoc result key (get-key-file-value variable path))))
+       result))
+   config
+   key-file->key))
+
 (defn read-config
   "Reads the configuration from environment variables and decodes all
   known values."
   [& {:keys [prefix default] :or {prefix "penpot"}}]
   (->> (read-env prefix)
        (merge default)
-       (decode-config)))
+       (#(resolve-key-files % prefix))
+       (normalize-tenant)
+       (decode-config)
+       (normalize-file-data-backend)))
 
 (def version
   (v/parse (or (some-> (io/resource "version.txt")
@@ -378,6 +519,10 @@
 
 (defonce ^:dynamic config (read-config :default default))
 (defonce ^:dynamic flags (parse-flags config))
+(defonce ^:dynamic audit-persist? (persist-audit-events? flags))
+(defonce ^:dynamic webhooks-enabled? (contains? flags :webhooks))
+(defonce ^:dynamic telemetry-enabled? (contains? flags :telemetry))
+(defonce ^:dynamic error-reporting-enabled? (contains? flags :error-reporting))
 
 (defn validate!
   "Validate the currently loaded configuration data."
@@ -421,6 +566,41 @@
   :public-uri. With no segments, returns the normalized base."
   [& segments]
   (apply join-uri (c/get config :public-uri) segments))
+
+(defn get-jobs-lease
+  "Max time a job can run without touching modified_at (heartbeat or
+  progress) before the dispatcher marks it as `aborted` (system-side
+  terminal, never retried, reported with an error log)."
+  []
+  (or (c/get config :jobs-lease)
+      (ct/duration {:minutes 30})))
+
+(defn get-jobs-request-timeout
+  "Default timeout for the ephemeral request! calls (waiting for the
+  reply-key blpop); can be overridden per call. Any override is applied
+  by raising the pooled connection command timeout for the duration of
+  the call, which the pool restores on return."
+  []
+  (or (c/get config :jobs-request-timeout)
+      (ct/duration {:minutes 2})))
+
+(defn get-jobs-retention
+  "How long terminal (completed/failed/cancelled/aborted) internal job rows are
+  kept before the jobs GC deletes them. The legacy `task` table is not
+  touched by the jobs GC: while both versions run in parallel it is
+  cleaned by the legacy `tasks-gc` of that version."
+  []
+  (or (c/get config :jobs-retention)
+      (ct/duration {:days 7})))
+
+(defn get-jobs-user-ttl
+  "How long a user-facing job, and the artifact it owns, is kept before
+  the jobs GC deletes the row and marks the object for the storage GC.
+  Not the same as `:jobs-retention`, which only sweeps terminal internal
+  rows."
+  []
+  (or (c/get config :jobs-user-ttl)
+      (ct/duration {:days 7})))
 
 (defn get
   "A configuration getter. Helps code be more testable."

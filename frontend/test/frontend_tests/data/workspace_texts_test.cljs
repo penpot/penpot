@@ -7,17 +7,31 @@
 (ns frontend-tests.data.workspace-texts-test
   (:require
    [app.common.geom.rect :as grc]
+   [app.common.test-helpers.components :as cthc]
+   [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
+   [app.common.types.shape.text :as ctst]
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.main.data.workspace.texts :as dwt]
    [app.main.data.workspace.texts-events :as dwte]
    [app.main.ui.workspace.shapes.text.viewport-texts-html :as vth]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.helpers.state :as ths]))
+   [frontend-tests.helpers.state :as ths]
+   [frontend-tests.helpers.wasm :as thw]
+   [potok.v2.core :as ptk]))
+
+(t/use-fixtures :each
+  {:before (fn []
+             (cthi/reset-idmap!)
+             (thw/setup-wasm-mocks!))
+   :after  (fn []
+             (thw/teardown-wasm-mocks!))})
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -296,6 +310,53 @@
 ;; With the fix (mth/precision + str), it is normalised to "1.2" before the
 ;; schema check runs.
 ;; ---------------------------------------------------------------------------
+
+;; Scenario: the text editor saves its content after its shape is gone (a
+;; rollback removed it while it was being edited). Proves: nothing is
+;; committed for a shape that no longer exists.
+(t/deftest updating-the-content-of-a-removed-text-commits-nothing
+  (let [state  (-> @(ths/setup-store (cthf/sample-file :file1))
+                   (assoc :features #{}))
+        event  (dwt/v2-update-text-shape-content (uuid/next) (txt/change-text nil "hello")
+                                                 :finalize? true)
+        events (atom [])]
+    (rx/subs! #(swap! events conj %) (ptk/watch event state (rx/subject)))
+    (t/is (not-any? #(and (ptk/event? %)
+                          (= :app.main.data.workspace.shapes/update-shapes (ptk/type %)))
+                    @events))))
+
+;; Scenario: finalize an auto-grow text edit on a component copy under
+;; render-wasm/v1. Proves: content is committed and the auto-resize does
+;; not mark :geometry-group (so later main font-size sync can still size
+;; the box). See #12721.
+(t/deftest finalize-auto-grow-copy-skips-geometry-touched
+  (t/async
+    done
+    (let [file   (-> (cthf/sample-file :file1)
+                     (ctho/add-frame-with-text :main-root :main-child "hello world")
+                     (cthc/make-component :component1 :main-root)
+                     (cthc/instantiate-component :component1 :copy-root
+                                                 {:children-labels [:copy-child]}))
+          copy   (cths/get-shape file :copy-child)
+          copy-id (:id copy)
+          store  (ths/setup-store file)
+          mid    (txt/change-text (:content copy) "typing")
+          final  (txt/change-text (:content copy) "changed")
+          ;; Non-finalize first so session geom is stored; otherwise finalize
+          ;; is treated as a no-op and skips the geometry commit path.
+          events [(dwt/v2-update-text-shape-content copy-id mid :finalize? false)
+                  (dwt/v2-update-text-shape-content copy-id final :finalize? true)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (let [file'  (ths/get-file-from-state new-state)
+               copy'  (cths/get-shape file' :copy-child)
+               text'  (get-in copy' [:content :children 0 :children 0 :children 0 :text])]
+           (t/is (= "changed" text')
+                 "finalize must commit the edited content")
+           (t/is (not (contains? (:touched copy') :geometry-group))
+                 "auto-grow finalize must not mark :geometry-group on a component copy")))))))
 
 (t/deftest add-typography-normalises-float-line-height
   (t/async
@@ -583,6 +644,29 @@
       (t/is (= node (dwt/ensure-valid-text-content node))))))
 
 ;; ---------------------------------------------------------------------------
+;; Tests: editor-shape-content (legacy editor commit)
+;; ---------------------------------------------------------------------------
+
+(t/deftest editor-shape-content-drops-nil-paragraph-attrs
+  (t/testing "a nil :text-decoration left in the paragraph data is dropped"
+    (let [exported {:type "root"
+                    :children [{:type "paragraph-set"
+                                :children [{:type "paragraph"
+                                            :key "1gt0a"
+                                            :font-family "sourcesanspro"
+                                            :text-decoration nil
+                                            :typography-ref-id nil
+                                            :children [{:text "hello"
+                                                        :font-family "sourcesanspro"}]}]}]}
+          shape    {:content {:type "root" :vertical-align "center" :children []}}
+          content  (dwt/editor-shape-content exported shape)
+          para     (get-in content [:children 0 :children 0])]
+      (t/is (ctst/valid-content? content))
+      (t/is (not (contains? para :text-decoration)))
+      (t/is (= "sourcesanspro" (:font-family para)))
+      (t/is (= "center" (:vertical-align content))))))
+
+;; ---------------------------------------------------------------------------
 ;; Tests: merge-live-text-dimensions (Design tab / edition outline)
 ;; ---------------------------------------------------------------------------
 
@@ -626,3 +710,86 @@
           result  (dwt/merge-live-text-dimensions :auto-width selrect {:width 0 :height 0})]
       (t/is (= 50 (:width result)))
       (t/is (= 25 (:height result))))))
+
+;; ---------------------------------------------------------------------------
+;; copied-shapes->payload
+;; ---------------------------------------------------------------------------
+
+(defn- copied-text
+  [id y & spans]
+  {:id id
+   :type :text
+   :x 0
+   :y y
+   :content {:type "root"
+             :children [{:type "paragraph-set"
+                         :children [{:type "paragraph"
+                                     :children (mapv #(hash-map :text %) spans)}]}]}})
+
+(t/deftest copied-shapes-payload-joins-text-geometry
+  (let [top-id    (uuid/next)
+        bottom-id (uuid/next)
+        origin    {:x 4 :y 2 :box {:width 100 :height 20}}
+        data      {:file-id   (uuid/next)
+                   :selected  #{bottom-id top-id}
+                   :objects   {top-id    (copied-text top-id 0 "a" "b")
+                               bottom-id (copied-text bottom-id 50 "c")}}]
+    (t/testing "the origins follow the joined paragraphs, nil for texts without geometry"
+      (t/is (= {:origins [[nil nil] [origin]]}
+               (:geometry (#'dwt/copied-shapes->payload
+                           (assoc data :text-geometry {bottom-id {:origins [[origin]]}}))))))
+    (t/testing "a copy without geometry gives a payload without it"
+      (t/is (not (contains? (#'dwt/copied-shapes->payload data) :geometry))))))
+
+;; ---------------------------------------------------------------------------
+;; Tests: values read from a disposed v2 editor
+;; ---------------------------------------------------------------------------
+
+(defn- disposed-v2-editor
+  "A v2 editor after `dispose!`: reading its style throws."
+  []
+  (let [editor #js {}]
+    (js/Object.defineProperty editor "currentStyle"
+                              #js {:get (fn [] (throw (js/TypeError. "Cannot read properties of null (reading 'currentStyle')")))})
+    editor))
+
+;; Scenario: the sidebar renders once more with the editor it saw last,
+;; after closing the text editor disposed it. Proves: the values come from
+;; the shape instead of crashing the workspace.
+(t/deftest current-values-of-a-disposed-v2-editor-come-from-the-shape
+  (let [shape  (make-text-shape)
+        editor (disposed-v2-editor)]
+    (t/is (= (dwt/current-text-values {:shape shape :attrs txt/text-node-attrs})
+             (dwt/current-text-values {:editor-instance editor
+                                       :shape shape
+                                       :attrs txt/text-node-attrs})))
+    (t/is (= (dwt/current-paragraph-values {:shape shape :attrs txt/paragraph-attrs})
+             (dwt/current-paragraph-values {:editor-instance editor
+                                            :shape shape
+                                            :attrs txt/paragraph-attrs})))))
+
+;; ---------------------------------------------------------------------------
+;; same-styled-text?
+;; ---------------------------------------------------------------------------
+
+(defn- text-content
+  "Text content of one paragraph holding `runs`, each a map with `:text`
+  and its styles."
+  [& runs]
+  {:type "root"
+   :children [{:type "paragraph-set"
+               :children [{:type "paragraph"
+                           :key (str (uuid/next))
+                           :children (mapv #(assoc % :key (str (uuid/next))) runs)}]}]})
+
+(t/deftest same-styled-text-ignores-node-keys-and-nil-styles
+  (t/is (dwt/same-styled-text? (text-content {:text "Hello" :font-weight "400"})
+                               (text-content {:text "Hello" :font-weight "400" :font-style nil}))))
+
+(t/deftest same-styled-text-sees-a-style-change-on-the-same-text
+  (t/is (not (dwt/same-styled-text? (text-content {:text "Hello" :font-weight "400"})
+                                    (text-content {:text "Hello" :font-weight "700"})))))
+
+(t/deftest same-styled-text-sees-a-text-change
+  (t/is (not (dwt/same-styled-text? (text-content {:text "Hello" :font-weight "400"})
+                                    (text-content {:text "Hello!" :font-weight "400"})))))

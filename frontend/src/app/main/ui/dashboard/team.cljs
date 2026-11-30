@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.schema :as sm]
+   [app.common.types.organization :as cto]
    [app.config :as cfg]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
@@ -51,33 +52,6 @@
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
-
-(def ^:private arrow-icon
-  (deprecated-icon/icon-xref :arrow (stl/css :arrow-icon)))
-
-(def ^:private menu-icon
-  (deprecated-icon/icon-xref :menu (stl/css :menu-icon)))
-
-(def ^:private organization-menu-icon
-  (deprecated-icon/icon-xref :menu (stl/css :organization-menu-icon)))
-
-(def ^:private warning-icon
-  (deprecated-icon/icon-xref :msg-warning (stl/css :warning-icon)))
-
-(def ^:private success-icon
-  (deprecated-icon/icon-xref :msg-success (stl/css :success-icon)))
-
-(def ^:private image-icon
-  (deprecated-icon/icon-xref :img (stl/css :image-icon)))
-
-(def ^:private user-icon
-  (deprecated-icon/icon-xref :user (stl/css :user-icon)))
-
-(def ^:private document-icon
-  (deprecated-icon/icon-xref :document (stl/css :document-icon)))
-
-(def ^:private group-icon
-  (deprecated-icon/icon-xref :group (stl/css :group-icon)))
 
 (mf/defc header*
   {::mf/wrap [mf/memo]}
@@ -122,24 +96,35 @@
 
     [:header {:class (stl/css :dashboard-header :team) :data-testid "dashboard-header"}
      [:div {:class (stl/css :dashboard-title)}
-      [:h1 (cond
-             members-section? (tr "labels.members")
-             settings-section? (tr "labels.settings")
-             invitations-section? (tr "labels.invitations")
-             webhooks-section? (tr "labels.webhooks")
-             :else nil)]]
+      [:> heading* {:level 1
+                    :typography t/title-large
+                    :class (stl/css :dashboard-title-text)}
+       (cond
+         members-section? (tr "labels.members")
+         settings-section? (tr "labels.settings")
+         invitations-section? (tr "labels.invitations")
+         webhooks-section? (tr "labels.webhooks")
+         :else nil)]]
      [:nav {:class (stl/css :dashboard-header-menu)}
       [:ul {:class (stl/css :dashboard-header-options)}
-       [:li {:class (when members-section? (stl/css :active))}
-        [:a {:on-click on-nav-members} (tr "labels.members")]]
+       [:li
+        [:a {:class (stl/css-case :dashboard-header-link true
+                                  :active members-section?)
+             :on-click on-nav-members} (tr "labels.members")]]
        (when is-admin?
-         [:li {:class (when invitations-section? (stl/css :active))}
-          [:a {:on-click on-nav-invitations} (tr "labels.invitations")]])
+         [:li
+          [:a {:class (stl/css-case :dashboard-header-link true
+                                    :active invitations-section?)
+               :on-click on-nav-invitations} (tr "labels.invitations")]])
        (when (contains? cfg/flags :webhooks)
-         [:li {:class (when webhooks-section? (stl/css :active))}
-          [:a {:on-click on-nav-webhooks} (tr "labels.webhooks")]])
-       [:li {:class (when settings-section? (stl/css :active))}
-        [:a {:on-click on-nav-settings} (tr "labels.settings")]]]]
+         [:li
+          [:a {:class (stl/css-case :dashboard-header-link true
+                                    :active webhooks-section?)
+               :on-click on-nav-webhooks} (tr "labels.webhooks")]])
+       [:li
+        [:a {:class (stl/css-case :dashboard-header-link true
+                                  :active settings-section?)
+             :on-click on-nav-settings} (tr "labels.settings")]]]]
      [:div {:class (stl/css :dashboard-buttons)}
       (when (and is-admin?
                  (or invitations-section? members-section?)
@@ -327,8 +312,11 @@
       [:div {:class (stl/css :modal-restricted-header)}
        [:h2 {:class (stl/css :modal-restricted-title)}
         (tr "modals.invite-restricted-members.title")]
-       [:button {:class (stl/css :modal-close-btn)
-                 :on-click modal/hide!} deprecated-icon/close]]
+       [:> icon-button* {:variant "ghost"
+                         :tooltip-class (stl/css :modal-close-btn)
+                         :aria-label (tr "labels.close")
+                         :icon i/close
+                         :on-click modal/hide!}]]
 
       [:div {:class (stl/css :modal-restricted-content)}
        [:p (tr "modals.invite-restricted-members.description")]
@@ -413,13 +401,14 @@
         on-hide          (mf/use-fn #(reset! show? false))]
     [:*
      (if (and can-change-rol not-superior (not (and is-you is-owner)))
-       [:div {:class (stl/css :rol-selector :has-priv)
-              :role "combobox"
-              :aria-labelledby "role-label-id"
-              :on-click on-show}
-        [:span {:class (stl/css :rol-label)
-                :id "role-label-id"} role]
-        arrow-icon]
+       [:button {:class (stl/css :rol-selector :has-priv)
+                 :type "button"
+                 :aria-haspopup "listbox"
+                 :aria-expanded @show?
+                 :on-click on-show}
+        [:span {:class (stl/css :rol-label)} role]
+        [:> icon* {:icon-id i/arrow-down
+                   :class (stl/css :arrow-icon)}]]
        [:div {:class (stl/css :rol-selector)}
         [:span {:class (stl/css :rol-label)} role]])
 
@@ -455,9 +444,12 @@
 
     (when (or is-you? (and can-delete? (not (and is-owner? (not owner?)))))
       [:*
-       [:button {:class (stl/css :menu-btn)
-                 :on-click on-show}
-        menu-icon]
+       [:> icon-button* {:variant "ghost"
+                         :aria-label (tr "labels.options")
+                         :aria-haspopup "menu"
+                         :aria-expanded @show?
+                         :icon i/menu
+                         :on-click on-show}]
 
        [:& dropdown {:show @show? :on-close on-hide :dropdown-id (str "member-actions-" (:id member))}
         [:ul {:class (stl/css :actions-dropdown)}
@@ -673,7 +665,7 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (mf/defc invitation-role-selector*
-  [{:keys [role status on-change]}]
+  [{:keys [role status on-change can-invite]}]
   (let [show?   (mf/use-state false)
         label   (cond
                   (= role :owner)  (tr "labels.owner")
@@ -694,11 +686,15 @@
              (on-change role event))))]
 
     [:*
-     (if (= status :pending)
-       [:div {:class (stl/css :rol-selector :has-priv)
-              :on-click on-show}
+     (if (and ^boolean can-invite (= status :pending))
+       [:button {:class (stl/css :rol-selector :has-priv)
+                 :type "button"
+                 :aria-haspopup "listbox"
+                 :aria-expanded @show?
+                 :on-click on-show}
         [:span {:class (stl/css :rol-label)} label]
-        arrow-icon]
+        [:> icon* {:icon-id i/arrow-down
+                   :class (stl/css :arrow-icon)}]]
        [:div {:class (stl/css :rol-selector)}
         [:span {:class (stl/css :rol-label)} label]])
 
@@ -718,15 +714,17 @@
         (tr "labels.viewer")]]]]))
 
 (defn invitation-link-copyable?
-  "The link of an owner invitation can only be copied by the team owner: an
-  admin cannot create nor promote an owner invitation, so the backend does
-  not mint its token for them."
-  [is-owner? role]
-  (or (not= :owner role) is-owner?))
+  "The link of an invitation invites as much as sending it, so it needs the
+  organization invite policy (`can-invite?`). The link of an owner invitation
+  can only be copied by the team owner: an admin cannot create nor promote an
+  owner invitation, so the backend does not mint its token for them."
+  [can-invite? is-owner? role]
+  (and can-invite?
+       (or (not= :owner role) is-owner?)))
 
 (mf/defc invitation-actions*
   {::mf/private true}
-  [{:keys [invitation team-id is-owner?]}]
+  [{:keys [invitation team-id is-owner? can-invite]}]
   (let [email    (:email invitation)
         copied*  (mf/use-state false)
         copied?  (deref copied*)
@@ -772,7 +770,7 @@
               (-> (dtm/copy-invitation-link params)
                   (with-meta {::ev/origin :team}))))))]
 
-    (when (invitation-link-copyable? is-owner? (:role invitation))
+    (when (invitation-link-copyable? can-invite is-owner? (:role invitation))
       [:> icon-button* {:variant "ghost"
                         :aria-label (tr "labels.copy-invitation-link")
                         :on-click on-copy
@@ -781,7 +779,7 @@
 (mf/defc invitation-row*
   {::mf/wrap [mf/memo]
    ::mf/private true}
-  [{:keys [invitation team-id selected on-select-change is-owner?]}]
+  [{:keys [invitation team-id selected on-select-change is-owner? can-invite]}]
 
   (let [expired? (:expired invitation)
         email    (:email invitation)
@@ -815,24 +813,29 @@
 
     [:div {:class (stl/css :table-row :table-row-invitations)}
      [:div {:class (stl/css :table-field :field-email)}
-      [:div {:class (stl/css :input-wrapper)}
-       [:label
-        [:span {:class (stl/css-case :input-checkbox true
-                                     :global/checked (is-selected? email))}
-         deprecated-icon/status-tick]
+      ;; Selecting an invitation only leads to resending or deleting it, and
+      ;; both need the organization invite policy.
+      (if ^boolean can-invite
+        [:div {:class (stl/css :input-wrapper)}
+         [:label
+          [:span {:class (stl/css-case :input-checkbox true
+                                       :global/checked (is-selected? email))}
+           deprecated-icon/status-tick]
 
-        [:input {:type "checkbox"
-                 :id (dm/str "email-" email)
-                 :data-attr email
-                 :value email
-                 :checked (is-selected? email)
-                 :on-change on-change}]
-        email]]]
+          [:input {:type "checkbox"
+                   :id (dm/str "email-" email)
+                   :data-attr email
+                   :value email
+                   :checked (is-selected? email)
+                   :on-change on-change}]
+          email]]
+        [:div email])]
 
      [:div {:class (stl/css :table-field :field-roles)}
       [:> invitation-role-selector*
        {:role role
         :status status
+        :can-invite can-invite
         :on-change on-change-role}]]
 
      [:div {:class (stl/css :table-field :field-status)}
@@ -842,11 +845,12 @@
       [:> invitation-actions*
        {:invitation invitation
         :team-id team-id
-        :is-owner? is-owner?}]]]))
+        :is-owner? is-owner?
+        :can-invite can-invite}]]]))
 
 (mf/defc empty-invitation-table*
   {::mf/private true}
-  [{:keys [team]}]
+  [{:keys [team can-invite]}]
   (let
    [route                (mf/deref refs/route)
     invite-email         (-> route :query-params :invite-email)
@@ -859,11 +863,22 @@
     [:div {:class (stl/css :empty-invitations)}
      [:div (tr "labels.no-invitations")]
      [:div (tr "labels.no-invitations-gather-people")]
-     [:> button* {:variant "primary"
-                  :class (stl/css :btn-empty-invitations)
-                  :on-click on-invite-member
-                  :data-testid "invite-member"}
-      (tr "dashboard.invite-profile")]]))
+     ;; Same as the header button: disabled with its reason when the
+     ;; organization invite policy leaves the profile out.
+     (let [invite-button (mf/html
+                          [:> button* {:variant "primary"
+                                       :class (stl/css :btn-empty-invitations)
+                                       :on-click on-invite-member
+                                       :disabled (not can-invite)
+                                       :data-testid "invite-member"}
+                           (tr "dashboard.invite-profile")])]
+       (if ^boolean can-invite
+         invite-button
+         [:> tooltip* {:content (tr "dashboard.invite-profile-disabled")
+                       :id "empty-invite-member-disabled-tooltip"
+                       :class (stl/css :empty-invitations-tooltip)
+                       :tab-index 0}
+          invite-button]))]))
 
 (mf/defc invitation-modal
   {::mf/register modal/components
@@ -877,8 +892,11 @@
         (tr "dashboard.invitation-modal.title.delete-invitations")
         (tr "dashboard.invitation-modal.title.resend-invitations"))]
 
-     [:button {:class (stl/css :modal-close-btn)
-               :on-click modal/hide!} deprecated-icon/close]]
+     [:> icon-button* {:variant "ghost"
+                       :tooltip-class (stl/css :modal-close-btn)
+                       :aria-label (tr "labels.close")
+                       :icon i/close
+                       :on-click modal/hide!}]]
 
     [:div {:class (stl/css :modal-invitation-content)}
      [:p
@@ -1005,8 +1023,11 @@
        [:h2 {:class (stl/css :modal-select-organization-title)}
         title]
 
-       [:button {:class (stl/css :modal-close-btn)
-                 :on-click modal/hide!} deprecated-icon/close]]
+       [:> icon-button* {:variant "ghost"
+                         :tooltip-class (stl/css :modal-close-btn)
+                         :aria-label (tr "labels.close")
+                         :icon i/close
+                         :on-click modal/hide!}]]
 
       (when text
         [:div {:class (stl/css :modal-content :modal-select-organization-text)} text])
@@ -1222,18 +1243,17 @@
          (tr "dashboard.invitations.no-permission")]]
 
        [:*
-        (when (> (count @selected) 0)
+        ;; Managing the pending invitations (role, resend, delete, link)
+        ;; needs the organization invite policy; the list only needs admin.
+        (when (and can-invite? (> (count @selected) 0))
           [:div {:class (stl/css :invitations-actions)}
            [:div
             (tr "team.invitations-selected" (i18n/c (count @selected)))]
-           ;; Resending goes through the invite command, so it needs the
-           ;; organization invite policy; deleting only needs team admin.
-           (when can-invite?
-             [:div
-              [:> button* {:variant "secondary"
-                           :type "button"
-                           :on-click on-resend}
-               (tr "labels.resend-invitation")]])
+           [:div
+            [:> button* {:variant "secondary"
+                         :type "button"
+                         :on-click on-resend}
+             (tr "labels.resend-invitation")]]
            [:> icon-button* {:on-click on-delete
                              :variant "destructive"
                              :aria-label (tr "labels.delete-invitation")
@@ -1259,13 +1279,14 @@
                                     "arrow-down")
                             :on-click on-order-by-status}]]]
         (if (empty? @invitations)
-          [:> empty-invitation-table* {:team team}]
+          [:> empty-invitation-table* {:team team :can-invite can-invite?}]
           [:div {:class (stl/css :table-rows)}
            (for [invitation @invitations]
              [:> invitation-row*
               {:key (:email invitation)
                :invitation invitation
                :is-owner? is-owner?
+               :can-invite can-invite?
                :team-id team-id
                :selected selected
                :on-select-change on-select-change}])])])]))
@@ -1403,8 +1424,11 @@
            (tr "modals.edit-webhook.title")
            (tr "modals.create-webhook.title"))]
 
-        [:button {:class (stl/css :modal-close-btn)
-                  :on-click modal/hide!} deprecated-icon/close]]
+        [:> icon-button* {:variant "ghost"
+                          :tooltip-class (stl/css :modal-close-btn)
+                          :aria-label (tr "labels.close")
+                          :icon i/close
+                          :on-click modal/hide!}]]
 
        [:div {:class (stl/css :modal-content)}
         [:div {:class (stl/css :fields-row)}
@@ -1445,8 +1469,10 @@
     (tr "labels.webhooks")]
    [:> i18n/tr-html* {:class (stl/css :hero-desc)
                       :content (tr "dashboard.webhooks.description")}]
-   [:button {:class (stl/css :hero-btn)
-             :on-click #(st/emit! (modal/show :webhook {}))}
+   [:> button* {:variant "primary"
+                :type "button"
+                :class (stl/css :hero-btn)
+                :on-click #(st/emit! (modal/show :webhook {}))}
     (tr "dashboard.webhooks.create")]])
 
 (mf/defc webhook-actions*
@@ -1457,9 +1483,12 @@
         on-hide (mf/use-fn #(reset! show? false))]
     (if can-edit
       [:*
-       [:button {:class (stl/css :menu-btn)
-                 :on-click on-show}
-        menu-icon]
+       [:> icon-button* {:variant "ghost"
+                         :aria-label (tr "labels.options")
+                         :aria-haspopup "menu"
+                         :aria-expanded @show?
+                         :icon i/menu
+                         :on-click on-show}]
        [:& dropdown {:show @show? :on-close on-hide :dropdown-id "webhook-actions"}
         [:ul {:class (stl/css :webhook-actions-dropdown)}
          [:li {:on-click on-edit
@@ -1525,8 +1554,10 @@
      [:div {:class (stl/css :table-field :last-delivery)
             :title last-delivery-text}
       (if (nil? error-code)
-        success-icon
-        warning-icon)]
+        [:> icon* {:icon-id i/msg-success
+                   :class (stl/css :success-icon)}]
+        [:> icon* {:icon-id i/msg-warning
+                   :class (stl/css :warning-icon)}])]
      [:div {:class (stl/css :table-field :uri)}
       [:div (dm/str (:uri webhook))]]
      [:div {:class (stl/css :table-field :active)}
@@ -1607,10 +1638,9 @@
         ;; Filter to organizations where user is allowed to create/add teams
         organizations (mf/with-memo [all-organizations profile-id]
                         (->> all-organizations
-                             (filter (fn [organization]
-                                       (let [perm      (get-in organization [:permissions :create-teams])
-                                             is-owner? (= profile-id (:owner-id organization))]
-                                         (or (= perm "any") is-owner?))))))
+                             (filter #(cto/allowed? :create-team
+                                                    {:organization-perms %
+                                                     :profile-id profile-id}))))
 
         ;; Keep parity with UX requirement: hide only when user belongs to one organization.
         can-change-organization? (mf/with-memo [all-organizations]
@@ -1680,7 +1710,9 @@
          (when can-edit
            [:button {:class (stl/css :update-overlay)
                      :on-click on-image-click}
-            image-icon])
+            [:> icon* {:icon-id i/img
+                       :size "l"
+                       :class (stl/css :image-icon)}]])
          [:img {:class (stl/css :team-image)
                 :src (cfg/resolve-team-photo-url team)}]
          (when can-edit
@@ -1711,7 +1743,8 @@
                                 :type "button"
                                 :class (stl/css-case :organization-options-btn (not show-organization-options-menu?) :organization-options-btn-open show-organization-options-menu?)
                                 :on-click on-show-options-click}
-                    organization-menu-icon
+                    [:> icon* {:icon-id i/menu
+                               :class (stl/css :organization-menu-icon)}]
 
                     [:& dropdown {:show show-organization-options-menu? :on-close close-organization-options-menu :dropdown-id "organization-options"}
                      [:ul {:class (stl/css :organization-dropdown)
@@ -1743,7 +1776,8 @@
           (str (:name owner) " ("  (tr "labels.owner") ")")]]
 
         [:div {:class (stl/css :block-content)}
-         user-icon
+         [:> icon* {:icon-id i/user
+                    :class (stl/css :user-icon)}]
          [:span {:class (stl/css :block-text)}
           (tr "dashboard.num-of-members" (count members))]]]
 
@@ -1752,14 +1786,17 @@
          (tr "dashboard.team-projects")]
 
         [:div {:class (stl/css :block-content)}
-         group-icon
+         [:> icon* {:icon-id i/group
+                    :class (stl/css :group-icon)}]
          [:span {:class (stl/css :block-text)}
           (tr "labels.num-of-projects" (i18n/c (dec (:projects stats))))]]
 
         [:div {:class (stl/css :block-content)}
-         document-icon
+         [:> icon* {:icon-id i/document
+                    :class (stl/css :document-icon)}]
          [:span {:class (stl/css :block-text)}
           (tr "labels.num-of-files" (i18n/c (:files stats)))]]]
 
        (when (contains? cfg/flags :subscriptions)
-         [:> team* {:is-owner (:is-owner permissions) :team team}])]]]))
+         [:> team* {:is-owner (:is-owner permissions)
+                    :team team}])]]]))

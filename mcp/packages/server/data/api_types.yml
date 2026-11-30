@@ -38,6 +38,7 @@ Penpot:
         currentUser: User;
         activeUsers: ActiveUser[];
         theme: Theme;
+        location: PenpotLocation;
         localStorage: LocalStorage;
         selection: Shape[];
         shapesColors(shapes: Shape[]): (Color & ColorShapeInfo)[];
@@ -87,12 +88,13 @@ Penpot:
         flatten(shapes: Shape[]): Path[];
         createVariantFromComponents(shapes: Board[]): VariantContainer;
         waitForLayoutUpdate(timeout?: number): Promise<void>;
+        waitForSave(timeout?: number): Promise<void>;
     }
     ```
 
     Hierarchy
 
-    * Omit<Context, "addListener" | "removeListener">
+    * Omit<Context, "addListener" | "removeListener" | "management">
       + Penpot
   members:
     Properties:
@@ -308,6 +310,20 @@ Penpot:
         const currentTheme = context.theme;
         console.log(currentTheme);
         ```
+      location: |-
+        ```
+        readonly location: PenpotLocation
+        ```
+
+        The Penpot instance URL and the current address in the app, in the
+        dashboard as well as in the workspace. Requires `content:read` permission.
+
+        Example
+        ```
+        const { baseUrl, href, params } = penpot.location;
+        console.log(baseUrl); // "https://design.penpot.app/"
+        console.log(params['file-id']);
+        ```
       localStorage: |-
         ```
         readonly localStorage: LocalStorage
@@ -354,6 +370,7 @@ Penpot:
         * themechange: event emitted when the user changes its theme. The callback will receive the new theme (currently: either `dark` or `light`)
         * filechange: event emitted when a different file is opened. The callback will receive the new file.
         * contentsave: event emitted after the file content is saved in the backend. The callback receives no arguments.
+        * contentrollback: event emitted after the backend rejected some changes and they were undone in the workspace. The callback receives a `ContentRollback` with the files, pages and shapes affected.
         * finish: event emitted when the current file is closed. The callback will receive the id of the closed file.
 
         Type Parameters
@@ -1041,6 +1058,33 @@ Penpot:
 
         The promise to be resolved when the layout is updated. It is
         rejected with an Error, both on timeout and on an invalid timeout value.
+      waitForSave: |-
+        ```
+        waitForSave(timeout?: number): Promise<void>
+        ```
+
+        This method returns a promise that will be resolved when pending file
+        changes have been saved to the backend, or when there is nothing to save.
+        It force-flushes the persistence buffer first when work is pending.
+
+        Parameters
+
+        * timeout: number
+
+          Maximum time to wait, in milliseconds. If the timeout
+          elapses before the save settles, the promise is rejected. Defaults to
+          60000; the promise never waits indefinitely.
+
+        Returns Promise<void>
+
+        The promise to be resolved when the save has settled. It is
+        rejected with an Error on save failure, when changes are rolled back
+        during the wait, on timeout, or on an invalid timeout value. A save
+        that failed before the call also rejects: with `save-retrying` while
+        Penpot keeps retrying it, otherwise with the failure code until the
+        file is reopened. The Error `code` property tells the cases apart:
+        `save-timeout`, `rolled-back`, `save-retrying`, or the failure code
+        (`save-failed` unless the backend gave a more specific one).
 ActiveUser:
   overview: |-
     Interface ActiveUser
@@ -5274,6 +5318,598 @@ CommonLayout:
         The `remove` method removes the layout.
 
         Returns void
+WorkspaceContext:
+  overview: |-
+    Interface WorkspaceContext
+    ==========================
+
+    Current workspace of this browser tab.
+
+    ```
+    interface WorkspaceContext {
+        status: "none" | "loading" | "ready";
+        fileId: string | null;
+        fileName: string | null;
+        teamId: string | null;
+    }
+    ```
+
+    Referenced by: EventsMap, PenpotMgmt
+  members:
+    Properties:
+      status: |-
+        ```
+        readonly status: "none" | "loading" | "ready"
+        ```
+      fileId: |-
+        ```
+        readonly fileId: string | null
+        ```
+      fileName: |-
+        ```
+        readonly fileName: string | null
+        ```
+      teamId: |-
+        ```
+        readonly teamId: string | null
+        ```
+Team:
+  overview: |-
+    Interface Team
+    ==============
+
+    A team the user belongs to. Requires `manage:teams`.
+
+    Values are a snapshot taken when the team was listed; changes made through
+    this object update it.
+    Property assignments run asynchronously and update values after success.
+    Backend failures are logged to the console; assignments cannot be awaited.
+
+    ```
+    interface Team {
+        id: string;
+        isDefault: boolean;
+        name: string;
+        listProjects(): Promise<Project[]>;
+        listDeletedProjects(): Promise<Project[]>;
+        listDeletedFiles(): Promise<ProjectFile[]>;
+        createProject(options: { name: string }): Promise<Project>;
+    }
+    ```
+
+    Referenced by: PenpotMgmt, Project
+  members:
+    Properties:
+      id: |-
+        ```
+        readonly id: string
+        ```
+      isDefault: |-
+        ```
+        readonly isDefault: boolean
+        ```
+
+        Whether this is the user's personal team.
+      name: |-
+        ```
+        name: string
+        ```
+
+        The team name. Assigning renames the team; requires `manage:teams`.
+        Trims the name and requires 1 to 250 characters.
+    Methods:
+      listProjects: |-
+        ```
+        listProjects(): Promise<Project[]>
+        ```
+
+        Lists the team's projects. Requires `content:read`.
+
+        Returns Promise<Project[]>
+
+        Example
+        ```
+        const [team] = await penpotMgmt.listTeams();
+        const projects = await team.listProjects();
+        ```
+      listDeletedProjects: |-
+        ```
+        listDeletedProjects(): Promise<Project[]>
+        ```
+
+        Lists projects still recoverable from Trash. Requires `content:read`.
+
+        Returns Promise<Project[]>
+      listDeletedFiles: |-
+        ```
+        listDeletedFiles(): Promise<ProjectFile[]>
+        ```
+
+        Lists files still recoverable from Trash. Requires `content:read`.
+
+        Returns Promise<ProjectFile[]>
+      createProject: |-
+        ```
+        createProject(options: { name: string }): Promise<Project>
+        ```
+
+        Creates a project in the team. Requires `manage:projects`.
+
+        * Trims `name` and requires 1 to 250 characters.
+        * Does not change navigation.
+
+        Parameters
+
+        * options: { name: string }
+
+        Returns Promise<Project>
+
+        Example
+        ```
+        const project = await team.createProject({ name: 'Design system' });
+        ```
+Project:
+  overview: |-
+    Interface Project
+    =================
+
+    A project in the dashboard.
+
+    Values are a snapshot taken when the project was listed; changes made through
+    this object update it.
+    Property assignments run asynchronously and update values after success.
+    Backend failures are logged to the console; assignments cannot be awaited.
+
+    ```
+    interface Project {
+        id: string;
+        teamId: string;
+        isDefault: boolean;
+        fileCount: number;
+        name: string;
+        pinned: boolean;
+        listFiles(): Promise<ProjectFile[]>;
+        listDeletedFiles(): Promise<ProjectFile[]>;
+        restore(): Promise<void>;
+        createFile(options: { name: string }): Promise<ProjectFile>;
+        duplicate(options?: { name?: string }): Promise<Project>;
+        moveTo(team: Team): Promise<void>;
+        remove(): Promise<void>;
+    }
+    ```
+
+    Referenced by: PenpotMgmt, Project, ProjectFile, Team
+  members:
+    Properties:
+      id: |-
+        ```
+        readonly id: string
+        ```
+      teamId: |-
+        ```
+        readonly teamId: string
+        ```
+      isDefault: |-
+        ```
+        readonly isDefault: boolean
+        ```
+
+        Whether this is the team's Drafts project.
+      fileCount: |-
+        ```
+        readonly fileCount: number
+        ```
+
+        Number of files when the project was listed; file operations do not update it.
+      name: |-
+        ```
+        name: string
+        ```
+
+        The project name. Assigning renames the project; requires `manage:projects`.
+        Trims the name and requires 1 to 250 characters.
+      pinned: |-
+        ```
+        pinned: boolean
+        ```
+
+        Whether the project is pinned in the sidebar. Assigning requires `manage:projects`.
+    Methods:
+      listFiles: |-
+        ```
+        listFiles(): Promise<ProjectFile[]>
+        ```
+
+        Lists the files in the project. Requires `content:read`.
+
+        Returns Promise<ProjectFile[]>
+
+        Example
+        ```
+        const files = await project.listFiles();
+        ```
+      listDeletedFiles: |-
+        ```
+        listDeletedFiles(): Promise<ProjectFile[]>
+        ```
+
+        Lists the project's files still recoverable from Trash. Requires `content:read`.
+
+        Returns Promise<ProjectFile[]>
+      restore: |-
+        ```
+        restore(): Promise<void>
+        ```
+
+        Restores the project through its files using the dashboard's Trash operation.
+        Requires `manage:projects` and team edit access. Does not require `manage:delete`.
+        Rejects if the project has no recoverable files, including empty projects.
+
+        Returns Promise<void>
+      createFile: |-
+        ```
+        createFile(options: { name: string }): Promise<ProjectFile>
+        ```
+
+        Creates a file with an initial page in the project. Requires `content:write`.
+
+        * Trims `name` and requires 1 to 250 characters.
+        * Does not open the file. Use `ProjectFile.open` to edit it.
+
+        Parameters
+
+        * options: { name: string }
+
+        Returns Promise<ProjectFile>
+
+        Example
+        ```
+        const file = await project.createFile({ name: 'Login' });
+        await file.open();
+        ```
+      duplicate: |-
+        ```
+        duplicate(options?: { name?: string }): Promise<Project>
+        ```
+
+        Duplicates the project with all its files. Requires `manage:projects`.
+
+        `name` defaults to the name the backend chooses.
+
+        Parameters
+
+        * options: { name?: string }
+
+        Returns Promise<Project>
+      moveTo: |-
+        ```
+        moveTo(team: Team): Promise<void>
+        ```
+
+        Moves the project to another team. Requires `manage:teams`.
+
+        Parameters
+
+        * team: Team
+
+        Returns Promise<void>
+      remove: |-
+        ```
+        remove(): Promise<void>
+        ```
+
+        Moves the project and its files to Trash. Requires `manage:delete`.
+        They can be restored during the retention period. Cannot permanently delete.
+
+        Returns Promise<void>
+ProjectFile:
+  overview: |-
+    Interface ProjectFile
+    =====================
+
+    A file in the dashboard, which may or may not be open.
+
+    Values are a snapshot taken when the file was listed; changes made through
+    this object update it. To read or edit its content, `open` it and use
+    `penpot.currentFile`.
+    Property assignments run asynchronously and update values after success.
+    Backend failures are logged to the console; assignments cannot be awaited.
+
+    ```
+    interface ProjectFile {
+        id: string;
+        teamId: string;
+        projectId: string;
+        modifiedAt: string;
+        name: string;
+        shared: boolean;
+        open(): Promise<void>;
+        restore(): Promise<void>;
+        moveTo(project: Project): Promise<void>;
+        duplicate(options?: { name?: string }): Promise<ProjectFile>;
+        remove(): Promise<void>;
+    }
+    ```
+
+    Referenced by: PenpotMgmt, Project, ProjectFile, Team
+  members:
+    Properties:
+      id: |-
+        ```
+        readonly id: string
+        ```
+      teamId: |-
+        ```
+        readonly teamId: string
+        ```
+      projectId: |-
+        ```
+        readonly projectId: string
+        ```
+      modifiedAt: |-
+        ```
+        readonly modifiedAt: string
+        ```
+
+        Last modification time as an ISO 8601 string in UTC.
+      name: |-
+        ```
+        name: string
+        ```
+
+        The file name. Assigning renames the file; requires `content:write`.
+        Trims the name and requires 1 to 250 characters.
+      shared: |-
+        ```
+        shared: boolean
+        ```
+
+        Whether the file is shared as a library with its team. Assigning requires
+        `library:write`. A shared file is listed by
+        `penpot.library.availableLibraries()`; unsharing copies its assets into
+        every file that uses it and disconnects them.
+    Methods:
+      open: |-
+        ```
+        open(): Promise<void>
+        ```
+
+        Opens the file in this tab and resolves once its workspace and page are
+        ready. Requires `content:read`.
+
+        Returns Promise<void>
+      restore: |-
+        ```
+        restore(): Promise<void>
+        ```
+
+        Restores the file using the dashboard's Trash operation, including its parent
+        project if deleted. Requires `content:write` and team edit access.
+        Rejects if the file no longer exists. Does not require `manage:delete`.
+
+        Returns Promise<void>
+      moveTo: |-
+        ```
+        moveTo(project: Project): Promise<void>
+        ```
+
+        Moves the file to another project of the same team. Requires `content:write`.
+        Rejects a destination that currently belongs to another team.
+
+        Parameters
+
+        * project: Project
+
+        Returns Promise<void>
+      duplicate: |-
+        ```
+        duplicate(options?: { name?: string }): Promise<ProjectFile>
+        ```
+
+        Duplicates the file in its project. Requires `content:write`.
+
+        `name` defaults to the name the backend chooses.
+
+        Parameters
+
+        * options: { name?: string }
+
+        Returns Promise<ProjectFile>
+      remove: |-
+        ```
+        remove(): Promise<void>
+        ```
+
+        Moves the file to Trash. Requires `manage:delete`.
+        It can be restored during the retention period. Cannot permanently delete.
+
+        Returns Promise<void>
+PenpotMgmt:
+  overview: |-
+    Interface PenpotMgmt
+    ====================
+
+    Application management API exposed as `penpotMgmt` to global plugins.
+
+    * Lists teams, projects and files, and opens files, from the dashboard or a
+      file workspace. Teams, projects and files are objects with their own
+      properties and methods.
+    * Listing and opening require `content:read`; teams require `manage:teams`.
+    * File operations on `penpot` require a ready workspace.
+    * Reacquire file, page and shape objects after changing files.
+
+    ```
+    interface PenpotMgmt {
+        workspace: WorkspaceContext;
+        listTeams(): Promise<Team[]>;
+        createTeam(options: { name: string }): Promise<Team>;
+        listProjects(options?: { teamId?: string }): Promise<Project[]>;
+        listDeletedProjects(options?: { teamId?: string }): Promise<Project[]>;
+        listDeletedFiles(options?: { teamId?: string }): Promise<ProjectFile[]>;
+        getFile(fileId: string): Promise<ProjectFile>;
+        openFile(fileId: string, options?: { teamId?: string }): Promise<void>;
+        on(
+            type: "workspacechange",
+            callback: (workspace: WorkspaceContext) => void,
+        ): symbol;
+        off(listenerId: symbol): void;
+    }
+    ```
+
+    Referenced by: Context
+  members:
+    Properties:
+      workspace: |-
+        ```
+        readonly workspace: WorkspaceContext
+        ```
+
+        Current workspace availability and metadata; usable for file operations when status is `ready`.
+    Methods:
+      listTeams: |-
+        ```
+        listTeams(): Promise<Team[]>
+        ```
+
+        Lists the teams of the user. Requires `manage:teams`.
+
+        Returns Promise<Team[]>
+
+        Example
+        ```
+        const teams = await penpotMgmt.listTeams();
+        ```
+      createTeam: |-
+        ```
+        createTeam(options: { name: string }): Promise<Team>
+        ```
+
+        Creates a team with the user as owner. Requires `manage:teams`.
+
+        * Trims `name` and requires 1 to 250 characters.
+        * Does not change navigation.
+
+        Parameters
+
+        * options: { name: string }
+
+        Returns Promise<Team>
+
+        Example
+        ```
+        const team = await penpotMgmt.createTeam({ name: 'Marketing' });
+        ```
+      listProjects: |-
+        ```
+        listProjects(options?: { teamId?: string }): Promise<Project[]>
+        ```
+
+        Lists the projects of a team. Requires `content:read`.
+
+        * `teamId` defaults to the current team.
+        * Rejects invalid identifiers and backend access errors.
+
+        Parameters
+
+        * options: { teamId?: string }
+
+        Returns Promise<Project[]>
+
+        Example
+        ```
+        const projects = await penpotMgmt.listProjects();
+        ```
+      listDeletedProjects: |-
+        ```
+        listDeletedProjects(options?: { teamId?: string }): Promise<Project[]>
+        ```
+
+        Lists projects still recoverable from Trash. Requires `content:read`.
+        `teamId` defaults to the current team. Use `Project.restore` to recover them.
+
+        Parameters
+
+        * options: { teamId?: string }
+
+        Returns Promise<Project[]>
+      listDeletedFiles: |-
+        ```
+        listDeletedFiles(options?: { teamId?: string }): Promise<ProjectFile[]>
+        ```
+
+        Lists files still recoverable from Trash. Requires `content:read`.
+        `teamId` defaults to the current team. Use `ProjectFile.restore` to recover them.
+
+        Parameters
+
+        * options: { teamId?: string }
+
+        Returns Promise<ProjectFile[]>
+      getFile: |-
+        ```
+        getFile(fileId: string): Promise<ProjectFile>
+        ```
+
+        Loads a file by id, open or not. Requires `content:read`.
+
+        Parameters
+
+        * fileId: string
+
+        Returns Promise<ProjectFile>
+
+        Example
+        ```
+        const file = await penpotMgmt.getFile(penpotMgmt.workspace.fileId!);
+        file.name = 'Checkout';
+        ```
+      openFile: |-
+        ```
+        openFile(fileId: string, options?: { teamId?: string }): Promise<void>
+        ```
+
+        Opens a file in this tab and resolves once its workspace and page are ready.
+
+        * `teamId` defaults to the current team.
+        * Rejects invalid identifiers, failed or superseded navigation, and waits exceeding 30 seconds.
+
+        Parameters
+
+        * fileId: string
+        * options: { teamId?: string }
+
+        Returns Promise<void>
+
+        Example
+        ```
+        await penpotMgmt.openFile(file.id, { teamId: file.teamId });
+        ```
+      on: |-
+        ```
+        on(
+            type: "workspacechange",
+            callback: (workspace: WorkspaceContext) => void,
+        ): symbol
+        ```
+
+        Subscribes to workspace availability and metadata changes.
+
+        Parameters
+
+        * type: "workspacechange"
+        * callback: (workspace: WorkspaceContext) => void
+
+        Returns symbol
+      off: |-
+        ```
+        off(listenerId: symbol): void
+        ```
+
+        Parameters
+
+        * listenerId: symbol
+
+        Returns void
 Context:
   overview: |-
     Interface Context
@@ -5283,6 +5919,7 @@ Context:
 
     ```
     interface Context {
+        management?: Omit<PenpotMgmt, "on" | "off">;
         version: string;
         root: Shape | null;
         currentFile: File | null;
@@ -5295,6 +5932,7 @@ Context:
         currentUser: User;
         activeUsers: ActiveUser[];
         theme: Theme;
+        location: PenpotLocation;
         localStorage: LocalStorage;
         selection: Shape[];
         shapesColors(shapes: Shape[]): (Color & ColorShapeInfo)[];
@@ -5350,10 +5988,18 @@ Context:
         flatten(shapes: Shape[]): Path[];
         createVariantFromComponents(shapes: Board[]): VariantContainer;
         waitForLayoutUpdate(timeout?: number): Promise<void>;
+        waitForSave(timeout?: number): Promise<void>;
     }
     ```
   members:
     Properties:
+      management: |-
+        ```
+        readonly management?: Omit<PenpotMgmt, "on" | "off">
+        ```
+
+        Backs `penpotMgmt`. Its events go through the plugin listener registry,
+        so `on` and `off` are not part of it.
       version: |-
         ```
         readonly version: string
@@ -5489,6 +6135,20 @@ Context:
         ```
         const currentTheme = context.theme;
         console.log(currentTheme);
+        ```
+      location: |-
+        ```
+        readonly location: PenpotLocation
+        ```
+
+        The Penpot instance URL and the current address in the app, in the
+        dashboard as well as in the workspace. Requires `content:read` permission.
+
+        Example
+        ```
+        const { baseUrl, href, params } = penpot.location;
+        console.log(baseUrl); // "https://design.penpot.app/"
+        console.log(params['file-id']);
         ```
       localStorage: |-
         ```
@@ -6196,6 +6856,33 @@ Context:
 
         The promise to be resolved when the layout is updated. It is
         rejected with an Error, both on timeout and on an invalid timeout value.
+      waitForSave: |-
+        ```
+        waitForSave(timeout?: number): Promise<void>
+        ```
+
+        This method returns a promise that will be resolved when pending file
+        changes have been saved to the backend, or when there is nothing to save.
+        It force-flushes the persistence buffer first when work is pending.
+
+        Parameters
+
+        * timeout: number
+
+          Maximum time to wait, in milliseconds. If the timeout
+          elapses before the save settles, the promise is rejected. Defaults to
+          60000; the promise never waits indefinitely.
+
+        Returns Promise<void>
+
+        The promise to be resolved when the save has settled. It is
+        rejected with an Error on save failure, when changes are rolled back
+        during the wait, on timeout, or on an invalid timeout value. A save
+        that failed before the call also rejects: with `save-retrying` while
+        Penpot keeps retrying it, otherwise with the failure code until the
+        file is reopened. The Error `code` property tells the cases apart:
+        `save-timeout`, `rolled-back`, `save-retrying`, or the failure code
+        (`save-failed` unless the backend gave a more specific one).
 ContextGeometryUtils:
   overview: |-
     Interface ContextGeometryUtils
@@ -7556,6 +8243,8 @@ EventsMap:
 
     ```
     interface EventsMap {
+        workspacechange: WorkspaceContext;
+        logout: void;
         pagechange: Page;
         filechange: File;
         selectionchange: string[];
@@ -7563,12 +8252,21 @@ EventsMap:
         finish: string;
         shapechange: Shape;
         contentsave: void;
+        contentrollback: ContentRollback;
     }
     ```
 
     Referenced by: Context, Penpot
   members:
     Properties:
+      workspacechange: |-
+        ```
+        readonly workspacechange: WorkspaceContext
+        ```
+      logout: |-
+        ```
+        readonly logout: void
+        ```
       pagechange: |-
         ```
         readonly pagechange: Page
@@ -7615,6 +8313,56 @@ EventsMap:
         ```
 
         The `contentsave` event will trigger after the file content is saved in the backend.
+      contentrollback: |-
+        ```
+        readonly contentrollback: ContentRollback
+        ```
+
+        The `contentrollback` event will trigger after the backend rejected some changes
+        and the workspace undid them, together with the rest of their undo steps and any
+        later change to the same file. Changes made by a plugin can be undone this way
+        after the call that made them returned, so a plugin that relies on them should
+        read the affected shapes again. The event fires once the undone data is in the
+        workspace. When the workspace could not undo the changes in place, it reloads the
+        file from the server first; the whole file then holds the server data, so shapes
+        outside the listed ones may have changed too.
+ContentRollback:
+  overview: |-
+    Interface ContentRollback
+    =========================
+
+    What a rollback of rejected changes undid, as given to the `contentrollback` event.
+
+    ```
+    interface ContentRollback {
+        fileIds: string[];
+        pageIds: string[];
+        shapeIds: string[];
+    }
+    ```
+
+    Referenced by: EventsMap
+  members:
+    Properties:
+      fileIds: |-
+        ```
+        readonly fileIds: string[]
+        ```
+
+        Ids of the files that lost changes.
+      pageIds: |-
+        ```
+        readonly pageIds: string[]
+        ```
+
+        Ids of the pages the undone changes touched.
+      shapeIds: |-
+        ```
+        readonly shapeIds: string[]
+        ```
+
+        Ids of the page shapes the undone changes touched. A shape the undone changes
+        created no longer exists; one they removed exists again.
 Export:
   overview: |-
     Interface Export
@@ -7672,6 +8420,7 @@ File:
         id: string;
         name: string;
         revn: number;
+        features: string[] | null;
         pages: Page[];
         export(
             exportType: "penpot" | "zip",
@@ -7719,6 +8468,24 @@ File:
         ```
 
         The `revn` will change for every document update
+      features: |-
+        ```
+        readonly features: string[] | null
+        ```
+
+        The features of the open file, sorted by name, e.g. `"components/v2"`
+        or `"variants/v1"`. It also lists the features active in the session,
+        such as `"render-wasm/v1"` when the new render engine (WebGL) draws the
+        file. Each read returns a new array.
+
+        Only `penpot.currentFile` answers it: for any other file, such as a
+        library, or a `File` kept after the user opens another file, it is
+        `null`.
+
+        Example
+        ```
+        const webgl = penpot.currentFile.features.includes('render-wasm/v1');
+        ```
       pages: |-
         ```
         readonly pages: Page[]
@@ -13486,6 +14253,51 @@ LibraryTypography:
         const sharedKeys = shape.getSharedPluginDataKeys('exampleNamespace');
         console.log(sharedKeys);
         ```
+PenpotLocation:
+  overview: |-
+    Interface PenpotLocation
+    ========================
+
+    The Penpot instance URL and the current address in the app.
+    Each read of `penpot.location` returns a new snapshot.
+
+    Query params that carry secrets (`share-id`, any param ending in
+    `token`, `secret` or `password`, and the OAuth params `request`,
+    `code` and `state`) are left out of `params` and `href`.
+
+    ```
+    interface PenpotLocation {
+        baseUrl: string;
+        href: string;
+        params: Record<string, string>;
+    }
+    ```
+
+    Referenced by: Context, Penpot
+  members:
+    Properties:
+      baseUrl: |-
+        ```
+        readonly baseUrl: string
+        ```
+
+        The public URL of the Penpot instance, ending in `/`,
+        e.g. `"https://design.penpot.app/"`.
+      href: |-
+        ```
+        readonly href: string
+        ```
+
+        The URL of the current screen, e.g. the open file and page:
+        `"https://design.penpot.app/?screen=workspace&team-id=…&file-id=…&page-id=…"`.
+        Use it to link to what the user is looking at.
+      params: |-
+        ```
+        readonly params: Record<string, string>
+        ```
+
+        The query params of the current URL, e.g. `screen`, `team-id`,
+        `file-id` and `page-id`. A param repeated in the URL keeps its last value.
 LocalStorage:
   overview: |-
     Interface LocalStorage

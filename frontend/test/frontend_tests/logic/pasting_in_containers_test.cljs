@@ -5,6 +5,8 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 (ns frontend-tests.logic.pasting-in-containers-test
   (:require
+   [app.common.data :as d]
+   [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
@@ -14,8 +16,12 @@
    [app.common.test-helpers.variants :as thv]
    [app.common.transit :as transit]
    [app.common.types.component :as ctk]
+   [app.common.types.pages-list :as ctpl]
+   [app.common.types.shape :as cts]
+   [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.groups :as dwgr]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.svg-upload :as dwsvg]
@@ -998,6 +1004,246 @@
            (t/is (some? created'))
            (t/is (= (:id frame-blue) (:parent-id created')))))))))
 
+(defn- svg-upload-in-group-events
+  "Group `rect`, select it again inside the group and upload an SVG at
+  `position`."
+  [rect position]
+  (let [svg-data {:name "test.svg"
+                  :attrs {:width 100 :height 100}
+                  :content [{:tag :rect
+                             :attrs {:x "10" :y "10" :width "20" :height "20"}}]}]
+    [(dws/select-shapes (d/ordered-set (:id rect)))
+     (dwgr/group-selected)
+     (dws/select-shapes (d/ordered-set (:id rect)))
+     (dwsvg/add-svg-shapes nil svg-data position nil)]))
+
+(defn- check-svg-in-group
+  [new-state expected-frame-id]
+  (let [file'   (ths/get-file-from-state new-state)
+        objects (:objects (cthf/current-page file'))
+        svg'    (->> (vals objects)
+                     (filter #(= (:name %) "test"))
+                     first)
+        parent' (get objects (:parent-id svg'))]
+    ;; The shape is created inside the group, with the group's frame
+    (t/is (some? svg'))
+    (t/is (= :group (:type parent')))
+    (t/is (= expected-frame-id (:frame-id svg')))
+    (t/is (= (:frame-id parent') (:frame-id svg')))
+    (cthf/validate-file! file')))
+
+(t/deftest svg-upload-in-group-inside-board-uses-group-frame
+  "Uploading an SVG with a selection inside a grouped board child keeps the board as frame, even with the cursor outside it"
+  (t/async
+    done
+    (let [;; ==== Setup
+          file   (-> (cthf/sample-file :file1)
+                     (ctho/add-frame :board {:name "board" :x 0 :y 0 :width 500 :height 500})
+                     (cths/add-sample-shape :rect1 :parent-label :board
+                                            :x 10 :y 10 :width 50 :height 50))
+          store  (ths/setup-store file)
+
+          ;; ==== Action
+          events (svg-upload-in-group-events (cths/get-shape file :rect1)
+                                             (gpt/point 2000 2000))]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (check-svg-in-group new-state (:id (cths/get-shape file :board))))))))
+
+(t/deftest svg-upload-in-group-at-root-uses-group-frame
+  "Uploading an SVG with a selection inside a group at the root keeps the root as frame, even with the cursor over a board"
+  (t/async
+    done
+    (let [;; ==== Setup
+          file   (-> (cthf/sample-file :file1)
+                     (ctho/add-frame :board {:name "board" :x 1000 :y 1000 :width 500 :height 500})
+                     (cths/add-sample-shape :rect1 :x 10 :y 10 :width 50 :height 50))
+          store  (ths/setup-store file)
+
+          ;; ==== Action
+          events (svg-upload-in-group-events (cths/get-shape file :rect1)
+                                             (gpt/point 1200 1200))]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (check-svg-in-group new-state uuid/zero))))))
+
+(t/deftest svg-upload-in-board-keeps-parent-board
+  "Uploading an SVG with a shape selected directly in a board keeps that board as frame, even with the cursor over another board"
+  (t/async
+    done
+    (let [;; ==== Setup
+          file     (-> (cthf/sample-file :file1)
+                       (ctho/add-frame :board-a {:name "board-a" :x 0 :y 0 :width 500 :height 500})
+                       (ctho/add-frame :board-b {:name "board-b" :x 1000 :y 1000 :width 500 :height 500})
+                       (cths/add-sample-shape :rect1 :parent-label :board-a
+                                              :x 10 :y 10 :width 50 :height 50))
+          store    (ths/setup-store file)
+
+          ;; ==== Action
+          svg-data {:name "test.svg"
+                    :attrs {:width 100 :height 100}
+                    :content [{:tag :rect
+                               :attrs {:x "10" :y "10" :width "20" :height "20"}}]}
+
+          events   [(dws/select-shapes (d/ordered-set (:id (cths/get-shape file :rect1))))
+                    (dwsvg/add-svg-shapes nil svg-data (gpt/point 1200 1200) nil)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (let [;; ==== Get
+               file'   (ths/get-file-from-state new-state)
+               objects (:objects (cthf/current-page file'))
+               svg'    (->> (vals objects)
+                            (filter #(= (:name %) "test"))
+                            first)
+               board-a (cths/get-shape file :board-a)]
+
+           ;; ==== Check
+           (t/is (some? svg'))
+           (t/is (= (:id board-a) (:frame-id svg')))
+           (t/is (= (:id board-a) (:parent-id svg')))
+           (cthf/validate-file! file')))))))
+
+(def ^:private svg-test-data
+  {:name "test.svg"
+   :attrs {:width 100 :height 100}
+   :content [{:tag :rect
+              :attrs {:x "10" :y "10" :width "20" :height "20"}}]})
+
+(defn- find-uploaded-svg
+  [objects]
+  (->> (vals objects)
+       (filter #(= (:name %) "test"))
+       first))
+
+(defn- add-variants-for-svg-upload
+  "Variant set whose board is 100x100 and whose variants leave free space
+  inside it."
+  [file]
+  (let [file  (thv/add-variant file :v01 :c01 :m01 :c02 :m02
+                               :variant1-params {:x 0 :y 0 :width 40 :height 40}
+                               :variant2-params {:x 50 :y 0 :width 40 :height 40})
+        page  (cthf/current-page file)
+        board (cths/get-shape file :v01)
+        board (cts/setup-shape (-> board
+                                   (assoc :x 0 :y 0 :width 100 :height 100)
+                                   (dissoc :selrect :points)))]
+    (update file :data ctpl/update-page (:id page) #(ctst/set-shape % board))))
+
+(defn- check-svg-outside-variant-board
+  [new-state file]
+  (let [file'    (ths/get-file-from-state new-state)
+        objects  (:objects (cthf/current-page file'))
+        svg'     (find-uploaded-svg objects)
+        board-id (:id (cths/get-shape file :v01))
+        board'   (get objects board-id)]
+    (t/is (some? svg'))
+    (t/is (= (:parent-id board') (:parent-id svg')))
+    (t/is (= (:frame-id board') (:frame-id svg')))
+    (t/is (= (set (:shapes board'))
+             #{(:id (cths/get-shape file :m01)) (:id (cths/get-shape file :m02))}))
+    (cthf/validate-file! file')))
+
+(t/deftest svg-upload-with-variants-selected-skips-variant-board
+  "Uploading an SVG with several variants selected places it outside the variant board"
+  (t/async
+    done
+    (let [;; ==== Setup
+          file   (-> (cthf/sample-file :file1)
+                     (add-variants-for-svg-upload))
+          store  (ths/setup-store file)
+
+          ;; ==== Action
+          events [(dws/select-shapes (d/ordered-set (:id (cths/get-shape file :m01))
+                                                    (:id (cths/get-shape file :m02))))
+                  (dwsvg/add-svg-shapes nil svg-test-data (gpt/point 1000 1000) nil)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (check-svg-outside-variant-board new-state file))))))
+
+(t/deftest svg-upload-on-empty-variant-board-area-skips-variant-board
+  "Uploading an SVG on an empty area of a variant board places it outside the board"
+  (t/async
+    done
+    (let [;; ==== Setup
+          file   (-> (cthf/sample-file :file1)
+                     (add-variants-for-svg-upload))
+          store  (ths/setup-store file)
+
+          ;; ==== Action
+          events [(dwsvg/add-svg-shapes nil svg-test-data (gpt/point 80 80) nil)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (check-svg-outside-variant-board new-state file))))))
+
+(t/deftest svg-upload-inside-variant-keeps-variant
+  "Uploading an SVG inside a variant keeps that variant as parent"
+  (t/async
+    done
+    (let [;; ==== Setup
+          file   (-> (cthf/sample-file :file1)
+                     (add-variants-for-svg-upload))
+          store  (ths/setup-store file)
+
+          ;; ==== Action
+          m01    (cths/get-shape file :m01)
+          events [(dwsvg/add-svg-shapes nil svg-test-data (gpt/point 20 20) nil)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (let [;; ==== Get
+               file' (ths/get-file-from-state new-state)
+               svg'  (find-uploaded-svg (:objects (cthf/current-page file')))]
+
+           ;; ==== Check
+           (t/is (some? svg'))
+           (t/is (= (:id m01) (:parent-id svg')))
+           (t/is (= (:id m01) (:frame-id svg')))
+           (cthf/validate-file! file')))))))
+
+(t/deftest svg-upload-on-component-copy-skips-copy
+  "Uploading an SVG on a component copy places it next to the copy"
+  (t/async
+    done
+    (let [;; ==== Setup
+          file   (-> (cthf/sample-file :file1)
+                     (ctho/add-simple-component-with-copy
+                      :c01 :main :main-child :copy
+                      :main-root-params {:width 100 :height 100}))
+          store  (ths/setup-store file)
+
+          ;; ==== Action
+          copy   (cths/get-shape file :copy)
+          events [(dwsvg/add-svg-shapes nil svg-test-data
+                                        (gpt/point (+ (:x copy) 5) (+ (:y copy) 5))
+                                        nil)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (let [;; ==== Get
+               file'    (ths/get-file-from-state new-state)
+               objects  (:objects (cthf/current-page file'))
+               svg'     (find-uploaded-svg objects)
+               copy'    (get objects (:id copy))
+               inside   (cfh/get-children-ids objects (:id copy))]
+
+           ;; ==== Check
+           (t/is (some? svg'))
+           (t/is (= (:parent-id copy') (:parent-id svg')))
+           (t/is (not-any? #(= % (:id svg')) inside))
+           (cthf/validate-file! file')))))))
+
 (t/deftest props-paste-with-unloaded-page-is-noop
   "Pasting props while the page is not loaded is ignored instead of crashing"
   (t/async
@@ -1096,3 +1342,55 @@
            ;; ==== Check
            (t/is (= "#ff0000" (-> rect1' :fills first :fill-color)))))
        stopper))))
+(defn- paste-fill-rect
+  "Pastes a fill-width rect into a board built with `board-attrs` and
+  calls `check` with the pasted rect and the board read back from the file."
+  [board-attrs check]
+  (t/async
+    done
+    (let [file     (-> (cthf/sample-file :file1)
+                       (ctho/add-frame :board (merge {:x 0 :y 0 :width 100 :height 40}
+                                                     board-attrs))
+                       (cths/add-sample-shape :src
+                                              :type :rect
+                                              :x 300 :y 0 :width 32 :height 16
+                                              :layout-item-h-sizing :fill
+                                              :layout-item-v-sizing :fix))
+          store    (ths/setup-store file)
+          page     (cthf/current-page file)
+          pdata    (thp/simulate-copy-shape #{(cthi/id :src)} (:objects page)
+                                            {(:id file) file} page file #{} 67)]
+      (ths/run-store
+       store done
+       [(dws/select-shape (cthi/id :board))
+        (dw/paste-shapes pdata)]
+       (fn [new-state]
+         (let [file'   (ths/get-file-from-state new-state)
+               board'  (cths/get-shape file' :board)
+               pasted' (->> (:shapes board')
+                            (map #(get-in (cthf/current-page file') [:objects %]))
+                            first)]
+           (check pasted' board')))))))
+
+(t/deftest paste-fill-shape-into-hug-board-keeps-its-size
+  (paste-fill-rect {:layout :flex
+                    :layout-flex-dir :row
+                    :layout-item-h-sizing :auto
+                    :layout-item-v-sizing :fix}
+                   (fn [pasted board]
+                     (t/is (= :fix (:layout-item-h-sizing pasted)))
+                     (t/is (= 32 (:width pasted)))
+                     (t/is (= :auto (:layout-item-h-sizing board))))))
+
+(t/deftest paste-fill-shape-into-fixed-board-keeps-fill
+  (paste-fill-rect {:layout :flex
+                    :layout-flex-dir :row
+                    :layout-item-h-sizing :fix
+                    :layout-item-v-sizing :fix}
+                   (fn [pasted _board]
+                     (t/is (= :fill (:layout-item-h-sizing pasted))))))
+
+(t/deftest paste-fill-shape-into-board-without-layout-keeps-sizing
+  (paste-fill-rect {}
+                   (fn [pasted _board]
+                     (t/is (= :fill (:layout-item-h-sizing pasted))))))

@@ -13,6 +13,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-builder :as sb]
    [app.common.svg :as csvg]
+   [app.common.types.container :as ctn]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
@@ -70,7 +71,7 @@
   ([svg-data position]
    (add-svg-shapes nil svg-data position nil))
 
-  ([id svg-data position {:keys [change-selection? ignore-selection?]
+  ([id svg-data position {:keys [change-selection? ignore-selection? frame-id]
                           :or {ignore-selection? false change-selection? true}}]
    (ptk/reify ::add-svg-shapes
      ptk/WatchEvent
@@ -88,14 +89,24 @@
 
                base-id         (:parent-id base)
 
-               frame-id        (if (or selected-frame? (empty? selected)
-                                       (not= :frame (dm/get-in objects [base-id :type])))
-                                 (ctst/top-nested-frame objects position)
-                                 base-id)
+               keep-parent?    (not (or selected-frame? (empty? selected) (nil? base)))
 
-               parent-id       (if (or selected-frame? (empty? selected) (nil? base))
-                                 frame-id
-                                 base-id)
+               frame-id        (or frame-id
+                                   (cond
+                                     (not keep-parent?)
+                                     (ctst/top-nested-frame objects position)
+
+                                     (= :frame (dm/get-in objects [base-id :type]))
+                                     base-id
+
+                                     :else
+                                     (dm/get-in objects [base-id :frame-id])))
+
+               parent-id       (if keep-parent? base-id frame-id)
+               parent-id       (:id (ctn/get-first-valid-parent objects parent-id))
+               frame-id        (if (cfh/frame-shape? objects parent-id)
+                                 parent-id
+                                 (dm/get-in objects [parent-id :frame-id]))
 
                [new-shape new-children]
                (sb/create-svg-shapes id svg-data position objects frame-id parent-id selected true)

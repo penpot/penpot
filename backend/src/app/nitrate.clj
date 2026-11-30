@@ -7,6 +7,7 @@
 (ns app.nitrate
   "Module that make calls to the external nitrate aplication"
   (:require
+   [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.json :as json]
@@ -16,7 +17,6 @@
    [app.common.time :as ct]
    [app.common.types.organization :as cto
     :refer [schema:nitrate-sso]]
-   [app.common.uri :as u]
    [app.config :as cf]
    [app.http.client :as http]
    [app.http.session :as session]
@@ -31,31 +31,17 @@
 ;; HELPERS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(defn- join-path-segments
-  "Build a single relative path from Nitrate URI segments, normalizing slashes."
-  [segments]
-  (let [path (->> segments (map str) (str/join "/"))]
-    (->> (str/split path #"/")
-         (remove str/blank?)
-         (str/join "/"))))
-
-(defn- join-base-uri
-  "Join path segments to a base URI."
-  [base-uri & segments]
-  (u/join (u/ensure-path-slash base-uri)
-          (join-path-segments segments)))
-
 (defn- generate-nitrate-uri
   "Joins relative path segments to the Nitrate backend URI.
    Segments must not start with `/`"
   [& segments]
-  (apply join-base-uri (cf/get :admin-console-uri) segments))
+  (apply cf/join-uri (cf/get :admin-console-uri) segments))
 
 (defn- generate-public-uri
   "Joins relative path segments to the public backend URI.
    Segments must not start with `/`"
   [& segments]
-  (apply join-base-uri (cf/get :public-uri) segments))
+  (apply cf/get-public-uri segments))
 
 (defn- request-builder
   [cfg method uri shared-key profile-id request-params]
@@ -127,8 +113,22 @@
                       :status status
                       :hint (str "nitrate HTTP " status " at " uri))
             nil))
-        (= status 204) ;; 204 doesn't return any body
+        ;; A 2xx with no expected body is success: 204 by contract, and any
+        ;; other 2xx for the methods that never return a body. Building a
+        ;; coercer from a nil schema throws before the try below can catch it.
+        (and (<= 200 status 299)
+             (or (= status 204) (nil? schema)))
         nil
+        ;; A redirect is a configuration error (a proxy normalising the url,
+        ;; a trailing slash, an auth hop), never a success: raise a typed
+        ;; error so the caller does not read it as an empty or confirmed
+        ;; response. This sits outside `with-retries` on purpose.
+        (<= 300 status 399)
+        (do
+          (l/error :hint "nitrate request was redirected" :uri uri :status status)
+          (ex/raise :type :nitrate-http-error
+                    :status status
+                    :hint (str "nitrate redirected, HTTP " status " at " uri)))
         :else ;; For success status codes, validate the response
         (let [coercer-http (sm/coercer schema
                                        :type :validation
@@ -279,7 +279,7 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri
                        "api/organizations/"
-                       organization-id
+                       (str organization-id "/")
                        "members/"
                        profile-id)
                       schema:profile-organization params))
@@ -289,7 +289,7 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri
                        "api/teams/"
-                       team-id
+                       (str team-id "/")
                        "users/"
                        profile-id)
                       schema:profile-organization params))
@@ -299,7 +299,7 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri
                        "api/organizations/"
-                       organization-id
+                       (str organization-id "/")
                        "summary")
                       schema:organization-summary params))
 
@@ -308,7 +308,7 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri
                        "api/users/"
-                       profile-id
+                       (str profile-id "/")
                        "owned-organizations")
                       [:vector schema:organization-summary]
                       params))
@@ -328,7 +328,7 @@
   (let [organizations (request-to-nitrate cfg :get
                                           (generate-nitrate-uri
                                            "api/users/"
-                                           profile-id
+                                           (str profile-id "/")
                                            "owned-organizations-summary")
                                           [:vector schema:organization-summary-counts]
                                           params)]
@@ -343,7 +343,7 @@
   (request-to-nitrate cfg :post
                       (generate-nitrate-uri
                        "api/users/"
-                       profile-id
+                       (str profile-id "/")
                        "cleanup-after-deletion")
                       nil params))
 
@@ -354,7 +354,7 @@
         team (request-to-nitrate cfg :post
                                  (generate-nitrate-uri
                                   "api/organizations/"
-                                  organization-id
+                                  (str organization-id "/")
                                   "add-team")
                                  cto/schema:team-with-organization params)
         custom-photo (when-let [logo-id (dm/get-in team [:organization :logo-id])]
@@ -371,7 +371,7 @@
     (request-to-nitrate cfg :post
                         (generate-nitrate-uri
                          "api/organizations/"
-                         organization-id
+                         (str organization-id "/")
                          "add-user")
                         schema:profile-organization params)))
 
@@ -386,7 +386,7 @@
     (request-to-nitrate cfg :post
                         (generate-nitrate-uri
                          "api/organizations/"
-                         organization-id
+                         (str organization-id "/")
                          "remove-user")
                         nil params)))
 
@@ -396,7 +396,7 @@
     (request-to-nitrate cfg :post
                         (generate-nitrate-uri
                          "api/organizations/"
-                         organization-id
+                         (str organization-id "/")
                          "remove-team")
                         nil params)))
 
@@ -411,6 +411,20 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri "api/subscriptions/" profile-id)
                       schema:subscription params))
+
+(def ^:private schema:profile-subscription
+  [:map {:title "ProfileSubscription"}
+   [:profile-id ::sm/uuid]
+   [:type ::sm/text]
+   [:status ::sm/text]])
+
+(defn- get-subscriptions-api
+  [cfg {:keys [profile-ids] :as params}]
+  (let [params (assoc params :request-params {:profile-ids profile-ids})]
+    (request-to-nitrate cfg :post
+                        (generate-nitrate-uri "api/subscriptions/bulk")
+                        [:vector schema:profile-subscription]
+                        params)))
 
 (def ^:private schema:subscription-warning
   [:maybe
@@ -453,12 +467,13 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri
                        "api/organizations/"
-                       organization-id
+                       (str organization-id "/")
                        "permissions")
                       [:map
                        [:organization-id ::sm/uuid]
                        [:owner-id ::sm/uuid]
-                       [:permissions [:map-of :keyword :string]]]
+                       [:permissions [:map-of :keyword :string]]
+                       [:restrictions-met {:optional true} [:maybe [:map-of :keyword :boolean]]]]
                       params))
 
 (defn- get-organization-sso-api
@@ -467,7 +482,7 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri
                        "api/organizations/"
-                       organization-id
+                       (str organization-id "/")
                        "sso")
                       schema:nitrate-sso
                       params))
@@ -475,7 +490,7 @@
 (defn- get-organization-sso-by-team-api
   [cfg {:keys [team-id] :as params}]
   (request-to-nitrate cfg :get
-                      (generate-nitrate-uri "api/teams/" team-id "sso")
+                      (generate-nitrate-uri "api/teams/" (str team-id "/") "sso")
                       schema:nitrate-sso
                       params))
 
@@ -484,7 +499,7 @@
   (request-to-nitrate cfg :get
                       (generate-nitrate-uri
                        "api/organizations/"
-                       organization-id
+                       (str organization-id "/")
                        "members-list")
                       [:vector ::sm/uuid]
                       params))
@@ -496,6 +511,29 @@
                       schema:redeem-result
                       (assoc params :throw-on-error? true)))
 
+(def ^:private audit-event-keys
+  [:id :name :type :profile-id :profile-email :profile-name
+   :props :context :created-at :tracked-at :source :ip-addr])
+
+(defn- ->audit-event
+  [event]
+  (-> (select-keys event audit-event-keys)
+      (d/without-nils)))
+
+(defn- ingest-audit-log-api
+  "POST a batch of audit events to Admin Console `/api/audit-log`.
+  Any 2xx is success and returns nil (the endpoint answers 204 by
+  contract). 4xx raises when `:throw-on-error?` is set."
+  [cfg {:keys [events] :as params}]
+  (let [request-params {:events (mapv ->audit-event events)}
+        params (assoc params
+                      :request-params request-params
+                      :throw-on-error? true)]
+    (request-to-nitrate cfg :post
+                        (generate-nitrate-uri "api/audit-log")
+                        nil
+                        params)))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; INITIALIZATION
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -505,28 +543,30 @@
   (when (contains? cf/flags :admin-console)
     (when (nil? (cf/get :admin-console-uri))
       (l/warn :hint "admin console is not configured; nitrate calls will fail until the setup is complete"))
-    {:get-team-organization                 (partial get-team-organization-api cfg)
-     :get-teams-organizations               (partial get-teams-organizations-api cfg)
-     :set-team-organization                 (partial set-team-organization-api cfg)
-     :get-organization-membership           (partial get-organization-membership-api cfg)
-     :get-organization-membership-by-team   (partial get-organization-membership-by-team-api cfg)
-     :get-organization-summary              (partial get-organization-summary-api cfg)
-     :get-owned-organizations               (partial get-owned-organizations-api cfg)
-     :get-owned-organizations-summary       (partial get-owned-organizations-summary-api cfg)
-     :get-organization-members              (partial get-organization-members-api cfg)
-     :cleanup-deleted-penpot-user  (partial cleanup-deleted-penpot-user-api cfg)
-     :add-profile-to-organization           (partial add-profile-to-organization-api cfg)
-     :remove-profile-from-organization      (partial remove-profile-from-organization-api cfg)
-     :get-organization-permissions          (partial get-organization-permissions-api cfg)
-     :get-organization-sso-by-team          (partial get-organization-sso-by-team-api cfg)
-     :get-organization-sso                  (partial get-organization-sso-api cfg)
-     :delete-team                  (partial delete-team-api cfg)
-     :remove-team-from-organization         (partial remove-team-from-organization-api cfg)
-     :get-subscription             (partial get-subscription-api cfg)
-     :get-subscription-warning     (partial get-subscription-warning-api cfg)
-     :connectivity                 (partial get-connectivity-api cfg)
-     :get-identity                 (partial get-identity-api cfg)
-     :redeem-activation-code       (partial redeem-activation-code-api cfg)}))
+    {:get-team-organization               (partial get-team-organization-api cfg)
+     :get-teams-organizations             (partial get-teams-organizations-api cfg)
+     :set-team-organization               (partial set-team-organization-api cfg)
+     :get-organization-membership         (partial get-organization-membership-api cfg)
+     :get-organization-membership-by-team (partial get-organization-membership-by-team-api cfg)
+     :get-organization-summary            (partial get-organization-summary-api cfg)
+     :get-owned-organizations             (partial get-owned-organizations-api cfg)
+     :get-owned-organizations-summary     (partial get-owned-organizations-summary-api cfg)
+     :get-organization-members            (partial get-organization-members-api cfg)
+     :cleanup-deleted-penpot-user         (partial cleanup-deleted-penpot-user-api cfg)
+     :add-profile-to-organization         (partial add-profile-to-organization-api cfg)
+     :remove-profile-from-organization    (partial remove-profile-from-organization-api cfg)
+     :get-organization-permissions        (partial get-organization-permissions-api cfg)
+     :get-organization-sso-by-team        (partial get-organization-sso-by-team-api cfg)
+     :get-organization-sso                (partial get-organization-sso-api cfg)
+     :delete-team                         (partial delete-team-api cfg)
+     :remove-team-from-organization       (partial remove-team-from-organization-api cfg)
+     :get-subscription                    (partial get-subscription-api cfg)
+     :get-subscriptions                   (partial get-subscriptions-api cfg)
+     :get-subscription-warning            (partial get-subscription-warning-api cfg)
+     :connectivity                        (partial get-connectivity-api cfg)
+     :get-identity                        (partial get-identity-api cfg)
+     :redeem-activation-code              (partial redeem-activation-code-api cfg)
+     :ingest-audit-log                    (partial ingest-audit-log-api cfg)}))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; UTILS
@@ -642,6 +682,35 @@
                    :cause cause)
           team)))))
 
+(defn add-organization-info-to-team-strict
+  "Like `add-organization-info-to-team`, but fails closed for authorization
+  checks: the team is returned unchanged only when Nitrate answers 404 (the
+  team belongs to no organization). Any other failure, including a 4xx or an
+  invalid response body, raises instead of looking like a team without an
+  organization."
+  [cfg team params]
+  (let [params (assoc (or params {})
+                      :team-id (:id team)
+                      :throw-on-error? true)
+        team-with-organization
+        (try
+          (call cfg :get-team-organization params)
+          (catch Throwable cause
+            (let [{:keys [type status]} (ex-data cause)]
+              (if (and (= :nitrate-http-error type) (= 404 status))
+                ::no-organization
+                (throw cause)))))]
+    (cond
+      (= ::no-organization team-with-organization)
+      team
+
+      (nil? team-with-organization)
+      (ex/raise :type :nitrate-unavailable
+                :hint "nitrate did not return a valid team organization response")
+
+      :else
+      (apply-organization-info-to-team team team-with-organization))))
+
 (defn add-organization-info-to-teams
   "Enriches teams with organization information using one batched Nitrate request.
   Teams absent from the Nitrate response are returned unchanged.
@@ -658,6 +727,47 @@
                 (apply-organization-info-to-team team team-with-organization)
                 team))
             teams))))
+
+(def ^:private valid-licence-statuses
+  "The statuses `app.main.data.nitrate/is-valid-license?` accepts on the
+  frontend."
+  #{"active" "past_due" "trialing"})
+
+(defn- get-valid-licence-statuses
+  "Returns a map of profile id to the status of its valid Nitrate licence.
+  Returns an empty map when Nitrate does not answer: the licences of team
+  owners only decide which plan a team shows."
+  [cfg profile-ids params]
+  (try
+    (let [params        (assoc (or params {}) :profile-ids (vec profile-ids))
+          subscriptions (call cfg :get-subscriptions params)]
+      (into {}
+            (comp (filter #(contains? valid-licence-statuses (:status %)))
+                  (map (juxt :profile-id :status)))
+            subscriptions))
+    (catch Throwable cause
+      (l/wrn :hint "failed to get team owner licences"
+             :cause cause)
+      {})))
+
+(defn add-owner-licence-to-teams
+  "Sets type \"nitrate\" in the `:subscription` of each team outside an
+  organization whose owner has a valid Nitrate licence, so every member
+  sees the plan of the owner, not only the owner. The database only knows
+  the Stripe subscription of the owner, which teams keep when Nitrate does
+  not answer. Teams in an organization take their plan from it."
+  [cfg teams params]
+  (let [owner-id  #(when (nil? (:organization %))
+                     (get-in % [:subscription :owner-id]))
+        owner-ids (into #{} (keep owner-id) teams)]
+    (if (empty? owner-ids)
+      teams
+      (let [statuses (get-valid-licence-statuses cfg owner-ids params)]
+        (mapv (fn [team]
+                (if-let [status (get statuses (owner-id team))]
+                  (update team :subscription assoc :type "nitrate" :status status)
+                  team))
+              teams)))))
 
 (defn set-team-organization
   "Associates a team with an organization in Nitrate.
@@ -676,12 +786,19 @@
                           :organization-id (:organization-id params)}))
     team))
 
+(defn- organization-membership
+  "The membership of `profile-id` in `organization-id`, as Nitrate reports it.
+  The profile travels in the path of the Nitrate endpoint, so no acting
+  profile is sent."
+  [cfg profile-id organization-id]
+  (call cfg :get-organization-membership {:profile-id      profile-id
+                                          :organization-id organization-id}))
+
 (defn assert-membership
   "Verifies that the user is a member of the organization.
   Raises an exception if the organization doesn't exist or the user is not a member."
   [cfg profile-id organization-id]
-  (let [membership (call cfg :get-organization-membership {:profile-id profile-id
-                                                           :organization-id organization-id})]
+  (let [membership (organization-membership cfg profile-id organization-id)]
     (when-not (:organization-id membership)
       (ex/raise :type :validation
                 :code :organization-does-not-exist))
@@ -689,3 +806,18 @@
     (when-not (:is-member membership)
       (ex/raise :type :validation
                 :code :user-doesnt-belong-organization))))
+
+(defn organization-access?
+  "True when `profile-id` may act for `organization-id`: it is a member of
+  the organization or its owner.
+
+  The organization id reaches the backend from the client, so the flows that
+  take one have to check it: without this check any authenticated profile
+  could start a flow for an organization it does not belong to."
+  [cfg profile-id organization-id]
+  (let [membership (organization-membership cfg profile-id organization-id)]
+    (if (:is-member membership)
+      true
+      (= (:owner-id (call cfg :get-organization-summary {:organization-id organization-id
+                                                         ::rpc/profile-id profile-id}))
+         profile-id))))

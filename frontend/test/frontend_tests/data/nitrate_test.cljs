@@ -8,6 +8,7 @@
   (:require
    [app.common.time :as ct]
    [app.common.uri :as u]
+   [app.config :as cf]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
    [app.main.data.nitrate :as dnt]
@@ -15,10 +16,12 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.team :as dt]
    [app.main.repo :as rp]
+   [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.auth.verify-token :as verify-token]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
@@ -352,3 +355,72 @@
                       {:callback callback})
           parsed     (-> href u/uri :query u/query-string->map :callback)]
       (t/is (= callback parsed)))))
+
+(defn- ^:async observe-add-team-rejected-by-permissions
+  "Runs `add-team-to-organization` for `team` while the backend rejects it
+  with `:not-allowed`, as when another session changed the permissions
+  after the modal opened. Resolves to the emitted events."
+  [team]
+  (let [emitted (atom [])
+        event   (dnt/add-team-to-organization {:team-id (:id team)
+                                               :organization-id "org-2"
+                                               :skip-audit? true})
+        state   {:teams {(:id team) team}}]
+    (await
+     (mock/with-mocks*
+       {rt/get-current-token (mock/stub (constantly "?screen=dashboard&team-id=1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"))
+        rp/cmd! (mock/stub
+                 (fn [cmd _params]
+                   (case cmd
+                     :check-nitrate-sso (rx/of {:authorized true})
+                     ::dnt/add-team-to-organization
+                     (rx/throw (ex-info "not allowed" {:type :validation :code :not-allowed})))))
+        modal/show (mock/stub (fn [& args] {:modal-show args}))}
+       (await (async/observe (ptk/watch event state nil)
+                             :on-next #(swap! emitted conj %)))))
+    @emitted))
+
+(t/deftest ^:async add-team-to-organization-shows-no-permission-on-stale-move
+  (let [emitted (await (observe-add-team-rejected-by-permissions
+                        {:id "team-1" :organization {:id "org-1"}}))]
+    (t/is (= 2 (count emitted)))
+    (t/is (= ::dt/fetch-teams (ptk/type (first emitted))))
+    (t/is (= {:modal-show [:no-permission-modal {:type :no-organizations-change}]}
+             (second emitted)))))
+
+(t/deftest ^:async add-team-to-organization-shows-no-permission-on-stale-add
+  (let [emitted (await (observe-add-team-rejected-by-permissions
+                        {:id "team-1"}))]
+    (t/is (= 2 (count emitted)))
+    (t/is (= ::dt/fetch-teams (ptk/type (first emitted))))
+    (t/is (= {:modal-show [:no-permission-modal {:type :no-organizations-create}]}
+             (second emitted)))))
+
+(def ^:private sso-query-string
+  "screen=workspace&team-id=1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d")
+
+(defn- ^:async observe-retry-organization-sso
+  "Runs `retry-organization-sso` with the given answer from the backend and
+  resolves to the uri the user is sent to."
+  [rpc-answer]
+  (let [emitted (atom [])
+        event   (dnt/retry-organization-sso {:team-id "team-1"
+                                             :organization-id "org-1"
+                                             :query-string sso-query-string})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [_cmd _params] (rx/of rpc-answer)))}
+       (await (async/observe (ptk/watch event {} nil)
+                             :on-next #(swap! emitted conj %)))))
+    ;; `nav-raw` exposes its destination through `@event`.
+    (-> @emitted first deref :uri)))
+
+(t/deftest ^:async retry-organization-sso-lands-on-the-route-of-the-token
+  (t/testing "without a redirect uri the user goes back to the route of the token"
+    (let [target (await (observe-retry-organization-sso {:authorized true}))]
+      (t/is (= (str cf/public-uri "?" sso-query-string) target))))
+
+  (t/testing "the redirect uri of the backend wins over the route of the token"
+    (let [target (await (observe-retry-organization-sso {:authorized false
+                                                         :redirect-uri "https://idp.example.com/authorize"}))]
+      (t/is (= "https://idp.example.com/authorize" target)))))

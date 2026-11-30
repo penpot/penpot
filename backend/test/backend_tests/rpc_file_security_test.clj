@@ -2,7 +2,7 @@
 ;; License, v. 2.0. If a copy of the MPL was not distributed with this
 ;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
 ;;
-;; Copyright (c) KALEIDOS INC Sucursal en España SL
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns backend-tests.rpc-file-security-test
   "Tests for the nexus file-security backend prerequisite: the
@@ -217,6 +217,14 @@
                                      :file-id (uuid/random)})]
     (t/is (some? (:error out)))
     (t/is (= :not-found (th/ex-type (:error out))))))
+
+(t/deftest get-file-for-analysis-rejects-a-key-it-does-not-declare
+  (let [out (th/management-command! {::th/type :get-file-for-analysis
+                                     ::rpc/auth-key-id :exporter
+                                     :file-id (uuid/random)})]
+    (t/is (some? (:error out)))
+    (t/is (= :authorization (th/ex-type (:error out))))
+    (t/is (= :shared-key-not-allowed (th/ex-code (:error out))))))
 
 ;; --- Audit prop coverage (through the commands, into real events)
 ;;

@@ -38,9 +38,6 @@
 (def ^:dynamic *current* #{})
 (def ^:dynamic *new* nil)
 
-(def ^:dynamic *wrap-with-objects-map-fn* identity)
-(def ^:dynamic *wrap-with-pointer-map-fn* identity)
-
 ;; A set of supported features
 (def supported-features
   #{"fdata/objects-map"
@@ -133,6 +130,7 @@
     :feature-text-editor-v2 "text-editor/v2"
     :feature-text-editor-v2-html-paste "text-editor/v2-html-paste"
     :feature-text-editor-wasm "text-editor-wasm/v1"
+    :feature-text-editor-wasm-html-paste "text-editor-wasm/v1-html-paste"
     :feature-render-wasm "render-wasm/v1"
     :feature-variants "variants/v1"
     :feature-token-input "tokens/numeric-input"

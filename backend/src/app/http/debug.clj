@@ -24,6 +24,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
    [app.features.file-migrations :as feat.fmig]
    [app.health :as health]
    [app.http.session :as session]
@@ -123,7 +124,8 @@
 
 (defn- get-resolved-file
   [cfg file-id]
-  (bfc/get-file cfg file-id :migrate? false :decode? false))
+  (-> (bfc/get-file cfg file-id :migrate? false :decode? false)
+      (bfc/file->response)))
 
 (defn prepare-download
   [file filename]
@@ -359,10 +361,11 @@
     (let [path (tmp/tempfile :prefix "penpot.export." :min-age "30m")]
       (with-open [output (io/output-stream path)]
         (-> cfg
-            (assoc ::bfc/ids file-ids)
+            (assoc ::bfc/file-ids file-ids)
             (assoc ::bfc/embed-assets embed?)
             (assoc ::bfc/include-libraries libs?)
-            (bf.v3/export-files! output)))
+            (assoc ::bfc/output output)
+            (bf.v3/export-files!)))
 
       (if clone?
         (let [profile    (profile/get-profile pool profile-id)
@@ -371,7 +374,6 @@
                                          :profile-id profile-id
                                          :project-id project-id)
               cfg        (assoc cfg
-                                ::bfc/overwrite false
                                 ::bfc/profile-id profile-id
                                 ::bfc/project-id project-id
                                 ::bfc/team-id (:id team)
@@ -784,10 +786,15 @@
 
     (db/tx-run! (assoc cfg ::db/rollback true)
                 (fn [cfg]
-                  (let [file (bfc/get-file cfg file-id)
-                        libs (bfc/get-resolved-file-libraries cfg file-id)]
+                  ;; Validation walks every page and component, so the
+                  ;; file is read realized. The libraries stay lazy; the
+                  ;; loader is bound while validating because walking a
+                  ;; library derefs its pointers.
+                  (let [file (bfc/get-file cfg file-id :realize? true)
+                        libs (bfc/get-resolved-file-libraries cfg file)]
                     (if file
-                      (let [errors (cfv/validate-file file libs)]
+                      (let [errors (fdata/with-pointers cfg
+                                     (cfv/validate-file file libs))]
                         {::yres/status  200
                          ::yres/headers {"content-type" "text/plain"}
                          ::yres/body    (if (empty? errors)

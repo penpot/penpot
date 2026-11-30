@@ -737,9 +737,6 @@
                             from-library (not (cfo/effective-tokens-source? file-data (:id file-data)))
 
                             resolved-value (get-in resolved-tokens [(:name token) :resolved-value])
-                            resolved-value (if (contains? cf/flags :tokenscript)
-                                             (ts/tokenscript-symbols->penpot-unit resolved-value)
-                                             resolved-value)
                             tokenized-attributes (cfo/attributes-map attributes token)
                             type (:type token)]
                         (rx/concat
@@ -749,6 +746,7 @@
                                           :type type
                                           :applied-to attributes
                                           :applied-to-variant any-variant?
+                                          :shape-count (count shape-ids)
                                           :from-library from-library}
                                          (merge (meta it)))))
                           (dwu/start-undo-transaction undo-id)

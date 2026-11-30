@@ -10,6 +10,7 @@
 
      - validate-file-affected   – returns nil or list of errors
      - validate-file-affected!  – same but raises on non-empty errors
+     - validate-file-schema-affected! – schema check of the touched pages
 
    The tests verify the scoping logic implemented by extract-affected-ids
    (tested indirectly) by injecting controlled broken states into specific
@@ -17,6 +18,8 @@
    validated."
   (:require
    [app.common.files.validate :as cfv]
+   [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.types.file :as ctf]
@@ -50,6 +53,15 @@
           (let [root (ctst/get-shape page uuid/zero)]
             (ctst/set-shape page (update root :shapes conj missing-id)))))))))
 
+(defn- inject-invalid-page
+  "Give the page identified by `page-label` a name that is not a string,
+  so the page fails the file schema check."
+  [file page-label]
+  (ctf/update-file-data
+   file
+   (fn [file-data]
+     (ctpl/update-page file-data (thi/id page-label) #(assoc % :name 42)))))
+
 (defn- inject-broken-component
   "Add a deleted component with `:objects nil` to the file.
 
@@ -69,6 +81,23 @@
                   :deleted          true
                   :main-instance-id (uuid/next)
                   :main-instance-page (uuid/next)})))))
+
+(defn- remove-main
+  "Remove the main root `root-label` and its child `child-label` from the
+  page objects and from the root shape's children, leaving the component
+  in place."
+  [file page-label root-label child-label]
+  (ctf/update-file-data
+   file
+   (fn [file-data]
+     (ctpl/update-page
+      file-data
+      (thi/id page-label)
+      (fn [page]
+        (-> page
+            (update :objects dissoc (thi/id root-label) (thi/id child-label))
+            (update-in [:objects uuid/zero :shapes]
+                       (fn [ids] (filterv #(not= % (thi/id root-label)) ids)))))))))
 
 ;; ----------------------------------------------------------------
 ;; 1. Feature gate
@@ -291,6 +320,67 @@
         (t/is (some #(= :component-nil-objects-not-allowed (:code %)) errors))))))
 
 ;; ----------------------------------------------------------------
+;; 6b. Live component whose main is missing
+;; ----------------------------------------------------------------
+
+(defn- main-not-found-errors
+  [errors]
+  (filterv #(= :component-main-not-found (:code %)) errors))
+
+(t/deftest validate-component-main-not-found
+  (t/testing "validate-file reports a live component whose main was removed"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (tho/add-simple-component :component1 :root1 :child1)
+                     (remove-main :page1 :root1 :child1))
+          errors (cfv/validate-file file {})]
+      (t/is (= [:component-main-not-found] (mapv :code errors)))
+      (t/is (= (thi/id :component1) (:id (:shape (first errors)))))))
+
+  (t/testing "validate-file-affected reports it for a mod-component change"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (tho/add-simple-component :component1 :root1 :child1)
+                      (remove-main :page1 :root1 :child1))
+          changes [{:type :mod-component :id (thi/id :component1)}]
+          errors  (cfv/validate-file-affected file {} changes)]
+      (t/is (= [:component-main-not-found] (mapv :code errors)))))
+
+  (t/testing "a main on another page than the component's page is reported"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (tho/add-simple-component :component1 :root1 :child1)
+                     (thf/add-sample-page :page2)
+                     (thc/update-component :component1 :main-instance-page (thi/id :page2)))
+          errors (cfv/validate-file file {})]
+      (t/is (= 1 (count (main-not-found-errors errors))))))
+
+  (t/testing "a component whose page does not exist is reported"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (tho/add-simple-component :component1 :root1 :child1)
+                     (thc/update-component :component1 :main-instance-page (uuid/next)))
+          errors (cfv/validate-file file {})]
+      (t/is (= 1 (count (main-not-found-errors errors))))))
+
+  (t/testing "a component with no main id or page is reported, not thrown"
+    (doseq [params [{:main-instance-id nil}
+                    {:main-instance-page nil}]]
+      (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                       (tho/add-simple-component :component1 :root1 :child1)
+                       (thc/update-component :component1 params))
+            errors (cfv/validate-file file {})]
+        (t/is (some #(= :component-main-not-found (:code %)) errors)
+              (pr-str params)))))
+
+  (t/testing "a healthy file reports nothing"
+    (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                   (tho/add-simple-component :component1 :root1 :child1))]
+      (t/is (nil? (cfv/validate-file file {})))))
+
+  (t/testing "a deleted component is not reported"
+    (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                   (tho/add-simple-component :component1 :root1 :child1)
+                   (thc/update-component :component1 :deleted true :objects {}))]
+      (t/is (empty? (main-not-found-errors (cfv/validate-file file {})))))))
+
+;; ----------------------------------------------------------------
 ;; 7. restore-component – scopes BOTH :id (component) and :page-id
 ;; ----------------------------------------------------------------
 
@@ -447,3 +537,62 @@
             (t/is (= :validation (:type data)))
             (t/is (= :referential-integrity (:code data)))
             (t/is (seq (:details data)))))))))
+
+;; ----------------------------------------------------------------
+;; 11. validate-file-schema-affected! – schema of the touched pages
+;; ----------------------------------------------------------------
+
+(defn- schema-error?
+  [file changes]
+  (try
+    (cfv/validate-file-schema-affected! file changes)
+    false
+    (catch #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core.ExceptionInfo) _
+      true)))
+
+(t/deftest validate-file-schema-affected!-returns-the-file
+  (let [file    (thf/sample-file :file1 :page-label :page1)
+        changes [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]]
+    (t/is (= file (cfv/validate-file-schema-affected! file changes)))))
+
+(t/deftest validate-file-schema-affected!-checks-touched-pages
+  (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                 (thf/add-sample-page :page2)
+                 (inject-invalid-page :page2))]
+
+    (t/testing "a shape change on the invalid page raises"
+      (t/is (schema-error? file [{:type :mod-obj :page-id (thi/id :page2) :id uuid/zero :operations []}])))
+
+    (t/testing "mod-page on the invalid page raises"
+      (t/is (schema-error? file [{:type :mod-page :id (thi/id :page2) :name "page2"}])))
+
+    (t/testing "page plugin data on the invalid page raises"
+      (t/is (schema-error? file [{:type :set-plugin-data :object-type :page :object-id (thi/id :page2)
+                                  :namespace "ns" :key "k" :value "v"}])))
+
+    (t/testing "a guide on the invalid page raises"
+      (t/is (schema-error? file [{:type :set-guide :page-id (thi/id :page2) :id (uuid/next) :params nil}])))))
+
+(t/deftest validate-file-schema-affected!-skips-untouched-pages
+  (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                 (thf/add-sample-page :page2)
+                 (inject-invalid-page :page2))]
+
+    (t/testing "a shape change on another page does not check the invalid page"
+      (t/is (not (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]))))
+
+    (t/testing "a file level change does not check the invalid page"
+      (t/is (not (schema-error? file [{:type :del-color :id (uuid/next)}]))))))
+
+(t/deftest validate-file-schema-affected!-checks-the-rest-of-the-file
+  (let [color-id (uuid/next)
+        file     (-> (thf/sample-file :file1 :page-label :page1)
+                     (ctf/update-file-data #(assoc-in % [:colors color-id] {:id color-id :name 42})))]
+    (t/is (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]))))
+
+(t/deftest validate-file-schema-affected!-checks-everything-for-unknown-changes
+  (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                 (thf/add-sample-page :page2)
+                 (inject-invalid-page :page2))]
+    (t/is (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}
+                               {:type :some-future-change}]))))

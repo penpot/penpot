@@ -128,7 +128,7 @@
   ;; The imported files are created inside the importer, so the command emits a
   ;; create-file event per file for a local projection.
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
-    (with-redefs [cf/flags (conj cf/flags :audit-log)]
+    (th/with-audit-config (conj cf/flags :nexus)
       (let [profile (th/create-profile* 1 {:is-active true})
             team    (th/create-team* 51 {:profile-id (:id profile)})
             project (th/create-project* 51 {:profile-id (:id profile)
@@ -167,10 +167,10 @@
         output (tmp/tempfile :suffix ".zip")]
     (bf.v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
+         (assoc ::bfc/file-ids #{(:id file)})
          (assoc ::bfc/embed-assets false)
-         (assoc ::bfc/include-libraries false))
-     (io/output-stream output))
+         (assoc ::bfc/include-libraries false)
+         (assoc ::bfc/output (io/output-stream output))))
     output))
 
 (defn- import-file

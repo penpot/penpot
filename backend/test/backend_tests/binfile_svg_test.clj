@@ -2,7 +2,7 @@
 ;; License, v. 2.0. If a copy of the MPL was not distributed with this
 ;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
 ;;
-;; Copyright (c) KALEIDOS INC Sucursal en España SL
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns backend-tests.binfile-svg-test
   "SVG sanitization on the binfile import path.
@@ -246,15 +246,16 @@
   (let [bundle (tmp/tempfile :prefix "penpot-export-" :suffix ".zip")]
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
+         (assoc ::bfc/file-ids #{(:id file)})
          (assoc ::bfc/embed-assets false)
-         (assoc ::bfc/include-libraries false))
-     (io/output-stream bundle))
+         (assoc ::bfc/include-libraries false)
+         (assoc ::bfc/output (io/output-stream bundle))))
 
     (let [evil   (tmp/tempfile :prefix "penpot-evil-" :suffix ".zip")
           _      (tamper-svg-entry! bundle evil media-id (utf8bytes evil-text) :content-type content-type)
           result (-> th/*system*
                      (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/team-id (:default-team-id profile))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id (:default-team-id profile))
                      (assoc ::bfc/input evil)
@@ -363,7 +364,7 @@
   (let [bundle (tmp/tempfile :prefix "penpot-export-v1-" :suffix ".bin")]
     (v1/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
+         (assoc ::bfc/file-ids #{(:id file)})
          (assoc ::bfc/embed-assets false)
          (assoc ::bfc/include-libraries false))
      (io/output-stream bundle))

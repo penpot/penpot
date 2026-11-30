@@ -71,6 +71,7 @@
   "Public API of default redis connection"
   (-publish [_ topic message])
   (-rpush [_ key payload])
+  (-llen [_ key])
   (-blpop [_ timeout keys])
   (-eval [_ script])
   (-get [_ key])
@@ -78,6 +79,7 @@
   (-hget [_ key field])
   (-set [_ key val args])
   (-del [_ key-or-keys])
+  (-expire [_ key seconds])
   (-ping [_]))
 
 (defprotocol IPubSubConnection
@@ -194,6 +196,9 @@
       (catch RedisCommandInterruptedException cause
         (throw (InterruptedException. (ex-message cause))))))
 
+  (-llen [_ key]
+    (.llen cmd ^String key))
+
   (-blpop [_ keys timeout]
     (try
       (let [keys (into-array String keys)]
@@ -233,6 +238,10 @@
   (-del [_ keys]
     (let [keys (into-array String keys)]
       (.del cmd ^String/1 keys)))
+
+  (-expire [_ key seconds]
+    (assert (string? key) "key expected to be string")
+    (.expire cmd ^String key ^long seconds))
 
   (-ping [_]
     (.ping cmd))
@@ -440,6 +449,11 @@
     (assert (every? string? keys) "only string keys allowed")
     (-blpop conn keys timeout)))
 
+(defn llen
+  [conn key]
+  (assert (string? key) "key must be string instance")
+  (-llen conn key))
+
 (defn rpush
   [conn key elements]
   (assert (string? key) "key must be string instance")
@@ -510,6 +524,11 @@
 (defn timeout-exception?
   [cause]
   (instance? RedisCommandTimeoutException cause))
+
+(defn expire
+  [conn key seconds]
+  (assert (string? key) "key must be string instance")
+  (-expire conn key seconds))
 
 (defn exception?
   [cause]

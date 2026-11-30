@@ -48,12 +48,20 @@ that breaks them is wrong, even if the code is right.
 - Exceptions inside the body (do not wrap these): `Signed-off-by:`, `Co-authored-by:`, `AI-assisted-by:` trailers, and lines carrying a URL.
 
 **AI-assisted-by trailer rules:**
-- Use only the model name, e.g. `mimo-v2.5`, `deepseek-v4-flash`
-- Do NOT add prefixes like `opencode-go/` — use the bare model name
+- Optional; when present, every trailer must use the bare canonical model ID as a lowercase slug, e.g. `gpt-6.1-terra`, `mimo-v2.5`, `deepseek-v4-flash`.
+- Use lowercase ASCII letters and digits separated by single `-` or `.` characters; no provider prefix, display name, or guessed ID. `scripts/check-commit` checks the format, not whether the ID exists.
 
 ## Commit Type Emojis
 
 `:bug:` bug fix · `:sparkles:` enhancement · `:tada:` new feature · `:recycle:` refactor · `:lipstick:` cosmetic · `:ambulance:` critical fix · `:books:` docs · `:construction:` WIP · `:boom:` breaking · `:wrench:` config · `:zap:` perf · `:whale:` docker · `:paperclip:` other · `:arrow_up:` dep upgrade · `:arrow_down:` dep downgrade · `:fire:` removal · `:globe_with_meridians:` translations · `:rocket:` epic/highlight
+
+## Atomic Commits
+
+A PR squash-merges into one commit by default, so the split inside the branch
+does not reach `main` and nothing depends on it. When the PR asks for a
+regular merge (`mem:workflow/creating-prs` → Merge Strategy), every commit
+must stand alone: it builds, passes the linter, and needs no later commit on
+the same branch to make sense.
 
 ## Referencing Issues
 

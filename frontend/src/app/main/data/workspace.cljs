@@ -56,7 +56,6 @@
    [app.main.data.workspace.layers :as dwly]
    [app.main.data.workspace.layout :as layout]
    [app.main.data.workspace.libraries :as dwl]
-   [app.main.data.workspace.mcp :as mcp]
    [app.main.data.workspace.notifications :as dwn]
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.path :as dwdp]
@@ -78,7 +77,6 @@
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
-   [app.plugins.register :as preg]
    [app.render-wasm :as wasm]
    [app.render-wasm.api :as wasm.api]
    [app.util.dom :as dom]
@@ -146,11 +144,11 @@
   (log/inf :hint "resolve file"
            :file-id (str (:id file))
            :features (str/join " " (:features file)))
+  ;; fpmap/resolve-file guarantees resolved data or an error; there is
+  ;; no leftover-pointer case to handle here.
   (->> (fpmap/resolve-file file)
        (rx/map :data)
-       (rx/map
-        (fn [data]
-          (assoc file :data (d/removem (comp t/pointer? val) data))))))
+       (rx/map #(assoc file :data %))))
 
 (defn- check-libraries-synchronization
   [file-id libraries]
@@ -192,15 +190,20 @@
                        (rx/merge
                         (->> (rx/from libraries)
                              (rx/merge-map
-                              (fn [{:keys [id synced-at is-indirect]}]
+                              (fn [{:keys [id synced-at is-indirect] :as library}]
                                 (->> (rp/cmd! :get-file {:id id :features features})
                                      (rx/map (fn [file]
                                                (-> file
                                                    (assoc :synced-at synced-at)
                                                    (assoc :library-of file-id)
-                                                   (assoc :is-indirect is-indirect)))))))
-                             (rx/mapcat resolve-file)
-                             (rx/map library-resolved))
+                                                   (assoc :is-indirect is-indirect))))
+                                     (rx/mapcat resolve-file)
+                                     (rx/map library-resolved)
+                                     ;; A broken library must not break the whole file
+                                     (rx/catch (fn [cause]
+                                                 (if (dwl/broken-library-error? cause)
+                                                   (rx/of (dwl/library-load-failed file-id library cause))
+                                                   (rx/throw cause))))))))
                         (->> (rx/from libraries)
                              (rx/map :id)
                              (rx/mapcat (fn [file-id]
@@ -246,7 +249,9 @@
                     :save-undo? false
                     :origin it
                     :tags #{:position-data}
-                    :skip-component-sync? true}))
+                    :skip-component-sync? true
+                    ;; Derived from the text, so it follows it while saves fail
+                    :ignore-save-lock true}))
            (rx/empty)))))))
 
 (defn- workspace-initialized
@@ -260,15 +265,8 @@
 
     ptk/WatchEvent
     (watch [_ _ _]
-      (rx/merge
-       (rx/of (dp/check-open-plugin)
-              (fdf/fix-deleted-fonts-for-local-library file-id))
-       (if (contains? cf/flags :mcp)
-         ;; We wait the plugin runtime to be ready before launch the
-         ;; mcp initialization
-         (->> (rx/from (preg/wait-for-runtime))
-              (rx/map (fn [_] (mcp/init))))
-         (rx/empty))))))
+      (rx/of (dp/check-open-plugin)
+             (fdf/fix-deleted-fonts-for-local-library file-id)))))
 
 (defn- compute-shape-stats
   "Compute shape statistics in a single pass over pages-index.
@@ -321,7 +319,8 @@
                                 ::ev/name "open-workspace-file"
                                 ::ev/origin "workspace"
                                 :file-id file-id
-                                :team-id team-id)))))))
+                                :team-id team-id
+                                :renderer (features/get-active-renderer state))))))))
 
 (defn- restore-pending-changes
   "Applies the edits still waiting to be saved to a freshly loaded `file`.
@@ -351,7 +350,8 @@
       (let [file (restore-pending-changes state file)]
         (-> state
             (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-            (update :files assoc file-id file))))))
+            (update :files assoc file-id file)
+            (dps/forget-other-versions file))))))
 
 (defn zoom-to-frame
   []
@@ -426,7 +426,10 @@
 
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [stoper-s     (rx/filter (ptk/type? ::finalize-workspace) stream)
+      (let [;; A reload starts a new `initialize-workspace`, which replaces these streams
+            stoper-s     (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                         (ptk/type? ::initialize-workspace %))
+                                    stream)
             rparams      (rt/get-params state)
             features     (features/get-enabled-features state team-id)
             render-wasm-enabled? (features/active-feature? state "render-wasm/v1")
@@ -526,12 +529,15 @@
                (rx/of (dwcm/watch-comment-thread-position-changes stoper-s))
 
                ;; Resize auto-grow text shapes whose selrect does not match
-               ;; the WASM text layout once their fonts finish loading.
+               ;; the WASM text layout (on page load or once their fonts
+               ;; finish loading). These automatic heals record no undo
+               ;; step, so Ctrl+Z reverts the user's own last edit.
                (->> stream
                     (rx/filter (ptk/type? :app.render-wasm.api/stale-text-selrects))
                     (rx/map deref)
                     (rx/map (fn [{:keys [ids]}]
-                              (dwwt/resize-wasm-text-all ids {:skip-component-sync? true}))))
+                              (dwwt/resize-wasm-text-all ids {:skip-component-sync? true
+                                                              :save-undo? false}))))
 
                (let [local-commits-s
                      (->> stream
@@ -586,7 +592,9 @@
                               {:redo-changes changes :undo-changes []
                                :save-undo? false
                                :tags #{:position-data}
-                               :skip-component-sync? true})))))
+                               :skip-component-sync? true
+                               ;; Derived from commits already made, rollbacks included
+                               :ignore-save-lock true})))))
                       (rx/take-until stoper-s)))
 
                (->> stream
@@ -626,12 +634,14 @@
            :workspace-tokens
            :workspace-undo
            :workspace-versions)
-          (update :workspace-global dissoc :read-only? :preview-id :default-font)
+          (update :workspace-global dissoc :read-only? :preview-id :default-font
+                  :persistence-lock)
           (assoc-in [:workspace-global :options-mode] :design)
           (update :files d/update-vals #(dissoc % :data))))
 
     ptk/WatchEvent
     (watch [_ state _]
+      (t/clear-uuid-cache)
       (let [project-id (:current-project-id state)]
         (rx/of (dwn/finalize file-id)
                (dpj/finalize-project project-id)

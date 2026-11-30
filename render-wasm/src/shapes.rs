@@ -191,6 +191,7 @@ pub struct Shape {
     pub background_blur: Option<Blur>,
     pub opacity: f32,
     pub hidden: bool,
+    pub hide_fill_on_export: bool,
     pub svg: Option<skia::svg::Dom>,
     pub svg_attrs: Option<SvgAttrs>,
     pub shadows: Vec<Shadow>,
@@ -295,6 +296,7 @@ impl Shape {
             vertical_align: VerticalAlign::Top,
             opacity: 1.,
             hidden: false,
+            hide_fill_on_export: false,
             blur: None,
             background_blur: None,
             svg: None,
@@ -464,6 +466,10 @@ impl Shape {
 
     pub fn set_hidden(&mut self, value: bool) {
         self.hidden = value;
+    }
+
+    pub fn set_hide_fill_on_export(&mut self, value: bool) {
+        self.hide_fill_on_export = value;
     }
 
     pub fn svg_transform(&self) -> Option<Matrix> {
@@ -1779,6 +1785,11 @@ impl Shape {
         }
     }
 
+    /// Whether flex layout places this shape: neither absolute nor hidden.
+    pub fn is_in_flow(&self) -> bool {
+        !self.is_absolute() && !self.hidden()
+    }
+
     pub fn z_index(&self) -> i32 {
         match &self.layout_item {
             Some(LayoutItem {
@@ -1829,6 +1840,10 @@ impl Shape {
 
     pub fn has_fills(&self) -> bool {
         !self.fills.is_empty()
+    }
+
+    pub fn has_only_image_fills(&self) -> bool {
+        has_only_image_fills(&self.fills)
     }
 
     /// Whether this fill-less leaf paints its group's fills (SVG inheritance,
@@ -2109,14 +2124,19 @@ impl Shape {
     /// (`render_direct_frame_drop_shadow`) instead of filter surfaces and
     /// descendant silhouettes.
     ///
-    /// Requires at least one fill; fill opacity/type does not matter because the fast
-    /// path shadows the frame geometry as a solid mask.
+    /// Requires at least one fill; fill opacity does not matter because the fast
+    /// path shadows the frame geometry as a solid mask. Image-only fills take the
+    /// slow path so children over transparent image areas still cast.
     ///
     /// The fast path draws fill geometry only. On the slow path, visible strokes also
     /// contribute to the shadow silhouette, so frames with outer/center strokes can
-    /// look slightly narrower here. We keep them eligible anyway for performance.
+    /// look slightly narrower here.
     pub fn uses_direct_container_drop_shadow(&self, tree: ShapesPoolRef) -> bool {
         if !self.is_filled_frame() {
+            return false;
+        }
+        // Image fills can have alpha holes; the fast path would skip child silhouettes.
+        if self.has_only_image_fills() {
             return false;
         }
         if self.blend_mode() != BlendMode::default() {
@@ -2138,8 +2158,11 @@ impl Shape {
 
     /// When true, the container's own fill shadow mask is enough and descendant
     /// silhouettes can be skipped (same geometry assumption as the direct path).
+    /// Image-only fills never cover: PNG alpha can leave holes over children.
     pub fn container_fill_covers_shadow_descendants(&self, tree: ShapesPoolRef) -> bool {
-        self.is_filled_frame() && self.descendants_contained_for_frame_shadow(tree, self.selrect())
+        self.is_filled_frame()
+            && !self.has_only_image_fills()
+            && self.descendants_contained_for_frame_shadow(tree, self.selrect())
     }
 
     fn is_filled_frame(&self) -> bool {
@@ -2697,7 +2720,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_with_any_fill_uses_direct_container_drop_shadow() {
+    fn frame_with_solid_fill_uses_direct_container_drop_shadow() {
         for (fill, opacity) in [
             (Fill::Solid(SolidColor(skia::Color::WHITE)), 1.0),
             (
@@ -2709,6 +2732,17 @@ mod tests {
             let frame = pool.get(&frame_id).expect("frame");
             assert!(frame.uses_direct_container_drop_shadow(&pool));
         }
+    }
+
+    #[test]
+    fn frame_with_image_fill_rejects_direct_container_drop_shadow() {
+        let (pool, frame_id) = frame_with_fill_and_child(
+            Fill::Image(ImageFill::new(Uuid::new_v4(), 255, 64, 64, true)),
+            1.0,
+        );
+        let frame = pool.get(&frame_id).expect("frame");
+        assert!(!frame.uses_direct_container_drop_shadow(&pool));
+        assert!(!frame.container_fill_covers_shadow_descendants(&pool));
     }
 
     #[test]

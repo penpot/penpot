@@ -66,7 +66,7 @@
    [app.plugins.strokes :as strokes]
    [app.plugins.system-events :as se]
    [app.plugins.text :as text]
-   [app.plugins.tokens :refer [applied-tokens-plugin->applied-tokens expand-token-attrs per-side-stroke-attrs-restricted? per-side-stroke-widths-message token-attr-plugin->token-attr token-attr? valid-token-resolution?]]
+   [app.plugins.tokens :refer [applied-tokens-plugin->applied-tokens expand-token-attrs per-side-stroke-attrs-restricted? per-side-stroke-widths-message token-attr? valid-token-resolution?]]
    [app.plugins.utils :as u]
    [app.util.http :as http]
    [app.util.object :as obj]
@@ -365,6 +365,7 @@
 
    (let [data (u/locate-shape file-id page-id id)]
      (-> (obj/reify {:name "ShapeProxy"
+                     :on-set u/check-shape-writable
                      :on-error (u/handle-error plugin-id)}
            :$plugin {:enumerable false :get (fn [] plugin-id)}
            :$id {:enumerable false :get (fn [] id)}
@@ -435,7 +436,7 @@
 
                 :else
                 (let [id (obj/get self "$id")]
-                  (st/emit! (dwsh/update-shapes [id] #(assoc % :hidden value))))))}
+                  (st/emit! (dwsh/update-shape-flags [id] {:hidden value})))))}
 
            :visible
            {:this true
@@ -454,7 +455,7 @@
 
                 :else
                 (let [id (obj/get self "$id")]
-                  (st/emit! (dwsh/update-shapes [id] #(assoc % :hidden (not value)))))))}
+                  (st/emit! (dwsh/update-shape-flags [id] {:hidden (not value)})))))}
 
            :proportionLock
            {:this true
@@ -1041,6 +1042,7 @@
            ;; Methods
            :resize
            (fn [width height]
+             (u/check-shape-located file-id page-id id)
              (cond
                (or (not (sm/valid-safe-number? width)) (<= width 0))
                (u/not-valid plugin-id :resize width)
@@ -1081,6 +1083,7 @@
 
            :rotate
            (fn [angle center]
+             (u/check-shape-located file-id page-id id)
              (let [center (when center {:x (obj/get center "x") :y (obj/get center "y")})]
                (cond
                  (not (sm/valid-safe-number? angle))
@@ -1469,18 +1472,22 @@
 
            :bringForward
            (fn []
+             (r/check-writable)
              (st/emit! (dw/vertical-order-selected (z-order-location plugin-id file-id page-id id :up) [id])))
 
            :sendBackward
            (fn []
+             (r/check-writable)
              (st/emit! (dw/vertical-order-selected (z-order-location plugin-id file-id page-id id :down) [id])))
 
            :bringToFront
            (fn []
+             (r/check-writable)
              (st/emit! (dw/vertical-order-selected (z-order-location plugin-id file-id page-id id :top) [id])))
 
            :sendToBack
            (fn []
+             (r/check-writable)
              (st/emit! (dw/vertical-order-selected (z-order-location plugin-id file-id page-id id :bottom) [id])))
 
            ;; COMPONENTS
@@ -1528,8 +1535,8 @@
              (let [objects (u/locate-objects file-id page-id)
                    shape (u/locate-shape file-id page-id id)]
                (when (ctn/in-any-component? objects shape)
-                 (let [[root component] (u/locate-component objects shape)]
-                   (shape-proxy plugin-id (:component-file root) (:main-instance-page component) (:id root))))))
+                 (let [root (ctn/get-instance-root objects shape)]
+                   (shape-proxy plugin-id file-id page-id (:id root))))))
 
            :componentHead
            (fn []
@@ -1544,8 +1551,10 @@
              (let [objects (u/locate-objects file-id page-id)
                    shape (u/locate-shape file-id page-id id)]
                (when (ctn/in-any-component? objects shape)
-                 (when-let [[head component] (u/locate-head-component objects shape)]
-                   (lib-component-proxy plugin-id (:component-file head) (:id component))))))
+                 (let [[head component] (u/locate-head-component objects shape)]
+                   ;; The component is nil when its library is not available
+                   (when (some? component)
+                     (lib-component-proxy plugin-id (:component-file head) (:id component)))))))
 
            :detach
            (fn []
@@ -1623,7 +1632,9 @@
 
            :resetOverrides
            (fn []
-             (let [shape (u/locate-shape file-id page-id id)]
+             (let [shape     (u/locate-shape file-id page-id id)
+                   component (when (ctk/instance-head? shape)
+                               (u/locate-library-component (:component-file shape) (:component-id shape)))]
                (cond
                  (not (r/check-permission plugin-id "content:write"))
                  (u/not-valid plugin-id :resetOverrides "Plugin doesn't have 'content:write' permission")
@@ -1633,6 +1644,12 @@
 
                  (not (ctk/in-component-copy? shape))
                  (u/not-valid plugin-id :resetOverrides "The shape is not a component copy instance")
+
+                 (not (ctk/instance-head? shape))
+                 (u/not-valid plugin-id :resetOverrides "The shape is not a component copy head")
+
+                 (or (nil? component) (:deleted component))
+                 (u/not-valid plugin-id :resetOverrides "The main component does not exist or is deleted")
 
                  :else
                  (st/emit! (dwl/reset-component id)))))
@@ -2062,7 +2079,7 @@
                        (u/not-valid plugin-id :horizontalSizing "Cannot modify a page that is not currently active")
 
                        :else
-                       (st/emit! (dwsl/update-layout #{id} {:layout-item-h-sizing value})))))}
+                       (st/emit! (dwsl/update-layout-child #{id} {:layout-item-h-sizing value})))))}
 
                 {:name "verticalSizing"
                  :get #(-> % u/proxy->shape :layout-item-v-sizing (d/nilv :fix) d/name)
@@ -2081,7 +2098,7 @@
                        (u/not-valid plugin-id :verticalSizing "Cannot modify a page that is not currently active")
 
                        :else
-                       (st/emit! (dwsl/update-layout #{id} {:layout-item-v-sizing value})))))}
+                       (st/emit! (dwsl/update-layout-child #{id} {:layout-item-v-sizing value})))))}
 
                 {:name "variants"
                  :enumerable false

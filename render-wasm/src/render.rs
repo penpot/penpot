@@ -480,6 +480,8 @@ pub(crate) struct RenderState {
     /// GPU crops from `Backbuffer` or tile atlas keyed by shape id. Filled on full-frame completion; during
     /// drag, entries for the moved top-level selection are ensured here
     pub backbuffer_crop_cache: HashMap<Uuid, InteractiveDragCrop>,
+    /// Extrect of each moved shape at the previous interactive frame; reset per gesture.
+    pub moving_extrects: HashMap<Uuid, Rect>,
     /// Whether we've already forced a GPU flush+submit before a tile-atlas
     /// snapshot this render. The first snapshot of a pass can otherwise capture
     /// a tile before its text glyph uploads complete (blank first/center tile).
@@ -682,6 +684,7 @@ impl RenderState {
             interactive_target_seeded: false,
             preserve_target_during_render: false,
             backbuffer_crop_cache: HashMap::default(),
+            moving_extrects: HashMap::default(),
             tile_atlas_flushed: false,
             drop_shadows_ops_warmed: false,
             drop_shadow_filter_cache: shadows::DropShadowFilterCache::new(),
@@ -772,8 +775,9 @@ impl RenderState {
         paint.set_style(skia::PaintStyle::Stroke);
         paint.set_stroke_width(stroke_outset * 2.0);
 
-        let mut outline = skia::Path::default();
+        let mut outline = skia::PathBuilder::new();
         if skia::path_utils::fill_path_with_paint(&base, &paint, &mut outline, None, None) {
+            let outline = outline.detach();
             if let Some(united) = base.op(&outline, skia::PathOp::Union) {
                 return united;
             }
@@ -1215,7 +1219,9 @@ impl RenderState {
         // This avoids clearing Cache on renders that don't actually paint tiles (e.g. hover/UI),
         // while still preventing stale pixels from surviving across full-quality renders.
         if !self.cache_cleared_this_render {
-            self.surfaces.clear_cache(self.background_color);
+            if self.options.is_debug_visible() {
+                self.surfaces.clear_cache(self.background_color);
+            }
             self.cache_cleared_this_render = true;
         }
         let tile_rect = self.get_current_aligned_tile_bounds()?;
@@ -1233,7 +1239,7 @@ impl RenderState {
             &self.tile_viewbox,
             &current_tile,
             &tile_rect,
-            false,
+            !self.options.is_debug_visible(),
             self.render_area,
             self.get_scale(),
             self.viewbox.area,
@@ -2346,10 +2352,7 @@ impl RenderState {
                     .is_none_or(|s| s.width() < win_w || s.height() < win_h);
                 if needs_alloc {
                     scratch_surface = get_gpu_state()
-                        .create_surface_with_isize(
-                            "drag_crop_scratch".to_string(),
-                            skia::ISize::new(win_w, win_h),
-                        )
+                        .create_surface_with_isize(skia::ISize::new(win_w, win_h))
                         .ok();
                 }
                 let Some(scratch) = scratch_surface.as_mut() else {
@@ -2525,11 +2528,13 @@ impl RenderState {
             s.canvas().scale((scale, scale));
         });
 
-        self.surfaces.resize_cache_from_viewbox(
-            &self.viewbox,
-            &self.cached_viewbox,
-            self.options.dpr_viewport_interest_area_threshold,
-        )?;
+        if self.options.is_debug_visible() {
+            self.surfaces.resize_cache_from_viewbox(
+                &self.viewbox,
+                &self.cached_viewbox,
+                self.options.dpr_viewport_interest_area_threshold,
+            )?;
+        }
 
         // FIXME - review debug
         // debug::render_debug_tiles_for_viewbox(self);
@@ -3528,11 +3533,15 @@ impl RenderState {
         let world_offset = (mapped.x, mapped.y);
 
         // The opacity of fills and strokes shouldn't affect the shadow,
-        // so we paint everything black with the same opacity.
+        // so we paint everything black with the same opacity. Image fills stay
+        // so their alpha shapes the shadow; `shadow_mask_paint` tints them.
         let plain_shape_mut = plain_shape.to_mut();
-        plain_shape_mut.clear_fills();
-        if shape.has_fills() {
-            plain_shape_mut.add_fill(Fill::Solid(SolidColor(skia::Color::BLACK)));
+        let image_silhouette = shape.has_only_image_fills();
+        if image_silhouette {
+            let image_fills = shape.fills().map(Fill::with_full_opacity).collect();
+            plain_shape_mut.set_fills(image_fills);
+        } else if shape.has_fills() {
+            plain_shape_mut.set_fills(vec![Fill::Solid(SolidColor(skia::Color::BLACK))]);
         }
 
         // Reuse existing strokes and only override their fill color.
@@ -3549,7 +3558,13 @@ impl RenderState {
         // (which defers strokes to render_shape_exit for clipped frames).
         plain_shape_mut.clip_content = false;
 
-        let spread_outset = if shadow.spread > 0.0 && shape.spreads_through_strokes() {
+        // Image spread dilates the mask, which on a tile only sees its margin.
+        let image_spread = image_silhouette && shadow.spread > 0.0;
+        let dilate_fits_tile =
+            !image_spread || shadow.spread * scale <= self.surfaces.margins().width as f32;
+        let spread_outset = if image_spread {
+            None
+        } else if shadow.spread > 0.0 && shape.spreads_through_strokes() {
             plain_shape_mut.apply_shadow_spread(shadow.spread);
             None
         } else {
@@ -3569,10 +3584,25 @@ impl RenderState {
             return Ok(());
         }
 
+        let shadow_paint = shadows::shadow_mask_paint(
+            radius_to_sigma(shadow.blur),
+            image_silhouette,
+            shadow.spread,
+        );
+        let layer_rec = skia::canvas::SaveLayerRec::default().paint(&shadow_paint);
+
         // blur=0 at high zoom: draw directly on DropShadows with geometric spread (no filter).
-        if scale > 1.0 && shadow.blur <= 0.0 {
+        if scale > 1.0 && shadow.blur <= 0.0 && dilate_fits_tile {
             let drop_canvas = self.surfaces.canvas(SurfaceId::DropShadows);
-            drop_canvas.save();
+            if image_silhouette {
+                drop_canvas.save_layer(
+                    &skia::canvas::SaveLayerRec::default()
+                        .bounds(&bounds)
+                        .paint(&shadow_paint),
+                );
+            } else {
+                drop_canvas.save();
+            }
             //drop_canvas.scale((scale, scale));
             //drop_canvas.translate(translation);
 
@@ -3597,24 +3627,8 @@ impl RenderState {
             return Ok(());
         }
 
-        // Create filter with blur only (no offset, no spread - handled geometrically)
-        let blur_only_filter = if transformed_shadow.blur > 0.0 {
-            let sigma = radius_to_sigma(transformed_shadow.blur);
-            Some(skia::image_filters::blur((sigma, sigma), None, None, None))
-        } else {
-            None
-        };
-
-        let mut shadow_paint = skia::Paint::default();
-        if let Some(blur_filter) = blur_only_filter {
-            shadow_paint.set_image_filter(blur_filter);
-        }
-        shadow_paint.set_blend_mode(skia::BlendMode::SrcOver);
-
-        let layer_rec = skia::canvas::SaveLayerRec::default().paint(&shadow_paint);
-
         // Low zoom path: use blur filter but apply offset and spread geometrically
-        if use_low_zoom_path {
+        if use_low_zoom_path && dilate_fits_tile {
             let drop_canvas = self.surfaces.canvas(SurfaceId::DropShadows);
             drop_canvas.save_layer(&layer_rec);
             //drop_canvas.scale((scale, scale));
@@ -4332,11 +4346,16 @@ impl RenderState {
                     if !is_empty || self.current_tile_had_shapes {
                         if self.options.is_interactive_transform() {
                             // During drag, avoid snapshot-based caching. Draw Current directly
-                            // into Target (and Cache) to reduce stalls.
+                            // into Target (and Cache, for the debug views) to reduce stalls.
+                            let draw_on_cache = if self.options.is_debug_visible() {
+                                surfaces::DrawOnCache::Yes
+                            } else {
+                                surfaces::DrawOnCache::No
+                            };
                             self.surfaces.draw_current_tile_into_backbuffer(
                                 &tile_rect,
                                 self.background_color,
-                                surfaces::DrawOnCache::Yes,
+                                draw_on_cache,
                             );
                         } else {
                             self.apply_render_to_final_canvas()?;
@@ -4547,7 +4566,8 @@ impl RenderState {
         //
         // We intentionally skip this when there is NO modifier so that plain
         // zoom / pan tile-index rebuilds do NOT invalidate valid atlas content.
-        if tree.get_modifier(&shape.id).is_some() {
+        // Once per gesture: later frames only move away from pixels already cleared.
+        if tree.get_modifier(&shape.id).is_some() && !self.moving_extrects.contains_key(&shape.id) {
             if let Some(raw_shape) = tree.get_raw(&shape.id) {
                 let old_extrect = raw_shape.extrect(tree, 1.0);
                 self.surfaces
@@ -4823,12 +4843,40 @@ impl RenderState {
         }
 
         if self.options.is_interactive_transform() {
-            self.update_tiles_shapes(ids, tree)?;
+            self.update_moving_tiles(ids, tree);
         } else {
             let ancestors = all_with_ancestors(ids, tree, false);
             self.update_tiles_shapes(&ancestors, tree)?;
         }
         Ok(())
+    }
+
+    /// Evicts each moved shape's previous-frame ∪ current coverage. Tiles it left
+    /// before the previous frame were already repainted without it.
+    fn update_moving_tiles(&mut self, ids: &[Uuid], tree: ShapesPoolRef) {
+        let mut next = HashMap::with_capacity(ids.len());
+        for id in ids {
+            let Some(shape) = tree.get(id) else {
+                continue;
+            };
+            let prev_extrect = self.moving_extrects.get(id).copied();
+            self.invalidate_shape_and_update_tiles(shape, tree, prev_extrect);
+            let extrect = self.get_cached_extrect(shape, tree, 1.0);
+            next.insert(*id, extrect);
+        }
+        // Shapes that stopped moving (e.g. flex siblings no longer reflowed) leave their
+        // last position behind and return to one painted without them; dropping them also
+        // restarts their coverage if they re-enter.
+        let previous = std::mem::replace(&mut self.moving_extrects, next);
+        for (id, rect) in previous {
+            if !self.moving_extrects.contains_key(&id) {
+                self.surfaces.invalidate_cached_tiles_intersecting(rect);
+                if let Some(shape) = tree.get(&id) {
+                    let extrect = self.get_cached_extrect(shape, tree, 1.0);
+                    self.surfaces.invalidate_cached_tiles_intersecting(extrect);
+                }
+            }
+        }
     }
 
     pub fn get_scale(&self) -> f32 {

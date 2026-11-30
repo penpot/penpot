@@ -15,6 +15,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
+   [app.common.geom.matrix :as gmt]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -31,7 +32,6 @@
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :as stt]
    [clojure.data.json :as json]
-   [clojure.java.io :as jio]
    [clojure.test :as t]
    [cuerdas.core :as str]
    [datoteka.fs :as fs]
@@ -225,10 +225,10 @@
   (let [output (tmp/tempfile :suffix ".zip")]
     (v3/export-files!
      (cond-> (-> th/*system*
-                 (assoc ::bfc/ids #{(:id file)}))
+                 (assoc ::bfc/file-ids #{(:id file)})
+                 (assoc ::bfc/output (io/output-stream output)))
        include-libraries
-       (assoc ::bfc/export-type :include-libraries))
-     (io/output-stream output))
+       (assoc ::bfc/export-type :include-libraries)))
     output))
 
 (defn- import-bundle
@@ -345,9 +345,9 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
-         (assoc ::bfc/export-type :detach-libraries))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :detach-libraries)
+         (assoc ::bfc/output (io/output-stream output))))
 
     (let [result (-> th/*system*
                      (assoc ::bfc/project-id (:default-project-id profile))
@@ -377,12 +377,12 @@
 
 (defn- import-svg-attrs-asset
   "Imports the `svg-attrs-camel-case.penpot` asset, a real penpot export
-  whose shapes carry `:svg-attrs` keys in camelCase (the format the
-  binary export writes), and returns the imported file."
+  whose shapes carry `:svg-attrs` keys in camelCase (the spelling the
+  binary export wrote at the time), and returns the imported file. The
+  v3 reader kebab-izes every key, so the shapes come back with
+  kebab-case keys."
   [profile]
-  (let [input  (-> "backend_tests/test_files/svg-attrs-camel-case.penpot"
-                   io/resource
-                   jio/file)
+  (let [input  (th/tempfile "backend_tests/test_files/svg-attrs-camel-case.penpot")
         result (-> th/*system*
                    (assoc ::bfc/project-id (:default-project-id profile))
                    (assoc ::bfc/profile-id (:id profile))
@@ -391,13 +391,11 @@
                    (v3/import-files!))]
     (bfc/get-file th/*system* (first (:file-ids result)))))
 
-(t/deftest import-binfile-v3-preserves-camel-case-svg-attrs
+(t/deftest import-binfile-v3-normalizes-svg-attrs-to-kebab
   ;; The json reader used by the v3 import rewrites every key of every
-  ;; zip entry to kebab-case, and `:svg-attrs` is the one shape map
-  ;; whose keys are camelCase react prop names. A shape exported with
-  ;; `fillRule: "evenodd"` must not come back as `:fill-rule`, or the
-  ;; renderer falls back to the default fill rule and the shape is
-  ;; painted without its hole.
+  ;; zip entry to kebab-case, and birth stores `:svg-attrs` in kebab-case
+  ;; too, so a shape exported with `fillRule: "evenodd"` stays kebab and
+  ;; the renderer finds the fill rule it expects.
   (let [profile (th/create-profile* 1)
         file    (import-svg-attrs-asset profile)
         shape   (get-in file [:data :pages-index
@@ -405,10 +403,11 @@
                               :objects
                               (uuid/uuid "ce3641bd-48c8-804c-8008-b54d35cc6f80")])]
 
-    (t/is (= {:fillRule "evenodd"}
+    (t/is (some? shape) "the fixture shape was found")
+    (t/is (= {:fill-rule "evenodd"}
              (:svg-attrs shape)))))
 
-(t/deftest import-binfile-v3-preserves-camel-case-svg-attrs-on-components
+(t/deftest import-binfile-v3-normalizes-svg-attrs-to-kebab-on-components
   ;; Same guarantee for shapes stored inside a component: the v3 import
   ;; cleans those in a different code path than page shapes.
   (let [profile (th/create-profile* 1)
@@ -419,13 +418,131 @@
                       (get (uuid/uuid shape-id))
                       :svg-attrs))]
 
-    (t/is (= {:fillRule "evenodd"}
+    (t/is (= {:fill-rule "evenodd"}
              (shape "fae4bc76-0cc2-8057-8008-b540912cdf78"
                     "fae4bc76-0cc2-8057-8008-b540912774cb")))
 
-    (t/is (= {:fillRule "nonzero"}
+    (t/is (= {:fill-rule "nonzero"}
              (shape "fae4bc76-0cc2-8057-8008-b540912c917b"
                     "fae4bc76-0cc2-8057-8008-b540912774c8")))))
+
+(def ^:private svg-defs-page-id (uuid/custom 4 1))
+(def ^:private svg-defs-shape-id (uuid/custom 4 2))
+
+(defn- prepare-svg-defs-file
+  "A file with an svg-raw shape carrying a filter def, the stored
+  kebab form birth produces (what an SVG import leaves behind)."
+  ([profile] (prepare-svg-defs-file profile 1))
+  ([profile idx]
+   (let [page-id  svg-defs-page-id
+         shape-id svg-defs-shape-id
+
+         file     (th/create-file* idx {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)
+                                        :is-shared false})]
+     (update-file!
+      :file-id (:id file)
+      :profile-id (:id profile)
+      :revn 0
+      :vern 0
+      :changes
+      [{:type :add-page
+        :name "page 1"
+        :id page-id}])
+
+     (update-file!
+      :file-id (:id file)
+      :profile-id (:id profile)
+      :revn 0
+      :vern 0
+      :changes
+      [{:type :add-obj
+        :page-id page-id
+        :id shape-id
+        :parent-id uuid/zero
+        :frame-id uuid/zero
+        :components-v2 true
+        :obj (cts/setup-shape
+              {:id shape-id
+               :name "svg-filter"
+               :frame-id uuid/zero
+               :parent-id uuid/zero
+               :type :svg-raw
+               :content {:tag :rect
+                         :attrs {:x "10" :fill "red"}
+                         :content []}
+               :svg-attrs {:fill-rule "evenodd"}
+               :svg-transform (gmt/matrix 1 0 0 1 10 20)
+               :svg-defs {"f1" {:tag :filter
+                                :attrs {:id "f1"}
+                                :content [{:tag :feGaussianBlur
+                                           :attrs {:std-deviation "2"}
+                                           :content []}]}}})}])
+
+     (dissoc file :data))))
+
+(defn- export-import-file
+  "Exports `file` to a zip and imports it back, returning a map with
+  the export output and the imported file."
+  [profile file]
+  (let [output (tmp/tempfile :suffix ".zip")]
+    (v3/export-files!
+     (-> th/*system*
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :detach-libraries)
+         (assoc ::bfc/output (io/output-stream output))))
+    (let [result (-> th/*system*
+                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/profile-id (:id profile))
+                     (assoc ::bfc/team-id (:default-team-id profile))
+                     (assoc ::bfc/input output)
+                     (v3/import-files!))]
+      {:output output
+       :imported (bfc/get-file th/*system* (first (:file-ids result)))})))
+
+(defn- svg-defs-shape
+  [file]
+  (get-in file [:data :pages-index svg-defs-page-id :objects svg-defs-shape-id]))
+
+(t/deftest import-binfile-v3-normalizes-svg-defs-to-kebab
+  ;; Def node attrs converge to the stored kebab convention through an
+  ;; export/import cycle: tags come back as keywords (the schema decoder
+  ;; restores them from the stored strings), attr keys stay kebab, outer
+  ;; def keys come back as strings (the decoder prefers the string
+  ;; branch), and the string ids inside survive byte-identical.
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-svg-defs-file profile)
+        {:keys [imported]} (export-import-file profile file)
+        shape    (svg-defs-shape imported)
+        node     (get (:svg-defs shape) "f1")]
+    (t/is (some? shape) "the svg shape was found")
+    (t/is (= {:fill-rule "evenodd"} (:svg-attrs shape)))
+    (t/is (some? node) "the filter def was found")
+    (t/is (= :filter (:tag node)) "tags decode back to keywords")
+    (t/is (= "f1" (get-in node [:attrs :id])) "def ids survive byte-identical")
+    (t/is (= "2" (get-in node [:content 0 :attrs :std-deviation])))
+    (t/is (gmt/matrix? (:svg-transform shape))
+          "svg-transform comes back as a matrix, not a plain map")
+    (t/is (= (gmt/matrix 1 0 0 1 10 20) (:svg-transform shape)))))
+
+(t/deftest export-import-svg-roundtrip-converges
+  ;; The determinism proof: export, import, export, import. The first
+  ;; import lands on the kebab end state and the second trip leaves it
+  ;; exactly there.
+  (let [profile   (th/create-profile* 1)
+        file      (prepare-svg-defs-file profile)
+        trip-1    (:imported (export-import-file profile file))
+        shape-1   (svg-defs-shape trip-1)
+        trip-2    (:imported (export-import-file profile trip-1))
+        shape-2   (svg-defs-shape trip-2)]
+    (t/is (some? shape-1) "the svg shape survived the first trip")
+    (t/is (some? shape-2) "the svg shape survived the second trip")
+    (t/is (= {:fill-rule "evenodd"} (:svg-attrs shape-1))
+          "first trip lands on the kebab end state")
+    (t/is (= (:svg-attrs shape-1) (:svg-attrs shape-2))
+          "svg-attrs are a fixed point")
+    (t/is (= (:svg-defs shape-1) (:svg-defs shape-2))
+          "svg-defs are a fixed point")))
 
 (t/deftest export-binfile-v3
   (let [profile (th/create-profile* 1)
@@ -434,9 +551,9 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
-         (assoc ::bfc/export-type :detach-libraries))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :detach-libraries)
+         (assoc ::bfc/output (io/output-stream output))))
 
     (let [result (-> th/*system*
                      (assoc ::bfc/project-id (:default-project-id profile))
@@ -468,9 +585,9 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
-         (assoc ::bfc/export-type :detach-libraries))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :detach-libraries)
+         (assoc ::bfc/output (io/output-stream output))))
 
     (let [result   (-> th/*system*
                        (assoc ::bfc/project-id (:default-project-id profile))
@@ -534,9 +651,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Read the manifest and check external-libraries
       (let [manifest (v3/get-manifest th/*system* output)]
@@ -569,9 +686,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :detach-libraries))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :detach-libraries)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Only the file is exported, not the library
       (let [manifest (v3/get-manifest th/*system* output)
@@ -630,9 +747,9 @@
 
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :merge-libraries))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :merge-libraries)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Only the file is exported, not the library
       (let [manifest (v3/get-manifest th/*system* output)
@@ -684,6 +801,95 @@
         (t/is (cfo/token-applied? token-radius shape [:r1 :r2 :r3 :r4]))
         (t/is (cfo/token-applied? token-opacity shape [:opacity]))))))
 
+(t/deftest embed-assets-loads-the-library-components
+  ;; The library is read without `:realize?`, so its `:components` is an
+  ;; unloaded pointer map: `absorb-assets` walks it with `vals`, which calls
+  ;; `load!`, and that raises when no loader is bound. The absorb has to run
+  ;; under the library's own loader. This is a pre-existing failure, not a
+  ;; regression of the migration-on-read work: the migration path returns the
+  ;; pointer already loaded by the reattach comparison.
+  (let [profile      (th/create-profile* 1)
+        library      (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)
+                                         :is-shared true})
+        file         (th/create-file* 2 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)})
+        lib-page     (first (get-in library [:data :pages]))
+        file-page    (first (get-in file [:data :pages]))
+        component-id (uuid/random)
+        main-id      (uuid/random)
+        copy-id      (uuid/random)]
+
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+
+    ;; The library owns one component.
+    (update-file!
+     :file-id (:id library)
+     :profile-id (:id profile)
+     :changes
+     [{:type :add-obj
+       :page-id lib-page
+       :id main-id
+       :parent-id uuid/zero
+       :frame-id uuid/zero
+       :components-v2 true
+       :obj (cts/setup-shape
+             {:id main-id
+              :name "Board"
+              :frame-id uuid/zero
+              :parent-id uuid/zero
+              :type :frame
+              :main-instance true
+              :component-root true
+              :component-file (:id library)
+              :component-id component-id})}
+      {:type :add-component
+       :path ""
+       :name "Board"
+       :main-instance-id main-id
+       :main-instance-page lib-page
+       :id component-id
+       :anotation nil}])
+
+    ;; The file instances it, so the absorb has a usage to embed.
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :changes
+     [{:type :add-obj
+       :page-id file-page
+       :id copy-id
+       :parent-id uuid/zero
+       :frame-id uuid/zero
+       :components-v2 true
+       :obj (cts/setup-shape
+             {:id copy-id
+              :name "Board"
+              :frame-id uuid/zero
+              :parent-id uuid/zero
+              :type :frame
+              :main-instance false
+              :component-root true
+              :component-file (:id library)
+              :component-id component-id})}])
+
+    (t/testing "a plain library is absorbed"
+      (let [file-data (-> (bfc/get-file th/*system* (:id file) :realize? true) :data)
+            result    (bfc/embed-assets th/*system* file-data (:id file))]
+        (t/is (contains? (:components result) component-id))))
+
+    (t/testing "a library that needed a migration is absorbed too"
+      ;; The scenario the review reported. It works even without the loader,
+      ;; because `reattach-unchanged` loads the pointers it puts back; it
+      ;; stays pinned so a future reattach that stops loading does not
+      ;; silently break the absorb.
+      (th/db-delete! :file-migration
+                     {:file-id (:id library)
+                      :name "0031-migrate-stroke-width-token-attr"})
+      (let [file-data (-> (bfc/get-file th/*system* (:id file) :realize? true) :data)
+            result    (bfc/embed-assets th/*system* file-data (:id file))]
+        (t/is (contains? (:components result) component-id))))))
+
 (t/deftest export-detach-libraries-preserves-own-tokens-and-status
   (let [profile (th/create-profile* 1)
         {:keys [library file page-id shape-id token-radius token-opacity]}
@@ -706,9 +912,9 @@
 
     (v3/export-files!
      (assoc th/*system*
-            ::bfc/ids #{(:id file)}
-            ::bfc/export-type :detach-libraries)
-     (io/output-stream output))
+            ::bfc/file-ids #{(:id file)}
+            ::bfc/export-type :detach-libraries
+            ::bfc/output (io/output-stream output)))
 
     (let [names (zip-entry-names output)]
       (t/is (contains? names (str "files/" (:id file) "/tokens.json")))
@@ -757,9 +963,9 @@
 
     (v3/export-files!
      (assoc th/*system*
-            ::bfc/ids #{(:id file)}
-            ::bfc/export-type :include-libraries)
-     (io/output-stream output))
+            ::bfc/file-ids #{(:id file)}
+            ::bfc/export-type :include-libraries
+            ::bfc/output (io/output-stream output)))
 
     (let [files        (import-output profile output)
           library'     (get files (:name library))
@@ -794,9 +1000,9 @@
 
     (v3/export-files!
      (assoc th/*system*
-            ::bfc/ids #{(:id file)}
-            ::bfc/export-type :include-libraries)
-     (io/output-stream output))
+            ::bfc/file-ids #{(:id file)}
+            ::bfc/export-type :include-libraries
+            ::bfc/output (io/output-stream output)))
 
     (t/is (contains? (zip-entry-names output)
                      (str "files/" (:id file) "/tokens.json")))
@@ -830,9 +1036,9 @@
 
     (v3/export-files!
      (assoc th/*system*
-            ::bfc/ids #{(:id file)}
-            ::bfc/export-type :include-libraries)
-     (io/output-stream output))
+            ::bfc/file-ids #{(:id file)}
+            ::bfc/export-type :include-libraries
+            ::bfc/output (io/output-stream output)))
 
     (let [files     (import-output profile output)
           file-data (:data (get files (:name file)))]
@@ -862,9 +1068,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Remove the source library to simulate a cross-environment import
       ;; where the original library does not exist in the target team.
@@ -926,9 +1132,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :detach-libraries))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :detach-libraries)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Remove the source library to simulate a cross-environment import
       ;; where no matching library exists in the target team.
@@ -968,9 +1174,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Remove the source library to simulate a cross-environment import
       ;; where the original library does not exist in the target team.
@@ -1046,9 +1252,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Remove the source library and recreate a matching one owned by owner
       (db/update! th/*system* :file
@@ -1128,9 +1334,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file1) (:id file2)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file1) (:id file2)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Remove the source library and recreate a matching one
       (db/update! th/*system* :file
@@ -1229,9 +1435,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Verify manifest has external-libraries
     (let [manifest (v3/get-manifest th/*system* output)
@@ -1266,9 +1472,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; First import
     (let [result1 (-> th/*system*
@@ -1293,26 +1499,23 @@
         (t/is (some? file-res))
         (t/is (= 1 (count (:done file-res))))))))
 
-(t/deftest link-later-overwrite-import-no-resolution
+(t/deftest import-rejects-an-in-place-import
+  ;; The in-place import was removed: it never carried the previous storage
+  ;; pointer, so it could leave the replaced object unreclaimed. A caller that
+  ;; still sets `::bfc/file-id` fails instead of importing as new files.
   (let [{:keys [profile file-id team-id]} (import-sample-file)
-        output (tmp/tempfile :suffix ".zip")]
-    ;; Export file with link-later
-    (v3/export-files!
-     (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
-
-    ;; Import with overwrite (file-id set)
-    (let [result (-> th/*system*
+        output (tmp/tempfile :suffix ".zip")
+        cause  (try
+                 (-> th/*system*
                      (assoc ::bfc/project-id (:default-project-id profile))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id team-id)
                      (assoc ::bfc/file-id file-id)
                      (assoc ::bfc/input output)
-                     (v3/import-files!))]
-      ;; Overwrite should have empty resolution
-      (t/is (= {} (:resolution result))))))
+                     (v3/import-files!))
+                 nil
+                 (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= :not-supported (:code (ex-data cause))))))
 
 ;; -----------------------------------------------------------------------------
 ;; Category 2: Cross-Team Migration
@@ -1328,9 +1531,9 @@
     ;; Export file with link-later from team 1
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Import in team 2 (where library with same name exists)
     (let [result (-> th/*system*
@@ -1361,9 +1564,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Import in team 2 (no library exists)
     (let [result (-> th/*system*
@@ -1386,9 +1589,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Import in team 2 (library with different name)
     (let [result (-> th/*system*
@@ -1417,9 +1620,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Import in team 2 (library exists but not shared)
     (let [result (-> th/*system*
@@ -1442,9 +1645,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Delete the library in team 2
     (db/update! th/*system* :file
@@ -1494,9 +1697,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete original libraries
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib1)})
@@ -1555,9 +1758,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete both libraries
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib1)})
@@ -1607,9 +1810,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete original libraries
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib1)})
@@ -1675,9 +1878,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete original libraries
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib1)})
@@ -1741,9 +1944,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file1) (:id file2)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file1) (:id file2)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete original library and recreate
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib)})
@@ -1787,9 +1990,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file1) (:id file2)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file1) (:id file2)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete original library and recreate
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib)})
@@ -1839,9 +2042,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file1) (:id file2)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file1) (:id file2)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete original libraries and recreate
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib-icons)})
@@ -1898,9 +2101,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Import as viewer (no edit permission on library)
       (let [result (-> th/*system*
@@ -1940,9 +2143,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Import as editor (has edit permission)
       (let [result (-> th/*system*
@@ -1980,9 +2183,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Verify slug in manifest
       (let [manifest (v3/get-manifest th/*system* output)
@@ -2007,9 +2210,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Library with empty slug should be dropped from external-libraries
       (let [manifest (v3/get-manifest th/*system* output)
@@ -2027,9 +2230,9 @@
     ;; Export file with no libraries
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Manifest should have no external-libraries
     (let [manifest (v3/get-manifest th/*system* output)]
@@ -2061,9 +2264,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete original and create with different case
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib)})
@@ -2098,9 +2301,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Re-import in same team
     (let [result (-> th/*system*
@@ -2136,9 +2339,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Import in team 2 (no library exists)
     (let [result (-> th/*system*
@@ -2188,9 +2391,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete and recreate library
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib)})
@@ -2243,9 +2446,9 @@
     (let [output (tmp/tempfile :suffix ".zip")]
       (v3/export-files!
        (-> th/*system*
-           (assoc ::bfc/ids #{(:id file)})
-           (assoc ::bfc/export-type :link-later))
-       (io/output-stream output))
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/export-type :link-later)
+           (assoc ::bfc/output (io/output-stream output))))
 
       ;; Delete and create two libraries with same name
       (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id lib)})
@@ -2301,9 +2504,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Re-import in same team
     (let [result (-> th/*system*
@@ -2353,9 +2556,9 @@
     ;; Export file with link-later
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
-         (assoc ::bfc/export-type :link-later))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{file-id})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Create a viewer profile (no edit permission on the library)
     (let [viewer (th/create-profile* th/*system* 2 {})
@@ -2403,10 +2606,10 @@
     ;; type should win
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{file-id})
+         (assoc ::bfc/file-ids #{file-id})
          (assoc ::bfc/export-type :link-later)
-         (assoc ::bfc/include-libraries true))
-     (io/output-stream output))
+         (assoc ::bfc/include-libraries true)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Verify manifest has external-libraries (only produced by link-later)
     (let [manifest (v3/get-manifest th/*system* output)
@@ -2423,14 +2626,15 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
-         (assoc ::bfc/export-type :detach-libraries))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :detach-libraries)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Import with max-zip-entries=1 — the exported ZIP has more entries
     (let [cfg (-> th/*system*
                   (assoc ::bfc/project-id (:default-project-id profile))
                   (assoc ::bfc/profile-id (:id profile))
+                  (assoc ::bfc/team-id (:default-team-id profile))
                   (assoc ::bfc/input output)
                   (assoc ::bfc/import-max-zip-entries 1))
           out (try
@@ -2479,14 +2683,15 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
-         (assoc ::bfc/export-type :detach-libraries))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :detach-libraries)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; Import with max-binary-entry-size=1 — the media object will exceed this
     (let [cfg (-> th/*system*
                   (assoc ::bfc/project-id (:default-project-id profile))
                   (assoc ::bfc/profile-id (:id profile))
+                  (assoc ::bfc/team-id (:default-team-id profile))
                   (assoc ::bfc/input output)
                   (assoc ::bfc/import-max-binary-entry-size 1))
           out (try
@@ -2563,10 +2768,10 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
+         (assoc ::bfc/file-ids #{(:id file)})
          (assoc ::bfc/embed-assets false)
-         (assoc ::bfc/include-libraries false))
-     (io/output-stream exported))
+         (assoc ::bfc/include-libraries false)
+         (assoc ::bfc/output (io/output-stream exported))))
 
     (let [bombed (tmp/tempfile :suffix ".zip")]
       (replace-zip-entry! exported bombed
@@ -2575,6 +2780,7 @@
       (let [cfg (-> th/*system*
                     (assoc ::bfc/project-id (:default-project-id profile))
                     (assoc ::bfc/profile-id (:id profile))
+                    (assoc ::bfc/team-id (:default-team-id profile))
                     (assoc ::bfc/input bombed))
             out (try-import-files! cfg)]
         (t/is (= :validation (:type out)))
@@ -2608,14 +2814,15 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
+         (assoc ::bfc/file-ids #{(:id file)})
          (assoc ::bfc/embed-assets false)
-         (assoc ::bfc/include-libraries false))
-     (io/output-stream output))
+         (assoc ::bfc/include-libraries false)
+         (assoc ::bfc/output (io/output-stream output))))
 
     (let [cfg (-> th/*system*
                   (assoc ::bfc/project-id (:default-project-id profile))
                   (assoc ::bfc/profile-id (:id profile))
+                  (assoc ::bfc/team-id (:default-team-id profile))
                   (assoc ::bfc/input output)
                   (assoc ::bfc/import-max-text-total-size 100))
           out (try-import-files! cfg)]
@@ -2654,10 +2861,10 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
+         (assoc ::bfc/file-ids #{(:id file)})
          (assoc ::bfc/embed-assets false)
-         (assoc ::bfc/include-libraries false))
-     (io/output-stream exported))
+         (assoc ::bfc/include-libraries false)
+         (assoc ::bfc/output (io/output-stream exported))))
 
     (let [sizes      (text-entries-sizes exported)
           max-single (apply max 0 sizes)
@@ -2670,6 +2877,7 @@
       (let [cfg (-> th/*system*
                     (assoc ::bfc/project-id (:default-project-id profile))
                     (assoc ::bfc/profile-id (:id profile))
+                    (assoc ::bfc/team-id (:default-team-id profile))
                     (assoc ::bfc/input exported)
                     (assoc ::bfc/import-max-text-total-size budget))
             out (try-import-files! cfg)]
@@ -2851,10 +3059,10 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id simple) (:id svg)})
+         (assoc ::bfc/file-ids #{(:id simple) (:id svg)})
          (assoc ::bfc/embed-assets false)
-         (assoc ::bfc/include-libraries false))
-     (io/output-stream output))
+         (assoc ::bfc/include-libraries false)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; import returns the imported file ids plus the library link
     ;; resolution; the test only needs the ids
@@ -2930,10 +3138,10 @@
 
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file)})
+         (assoc ::bfc/file-ids #{(:id file)})
          (assoc ::bfc/embed-assets false)
-         (assoc ::bfc/include-libraries false))
-     (io/output-stream output))
+         (assoc ::bfc/include-libraries false)
+         (assoc ::bfc/output (io/output-stream output))))
 
     ;; import returns the imported file ids plus the library link
     ;; resolution; the test only needs the ids
@@ -2959,6 +3167,52 @@
         (t/is (= (str (first result) "/" thumb-page-id "/" thumb-frame-id "/" thumb-tag)
                  (:object-id thumb)))
         (t/is (some? (:media-id thumb)))))))
+
+(t/deftest get-file-without-data-can-lock
+  ;; Locking is legal without loading the data: the row-only query selects
+  ;; directly from `file`, so `FOR UPDATE`/`FOR SHARE` apply to the row and
+  ;; the lock lives until the enclosing transaction ends. `SKIP LOCKED` only
+  ;; modifies a locking read, so on its own it is ignored. The SQL is pinned
+  ;; because a plain `SELECT` also returns the row: the lock clause is what
+  ;; serializes with the other writers.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (doseq [[opt sql] {:lock-for-share?  (str bfc/sql:get-file-without-data " FOR SHARE of f")
+                       :lock-for-update? (str bfc/sql:get-file-without-data " FOR UPDATE of f")
+                       :skip-locked?     bfc/sql:get-file-without-data}]
+      (let [[row sqls] (th/read-recording-sql
+                        #(bfc/get-file th/*system* (:id file) :load-data? false opt true))]
+        (t/is (= (:id file) (:id row)))
+        (t/is (nil? (:data row)))
+        (t/is (= [sql] sqls))))))
+
+(t/deftest get-file-rejects-realize-without-data
+  ;; `:realize?` walks the decoded data; asking for it without loading or
+  ;; decoding the data is a caller bug. The guard fires before any query, so
+  ;; no file row is needed.
+  (let [id (uuid/random)]
+    (t/is (thrown? IllegalArgumentException
+                   (bfc/get-file th/*system* id :realize? true :decode? false)))
+    (t/is (thrown? IllegalArgumentException
+                   (bfc/get-file th/*system* id :realize? true :load-data? false)))))
+
+(t/deftest get-file-rejects-a-shared-lock-with-data
+  ;; The probe inherits the caller's lock and the migration branch re-reads
+  ;; with FOR UPDATE, so a shared lock on a data read is a lock upgrade. The
+  ;; guard fires before any query, so no row is needed.
+  (t/is (thrown? IllegalArgumentException
+                 (bfc/get-file th/*system* (uuid/random) :lock-for-share? true))))
+
+(t/deftest get-file-rejects-a-bare-pool-or-connection
+  ;; The read opens a transaction (unless it is read-only) and resolves the
+  ;; cfg, so it takes a cfg map only: a bare pool or connection is a caller
+  ;; bug. The guard is an `IllegalArgumentException`, not an `assert`, which
+  ;; is elided when the backend runs without `:backend-asserts`.
+  (let [id (uuid/random)]
+    (t/is (thrown? IllegalArgumentException (bfc/get-file th/*pool* id)))
+    (with-open [conn (db/open th/*system*)]
+      (t/is (thrown? IllegalArgumentException (bfc/get-file conn id))))))
 
 ;; --- Library relations security tests
 
@@ -3020,7 +3274,8 @@
                                                [[(str (:id file)) (str (:id file))]])
         [file-id :as result] (import-bundle profile evil)]
     (t/is (= 1 (count result)))
-    (t/is (empty? (th/db-query :file-library-rel {:file-id file-id})))))
+    (t/is (empty? (th/db-query :file-library-rel {:file-id file-id})))
+    (t/is (empty? (th/db-query :file-library-sync {:file-id file-id})))))
 
 (t/deftest import-v3-keeps-valid-library-relation
   (let [profile  (th/create-profile* 1)
@@ -3039,6 +3294,251 @@
       (t/is (= 1 (count (th/db-query :file-library-rel
                                      {:file-id (:id new-file)})))))))
 
+(t/deftest import-skips-circular-library-relations
+  ;; https://github.com/penpot/penpot/issues/12052: two libraries that use
+  ;; each other (possible before the 2.17.1 guard) export both relations in
+  ;; the manifest; the import must skip the one closing the cycle instead
+  ;; of recreating it. The cycle is built with direct inserts because the
+  ;; UI command `link-file-to-library` already rejects it. Relations are
+  ;; processed in sorted manifest order and the first edge wins.
+  (let [profile (th/create-profile* 1)
+        lib-a   (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library A"})
+        lib-b   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library B"})]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-a)
+                 :library-file-id (:id lib-b)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-b)
+                 :library-file-id (:id lib-a)})
+
+    (let [output (tmp/tempfile :suffix ".zip")]
+      (v3/export-files!
+       (-> th/*system*
+           (assoc ::bfc/file-ids #{(:id lib-a) (:id lib-b)})
+           (assoc ::bfc/export-type :include-libraries)
+           (assoc ::bfc/output (io/output-stream output))))
+
+      (let [result (import-bundle profile output)
+            rels   (mapcat #(db/query th/*system* :file-library-rel {:file-id %})
+                           result)
+            syncs  (mapcat #(db/query th/*system* :file-library-sync {:file-id %})
+                           result)]
+        (t/is (= 2 (count result)))
+        ;; only one of the two cycle edges survives the import
+        (t/is (= 1 (count rels)))
+        ;; the skipped edge leaves no sync row behind
+        (t/is (= 1 (count syncs)))
+        (t/is (= (set (map (juxt :file-id :library-file-id) syncs))
+                 (set (map (juxt :file-id :library-file-id) rels))))
+        ;; no imported file lists itself among its transitive libraries
+        (doseq [file-id result]
+          (t/is (not (contains? (bfc/get-libraries th/*system* [file-id])
+                                file-id))))))))
+
+(t/deftest import-skips-transitive-cycle
+  ;; A three-node cycle (A -> B -> C -> A) only breaks when the check uses
+  ;; the transitive closure: a direct-edge-only check would keep all three
+  ;; edges. Built with direct inserts because the UI command rejects it.
+  (let [profile (th/create-profile* 1)
+        lib-a   (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library A"})
+        lib-b   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library B"})
+        lib-c   (th/create-file* 3 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library C"})]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-a)
+                 :library-file-id (:id lib-b)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-b)
+                 :library-file-id (:id lib-c)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-c)
+                 :library-file-id (:id lib-a)})
+
+    (let [output (tmp/tempfile :suffix ".zip")]
+      (v3/export-files!
+       (-> th/*system*
+           (assoc ::bfc/file-ids #{(:id lib-a) (:id lib-b) (:id lib-c)})
+           (assoc ::bfc/export-type :include-libraries)
+           (assoc ::bfc/output (io/output-stream output))))
+
+      (let [result (import-bundle profile output)
+            rels   (mapcat #(db/query th/*system* :file-library-rel {:file-id %})
+                           result)
+            syncs  (mapcat #(db/query th/*system* :file-library-sync {:file-id %})
+                           result)]
+        (t/is (= 3 (count result)))
+        ;; only two of the three cycle edges survive the import
+        (t/is (= 2 (count rels)))
+        ;; the skipped edge leaves no sync row behind
+        (t/is (= 2 (count syncs)))
+        (t/is (= (set (map (juxt :file-id :library-file-id) syncs))
+                 (set (map (juxt :file-id :library-file-id) rels))))
+        ;; no imported file lists itself among its transitive libraries
+        (doseq [file-id result]
+          (t/is (not (contains? (bfc/get-libraries th/*system* [file-id])
+                                file-id))))))))
+
+(t/deftest import-keeps-acyclic-library-relations
+  ;; Control test: a chain without cycles must be imported untouched, so
+  ;; the new guard only skips edges that would close a cycle.
+  (let [profile (th/create-profile* 1)
+        lib-a   (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library A"})
+        lib-b   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library B"})
+        lib-c   (th/create-file* 3 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library C"})]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-a)
+                 :library-file-id (:id lib-b)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-b)
+                 :library-file-id (:id lib-c)})
+
+    (let [output (tmp/tempfile :suffix ".zip")]
+      (v3/export-files!
+       (-> th/*system*
+           (assoc ::bfc/file-ids #{(:id lib-a) (:id lib-b) (:id lib-c)})
+           (assoc ::bfc/export-type :include-libraries)
+           (assoc ::bfc/output (io/output-stream output))))
+
+      (let [result (import-bundle profile output)
+            rels   (mapcat #(db/query th/*system* :file-library-rel {:file-id %})
+                           result)
+            syncs  (mapcat #(db/query th/*system* :file-library-sync {:file-id %})
+                           result)]
+        (t/is (= 3 (count result)))
+        (t/is (= 2 (count rels)))
+        ;; every kept relation has its sync row
+        (t/is (= 2 (count syncs)))
+        (t/is (= (set (map (juxt :file-id :library-file-id) syncs))
+                 (set (map (juxt :file-id :library-file-id) rels))))))))
+
+(t/deftest import-v1-skips-circular-library-relations
+  ;; Issue #12052 also names the version 1 importer: importing a package
+  ;; whose libraries use each other must not recreate the cycle. The cycle
+  ;; is built with direct inserts because `link-file-to-library` already
+  ;; rejects it. The exported file only *uses* one of the libraries, so the
+  ;; package carries the cycle the same way a real export does.
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        lib-a   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library A"})
+        lib-b   (th/create-file* 3 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library B"})]
+    (th/link-file-to-library* {:file-id (:id file)
+                               :library-id (:id lib-a)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-a)
+                 :library-file-id (:id lib-b)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-b)
+                 :library-file-id (:id lib-a)})
+
+    (let [output (tmp/tempfile :suffix ".penpot")]
+      (v1/export-files!
+       (-> th/*system*
+           (assoc ::bfc/file-ids #{(:id file)})
+           (assoc ::bfc/include-libraries true))
+       (io/output-stream output))
+
+      (let [result (:file-ids (-> th/*system*
+                                  (assoc ::bfc/project-id (:default-project-id profile))
+                                  (assoc ::bfc/profile-id (:id profile))
+                                  (assoc ::bfc/input output)
+                                  (v1/import-files!)))
+            rels   (mapcat #(db/query th/*system* :file-library-rel {:file-id %})
+                           result)
+            syncs  (mapcat #(db/query th/*system* :file-library-sync {:file-id %})
+                           result)]
+        (t/is (= 3 (count result)))
+        ;; the relation of the file to its library, plus one of the two
+        ;; cycle edges; the edge that would close the cycle is skipped
+        (t/is (= 2 (count rels)))
+        ;; the skipped edge leaves no sync row behind
+        (t/is (= 2 (count syncs)))
+        (t/is (= (set (map (juxt :file-id :library-file-id) syncs))
+                 (set (map (juxt :file-id :library-file-id) rels))))
+        ;; no imported file lists itself among its transitive libraries
+        (doseq [file-id result]
+          (t/is (not (contains? (bfc/get-libraries th/*system* [file-id])
+                                file-id))))))))
+
+(t/deftest import-v1-tolerates-repeated-file-entries
+  ;; Old v1 exports could list the same file twice in the package metadata:
+  ;; the exporter unioned the requested files with their libraries without
+  ;; deduplicating, and a file inside a library cycle is one of its own
+  ;; libraries. The import must read every entry and import each file once.
+  (let [profile (th/create-profile* 1)
+        lib-a   (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library A"})
+        lib-b   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true
+                                    :name "Library B"})]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-a)
+                 :library-file-id (:id lib-b)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id lib-b)
+                 :library-file-id (:id lib-a)})
+
+    (let [output (tmp/tempfile :suffix ".penpot")]
+      ;; exporting only lib-a repeats its id in the metadata, because it is
+      ;; among its own transitive libraries
+      (v1/export-files!
+       (-> th/*system*
+           (assoc ::bfc/file-ids #{(:id lib-a)})
+           (assoc ::bfc/include-libraries true))
+       (io/output-stream output))
+
+      (let [result (:file-ids (-> th/*system*
+                                  (assoc ::bfc/project-id (:default-project-id profile))
+                                  (assoc ::bfc/profile-id (:id profile))
+                                  (assoc ::bfc/input output)
+                                  (v1/import-files!)))
+            rels   (mapcat #(db/query th/*system* :file-library-rel {:file-id %})
+                           result)
+            syncs  (mapcat #(db/query th/*system* :file-library-sync {:file-id %})
+                           result)]
+        ;; two files: the repeated entry is imported once
+        (t/is (= 2 (count result)))
+        ;; one of the two cycle edges survives the import
+        (t/is (= 1 (count rels)))
+        (t/is (= 1 (count syncs)))
+        (t/is (= (set (map (juxt :file-id :library-file-id) syncs))
+                 (set (map (juxt :file-id :library-file-id) rels))))
+        ;; no imported file lists itself among its transitive libraries
+        (doseq [file-id result]
+          (t/is (not (contains? (bfc/get-libraries th/*system* [file-id])
+                                file-id))))))))
+
 (t/deftest export-multi-file-includes-package-relations
   (let [profile          (th/create-profile* 1)
         file             (prepare-simple-file profile)
@@ -3055,9 +3555,9 @@
         output           (tmp/tempfile :suffix ".zip")]
     (v3/export-files!
      (-> th/*system*
-         (assoc ::bfc/ids #{(:id file) (:id other-file)})
-         (assoc ::bfc/export-type :include-libraries))
-     (io/output-stream output))
+         (assoc ::bfc/file-ids #{(:id file) (:id other-file)})
+         (assoc ::bfc/export-type :include-libraries)
+         (assoc ::bfc/output (io/output-stream output))))
     (let [rels (set (map vec (get (read-manifest output) "relations")))]
       (t/is (contains? rels [(str (:id file)) (str (:id library))]))
       (t/is (contains? rels [(str (:id other-file)) (str (:id other-library))]))

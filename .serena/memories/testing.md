@@ -73,6 +73,8 @@ a test that reproduces it:
 - **One Assertion Per Concept** — each test verifies one behavior; split
   compound assertions
 - **Descriptive Test Names** — names read like specifications
+- **English Only** — test names, `testing` strings, comments, and every
+  code-facing text MUST be in English; see the hard rule in `AGENTS.md`.
 
 ## Prefer Real Implementations Over Mocks
 
@@ -103,6 +105,11 @@ suite-level) are only for expensive, immutable shared setup.
 Use your test framework's parametrize/table-driven mechanism to test multiple
 scenarios with a single test body. Keeps tests concise and surfaces all cases
 at a glance.
+
+Only when the body is short and identical for every row. A loop that builds its
+own world per row (fresh store, fixtures, several awaits) or that nests two
+dimensions hides which case failed and shares state across cases: write one
+test per case instead, with a shared fixture for the arrangement.
 
 ## Test Pyramid
 

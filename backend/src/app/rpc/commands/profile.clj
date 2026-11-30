@@ -20,6 +20,7 @@
    [app.db.sql :as-alias sql]
    [app.email :as eml]
    [app.http.session :as session]
+   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
    [app.media :as media]
@@ -33,7 +34,6 @@
    [app.storage :as sto]
    [app.tokens :as tokens]
    [app.util.services :as sv]
-   [app.worker :as wrk]
    [cuerdas.core :as str]))
 
 (declare check-profile-existence!)
@@ -70,6 +70,7 @@
    [:onboarding-questions {:optional true} [:map-of :keyword :string]]
    [:onboarding-questions-answered {:optional true} ::sm/boolean]
    [:nitrate-onboarding-viewed {:optional true} ::sm/boolean]
+   [:promotional-banner-collapsed {:optional true} ::sm/boolean]
    [:v2-info-shown {:optional true} ::sm/boolean]
    [:release-notes-viewed {:optional true}
     [::sm/text {:max 100}]]
@@ -225,11 +226,11 @@
 
     (update-profile-password! cfg (assoc profile :password password))
 
-    (eml/send! {::eml/conn (::db/conn cfg)
-                ::eml/factory eml/password-changed
-                :public-uri (cf/get :public-uri)
-                :to (:email profile)
-                :name (:fullname profile)})
+    (eml/send-template cfg {::eml/reuse-conn true
+                            ::eml/template "password-changed"
+                            :public-uri (cf/get :public-uri)
+                            :to (:email profile)
+                            :name (:fullname profile)})
 
     (->> (rph/get-request params)
          (session/get-session)
@@ -463,14 +464,14 @@
                 :email (:email profile)
                 :hint "looks like the email has spam complaint reports"))
 
-    (eml/send! {::eml/conn conn
-                ::eml/factory eml/change-email
-                :public-uri (cf/get :public-uri)
-                :to (:email profile)
-                :name (:fullname profile)
-                :pending-email email
-                :token token
-                :extra-data ptoken})
+    (eml/send-template cfg {::eml/reuse-conn true
+                            ::eml/template "change-email"
+                            :public-uri (cf/get :public-uri)
+                            :to (:email profile)
+                            :name (:fullname profile)
+                            :pending-email email
+                            :token token
+                            :extra-data ptoken})
     nil))
 
 ;; --- MUTATION: Update Profile Props
@@ -574,11 +575,11 @@
                     {:profile-id profile-id}))
 
     ;; Schedule cascade deletion to a worker
-    (wrk/submit! {::db/conn conn
-                  ::wrk/task :delete-object
-                  ::wrk/params {:object :profile
-                                :deleted-at deleted-at
-                                :id profile-id}})
+    (jobs/submit cfg
+                 {::jobs/name :delete-object
+                  ::jobs/params {:object :profile
+                                 :deleted-at deleted-at
+                                 :id profile-id}})
 
     ;; Invalidate all sessions for this profile to ensure immediate
     ;; access revocation across all devices
@@ -644,6 +645,11 @@
 
 ;; --- HELPERS
 
+;; Owned teams with their participant count. The predicate over
+;; `t.deleted_at` is injected: the read path asks for live teams, and the
+;; restore path asks for the ones the delete cascade stamped with the
+;; profile's own instant. Both predicates are constants of this namespace,
+;; never operator input.
 (def sql:owned-teams
   "WITH owner_teams AS (
       SELECT tpr.team_id AS id
@@ -651,7 +657,7 @@
         JOIN team AS t ON (t.id = tpr.team_id)
        WHERE tpr.is_owner IS TRUE
          AND tpr.profile_id = ?
-         AND t.deleted_at IS NULL
+         AND %s
    )
    SELECT tpr.team_id AS id,
           count(tpr.profile_id) - 1 AS participants
@@ -660,8 +666,16 @@
     GROUP BY 1")
 
 (defn get-owned-teams
-  [conn profile-id]
-  (db/exec! conn [sql:owned-teams profile-id]))
+  "Teams the profile owns. `:deleted-at` returns the ones soft-deleted at
+  that exact instant: the delete cascade stamps the children with the
+  parent's date, so the restore path uses it to bring back only what the
+  cascade took. Without it the answer holds live teams only."
+  [conn profile-id & {:keys [deleted-at]}]
+  (if (some? deleted-at)
+    (db/exec! conn [(format sql:owned-teams "t.deleted_at = ?::timestamptz")
+                    profile-id deleted-at])
+    (db/exec! conn [(format sql:owned-teams "t.deleted_at IS NULL")
+                    profile-id])))
 
 (def ^:private sql:profile-existence
   "select exists (select * from profile

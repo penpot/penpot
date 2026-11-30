@@ -9,10 +9,13 @@
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
    [app.common.pprint :as pp]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
+   [app.common.types.objects-map :as omap]
+   [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
@@ -22,12 +25,17 @@
    [app.db.sql :as sql]
    [app.features.fdata :as fdata]
    [app.http :as http]
+   [app.jobs :as-alias jobs]
+   [app.loggers.audit :as audit]
+   [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.storage :as sto]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str]
+   [mockery.core :refer [with-mocks]]))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -67,7 +75,8 @@
       (let [result (:result out)]
         (t/is (uuid? file-id))
         (t/is (= (:name data) (:name result)))
-        (t/is (= proj-id (:project-id result)))))
+        (t/is (= proj-id (:project-id result)))
+        (t/is (not (contains? result :storage-object-id)))))
 
     (t/testing "rename file"
       (let [data {::th/type :rename-file
@@ -157,8 +166,9 @@
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file) :revn (:revn file)})))
 
     ;; Check the number of fragments before adding the page
+    ;; (no churn: the preventive GC above reuses the single id).
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
-      (t/is (= 2 (count rows))))
+      (t/is (= 1 (count rows))))
 
     ;; Add page
     (update-file!
@@ -172,20 +182,29 @@
        :id page-id}])
 
     ;; Check the number of fragments before adding the page
+    ;; (add-page adds exactly one fragment; the existing page keeps
+    ;; its id).
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
-      (t/is (= 3 (count rows))))
+      (t/is (= 2 (count rows))))
+
+    ;; Snapshots share fragment rows with the live file; drop them so
+    ;; this GC-mechanics test asserts only on unreferenced fragments
+    ;; (snapshot retention itself is covered in file-pointer-snapshot-test).
+    (th/db-delete! :file-change {:file-id (:id file)})
+    (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
     ;; The file-gc should mark for remove unused fragments
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-    ;; Check the number of fragments
+    ;; Check the number of fragments (no churn: unchanged pages keep
+    ;; their ids, so nothing is marked and nothing new is persisted).
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
-      (t/is (= 5 (count rows)))
-      (t/is (= 3 (count (filterv :deleted-at rows)))))
+      (t/is (= 2 (count rows)))
+      (t/is (= 0 (count (filterv :deleted-at rows)))))
 
-    ;; The objects-gc should remove unused fragments
+    ;; The objects-gc has nothing to remove.
     (let [res (th/run-task! :objects-gc {})]
-      (t/is (= 3 (:processed res))))
+      (t/is (= 0 (:processed res))))
 
     ;; Check the number of fragments
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
@@ -215,12 +234,18 @@
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
       (t/is (= 3 (count rows))))
 
+    ;; Same snapshot cleanup as above: isolate GC mechanics from
+    ;; snapshot retention.
+    (th/db-delete! :file-change {:file-id (:id file)})
+    (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
+
     ;; The file-gc should mark for remove unused fragments
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-    ;; The objects-gc should remove unused fragments
+    ;; Only the replaced page fragment is marked; the live pages keep
+    ;; their ids instead of being re-persisted.
     (let [res (th/run-task! :objects-gc {})]
-      (t/is (= 3 (:processed res))))
+      (t/is (= 1 (:processed res))))
 
     ;; Check the number of fragments;
     (let [rows (th/db-query :file-data {:file-id (:id file)
@@ -240,14 +265,15 @@
     ;; snapshots previously deleted.
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-    ;; Check the number of fragments;
+    ;; Check the number of fragments; without churn the two live
+    ;; pages simply stay where they are (was 4 with 2 re-persisted).
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
       ;; (pp/pprint rows)
-      (t/is (= 4 (count rows)))
+      (t/is (= 2 (count rows)))
       (t/is (= 2 (count (remove :deleted-at rows)))))
 
     (let [res (th/run-task! :objects-gc {})]
-      (t/is (= 2 (:processed res))))
+      (t/is (= 0 (:processed res))))
 
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
       (t/is (= 2 (count rows))))))
@@ -338,8 +364,10 @@
         (t/is (ct/inst? (:deleted-at row2))))
 
       (let [res (th/run-task! :objects-gc {})]
-        ;; delete 2 fragments and 1 media object
-        (t/is (= 3 (:processed res))))
+        ;; 1 (was 2): no churn orphans anymore, only the unused media
+        ;; row is purged. The replaced page fragment stays pinned by
+        ;; the automatic snapshot.
+        (t/is (= 1 (:processed res))))
 
       ;; check file media objects
       (let [rows (th/db-query :file-media-object {:file-id (:id file)})]
@@ -365,10 +393,11 @@
       ;; as deleted.
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-      ;; This only clears fragments, the file media objects still referenced because
-      ;; snapshots are preserved
+      ;; The deleted shape's fragment is pinned by the automatic
+      ;; snapshot taken before the deletion, and its media is still
+      ;; referenced there too: nothing is marked, nothing to purge.
       (let [res (th/run-task! :objects-gc {})]
-        (t/is (= 2 (:processed res))))
+        (t/is (= 0 (:processed res))))
 
       ;; Delete all snapshots
       (th/db-exec! ["update file_data set deleted_at = now() where file_id = ? and type = 'snapshot'" (:id file)])
@@ -383,9 +412,11 @@
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
       (let [res (th/run-task! :objects-gc {})]
+        ;; 3 (was 4): the two orphaned page fragments plus the media
+        ;; row, all unreferenced now that the snapshots are purged.
         ;; this will remove the file media objects marked as deleted
         ;; on prev file-gc
-        (t/is (= 2 (:processed res))))
+        (t/is (= 3 (:processed res))))
 
       ;; Now that file-gc have deleted the file-media-object usage,
       ;; lets execute the touched-gc task, we should see that two of
@@ -509,12 +540,15 @@
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
       (let [res (th/run-task! :objects-gc {})]
-        (t/is (= 2 (:processed res))))
+        ;; 0 (was 2, then 1): no churn orphans and every replaced page
+        ;; fragment stays pinned by an automatic snapshot.
+        (t/is (= 0 (:processed res))))
 
       (let [rows (th/db-query :file-data {:file-id (:id file)
                                           :type "fragment"
                                           :deleted-at nil})]
-        (t/is (= (count rows) 1)))
+        ;; 2 live (was 1): the snapshot-pinned fragment survives.
+        (t/is (= (count rows) 2)))
 
       ;; retrieve file and check trimmed attribute
       (let [row (th/db-get :file {:id (:id file)})]
@@ -552,10 +586,11 @@
       ;; as deleted.
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-      ;; This only removes unused fragments, file media are still
-      ;; referenced on snapshots.
+      ;; The deleted shapes' fragments stay pinned by the automatic
+      ;; snapshots taken before the deletion, and the media is still
+      ;; referenced there too: nothing is marked, nothing to purge.
       (let [res (th/run-task! :objects-gc {})]
-        (t/is (= 2 (:processed res))))
+        (t/is (= 0 (:processed res))))
 
       ;; Mark all snapshots to be a non-snapshot file change
       (th/db-exec! ["update file set has_media_trimmed = false where id = ?" (:id file)])
@@ -566,7 +601,10 @@
       ;; "expired/deleted"
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
       (let [res (th/run-task! :objects-gc {})]
-        (t/is (= 6 (:processed res))))
+        ;; 7 (was 6, then 8): the two orphaned page fragments plus the
+        ;; five media rows, all unreferenced once the snapshot file_data
+        ;; rows are gone. No churn duplicates are created anymore.
+        (t/is (= 7 (:processed res))))
 
       (let [rows (th/db-query :file-data {:file-id (:id file)
                                           :type "fragment"
@@ -715,14 +753,16 @@
 
       ;; Now that file-gc have marked for deletion the object
       ;; thumbnail lets execute the objects-gc task which remove
-      ;; the rows and mark as touched the storage object rows
+      ;; the rows and mark as touched the storage object rows.
+      ;; 1 (was 5, then 3): without churn there are no orphaned
+      ;; fragment rows to purge, only the deleted thumbnail row.
       (let [res (th/run-task! :objects-gc {})]
-        (t/is (= 5 (:processed res))))
+        (t/is (= 1 (:processed res))))
 
       ;; Now that objects-gc have deleted the object thumbnail lets
       ;; execute the touched-gc task
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
-                  (th/run-task! "storage-gc-touched" {}))]
+                  (th/run-task! :storage-gc-touched {}))]
         (t/is (= 1 (:freeze res))))
 
       ;; check file media objects
@@ -748,7 +788,9 @@
 
       (let [res (th/run-task! :objects-gc {})]
         ;; (pp/pprint res)
-        (t/is (= 3 (:processed res))))
+        ;; 1 (was 3, then 2): without churn there are no fragment
+        ;; orphans; only the deleted thumbnail row is purged.
+        (t/is (= 1 (:processed res))))
 
       ;; We still have th storage objects in the table
       (let [rows (th/db-query :storage-object {:deleted-at nil})]
@@ -816,6 +858,20 @@
     (t/is (th/ex-info? error))
     (t/is (th/ex-of-type? error :not-found))))
 
+(t/deftest delete-file-audit-includes-team-id
+  ;; Assert result metadata directly: wrap-audit is inactive in the
+  ;; default test flags, so mocking audit/submit would never see this.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:project-id (:default-project-id profile)
+                                    :profile-id (:id profile)})
+        result  (db/tx-run! th/*system*
+                            (fn [cfg]
+                              (#'files/delete-file cfg {:id (:id file)
+                                                        :profile-id (:id profile)})))
+        props   (::audit/props (meta result))]
+    (t/is (= (:default-team-id profile) (:team-id props)))
+    (t/is (= (:project-id file) (:project-id props)))))
+
 (t/deftest permissions-checks-set-file-shared
   (let [profile1 (th/create-profile* 1)
         profile2 (th/create-profile* 2)
@@ -874,6 +930,68 @@
           out  (th/command! data)]
       (t/is (nil? (:error out)))
       (t/is (false? (-> out :result :is-shared))))))
+
+(t/deftest unsharing-a-library-touches-the-consumer-storage-object
+  ;; Regression: the absorption used to build a partial file map that dropped
+  ;; `:storage-object-id`, so the offloaded blob of the consumer was never
+  ;; touched and the storage GC could not reclaim it.
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        library  (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})]
+
+    (th/link-file-to-library* {:file-id (:id consumer)
+                               :library-id (:id library)})
+
+    (th/run-task! :offload-file-data {:file-id (:id consumer)})
+    (th/run-task! :storage-gc-touched {:skip-delay true})
+
+    (let [sobject (:storage-object-id (th/db-get :file-data {:file-id (:id consumer)
+                                                             :id (:id consumer)}))]
+      (t/is (uuid? sobject))
+      (t/is (nil? (:touched-at (th/db-get :storage-object {:id sobject}
+                                          {::db/remove-deleted false}))))
+
+      (let [out (th/command! {::th/type :set-file-shared
+                              ::rpc/profile-id (:id profile)
+                              :id (:id library)
+                              :is-shared false})]
+        (t/is (nil? (:error out)))
+
+        (t/testing "the absorbed file rewrites its data and touches the old object"
+          (let [row (th/db-get :file-data {:file-id (:id consumer) :id (:id consumer)})]
+            (t/is (= "db" (:backend row)))
+            (t/is (nil? (:storage-object-id row)))
+            (t/is (some? (:touched-at (th/db-get :storage-object {:id sobject}
+                                                 {::db/remove-deleted false}))))))))))
+
+(t/deftest get-file-does-not-expose-the-storage-pointer
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+
+    (th/run-task! :offload-file-data {:file-id (:id file)})
+    (t/is (uuid? (:storage-object-id (th/db-get :file-data {:file-id (:id file)
+                                                            :id (:id file)}))))
+
+    ;; A row the migration does not backfill keeps the old pointer in the
+    ;; metadata. The metadata schema is open, so it would travel in the
+    ;; response unless `file->response` strips it.
+    (th/db-update! :file-data
+                   {:metadata (db/json {"storage-ref-id" (str (uuid/next))})}
+                   {:file-id (:id file) :id (:id file)})
+
+    (let [out (th/command! {::th/type :get-file
+                            ::rpc/profile-id (:id profile)
+                            :id (:id file)})]
+      (t/is (nil? (:error out)))
+      (t/is (= (:id file) (-> out :result :id)))
+      (t/testing "the internal storage object id never reaches the client"
+        (t/is (not (contains? (:result out) :storage-object-id))))
+      (t/testing "a residual metadata pointer does not reach the client"
+        (t/is (not (contains? (:metadata (:result out)) :storage-ref-id)))))))
 
 (t/deftest permissions-checks-link-to-library-1
   (let [profile1 (th/create-profile* 1)
@@ -1088,7 +1206,7 @@
           out    (th/command! params)]
       (t/is (nil? (:error out))))
 
-    (th/run-pending-tasks!)
+    (th/run-pending-jobs)
 
     ;; query the list of files after soft deletion
     (let [data {::th/type :get-project-files
@@ -1372,11 +1490,81 @@
         (t/is (= 1 (count (remove :deleted-at rows)))))
 
       (let [res (th/run-task! :objects-gc {})]
-        (t/is (= 4 (:processed res))))
+        ;; 1 (was 4, then 3): no fragment churn anymore — unchanged
+        ;; pages keep their ids, so only the deleted object-thumbnail
+        ;; row itself is purged.
+        (t/is (= 1 (:processed res))))
 
       (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
         ;; (app.common.pprint/pprint rows)
         (t/is (= 1 (count rows)))))))
+
+(t/deftest file-data-for-thumbnail-frame-on-other-page
+  (let [prof     (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id prof)
+                                     :project-id (:default-project-id prof)
+                                     :is-shared false})
+        page1-id (get-in file [:data :pages 0])
+        page2-id (uuid/next)
+        rect-id  (uuid/next)
+        frame-id (uuid/next)
+
+        get-data (fn []
+                   (th/command! {::th/type :get-file-data-for-thumbnail
+                                 ::rpc/profile-id (:id prof)
+                                 :file-id (:id file)
+                                 :features cfeat/supported-features}))]
+
+    (th/update-file* {:file-id (:id file)
+                      :profile-id (:id prof)
+                      :revn 0
+                      :vern 0
+                      :changes [{:type :add-obj
+                                 :page-id page1-id
+                                 :id rect-id
+                                 :parent-id uuid/zero
+                                 :frame-id uuid/zero
+                                 :obj (cts/setup-shape
+                                       {:id rect-id
+                                        :name "rect"
+                                        :type :rect})}
+                                {:type :add-page
+                                 :id page2-id
+                                 :name "page 2"}
+                                {:type :add-obj
+                                 :page-id page2-id
+                                 :id frame-id
+                                 :parent-id uuid/zero
+                                 :frame-id uuid/zero
+                                 :obj (cts/setup-shape
+                                       {:id frame-id
+                                        :name "frame"
+                                        :type :frame})}]})
+
+    (t/testing "no marked frame falls back to the first page"
+      (let [{:keys [error result]} (get-data)]
+        (t/is (nil? error))
+        (t/is (= page1-id (get-in result [:page :id])))
+        (t/is (nil? (get-in result [:page :thumbnail-frame-id])))
+        (t/is (contains? (get-in result [:page :objects]) rect-id))))
+
+    (th/update-file* {:file-id (:id file)
+                      :profile-id (:id prof)
+                      :revn 1
+                      :vern 0
+                      :changes [{:type :mod-obj
+                                 :page-id page2-id
+                                 :id frame-id
+                                 :operations [{:type :set
+                                               :attr :use-for-thumbnail
+                                               :val true}]}]})
+
+    (t/testing "marked frame on another page is used"
+      (let [{:keys [error result]} (get-data)]
+        (t/is (nil? error))
+        (t/is (= page2-id (get-in result [:page :id])))
+        (t/is (= frame-id (get-in result [:page :thumbnail-frame-id])))
+        (t/is (contains? (get-in result [:page :objects]) frame-id))))))
 
 (t/deftest file-thumbnail-ops
   (let [prof (th/create-profile* 1 {:is-active true})
@@ -1428,7 +1616,9 @@
         (t/is (= 1 (count (remove (comp some? :deleted-at) rows)))))
 
       (let [res (th/run-task! :objects-gc {})]
-        (t/is (= 2 (:processed res))))
+        ;; 1 (was 2): without churn there is no re-persisted fragment
+        ;; orphan; only the superseded thumbnail row is purged.
+        (t/is (= 1 (:processed res))))
 
       (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
         (t/is (= 1 (count rows)))))))
@@ -1448,8 +1638,9 @@
 
     ;; Preventive objects-gc
     (let [result (th/run-task! :objects-gc {})]
-      ;; deletes the fragment created by file-gc
-      (t/is (= 1 (:processed result))))
+      ;; nothing to delete: without churn the preventive file-gc above
+      ;; marked and created nothing.
+      (t/is (= 0 (:processed result))))
 
     ;; Check the number of fragments before adding the page
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
@@ -1466,16 +1657,17 @@
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)}))))
 
     ;; The FileGC task will schedule an inner taskq
-    (th/run-pending-tasks!)
+    (th/run-pending-jobs)
 
     (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
                 (th/run-task! :storage-gc-touched {}))]
       (t/is (= 2 (:freeze res)))
       (t/is (= 0 (:delete res))))
 
-    ;; Clean objects after file-gc
+    ;; Clean objects after file-gc: nothing to purge, the single
+    ;; fragment was kept (no churn re-persist) and offloaded as is.
     (let [result (th/run-task! :objects-gc {})]
-      (t/is (= 1 (:processed result))))
+      (t/is (= 0 (:processed result))))
 
     ;; Check the number of fragments before adding the page
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
@@ -1484,14 +1676,13 @@
       (t/is (every? #(nil? (:data %)) rows))
       (t/is (every? #(= "storage" (:backend %)) rows)))
 
-    (let [file    (-> (th/db-get :file-data {:id (:id file) :type "main"})
-                      (update :metadata fdata/decode-metadata))
+    (let [file    (th/db-get :file-data {:id (:id file) :type "main"})
           storage (sto/resolve th/*system*)]
       ;; (pp/pprint file)
       (t/is (= "storage" (:backend file)))
       (t/is (nil? (:data file)))
 
-      (let [sobj (sto/get-object storage (-> file :metadata :storage-ref-id))]
+      (let [sobj (sto/get-object storage (:storage-object-id file))]
         (vreset! sobject sobj)
         ;; (pp/pprint (meta sobj))
         (t/is (= "file-data" (:bucket (meta sobj))))
@@ -1525,48 +1716,49 @@
     ;; The file-gc should mark for remove unused fragments
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-    ;; The file-gc task, recreates all fragments, so after it we have
-    ;; now the double of fragments, and the old ones are marked as
-    ;; deleted, and the new ones are on DB
-    (let [[row1 row2 row3 row4 :as rows]
+    ;; The file-gc only marks fragments nothing references: the live
+    ;; pages keep their ids (no churn re-persist), row1 stays alive on
+    ;; cold storage pinned by the automatic snapshot, row2 is the new
+    ;; hot page.
+    (let [[row1 row2 :as rows]
           (th/db-query :file-data
                        {:file-id (:id file)
                         :type "fragment"}
                        {:order-by [:created-at]})]
       ;; (pp/pprint rows)
-      (t/is (= 4 (count rows)))
+      ;; No churn: live pages keep their ids, so there are no
+      ;; re-persisted duplicates and nothing is marked. row1 stays on
+      ;; cold storage pinned by the automatic snapshot.
+      (t/is (= 2 (count rows)))
 
       (t/is (nil? (:data row1)))
-      (t/is (ct/inst? (:deleted-at row1)))
+      (t/is (nil? (:deleted-at row1)))
       (t/is (= "storage" (:backend row1)))
 
       (t/is (bytes? (:data row2)))
       (t/is (= "db" (:backend row2)))
-      (t/is (ct/inst? (:deleted-at row2)))
+      (t/is (nil? (:deleted-at row2))))
 
-      (t/is (bytes? (:data row3)))
-      (t/is (= "db" (:backend row3)))
-      (t/is (nil? (:deleted-at row3)))
-
-      (t/is (bytes? (:data row4)))
-      (t/is (= "db" (:backend row4)))
-      (t/is (nil? (:deleted-at row4))))
-
-    ;; The objects-gc should remove the marked to delete fragments
+    ;; The objects-gc has nothing to remove: no fragment was marked.
     (let [res (th/run-task! :objects-gc {})]
-      (t/is (= 2 (:processed res))))
+      (t/is (= 0 (:processed res))))
 
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
+      ;; 2 rows (was 3): the snapshot-pinned offloaded fragment plus
+      ;; the single live hot row. No churn duplicates.
       (t/is (= 2 (count rows)))
-      (t/is (every? #(bytes? (:data %)) rows))
-      (t/is (every? #(= "db" (:backend %)) rows)))
+      (t/is (= 1 (count (filter #(bytes? (:data %)) rows))))
+      (t/is (= 1 (count (filter #(= "storage" (:backend %)) rows))))
+      (t/is (= 1 (count (filter #(= "db" (:backend %)) rows)))))
 
     ;; we ensure that once object-gc is passed and marked two storage
     ;; objects to delete
     (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
                 (th/run-task! :storage-gc-touched {}))]
       (t/is (= 0 (:freeze res)))
-      (t/is (= 2 (:delete res))))
+      ;; 1 (was 2): only one storage object was touched by the purge
+      ;; above, the pinned fragment's object is still referenced.
+      (t/is (= 1 (:delete res))))
 
     (let [storage (sto/resolve th/*system*)]
       (t/is (uuid? (:id @sobject)))
@@ -2156,6 +2348,9 @@
                          :id (:id library)})
 
           ;; The task swallows absorption errors, so verify the persisted result.
+          ;; Absorption runs inside the job, and the job only gets the
+          ;; components of its own cfg, so this also needs
+          ;; `:app.tasks.delete-object/job-def` to carry `::sto/storage`.
           (let [deleted (db/get* th/*pool* :file {:id (:id library)}
                                  {::db/remove-deleted false})
                 out     (th/command! {::th/type :get-file
@@ -2242,14 +2437,163 @@
                               :id (:id library)})]
     (t/is (nil? (:error out)))
 
-    ;; The relations are removed at once, the absorption is done by the
-    ;; deletion task.
-    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))
+    ;; The relations stay until the deletion task runs: the job
+    ;; captures the dependents, removes the relations and absorbs
+    ;; them there.
+    (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
     (t/is (= (:id library)
              (cfo/get-tokens-source (:data (bfc/get-file th/*system* (:id file))))))
 
-    (th/run-pending-tasks!)
+    (th/run-pending-jobs)
+    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))
     (check-tokens-absorbed prepared)))
+
+(t/deftest delete-shared-library-absorb-failure-keeps-cascade-going
+  ;; If the absorb blows up, the savepoint rolls it back and the
+  ;; cascade goes on: the file is still marked deleted and the job
+  ;; succeeds. The relations are dropped before the absorb runs, so
+  ;; they do not survive a failed absorb; the dependents keep the data
+  ;; they had before the absorb was attempted.
+  (let [profile (th/create-profile* 1)
+        {:keys [library]} (prepare-tokens-library profile)
+        out     (th/command! {::th/type :delete-file
+                              ::rpc/profile-id (:id profile)
+                              :id (:id library)})]
+    (t/is (nil? (:error out)))
+    (with-redefs [files/absorb-library (fn [& _] (throw (ex-info "boom" {})))]
+      (th/run-pending-jobs))
+    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))
+    (t/is (some? (:deleted-at (th/db-get :file {:id (:id library)} {::db/remove-deleted false}))))))
+
+(t/deftest delete-shared-library-queues-job-without-file-ids
+  ;; The cascade captures the dependents itself: the RPC no longer
+  ;; snapshots them into the job params.
+  (let [profile (th/create-profile* 1)
+        {:keys [library]} (prepare-tokens-library profile)
+        submitted (atom nil)]
+    (with-redefs [jobs/submit (fn [_ params] (reset! submitted params) (uuid/next))]
+      (let [out (th/command! {::th/type :delete-file
+                              ::rpc/profile-id (:id profile)
+                              :id (:id library)})]
+        (t/is (nil? (:error out)))))
+    (t/is (= :delete-object (::jobs/name @submitted)))
+    (t/is (not (contains? (::jobs/params @submitted) :file-ids)))))
+
+(t/deftest delete-project-skips-absorb-for-files-dying-together
+  ;; When the whole project dies, absorbing the shared library into
+  ;; its own dying files is wasted work: the cascade cleans the
+  ;; relations but leaves the dependents untouched.
+  (let [profile (th/create-profile* 1)
+        team-id (:default-team-id profile)
+        proj    (th/create-project* 1 {:profile-id (:id profile) :team-id team-id})
+        library (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:id proj)
+                                    :is-shared true})
+        file    (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:id proj)})
+        _       (th/link-file-to-library* {:file-id (:id file)
+                                           :library-id (:id library)})
+        revn    (:revn (th/db-get :file {:id (:id file)}))]
+    (let [out (th/command! {::th/type :delete-project
+                            ::rpc/profile-id (:id profile)
+                            :id (:id proj)})]
+      (t/is (nil? (:error out))))
+    (th/run-pending-jobs)
+    ;; Nothing outside the cascade uses the library, so the relations
+    ;; stay until the hard delete removes them with their files.
+    (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
+    (t/is (= revn (:revn (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
+    ;; The hard delete cascades the relations away with their files.
+    (th/run-task! :objects-gc {:skip-delay true})
+    (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))))
+
+(t/deftest delete-object-absorbs-with-deprecated-file-ids
+  ;; Deploy window: a job queued by the previous release carries the
+  ;; dependents in :file-ids and its RPC already deleted the relations.
+  ;; The live lookup finds nothing, so the worker must trust the
+  ;; snapshot instead of skipping the absorb silently.
+  (let [profile   (th/create-profile* 6 {:is-active true})
+        team-id   (:default-team-id profile)
+        proj      (th/create-project* 6 {:profile-id (:id profile) :team-id team-id})
+        library   (th/create-file* 8 {:profile-id (:id profile)
+                                      :project-id (:id proj)
+                                      :is-shared true})
+        dependent (th/create-file* 9 {:profile-id (:id profile)
+                                      :project-id (:id proj)})
+        _         (th/link-file-to-library* {:file-id (:id dependent)
+                                             :library-id (:id library)})
+        revn      (:revn (th/db-get :file {:id (:id dependent)}))]
+    ;; What the old RPC did: drop the relations before queueing.
+    (th/db-delete! :file-library-rel {:library-file-id (:id library)})
+    (th/run-task! :delete-object {:object :file
+                                  :id (:id library)
+                                  :deleted-at (ct/now)
+                                  :file-ids [(:id dependent)]})
+    (t/is (> (:revn (th/db-get :file {:id (:id dependent)} {::db/remove-deleted false}))
+             revn))))
+
+(t/deftest delete-project-absorbs-into-surviving-dependent
+  ;; The doomed-set only skips files that die in the same cascade: a
+  ;; dependent in another project of the team survives, so the library
+  ;; must be absorbed into it (and only into it).
+  (let [profile  (th/create-profile* 5 {:is-active true})
+        team-id  (:default-team-id profile)
+        proj-a   (th/create-project* 5 {:profile-id (:id profile) :team-id team-id})
+        proj-b   (th/create-project* 6 {:profile-id (:id profile) :team-id team-id})
+        library  (th/create-file* 5 {:profile-id (:id profile)
+                                     :project-id (:id proj-a)
+                                     :is-shared true})
+        doomed   (th/create-file* 6 {:profile-id (:id profile)
+                                     :project-id (:id proj-a)})
+        survivor (th/create-file* 7 {:profile-id (:id profile)
+                                     :project-id (:id proj-b)})
+        _        (th/link-file-to-library* {:file-id (:id survivor)
+                                            :library-id (:id library)})
+        revn-sur (:revn (th/db-get :file {:id (:id survivor)}))
+        revn-doom (:revn (th/db-get :file {:id (:id doomed)}))]
+    (let [out (th/command! {::th/type :delete-project
+                            ::rpc/profile-id (:id profile)
+                            :id (:id proj-a)})]
+      (t/is (nil? (:error out))))
+    (th/run-pending-jobs)
+    ;; The survivor absorbed the library; its relation is gone.
+    (t/is (> (:revn (th/db-get :file {:id (:id survivor)} {::db/remove-deleted false}))
+             revn-sur))
+    (t/is (empty? (th/db-query :file-library-rel {:file-id (:id survivor)})))
+    ;; The doomed file did not absorb anything.
+    (t/is (= revn-doom (:revn (th/db-get :file {:id (:id doomed)} {::db/remove-deleted false}))))))
+
+(t/deftest delete-team-skips-absorb-for-files-dying-together
+  ;; Team deletions skip absorb entirely (*team-deletion*): a library
+  ;; in project A used from project B dies with the team, so absorb
+  ;; never runs and the relations stay until the hard delete.
+  (let [profile (th/create-profile* 4 {:is-active true})
+        team    (th/create-team* 4 {:profile-id (:id profile)})
+        proj-a  (th/create-project* 4 {:profile-id (:id profile) :team-id (:id team)})
+        proj-b  (th/create-project* 5 {:profile-id (:id profile) :team-id (:id team)})
+        library (th/create-file* 6 {:profile-id (:id profile)
+                                    :project-id (:id proj-a)
+                                    :is-shared true})
+        file    (th/create-file* 7 {:profile-id (:id profile)
+                                    :project-id (:id proj-b)})
+        _       (th/link-file-to-library* {:file-id (:id file)
+                                           :library-id (:id library)})
+        revn    (:revn (th/db-get :file {:id (:id file)}))
+        calls   (atom 0)]
+    (let [out (th/command! {::th/type :delete-team
+                            ::rpc/profile-id (:id profile)
+                            :id (:id team)})]
+      (t/is (nil? (:error out))))
+    (with-redefs [files/absorb-library (fn [& _] (swap! calls inc) nil)]
+      (th/run-pending-jobs))
+    (t/is (zero? @calls))
+    (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
+    (t/is (= revn (:revn (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
+    ;; The hard delete cascades the relations away with their files.
+    (th/run-task! :objects-gc {:skip-delay true})
+    (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))))
 
 (t/deftest unpublish-shared-library-absorbs-its-tokens-lib
   (let [profile (th/create-profile* 1)
@@ -2457,7 +2801,7 @@
         (t/is (nil? (:error out)))
         (t/is (nil? (:result out)))
 
-        (th/run-pending-tasks!)
+        (th/run-pending-jobs)
 
         ;; get deleted files
         (let [data {::th/type :get-team-deleted-files
@@ -2622,6 +2966,43 @@
       (t/is (th/ex-of-type? (:error out) :validation))
       (let [edata (-> out :error ex-data)]
         (t/is (= :circular-library-reference (:code edata)))))))
+
+(t/deftest link-file-to-library-self-reference
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (let [out (th/command! {::th/type :link-file-to-library
+                            ::rpc/profile-id (:id profile)
+                            :file-id (:id file)
+                            :library-id (:id file)})]
+      (t/is (th/ex-info? (:error out)))
+      (t/is (th/ex-of-type? (:error out) :validation))
+      (t/is (= :invalid-library (:code (ex-data (:error out))))))))
+
+(t/deftest permissions-check-precedes-circular-library-check
+  ;; A caller without edition permission must get `:not-found`, not the
+  ;; circular error: the permission checks run before the cycle check, so
+  ;; the dependency structure of files the caller cannot read never leaks.
+  (let [profile1 (th/create-profile* 1)
+        profile2 (th/create-profile* 2)
+        file1    (th/create-file* 1 {:profile-id (:id profile1)
+                                     :project-id (:default-project-id profile1)
+                                     :is-shared true})
+        file2    (th/create-file* 2 {:profile-id (:id profile1)
+                                     :project-id (:default-project-id profile1)
+                                     :is-shared true})
+        file3    (th/create-file* 3 {:profile-id (:id profile1)
+                                     :project-id (:default-project-id profile1)
+                                     :is-shared true})]
+    ;; file3 -> file2 -> file1 makes linking file1 -> file3 circular
+    (th/link-file-to-library* {:file-id (:id file3) :library-id (:id file2)})
+    (th/link-file-to-library* {:file-id (:id file2) :library-id (:id file1)})
+    (let [out (th/command! {::th/type :link-file-to-library
+                            ::rpc/profile-id (:id profile2)
+                            :file-id (:id file1)
+                            :library-id (:id file3)})]
+      (t/is (th/ex-info? (:error out)))
+      (t/is (th/ex-of-type? (:error out) :not-found)))))
 
 (t/deftest get-file-etag-includes-deleted-at
   (let [profile-id (uuid/random)
@@ -2886,6 +3267,133 @@
                               :id slink-id})]
         (t/is (nil? (:error out)))))))
 
+(t/deftest get-file-keeps-the-stored-pointer-without-objects-map-feature
+  ;; `fdata/objects-map` is not negotiated. A client that declares
+  ;; pointer-map but not objects-map makes the server skip both
+  ;; realizations: the page arrives as its stored pointer, with the very
+  ;; id persisted in the main blob. Converting the objects of a page that
+  ;; is still a pointer would give it a fresh id with no row behind it.
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))]
+
+    ;; The save unions the client features into the file, so it ends up
+    ;; with both pointer-map and objects-map and every page wrapped.
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :revn 0
+                  :changes [{:type :add-page :name "extra" :id (uuid/random)}])
+
+    (let [before (-> (bfc/get-file th/*system* file-id)
+                     (get-in [:data :pages-index page-id])
+                     (pmap/get-id))
+          out    (th/command! {::th/type :get-file
+                               ::rpc/profile-id (:id profile)
+                               :id file-id
+                               :features (disj cfeat/supported-features
+                                               "fdata/objects-map")})]
+
+      (t/is (nil? (:error out)))
+      (let [page (get-in out [:result :data :pages-index page-id])]
+        (t/is (= before (pmap/get-id page)))))))
+
+(t/deftest get-file-keeps-objects-map-for-a-client-without-the-features
+  ;; A client that declares neither feature gets the pages materialized,
+  ;; but their objects stay as an `ObjectsMap`: the server never converts
+  ;; that structure any more.
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))]
+
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :revn 0
+                  :changes [{:type :add-page :name "extra" :id (uuid/random)}])
+
+    (let [out (th/command! {::th/type :get-file
+                            ::rpc/profile-id (:id profile)
+                            :id file-id
+                            :features (disj cfeat/supported-features
+                                            "fdata/pointer-map"
+                                            "fdata/objects-map")})]
+
+      (t/is (nil? (:error out)))
+      (let [page (get-in out [:result :data :pages-index page-id])]
+        (t/is (not (pmap/pointer-map? page)))
+        (t/is (omap/objects-map? (:objects page)))))))
+
+(t/deftest get-file-fragment-rejects-a-marked-fragment
+  ;; Public contract: the RPC serves unmarked rows only. The internal
+  ;; loader still reads a row that a `file-gc` pass marked, because the
+  ;; mark is a liveness hypothesis that maintenance operations refute and
+  ;; only `objects-gc` purges the row.
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        fragment (first (th/db-query :file-data {:file-id (:id file)
+                                                 :type "fragment"}))]
+    (t/is (uuid? (:id fragment)))
+
+    ;; Mark it the way a file-gc pass does.
+    (th/db-update! :file-data
+                   {:deleted-at (ct/now)}
+                   {:file-id (:id file)
+                    :id (:id fragment)
+                    :type "fragment"})
+
+    (t/testing "the internal loader still reads the marked row"
+      (let [data (db/tx-run! th/*system*
+                             (fn [cfg]
+                               (fdata/load-pointer cfg (:id file) (:id fragment))))]
+        (t/is (map? data))
+        (t/is (contains? data :objects))))
+
+    (t/testing "the public RPC rejects it"
+      (let [out (th/command! {::th/type :get-file-fragment
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :fragment-id (:id fragment)})
+            err (:error out)]
+        (t/is (th/ex-info? err))
+        (t/is (= :not-found (:type (ex-data err))))
+        (t/is (= :object-not-found (:code (ex-data err))))))))
+
+(t/deftest get-file-fragment-returns-only-public-fields
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        fragment (first (th/db-query :file-data {:file-id (:id file)
+                                                 :type "fragment"}))]
+
+    (t/is (uuid? (:id fragment)))
+
+    (t/testing "a fragment on hot storage resolves"
+      (let [out (th/command! {::th/type :get-file-fragment
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :fragment-id (:id fragment)})]
+        (t/is (nil? (:error out)))
+        (let [result (:result out)]
+          (t/is (contains? result :data))
+          (t/is (= #{:id :file-id :created-at :data}
+                   (set (keys result)))))))
+
+    (t/testing "a fragment moved to cold storage still resolves"
+      (th/run-task! :offload-file-data {:file-id (:id file)})
+      (let [out (th/command! {::th/type :get-file-fragment
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :fragment-id (:id fragment)})]
+        (t/is (nil? (:error out)))
+        (t/is (contains? (:result out) :data))
+        (t/is (not (contains? (:result out) :storage-object-id)))))))
+
 (t/deftest share-link-fragment-access-denied
   (let [owner   (th/create-profile* 1 {:is-active true})
         viewer  (th/create-profile* 2 {:is-active true})
@@ -2929,6 +3437,133 @@
     (t/is (th/ex-info? (:error out)))
     (t/is (th/ex-of-type? (:error out) :validation))
     (t/is (th/ex-of-code? (:error out) :params-validation))))
+(t/deftest get-file-plugin-data
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared  false})]
+
+    ;; A file without plugin data returns an empty map
+    (let [out (th/command! {::th/type :get-file-plugin-data
+                            ::rpc/profile-id (:id profile)
+                            :id (:id file)})]
+      (t/is (nil? (:error out)))
+      (t/is (= {} (:result out))))
+
+    ;; Set file-level plugin data through a change
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :revn 0
+     :vern 0
+     :changes
+     [{:type :set-plugin-data
+       :object-type :file
+       :namespace :shared/traceability
+       :key "req-id"
+       :value "REQ-123"}])
+
+    ;; The full plugin-data map is returned
+    (let [out (th/command! {::th/type :get-file-plugin-data
+                            ::rpc/profile-id (:id profile)
+                            :id (:id file)})]
+      (t/is (nil? (:error out)))
+      (t/is (= {:shared/traceability {"req-id" "REQ-123"}} (:result out))))
+
+    ;; A namespace filter narrows the result
+    (let [out (th/command! {::th/type :get-file-plugin-data
+                            ::rpc/profile-id (:id profile)
+                            :id (:id file)
+                            :namespace :shared/traceability})]
+      (t/is (nil? (:error out)))
+      (t/is (= {:shared/traceability {"req-id" "REQ-123"}} (:result out))))
+
+    ;; A filter on an absent namespace returns an empty map
+    (let [out (th/command! {::th/type :get-file-plugin-data
+                            ::rpc/profile-id (:id profile)
+                            :id (:id file)
+                            :namespace :plugin/absent})]
+      (t/is (nil? (:error out)))
+      (t/is (= {} (:result out))))))
+
+(t/deftest get-file-plugin-data-forbidden
+  (let [owner (th/create-profile* 1 {:is-active true})
+        other (th/create-profile* 2 {:is-active true})
+        file  (th/create-file* 1 {:profile-id (:id owner)
+                                  :project-id (:default-project-id owner)
+                                  :is-shared  false})
+        out   (th/command! {::th/type :get-file-plugin-data
+                            ::rpc/profile-id (:id other)
+                            :id (:id file)})]
+
+    (t/is (not (nil? (:error out))))
+    (let [edata (-> out :error ex-data)]
+      (t/is (= :not-found (:type edata))))))
+
+(t/deftest get-file-tokens-without-tokens
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared  false})
+        out     (th/command! {::th/type :get-file-tokens
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)})]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (:result out)))))
+
+(t/deftest get-file-tokens-with-tokens
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared  false})
+        set-id   (uuid/next)
+        token-id (uuid/next)]
+
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :changes
+     [{:type :set-token-set
+       :id set-id
+       :attrs {:id set-id :name "brand-core"}}
+      {:type :set-token
+       :set-id set-id
+       :token-id token-id
+       :attrs {:id token-id
+               :name "color.primary-base"
+               :type :color
+               :value "#ff0000"}}])
+
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :revn 1
+     :changes
+     [{:type :set-tokens-status
+       :theme-ids #{}
+       :set-ids #{set-id}}])
+
+    (let [out (th/command! {::th/type :get-file-tokens
+                            ::rpc/profile-id (:id profile)
+                            :file-id (:id file)})
+          dtcg (:result out)]
+      (t/is (nil? (:error out)))
+      (t/is (= "#ff0000" (get-in dtcg ["brand-core" "color" "primary-base" "$value"])))
+      (t/is (= "color" (get-in dtcg ["brand-core" "color" "primary-base" "$type"])))
+      (t/is (= ["brand-core"] (get-in dtcg ["$metadata" "tokenSetOrder"])))
+      (t/is (= #{"brand-core"} (set (get-in dtcg ["$metadata" "activeSets"])))))))
+
+(t/deftest get-file-tokens-forbidden
+  (let [owner (th/create-profile* 1 {:is-active true})
+        other (th/create-profile* 2 {:is-active true})
+        file  (th/create-file* 1 {:profile-id (:id owner)
+                                  :project-id (:default-project-id owner)
+                                  :is-shared  false})
+        out   (th/command! {::th/type :get-file-tokens
+                            ::rpc/profile-id (:id other)
+                            :file-id (:id file)})]
+    (t/is (th/ex-info? (:error out)))
+    (t/is (th/ex-of-type? (:error out) :not-found))))
 
 (t/deftest delete-file-audit-event-carries-team-id
   ;; The event already carries the project id, so the resolver could find the
@@ -2963,6 +3598,87 @@
     (t/is (= (:id team)
              (get-in (meta (:result out)) [:app.loggers.audit/props :team-id])))))
 
+(defn- unused-media-fixture
+  "A file with a media object nothing references, so `:file-gc` trims it."
+  [i]
+  (let [profile (th/create-profile* i)
+        file    (th/create-file* i {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        so-id   (uuid/next)]
+    (th/db-insert! :storage-object {:id so-id :size 10 :backend "test"})
+    (th/create-file-media-object* {:file-id (:id file)
+                                   :media-id so-id
+                                   :name "unused-media"
+                                   :mtype "image/svg+xml"})
+    [profile file]))
+
+(t/deftest file-gc-emits-an-audit-event-when-it-trims-media
+  ;; Trimming media is a destructive action no RPC reports: the task emits
+  ;; `file-gc` with the file and its team so the audit trail records it.
+  (let [[profile file] (unused-media-fixture 1)]
+    (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+      (th/with-audit-config (conj cf/flags :nexus)
+        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+        (let [event (->> (:call-args-list @audit-mock)
+                         (map second)
+                         (filter #(= "file-gc" (:name %)))
+                         first)]
+          (t/is (some? event))
+          (t/is (= (:id file) (get-in event [:props :file-id])))
+          (t/is (= (:default-team-id profile) (get-in event [:props :team-id])))
+          (t/is (= "cron-task" (get-in event [:context :triggered-by]))))))))
+
+(t/deftest file-gc-does-not-emit-an-audit-event-with-the-flag-off
+  (let [[_ file] (unused-media-fixture 2)]
+    (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+      (th/with-audit-config (disj cf/flags :nexus)
+        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+        (t/is (empty? (:call-args-list @audit-mock)))))))
+
+(t/deftest file-gc-keeps-unused-media-with-the-retention-flag
+  ;; A kept revision row can name a media object that the head no longer
+  ;; names, and file-gc does not read revision rows, so the flag turns its
+  ;; media clean-up off.
+  (let [[_ file-1] (unused-media-fixture 1)
+        [_ file-2] (unused-media-fixture 2)
+        media-row  (fn [file] (th/db-get :file-media-object {:file-id (:id file)}
+                                         {::db/remove-deleted false}))]
+    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-1)})))
+    (with-redefs [cf/flags (conj cf/flags :file-change-retention)]
+      (t/is (true? (th/run-task! :file-gc {:file-id (:id file-2)}))))
+
+    (t/is (ct/inst? (:deleted-at (media-row file-1))))
+    (t/is (nil? (:deleted-at (media-row file-2))))
+    (t/is (true? (:has-media-trimmed (th/db-get :file {:id (:id file-2)}))))))
+
+(t/deftest update-file-audit-event-carries-the-file-change-id
+  ;; The event says that a file was saved, but not what changed: the
+  ;; change row (xlog) is the only place with that, so its id travels
+  ;; in the event. A consumer needs it to read the change (with
+  ;; `::db/remove-deleted false`: the row is born with its `deleted_at`
+  ;; in the future).
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        file       (th/create-file* 1 {:profile-id (:id profile)
+                                       :project-id (:default-project-id profile)
+                                       :is-shared false})
+        result     (update-file! :file-id (:id file)
+                                 :profile-id (:id profile)
+                                 :revn 0
+                                 :changes [])
+        props      (get-in (meta result) [:app.loggers.audit/replace-props])
+        change-id  (:file-change-id props)
+        rows       (th/db-query :file-change {:file-id (:id file)})
+        ;; The save writes two change rows: the change itself (no
+        ;; label) and the snapshot of the previous state (with one).
+        changes    (remove :label rows)]
+    ;; The event points at the change row of this save.
+    (t/is (= 1 (count changes)))
+    (t/is (= (:id (first changes)) change-id))
+    ;; The prop survives `clean-props`: a plain key with a uuid value.
+    (t/is (= change-id
+             (:file-change-id (audit/clean-props props))))))
+
 (t/deftest get-team-shared-files-skips-files-that-fail-to-load
   (let [profile  (th/create-profile* 1)
         file1    (th/create-file* 1 {:profile-id (:id profile)
@@ -2971,14 +3687,146 @@
         file2    (th/create-file* 2 {:profile-id (:id profile)
                                      :project-id (:default-project-id profile)
                                      :is-shared true})
-        get-file (deref #'files/get-file-with-summary)
-        broken   (fn [cfg id]
-                   (if (= id (:id file1))
-                     (throw (ex-info "broken file" {:type :assertion}))
-                     (get-file cfg id)))
-        out      (with-redefs-fn {#'files/get-file-with-summary broken}
-                   #(th/command! {::th/type :get-team-shared-files
-                                  ::rpc/profile-id (:id profile)
-                                  :team-id (:default-team-id profile)}))]
+        get-file (deref #'files/get-file-with-summary)]
+
+    ;; Old file data can fail with a JVM Error (an assert or a deep
+    ;; recursion), not only with an exception.
+    (doseq [cause [(ex-info "broken file" {:type :assertion})
+                   (AssertionError. "point instance expected")
+                   (StackOverflowError.)]]
+      (let [broken  (fn [cfg id]
+                      (if (= id (:id file1))
+                        (throw cause)
+                        (get-file cfg id)))
+            out     (with-redefs-fn {#'files/get-file-with-summary broken}
+                      #(th/command! {::th/type :get-team-shared-files
+                                     ::rpc/profile-id (:id profile)
+                                     :team-id (:default-team-id profile)}))]
+        (t/is (th/success? out) (str "skips file failing with " (class cause)))
+        (t/is (= #{(:id file2)} (into #{} (map :id) (:result out))))))))
+
+(t/deftest get-team-shared-files-repairs-invalid-children-ids
+  ;; A stored shared file that lists nil and a dangling id in :shapes and
+  ;; has not run 0033 yet: the migrations repair it on load, so it is
+  ;; listed instead of skipped.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        page-id (first (get-in file [:data :pages]))
+        root    [:data :pages-index page-id :objects uuid/zero :shapes]
+        broken  (-> (bfc/get-file th/*system* (:id file) :realize? true)
+                    (update-in root conj nil (str (uuid/next)))
+                    (assoc :migrations (disj fmg/available-migrations
+                                             "0033-normalize-main-instance-names-v2")))
+        _       (db/tx-run! th/*system*
+                            (fn [cfg]
+                              (bfc/update-file! cfg broken ::bfc/reset-migrations? true)))
+        out     (th/command! {::th/type :get-team-shared-files
+                              ::rpc/profile-id (:id profile)
+                              :team-id (:default-team-id profile)})]
+
     (t/is (th/success? out))
-    (t/is (= #{(:id file2)} (into #{} (map :id) (:result out))))))
+    (t/is (= #{(:id file)} (into #{} (map :id) (:result out))))
+    (t/is (= [] (get-in (bfc/get-file th/*system* (:id file) :realize? true) root))
+          "the repaired data is stored")))
+
+(t/deftest get-team-shared-files-does-not-expose-the-storage-pointer
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})]
+
+    (th/run-task! :offload-file-data {:file-id (:id file)})
+
+    (let [out    (th/command! {::th/type :get-team-shared-files
+                               ::rpc/profile-id (:id profile)
+                               :team-id (:default-team-id profile)})
+          result (:result out)]
+      (t/is (nil? (:error out)))
+      (t/is (= #{(:id file)} (into #{} (map :id) result)))
+      (t/is (every? #(not (contains? % :storage-object-id)) result)))))
+
+(t/deftest save-reads-the-file-row-for-update
+  ;; The save persists the map it read, so the read holds the `file` row from
+  ;; the read to the write, with the exclusive lock: the migration-on-read
+  ;; re-read cannot upgrade a shared one and deadlock with another reader.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        page-id (first (get-in file [:data :pages]))
+        [_ sqls] (th/read-recording-sql
+                  #(update-file! :profile-id (:id profile)
+                                 :file-id (:id file)
+                                 :revn 0
+                                 :changes [(th/add-rect-change page-id (uuid/random))]))]
+    (t/is (some #(= (str bfc/sql:get-file " FOR UPDATE of f") %) sqls))
+    (t/is (not-any? #(str/includes? % "FOR SHARE") sqls))))
+
+(t/deftest get-team-shared-files-does-not-return-the-applied-migrations
+  ;; The applied migrations are read bookkeeping for the write path: this
+  ;; summary is not where a client completes a read, so both cache paths strip
+  ;; the key. The recorded SQL proves which path ran: a miss reads the file, a
+  ;; hit reads the row only.
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        shared  (fn []
+                  (th/command! {::th/type :get-team-shared-files
+                                ::rpc/profile-id (:id profile)
+                                :team-id (:default-team-id profile)}))]
+    ;; Redis is not reset between tests and the helper builds deterministic
+    ;; file ids: drop the entry so the first call is a real cache miss.
+    (rds/run! th/*system*
+              (fn [{:keys [::rds/conn]}]
+                (rds/del conn (files/file-summary-cache-key (:id file)))))
+    (with-redefs [cf/flags (conj cf/flags :redis-cache)]
+      (let [[miss sqls-miss] (th/read-recording-sql shared)
+            [hit  sqls-hit]  (th/read-recording-sql shared)]
+        (t/is (= [bfc/sql:get-file] sqls-miss))
+        (t/is (= [bfc/sql:get-file-without-data] sqls-hit))
+
+        (t/testing "the cache miss does not carry the applied migrations"
+          (t/is (nil? (:error miss)))
+          (t/is (= #{(:id file)} (into #{} (map :id) (:result miss))))
+          (t/is (every? #(not (contains? % :migrations)) (:result miss))))
+
+        (t/testing "the cache hit does not carry the applied migrations"
+          (t/is (nil? (:error hit)))
+          (t/is (= (into #{} (map :id) (:result miss))
+                   (into #{} (map :id) (:result hit))))
+          (t/is (every? #(not (contains? % :migrations)) (:result hit))))))))
+
+(t/deftest add-page-rejects-an-invalid-shape
+  ;; Duplicate page and the undo of a page deletion send the whole page as
+  ;; the client holds it. A tab that loaded the file before a migration
+  ;; ran holds the old format, here camelCase svg attrs (#13107), and the
+  ;; page must not reach the file: the next migrating read would reject
+  ;; the whole file.
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared false})
+        page-id  (uuid/next)
+        shape-id (uuid/next)
+        shape    (cts/setup-shape {:id shape-id :type :rect :name "rect"
+                                   :x 0 :y 0 :width 10 :height 10
+                                   :parent-id uuid/zero :frame-id uuid/zero
+                                   :svg-attrs {:fillRule "nonzero"}})
+        page     (-> (ctp/make-empty-page {:id page-id :name "Copy"})
+                     (assoc-in [:objects shape-id] shape)
+                     (update-in [:objects uuid/zero :shapes] (fnil conj []) shape-id))
+        out      (th/command! {::th/type :update-file
+                               ::rpc/profile-id (:id profile)
+                               :id (:id file)
+                               :session-id (uuid/random)
+                               :revn 0
+                               :vern 0
+                               :features cfeat/supported-features
+                               :changes [{:type :add-page :id page-id :page page}]})
+        stored   (bfc/get-file th/*system* (:id file) :migrate? false :realize? true)]
+    (t/is (th/ex-of-type? (:error out) :assertion))
+    (t/is (th/ex-of-code? (:error out) :data-validation))
+    (t/is (not (contains? (get-in stored [:data :pages-index]) page-id)))))

@@ -5,13 +5,6 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns common-tests.files-migrations-0035-test
-  "Coverage for `0035-fix-dangling-children`.
-
-  A shape can list a child id that is not present in the `:objects` map
-  of the page or component owning it (a dangling reference). Any
-  traversal of the shape tree trips on it, and the file becomes
-  unopenable. The migration drops those ids and keeps every shape that
-  really exists."
   (:require
    [app.common.files.migrations :as cfm]
    [app.common.types.file :as ctf]
@@ -19,6 +12,15 @@
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
+
+;; ======================================================================
+;; 0035-fix-dangling-children
+;; A shape can list a child id that is not present in the `:objects` map
+;; of the page or component owning it (a dangling reference). Any
+;; traversal of the shape tree trips on it, and the file becomes
+;; unopenable. The migration drops those ids and keeps every shape that
+;; really exists.
+;; ======================================================================
 
 (def ^:private migration "0035-fix-dangling-children")
 
@@ -164,7 +166,7 @@
         file        {:id file-id
                      :data data
                      :migrations (disj cfm/available-migrations
-                                       "0033-normalize-main-instance-names"
+                                       "0033-normalize-main-instance-names-v2"
                                        "0034-fix-path-content-offset"
                                        migration)}]
 
@@ -184,3 +186,4 @@
             "the dangling reference of the frame is removed")
       (t/is (some? (get objects' frame-id))
             "the frame that exists is kept"))))
+

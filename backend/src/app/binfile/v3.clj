@@ -231,6 +231,32 @@
 (def validate-file-thumbnail
   (sm/check-fn schema:file-thumbnail))
 
+;; --- PROGRESS
+
+(defn- tap-progress
+  "Emit a progress tap of the core, with the counters of the outer scopes
+  in course when the cfg has any.
+
+  The outer counters live in `::outer-counters` of the cfg while a scope
+  is being processed (today only `:files`, tomorrow `:teams` and
+  `:projects` too), so every tap inside carries them as `:outer-counters`:
+  the stages inside do not repeat them, and whoever reads the taps (the
+  jobs adapter) builds its report from one tap alone instead of
+  remembering the last position it saw. A tap that happens outside any
+  scope carries no outer counters, which is the truth about it."
+  [cfg data]
+  (events/tap :progress
+              (cond-> data
+                (some? (::outer-counters cfg))
+                (assoc :outer-counters (::outer-counters cfg)))))
+
+(defn- with-outer-counter
+  "Return cfg with the counter of `scope` set to `position`, keeping the
+  counters of the other outer scopes already in course, so entering a
+  nested scope never wipes the ones above it."
+  [cfg scope position]
+  (assoc-in cfg [::outer-counters scope] position))
+
 ;; --- EXPORT IMPL
 
 (defn- write-entry!
@@ -269,8 +295,10 @@
 
 (defn- export-storage-objects
   [{:keys [::output] :as cfg}]
-  (let [storage (sto/resolve cfg)]
-    (doseq [id (-> bfc/*state* deref :storage-objects not-empty)]
+  (let [storage (sto/resolve cfg)
+        ids     (-> bfc/*state* deref :storage-objects not-empty)
+        total   (count ids)]
+    (doseq [[index id] (d/enumerate ids)]
       (let [sobject (sto/get-object storage id)
             smeta   (meta sobject)
             ext     (cmedia/mtype->extension (:content-type smeta))
@@ -282,7 +310,8 @@
 
         (write-entry! output path params)
 
-        (events/tap :progress {:section :storage-object :id id})
+        (tap-progress cfg {:section :storage-object :id id
+                           :current (inc index) :total total})
 
         (with-open [input (sto/get-object-data storage sobject)]
           (.putNextEntry ^ZipOutputStream output (ZipEntry. (str "objects/" id ext)))
@@ -310,7 +339,7 @@
 
         thumbnails    (bfc/get-file-object-thumbnails cfg file-id)]
 
-    (events/tap :progress {:section :file :id file-id :name (:name file)})
+    (tap-progress cfg {:section :file :id file-id :name (:name file)})
 
     (vswap! bfc/*state* update :files assoc file-id
             {:id file-id
@@ -344,7 +373,8 @@
 
         (write-entry! output path page)
 
-        (events/tap :progress {:section :page :id page-id :name (:name page) :file-id file-id})
+        (tap-progress cfg {:section :page :id page-id :name (:name page) :file-id file-id
+                           :current (inc index) :total (count pages)})
 
         (doseq [[shape-id shape] objects]
           (let [path  (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
@@ -355,30 +385,33 @@
     (vswap! bfc/*state* bfc/collect-storage-objects media)
     (vswap! bfc/*state* bfc/collect-storage-objects thumbnails)
 
-    (doseq [{:keys [id] :as media} media]
-      (let [path  (str "files/" file-id "/media/" id ".json")
-            media (encode-media media)]
+    (doseq [[index {:keys [id] :as item}] (d/enumerate media)]
+      (let [path    (str "files/" file-id "/media/" id ".json")
+            encoded (encode-media item)]
 
-        (events/tap :progress {:section :media :id id  :file-id file-id})
-        (write-entry! output path media)))
+        (tap-progress cfg {:section :media :id id :file-id file-id
+                           :current (inc index) :total (count media)})
+        (write-entry! output path encoded)))
 
-    (doseq [thumbnail thumbnails]
+    (doseq [[index thumbnail] (d/enumerate thumbnails)]
       (let [data (cth/parse-object-id (:object-id thumbnail))
             path (str "files/" file-id "/thumbnails/" (:tag data) "/" (:page-id data)
                       "/" (:frame-id data) ".json")
             data (-> data
                      (assoc :media-id (:media-id thumbnail))
                      (encode-file-thumbnail))]
-        (events/tap :progress {:section :thumbnails :id (:object-id thumbnail) :file-id file-id})
+        (tap-progress cfg {:section :thumbnails :id (:object-id thumbnail) :file-id file-id
+                           :current (inc index) :total (count thumbnails)})
         (write-entry! output path data)))
 
-    (doseq [[id component] components]
+    (doseq [[index [id component]] (d/enumerate components)]
       (let [path      (str "files/" file-id "/components/" id ".json")
             component (encode-component component)]
-        (events/tap :progress {:section :component :id id :file-id file-id})
+        (tap-progress cfg {:section :component :id id :file-id file-id
+                           :current (inc index) :total (count components)})
         (write-entry! output path component)))
 
-    (doseq [[id color] colors]
+    (doseq [[index [id color]] (d/enumerate colors)]
       (let [path  (str "files/" file-id "/colors/" id ".json")
             color (-> (encode-color color)
                       (dissoc :file-id))
@@ -386,20 +419,22 @@
                     (and (contains? color :path)
                          (str/empty? (:path color)))
                     (dissoc :path))]
-        (events/tap :progress {:section :color :id id :file-id file-id})
+        (tap-progress cfg {:section :color :id id :file-id file-id
+                           :current (inc index) :total (count colors)})
         (write-entry! output path color)))
 
-    (doseq [[id object] typographies]
+    (doseq [[index [id object]] (d/enumerate typographies)]
       (let [path       (str "files/" file-id "/typographies/" id ".json")
             typography (encode-typography object)]
-        (events/tap :progress {:section :typography :id id :file-id file-id})
+        (tap-progress cfg {:section :typography :id id :file-id file-id
+                           :current (inc index) :total (count typographies)})
         (write-entry! output path typography)))
 
     (when (and tokens-lib
                (not (ctob/empty-lib? tokens-lib)))
       (let [path           (str "files/" file-id "/tokens.json")
             encoded-tokens (encode-tokens-lib tokens-lib)]
-        (events/tap :progress {:section :tokens-lib :file-id file-id})
+        (tap-progress cfg {:section :tokens-lib :file-id file-id})
         (write-entry! output path encoded-tokens)))
 
     (when tokens-status
@@ -415,18 +450,19 @@
             encoded-status        (-> (encode-tokens-status tokens-status)
                                       (cfo/ids->names effective-tokens-lib))]
 
-        (events/tap :progress {:section :tokens-status :file-id file-id})
+        (tap-progress cfg {:section :tokens-status :file-id file-id})
         (write-entry! output path encoded-status)))))
 
 (defn- export-files
-  [{:keys [::bfc/ids ::bfc/export-type ::output] :as cfg}]
+  [{:keys [::bfc/file-ids ::bfc/export-type ::output] :as cfg}]
 
-  (let [original-ids ids
-        ids  (into ids (when (= export-type :include-libraries) (bfc/get-libraries cfg ids)))
-        rels (if (= export-type :include-libraries)
-               (->> (bfc/get-files-rels cfg ids)
-                    (mapv (juxt :file-id :library-file-id)))
-               [])
+  (let [original-ids file-ids
+        file-ids     (into file-ids (when (= export-type :include-libraries)
+                                      (bfc/get-libraries cfg file-ids)))
+        rels         (if (= export-type :include-libraries)
+                       (->> (bfc/get-files-rels cfg file-ids)
+                            (mapv (juxt :file-id :library-file-id)))
+                       [])
 
         ;; Compute external libraries: referenced by original files but
         ;; not included in the export set. Only relevant for :link-later.
@@ -451,10 +487,11 @@
     (vswap! bfc/*state* assoc :files (d/ordered-map))
 
     ;; Write all the exporting files
-    (doseq [[index file-id] (d/enumerate ids)]
+    (doseq [[index file-id] (d/enumerate file-ids)]
       (-> cfg
           (assoc ::file-id file-id)
-          (assoc ::file-seqn index)
+          (with-outer-counter :files {:current (inc index)
+                                      :total (count file-ids)})
           (export-file)))
 
     ;; Write manifest file
@@ -747,17 +784,19 @@
 
 (defn- read-file-colors
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
-  (->> (get-in entries-index [:colors (str file-id)])
-       (reduce (fn [result {:keys [id entry]}]
-                 (let [object (->> (read-entry cfg input entry)
-                                   (decode-color)
-                                   (validate-color))]
-                   (events/tap :progress {:section :color :id id :file-id file-id})
-                   (if (= id (:id object))
-                     (assoc result id object)
-                     result)))
-               {})
-       (not-empty)))
+  (let [entries (get-in entries-index [:colors (str file-id)])]
+    (->> (d/enumerate entries)
+         (reduce (fn [result [index {:keys [id entry]}]]
+                   (let [object (->> (read-entry cfg input entry)
+                                     (decode-color)
+                                     (validate-color))]
+                     (tap-progress cfg {:section :color :id id :file-id file-id
+                                        :current (inc index) :total (count entries)})
+                     (if (= id (:id object))
+                       (assoc result id object)
+                       result)))
+                 {})
+         (not-empty))))
 
 (defn- read-file-components
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
@@ -776,15 +815,18 @@
                            (reduce-kv (fn [objects id shape]
                                         (assoc objects id (bfl/clean-shape-pre-decode shape)))
                                       objects
-                                      objects))))]
+                                      objects))))
+        entries
+        (get-in entries-index [:components (str file-id)])]
 
-    (->> (get-in entries-index [:components (str file-id)])
-         (reduce (fn [result {:keys [id entry]}]
+    (->> (d/enumerate entries)
+         (reduce (fn [result [index {:keys [id entry]}]]
                    (let [object (->> (read-entry cfg input entry)
                                      (clean-component-pre-decode)
                                      (decode-component)
                                      (clean-component-post-decode))]
-                     (events/tap :progress {:section :component :id id :file-id file-id})
+                     (tap-progress cfg {:section :component :id id :file-id file-id
+                                        :current (inc index) :total (count entries)})
                      (if (= id (:id object))
                        (assoc result id object)
                        result)))
@@ -793,22 +835,24 @@
 
 (defn- read-file-typographies
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
-  (->> (get-in entries-index [:typographies (str file-id)])
-       (reduce (fn [result {:keys [id entry]}]
-                 (let [object (->> (read-entry cfg input entry)
-                                   (decode-typography)
-                                   (validate-typography))]
-                   (events/tap :progress {:section :typography :id id :file-id file-id})
-                   (if (= id (:id object))
-                     (assoc result id object)
-                     result)))
-               {})
-       (not-empty)))
+  (let [entries (get-in entries-index [:typographies (str file-id)])]
+    (->> (d/enumerate entries)
+         (reduce (fn [result [index {:keys [id entry]}]]
+                   (let [object (->> (read-entry cfg input entry)
+                                     (decode-typography)
+                                     (validate-typography))]
+                     (tap-progress cfg {:section :typography :id id :file-id file-id
+                                        :current (inc index) :total (count entries)})
+                     (if (= id (:id object))
+                       (assoc result id object)
+                       result)))
+                 {})
+         (not-empty))))
 
 (defn- read-file-tokens-lib*
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
   (when-let [{:keys [entry]} (first (get-in entries-index [:tokens (str file-id)]))]
-    (events/tap :progress {:section :tokens-lib :file-id file-id})
+    (tap-progress cfg {:section :tokens-lib :file-id file-id})
     (->> (read-entry cfg input entry nil)
          (decode-tokens-lib)
          (validate-tokens-lib))))
@@ -829,7 +873,7 @@
 (defn- read-file-tokens-status
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id tokens-lib]
   (when-let [{:keys [entry]} (first (get-in entries-index [:tokens-status (str file-id)]))]
-    (events/tap :progress {:section :tokens-status :file-id file-id})
+    (tap-progress cfg {:section :tokens-status :file-id file-id})
     (->> (read-entry cfg input entry nil)
          (cfo/names->ids tokens-lib)
          (decode-tokens-status)
@@ -851,19 +895,21 @@
 
 (defn- read-file-pages
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
-  (->> (get-in entries-index [:pages (str file-id)])
-       (keep (fn [{:keys [id entry]}]
-               (let [page (->> (read-entry cfg input entry)
-                               (decode-page))
-                     page (dissoc page :options)]
-                 (events/tap :progress {:section :page :id id :file-id file-id})
-                 (when (= id (:id page))
-                   (let [objects (read-file-shapes cfg file-id id)]
-                     (assoc page :objects objects))))))
-       (sort-by :index)
-       (reduce (fn [result {:keys [id] :as page}]
-                 (assoc result id (dissoc page :index)))
-               (d/ordered-map))))
+  (let [entries (get-in entries-index [:pages (str file-id)])]
+    (->> (d/enumerate entries)
+         (keep (fn [[index {:keys [id entry]}]]
+                 (let [page (->> (read-entry cfg input entry)
+                                 (decode-page))
+                       page (dissoc page :options)]
+                   (tap-progress cfg {:section :page :id id :file-id file-id
+                                      :current (inc index) :total (count entries)})
+                   (when (= id (:id page))
+                     (let [objects (read-file-shapes cfg file-id id)]
+                       (assoc page :objects objects))))))
+         (sort-by :index)
+         (reduce (fn [result {:keys [id] :as page}]
+                   (assoc result id (dissoc page :index)))
+                 (d/ordered-map)))))
 
 (defn- read-file-thumbnails
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
@@ -904,8 +950,11 @@
      :plugin-data plugin-data}))
 
 (defn- import-file
-  [{:keys [::db/conn ::bfc/project-id ::manifest] :as cfg} {file-id :id file-name :name}]
-  (let [file-id'   (bfc/lookup-index file-id)
+  [{:keys [::db/conn ::bfc/project-id ::manifest] :as cfg}
+   {file-id :id file-name :name}
+   position]
+  (let [cfg        (with-outer-counter cfg :files position)
+        file-id'   (bfc/lookup-index file-id)
         file       (read-file cfg file-id)
         media      (read-file-media cfg file-id)
         thumbnails (read-file-thumbnails cfg file-id)]
@@ -917,16 +966,19 @@
            :version (:version file)
            ::l/sync? true)
 
+    (tap-progress cfg {:section :file :file-id file-id})
+
     (vswap! bfc/*state* update :index bfc/update-index media :id)
 
-    (doseq [item media]
+    (doseq [[index item] (d/enumerate media)]
       (let [params (-> item
                        (update :id bfc/lookup-index)
                        (assoc :file-id file-id')
                        (d/update-when :media-id bfc/lookup-index)
                        (d/update-when :thumbnail-id bfc/lookup-index))]
 
-        (events/tap :progress {:section :media :id (:id params) :file-id file-id})
+        (tap-progress cfg {:section :media :id (:id params) :file-id file-id
+                           :current (inc index) :total (count media)})
 
         (l/dbg :hint "inserting media object"
                :file-id (str file-id')
@@ -936,10 +988,9 @@
                :old-id (str (:id item))
                ::l/sync? true)
 
-        (db/insert! conn :file-media-object params
-                    ::db/on-conflict-do-nothing? (::bfc/overwrite cfg))))
+        (db/insert! conn :file-media-object params)))
 
-    (doseq [item thumbnails]
+    (doseq [[index item] (d/enumerate thumbnails)]
       (let [media-id  (bfc/lookup-index (:media-id item))
             object-id (-> (assoc item :file-id file-id')
                           (cth/fmt-object-id))
@@ -953,12 +1004,11 @@
                :media-id (str media-id)
                ::l/sync? true)
 
-        (events/tap :progress {:section :thumbnail :file-id file-id :object-id object-id})
+        (tap-progress cfg {:section :thumbnail :file-id file-id :object-id object-id
+                           :current (inc index) :total (count thumbnails)})
 
         (db/insert! conn :file-tagged-object-thumbnail params
                     ::db/on-conflict-do-nothing? true)))
-
-    (events/tap :progress {:section :file :file-id file-id})
 
     (let [data (-> (read-file-data cfg file-id (:tokens-source file))
                    (d/without-nils)
@@ -987,31 +1037,55 @@
       file-id')))
 
 (defn- import-file-relations
+  "Import library relations from the manifest, ignoring relations whose
+  endpoints are not both part of the package. Of the rest, skip edges that
+  would close a dependency cycle or link a file to itself (same check as
+  `link-file-to-library`, see `bfc/library-link-status`). Relations are
+  processed in sorted manifest order and the first edge wins: an edge
+  that would close a cycle with previously imported relations is skipped
+  and logged."
   [{:keys [::db/conn ::manifest ::bfc/timestamp] :as cfg}]
-  (events/tap :progress {:section :relations})
-  (let [file-ids (into #{} (map :id) (:files manifest))]
-    (doseq [[file-id libr-id] (:relations manifest)]
-      (if (and (not= file-id libr-id)
-               (contains? file-ids file-id)
+  (let [relations (sort-by (fn [[file-id libr-id]] [(str file-id) (str libr-id)])
+                           (:relations manifest))
+        file-ids  (into #{} (map :id) (:files manifest))]
+    (doseq [[index [file-id libr-id]] (d/enumerate relations)]
+      (tap-progress cfg {:section :relations
+                         :current (inc index)
+                         :total (count relations)})
+
+      (if (and (contains? file-ids file-id)
                (contains? file-ids libr-id))
         (let [file-id (bfc/lookup-index file-id)
               libr-id (bfc/lookup-index libr-id)]
-          (l/dbg :hint "create file library link"
-                 :file-id (str file-id)
-                 :lib-id (str libr-id)
-                 ::l/sync? true)
-          (let [rel-params {:file-id file-id
-                            :library-file-id libr-id}]
-            (db/insert! conn :file-library-rel rel-params)
-            (bfc/upsert-file-library-sync! conn (assoc rel-params :synced-at timestamp))))
+          (case (bfc/library-link-status cfg file-id libr-id)
+            :self-link
+            (l/warn :hint "ignoring self-referencing library link"
+                    :file-id (str file-id)
+                    :lib-id (str libr-id)
+                    ::l/sync? true)
+
+            :circular
+            (l/warn :hint "ignoring circular library link"
+                    :file-id (str file-id)
+                    :lib-id (str libr-id)
+                    ::l/sync? true)
+
+            :ok
+            (do
+              (l/dbg :hint "create file library link"
+                     :file-id (str file-id)
+                     :lib-id (str libr-id)
+                     ::l/sync? true)
+              (let [rel-params {:file-id file-id
+                                :library-file-id libr-id}]
+                (db/insert! conn :file-library-rel rel-params)
+                (bfc/upsert-file-library-sync! conn (assoc rel-params :synced-at timestamp))))))
         (l/warn :hint "ignoring invalid file library relation"
                 :file-id (str file-id)
                 :lib-id (str libr-id))))))
 
 (defn- import-storage-objects
   [{:keys [::bfc/input ::entries-index ::bfc/timestamp] :as cfg}]
-  (events/tap :progress {:section :storage-objects})
-
   ;; IMPORTANT: we strongly do not reuse the main connection that can
   ;; run inside a transaction because the storage upload process can
   ;; fail in the middle of uploading and leave garbage on the underlying
@@ -1020,9 +1094,12 @@
   ;; what the storage subsystem registers in other parallel
   ;; transaction
   (let [storage (sto/resolve cfg)
-        entries (:objects entries-index)]
+        entries (:objects entries-index)
+        total   (count entries)]
 
-    (doseq [{:keys [id entry]} entries]
+    (doseq [[index {:keys [id entry]}] (d/enumerate entries)]
+      (tap-progress cfg {:section :storage-objects
+                         :current (inc index) :total total})
       (let [object  (-> (read-entry cfg input entry)
                         (decode-storage-object)
                         (d/update-when :content-type bfc/normalize-content-type)
@@ -1204,12 +1281,15 @@
       (vswap! bfc/*state* update :index assoc old-lib-id library-id)))
 
   (let [files    (get manifest :files)
-        file-ids (reduce (fn [result file]
+        total    (count files)
+        file-ids (reduce (fn [result [index file]]
                            (let [name' (get file :name)
-                                 file (assoc file :name name')]
-                             (conj result (import-file cfg file))))
+                                 file  (assoc file :name name')]
+                             (conj result (import-file cfg file
+                                                       {:current (inc index)
+                                                        :total total}))))
                          []
-                         files)
+                         (d/enumerate files))
         ;; Build map of file-id to file-name for resolution
         files-info (into {} (map (fn [file-id manifest-file]
                                    [file-id (:name manifest-file)])
@@ -1223,56 +1303,6 @@
       (bfm/apply-pending-migrations! cfg)
       {:file-ids   file-ids
        :resolution resolution})))
-
-(defn- invalidate-thumbnails
-  [cfg file-id]
-  (let [storage (sto/resolve cfg ::db/reuse-conn true)
-
-        sql-1
-        (str "update file_tagged_object_thumbnail "
-             "   set deleted_at = now() "
-             " where file_id=? returning media_id")
-
-        sql-2
-        (str "update file_thumbnail "
-             "   set deleted_at = now() "
-             " where file_id=? returning media_id")]
-
-    (run! #(sto/touch-object! storage %)
-          (sequence
-           (keep :media-id)
-           (concat
-            (db/exec! cfg [sql-1 file-id])
-            (db/exec! cfg [sql-2 file-id]))))))
-
-(defn- import-file-and-overwrite*
-  [{:keys [::manifest ::bfc/file-id] :as cfg}]
-
-  (when (not= 1 (count (:files manifest)))
-    (ex/raise :type :validation
-              :code :invalid-condition
-              :hint "unable to perform in-place update with binfile containing more than 1 file"
-              :manifest manifest))
-
-  (bfc/configure-import-transaction cfg)
-
-  (let [ref-file (bfc/get-minimal-file cfg file-id ::db/for-update true)
-        file     (first (get manifest :files))
-        cfg      (assoc cfg ::bfc/overwrite true)]
-
-    (vswap! bfc/*state* update :index assoc (:id file) file-id)
-
-    (binding [bfc/*options* cfg
-              bfc/*reference-file* ref-file]
-
-      (import-storage-objects cfg)
-      (import-file cfg file)
-
-      (invalidate-thumbnails cfg file-id)
-      (bfm/apply-pending-migrations! cfg)
-
-      {:file-ids   [file-id]
-       :resolution {}})))
 
 (defn- import-files
   [{:keys [::bfc/timestamp ::bfc/input] :or {timestamp (ct/now)} :as cfg}]
@@ -1321,35 +1351,34 @@
 
         (cfeat/check-supported-features! features)))
 
-    (events/tap :progress {:section :manifest})
+    (tap-progress cfg {:section :manifest})
 
     (binding [bfc/*state* (volatile! {:media [] :index {}})]
-      (if (::bfc/file-id cfg)
-        (db/tx-run! cfg import-file-and-overwrite*)
-        (db/tx-run! cfg import-files*)))))
+      (db/tx-run! cfg import-files*))))
 
 ;; --- PUBLIC API
 
 (defn export-files!
   "Do the exportation of a specified file in custom penpot binary
-  format. There are some options available for customize the output:
+  format. The cfg carries what `bfc/export-cfg` froze: `::bfc/file-ids`
+  (the files to export), `::bfc/export-type` (how linked libraries are
+  handled) and `::bfc/output` (where the package is written).
 
-  `::bfc/export-type`: determines how linked libraries are handled.
-  Valid values:
-  `:include-libraries` (include linked libraries),
+  `::bfc/export-type` determines how linked libraries are handled.
+  Valid values: `:include-libraries` (include linked libraries),
   `:merge-libraries` (embed library assets in the file),
   `:detach-libraries` (treat assets as basic objects),
   `:link-later` (preserve component metadata for relinking on import)."
 
-  [{:keys [::bfc/ids] :as cfg} output]
+  [{:keys [::bfc/file-ids ::bfc/output] :as cfg}]
 
   (assert
-   (and (set? ids) (every? uuid? ids))
-   "expected a set of uuid's for `::bfc/ids` parameter")
+   (and (set? file-ids) (every? uuid? file-ids))
+   "expected a set of uuid's for `::bfc/file-ids` parameter")
 
   (assert
    (satisfies? jio/IOFactory output)
-   "expected instance of jio/IOFactory for `input`")
+   "expected instance of jio/IOFactory for `::bfc/output`")
 
   (let [id (uuid/next)
         tp (ct/tpoint)
@@ -1375,6 +1404,11 @@
         (vreset! ab true)
         nil)
 
+      (catch clojure.lang.ExceptionInfo cause
+        (if (= :interrupt (:type (ex-data cause)))
+          (vreset! ab true)
+          (throw cause)))
+
       (catch Throwable cause
         (vreset! cs cause)
         (vreset! ab true)
@@ -1388,6 +1422,12 @@
 
 (defn import-files!
   [{:keys [::bfc/input] :as cfg}]
+
+  (when (::bfc/file-id cfg)
+    (ex/raise :type :validation
+              :code :not-supported
+              :hint "in-place import is not supported"
+              :file-id (::bfc/file-id cfg)))
 
   (assert
    (and (uuid? (::bfc/profile-id cfg))
