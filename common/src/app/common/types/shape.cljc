@@ -306,6 +306,12 @@
    [:grow-type {:optional true}
     [::sm/one-of grow-types]]
    [:applied-tokens {:optional true} cto/schema:applied-tokens]
+   ;; The resolved values the shape was set to for its applied tokens.
+   ;; Written by newer versions; this one keeps them as they are.
+   [:token-values {:optional true}
+    [:map-of {:gen/max 3}
+     [:keyword {:gen/elements [:fill :r1 :opacity :font-family :typography]}]
+     [:any {:gen/elements [1 0.5 "#ff0000" "uppercase" ["Inter"] {:font-size 12}]}]]]
    [:plugin-data {:optional true} ctpg/schema:plugin-data]
 
    ;; `rotation`, `flip-x` and `flip-y` are fields of the `Shape` record (see
