@@ -3765,6 +3765,10 @@
           branch-id      (:id branch)
           branch-file-id (:branch-file-id branch)
           color-id (uuid/random)]
+      (t/testing "a branch with nothing to apply"
+        (let [out (apply-branch* profile branch-id)]
+          (t/is (= :nothing-to-merge (th/ex-code (:error out))))))
+
       (apply-change* profile branch-file-id (add-color-change color-id "Only"))
 
       (t/testing "a stale expected source revn"

@@ -2236,6 +2236,14 @@
 
              (let [{:keys [changes unsupported]}
                    (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
+
+               ;; unlike a merge, which closes the branch, an apply of
+               ;; nothing would only record an apply and close the review
+               (when (and (empty? changes) (empty? unsupported))
+                 (ex/raise :type :validation
+                           :code :nothing-to-merge
+                           :hint "the branch has no change to apply"))
+
                (if (seq unsupported)
                  (audited {:status :unsupported
                            :kinds (vec unsupported)
@@ -2247,28 +2255,22 @@
                        deleted-at (ct/in-future (ldel/get-deletion-delay team))
                        ts         (ct/now)
 
-                       ;; a branch equal to the source writes nothing into
-                       ;; the source, and still gets its base moved onto it
                        {merged :file extra :extra}
-                       (if (seq changes)
-                         (integrate-into-source cfg {:source-id source-id
-                                                     :source-stored source-stored
-                                                     :source-file source-file
-                                                     :changes changes
-                                                     :fresh-map fresh-map
-                                                     :new-media new-media
-                                                     :label (str "pre-apply/" (:name branch))
-                                                     :deleted-at deleted-at
-                                                     :profile-id profile-id
-                                                     :session-id session-id
-                                                     :ts ts})
-                         {:file source-file :extra []})
+                       (integrate-into-source cfg {:source-id source-id
+                                                   :source-stored source-stored
+                                                   :source-file source-file
+                                                   :changes changes
+                                                   :fresh-map fresh-map
+                                                   :new-media new-media
+                                                   :label (str "pre-apply/" (:name branch))
+                                                   :deleted-at deleted-at
+                                                   :profile-id profile-id
+                                                   :session-id session-id
+                                                   :ts ts})
 
                        ;; the base names the fragments the source holds NOW: the
                        ;; write gave every page it changed a new one
-                       source-stored (if (seq changes)
-                                       (bfc/get-file cfg source-id)
-                                       source-stored)
+                       source-stored (bfc/get-file cfg source-id)
 
                        branch-revn
                        (rebase-branch-onto-source cfg {:branch branch
@@ -2297,13 +2299,12 @@
                    (close-branch-reviews cfg branch {:profile-id profile-id
                                                      :status "merged"})
 
-                   (when (seq changes)
-                     (vswap! messages conj
-                             {:topic source-id
-                              :message {:type :file-merged
-                                        :file-id source-id
-                                        :session-id session-id
-                                        :revn (:revn merged)}}))
+                   (vswap! messages conj
+                           {:topic source-id
+                            :message {:type :file-merged
+                                      :file-id source-id
+                                      :session-id session-id
+                                      :revn (:revn merged)}})
 
                    (when (not= branch-revn (:revn branch-file))
                      (vswap! messages conj
