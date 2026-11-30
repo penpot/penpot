@@ -1081,8 +1081,9 @@ Penpot:
         rejected with an Error on save failure, when changes are rolled back
         during the wait, on timeout, or on an invalid timeout value. A save
         that failed before the call also rejects: with `save-retrying` while
-        Penpot keeps retrying it, otherwise with the failure code until the
-        file is reopened. The Error `code` property tells the cases apart:
+        Penpot keeps retrying it, otherwise with the failure code while the
+        error remains. Recovery may discard unsaved changes. The Error `code`
+        property tells the cases apart:
         `save-timeout`, `rolled-back`, `save-retrying`, or the failure code
         (`save-failed` unless the backend gave a more specific one).
 ActiveUser:
@@ -2434,6 +2435,9 @@ Board:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -3660,6 +3664,9 @@ VariantContainer:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -4756,6 +4763,9 @@ Boolean:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -6879,8 +6889,9 @@ Context:
         rejected with an Error on save failure, when changes are rolled back
         during the wait, on timeout, or on an invalid timeout value. A save
         that failed before the call also rejects: with `save-retrying` while
-        Penpot keeps retrying it, otherwise with the failure code until the
-        file is reopened. The Error `code` property tells the cases apart:
+        Penpot keeps retrying it, otherwise with the failure code while the
+        error remains. Recovery may discard unsaved changes. The Error `code`
+        property tells the cases apart:
         `save-timeout`, `rolled-back`, `save-retrying`, or the failure code
         (`save-failed` unless the backend gave a more specific one).
 ContextGeometryUtils:
@@ -8203,6 +8214,9 @@ Ellipse:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -11000,6 +11014,9 @@ Group:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -12263,6 +12280,9 @@ Image:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -14769,7 +14789,9 @@ Page:
         ): Shape[]
         ```
 
-        Finds all shapes on the page.
+        Finds all shapes on the page, the page root (`page.root`) included.
+        The root cannot be removed, so skip it before calling `remove()` on the
+        results.
         Optionally it gets a criteria object to search for specific criteria
 
         Parameters
@@ -16070,6 +16092,9 @@ Path:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -17449,6 +17474,9 @@ Rectangle:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -18578,6 +18606,9 @@ ShapeBase:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -19774,6 +19805,9 @@ SvgRaw:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -20899,6 +20933,9 @@ Text:
         ```
 
         Removes the shape from its parent.
+        The root shape of a page (`page.root`) cannot be removed: the call raises a
+        validation error. To clear a page, remove the children of its root:
+        `page.root.children.forEach((shape) => shape.remove())`.
 
         Returns void
       waitForLayoutUpdate: |-
@@ -24660,7 +24697,10 @@ Variants:
         removeProperty(pos: number): void
         ```
 
-        Remove a property of the Variant
+        Remove a property of the Variant. If several variants end up with the
+        same values, the top one in the layers panel keeps them and each lower
+        one gets a numbered value: a " (n)" suffix, or "(n)" when all its
+        remaining values are empty.
 
         Parameters
 
