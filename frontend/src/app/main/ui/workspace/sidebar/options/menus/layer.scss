@@ -4,6 +4,7 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+// Only for %input-element: the inputs move to the DS in their own group.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "../../../sidebar/common/sidebar.scss" as sidebar;
 @use "ds/_utils.scss" as *;
@@ -38,31 +39,16 @@
   }
 
   &.hidden {
-    .hidden-select {
-      cursor: default;
-      pointer-events: none;
-      box-sizing: border-box;
-      color: var(--input-foreground-color-disabled);
-      stroke: var(--input-foreground-color-disabled);
-      background-color: transparent;
-      border: $b-1 solid var(--input-border-color-disabled);
-    }
-
     .input {
       cursor: default;
       pointer-events: none;
       box-sizing: border-box;
-      color: var(--input-foreground-color-disabled);
-      stroke: var(--input-foreground-color-disabled);
+      color: var(--color-foreground-secondary);
       background-color: transparent;
-      border: $b-1 solid var(--input-border-color-disabled);
-
-      .icon {
-        stroke: var(--input-foreground-color-disabled);
-      }
+      border: $b-1 solid var(--color-background-quaternary);
 
       .numeric-input {
-        color: var(--input-foreground-color-disabled);
+        color: var(--color-foreground-secondary);
       }
     }
   }
@@ -79,16 +65,6 @@
   block-size: $sz-32;
   margin-block-end: var(--sp-s);
   grid-template-columns: var(--grid-exception-input-width) var(--grid-exception-input-width-small) auto auto;
-}
-
-.hidden-select {
-  cursor: default;
-  pointer-events: none;
-  box-sizing: border-box;
-  color: var(--input-foreground-color-disabled);
-  stroke: var(--input-foreground-color-disabled);
-  background-color: transparent;
-  border: $b-1 solid var(--input-border-color-disabled);
 }
 
 .numeric-input-wrapper {
