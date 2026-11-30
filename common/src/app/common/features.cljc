@@ -56,8 +56,6 @@
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
     "variants/v1"
-    ;; Enabled by default on newer versions. Known here so files that a
-    ;; newer version has opened keep opening on a shared database.
     "token-values/v1"})
 
 ;; A set of features enabled by default
