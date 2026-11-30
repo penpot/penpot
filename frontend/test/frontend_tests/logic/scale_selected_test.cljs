@@ -19,7 +19,10 @@
    [app.common.types.text :as txt]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.transforms :as dwt]
+   [app.main.streams :as ms]
    [app.main.ui.workspace.sidebar.scale :as scale]
+   [app.main.ui.workspace.viewport.selection :as sel]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]))
@@ -32,6 +35,9 @@
 
 (def ^:private apply-preview-modifiers
   @#'scale/apply-preview-modifiers)
+
+(def ^:private calculate-handlers
+  @#'sel/calculate-handlers)
 
 (t/use-fixtures :each
   {:before (fn []
@@ -198,6 +204,55 @@
                  "stroke width scales with the selection")
            (t/is (= "28" (:font-size text-node))
                  "font size scales with the selection")))))))
+
+(t/deftest scale-content-mode-keeps-the-resize-handles
+  (let [selection (grc/make-rect 0 0 100 50)
+        shape     {:type :rect}
+        handlers  (js->clj (calculate-handlers selection shape 1 false true)
+                           :keywordize-keys true)
+        types     (set (map :type handlers))]
+    (t/is (not (contains? types :rotation))
+          "no rotation handles in scale content mode")
+    (t/is (contains? types :resize-side)
+          "side resize handles stay")
+    (t/is (contains? types :resize-point)
+          "corner resize handles stay")))
+
+(t/deftest selection-keeps-rotation-handles-outside-scale-content-mode
+  (let [selection (grc/make-rect 0 0 100 50)
+        shape     {:type :rect}
+        handlers  (js->clj (calculate-handlers selection shape 1 false false)
+                           :keywordize-keys true)
+        types     (frequencies (map :type handlers))]
+    (t/is (= 4 (get types :rotation)) "four corner rotation handles")
+    (t/is (pos? (get types :resize-side 0)) "side resize handles stay")
+    (t/is (pos? (get types :resize-point 0)) "corner resize handles stay")))
+
+(t/deftest scale-content-mode-blocks-rotation-from-the-canvas
+  (t/async
+    done
+    (let [file  (-> (cthf/sample-file :file1)
+                    (ctho/add-rect :rect1 :x 100 :y 200 :width 50 :height 50))
+          rect  (cths/get-shape file :rect1)
+          store (ths/setup-store file {:renderer :svg})]
+
+      ;; Give the rotation gesture a live position so a regression would
+      ;; start a real rotation instead of failing early.
+      (rx/push! ms/mouse-position (gpt/point 120 220))
+
+      (ths/run-store
+       store done
+       [(fn [state] (update state :workspace-layout conj :scale-text))
+        (dwt/start-rotate [rect])]
+       (fn [state]
+         (t/is (nil? (get-in state [:workspace-local :transform]))
+               "no rotate transform while the scale content mode is active")
+         (t/is (empty? (:workspace-modifiers state))
+               "no rotation preview while the scale content mode is active")
+         (assert-rect (shape-rect (ths/get-file-from-state state) :rect1)
+                      100 200 50 50)))
+
+      (rx/push! ms/mouse-position nil))))
 
 (t/deftest scale-selected-ignores-constraints-in-the-legacy-renderer
   (t/async
