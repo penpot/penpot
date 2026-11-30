@@ -1726,6 +1726,66 @@ test.describe("Shadow type select", () => {
   });
 });
 
+test.describe("Blend mode select", () => {
+  test("Shows the blend mode select closed, open, previewing and changed", async ({
+    page,
+  }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(/get\-file\?/, "workspace/get-file-not-empty.json");
+    await workspace.mockRPC(
+      "update-file?id=*",
+      "workspace/update-file-empty.json",
+    );
+    await workspace.goToWorkspace({
+      fileId: "6191cd35-bb1f-81f7-8004-7cc63d087374",
+      pageId: "6191cd35-bb1f-81f7-8004-7cc63d087375",
+    });
+    await workspace.clickLeafLayer("Rectangle");
+
+    const layerSection = workspace.rightSidebar.getByRole("region", {
+      name: "Layer menu section",
+    });
+    const blendSelect = layerSection.getByText("Normal", { exact: true });
+    await expect(blendSelect).toBeVisible();
+    const sidebarBox = await workspace.rightSidebar.boundingBox();
+    const sectionBox = await layerSection.boundingBox();
+    // The layer row, with room below it for the open list.
+    const clip = {
+      x: Math.floor(sidebarBox.x),
+      y: Math.floor(sectionBox.y) - 8,
+      width: Math.ceil(sidebarBox.width),
+      height: 600,
+    };
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await blendSelect.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await blendSelect.click();
+    const multiply = workspace.rightSidebar.getByText("Multiply", {
+      exact: true,
+    });
+    await expect(multiply).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    // Hovering an option previews it and keeps the list open.
+    await multiply.hover();
+    await expect(multiply).toBeVisible();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await multiply.click();
+    await expect(
+      layerSection.getByText("Multiply", { exact: true }),
+    ).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+  });
+});
+
 test.describe("Color mode select", () => {
   test("Shows the color mode select closed, open and changed", async ({
     page,

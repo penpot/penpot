@@ -89,3 +89,17 @@ export const WithPlaceholder = {
     defaultSelected: "",
   },
 };
+
+const OptionHoverPreview = (args) => {
+  const [hovered, setHovered] = React.useState(null);
+  return (
+    <div>
+      <Select {...args} onOptionHover={setHovered} />
+      <p>Hovered option: {hovered ?? "none"}</p>
+    </div>
+  );
+};
+
+export const OptionHover = {
+  render: (args) => <OptionHoverPreview {...args} />,
+};
