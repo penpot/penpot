@@ -136,6 +136,69 @@ test.describe("Grid layout", () => {
   });
 });
 
+test.describe("Grid track unit select", () => {
+  test("Shows the track unit select closed, open and changed", async ({
+    page,
+  }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(/get\-file\?/, "workspace/get-file-9042.json");
+    await workspace.mockRPC(
+      "get-file-fragment?file-id=*&fragment-id=*",
+      "workspace/get-file-fragment-9042.json",
+    );
+    await workspace.mockRPC(
+      "update-file?id=*",
+      "workspace/update-file-empty.json",
+    );
+    await workspace.goToWorkspace({
+      fileId: "af2494d0-39ba-8184-8005-230696f6df5c",
+      pageId: "af2494d0-39ba-8184-8005-230696f6df5d",
+    });
+
+    await workspace.clickLeafLayer("Board");
+    await page
+      .getByTestId("inspect-layout")
+      .getByRole("button", { name: "Edit grid" })
+      .click();
+    await workspace.rightSidebar.getByText(/^Columns? \d/).click();
+
+    const track = workspace.rightSidebar
+      .locator("[class*='track-info-container']")
+      .first();
+    const unitSelect = track.locator("[class*='track-info-unit']").first();
+    await expect(unitSelect).toBeVisible();
+    const sidebarBox = await workspace.rightSidebar.boundingBox();
+    const trackBox = await track.boundingBox();
+    // The first column track, with room below it for the open list.
+    const clip = {
+      x: Math.floor(sidebarBox.x),
+      y: Math.floor(trackBox.y) - 8,
+      width: Math.ceil(sidebarBox.width),
+      height: 200,
+    };
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await unitSelect.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await unitSelect.click();
+    const px = workspace.rightSidebar.getByText("PX", { exact: true });
+    await expect(px).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await px.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await px.click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+  });
+});
+
 test.describe("Grid editor", () => {
   test("Shows the track options button on the canvas", async ({ page }) => {
     const workspace = new WorkspacePage(page);
