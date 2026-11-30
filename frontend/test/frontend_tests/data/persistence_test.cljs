@@ -21,6 +21,7 @@
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.main.data.auth :as da]
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
@@ -33,6 +34,7 @@
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.util.i18n :as i18n]
+   [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -735,16 +737,24 @@
 
 (defn- check-save-failure-warning
   "Fails a queued save with `cause-type` and asserts the hint shown to the
-  user; authentication failures have their own UI and must stay silent."
+  user; authentication failures have their own UI and must stay silent.
+
+  The authentication flow logs out and shows a warning 500 ms later, both
+  on the global store. Both are mocked: run for real, they fire after the
+  test ends and reach the `rp/cmd!` stub of a later test."
   [cause-type]
   (with-persistence
     (^:async fn [{:keys [file-id response store]}]
-      (let [notifications (atom [])]
+      (let [notifications (atom [])
+            logouts       (atom 0)]
         (await
          (mock/with-mocks*
            {errors/flash (fn [& params]
                            (swap! notifications conj (apply hash-map params)))
-            i18n/tr      (mock/stub #(str "translated:" %))}
+            i18n/tr      (mock/stub #(str "translated:" %))
+            da/logout    (mock/stub #(do (swap! logouts inc)
+                                         (ptk/data-event ::logout)))
+            ts/schedule  mock/noop}
            (ptk/emit! store (local-commit file-id) ::dps/force-persist)
            (.error response (ex-info "Raw transport details" {:type cause-type}))
            (await (async/wait-for-store store #(= :error (get-in @store [:persistence :status]))
@@ -754,7 +764,8 @@
              (ptk/handle-error (assoc data ::errors/instance (ex-info "Save failed" data))))
            (if (= cause-type :authentication)
              (do (await (async/settle))
-                 (t/is (empty? @notifications)))
+                 (t/is (empty? @notifications))
+                 (t/is (= 1 @logouts)))
              (do (await (async/wait-for #(seq @notifications) "save-failure toast"))
                  (t/is (= ["translated:errors.save-failed"]
                           (mapv :hint @notifications)))))))))))
