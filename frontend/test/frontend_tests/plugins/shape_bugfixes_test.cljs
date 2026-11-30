@@ -565,3 +565,30 @@
       (t/is (= 1 (count @errors)))
       (t/is (= [:app.main.data.workspace.shapes/delete-shapes]
                (map ptk/type @emitted))))))
+
+(t/deftest ungroup-rejects-the-page-root
+  ;; The root is a frame, so ungrouping it moved its children to its own
+  ;; parent and then deleted it, the same corruption as removing it
+  ;; (penpot/penpot#13416).
+  (let [file-id  (uuid/next)
+        page-id  (uuid/next)
+        board-id (uuid/next)
+        errors   (atom [])
+        emitted  (atom [])
+        context  (api/create-context plugin-id)]
+    (set! st/state (atom {:current-file-id file-id
+                          :current-page-id page-id
+                          :permissions {:can-edit true}}))
+    (with-redefs [u/not-valid (mock/stub (fn [pid prop msg]
+                                           (swap! errors conj [pid prop msg])))
+                  st/emit!    (mock/stub (fn [event]
+                                           (swap! emitted conj event)))]
+      (.ungroup context (shape/shape-proxy plugin-id file-id page-id uuid/zero))
+      (t/is (= [[plugin-id :ungroup "Cannot ungroup the root shape of a page"]]
+               @errors))
+      (t/is (empty? @emitted))
+
+      (.ungroup context (shape/shape-proxy plugin-id file-id page-id board-id))
+      (t/is (= 1 (count @errors)))
+      (t/is (= [:app.main.data.workspace.groups/ungroup-shapes]
+               (map ptk/type @emitted))))))
