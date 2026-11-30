@@ -2877,6 +2877,10 @@ msgstr "El token expirará el %s"
 msgid "integrations.token.will-not-expire"
 msgstr "El token no tiene fecha de expiración"
 
+#: src/app/main/ui/dashboard/import.cljs src/app/main/ui/exports/files.cljs
+msgid "jobs.creation-ambiguous-warning"
+msgstr "Es posible que la operación haya comenzado y continúe después de cerrar el diálogo."
+
 #: src/app/main/ui/exports/files.cljs:223
 msgid "jobs.export-cancelled"
 msgstr "Exportación cancelada"

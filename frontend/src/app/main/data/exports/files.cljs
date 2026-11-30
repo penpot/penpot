@@ -87,15 +87,22 @@
   under `:progress`, the artifact as `:uri` when the job completed, and
   the public error of the job when it failed. The queue of a file is
   announced by `export-files` before any job exists and only ends with a
-  milestone: a worker picking the job up is not one.
+  milestone: a worker picking the job up is not one. A `:watch-error`
+  marks a failure to observe the job, not a confirmed terminal outcome.
 
   `on-job` is an optional callback invoked with `{:job-id ... :file-id
   ...}` for the created job, so the caller can track it per file and
   cancel it while it runs."
-  [ws-conn type file on-job]
+  [ws-conn type file on-job on-create-start on-create-error]
+  (when (fn? on-create-start)
+    (on-create-start (:id file)))
   (->> (rp/cmd! :create-export-binfile-job
                 {:params {:file-ids    #{(:id file)}
                           :export-type type}})
+       (rx/catch (fn [cause]
+                   (when (fn? on-create-error)
+                     (on-create-error (:id file)))
+                   (rx/throw cause)))
        (rx/mapcat (fn [{job-id :id}]
                     (when (fn? on-job)
                       (on-job {:job-id job-id :file-id (:id file)}))
@@ -121,7 +128,13 @@
                                                 :progress (:payload emission)})
 
                                         :else
-                                        (rx/empty)))))))
+                                        (rx/empty))))
+                         (rx/catch (fn [cause]
+                                     (rx/of {:file-id (:id file)
+                                             :watch-error true
+                                             :error (or (ex-data cause)
+                                                        {:type :internal
+                                                         :code :unknown-error})}))))))
        ;; a transport failure carries no job error: a nil `ex-data` would
        ;; make the dialog drop the message and leave the row hanging, so a
        ;; synthetic error takes its place and the row reports it
@@ -140,8 +153,12 @@
 
   The optional `:on-job` callback is invoked with `{:job-id ...
   :file-id ...}` for every file job created, so the caller can track
-  them per file and cancel them while they run."
-  [& {:keys [type files on-job]}]
+  them per file and cancel them while they run. `:on-create-start` and
+  `:on-create-error` receive the file id synchronously before a creation
+  request and when that request fails, respectively. A creation failure
+  can be ambiguous: the server may have created a job without returning
+  its id."
+  [& {:keys [type files on-job on-create-start on-create-error]}]
   (assert (check-export-files files) "expected a sequence of files")
   (assert (valid-types type) "expected valid export type")
 
@@ -150,7 +167,7 @@
      (rx/from (map (fn [file] {:file-id (:id file) :queued true}) files))
      (->> (rx/from files)
           (rx/mapcat (fn [file]
-                       (export-file ws-conn type file on-job)))))))
+                       (export-file ws-conn type file on-job on-create-start on-create-error)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;
 ;; Team Request

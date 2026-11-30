@@ -108,6 +108,65 @@
   (json/encode {:type  "penpot/export-files"
                 :files (mapv (fn [[id name]] {:id id :name name}) files)}))
 
+(t/deftest ^:async package-creation-reports-pending-and-ambiguous-failure
+  (let [upload (rx/subject)
+        create (rx/subject)
+        phases (atom [])]
+    (await
+     (mock/with-mocks*
+       {uploads/upload-blob-chunked (fn [_ & _] upload)
+        rp/cmd! (mock/stub (fn [_ _] create))}
+       (let [stream (imp/import-files {:project-id project-id
+                                       :entries [(assoc (entry) :blob #js {})]
+                                       :on-package #(swap! phases conj %)})
+             sub (rx/subs! (constantly nil) stream)]
+         (t/is (= [:pending] @phases))
+         (rx/push! upload {:session-id (uuid/next)})
+         (await (hva/settle))
+         (t/is (= [:pending] @phases))
+         (.error ^js create (ex-info "lost response" {}))
+         (await (hva/settle))
+         (t/is (= [:pending :ambiguous] @phases))
+         (rx/dispose! sub))))))
+
+(t/deftest ^:async multiple-packages-remain-pending-until-each-creation-settles
+  (let [upload-a (rx/subject)
+        upload-b (rx/subject)
+        create-a (rx/subject)
+        create-b (rx/subject)
+        watch (rx/subject)
+        blob-a (js/Blob. #js ["a"])
+        blob-b (js/Blob. #js ["b"])
+        session-a (uuid/next)
+        session-b (uuid/next)
+        job-id (uuid/next)
+        phases (atom [])
+        jobs (atom [])]
+    (await
+     (mock/with-mocks*
+       {uploads/upload-blob-chunked (fn [blob & _] (if (identical? blob blob-a) upload-a upload-b))
+        rp/cmd! (mock/stub (fn [_ params]
+                             (if (= session-a (:upload-id params)) create-a create-b)))
+        dj/watch-job (mock/stub (fn [_ _] watch))}
+       (let [stream (imp/import-files {:project-id project-id
+                                       :entries [(assoc (entry) :blob blob-a :uri "a")
+                                                 (assoc (entry) :blob blob-b :uri "b")]
+                                       :on-job #(swap! jobs conj %)
+                                       :on-package #(swap! phases conj %)})
+             sub (rx/subs! (constantly nil) stream)]
+         (t/is (= [:pending :pending] @phases))
+         (rx/push! upload-a {:session-id session-a})
+         (rx/push! upload-b {:session-id session-b})
+         (await (hva/settle))
+         (.error ^js create-a (ex-info "lost response" {}))
+         (await (hva/settle))
+         (t/is (= [:pending :pending :ambiguous] @phases))
+         (rx/push! create-b {:id job-id})
+         (await (hva/settle))
+         (t/is (= [job-id] @jobs))
+         (t/is (= [:pending :pending :ambiguous :settled] @phases))
+         (rx/dispose! sub))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; READING A PACKAGE
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -834,6 +893,7 @@
         calls     (atom [])
         rows      (atom {})
         seen-jobs (atom [])
+        ended-jobs (atom [])
         target    (entry :name "Only")]
 
     (await
@@ -846,7 +906,8 @@
 
        (let [done   (hva/observe (imp/import-files {:project-id project-id
                                                     :entries    [target]
-                                                    :on-job     #(swap! seen-jobs conj %)})
+                                                    :on-job     #(swap! seen-jobs conj %)
+                                                    :on-job-end #(swap! ended-jobs conj %)})
                                  {:on-next (constantly nil)})
              job-id (:job-id (first @calls))]
 
@@ -855,7 +916,8 @@
 
          (swap! rows assoc job-id (job job-id "completed" :result {:resolution {}}))
          (rx/push! ws-stream (message (event job-id :end {:outcome "completed"})))
-         (await done))))))
+         (await done)
+         (t/is (= [job-id] @ended-jobs)))))))
 
 (t/deftest format-file-size-writes-human-sizes
   (t/testing "unknown sizes show nothing"

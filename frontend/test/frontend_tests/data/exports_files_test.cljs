@@ -10,18 +10,28 @@
   (the pending changes are sent first, and the dialog is told when some are
   still not saved)."
   (:require
+   ["jsdom" :refer [JSDOM]]
+   ["react-dom" :as rd]
+   ["react-dom/client" :as rdc]
    [app.common.uuid :as uuid]
    [app.main.data.exports.files :as fexp]
+   [app.main.data.jobs :as dj]
    [app.main.data.modal :as modal]
    [app.main.data.persistence :as dps]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.main.ui.exports.files :as export-ui]
+   [app.main.ui.modal :as modal-ui]
+   [app.util.dom :as dom]
+   [app.util.globals :as globals]
+   [app.util.i18n :as i18n]
    [app.util.websocket :as ws]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as hva]
    [frontend-tests.helpers.mock :as mock]
-   [potok.v2.core :as ptk]))
+   [potok.v2.core :as ptk]
+   [rumext.v2 :as mf]))
 
 (defn- file
   [name]
@@ -291,6 +301,121 @@
            (await done)
            (t/is (= {:file-id (:id target) :cancelled true} (last @seen)))
            (t/is (not-any? :uri @seen))))))))
+
+(t/deftest ^:async creation-failure-is-distinguished-from-a-job-failure
+  (let [target (file "Lost response")
+        create (rx/subject)
+        seen   (atom [])
+        phases (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state (atom {})
+        rp/cmd! (mock/stub (fn [_ _] (->> create (rx/observe-on :async))))}
+       (let [done (hva/observe (fexp/export-files :files [target]
+                                                  :type :detach-libraries
+                                                  :on-create-start #(swap! phases conj [:start %])
+                                                  :on-create-error #(swap! phases conj [:error %]))
+                               {:on-next #(swap! seen conj %)})]
+         (t/is (= [[:start (:id target)]] @phases))
+         (rx/error! create (ex-info "Response lost" {}))
+         (await done)
+         (t/is (= [[:start (:id target)] [:error (:id target)]] @phases))
+         (t/is (:error (last @seen))))))))
+
+(defn- get-button
+  [container label]
+  (some #(when (= label (.-textContent %)) %)
+        (array-seq (.querySelectorAll container "button"))))
+
+(defn- press-escape
+  [window]
+  (.dispatchEvent (.-document window)
+                  (new (.-KeyboardEvent window) "keydown"
+                       #js {:key "Escape" :bubbles true :cancelable true})))
+
+(defn- ^:async with-export-dialog
+  [files create watch calls f]
+  (let [window    (.-window (JSDOM. "<!doctype html><div id='app'><div id='root'></div></div>"))
+        document  (.-document window)
+        app       (.getElementById document "app")
+        container (.getElementById document "root")
+        root      (rdc/createRoot container)
+        old-win   (.-window js/globalThis)
+        old-doc   (.-document js/globalThis)
+        registry  @modal/components]
+    (set! (.-window js/globalThis) window)
+    (set! (.-document js/globalThis) document)
+    (reset! modal/components {::fexp/export-files export-ui/export-dialog})
+    (try
+      (await
+       (mock/with-mocks*
+         {globals/document document
+          dom/get-root (fn [] app)
+          i18n/tr (fn ([key] key) ([key & _] key))
+          st/emit! (fn
+                     ([] nil)
+                     ([event] (swap! calls conj (ptk/type event)))
+                     ([event & events] (swap! calls into (map ptk/type (cons event events)))))
+          rp/cmd! (mock/stub (fn [cmd params]
+                               (swap! calls conj [cmd params])
+                               (case cmd
+                                 :create-export-binfile-job create
+                                 :cancel-job (rx/of nil))))
+          dj/watch-job (fn [_ _] watch)}
+         (try
+           (rd/flushSync
+            #(.render root (mf/element modal-ui/modal-wrapper*
+                                       #js {:data {:type ::fexp/export-files
+                                                   :props #js {:files files}}})))
+           (await (f container window))
+           (finally
+             (rd/flushSync #(.unmount root))
+             (await (hva/settle))))))
+      (finally
+        (reset! modal/components registry)
+        (set! (.-window js/globalThis) old-win)
+        (set! (.-document js/globalThis) old-doc)))))
+
+(t/deftest ^:async watch-failure-keeps-the-known-job-for-close
+  (let [create (rx/subject) watch (rx/subject) calls (atom []) job-id (uuid/next)]
+    (await
+     (with-export-dialog
+       [(file "Watch failure")] create watch calls
+       (^:async fn [container window]
+         (rx/push! create {:id job-id})
+         (rx/error! watch (ex-info "Disconnected" {}))
+         (await (hva/wait-for #(some? (get-button container "files-export-modal.done")) "failed row"))
+         (press-escape window)
+         (await (hva/settle))
+         (t/is (some #{[:cancel-job {:id job-id}]} @calls)))))))
+
+(t/deftest ^:async warning-must-render-before-close
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(file "Lost response")] create (rx/subject) calls
+       (^:async fn [container window]
+         (rx/error! create (ex-info "Lost response" {}))
+         (press-escape window)
+         (t/is (not-any? #{::modal/hide-modal} @calls))
+         (await (hva/wait-for #(.includes (.-textContent container) "jobs.creation-ambiguous-warning")
+                              "warning is rendered"))
+         (press-escape window)
+         (await (hva/settle))
+         (t/is (some #{::modal/hide-modal} @calls)))))))
+
+(t/deftest ^:async continue-cannot-start-the-same-export-twice
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(assoc (file "Libraries") :has-libraries true)] create (rx/subject) calls
+       (^:async fn [container _]
+         (let [button (get-button container "labels.continue")]
+           (.click button)
+           (.click button)
+           (await (hva/settle))
+           (t/is (= 1 (count (filter #(and (vector? %) (= :create-export-binfile-job (first %)))
+                                     @calls))))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; DOWNLOAD DIALOG

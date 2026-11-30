@@ -23,6 +23,7 @@
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.jobs.progress :as jp]
+   [app.main.ui.modal :as modal-ui]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer  [tr]]
    [beicon.v2.core :as rx]
@@ -131,6 +132,10 @@
     {:status :prepare
      :selected :include-libraries
      :files files}))
+
+(defn- cancellation-blocked?
+  [tracking]
+  (or (seq (:pending tracking)) (:warning-pending tracking)))
 
 (mf/defc export-entry*
   {::mf/private true}
@@ -268,67 +273,85 @@
         ;; demand; a file that reaches its outcome leaves the map, so
         ;; closing a finished export cancels nothing. And the
         ;; subscription to their messages, to stop listening.
-        jobs*        (mf/use-state {})
-        jobs         (deref jobs*)
-        sub*         (mf/use-state nil)
-        sub          (deref sub*)
+        tracking-ref (mf/use-ref (atom {:jobs {} :pending #{} :running false}))
+        tracking*    (mf/ref-val tracking-ref)
+        blocked?     (boolean (cancellation-blocked? @tracking*))
 
         start-export
         (mf/use-fn
          (mf/deps team-id selected files)
          (fn []
-           (swap! state* assoc :status :exporting)
-           (reset! jobs* {})
-           (reset! sub* (->> (fexp/export-files :files files :type selected
-                                                :on-job #(swap! jobs* assoc (:file-id %) (:job-id %)))
-                             (rx/subs!
-                              (fn [{:keys [file-id error filename uri size progress queued
-                                           cancelled]}]
-                                (cond
-                                  (some? progress)
-                                  (swap! state* update :files mark-file-progress file-id progress)
+           (when-not (:started @tracking*)
+             (swap! tracking* assoc :started true :running true :jobs {} :remaining (set (map :id files)))
+             (swap! state* assoc :status :exporting)
+             (let [sub (->> (fexp/export-files
+                             :files files :type selected
+                             :on-create-start (fn [file-id]
+                                                (swap! tracking* update :pending conj file-id)
+                                                (swap! state* assoc :creation-pending true))
+                             :on-create-error (fn [file-id]
+                                                (swap! tracking* #(cond-> (update % :pending disj file-id)
+                                                                    (not (:warning-visible %))
+                                                                    (assoc :warning-pending true)))
+                                                (swap! state* assoc :creation-warning true
+                                                       :creation-pending (boolean (seq (:pending @tracking*)))))
+                             :on-job (fn [{:keys [file-id job-id]}]
+                                       (swap! tracking* #(-> %
+                                                             (update :pending disj file-id)
+                                                             (assoc-in [:jobs file-id] job-id)))
+                                       (swap! state* assoc :creation-pending (boolean (seq (:pending @tracking*))))))
+                            (rx/subs!
+                             (fn [{:keys [file-id error filename uri size progress queued watch-error
+                                          cancelled]}]
+                               (cond
+                                 (some? progress)
+                                 (swap! state* update :files mark-file-progress file-id progress)
 
-                                  (true? queued)
-                                  (swap! state* update :files mark-file-queued file-id)
+                                 (true? queued)
+                                 (swap! state* update :files mark-file-queued file-id)
 
-                                  (some? error)
-                                  (swap! jobs* dissoc file-id)
-                                  (swap! state* update :files mark-file-error file-id error)
+                                 (some? error)
+                                 (do
+                                   (swap! tracking* #(cond-> (update % :remaining disj file-id)
+                                                       (not watch-error) (update :jobs dissoc file-id)))
+                                   (swap! state* update :files mark-file-error file-id error))
 
-                                  (true? cancelled)
-                                  (swap! jobs* dissoc file-id)
-                                  (swap! state* update :files mark-file-cancelled file-id)
+                                 (true? cancelled)
+                                 (do
+                                   (swap! tracking* #(-> % (update :jobs dissoc file-id) (update :remaining disj file-id)))
+                                   (swap! state* update :files mark-file-cancelled file-id))
 
-                                  ;; only a message carrying the artifact
-                                  ;; downloads: anything else is ignored
-                                  (some? uri)
-                                  (do
-                                    (swap! jobs* dissoc file-id)
-                                    (swap! state* update :files mark-file-success file-id size)
-                                    (dom/trigger-download-uri filename "application/penpot" uri)))))))))
+                                 ;; only a message carrying the artifact
+                                 ;; downloads: anything else is ignored
+                                 (some? uri)
+                                 (do
+                                   (swap! tracking* #(-> % (update :jobs dissoc file-id) (update :remaining disj file-id)))
+                                   (swap! state* update :files mark-file-success file-id size)
+                                   (dom/trigger-download-uri filename "application/penpot" uri))))))]
+               (swap! tracking* assoc :sub sub)))))
 
         on-stop-jobs
         (mf/use-fn
-         (mf/deps jobs sub)
+         (mf/deps tracking*)
          (fn []
            ;; stop listening first, so no late message repaints the rows
-           (when (some? sub)
+           (when-some [sub (:sub @tracking*)]
              (rx/dispose! sub))
            ;; only the jobs still in flight are cancelled: finished ones
            ;; already left the map, and failures are ignored because a job may have just finished on its own
-           (run! dj/cancel-job (vals jobs))
-           (reset! jobs* {})
-           (reset! sub* nil)))
+           (run! dj/cancel-job (vals (:jobs @tracking*)))
+           (swap! tracking* assoc :jobs {} :sub nil :running false :remaining #{})))
 
         on-cancel-export
         (mf/use-fn
          (mf/deps on-stop-jobs state*)
          (fn [event]
            (dom/prevent-default event)
-           (on-stop-jobs)
-           ;; the dialog stays open with the terminal states: closing it
-           ;; is what dismisses it, cancelling whatever is still pending
-           (swap! state* update :files mark-all-cancelled)))
+           (when-not (cancellation-blocked? @tracking*)
+             (on-stop-jobs)
+             ;; the dialog stays open with the terminal states: closing it
+             ;; is what dismisses it, cancelling whatever is still pending
+             (swap! state* update :files mark-all-cancelled))))
 
         on-close
         (mf/use-fn
@@ -337,8 +360,9 @@
            (dom/prevent-default event)
            ;; closing dismisses the dialog, cancelling whatever is still
            ;; pending, so an export never outlives its dialog
-           (on-stop-jobs)
-           (st/emit! (modal/hide))))
+           (when-not (cancellation-blocked? @tracking*)
+             (on-stop-jobs)
+             (st/emit! (modal/hide)))))
 
         on-cancel
         (mf/use-fn
@@ -347,9 +371,10 @@
            ;; the X cancels like Cancel Export while files are still in
            ;; flight, and dismisses like Done once everything reached a
            ;; terminal state
-           (if (and (= :exporting status) in-progress?)
-             (on-cancel-export event)
-             (on-close event))))
+           (when-not (cancellation-blocked? @tracking*)
+             (if (and (:running @tracking*) (seq (:remaining @tracking*)))
+               (on-cancel-export event)
+               (on-close event)))))
 
         on-accept
         (mf/use-fn
@@ -367,6 +392,13 @@
 
              (swap! state* assoc :selected type))))]
 
+    (modal-ui/use-escape-handler on-cancel)
+
+    (mf/with-layout-effect [(:creation-warning state)]
+      (when (and (:creation-warning state) (not (:warning-visible @tracking*)))
+        (swap! tracking* assoc :warning-visible true :warning-pending false)
+        (swap! state* assoc :warning-visible true)))
+
     (mf/with-effect [has-libs?]
       ;; Start download automatically when no libraries
       (when-not has-libs?
@@ -382,6 +414,7 @@
        [:> icon-button* {:variant "ghost"
                          :aria-label (tr "labels.close")
                          :on-click on-cancel
+                         :disabled blocked?
                          :class (stl/css :modal-close-btn)
                          :icon i/close}]]
 
@@ -390,6 +423,12 @@
                                    :appearance :ghost
                                    :class (stl/css :unsaved-warning)}
          (tr "files-download-modal.unsaved-changes")])
+
+      (when (:creation-warning state)
+        [:> context-notification* {:level :warning
+                                   :appearance :ghost
+                                   :class (stl/css :unsaved-warning)}
+         (tr "jobs.creation-ambiguous-warning")])
 
       (cond
         (= status :prepare)
@@ -443,11 +482,13 @@
           [:div {:class (stl/css :action-buttons)}
            [:> button* {:variant "secondary"
                         :type "button"
-                        :on-click on-close}
+                        :disabled blocked?
+                        :on-click on-cancel}
             (tr "labels.cancel")]
 
            [:> button* {:variant "primary"
                         :type "button"
+                        :disabled (:started @tracking*)
                         :on-click on-accept}
             (tr "labels.continue")]]]]
 
@@ -463,9 +504,11 @@
            (if in-progress?
              [:> button* {:variant "secondary"
                           :type "button"
+                          :disabled blocked?
                           :on-click on-cancel-export}
               (tr "files-export-modal.cancel-export")]
              [:> button* {:variant "primary"
                           :type "button"
-                          :on-click on-close}
+                          :disabled blocked?
+                          :on-click on-cancel}
               (tr "files-export-modal.done")])]]])]]))
