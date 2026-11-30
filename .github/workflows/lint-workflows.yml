@@ -34,7 +34,7 @@ permissions: {}
 
 env:
   ACTIONLINT_VERSION: '1.7.12'
-  ZIZMOR_VERSION: '1.32.0'
+  ZIZMOR_VERSION: '1.33.1'
 
 jobs:
   lint:
