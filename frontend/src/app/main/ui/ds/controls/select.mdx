@@ -58,6 +58,23 @@ Each option can have an optional parameter `dimmed` with value `true` to show th
                ]}]
 ```
 
+### Option hover
+
+`on-option-hover` is called with the `id` of the option under the pointer,
+and with `nil` when the pointer leaves the list or the list closes without a
+choice. Use it to preview an option before applying it, as the blend mode
+select does. After a choice, `on-change` is called and `on-option-hover` is
+not: the new value replaces the preview.
+
+```clj
+[:> select* {:options options
+             :default-selected "normal"
+             :on-change on-change
+             :on-option-hover on-preview}]
+```
+
+<Canvas of={SelectStories.OptionHover} />
+
 ## Usage guidelines (design)
 
 ### Where to use
