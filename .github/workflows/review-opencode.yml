@@ -51,7 +51,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: ci
-          sparse-checkout: .github/scripts/pr-review
+          sparse-checkout: |
+            .github/scripts/pr-review
+            .agents/skills/code-review-criteria
+            .serena/memories/common
           persist-credentials: false
 
       - name: Check out the project to review
