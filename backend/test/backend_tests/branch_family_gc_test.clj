@@ -491,7 +491,8 @@
     (let [{:keys [author page-id file branch branch-file-id review]}
           (setup-reviewed-branch)
 
-          thread (create-thread* author branch-file-id page-id {:anchor {:type :point}})]
+          thread (create-thread* author branch-file-id page-id {:anchor {:type :point}
+                                                                :review-id (:id review)})]
 
       (t/is (nil? (:error (add-rect* author branch-file-id page-id (uuid/random) "Badge"))))
 
@@ -504,7 +505,7 @@
         (let [out (th/command! {::th/type :move-branch-review-thread
                                 ::rpc/profile-id (:id author)
                                 :thread-id (:id thread)})]
-          (t/is (some? (:error out)))
+          (t/is (= :branch-not-merged (th/ex-code (:error out))))
           (t/is (= branch-file-id (:file-id (row :comment-thread (:id thread)))))))
 
       (t/is (nil? (:error (th/command! {::th/type :delete-file-branch
