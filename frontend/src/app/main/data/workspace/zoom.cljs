@@ -14,6 +14,7 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
+   [app.main.constants :as mconst]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.viewport-wasm :as dwvw]
@@ -51,7 +52,9 @@
   takes the first one (`split`)."
   [{:keys [vport] :as local} rect padding split]
   (let [room  (cond-> vport split (update :width / 2))
-        srect (gal/adjust-to-viewport room rect {:padding padding :min-zoom 0.01})
+        srect (gal/adjust-to-viewport room rect {:padding padding
+                                                 :min-zoom 0.01
+                                                 :min-screen-padding mconst/viewport-fit-min-padding})
         zoom  (/ (:width room) (:width srect))
         vbox  (if split
                 ;; `srect` is centred on `rect`, and so is the second half

@@ -374,6 +374,10 @@ msgstr "Borrar búsqueda"
 msgid "dashboard.clear-trash-button"
 msgstr "Vaciar papelera"
 
+#: src/app/main/ui/dashboard/file_menu.cljs:323, src/app/main/ui/dashboard/project_menu.cljs:119
+msgid "dashboard.copy-link"
+msgstr "Copiar enlace"
+
 #: src/app/main/data/dashboard.cljs:318, src/app/main/data/dashboard.cljs:568, src/app/main/data/workspace/pages.cljs:206
 msgid "dashboard.copy-suffix"
 msgstr "(copia)"
@@ -1034,7 +1038,7 @@ msgstr "Ver notificaciones"
 msgid "dashboard.num-of-members"
 msgstr "%s integrantes"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:293
+#: src/app/main/ui/dashboard/file_menu.cljs:302
 msgid "dashboard.open-in-new-tab"
 msgstr "Abrir en una pestaña nueva"
 
@@ -1086,7 +1090,11 @@ msgstr "Ahora eres lector del equipo."
 msgid "dashboard.personal-projects"
 msgstr "Proyectos Personales"
 
-#: src/app/main/ui/dashboard/files.cljs:132, src/app/main/ui/dashboard/project_menu.cljs:98, src/app/main/ui/dashboard/projects.cljs:260
+#: src/app/main/ui/dashboard/project_menu.cljs:108
+msgid "dashboard.pin"
+msgstr "Anclar"
+
+#: src/app/main/ui/dashboard/files.cljs:132, src/app/main/ui/dashboard/projects.cljs:269
 msgid "dashboard.pin-unpin"
 msgstr "Anclar/Desanclar"
 
@@ -1325,6 +1333,10 @@ msgstr "Ver todos los archivos"
 msgid "dashboard.show-version-history"
 msgstr "Histórico de versiones"
 
+#: src/app/main/data/dashboard.cljs:377
+msgid "dashboard.success-copy-link"
+msgstr "Enlace copiado al portapapeles"
+
 #: src/app/main/ui/dashboard/file_menu.cljs:128
 msgid "dashboard.success-delete-file"
 msgid_plural "dashboard.success-delete-file"
@@ -1403,6 +1415,10 @@ msgstr "Este equipo no pertenece a ninguna organización"
 msgid "dashboard.team-organization.remove"
 msgstr "Eliminar equipo de la organización"
 
+#: src/app/main/data/common.cljs:213
+msgid "dashboard.team-owner-changed-by-organization"
+msgstr "Ahora eres lector en %s. %s es su nuevo propietario."
+
 #: src/app/main/ui/dashboard/team.cljs:1744
 msgid "dashboard.team-projects"
 msgstr "Proyectos del equipo"
@@ -1440,6 +1456,10 @@ msgstr ""
 #: src/app/main/ui/dashboard/search.cljs:74
 msgid "dashboard.type-something"
 msgstr "Escribe algo para buscar"
+
+#: src/app/main/ui/dashboard/project_menu.cljs:107
+msgid "dashboard.unpin"
+msgstr "Desanclar"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:321, src/app/main/ui/workspace/main_menu.cljs:693
 msgid "dashboard.unpublish-shared"
@@ -1739,7 +1759,7 @@ msgstr ""
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "El nombre de la familia tipográfica solo puede contener letras, números, "
-"espacios, guiones, guiones bajos y puntos."
+"espacios, guiones, guiones bajos, puntos y apóstrofos."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:565, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -8811,6 +8831,10 @@ msgstr "Biblioteca conectada"
 msgid "workspace.libraries.connected-through"
 msgstr "Conectada mediante"
 
+#: src/app/main/ui/workspace/libraries.cljs:934
+msgid "workspace.libraries.connected-through-hint"
+msgstr "Conectada mediante %s. Para quitar esta biblioteca, desconecta %s."
+
 #: src/app/main/ui/workspace/libraries.cljs:507
 msgid "workspace.libraries.connected-to"
 msgstr "Conectada con"
@@ -8956,6 +8980,10 @@ msgstr "ver todos los cambios"
 #: src/app/main/ui/workspace/libraries.cljs:1163, src/app/main/ui/workspace/libraries.cljs:1167
 msgid "workspace.libraries.updates"
 msgstr "ACTUALIZACIONES"
+
+#: src/app/main/ui/workspace/libraries.cljs:936
+msgid "workspace.libraries.used-by"
+msgstr "Usada por %s. Para quitar esta biblioteca, desconecta primero %s."
 
 #: src/app/main/ui/ds/notifications/shared/notification_pill.cljs:61
 msgid "workspace.notification-pill.detail"
@@ -10226,7 +10254,7 @@ msgstr "No se encuentran extensiones"
 msgid "workspace.plugins.error.global-not-allowed"
 msgstr ""
 "Por ahora, las extensiones que funcionan fuera de un archivo solo se pueden "
-"instalar desde localhost."
+"instalar desde fuentes de confianza."
 
 #: src/app/main/ui/workspace/plugins.cljs:237
 msgid "workspace.plugins.error.manifest"

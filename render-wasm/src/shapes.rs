@@ -28,6 +28,7 @@ mod svg_attrs;
 mod svgraw;
 mod text;
 pub mod text_paths;
+mod text_presentation;
 mod transform;
 
 pub use blend::*;
@@ -1292,8 +1293,10 @@ impl Shape {
         self.cap_bounds_margin() > 0.0
     }
 
-    pub fn mask_id(&self) -> Option<&Uuid> {
-        self.children.first()
+    pub fn mask_id(&self) -> Option<Uuid> {
+        self.is_masked_group()
+            .then(|| self.children.first().copied())
+            .flatten()
     }
 
     pub fn children_count(&self) -> usize {
@@ -1792,6 +1795,11 @@ impl Shape {
             Some(LayoutItem { is_absolute, .. }) => *is_absolute,
             _ => false,
         }
+    }
+
+    /// Whether flex layout places this shape: neither absolute nor hidden.
+    pub fn is_in_flow(&self) -> bool {
+        !self.is_absolute() && !self.hidden()
     }
 
     pub fn z_index(&self) -> i32 {
@@ -2652,7 +2660,7 @@ mod tests {
         let content_b = Uuid::new_v4();
         group.children = vec![mask_id, content_a, content_b];
 
-        assert_eq!(group.mask_id(), Some(&mask_id));
+        assert_eq!(group.mask_id(), Some(mask_id));
 
         let content: Vec<Uuid> = group.children_ids_iter(false).copied().collect();
         assert_eq!(content.len(), 2);

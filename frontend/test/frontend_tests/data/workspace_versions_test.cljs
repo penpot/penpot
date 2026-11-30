@@ -8,6 +8,7 @@
   (:require
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.changes :as dch]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
@@ -69,6 +70,57 @@
   (t/is (not (versions/repair-snapshot? {:label "My version" :created-by "user"})))
   (t/is (not (versions/repair-snapshot? {:created-by "user"}))))
 
+(defn- stored-days
+  [flags team profile]
+  (with-redefs [cf/flags flags]
+    (#'versions-ui/get-versions-stored-days team profile)))
+
+(def ^:private admin-console-flags
+  (conj cf/flags :admin-console))
+
+(def ^:private no-admin-console-flags
+  (disj cf/flags :admin-console))
+
+(t/deftest an-active-nitrate-license-keeps-ninety-days
+  (t/is (= 90 (stored-days admin-console-flags
+                           {:subscription {:type "unlimited" :status "active"}}
+                           {:subscription {:type "nitrate" :status "active"}}))))
+
+(t/deftest an-active-enterprise-license-keeps-ninety-days
+  (t/is (= 90 (stored-days admin-console-flags
+                           {:subscription {:type "unlimited" :status "active"}}
+                           {:subscription {:type "enterprise" :status "active"}}))))
+
+(t/deftest a-canceled-license-leaves-the-team-plan-in-charge
+  (t/is (= 30 (stored-days admin-console-flags
+                           {:subscription {:type "unlimited" :status "active"}}
+                           {:subscription {:type "nitrate" :status "canceled"}}))))
+
+(t/deftest a-license-without-the-admin-console-does-not-count
+  (t/is (= 30 (stored-days no-admin-console-flags
+                           {:subscription {:type "unlimited" :status "active"}}
+                           {:subscription {:type "nitrate" :status "active"}}))))
+
+(t/deftest an-unlimited-team-keeps-thirty-days
+  (t/is (= 30 (stored-days no-admin-console-flags
+                           {:subscription {:type "unlimited" :status "active"}}
+                           {:subscription {:type "professional" :status "active"}}))))
+
+(t/deftest an-enterprise-team-keeps-ninety-days
+  (t/is (= 90 (stored-days no-admin-console-flags
+                           {:subscription {:type "enterprise" :status "active"}}
+                           {:subscription {:type "professional" :status "active"}}))))
+
+(t/deftest a-professional-team-keeps-seven-days
+  (t/is (= 7 (stored-days no-admin-console-flags
+                          {:subscription {:type "professional" :status "active"}}
+                          {:subscription {:type "professional" :status "active"}}))))
+
+(t/deftest a-team-without-a-plan-keeps-seven-days
+  (t/is (= 7 (stored-days no-admin-console-flags
+                          {:subscription {:type nil :status "active"}}
+                          {:subscription {:type "professional" :status "active"}}))))
+
 ;; Scenario: on one day the backend kept two autosaves and the copy from
 ;; before a repair. Proves: the history shows the repair copy as its own
 ;; entry, above the day's autosaves, so it can be found by its label.
@@ -81,6 +133,32 @@
     (t/is (= [:repair :autosave] (mapv :kind entries)))
     (t/is (= [["internal/repair/5"] ["internal/snapshot/0" "internal/snapshot/20"]]
              (mapv #(mapv :label (:snapshots %)) entries)))))
+
+;; Scenario: opening a menu in the History panel closes the one that
+;; was open, and the open and close events can arrive in either order.
+;; Proves: closing a menu that is no longer the open one leaves the open
+;; menu recorded, so the panel still leaves the next Escape to it.
+(t/deftest closing-a-menu-keeps-the-menu-opened-after-it
+  (let [menu-a (uuid/next)
+        menu-b (uuid/next)
+        open-a (ptk/update (versions/open-menu menu-a) {})]
+    (t/is (= menu-a (get-in open-a [:workspace-versions :menu])))
+
+    (t/testing "the close of the previous menu arrives last"
+      (let [state (->> open-a
+                       (ptk/update (versions/open-menu menu-b))
+                       (ptk/update (versions/close-menu menu-a)))]
+        (t/is (= menu-b (get-in state [:workspace-versions :menu])))))
+
+    (t/testing "the close of the previous menu arrives first"
+      (let [state (->> open-a
+                       (ptk/update (versions/close-menu menu-a))
+                       (ptk/update (versions/open-menu menu-b)))]
+        (t/is (= menu-b (get-in state [:workspace-versions :menu])))))
+
+    (t/testing "closing the open menu clears it"
+      (let [state (ptk/update (versions/close-menu menu-a) open-a)]
+        (t/is (nil? (get-in state [:workspace-versions :menu])))))))
 
 (t/deftest leaving-the-workspace-clears-the-preview-flags
   (let [team-id  (uuid/next)
@@ -220,6 +298,62 @@
         (t/is (nil? (get-in result [:workspace-versions :backup]))))
       (finally
         (rx/dispose! sub)))))
+
+(defn- plugin-restore
+  "Start a plugin restore of a version on `stream`. Returns the atoms of
+  what it resolves and rejects, and the subscription to end."
+  [stream]
+  (let [file-id  (uuid/next)
+        resolved (atom [])
+        rejected (atom [])
+        state    {:current-file-id file-id}
+        event    (versions/restore-version-from-plugin file-id (uuid/next)
+                                                       #(swap! resolved conj %)
+                                                       #(swap! rejected conj %))]
+    {:resolved resolved
+     :rejected rejected
+     :sub      (rx/subs! (fn [_]) (fn [_]) (ptk/watch event state stream))}))
+
+;; Scenario: the current page is checked while a plugin restores a version.
+;; Proves: the promise resolves when the page of the restored file holds
+;; its token values, not on a check of the page before.
+(t/deftest a-plugin-restore-resolves-once-the-restored-page-is-ready
+  (let [stream (rx/subject)
+        answer (rx/subject)]
+    (with-redefs [refs/persistence (atom {:status :saved})
+                  rp/cmd!          (mock/stub (fn [_ _] answer))]
+      (let [{:keys [resolved sub]} (plugin-restore stream)
+            ready                  #(rx/push! stream (ptk/data-event :app.main.data.workspace.tokens.correction/tokens-ready {}))]
+        (try
+          (ready)
+          (t/is (empty? @resolved) "not before the restore answers")
+          (rx/push! answer {})
+          (rx/end! answer)
+          (ready)
+          (t/is (empty? @resolved) "not before the restored file loads")
+          (rx/push! stream (ptk/data-event ::dw/bundle-fetched nil))
+          (ready)
+          (t/is (= 1 (count @resolved)))
+          (finally
+            (rx/dispose! sub)))))))
+
+;; Scenario: the current page is checked and then the restore fails.
+;; Proves: the plugin promise is rejected, not resolved.
+(t/deftest a-failed-plugin-restore-is-not-resolved-by-a-check-of-the-page
+  (let [stream (rx/subject)
+        answer (rx/subject)]
+    (with-redefs [refs/persistence (atom {:status :saved})
+                  rp/cmd!          (mock/stub (fn [_ _] answer))]
+      (let [{:keys [resolved rejected sub]} (plugin-restore stream)]
+        (rx/push! stream (ptk/data-event :app.main.data.workspace.tokens.correction/tokens-ready {}))
+        (rx/error! answer (ex-info "Restore failed" {:type :internal}))
+        ;; The rejection waits for the live file to be back
+        (t/async done
+          (tm/schedule 20 (fn []
+                            (t/is (empty? @resolved))
+                            (t/is (= 1 (count @rejected)))
+                            (rx/dispose! sub)
+                            (done))))))))
 
 ;; The snapshot RPC commands require the `file-id` (they use it to prune the
 ;; partitions of `file_change`), so every workspace version event sends the

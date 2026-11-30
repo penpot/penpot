@@ -66,6 +66,8 @@
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.texts :as dwtxt]
    [app.main.data.workspace.thumbnails :as dwth]
+   [app.main.data.workspace.tokens.correction :as dwtc]
+   [app.main.data.workspace.tokens.progress :as dwtpr]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.variants :as dwva]
@@ -216,6 +218,11 @@
               (rx/of (ptk/data-event ::all-libraries-resolved {:file-id file-id})))
              (rx/take-until stopper-s))))))
 
+
+(defn page-shapes-loaded
+  "Event emitted when the renderer holds the shapes of `page-id`."
+  [page-id]
+  (ptk/data-event ::page-shapes-loaded {:page-id page-id}))
 
 (defn update-page-position-data
   ([]
@@ -482,6 +489,8 @@
                        (rx/of (dpj/initialize-project (:project-id file))
                               (dwn/initialize team-id file-id)
                               (dwsl/initialize-shape-layout)
+                              (dwtc/initialize file-id)
+                              (dwtpr/initialize)
                               (dwtxt/initialize-text-reflow)
                               (fetch-libraries file-id features)
                               (-> (workspace-initialized file-id)
@@ -534,12 +543,15 @@
                (rx/of (dwcmp/watch-events stoper-s))
 
                ;; Resize auto-grow text shapes whose selrect does not match
-               ;; the WASM text layout once their fonts finish loading.
+               ;; the WASM text layout (on page load or once their fonts
+               ;; finish loading). These automatic heals record no undo
+               ;; step, so Ctrl+Z reverts the user's own last edit.
                (->> stream
                     (rx/filter (ptk/type? :app.render-wasm.api/stale-text-selrects))
                     (rx/map deref)
                     (rx/map (fn [{:keys [ids]}]
-                              (dwwt/resize-wasm-text-all ids {:skip-component-sync? true}))))
+                              (dwwt/resize-wasm-text-all ids {:skip-component-sync? true
+                                                              :save-undo? false}))))
 
                (let [local-commits-s
                      (->> stream
@@ -553,7 +565,8 @@
                      notifier-s
                      (rx/merge
                       (->> local-commits-s (rx/debounce 1000))
-                      (->> stream (rx/filter dps/force-persist?)))
+                      (->> stream (rx/filter #(or (dps/force-persist? %)
+                                                  (= % ::layout-texts)))))
 
                      objects-s
                      (rx/from-atom refs/workspace-page-objects {:emit-current-value? true})
@@ -652,6 +665,8 @@
         (rx/of (dwn/finalize file-id)
                (dpj/finalize-project project-id)
                (dwsl/finalize-shape-layout)
+               (dwtc/finalize)
+               (dwtpr/finalize)
                (dwtxt/finalize-text-reflow)
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
@@ -1537,26 +1552,6 @@
         (rx/of (dwsh/relocate-shapes orphans uuid/zero 0 true))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Sitemap
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-(defn start-rename-page-item
-  [id]
-  (ptk/reify ::start-rename-page-item
-    ptk/UpdateEvent
-    (update [_ state]
-      (assoc-in state [:workspace-local :page-item] id))))
-
-(defn stop-rename-page-item
-  []
-  (ptk/reify ::stop-rename-page-item
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [local (-> (:workspace-local state)
-                      (dissoc :page-item))]
-        (assoc state :workspace-local local)))))
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Components annotations
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -1832,6 +1827,9 @@
 (dm/export dwpg/initialize-page)
 (dm/export dwpg/finalize-page)
 (dm/export dwpg/create-page)
+(dm/export dwpg/create-page-and-focus)
+(dm/export dwpg/start-rename-page-item)
+(dm/export dwpg/stop-rename-page-item)
 (dm/export dwpg/duplicate-page)
 (dm/export dwpg/rename-page)
 (dm/export dwpg/delete-page)

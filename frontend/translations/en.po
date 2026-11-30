@@ -368,6 +368,10 @@ msgstr "Clear search"
 msgid "dashboard.clear-trash-button"
 msgstr "Clear trash"
 
+#: src/app/main/ui/dashboard/file_menu.cljs:323, src/app/main/ui/dashboard/project_menu.cljs:119
+msgid "dashboard.copy-link"
+msgstr "Copy link"
+
 #: src/app/main/data/dashboard.cljs:318, src/app/main/data/dashboard.cljs:568, src/app/main/data/workspace/pages.cljs:206
 msgid "dashboard.copy-suffix"
 msgstr "(copy)"
@@ -1015,9 +1019,9 @@ msgstr "View notifications"
 msgid "dashboard.num-of-members"
 msgstr "%s members"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:293
+#: src/app/main/ui/dashboard/file_menu.cljs:302
 msgid "dashboard.open-in-new-tab"
-msgstr "Open file in a new tab"
+msgstr "Open in new tab"
 
 #: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
@@ -1067,7 +1071,11 @@ msgstr "You are now a viewer on this team."
 msgid "dashboard.personal-projects"
 msgstr "Personal Projects"
 
-#: src/app/main/ui/dashboard/files.cljs:132, src/app/main/ui/dashboard/project_menu.cljs:98, src/app/main/ui/dashboard/projects.cljs:260
+#: src/app/main/ui/dashboard/project_menu.cljs:108
+msgid "dashboard.pin"
+msgstr "Pin"
+
+#: src/app/main/ui/dashboard/files.cljs:132, src/app/main/ui/dashboard/projects.cljs:269
 msgid "dashboard.pin-unpin"
 msgstr "Pin/Unpin"
 
@@ -1305,6 +1313,10 @@ msgstr "Show all files"
 msgid "dashboard.show-version-history"
 msgstr "Version history"
 
+#: src/app/main/data/dashboard.cljs:377
+msgid "dashboard.success-copy-link"
+msgstr "Link copied to clipboard"
+
 #: src/app/main/ui/dashboard/file_menu.cljs:128
 msgid "dashboard.success-delete-file"
 msgid_plural "dashboard.success-delete-file"
@@ -1383,6 +1395,10 @@ msgstr "This team is not part of any organization"
 msgid "dashboard.team-organization.remove"
 msgstr "Remove team from organization"
 
+#: src/app/main/data/common.cljs:213
+msgid "dashboard.team-owner-changed-by-organization"
+msgstr "You are now a viewer in %s. %s is its new owner."
+
 #: src/app/main/ui/dashboard/team.cljs:1744
 msgid "dashboard.team-projects"
 msgstr "Team projects"
@@ -1420,6 +1436,10 @@ msgstr ""
 #: src/app/main/ui/dashboard/search.cljs:74
 msgid "dashboard.type-something"
 msgstr "Type to search results"
+
+#: src/app/main/ui/dashboard/project_menu.cljs:107
+msgid "dashboard.unpin"
+msgstr "Unpin"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:321, src/app/main/ui/workspace/main_menu.cljs:693
 msgid "dashboard.unpublish-shared"
@@ -1717,7 +1737,7 @@ msgstr ""
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "The font family name can only contain letters, numbers, spaces, hyphens, "
-"underscores, and dots."
+"underscores, dots, and apostrophes."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:565, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -8172,6 +8192,10 @@ msgstr "Connected library"
 msgid "workspace.libraries.connected-through"
 msgstr "Connected through"
 
+#: src/app/main/ui/workspace/libraries.cljs:934
+msgid "workspace.libraries.connected-through-hint"
+msgstr "Connected through %s. To remove it, disconnect %s."
+
 #: src/app/main/ui/workspace/libraries.cljs:507
 msgid "workspace.libraries.connected-to"
 msgstr "Connected to"
@@ -8317,6 +8341,10 @@ msgstr "see all changes"
 #: src/app/main/ui/workspace/libraries.cljs:1163, src/app/main/ui/workspace/libraries.cljs:1167
 msgid "workspace.libraries.updates"
 msgstr "UPDATES"
+
+#: src/app/main/ui/workspace/libraries.cljs:936
+msgid "workspace.libraries.used-by"
+msgstr "Used by %s. To remove it, disconnect %s first."
 
 #: src/app/main/ui/ds/notifications/shared/notification_pill.cljs:61
 msgid "workspace.notification-pill.detail"
@@ -9580,7 +9608,7 @@ msgstr "No plugins installed yet"
 
 #: src/app/main/data/plugins.cljs, src/app/main/ui/dashboard.cljs, src/app/main/ui/workspace/plugins.cljs
 msgid "workspace.plugins.error.global-not-allowed"
-msgstr "Plugins that work outside a file can only be installed from localhost for now."
+msgstr "Plugins that work outside a file can only be installed from trusted sources for now."
 
 #: src/app/main/ui/workspace/plugins.cljs:237
 msgid "workspace.plugins.error.manifest"
@@ -10950,6 +10978,10 @@ msgstr ""
 #: src/app/main/data/workspace/tokens/import_export.cljs:83
 msgid "workspace.tokens.unsupported-token-data-section"
 msgstr "'%s' is not supported (%s):"
+
+#: src/app/main/ui/workspace/tokens/progress.cljs:36
+msgid "workspace.tokens.updating-values"
+msgstr "Updating token values"
 
 #: src/app/main/ui/workspace/tokens/management/forms/shadow.cljs:316, src/app/main/ui/workspace/tokens/management/forms/typography.cljs:270
 msgid "workspace.tokens.use-reference"

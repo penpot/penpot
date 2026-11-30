@@ -135,7 +135,7 @@
 (def ^:private component-mutations
   [["remove" #(.remove %)]
    ["duplicate" #(.duplicate %)]
-   ["annotation" #(set! (.-annotation %) "Usage")]])
+   ["annotation" (fn [^js component] (set! (.-annotation component) "Usage"))]])
 
 (t/deftest ^:async component-mutations-check-library-write-permission
   (let [file   (file-with-component)
@@ -211,7 +211,7 @@
        {st/state                  store
         shape/lib-component-proxy library/lib-component-proxy}
        (let [copy      (shape/shape-proxy plugin-id (:id file) (thi/id :main-page) (thi/id :copy))
-             component (.component copy)]
+             ^js component (.component copy)]
          (t/is (some? component))
          (t/is (nil? (.mainInstance component))))))))
 
@@ -365,6 +365,17 @@
         (t/is (= 1 (count @errors)))
         (t/is (= [plugin-id :removeProperty "Plugin doesn't have 'library:write' permission"]
                  (first @errors)))))))
+
+(t/deftest variant-properties-keep-order-past-eight
+  (let [names      (mapv #(str "Property " %) (range 1 12))
+        values     (mapv #(str "Value " %) (range 1 12))
+        components (mapv (fn [value]
+                           {:variant-properties (mapv #(hash-map :name % :value value) names)})
+                         values)]
+    (with-redefs [library/get-variant-components (constantly components)]
+      (let [proxy (library/variant-proxy plugin-id (uuid/next) (uuid/next))]
+        (t/is (= names (vec (.-properties proxy))))
+        (t/is (= values (vec (.currentValues proxy "Property 9"))))))))
 
 (t/deftest variant-rename-property-checks-permission
   (let [plugin-id "test-plugin"

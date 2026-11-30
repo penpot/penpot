@@ -47,6 +47,19 @@
 
 (register! :builtin cfnt/local-fonts)
 
+(defn custom-fonts
+  "The fonts of the team, which the workers don't know: they come in the
+  messages that set the shapes to the values of their font tokens."
+  []
+  (into [] (filter #(= :custom (:backend %))) (vals @fontsdb)))
+
+(defn register-custom-fonts
+  "Registers in a worker `fonts`, the fonts of the team as the main thread
+  has them (`custom-fonts`); nil keeps the ones it has."
+  [fonts]
+  (when (some? fonts)
+    (register! :custom fonts)))
+
 (when (contains? cf/flags :google-fonts-provider)
   (register! :google cfnt/catalog))
 
@@ -305,10 +318,18 @@
       (u/join "assets/by-id/" asset-id)
       (str)))
 
+(defn- escape-css-string
+  "Escapes `s` to sit inside a single-quoted CSS string, so a family name
+  with an apostrophe (\"Suisse Int'l\") can't end the string early."
+  [s]
+  (-> (str s)
+      (str/replace "\\" "\\\\")
+      (str/replace "'" "\\'")))
+
 (defn generate-custom-font-variant-css
   [family variant]
   (str/fmt font-face-template
-           {:family family
+           {:family (escape-css-string family)
             :style (:style variant)
             :weight (:weight variant)
             :uri (asset-id->uri (::woff1-file-id variant))}))
@@ -481,7 +502,7 @@
       (let [{:keys [weight style suffix]} (get-variant font font-variant-id)
             suffix (or suffix font-variant-id)
             params {:uri (str (u/join cf/public-uri (str "fonts/" family "-" suffix ".woff")))
-                    :family family
+                    :family (escape-css-string family)
                     :style style
                     :weight weight}]
         (rx/of (str/fmt font-face-template params))))))

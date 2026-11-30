@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "types": "./dist/index.d.ts",
   "type": "module",
-  "packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0",
+  "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975",
   "exports": {
     ".": {
       "import": "./dist/index.js"
@@ -16,29 +16,30 @@
       "import": "./dist/menu.js",
       "types": "./dist/menu.d.ts"
     },
-    "./style.css": "./dist/style.css"
+    "./style.css": "./dist/ui.css"
   },
   "scripts": {
     "watch": "vite build --watch",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "vitest run --config vite.config.mts"
   },
   "devDependencies": {
-    "@babel/core": "^8.0.6",
+    "@babel/core": "^8.1.2",
     "@babel/preset-react": "^8.0.1",
-    "@storybook/react": "10.6.1",
-    "@storybook/react-vite": "10.6.1",
+    "@storybook/react": "10.6.7",
+    "@storybook/react-vite": "10.6.7",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.1.2",
+    "@vitejs/plugin-react": "^6.3.0",
     "babel-plugin-react-compiler": "^1.0.0",
     "react-compiler-runtime": "^1.0.0",
-    "storybook": "10.6.1",
+    "storybook": "10.6.7",
     "vite-plugin-dts": "^5.1.2"
   },
   "dependencies": {
-    "react-aria-components": "^1.20.0"
+    "react-aria-components": "^1.22.1"
   },
   "peerDependencies": {
     "react": ">=19.2",

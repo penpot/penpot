@@ -18,6 +18,7 @@
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.thumbnails :as th]
+   [app.main.data.workspace.tokens.correction :as-alias dwtc]
    [app.main.features :as features]
    [app.main.repo :as rp]
    [app.util.i18n :refer [tr]]
@@ -36,6 +37,7 @@
   {:status :loading
    :data nil
    :editing nil
+   :menu nil
    :preview-id nil})
 
 (declare fetch-versions)
@@ -57,6 +59,27 @@
     ptk/UpdateEvent
     (update [_ state]
       (update state :workspace-versions merge version-state))))
+
+(defn open-menu
+  "Record `id` as the open menu of the History panel, so the panel
+  knows that the next Escape belongs to the menu."
+  [id]
+  (ptk/reify ::open-menu
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc-in state [:workspace-versions :menu] id))))
+
+(defn close-menu
+  "Forget the open menu `id`. Leaves the state alone when another menu
+  is open already: opening a menu closes the previous one, and the two
+  events can arrive in any order."
+  [id]
+  (ptk/reify ::close-menu
+    ptk/UpdateEvent
+    (update [_ state]
+      (if (= id (dm/get-in state [:workspace-versions :menu]))
+        (assoc-in state [:workspace-versions :menu] nil)
+        state))))
 
 (defn fetch-versions
   []
@@ -412,7 +435,7 @@
 
   (ptk/reify ::restore-version-from-plugins
     ptk/WatchEvent
-    (watch [_ _ _]
+    (watch [_ _ stream]
       (->> (rx/concat
             (rx/of (ev/event {::ev/name "restore-version"
                               ::ev/origin "plugins"})
@@ -420,11 +443,21 @@
 
             (->> (dwp/wait-persisted-or-error)
                  (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
-                 (rx/map #(initialize-version)))
-
-            (->> (rx/of 1)
-                 (rx/tap resolve)
-                 (rx/ignore)))
+                 (rx/mapcat
+                  (fn [_]
+                    (rx/merge
+                     ;; Resolve once the page of the restored file holds the
+                     ;; values of its tokens, not on a check of the one before
+                     (->> stream
+                          (rx/filter (ptk/type? ::dw/bundle-fetched))
+                          (rx/take 1)
+                          (rx/mapcat (fn [_]
+                                       (->> stream
+                                            (rx/filter (ptk/type? ::dwtc/tokens-ready))
+                                            (rx/take 1))))
+                          (rx/tap resolve)
+                          (rx/ignore))
+                     (rx/of (initialize-version)))))))
 
            ;; Restore the live file before rejecting the plugin promise.
            (rx/catch (fn [error]

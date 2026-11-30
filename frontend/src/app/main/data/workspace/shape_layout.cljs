@@ -101,26 +101,34 @@
 ;; Never call this directly but through the data-event `:layout/update`
 ;; Otherwise a lot of cycle dependencies could be generated
 (defn- update-layout-positions
-  [{:keys [page-id ids undo-group reflow-tasks]}]
+  [{:keys [page-id ids undo-group reflow-tasks save-undo? skip-component-sync?]}]
   (ptk/reify ::update-layout-positions
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [page-id (or page-id (:current-page-id state))
-            objects (dsh/lookup-page-objects state page-id)
-            ids (->> ids (remove uuid/zero?) (filter #(contains? objects %)))
+      (let [page-id    (or page-id (:current-page-id state))
+            objects    (dsh/lookup-page-objects state page-id)
+            ids        (->> ids (remove uuid/zero?) (filter #(contains? objects %)))
+            save-undo? (not (false? save-undo?))
 
             update-positions-stream
             (if (d/not-empty? ids)
               (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))]
-                (if (features/active-feature? state "render-wasm/v1")
+                (if (and (features/active-feature? state "render-wasm/v1")
+                         (= page-id (:current-page-id state)))
                   (rx/of (dwm/apply-wasm-modifiers modif-tree
                                                    :stack-undo? true
+                                                   :save-undo? save-undo?
+                                                   :skip-component-sync? skip-component-sync?
                                                    :undo-group undo-group
-                                                   :ignore-touched true))
+                                                   :ignore-touched true
+                                                   :derived? true))
                   (rx/of (dwm/apply-modifiers {:page-id page-id
                                                :modifiers modif-tree
                                                :stack-undo? true
+                                               :save-undo? save-undo?
+                                               :skip-component-sync? skip-component-sync?
                                                :ignore-touched true
+                                               :derived? true
                                                :undo-group undo-group}))))
               (rx/empty))
 
@@ -168,11 +176,20 @@
              (rx/filter #(d/not-empty? %))
              (rx/mapcat
               (fn [updates]
-                (->> (group-by :page-id updates)
-                     (map (fn [[page-id updates]]
+                ;; Updates flagged `:save-undo? false` and
+                ;; `:skip-component-sync?` (automatic text size heals) are
+                ;; laid out apart, so their reflow records no undo and does
+                ;; not change components.
+                (->> (group-by (juxt :page-id
+                                     #(not (false? (:save-undo? %)))
+                                     #(boolean (:skip-component-sync? %)))
+                               updates)
+                     (map (fn [[[page-id save-undo? skip-component-sync?] updates]]
                             (let [ids (into #{} (mapcat :ids) updates)]
                               (update-layout-positions {:page-id page-id
                                                         :ids ids
+                                                        :save-undo? save-undo?
+                                                        :skip-component-sync? skip-component-sync?
                                                         :reflow-tasks (mapv ::reflow-task updates)})))))))
              (rx/take-until stopper)
              ;; On workspace teardown clear everything still pending.
@@ -359,6 +376,16 @@
                (ptk/data-event :layout/update {:ids ids})
                (dwu/commit-undo-transaction undo-id))))))
 
+(defn update-shape-layout
+  "Patch the layout attributes of `shape` with `changes`. A padding always
+  keeps its four sides: after patching, a missing or nil side becomes 0."
+  [shape changes]
+  (let [shape (d/patch-object shape changes)]
+    (cond-> shape
+      (map? (:layout-padding shape))
+      (update :layout-padding #(merge {:p1 0 :p2 0 :p3 0 :p4 0}
+                                      (d/without-nils %))))))
+
 (defn update-layout
   ([ids changes] (update-layout ids changes nil))
   ([ids changes options]
@@ -370,7 +397,7 @@
                                keys
                                set)]
          (rx/of (dwu/start-undo-transaction undo-id)
-                (dwsh/update-shapes ids (d/patch-object changes)
+                (dwsh/update-shapes ids #(update-shape-layout % changes)
                                     (cond-> options
                                       (seq padding-attrs)
                                       (assoc :changed-sub-attr padding-attrs)))
@@ -562,79 +589,6 @@
                (ptk/data-event :layout/update {:ids ids})
                (dwu/commit-undo-transaction undo-id))))))
 
-(defn fix-child-sizing
-  [objects parent-changes shape]
-
-  (let [parent (-> (cfh/get-parent objects (:id shape))
-                   (d/deep-merge parent-changes))
-
-        auto-width? (ctl/auto-width? parent)
-        auto-height? (ctl/auto-height? parent)
-        col? (ctl/col? parent)
-        row? (ctl/row? parent)
-
-        all-children (->> parent
-                          :shapes
-                          (map (d/getf objects))
-                          (remove ctl/position-absolute?))]
-
-    (cond-> shape
-      ;; If the parent is hug width and the direction column
-      ;; change to fixed when ALL children are fill
-      (and col? auto-width? (every? ctl/fill-width? all-children))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; If the parent is hug height and the direction is column
-      ;; change to fixed when ANY children is fill
-      (and col? auto-height? (ctl/fill-height? shape))
-      (assoc :layout-item-v-sizing :fix)
-
-      ;; If the parent is hug width and the direction row
-      ;; change to fixed when ANY children is fill
-      (and row? auto-width? (ctl/fill-width? shape))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; If the parent is hug height and the direction row
-      ;; change to fixed when ALL children are fill
-      (and row? auto-height? (every? ctl/fill-height? all-children))
-      (assoc :layout-item-v-sizing :fix))))
-
-(defn fix-parent-sizing
-  [parent objects ids-set changes]
-
-  (let [auto-width? (ctl/auto-width? parent)
-        auto-height? (ctl/auto-height? parent)
-        col? (ctl/col? parent)
-        row? (ctl/row? parent)
-
-        all-children
-        (->> parent :shapes
-             (map (d/getf objects))
-             (map (fn [shape]
-                    (if (contains? ids-set (:id shape))
-                      (d/deep-merge shape changes)
-                      shape))))]
-
-    (cond-> parent
-      ;; Col layout and parent is hug-width if all children are fill-width
-      ;; change parent to fixed
-      (and col? auto-width? (every? ctl/fill-width? all-children))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; Col layout and parent is hug-height if any children is fill-height
-      ;; change parent to fixed
-      (and col? auto-height? (some ctl/fill-height? all-children))
-      (assoc :layout-item-v-sizing :fix)
-
-      ;; Row layout and parent is hug-width if any children is fill-width
-      ;; change parent to fixed
-      (and row? auto-width? (some ctl/fill-width? all-children))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; Row layout and parent is hug-height if all children are fill-height
-      ;; change parent to fixed
-      (and row? auto-height? (every? ctl/fill-height? all-children))
-      (assoc :layout-item-v-sizing :fix))))
 (defn update-layout-child
   ([ids attrs] (update-layout-child ids attrs nil))
   ([ids attrs options]
@@ -655,12 +609,12 @@
                                     (cond-> options
                                       (seq margin-attrs)
                                       (assoc :changed-sub-attr margin-attrs)))
-                (dwsh/update-shapes children-ids (partial fix-child-sizing objects attrs) options)
+                (dwsh/update-shapes children-ids (partial ctl/fix-child-sizing objects attrs) options)
                 (dwsh/update-shapes
                  parent-ids
                  (fn [parent objects]
                    (-> parent
-                       (fix-parent-sizing objects (set ids) attrs)
+                       (ctl/fix-parent-sizing objects (set ids) attrs)
                        (cond-> (ctl/grid-layout? parent)
                          (ctl/assign-cells objects))))
                  (merge options {:with-objects? true}))

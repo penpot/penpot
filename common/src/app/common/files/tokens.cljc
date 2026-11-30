@@ -785,6 +785,57 @@
             (d/ordered-map)
             ordered-active)))
 
+(defn- token-set-entries
+  "The tokens of `sets` as tokenscript takes them: `[[set-id tokens] ..]`
+  in the given order, later sets taking precedence."
+  [sets]
+  (mapv (fn [set] [(ctob/get-id set) (ctob/get-tokens- set)]) sets))
+
+(defn get-active-token-sets
+  "The active sets unmerged (see `token-set-entries`), the sets
+  `get-tokens-in-active-sets` merges."
+  [tokens-status tokens-lib]
+  (assert (ctos/tokens-status? tokens-status) "expected valid tokens-status")
+  (assert (ctob/tokens-lib? tokens-lib) "expected valid tokens-lib")
+  (let [active-set-ids (ctos/get-active-set-ids tokens-status)]
+    (-> (filter #(contains? active-set-ids (ctob/get-id %)) (ctob/get-sets tokens-lib))
+        (token-set-entries))))
+
+(defn get-active-token-sets-force
+  "Same as `get-active-token-sets` but force-including a set by id. A set
+  that is not active comes first, with the lowest precedence, as in
+  `get-tokens-in-active-sets-force`."
+  [tokens-status tokens-lib force-set-id]
+  (assert (uuid? force-set-id) "expected valid set id")
+  (let [forced (when-not (contains? (ctos/get-active-set-ids tokens-status) force-set-id)
+                 (ctob/get-set tokens-lib force-set-id))]
+    (cond->> (get-active-token-sets tokens-status tokens-lib)
+      forced (into (token-set-entries [forced])))))
+
+(defn get-token-sets-for-edit
+  "Every set of the library unmerged (see `token-set-entries`), with
+  `set-id` moved last so its tokens take precedence: the sets
+  `get-all-tokens-map` merges with the set of a token being edited on
+  top."
+  [tokens-lib set-id]
+  (assert (ctob/tokens-lib? tokens-lib) "expected valid tokens-lib")
+  (let [sets   (ctob/get-sets tokens-lib)
+        target (when set-id (d/seek #(= set-id (ctob/get-id %)) sets))]
+    (-> (cond-> (into [] (remove #(identical? % target)) sets)
+          target (conj target))
+        (token-set-entries))))
+
+(defn without-token
+  "`sets` (see `token-set-entries`) with the token `token-name` left out of
+  every set. A set without it stays the same object, so tokenscript skips
+  it as unchanged."
+  [sets token-name]
+  (mapv (fn [[set-id tokens :as entry]]
+          (if (contains? tokens token-name)
+            [set-id (dissoc tokens token-name)]
+            entry))
+        sets))
+
 (defn sync-tokens-status-with-lib
   "Synchronizes tokens status with the current tokens lib:
    - Delete any theme or set that no longer exists in the lib.
@@ -851,3 +902,59 @@
        :active-set-ids active-set-ids})
     {:active-theme-ids #{}
      :active-set-ids #{}}))
+
+;; --- Tokens of some pages
+
+(defn page-token-names
+  "Names of the tokens that the shapes of `page` apply, and the token of its
+  background."
+  [{:keys [objects background-token]}]
+  (cond-> (into #{}
+                (mapcat (comp vals :applied-tokens))
+                (vals objects))
+    (some? background-token) (conj background-token)))
+
+(defn- value-references
+  "Names of the tokens that `value` references, also inside the values of
+  composite tokens."
+  [value]
+  (into #{}
+        (comp (filter string?)
+              (mapcat cto/find-token-value-references))
+        (tree-seq coll? seq value)))
+
+(defn get-active-tokens
+  "The active tokens of `tokens-lib` (with the tokens status of `file-data`):
+  enough to resolve the values of every page. A map of token name to
+  `{:name :type :value}`."
+  [file-data tokens-lib]
+  (let [tokens-status (get-tokens-status file-data)]
+    (when (and (some? tokens-lib) (some? tokens-status))
+      (not-empty
+       (update-vals (get-tokens-in-active-sets tokens-status tokens-lib)
+                    #(select-keys % [:name :type :value]))))))
+
+(defn get-pages-tokens
+  "The active tokens of `tokens-lib` (with the tokens status of `file-data`)
+  that the shapes of `pages` apply, and the tokens their values reference:
+  enough to resolve the values of those pages. A map of token name to
+  `{:name :type :value}`."
+  [file-data tokens-lib pages]
+  (when-let [active (get-active-tokens file-data tokens-lib)]
+    (loop [pending (into [] (comp (mapcat page-token-names) (distinct)) pages)
+           result  {}]
+      (if-let [token-name (peek pending)]
+        (let [pending (pop pending)
+              token   (get active token-name)]
+          (if (or (nil? token) (contains? result token-name))
+            (recur pending result)
+            (recur (into pending (value-references (:value token)))
+                   (assoc result token-name token))))
+        (not-empty result)))))
+
+(defn get-pages-resolved
+  "The resolved values saved in `file-data` of the tokens that the shapes of
+  `pages` apply: enough to set those pages, without the rest of the tokens."
+  [file-data pages]
+  (when-let [resolved (:tokens-resolved file-data)]
+    (not-empty (select-keys resolved (into #{} (mapcat page-token-names) pages)))))

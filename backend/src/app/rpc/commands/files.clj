@@ -16,6 +16,7 @@
    [app.common.files.stats :as cfs]
    [app.common.files.tokens :as cfo]
    [app.common.logging :as l]
+   [app.common.logic.tokens-propagation :as cltp]
    [app.common.schema :as sm]
    [app.common.schema.desc-js-like :as-alias smdj]
    [app.common.time :as ct]
@@ -44,6 +45,7 @@
    [app.rpc.helpers :as rph]
    [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
+   [app.util.blob :as blob]
    [app.util.events :as events]
    [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
@@ -256,12 +258,15 @@
                         (feat.fdata/decode-file-data cfg))]
       (select-keys fragment (sm/keys schema:file-fragment)))))
 
-(defn- check-fragment-scope!
+(defn- check-fragment-scope
   "Checks that the fragment is reachable from the pages authorized by
-  the share-link. Raises a :not-found exception if the fragment is not reachable."
+  the share-link. Raises a :not-found exception if the fragment is not reachable.
+  Only the fragments of the link's pages are authorized: root-level pointers
+  (such as the file's components) never pass."
   [cfg file-id fragment-id pages]
   (let [fdata (-> (bfc/get-file cfg file-id :read-only? true)
                   (get :data)
+                  (select-keys [:pages-index])
                   (update :pages-index select-keys pages))]
     (when-not (contains? (feat.fdata/get-used-pointer-ids fdata) fragment-id)
       (ex/raise :type :not-found
@@ -279,9 +284,49 @@
                  (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)]
                    (check-read-permissions! perms)
                    (when (= :share-link (:type perms))
-                     (check-fragment-scope! cfg file-id fragment-id (:pages perms)))
+                     (check-fragment-scope cfg file-id fragment-id (:pages perms)))
                    (-> (get-file-fragment cfg file-id fragment-id)
                        (rph/with-http-cache long-cache-duration))))))
+
+;; --- COMMAND QUERY: get-file-changes
+
+(def ^:private max-file-changes
+  "Changes a session gets back at most; with more it loads the file again."
+  200)
+
+(def ^:private sql:get-file-changes
+  "select revn, session_id, profile_id, changes
+     from file_change
+    where file_id = ?
+      and revn > ?
+      and changes is not null
+    order by revn asc")
+
+(def ^:private schema:get-file-changes
+  [:map {:title "get-file-changes"}
+   [:file-id ::sm/uuid]
+   [:revn {:min 0} ::sm/int]])
+
+(sv/defmethod ::get-file-changes
+  "The changes saved in the file after `revn`, for a session that missed
+  their notifications (a lost connection, a frozen tab). `:complete` is
+  false when they are too many or some aren't kept any more: the session
+  has to load the file again."
+  {::doc/added "2.14"
+   ::sm/params schema:get-file-changes}
+  [cfg {:keys [::rpc/profile-id file-id revn]}]
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (check-read-permissions! conn profile-id file-id)
+                 (let [file   (db/get conn :file {:id file-id} {::db/columns [:revn :vern]})
+                       missed (- (:revn file) revn)
+                       rows   (when (<= 0 missed max-file-changes)
+                                (db/exec! conn [sql:get-file-changes file-id revn]))]
+                   {:revn (:revn file)
+                    :vern (:vern file)
+                    ;; Every revision up to the last one of the file
+                    :complete (= (range (inc revn) (inc (:revn file)))
+                                 (distinct (map :revn rows)))
+                    :changes (mapv #(update % :changes blob/decode) rows)}))))
 
 ;; --- COMMAND QUERY: get-project-files
 
@@ -462,9 +507,22 @@
                 :code :object-not-found
                 :hint "object not found"))
 
-    (cond-> (prune-thumbnails page)
-      (some? object-id)
-      (prune-objects object-id))))
+    (let [page       (bfc/assoc-page-tokens cfg (:data file) page)
+          resolved   (:tokens-resolved page)
+          object-ids (cond (uuid? object-id) [object-id]
+                           (some? object-id) (vec object-id))
+          out-of-date (and (some? resolved)
+                           (cltp/page-out-of-date? page
+                                                   (cltp/values->resolved-tokens resolved)
+                                                   :ids object-ids))]
+      (cond-> (prune-thumbnails page)
+        ;; An out of date page goes whole: the readers set it and then
+        ;; keep the objects
+        (and (some? object-id) (not out-of-date))
+        (prune-objects object-id)
+
+        out-of-date
+        (assoc :tokens-out-of-date true)))))
 
 (def schema:get-page
   [:map {:title "get-page"}
@@ -636,11 +694,14 @@
         (fn [{:keys [id library-file-ids]}]
           ;; One shared file that fails to load (for example, a migration
           ;; error on old data) must not break the whole list; skip it
-          ;; and report it with its id.
+          ;; and report it with its id. Old data can also fail with a JVM
+          ;; Error (an assert or a deep recursion), so catch Throwable.
           (try
             (let [file (get-file-with-summary cfg id)]
               (assoc file :library-file-ids (db/decode-pgarray library-file-ids #{})))
-            (catch Exception cause
+            (catch Throwable cause
+              (when (instance? InterruptedException cause)
+                (.interrupt (Thread/currentThread)))
               (l/error :hint "unable to load shared file"
                        :file-id (str id)
                        :team-id (str team-id)
@@ -1067,7 +1128,10 @@
                         :modified-at (ct/now)
                         :has-media-trimmed false))))
 
-(defn- get-referenced-files
+(defn get-referenced-files
+  "Ids of the live files using the given file as a library, oldest
+  first. Public so the delete cascade can capture the dependents
+  before removing the relations."
   [cfg library-id]
   (->> (db/exec! cfg [sql:get-referenced-files library-id])
        (into [] bfc/xf-map-id)))
@@ -1181,23 +1245,17 @@
         file  (db/update! conn :file
                           {:deleted-at (ct/in-future delay)}
                           {:id file-id}
-                          {::db/return-keys [:id :name :is-shared :deleted-at
-                                             :project-id :created-at :modified-at]})
-        ;; Files using the library, captured before their relations are removed
-        file-ids (when (:is-shared file)
-                   (get-referenced-files conn file-id))]
-
-    ;; Remove all possible relations for that file
-    (db/delete! conn :file-library-rel
-                {:library-file-id file-id})
-
+                          {::db/return-keys [:name :deleted-at
+                                             :project-id :created-at :modified-at]})]
+    ;; Only the mark happens here, so the file disappears at once. The
+    ;; cascade job captures the files using this one as a library,
+    ;; removes the relations and absorbs them: the relations must still
+    ;; exist when the job runs.
     (jobs/submit cfg
                  {::jobs/name :delete-object
-                  ::jobs/params (cond-> {:object :file
-                                         :deleted-at (:deleted-at file)
-                                         :id file-id}
-                                  (some? file-ids)
-                                  (assoc :file-ids file-ids))})
+                  ::jobs/params {:object :file
+                                 :deleted-at (:deleted-at file)
+                                 :id file-id}})
     file))
 
 (def ^:private

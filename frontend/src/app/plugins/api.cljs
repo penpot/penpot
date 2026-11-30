@@ -26,8 +26,8 @@
    [app.main.data.workspace.colors :as dwc]
    [app.main.data.workspace.groups :as dwg]
    [app.main.data.workspace.media :as dwm]
-   [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.selection :as dws]
+   [app.main.data.workspace.tokens.correction :as-alias dwtc]
    [app.main.data.workspace.variants :as dwv]
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
@@ -43,6 +43,7 @@
    [app.plugins.history :as history]
    [app.plugins.library :as library]
    [app.plugins.local-storage :as local-storage]
+   [app.plugins.location :as location]
    [app.plugins.management :as management]
    [app.plugins.page :as page]
    [app.plugins.parser :as parser]
@@ -113,6 +114,9 @@
     :theme
     {:this true
      :get #(.getTheme ^js %)}
+
+    :location
+    {:get (fn [] (clj->js (location/location @st/state)))}
 
     :localStorage
     {:this true
@@ -647,8 +651,9 @@
           (js/Promise.
            (fn [resolve _]
              (->> st/stream
-                  (rx/filter (ptk/type? ::dwpg/initialized))
-                  (rx/filter #(= (deref %) id))
+                  ;; Resolve once the page holds the values of its tokens
+                  (rx/filter (ptk/type? ::dwtc/tokens-ready))
+                  (rx/filter #(= (:page-id (deref %)) id))
                   (rx/take 1)
                   (rx/subs! #(resolve nil)))
              (st/emit! (dcm/go-to-workspace :page-id id)))))))

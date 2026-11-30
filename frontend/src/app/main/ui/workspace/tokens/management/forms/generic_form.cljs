@@ -19,7 +19,6 @@
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.errors :as wte]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
-   [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.tokens.remapping :as remap]
    [app.main.refs :as refs]
    [app.main.store :as st]
@@ -119,12 +118,18 @@
 
         ;; A map name-> token with resolved-values, resolved with style dictionary
         resolved-active-tokens
-        (sd/use-resolved-tokens* tokens-tree)
+        (sd/use-resolved-tokens* (when-not tokenscript? tokens-tree))
+
+        tokens-lib (mf/deref refs/tokens-lib)
 
         ;; A map name-> token with resolved-values, resolved with tokescript
+        ;; from the library's sets unmerged
         tokenscript-resolved-active-tokens
-        (mf/with-memo [tokens-tree tokenscript?]
-          (when tokenscript? (ts/resolve-tokens tokens-tree)))
+        (mf/with-memo [tokens-lib tokenscript?]
+          (when tokenscript?
+            (if tokens-lib
+              (ts/resolve-sets (cfo/get-token-sets-for-edit tokens-lib nil))
+              {})))
 
         ;; A map which keys are token types and values are vectors of tokens of that type, with resolved values.
         active-tokens-by-type
@@ -210,7 +215,6 @@
                                 :value (:value valid-token)
                                 :description description})
             (remap/remap-tokens old-name new-name)
-            (dwtp/propagate-workspace-tokens)
             (modal/hide!))))
 
         on-rename-token
@@ -271,7 +275,6 @@
                                                     :value (:value valid-token)
                                                     :description description}))
                               (dwtl/open-token-type (:type token))
-                              (dwtp/propagate-workspace-tokens)
                               (when is-create
                                 (scroll-token-type-section-on-create (:id new-token)))
                               (modal/hide!)))))))
