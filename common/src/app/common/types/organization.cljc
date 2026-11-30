@@ -74,7 +74,17 @@
    [:provider {:optional true} [:maybe :string]]
    [:client-id {:optional true} [:maybe :string]]
    [:client-secret {:optional true} [:maybe :string]]
-   [:issuer {:optional true} [:maybe :string]]])
+   [:issuer {:optional true} [:maybe :string]]
+   ;; True when the profile sent in the request is on the organization's SSO
+   ;; exceptions list, and so reaches its teams and files without SSO.
+   [:exempt {:optional true} [:maybe :boolean]]])
+
+(def schema:nitrate-sso-exceptions
+  "People on an organization's SSO exceptions list: members by profile id
+  and pending invitees by email."
+  [:map {:title "NitrateOrganizationSsoExceptions"}
+   [:profile-ids [:vector ::sm/uuid]]
+   [:emails [:vector ::sm/email]]])
 
 
 ;; --- Organization permission rules ---

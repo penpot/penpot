@@ -19,7 +19,7 @@
    [app.db :as db]
    [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
-   [app.rpc :as-alias rpc]
+   [app.rpc :as rpc]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
@@ -377,6 +377,10 @@
                    :organization-id id
                    :user-who-delete-member user-who-delete-member
                    :deleted-by-role deleted-by-role})
+
+    ;; Leaving takes the profile off the organization's SSO exceptions list,
+    ;; so a cached pass must not outlive it if the profile is invited back.
+    (rpc/invalidate-organization-sso-cache-for-profile id profile-id)
 
     nil))
 
@@ -788,7 +792,7 @@
         ;; not belong to.
         {:authorized true :reason :no-organization-access}
         (let [request                  (rph/get-request params)
-              {:keys [authorized sso]} (nitrate/sso-session-authorized? cfg organization-id team-id request)]
+              {:keys [authorized sso]} (nitrate/sso-session-authorized? cfg organization-id team-id profile-id request)]
           (if authorized
             {:authorized true :reason :sso-satisfied}
             (if (oidc/organization-sso-discovery-uri sso)

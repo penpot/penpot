@@ -1387,6 +1387,39 @@ RETURNING id, deleted_at;")
   (notifications/notify-organization-member-role-change cfg organization-id profile-id role)
   nil)
 
+;; ---- API: notify-organization-sso-exception-removed
+
+(def ^:private schema:notify-organization-sso-exception-removed
+  [:and
+   [:map
+    [:organization-id ::sm/uuid]
+    [:profile-id {:optional true} [:maybe ::sm/uuid]]
+    [:email {:optional true} [:maybe ::sm/email]]]
+   [:fn {:error/message "one of :profile-id or :email is required"}
+    (fn [{:keys [profile-id email]}]
+      (or (some? profile-id) (some? email)))]])
+
+(sv/defmethod ::notify-organization-sso-exception-removed
+  "Nitrate notifies that a person left an organization's SSO exceptions list.
+  A member's cached SSO authorization is dropped, so their next request in the
+  organization's teams and files goes through SSO. While SSO is active, the
+  person gets the email saying the organization uses SSO. A member is sent
+  by `profile-id`, with `email` optional; a pending invitee, who has no
+  session yet, by `email` alone."
+  {::doc/added "3.0"
+   ::rpc/allowed-shared-keys allowed-shared-key-ids
+   ::sm/params schema:notify-organization-sso-exception-removed
+   ::rpc/auth false}
+  [cfg {:keys [organization-id profile-id email]}]
+  (when profile-id
+    (rpc/invalidate-organization-sso-cache-for-profile organization-id profile-id))
+  (when-let [email (or email
+                       (when profile-id
+                         (:email (db/get-by-id cfg :profile profile-id {:columns [:id :email :deleted-at]
+                                                                        ::db/check-deleted false}))))]
+    (neh/send-organization-setup-sso-email-to-person cfg organization-id email))
+  nil)
+
 ;; ---- API: send-organization-setup-sso-emails-for-team
 
 (def ^:private schema:send-organization-setup-sso-emails-for-team

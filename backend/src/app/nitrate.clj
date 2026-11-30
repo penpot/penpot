@@ -16,7 +16,7 @@
    [app.common.schema.generators :as sg]
    [app.common.time :as ct]
    [app.common.types.organization :as cto
-    :refer [schema:nitrate-sso]]
+    :refer [schema:nitrate-sso schema:nitrate-sso-exceptions]]
    [app.config :as cf]
    [app.http.client :as http]
    [app.http.session :as session]
@@ -494,6 +494,17 @@
                       schema:nitrate-sso
                       params))
 
+(defn- get-organization-sso-exceptions-api
+  "Fetches the people on an organization's SSO exceptions list from Nitrate."
+  [cfg {:keys [organization-id] :as params}]
+  (request-to-nitrate cfg :post
+                      (generate-nitrate-uri
+                       "api/organizations/"
+                       (str organization-id "/")
+                       "sso-exceptions")
+                      schema:nitrate-sso-exceptions
+                      params))
+
 (defn- get-organization-members-api
   [cfg {:keys [organization-id] :as params}]
   (request-to-nitrate cfg :get
@@ -566,6 +577,7 @@
      :get-organization-permissions        (partial get-organization-permissions-api cfg)
      :get-organization-sso-by-team        (partial get-organization-sso-by-team-api cfg)
      :get-organization-sso                (partial get-organization-sso-api cfg)
+     :get-organization-sso-exceptions     (partial get-organization-sso-exceptions-api cfg)
      :delete-team                         (partial delete-team-api cfg)
      :remove-team-from-organization       (partial remove-team-from-organization-api cfg)
      :get-subscription                    (partial get-subscription-api cfg)
@@ -624,24 +636,33 @@
 (defn sso-session-authorized?
   "Fetches the organization-SSO config for the given organization or team and checks
   whether the HTTP request has a valid session entry for it. Returns a map
-  with :authorized and :sso keys."
-  [cfg organization-id team-id request]
-  (let [session (session/get-session request)
-        sso     (if organization-id
-                  (call cfg :get-organization-sso {:organization-id organization-id})
-                  (call cfg :get-organization-sso-by-team {:team-id team-id}))]
-    (if-not (:active sso)
+  with :authorized and :sso keys, plus :exception true when only the
+  organization's SSO exceptions list authorized the request.
+
+  `profile-id` is the authenticated profile, whether a session or an access
+  token authenticated the request. It goes with the lookup, so Nitrate can
+  report it as exempt when it is on the organization's SSO exceptions list. An
+  exempt profile is authorized without an SSO session entry."
+  [cfg organization-id team-id profile-id request]
+  (let [session     (session/get-session request)
+        sso         (if organization-id
+                      (call cfg :get-organization-sso {:organization-id organization-id
+                                                       ::rpc/profile-id profile-id})
+                      (call cfg :get-organization-sso-by-team {:team-id team-id
+                                                               ::rpc/profile-id profile-id}))
+        sso-session (when-not (str/blank? (:issuer sso))
+                      (let [exp (get-in session [:props :sso (:organization-id sso)])]
+                        (and (ct/inst? exp)
+                             (ct/is-after? exp (ct/now)))))]
+    (cond
+      (or (not (:active sso)) sso-session)
       {:authorized true :sso sso}
-      (if-not (str/blank? (:issuer sso))
-        (let [props           (:props session)
-              sso-map         (get props :sso {})
-              organization-id (:organization-id sso)
-              exp             (get sso-map organization-id)
-              now             (ct/now)
-              authorized      (and (ct/inst? exp)
-                                   (ct/is-after? exp now))]
-          {:authorized authorized :sso sso})
-        {:authorized false :sso sso}))))
+
+      (true? (:exempt sso))
+      {:authorized true :sso sso :exception true}
+
+      :else
+      {:authorized false :sso sso})))
 
 (defn add-nitrate-licence-to-profile
   "Enriches a profile map with subscription information from Nitrate.
