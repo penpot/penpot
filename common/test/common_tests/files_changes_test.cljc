@@ -1301,3 +1301,134 @@
                 :operations [{:type :set :attr :name :val "renamed"}]}
                {:type :set-plugin-data :object-type :shape :object-id (ids :rect-a)
                 :page-id page-id :namespace "ns" :key "k" :value "v"}])))))
+
+;; --- Token values
+
+(defn- make-token-values-data
+  "File data with the frame `frame-id` and the rect `rect-id` in it on the
+  root of `page-id`, the rect merged with `attrs`."
+  [page-id frame-id rect-id attrs]
+  (-> (make-file-data (uuid/custom 2 2) page-id)
+      (update-in [:pages-index page-id :objects]
+                 #(-> %
+                      (assoc-in [uuid/zero :shapes] [frame-id rect-id])
+                      (assoc frame-id (cts/setup-shape
+                                       {:id frame-id
+                                        :parent-id uuid/zero
+                                        :frame-id uuid/zero
+                                        :name "Frame"
+                                        :type :frame}))
+                      (assoc rect-id (-> (cts/setup-shape
+                                          {:id rect-id
+                                           :parent-id uuid/zero
+                                           :frame-id uuid/zero
+                                           :name "Rect"
+                                           :type :rect})
+                                         (merge attrs)))))))
+
+(def ^:private token-values-attrs
+  {:applied-tokens {:fill "color.brand"}
+   :token-values {:fill "#ff0000"}})
+
+(defn- get-token-values
+  [data page-id id]
+  (get-in data [:pages-index page-id :objects id :token-values] ::missing))
+
+(t/deftest set-token-values-operation
+  (let [page-id (uuid/custom 1 1)
+        rect-id (uuid/custom 3 2)
+        data    (make-token-values-data page-id (uuid/custom 3 1) rect-id {})
+        set-op  (fn [values]
+                  {:type :mod-obj
+                   :page-id page-id
+                   :id rect-id
+                   :operations [{:type :set-token-values :values values}]})]
+
+    (t/testing "validates"
+      (t/is (ch/valid-change? (set-op {:fill "#ff0000" :r1 nil})))
+      (t/is (not (ch/valid-change? (set-op {"fill" "#ff0000"})))))
+
+    (t/testing "sets the values of a shape without them"
+      (let [res (ch/process-changes data [(set-op {:fill "#ff0000" :r1 4})])]
+        (t/is (= {:fill "#ff0000" :r1 4} (get-token-values res page-id rect-id)))))
+
+    (t/testing "removes the values set to nil"
+      (let [res (ch/process-changes data [(set-op {:fill "#ff0000" :r1 4})
+                                          (set-op {:r1 nil :opacity 0.5})])]
+        (t/is (= {:fill "#ff0000" :opacity 0.5} (get-token-values res page-id rect-id)))))))
+
+(t/deftest writes-mark-token-values-stale
+  (let [page-id  (uuid/custom 1 1)
+        frame-id (uuid/custom 3 1)
+        rect-id  (uuid/custom 3 2)
+        data     (make-token-values-data page-id frame-id rect-id token-values-attrs)
+        mod-obj  (fn [& operations]
+                   {:type :mod-obj :page-id page-id :id rect-id :operations (vec operations)})
+        process  #(get-token-values (ch/process-changes data [%]) page-id rect-id)
+        fills    [{:fill-color "#0000ff" :fill-opacity 1}]]
+
+    (t/testing "a write to an attribute that a token may set"
+      (t/is (= {} (process (mod-obj {:type :set :attr :fills :val fills}))))
+      (t/is (= {} (process (mod-obj {:type :assign :value {:fills fills}})))))
+
+    (t/testing "writes that keep the values"
+      (t/is (= {:fill "#ff0000"}
+               (process (mod-obj {:type :set :attr :name :val "Renamed"}))))
+      (t/is (= {:fill "#ff0000"}
+               (process (mod-obj {:type :set :attr :position-data :val nil}))))
+      (t/is (= {:fill "#ff0000"}
+               (process (mod-obj {:type :set
+                                  :attr :applied-tokens
+                                  :val {:fill "color.other"}}))))
+      (t/is (= {:fill "#ff0000"}
+               (process (mod-obj {:type :set-touched :touched nil})))))
+
+    (t/testing "a write to an attribute that no token sets"
+      ;; Marking it costs one recompute on the editors that keep the values
+      (t/is (= {} (process (mod-obj {:type :set :attr :hidden :val true})))))
+
+    (t/testing "a move to another parent"
+      (t/is (= {} (process {:type :mov-objects
+                            :page-id page-id
+                            :parent-id frame-id
+                            :shapes [rect-id]}))))
+
+    (t/testing "a move in the same parent"
+      (t/is (= {:fill "#ff0000"}
+               (process {:type :mov-objects
+                         :page-id page-id
+                         :parent-id uuid/zero
+                         :index 0
+                         :shapes [rect-id]}))))
+
+    (t/testing "an added shape"
+      (let [id  (uuid/custom 3 3)
+            obj (-> (get-in data [:pages-index page-id :objects rect-id])
+                    (assoc :id id))
+            res (ch/process-changes data [{:type :add-obj
+                                           :page-id page-id
+                                           :id id
+                                           :parent-id uuid/zero
+                                           :frame-id uuid/zero
+                                           :obj obj}])]
+        (t/is (= {} (get-token-values res page-id id)))))))
+
+(t/deftest writes-keep-shapes-without-token-values
+  (let [page-id  (uuid/custom 1 1)
+        frame-id (uuid/custom 3 1)
+        rect-id  (uuid/custom 3 2)
+        data     (make-token-values-data page-id frame-id rect-id
+                                         {:applied-tokens {:fill "color.brand"}})
+        res      (ch/process-changes
+                  data
+                  [{:type :mod-obj
+                    :page-id page-id
+                    :id rect-id
+                    :operations [{:type :set
+                                  :attr :fills
+                                  :val [{:fill-color "#0000ff" :fill-opacity 1}]}]}
+                   {:type :mov-objects
+                    :page-id page-id
+                    :parent-id frame-id
+                    :shapes [rect-id]}])]
+    (t/is (= ::missing (get-token-values res page-id rect-id)))))

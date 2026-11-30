@@ -55,7 +55,10 @@
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
-    "variants/v1"})
+    "variants/v1"
+    ;; Enabled by a flag on newer versions. Known here so files that a
+    ;; newer version has opened keep opening on a shared database.
+    "token-values/v1"})
 
 ;; A set of features enabled by default
 (def default-features
@@ -105,7 +108,8 @@
         "fdata/shape-data-type"
         "fdata/path-data"
         "tokens/numeric-input"
-        "variants/v1"}
+        "variants/v1"
+        "token-values/v1"}
       (into frontend-only-features)
       (into backend-only-features)))
 
