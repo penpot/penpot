@@ -1,0 +1,43 @@
+name: 'Features Compatibility Check'
+
+# develop and staging can share a database. A file feature that develop
+# enables and staging does not know makes staging refuse files, so a PR
+# to develop that changes the features must keep them compatible with
+# staging. See scripts/check-features-compat.
+on:
+  pull_request:
+    branches:
+      - develop
+    paths:
+      - 'common/src/app/common/features.cljc'
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+
+jobs:
+  check-features-compat:
+    if: ${{ !github.event.pull_request.draft }}
+    name: Check Features Compatibility
+    runs-on: ubuntu-latest
+    steps:
+      # Check out the base ref, so the script below is always the trusted
+      # version: the PR files are only read, never executed.
+      - name: Checkout trusted code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - name: Fetch staging and the PR head
+        run: |
+          git fetch --no-tags --depth 1 origin staging:refs/remotes/origin/staging
+          git fetch --no-tags --depth 1 origin "pull/${{ github.event.pull_request.number }}/head:pr-head"
+
+      - name: Run scripts/check-features-compat
+        run: ./scripts/check-features-compat --base origin/staging --head pr-head

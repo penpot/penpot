@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""
+Check that the features of develop stay compatible with staging.
+
+develop and staging can share a database. When develop enables a file
+feature that staging does not know, it writes that feature on the files
+it opens and on their team, and staging then refuses to open them:
+
+  - "file feature 'X' not enabled" when staging does not support X;
+  - "enabled feature 'X' not present in file (missing migration)" when
+    the team has X, the file does not, and staging does not know that X
+    needs no migration.
+
+This script compares common/src/app/common/features.cljc on two
+versions and fails when the newer one (head) could break the older one
+(base):
+
+  1. Every feature that head supports must be supported by base.
+  2. Every feature that head can enable (by default or through a flag)
+     must be enabled by default on base, or need no migration on base.
+
+Fix a failure by adding the feature on the base branch first (to
+supported-features and, if it needs no migration, to
+no-migration-features), then merging the change on head.
+
+Usage:
+  ./scripts/check-features-compat
+  ./scripts/check-features-compat --base origin/staging --head HEAD
+  ./scripts/check-features-compat --base-file old.cljc --head-file new.cljc
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+
+FEATURES_PATH = "common/src/app/common/features.cljc"
+
+STRING_PATTERN = re.compile(r'"([^"]+)"')
+
+
+def find_set(source, name):
+    """Return the strings of the first set literal after `(def name`."""
+    match = re.search(r"\(def\s+" + re.escape(name) + r"\b", source)
+    if not match:
+        raise ValueError(f"cannot find (def {name} ...) in {FEATURES_PATH}")
+    start = source.find("#{", match.end())
+    end = source.find("}", start)
+    if start < 0 or end < 0:
+        raise ValueError(f"cannot find the set literal of {name}")
+    return set(STRING_PATTERN.findall(source[start:end]))
+
+
+def find_flag_features(source):
+    """Return the features that `flag->feature` maps flags to."""
+    match = re.search(r"\(defn-?\s+flag->feature\b", source)
+    if not match:
+        raise ValueError(f"cannot find flag->feature in {FEATURES_PATH}")
+    end = source.find("\n(def", match.end())
+    body = source[match.end():end if end >= 0 else len(source)]
+    return set(re.findall(r':feature-[\w-]+\s+"([^"]+)"', body))
+
+
+def parse_features(source):
+    """Extract the feature sets that matter for compatibility."""
+    frontend_only = find_set(source, "frontend-only-features")
+    backend_only = find_set(source, "backend-only-features")
+    no_migration = find_set(source, "no-migration-features")
+    return {
+        "supported": find_set(source, "supported-features"),
+        "default": find_set(source, "default-features"),
+        "flags": find_flag_features(source),
+        "no-migration": no_migration | frontend_only | backend_only,
+    }
+
+
+def check(base, head):
+    """Return a list of error messages, empty when head is compatible."""
+    errors = []
+
+    for feature in sorted(head["supported"] - base["supported"]):
+        errors.append(
+            f"'{feature}' is supported on head but unknown on base: base "
+            f"refuses the files that head marks with it. Add it to "
+            f"supported-features on base first."
+        )
+
+    can_enable = head["default"] | head["flags"]
+    for feature in sorted(can_enable - base["default"] - base["no-migration"]):
+        if feature not in base["supported"]:
+            continue  # already reported above
+        errors.append(
+            f"'{feature}' can be enabled on head, but base neither enables "
+            f"it by default nor lists it in no-migration-features: once a "
+            f"team gets it, base asks for a migration on the team's other "
+            f"files. Add it to no-migration-features on base first, if it "
+            f"needs no migration."
+        )
+
+    return errors
+
+
+def read_ref(ref):
+    result = subprocess.run(
+        ["git", "show", f"{ref}:{FEATURES_PATH}"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"cannot read {FEATURES_PATH} at {ref}: "
+                         f"{result.stderr.strip()}")
+    return result.stdout
+
+
+def read_file(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except OSError as cause:
+        raise ValueError(f"cannot read {path}: {cause.strerror}") from cause
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Check that develop features stay compatible with staging.")
+    base = parser.add_mutually_exclusive_group()
+    base.add_argument("--base", default="origin/staging",
+                      help="git ref of the older version (default: origin/staging)")
+    base.add_argument("--base-file", help="features.cljc of the older version")
+    head = parser.add_mutually_exclusive_group()
+    head.add_argument("--head", help="git ref of the newer version")
+    head.add_argument("--head-file", default=FEATURES_PATH,
+                      help=f"features.cljc of the newer version (default: {FEATURES_PATH})")
+    args = parser.parse_args(argv)
+
+    try:
+        base_source = read_file(args.base_file) if args.base_file else read_ref(args.base)
+        head_source = read_ref(args.head) if args.head else read_file(args.head_file)
+        errors = check(parse_features(base_source), parse_features(head_source))
+    except ValueError as cause:
+        print(f"error: {cause}", file=sys.stderr)
+        return 2
+
+    if errors:
+        for error in errors:
+            print(f"[✗] {error}")
+        return 1
+
+    print("[✓] head features are compatible with base")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
