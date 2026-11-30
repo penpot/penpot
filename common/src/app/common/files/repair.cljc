@@ -628,6 +628,87 @@
         (pcb/with-library-data file-data)
         (pcb/update-component (:id component) repair-component))))
 
+(defn- find-claiming-main
+  "Return `[page main]` for a shape, on any page of the file, that is a main
+  of `component`; nil if there is none."
+  [file-data component]
+  (some (fn [page]
+          (when-let [main (d/seek #(and (ctk/main-instance? %)
+                                        (= (:component-id %) (:id component))
+                                        (= (:component-file %) (:id file-data)))
+                                  (ctn/shapes-seq page))]
+            [page main]))
+        (ctpl/pages-seq file-data)))
+
+(defn- detach-copies
+  "Return `changes` with every copy of `component` detached on every page of
+  the file, so none points to the removed component.
+
+  A copy nested in a copy of another component links to the main of that
+  other component, which still exists: it only loses its head, and keeps its
+  `:shape-ref`s. Any other copy links to the missing main, so it becomes plain
+  shapes with all its subtree. The copies of other components nested in it
+  lose their links too: they point to shapes of the missing main, so there is
+  nothing to advance them to."
+  [changes file-data component]
+  (reduce
+   (fn [changes page]
+     (let [objects    (:objects page)
+           heads      (filter #(ctk/instance-of? % (:id file-data) (:id component))
+                              (ctn/shapes-seq page))
+           in-copy?   (fn [head]
+                        (let [parent-head (ctn/get-head-shape objects (get objects (:parent-id head)))]
+                          (and (ctk/subinstance-head? head)
+                               (nil? (ctk/get-swap-slot head))
+                               (some? parent-head)
+                               (not (ctk/main-instance? parent-head)))))
+           nested-ids (into [] (comp (filter in-copy?) (map :id)) heads)
+           flat-ids   (into [] (comp (remove in-copy?)
+                                     (mapcat #(cfh/get-children-ids-with-self objects (:id %))))
+                            heads)]
+       (if (empty? heads)
+         changes
+         (let [detach (-> (pcb/empty-changes nil (:id page))
+                          (pcb/with-file-data file-data)
+                          (pcb/update-shapes nested-ids ctk/unhead-shape)
+                          (pcb/update-shapes flat-ids ctk/detach-shape))]
+           (-> changes
+               (update :redo-changes into (:redo-changes detach))
+               (update :undo-changes #(concat (:undo-changes detach) %)))))))
+   changes
+   (ctpl/pages-seq file-data)))
+
+(defmethod repair-error :component-main-not-found
+  [_ {component :shape} file-data _]   ; in this error the :shape argument is the component
+  ;; An earlier repair of the same pass may have fixed the component, so read
+  ;; it again from the current data.
+  (let [component  (ctkl/get-component file-data (:id component))
+        fixed?     (or (nil? component)
+                       (some? (ctf/get-component-root file-data component)))
+        [page main] (when-not fixed?
+                      (find-claiming-main file-data component))]
+
+    (log/debug :hint "repairing component :component-main-not-found" :id (:id component) :name (:name component))
+    (cond
+      fixed?
+      (pcb/empty-changes nil)
+
+      (some? main)
+      (do
+        (log/debug :hint "  -> relink main" :main-instance-id (:id main) :main-instance-page (:id page))
+        (-> (pcb/empty-changes nil)
+            (pcb/with-library-data file-data)
+            (pcb/update-component (:id component)
+                                  #(assoc % :main-instance-id (:id main) :main-instance-page (:id page)))))
+
+      :else
+      (do
+        (log/debug :hint "  -> remove component without main")
+        (-> (detach-copies (pcb/empty-changes nil) file-data component)
+            (update :redo-changes conj {:type :del-component
+                                        :id (:id component)
+                                        :skip-undelete? true}))))))
+
 (defmethod repair-error :invalid-text-touched
   [_ {:keys [shape page-id] :as error} file-data _]
   (let [repair-shape
