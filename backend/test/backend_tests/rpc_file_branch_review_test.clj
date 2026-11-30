@@ -499,11 +499,24 @@
           branch (create-branch* author file "apply-me")
           _      (add-color* author (:branch-file-id branch) "Brand")
           pr     (:result (create-review* author (:id branch) {}))
-          out    (th/command! {::th/type :apply-file-branch
-                               ::rpc/profile-id (:id author)
-                               :branch-id (:id branch)})]
+          seen   (atom [])
+          out    (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                           (swap! seen conj {:topic topic :message message}))]
+                   (th/command! {::th/type :apply-file-branch
+                                 ::rpc/profile-id (:id author)
+                                 :branch-id (:id branch)}))]
       (t/is (nil? (:error out)))
       (t/is (= :applied (-> out :result :status)))
+
+      (t/testing "sessions on the branch hear that the review closed"
+        ;; the branch revn did not move, so this is the only message on
+        ;; the branch's topic
+        (t/is (= [{:topic (:branch-file-id branch)
+                   :message {:type :branch-review-closed
+                             :file-id (:branch-file-id branch)
+                             :review-id (:id pr)
+                             :profile-id (:id author)}}]
+                 (filterv #(= (:branch-file-id branch) (:topic %)) @seen))))
 
       (t/testing "the review ends as merged"
         (let [[row] (th/db-query :file-branch-review {:id (:id pr)})]

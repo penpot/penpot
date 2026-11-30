@@ -736,28 +736,6 @@
               (t/is (= :merged (-> out :result :status))))
             (t/is (landed? (source-data)))))))))
 
-(t/deftest merge-reports-file-level-conflicts
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [profile (th/create-profile* 1 {:is-active true})
-          file    (th/create-file* 1 {:profile-id (:id profile)
-                                      :project-id (:default-project-id profile)})
-          create  (:result (th/command! {::th/type :create-file-branch
-                                         ::rpc/profile-id (:id profile)
-                                         :file-id (:id file)
-                                         :name "b"}))]
-      (apply-change* profile (:branch-file-id create) file-plugin-change)
-      (apply-change* profile (:branch-file-id create) base-font-size-change)
-      (apply-change* profile (:id file) (assoc file-plugin-change :value "source"))
-      (apply-change* profile (:id file) (assoc base-font-size-change :base-font-size "18px"))
-      (let [info (:result (th/command! {::th/type :get-file-branch-info
-                                        ::rpc/profile-id (:id profile)
-                                        :file-id (:branch-file-id create)}))]
-        (t/is (= 2 (:conflicts info))))
-      (let [out (th/command! {::th/type :merge-file-branch
-                              ::rpc/profile-id (:id profile)
-                              :branch-id (:id create)})]
-        (t/is (= :conflicts (-> out :result :status)))))))
-
 (t/deftest merge-deletes-branch-by-default-and-releases-base
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
@@ -920,64 +898,6 @@
         (t/is (some? error))
         (t/is (= :file-modified (-> error ex-data :code)))))))
 
-(t/deftest merge-refuses-typo-in-resolution-values
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [profile (th/create-profile* 1 {:is-active true})
-          proj-id (:default-project-id profile)
-          file    (th/create-file* 1 {:profile-id (:id profile)
-                                      :project-id proj-id})
-          cid     (uuid/random)]
-
-      ;; color exists on the source before branching (base = red)
-      (apply-change* profile (:id file)
-                     {:type :add-color :color {:id cid :name "Brand" :color "#ff0000" :opacity 1}})
-
-      (let [create (:result (th/command! {::th/type :create-file-branch
-                                          ::rpc/profile-id (:id profile)
-                                          :file-id (:id file)
-                                          :name "typo"}))
-            branch-id      (:id create)
-            branch-file-id (:branch-file-id create)]
-
-        ;; the source edits the color -> green; branch edits it -> blue (conflict)
-        (apply-change* profile (:id file)
-                       {:type :mod-color :color {:id cid :name "Brand" :color "#00ff00" :opacity 1}})
-        (apply-change* profile branch-file-id
-                       {:type :mod-color :color {:id cid :name "Brand" :color "#0000ff" :opacity 1}})
-
-        (t/testing "a typo in a whole-entity resolution value is refused"
-          (let [out   (th/command! {::th/type :merge-file-branch
-                                    ::rpc/profile-id (:id profile)
-                                    :branch-id branch-id
-                                    :resolutions {cid :brnach}})
-                error (:error out)]
-            (t/is (some? error))
-            (t/is (= :validation (:type (ex-data error))))
-            (t/is (= :params-validation (:code (ex-data error))))))
-
-        (t/testing "a typo in a per-attr value is refused, not silently read as the source"
-          (let [out   (th/command! {::th/type :merge-file-branch
-                                    ::rpc/profile-id (:id profile)
-                                    :branch-id branch-id
-                                    :resolutions {cid {:color :brnach}}})
-                error (:error out)]
-            (t/is (some? error))
-            (t/is (= :validation (:type (ex-data error))))
-            ;; nothing was integrated: the branch is still open
-            (t/is (= "open" (:status (first (th/db-query :file-branch {:id branch-id})))))))
-
-        (t/testing "well-typed per-attr values still resolve"
-          (let [out (th/command! {::th/type :merge-file-branch
-                                  ::rpc/profile-id (:id profile)
-                                  :branch-id branch-id
-                                  :resolutions {cid {:color :branch}}})]
-            (t/is (nil? (:error out)))
-            (t/is (= :merged (-> out :result :status))))
-          (let [out (th/command! {::th/type :get-file
-                                  ::rpc/profile-id (:id profile)
-                                  :id (:id file)})]
-            (t/is (= "#0000ff" (get-in out [:result :data :colors cid :color])))))))))
-
 (t/deftest update-refuses-stale-expected-source-revn
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
@@ -1062,25 +982,7 @@
                                    :branch-id branch-id})]
             (t/is (nil? (:error out)))
             (t/is (= :conflicts (-> out :result :status)))
-            (t/is (= revn (-> out :result :source-revn)))))
-
-        (t/testing "a merge that stops on conflicts names the source's revision"
-          (let [revn (source-revn)
-                out  (th/command! {::th/type :merge-file-branch
-                                   ::rpc/profile-id (:id profile)
-                                   :branch-id branch-id})]
-            (t/is (nil? (:error out)))
-            (t/is (= :conflicts (-> out :result :status)))
-            (t/is (= revn (-> out :result :source-revn)))
-
-            (t/testing "and the merge accepts that revision back with resolutions"
-              (let [retry (th/command! {::th/type :merge-file-branch
-                                        ::rpc/profile-id (:id profile)
-                                        :branch-id branch-id
-                                        :resolutions {cid :branch}
-                                        :expected-source-revn (-> out :result :source-revn)})]
-                (t/is (nil? (:error retry)))
-                (t/is (= :merged (-> retry :result :status)))))))))))
+            (t/is (= revn (-> out :result :source-revn)))))))))
 
 (t/deftest revn-gate-survives-update-from-source
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -2679,9 +2581,9 @@
 ;; FIRST `db/xact-lock!` call of the outer command, i.e. before the
 ;; outer one holds any lock.
 ;;
-;; The RPC concurrency limiter caps `:merge-file-branch/global` and
-;; `:update-file-branch-from-source/global` at one permit each, and would
-;; serialize two same-kind commands completely (the nested one could
+;; The RPC concurrency limiter caps `:file-branch-integration/global`, which
+;; merge, apply, and update share, at one permit, and would
+;; serialize two such commands completely (the nested one could
 ;; never run inside the outer one's transaction), hiding the lock-level
 ;; race these tests target; the interleaved tests run with the bulkhead
 ;; transparent.
@@ -3758,6 +3660,58 @@
         (t/is (contains? (colors-of profile (:id file)) branch-color))
         (t/is (empty? (oplog-rows branch-id)))))))
 
+(t/deftest merge-refuses-a-branch-behind-its-source
+  ;; a merge takes no conflict resolutions: like an apply, it needs the
+  ;; branch up to date with the source, with or without a conflict
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file branch]} (setup-branch* "behind")
+          branch-id      (:id branch)
+          branch-file-id (:branch-file-id branch)
+          source-color   (uuid/random)
+          branch-color   (uuid/random)
+          merge*         (fn [] (th/command! {::th/type :merge-file-branch
+                                              ::rpc/profile-id (:id profile)
+                                              :branch-id branch-id}))]
+      (apply-change* profile (:id file) (add-color-change source-color "Main"))
+      (apply-change* profile branch-file-id (add-color-change branch-color "Branch"))
+
+      (t/testing "without a conflict"
+        (let [source-revn (:revn (th/db-get :file {:id (:id file)}))
+              out         (merge*)]
+          (t/is (= :validation (th/ex-type (:error out))))
+          (t/is (= :branch-behind-source (th/ex-code (:error out))))
+          (t/is (= source-revn (:revn (th/db-get :file {:id (:id file)}))))
+          (t/is (not (contains? (colors-of profile (:id file)) branch-color)))
+          (t/is (= "open" (:status (th/db-get :file-branch {:id branch-id}))))))
+
+      (t/testing "with a conflict"
+        (apply-change* profile (:id file)
+                       {:type :mod-color :color {:id source-color :name "Main" :color "#00ff00" :opacity 1}})
+        (t/is (= :updated (-> (th/command! {::th/type :update-file-branch-from-source
+                                            ::rpc/profile-id (:id profile)
+                                            :branch-id branch-id})
+                              :result :status)))
+        (apply-change* profile (:id file)
+                       {:type :mod-color :color {:id source-color :name "Main" :color "#0000ff" :opacity 1}})
+        (apply-change* profile branch-file-id
+                       {:type :mod-color :color {:id source-color :name "Main" :color "#ff0000" :opacity 1}})
+        (t/is (= :branch-behind-source (th/ex-code (:error (merge*))))))
+
+      (t/testing "once updated from the source, the merge goes through"
+        (t/is (= :updated (-> (th/command! {::th/type :update-file-branch-from-source
+                                            ::rpc/profile-id (:id profile)
+                                            :branch-id branch-id
+                                            :resolutions {source-color :branch}})
+                              :result :status)))
+        (let [out (merge*)]
+          (t/is (nil? (:error out)))
+          (t/is (= :merged (-> out :result :status))))
+        (t/is (contains? (colors-of profile (:id file)) branch-color))
+        (t/is (= "#ff0000" (get-in (th/command! {::th/type :get-file
+                                                 ::rpc/profile-id (:id profile)
+                                                 :id (:id file)})
+                                   [:result :data :colors source-color :color])))))))
+
 (t/deftest apply-refusals-write-nothing
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile file branch]} (setup-branch* "refusals")
@@ -3884,6 +3838,165 @@
         (apply-change* profile branch-file-id (add-color-change (uuid/random) "After"))
         (t/is (= :applied (-> (apply-branch* profile branch-id) :result :status)))
         (t/is (= 1 (count (source-rows))))))))
+
+(t/deftest apply-copies-only-the-media-the-source-uses
+  ;; the branch adds two images on two shapes and the apply leaves one
+  ;; shape out: the source gets a copy of the other image only, so its
+  ;; file-gc finds no orphan row, and a later apply of the left-out shape
+  ;; copies its image then
+  (with-redefs [cf/flags (-> cf/flags
+                             (conj :branching)
+                             ;; the media cleaner skips files under retention
+                             (disj :file-change-retention))]
+    (let [{:keys [profile file branch]} (setup-branch* "partial-media")
+          branch-id      (:id branch)
+          branch-file-id (:branch-file-id branch)
+          source-id      (:id file)
+          page-id        (-> (th/command! {::th/type :get-file
+                                           ::rpc/profile-id (:id profile)
+                                           :id source-id})
+                             :result :data :pages first)
+          storage        (-> (:app.storage/storage th/*system*)
+                             (assoc :app.storage/backend :fs))
+          image          (fn [content]
+                           (let [sobj (sto/put-object! storage {::sto/content (sto/content content)
+                                                                :bucket :file-media-object
+                                                                :content-type "image/png"})]
+                             [sobj (th/create-file-media-object* {:file-id branch-file-id
+                                                                  :name content
+                                                                  :mtype "image/png"
+                                                                  :media-id (:id sobj)})]))
+          [kept-obj kept-fmo]     (image "kept.png")
+          [later-obj later-fmo]   (image "later.png")
+          kept-shape     (uuid/random)
+          later-shape    (uuid/random)
+          add-image      (fn [shape-id fmo]
+                           {:type :add-obj :page-id page-id :id shape-id
+                            :parent-id uuid/zero :frame-id uuid/zero
+                            :obj (cts/setup-shape
+                                  {:id shape-id :name "image" :type :rect
+                                   :x 0 :y 0 :width 100 :height 100
+                                   :parent-id uuid/zero :frame-id uuid/zero
+                                   :fills [{:fill-opacity 1
+                                            :fill-image {:id (:id fmo) :width 100 :height 100
+                                                         :mtype "image/png"}}]})})
+          ;; every row of the source with the image, deleted ones too
+          source-rows    (fn [sobj]
+                           (->> (th/db-query :file-media-object {:file-id source-id}
+                                             {::db/remove-deleted false})
+                                (filterv #(= (:id sobj) (:media-id %)))))
+          fill-image-row (fn [shape-id]
+                           (let [data (-> (th/command! {::th/type :get-file
+                                                        ::rpc/profile-id (:id profile)
+                                                        :id source-id})
+                                          :result :data)
+                                 id   (get-in data [:pages-index page-id :objects shape-id
+                                                    :fills 0 :fill-image :id])]
+                             (th/db-get :file-media-object {:id id} {::db/remove-deleted false})))]
+
+      (t/is (nil? (:error (apply-change* profile branch-file-id (add-image kept-shape kept-fmo)))))
+      (t/is (nil? (:error (apply-change* profile branch-file-id (add-image later-shape later-fmo)))))
+
+      (let [out (apply-branch* profile branch-id
+                               :excluded #{(bm/change-key {:kind :shape :page-id page-id :id later-shape})})]
+        (t/is (nil? (:error out)))
+        (t/is (= :applied (-> out :result :status))))
+
+      (t/testing "the source holds a copy of the applied image only"
+        (t/is (= 1 (count (source-rows kept-obj))))
+        (t/is (empty? (source-rows later-obj))))
+
+      (t/is (true? (th/run-task! :file-gc {:file-id source-id})))
+
+      (t/testing "the source's file-gc keeps the image the source uses"
+        (let [row (fill-image-row kept-shape)]
+          (t/is (= source-id (:file-id row)))
+          (t/is (nil? (:deleted-at row)))))
+
+      (let [out (apply-branch* profile branch-id)]
+        (t/is (nil? (:error out)))
+        (t/is (= :applied (-> out :result :status))))
+
+      (t/testing "a later apply copies the left-out image into the source"
+        (let [row (fill-image-row later-shape)]
+          (t/is (some? row))
+          (t/is (= source-id (:file-id row)))
+          (t/is (nil? (:deleted-at row)))
+          (t/is (= (:id later-obj) (:media-id row)))
+          (t/is (some? (sto/get-object storage (:media-id row)))))
+        (t/is (= [nil] (mapv :deleted-at (source-rows later-obj)))))
+
+      (t/testing "the branch is in sync with the source"
+        (let [row (branch-row-of profile source-id branch-id)]
+          (t/is (= 0 (:ahead row)))
+          (t/is (= 0 (:behind row))))))))
+
+(t/deftest apply-after-a-full-apply-keeps-the-image-pairing
+  ;; an apply that takes every change leaves an empty op log, so no row
+  ;; records the image pairing it made: the next comparison and apply
+  ;; must still read the source's copy of the image as the branch's
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file branch]} (setup-branch* "full-apply-media")
+          branch-id      (:id branch)
+          branch-file-id (:branch-file-id branch)
+          source-id      (:id file)
+          page-id        (-> (th/command! {::th/type :get-file
+                                           ::rpc/profile-id (:id profile)
+                                           :id source-id})
+                             :result :data :pages first)
+          storage        (-> (:app.storage/storage th/*system*)
+                             (assoc :app.storage/backend :fs))
+          sobj           (sto/put-object! storage {::sto/content (sto/content "pair.png")
+                                                   :bucket :file-media-object
+                                                   :content-type "image/png"})
+          fmo            (th/create-file-media-object* {:file-id branch-file-id
+                                                        :name "pair.png"
+                                                        :mtype "image/png"
+                                                        :media-id (:id sobj)})
+          shape-id       (uuid/random)
+          source-rows    (fn []
+                           (->> (th/db-query :file-media-object {:file-id source-id}
+                                             {::db/remove-deleted false})
+                                (filterv #(= (:id sobj) (:media-id %)))))
+          fill-image-id  (fn []
+                           (-> (th/command! {::th/type :get-file
+                                             ::rpc/profile-id (:id profile)
+                                             :id source-id})
+                               :result :data
+                               (get-in [:pages-index page-id :objects shape-id :fills 0 :fill-image :id])))]
+
+      (t/is (nil? (:error (apply-change* profile branch-file-id
+                                         {:type :add-obj :page-id page-id :id shape-id
+                                          :parent-id uuid/zero :frame-id uuid/zero
+                                          :obj (cts/setup-shape
+                                                {:id shape-id :name "image" :type :rect
+                                                 :x 0 :y 0 :width 100 :height 100
+                                                 :parent-id uuid/zero :frame-id uuid/zero
+                                                 :fills [{:fill-opacity 1
+                                                          :fill-image {:id (:id fmo) :width 100 :height 100
+                                                                       :mtype "image/png"}}]})}))))
+
+      (t/is (= :applied (-> (apply-branch* profile branch-id) :result :status)))
+      (t/is (empty? (oplog-rows branch-id)))
+      (let [first-copy (fill-image-id)]
+        (t/is (= [first-copy] (mapv :id (source-rows))))
+
+        (apply-change* profile branch-file-id
+                       {:type :mod-obj :page-id page-id :id shape-id
+                        :operations [{:type :set :attr :name :val "renamed"}]})
+
+        (t/testing "the comparison reports the edit of the shape and no image change"
+          (let [diff (:result (th/command! {::th/type :get-file-branch-diff
+                                            ::rpc/profile-id (:id profile)
+                                            :branch-id branch-id}))]
+            (t/is (= [[:shape shape-id]] (mapv (juxt :kind :id) (:changes diff))))
+            (t/is (= 1 (-> diff :stats :modified)))))
+
+        (t/is (= :applied (-> (apply-branch* profile branch-id) :result :status)))
+
+        (t/testing "the source's shape still names its live copy of the image, and no second copy exists"
+          (t/is (= first-copy (fill-image-id)))
+          (t/is (= [[first-copy nil]] (mapv (juxt :id :deleted-at) (source-rows)))))))))
 
 (t/deftest apply-records-itself-in-the-merges-of-the-source
   (with-redefs [cf/flags (conj cf/flags :branching)]

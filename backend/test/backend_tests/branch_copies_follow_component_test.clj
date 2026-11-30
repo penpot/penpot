@@ -5,21 +5,25 @@
 ;; Copyright (c) KALEIDOS INC Sucursal en España SL
 
 (ns backend-tests.branch-copies-follow-component-test
-  "Copies follow their merged component. When a branch is merged into
-  its source, or the source's changes are brought into the branch, the copies of a
-  local component end up as Penpot's component sync leaves them after
-  the integrated component: an attribute no side overrode by hand follows
-  the component, an attribute one side overrode keeps that side's value,
-  and only an attribute both sides overrode differently is a conflict.
+  "Copies follow their integrated component. When the source's changes
+  are brought into a branch, the copies of a local component end up as
+  Penpot's component sync leaves them after the integrated component: an
+  attribute no side overrode by hand follows the component, an attribute
+  one side overrode keeps that side's value, and only an attribute both
+  sides overrode differently is a conflict. A merge or an apply takes a
+  branch only when it is up to date with the source, so only the update
+  meets both sides' edits; the apply tests at the end check what the
+  source's copy sync leaves on the branch an apply keeps.
 
   Each test builds a source file with a local component (main `:mi-id`) and one
-  copy of it (`:copy-id`), branches it, edits both sides and integrates.
+  copy of it (`:copy-id`), branches it, edits one side or both and integrates.
   A component edit writes the main and, as the workspace's sync does,
   the untouched copy with `:ignore-touched`; an override writes the copy
   alone, which marks it touched."
   (:require
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
+   [app.common.files.branch-merge :as bm]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.validate :as cfv]
    [app.common.logic.libraries :as cll]
@@ -29,6 +33,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files-branch :as fbranch]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -208,24 +213,6 @@
 
 ;; --- a: one side edits the component, the other adds a copy
 
-(t/deftest merge-syncs-a-copy-the-source-added-to-the-branch-component
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [{:keys [profile source-id branch-file-id page-id comp-id mi-id copy-id] :as ctx} (setup 1)
-          new-copy (uuid/random)]
-      (save profile branch-file-id (edit-component page-id mi-id copy-id "#00ff00"))
-      (save profile source-id [(copy-of page-id new-copy comp-id mi-id source-id)])
-
-      (let [out (merge-branch ctx)]
-        (t/is (nil? (:error out)))
-        (t/is (= :merged (-> out :result :status))))
-
-      (let [source (get-file profile source-id)]
-        (t/is (= "#00ff00" (fill source page-id mi-id)))
-        (t/is (= "#00ff00" (fill source page-id new-copy)))
-        (t/is (= "#00ff00" (fill source page-id copy-id)))
-        (t/is (empty? (:touched (shape source page-id copy-id))))
-        (t/is (empty? (validation-codes source)))))))
-
 (t/deftest update-syncs-a-copy-the-branch-added-to-the-source-component
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile source-id branch-file-id page-id comp-id mi-id copy-id] :as ctx} (setup 1)
@@ -250,30 +237,6 @@
   [{:keys [profile source-id branch-file-id page-id mi-id copy-id]}]
   (save profile branch-file-id (edit-component page-id mi-id copy-id "#00ff00"))
   (save profile source-id (edit-component page-id mi-id copy-id "#0000ff")))
-
-(t/deftest merge-of-a-component-both-sides-edited-conflicts-on-the-component-only
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (doseq [[side color] [[:branch "#00ff00"] [:source "#0000ff"]]]
-      (t/testing (str "resolved to " side)
-        (let [{:keys [profile source-id page-id mi-id copy-id] :as ctx} (setup (if (= :branch side) 1 2))]
-          (both-edit-component ctx)
-
-          (let [out (merge-branch ctx)]
-            (t/is (= :conflicts (-> out :result :status)))
-            (t/is (= #{mi-id} (conflict-ids out)))
-            (t/testing "the response names the copies the resolution reaches"
-              (t/is (= [[mi-id 1]] (mapv (juxt :id :copies-affected) (-> out :result :conflicts))))
-              (t/is (= [#{copy-id}] (mapv #(into #{} (map :id) (:copies %)) (-> out :result :copies))))))
-
-          (let [out (merge-branch ctx :resolutions {mi-id side})]
-            (t/is (nil? (:error out)))
-            (t/is (= :merged (-> out :result :status))))
-
-          (let [source (get-file profile source-id)]
-            (t/is (= color (fill source page-id mi-id)))
-            (t/is (= color (fill source page-id copy-id)))
-            (t/is (empty? (:touched (shape source page-id copy-id))))
-            (t/is (empty? (validation-codes source)))))))))
 
 (t/deftest update-of-a-component-both-sides-edited-conflicts-on-the-component-only
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -320,22 +283,6 @@
 
 ;; --- c: one side overrides the copy, the other edits the component
 
-(t/deftest merge-keeps-the-branch-override-of-a-copy
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [{:keys [profile source-id branch-file-id page-id mi-id copy-id] :as ctx} (setup 1)]
-      (save profile branch-file-id [(set-fill page-id copy-id "#ff0000")])
-      (save profile source-id (edit-component page-id mi-id copy-id "#0000ff"))
-
-      (let [out (merge-branch ctx)]
-        (t/is (nil? (:error out)))
-        (t/is (= :merged (-> out :result :status))))
-
-      (let [source (get-file profile source-id)]
-        (t/is (= "#0000ff" (fill source page-id mi-id)))
-        (t/is (= "#ff0000" (fill source page-id copy-id)))
-        (t/is (contains? (:touched (shape source page-id copy-id)) :fill-group))
-        (t/is (empty? (validation-codes source)))))))
-
 (t/deftest update-keeps-the-source-override-of-a-copy
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile source-id branch-file-id page-id mi-id copy-id] :as ctx} (setup 1)]
@@ -353,16 +300,6 @@
         (t/is (empty? (validation-codes branch)))))))
 
 ;; --- d: both sides override the copy differently
-
-(t/deftest merge-of-a-copy-both-sides-overrode-is-a-conflict
-  (with-redefs [cf/flags (conj cf/flags :branching)]
-    (let [{:keys [profile source-id branch-file-id page-id copy-id] :as ctx} (setup 1)]
-      (save profile branch-file-id [(set-fill page-id copy-id "#ff0000")])
-      (save profile source-id [(set-fill page-id copy-id "#ffff00")])
-
-      (let [out (merge-branch ctx)]
-        (t/is (= :conflicts (-> out :result :status)))
-        (t/is (= #{copy-id} (conflict-ids out)))))))
 
 (t/deftest update-of-a-copy-both-sides-overrode-is-a-conflict
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -444,33 +381,22 @@
   [file page-id id]
   (get-in (shape file page-id id) [:applied-tokens :fill]))
 
-(defn- integrate
-  "Merge the branch (`:merge`) or update it from the source (`:update`), and
-  return the result and the file the integration wrote to."
-  [dir {:keys [profile source-id branch-file-id] :as ctx} & {:as params}]
-  (case dir
-    :merge  [(merge-branch ctx params) (get-file profile source-id)]
-    :update [(update-branch ctx params) (get-file profile branch-file-id)]))
-
-(def ^:private ok-status
-  {:merge :merged :update :updated})
-
 (t/deftest a-token-both-sides-applied-to-the-component-conflicts-on-it-only
   (with-redefs [cf/flags (conj cf/flags :branching)]
-    (doseq [[n dir side token] [[1 :merge :branch "green"] [2 :merge :source "blue"]
-                                [3 :update :branch "green"] [4 :update :source "blue"]]]
-      (t/testing (str dir " resolved to " side)
+    (doseq [[n side token] [[1 :branch "green"] [2 :source "blue"]]]
+      (t/testing (str "resolved to " side)
         (let [{:keys [profile source-id branch-file-id page-id mi-id copy-id] :as ctx} (setup n)]
           (save profile branch-file-id (tokenize-component page-id mi-id copy-id "green"))
           (save profile source-id (tokenize-component page-id mi-id copy-id "blue"))
 
-          (let [[out] (integrate dir ctx)]
+          (let [out (update-branch ctx)]
             (t/is (= :conflicts (-> out :result :status)))
             (t/is (= #{mi-id} (conflict-ids out))))
 
-          (let [[out file] (integrate dir ctx :resolutions {mi-id side})]
+          (let [out  (update-branch ctx :resolutions {mi-id side})
+                file (get-file profile branch-file-id)]
             (t/is (nil? (:error out)))
-            (t/is (= (ok-status dir) (-> out :result :status)))
+            (t/is (= :updated (-> out :result :status)))
             (t/is (= token (fill-token file page-id mi-id)))
             (t/is (= token (fill-token file page-id copy-id)))
             (t/is (= (get token-colors token) (fill file page-id copy-id)))
@@ -478,55 +404,217 @@
             (t/is (empty? (validation-codes file)))))))))
 
 (t/deftest a-token-one-side-applied-to-a-copy-by-hand-stays
+  ;; the source overrides the copy, the branch edits the component
   (with-redefs [cf/flags (conj cf/flags :branching)]
-    (doseq [[n dir] [[1 :merge] [2 :update]]]
-      (t/testing (str dir)
-        (let [{:keys [profile source-id branch-file-id page-id mi-id copy-id] :as ctx} (setup n)
-              ;; the source overrides the copy, the target edits the component
-              [source target] (if (= :merge dir)
-                                [branch-file-id source-id]
-                                [source-id branch-file-id])]
-          (save profile source [(apply-fill-token page-id copy-id "red")])
-          (save profile target (tokenize-component page-id mi-id copy-id "blue"))
+    (let [{:keys [profile source-id branch-file-id page-id mi-id copy-id] :as ctx} (setup 1)]
+      (save profile source-id [(apply-fill-token page-id copy-id "red")])
+      (save profile branch-file-id (tokenize-component page-id mi-id copy-id "blue"))
 
-          (let [[out file] (integrate dir ctx)]
-            (t/is (nil? (:error out)))
-            (t/is (= (ok-status dir) (-> out :result :status)))
-            (t/is (= "blue" (fill-token file page-id mi-id)))
-            (t/is (= "red" (fill-token file page-id copy-id)))
-            (t/is (= "#ff0000" (fill file page-id copy-id)))
-            (t/is (contains? (:touched (shape file page-id copy-id)) :fill-group))
-            (t/is (empty? (validation-codes file)))))))))
+      (let [out  (update-branch ctx)
+            file (get-file profile branch-file-id)]
+        (t/is (nil? (:error out)))
+        (t/is (= :updated (-> out :result :status)))
+        (t/is (= "blue" (fill-token file page-id mi-id)))
+        (t/is (= "red" (fill-token file page-id copy-id)))
+        (t/is (= "#ff0000" (fill file page-id copy-id)))
+        (t/is (contains? (:touched (shape file page-id copy-id)) :fill-group))
+        (t/is (empty? (validation-codes file)))))))
 
 (t/deftest a-token-both-sides-applied-to-a-copy-by-hand-is-a-conflict
   (with-redefs [cf/flags (conj cf/flags :branching)]
-    (doseq [[n dir] [[1 :merge] [2 :update]]]
-      (t/testing (str dir)
-        (let [{:keys [profile source-id branch-file-id page-id copy-id] :as ctx} (setup n)]
-          (save profile branch-file-id [(apply-fill-token page-id copy-id "red")])
-          (save profile source-id [(apply-fill-token page-id copy-id "yellow")])
+    (let [{:keys [profile source-id branch-file-id page-id copy-id] :as ctx} (setup 1)]
+      (save profile branch-file-id [(apply-fill-token page-id copy-id "red")])
+      (save profile source-id [(apply-fill-token page-id copy-id "yellow")])
 
-          (let [[out] (integrate dir ctx)]
-            (t/is (= :conflicts (-> out :result :status)))
-            (t/is (= #{copy-id} (conflict-ids out)))))))))
+      (let [out (update-branch ctx)]
+        (t/is (= :conflicts (-> out :result :status)))
+        (t/is (= #{copy-id} (conflict-ids out)))))))
 
 (t/deftest a-token-applied-to-the-component-reaches-a-copy-the-other-side-added
+  ;; the source tokenizes the component, the branch adds a copy
   (with-redefs [cf/flags (conj cf/flags :branching)]
-    (doseq [[n dir] [[1 :merge] [2 :update]]]
-      (t/testing (str dir)
-        (let [{:keys [profile source-id branch-file-id page-id comp-id mi-id copy-id] :as ctx} (setup n)
-              new-copy (uuid/random)
-              ;; the source tokenizes the component, the target adds a copy
-              [source target] (if (= :merge dir)
-                                [branch-file-id source-id]
-                                [source-id branch-file-id])]
-          (save profile source (tokenize-component page-id mi-id copy-id "green"))
-          (save profile target [(copy-of page-id new-copy comp-id mi-id target)])
+    (let [{:keys [profile source-id branch-file-id page-id comp-id mi-id copy-id] :as ctx} (setup 1)
+          new-copy (uuid/random)]
+      (save profile source-id (tokenize-component page-id mi-id copy-id "green"))
+      (save profile branch-file-id [(copy-of page-id new-copy comp-id mi-id branch-file-id)])
 
-          (let [[out file] (integrate dir ctx)]
+      (let [out  (update-branch ctx)
+            file (get-file profile branch-file-id)]
+        (t/is (nil? (:error out)))
+        (t/is (= :updated (-> out :result :status)))
+        (t/is (= "green" (fill-token file page-id new-copy)))
+        (t/is (= "#00ff00" (fill file page-id new-copy)))
+        (t/is (empty? (:touched (shape file page-id new-copy))))
+        (t/is (empty? (validation-codes file)))))))
+
+;; --- apply: the source syncs its copies, the branch keeps its overrides
+
+(defn- apply-branch
+  [{:keys [profile branch-id]} & {:as params}]
+  (th/command! (merge {::th/type :apply-file-branch
+                       ::rpc/profile-id (:id profile)
+                       :branch-id branch-id}
+                      params)))
+
+(defn- branch-row
+  [{:keys [profile source-id branch-id]}]
+  (->> (th/command! {::th/type :get-file-branches
+                     ::rpc/profile-id (:id profile)
+                     :file-id source-id})
+       :result
+       (filter #(= branch-id (:id %)))
+       (first)))
+
+(defn- with-source-sync
+  "Run `f` with every apply recording, in the atom it receives, the copy
+  sync changes the write into the source added on top of the branch's
+  changes (the `:sync` of `integrate-into-source`)."
+  [f]
+  (let [seen      (atom [])
+        integrate @#'fbranch/integrate-into-source]
+    (with-redefs [fbranch/integrate-into-source
+                  (fn [cfg params]
+                    (let [result (integrate cfg params)]
+                      (swap! seen conj (:sync result))
+                      result))]
+      (f seen))))
+
+(defn- touches?
+  "True when one of `changes` modifies the shape `id`."
+  [changes id]
+  (some #(and (= :mod-obj (:type %)) (= id (:id %))) changes))
+
+(t/deftest apply-leaving-out-a-copy-override-keeps-it-on-the-branch
+  ;; the branch edits the component and overrides its copy; the apply
+  ;; takes the component and leaves the override out. The source's sync
+  ;; makes its copy follow the component, and the branch keeps the
+  ;; override as work still to apply
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile source-id branch-file-id page-id mi-id copy-id] :as ctx} (setup 1)]
+      (save profile branch-file-id [(set-fill page-id mi-id "#00ff00")])
+      (save profile branch-file-id [(set-fill page-id copy-id "#ff0000")])
+
+      (with-source-sync
+        (fn [seen]
+          (let [out (apply-branch ctx :excluded #{(bm/change-key {:kind :shape :page-id page-id :id copy-id})})]
             (t/is (nil? (:error out)))
-            (t/is (= (ok-status dir) (-> out :result :status)))
-            (t/is (= "green" (fill-token file page-id new-copy)))
-            (t/is (= "#00ff00" (fill file page-id new-copy)))
-            (t/is (empty? (:touched (shape file page-id new-copy))))
-            (t/is (empty? (validation-codes file)))))))))
+            (t/is (= :applied (-> out :result :status))))
+          (t/testing "the source's write synced the copy on top of the branch's changes"
+            (t/is (= 1 (count @seen)))
+            (t/is (touches? (first @seen) copy-id)))))
+
+      (t/testing "the source's copy follows the component"
+        (let [source (get-file profile source-id)]
+          (t/is (= "#00ff00" (fill source page-id mi-id)))
+          (t/is (= "#00ff00" (fill source page-id copy-id)))
+          (t/is (empty? (:touched (shape source page-id copy-id))))
+          (t/is (empty? (validation-codes source)))))
+
+      (t/testing "the branch keeps the override it left out"
+        (let [branch (get-file profile branch-file-id)]
+          (t/is (= "#00ff00" (fill branch page-id mi-id)))
+          (t/is (= "#ff0000" (fill branch page-id copy-id)))
+          (t/is (contains? (:touched (shape branch page-id copy-id)) :fill-group))
+          (t/is (empty? (validation-codes branch))))
+        (let [row (branch-row ctx)]
+          (t/is (= 1 (:ahead row)))
+          (t/is (= 0 (:behind row)))))
+
+      (t/testing "a later apply takes the override"
+        (let [out (apply-branch ctx)]
+          (t/is (nil? (:error out)))
+          (t/is (= :applied (-> out :result :status))))
+        (let [source (get-file profile source-id)]
+          (t/is (= "#ff0000" (fill source page-id copy-id)))
+          (t/is (contains? (:touched (shape source page-id copy-id)) :fill-group)))))))
+
+(t/deftest apply-of-everything-leaves-the-branch-equal-to-the-source
+  ;; the branch edits the component without syncing its copy, as a save
+  ;; outside the workspace leaves it: the source's write syncs the copy,
+  ;; and the branch ends with the same copy as the source
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile source-id branch-file-id page-id mi-id copy-id] :as ctx} (setup 1)]
+      (save profile branch-file-id [(set-fill page-id mi-id "#00ff00")])
+
+      (with-source-sync
+        (fn [seen]
+          (let [out (apply-branch ctx)]
+            (t/is (nil? (:error out)))
+            (t/is (= :applied (-> out :result :status))))
+          (t/testing "the source's write synced the copy on top of the branch's changes"
+            (t/is (= 1 (count @seen)))
+            (t/is (touches? (first @seen) copy-id)))))
+
+      (let [source (get-file profile source-id)
+            branch (get-file profile branch-file-id)
+            ;; the branch names itself where the source names the source
+            same   #(dissoc (shape %1 page-id %2) :component-file)]
+        (t/is (= "#00ff00" (fill source page-id copy-id)))
+        (t/is (= (same source mi-id) (same branch mi-id)))
+        (t/is (= (same source copy-id) (same branch copy-id)))
+        (t/is (empty? (validation-codes branch))))
+      (let [row (branch-row ctx)]
+        (t/is (= 0 (:ahead row)))
+        (t/is (= 0 (:behind row)))))))
+
+(defn- with-source-repair
+  "Run `f` with every apply recording, in the atom it receives, the
+  repair changes the write into the source added on top of the branch's
+  changes (the `:repair` of `integrate-into-source`)."
+  [f]
+  (let [seen      (atom [])
+        integrate @#'fbranch/integrate-into-source]
+    (with-redefs [fbranch/integrate-into-source
+                  (fn [cfg params]
+                    (let [result (integrate cfg params)]
+                      (swap! seen conj (:repair result))
+                      result))]
+      (f seen))))
+
+(t/deftest apply-leaving-out-a-new-component-keeps-it-on-the-branch
+  ;; the branch adds a component with a copy; the apply leaves the
+  ;; component's entry out and takes its main shape and its copy. The
+  ;; source repairs the shapes that name a component it lacks, and the
+  ;; branch keeps its component, its main and its copy as work still to
+  ;; apply
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile source-id branch-file-id page-id] :as ctx} (setup 1)
+          comp-id (uuid/random)
+          main-id (uuid/random)
+          copy-id (uuid/random)]
+      (save profile branch-file-id
+            [(add-root page-id main-id (component-frame main-id {:component-root true
+                                                                 :main-instance true
+                                                                 :component-id comp-id
+                                                                 :component-file branch-file-id}))
+             {:type :add-component :id comp-id :name "Card" :path ""
+              :main-instance-id main-id :main-instance-page page-id}
+             (copy-of page-id copy-id comp-id main-id branch-file-id)])
+
+      (with-source-repair
+        (fn [seen]
+          (let [out (apply-branch ctx :excluded #{(bm/change-key {:kind :component :id comp-id})})]
+            (t/is (nil? (:error out)))
+            (t/is (= :applied (-> out :result :status))))
+          (t/testing "the source's write repaired the shapes on top of the branch's changes"
+            (t/is (= 1 (count @seen)))
+            (t/is (seq (first @seen))))))
+
+      (t/testing "the source keeps the shapes, detached from the component it lacks"
+        (let [source (get-file profile source-id)]
+          (t/is (not (contains? (get-in source [:data :components]) comp-id)))
+          (t/is (some? (shape source page-id main-id)))
+          (t/is (some? (shape source page-id copy-id)))
+          (t/is (nil? (:component-id (shape source page-id main-id))))
+          (t/is (nil? (:component-id (shape source page-id copy-id))))
+          (t/is (empty? (validation-codes source)))))
+
+      (t/testing "the branch keeps the component, its main and its copy"
+        (let [branch (get-file profile branch-file-id)]
+          (t/is (contains? (get-in branch [:data :components]) comp-id))
+          (t/is (= comp-id (:component-id (shape branch page-id main-id))))
+          (t/is (true? (:main-instance (shape branch page-id main-id))))
+          (t/is (= comp-id (:component-id (shape branch page-id copy-id))))
+          (t/is (= main-id (:shape-ref (shape branch page-id copy-id))))
+          (t/is (empty? (validation-codes branch))))
+        (t/is (pos? (:ahead (branch-row ctx))))))))

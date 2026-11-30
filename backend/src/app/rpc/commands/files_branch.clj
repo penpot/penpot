@@ -7,12 +7,12 @@
 (ns app.rpc.commands.files-branch
   "RPC commands for file branching: create a branch of a file linked to
   its source file, list branches, diff a branch against its source,
-  merge a branch into its source (with conflict resolutions), apply a
-  branch to its source and keep it open, and update a branch from its
-  source. A branch is a file row with no data of its own: its state is
-  derived from a pinned base snapshot of the source plus the branch's op
-  log (`app.binfile.common/branch-file-data`). See
-  `app.rpc.commands.files-snapshot` for the patterns this namespace
+  merge an up-to-date branch into its source, apply a branch to its
+  source and keep it open, and update a branch from its source, which
+  is where conflicts are resolved. A branch is a file row with no data
+  of its own: its state is derived from a pinned base snapshot of the
+  source plus the branch's op log (`app.binfile.common/branch-file-data`).
+  See `app.rpc.commands.files-snapshot` for the patterns this namespace
   mirrors."
   (:require
    [app.binfile.common :as bfc]
@@ -439,18 +439,21 @@
 
 (defn- close-branch-reviews
   "Close (or mark merged) any open review of `branch`, for a branch that
-  merges, goes, is archived, or stops being a branch. The review row
-  itself is kept as history. Must run inside a transaction."
+  merges, goes, is archived, is applied, or stops being a branch. The
+  review row itself is kept as history. Returns the ids of the reviews
+  it closed. Must run inside a transaction."
   [{:keys [::db/conn]} {:keys [id]} {:keys [profile-id status]}]
-  (doseq [review (db/exec! conn [sql:get-open-branch-reviews id])]
-    (let [ts (ct/now)]
+  (let [reviews (db/exec! conn [sql:get-open-branch-reviews id])
+        ts      (ct/now)]
+    (doseq [review reviews]
       (db/update! conn :file-branch-review
                   {:status (or status "closed")
                    :closed-at ts
                    :closed-by profile-id
                    :updated-at ts}
                   {:id (:id review)}
-                  {::db/return-keys false}))))
+                  {::db/return-keys false}))
+    (mapv :id reviews)))
 
 ;; --- Helpers: branch deletion (shared by delete-file-branch and merge)
 
@@ -1196,25 +1199,57 @@
 
 ;; --- Helpers: write an integration into the source (merge and apply)
 
+(defn- insert-revision!
+  "Log `changes`, the changes that took `file` to the revn and version it
+  has, as one revision row of the change log (xlog) of `file`. The row
+  is GC-eligible after an hour."
+  [conn file changes {:keys [session-id profile-id ts]}]
+  (db/insert! conn :file-change
+              {:id (uuid/next)
+               :session-id session-id
+               :kind fchanges/revision-kind
+               :profile-id profile-id
+               :created-at ts
+               :updated-at ts
+               :deleted-at (ct/in-future {:hours 1})
+               :file-id (:id file)
+               :revn (:revn file)
+               :version (:version file)
+               :features (into-array (:features file))
+               :changes (blob/encode (vec changes))}
+              {::db/return-keys false}))
+
 (defn- integrate-into-source
   "Write `changes` (the branch's work, in the source's id space) into the
-  source: a safety snapshot of the source as it was, the media rows the
-  branch added copied into the source under the ids `fresh-map`
-  pre-allocated, the changes applied through the production change
-  pipeline, the result repaired, the copies of every local component the
-  changes (or the repair) touched synced (`bm/sync-copies`), validated
-  again, logged in one `file_change` row and persisted. A page the write
-  left as it was keeps its fragment (`reattach-source-pointers`).
+  source: a safety snapshot of the source as it was, the changes applied
+  through the production change pipeline, the result repaired, the copies
+  of every local component the changes (or the repair) touched synced
+  (`bm/sync-copies`), validated again, the media rows the branch added
+  and the result uses copied into the source under the ids `fresh-map`
+  pre-allocated, logged in one `file_change` row and persisted. A page
+  the write left as it was keeps its fragment
+  (`reattach-source-pointers`).
+
+  `new-media` and `fresh-map` cover every row the branch added, but a row
+  is copied only when the result references its fresh id: the change
+  that uses a row can be left out (`excluded` of a merge or an apply),
+  and a copy the source does not reference is an orphan the source's
+  file-gc deletes, while the branch, paired with it, would never copy
+  the row again.
 
   The validator, not the integration, decides validity: whatever stays
   broken after the repair raises `:merge-result-invalid` and the caller's
   transaction rolls back.
 
-  Returns `{:file merged :extra changes}`: the source as written,
-  realized, and the repair and sync changes the write added on top of
-  `changes`, in the source's id space. An apply replays `extra` on the
-  branch it keeps. Must run inside the transaction, under the source's
-  lock."
+  Returns `{:file merged :repair repair :sync sync :synced components
+  :fresh-map copied}`: the source as written, realized, the repair and
+  the sync changes the write added on top of `changes`, in the source's
+  id space, the ids of the local components whose copies the write
+  synced, and the part of `fresh-map` whose rows the write copied. An
+  apply repairs the branch it keeps by itself when `repair` is not
+  empty, syncs `components` there with the branch's own overrides, and
+  pairs the branch with the source on `copied` only. Must run inside the
+  transaction, under the source's lock."
   [{:keys [::db/conn] :as cfg}
    {:keys [source-id source-stored source-file changes fresh-map new-media
            label deleted-at profile-id session-id ts]}]
@@ -1230,8 +1265,6 @@
                       :deleted-at deleted-at
                       :profile-id profile-id})
 
-      (copy-media-rows! conn source-id fresh-map new-media)
-
       (let [applied (-> source-file
                         (update :revn inc)
                         (update :data #(cpc/process-changes % changes)))
@@ -1244,41 +1277,31 @@
                       (seq repair)
                       (update :data cpc/process-changes repair))
 
+            components (into (bm/changed-components (:data source-file) changes)
+                             (bm/changed-components (:data applied) repair))
             {synced :data sync :changes}
-            (bm/sync-copies source-id (:data merged)
-                            (into (bm/changed-components (:data source-file) changes)
-                                  (bm/changed-components (:data applied) repair)))
+            (bm/sync-copies source-id (:data merged) components)
             merged  (assoc merged :data synced)
             libs    (if (seq sync)
                       (bfc/get-resolved-file-libraries cfg merged)
                       libs)
             errors  (when (or errors (seq sync))
-                      (not-empty (cfv/validate-file merged libs)))]
+                      (not-empty (cfv/validate-file merged libs)))
+            copied  (let [used (used-media-ids (:data merged))]
+                      (into {} (filter (comp used val)) fresh-map))]
         (when errors
           (ex/raise :type :validation
                     :code :merge-result-invalid
                     :hint "the merge result still has validation errors after the repair"
                     :codes (into [] (comp (map :code) (distinct)) errors)))
 
-        ;; change log (xlog), GC-eligible after the delay
-        (db/insert! conn :file-change
-                    {:id (uuid/next)
-                     :session-id session-id
-                     :kind fchanges/revision-kind
-                     :profile-id profile-id
-                     :created-at ts
-                     :updated-at ts
-                     :deleted-at (ct/in-future {:hours 1})
-                     :file-id source-id
-                     :revn (:revn merged)
-                     :version (:version merged)
-                     :features (into-array (:features merged))
-                     :changes (blob/encode (-> (vec changes)
-                                               (into repair)
-                                               (into sync)))}
-                    {::db/return-keys false})
+        (copy-media-rows! conn source-id copied
+                          (filterv #(contains? copied (:id %)) new-media))
 
         (let [all-changes (-> (vec changes) (into repair) (into sync))]
+          (insert-revision! conn merged all-changes
+                            {:session-id session-id :profile-id profile-id :ts ts})
+
           (if (:is-branch source-file)
             ;; a target that is itself a branch (`:branch-stacking`)
             ;; stores no data
@@ -1292,20 +1315,124 @@
           (fupd/invalidate-caches! cfg merged))
 
         {:file merged
-         :extra (into (vec repair) sync)}))))
+         :repair repair
+         :sync sync
+         :synced components
+         :fresh-map copied}))))
+
+;; --- Helpers: what a merge and an apply read before they write
+
+(defn- get-open-branch
+  "The row of the branch `branch-id`, which must be open: raises
+  `:branch-not-found` when there is no such branch and `:branch-not-open`
+  when it is merged or archived."
+  [cfg-or-conn branch-id]
+  (let [branch (db/get* cfg-or-conn :file-branch {:id branch-id})]
+    (when (nil? branch)
+      (ex/raise :type :not-found
+                :code :branch-not-found
+                :branch-id branch-id))
+    (when (not= "open" (:status branch))
+      (ex/raise :type :validation
+                :code :branch-not-open
+                :branch-id branch-id))
+    branch))
+
+(defn- check-up-to-date
+  "Refuse to merge or apply a branch that lacks changes the source
+  received since its base: the integration takes no conflict
+  resolutions, and an apply leaves the branch sitting on the new source,
+  which only holds when the source has nothing the branch is missing.
+  The source's revn at the base is the cheap answer; past it, the
+  comparison the listings report as `behind` decides, bounded to the
+  pages the source moved since the base (`moved-pages`). Every document
+  is in the source's id space; `source-stored` is the source with its
+  fragment pointers."
+  [{:keys [base-source-revn] :as branch} source-stored source-data base-data branch-data base-ids]
+  (when (> (:revn source-stored) base-source-revn)
+    (let [moved (moved-pages (:data source-stored) base-data base-ids)
+          ;; the source as the side reported: its changes against the base
+          {:keys [stats conflicts]}
+          (bm/compute-merge base-data branch-data source-data :branch->source
+                            (when moved {:only-pages moved}))]
+      (when (or (pos? (+ (:added stats) (:modified stats) (:deleted stats)))
+                (seq conflicts))
+        (ex/raise :type :validation
+                  :code :branch-behind-source
+                  :hint "the source has changes the branch is missing; update the branch from the source first"
+                  :branch-id (:id branch))))))
+
+(defn- read-for-integration
+  "Lock and read what a merge or an apply (`operation`) of `branch`, the
+  row read before the transaction, integrates into its source. Must run
+  inside the transaction.
+
+  Both files are locked with the advisory lock the update-file path
+  takes, in a stable order to avoid deadlocks, so saves, merges, applies
+  and deletes serialize against the integration: without the branch
+  lock, edits saved to the branch while it runs would be lost. The row
+  read before the lock is stale by then, since a competing merge, delete
+  or archive may have committed while the locks were taken, so the
+  branch is read again and must still be open. A source that is itself
+  a branch must be open too (`:branch-stacking`). The source must still
+  be at `expected-source-revn` when the caller passes one, the branch's
+  op log within the depth limit, and the branch up to date with the
+  source (`check-up-to-date`).
+
+  The branch's document is moved into the source's id space: the branch
+  file id becomes the source's and the paired media ids the source's
+  rows (`branch-media-pairs`). The media the branch added gets fresh ids
+  (`fresh-map`), and the write copies the rows it uses
+  (`integrate-into-source`).
+
+  Returns `{:branch :source-stored :source-file :branch-file :base-data
+  :pairs :new-media :fresh-map :branch-data}`."
+  [{:keys [::db/conn] :as cfg} {:keys [source-file-id branch-file-id] :as branch}
+   {:keys [expected-source-revn operation]}]
+  (run! (partial db/xact-lock! conn) (sort [source-file-id branch-file-id]))
+  (let [branch      (get-open-branch conn (:id branch))
+        _           (check-source-open conn source-file-id)
+        [source-stored source-file] (read-source-for-write cfg source-file-id operation)
+        _           (when (and (some? expected-source-revn)
+                               (not= expected-source-revn (:revn source-file)))
+                      (ex/raise :type :conflict
+                                :code :file-modified
+                                :hint "source was modified, recompute the diff and retry"))
+        _           (check-oplog-depth-limit! (bfc/get-branch-oplog-depth cfg branch-file-id)
+                                              branch-file-id
+                                              operation)
+        branch-file (bfc/get-file cfg branch-file-id
+                                  :realize? true :include-base-data? true)
+        base-data   (branch-base-data cfg source-file-id branch-file)
+        pairs       (branch-media-pairs cfg branch-file-id source-file-id)
+        new-media   (unpaired-media-rows cfg branch-file-id (:data branch-file) pairs)
+        fresh-map   (into {} (map (fn [row] [(:id row) (uuid/next)])) new-media)
+        id-map      (-> pairs
+                        (merge fresh-map)
+                        (assoc branch-file-id source-file-id))
+        branch-data (bm/remap-refs (:data branch-file) id-map)]
+
+    (check-up-to-date branch source-stored (:data source-file) base-data branch-data
+                      (::bfc/base-page-pointers branch-file))
+
+    {:branch        branch
+     :source-stored source-stored
+     :source-file   source-file
+     :branch-file   branch-file
+     :base-data     base-data
+     :pairs         pairs
+     :new-media     new-media
+     :fresh-map     fresh-map
+     :branch-data   branch-data}))
 
 ;; --- COMMAND: merge-file-branch
 
 (def ^:private schema:merge-file-branch
   [:map {:title "merge-file-branch"}
    [:branch-id ::sm/uuid]
-   ;; conflict resolutions keyed by entity id (uuid) or, for structural
-   ;; conflicts, a keyword id like :active-themes. A resolution is either a
-   ;; whole-entity choice (:source/:branch) or a per-attr map {attr -> side}.
-   [:resolutions {:optional true} [:map-of :any [:or [:enum :source :branch] [:map-of :keyword [:enum :source :branch]]]]]
    ;; the compare panel's per-change selection as a set of change keys
    ;; (`app.common.files.branch-merge/change-key`): the entities the user
-   ;; deselected, which the merge resolves to the target side
+   ;; deselected, which the source keeps its own value for
    [:excluded {:optional true} [::sm/set :string]]
    [:expected-source-revn {:optional true} ::sm/int]
    ;; what the user says about the merge; kept in its record
@@ -1316,241 +1443,172 @@
    [:notify-assignees {:optional true} ::sm/boolean]])
 
 (sv/defmethod ::merge-file-branch
-  "Merge a branch into its source file.
+  "Merge a branch into its source file and close the branch.
 
-  Conflicts that `resolutions` leaves unresolved make the command return
-  `{:status :conflicts}`, with the `:source-revn` they were computed against
-  so the retry can pass it as `expected-source-revn` and the summary's
-  `:copies` (`bm/compute-merge`); a resolved conflict
-  merges the side its resolution picks, per entity or per attr. Change
-  kinds the engine cannot translate (`bm/unsupported-kinds`) make it return
-  `{:status :unsupported}` so no change is silently dropped. Otherwise it
-  takes a safety snapshot of the source, applies the merge to the source through the
-  production change pipeline, records the merge with its `comment`
-  (`file_branch_merge`), deletes the branch and its file and notifies
-  open clients via msgbus.
+  The branch must be up to date with the source: when the source has
+  changes the branch lacks it raises `:branch-behind-source`, and the
+  user updates the branch from the source first, which is where
+  conflicts are resolved. So a merge meets no conflict and takes no
+  resolutions. Change kinds the engine cannot translate
+  (`bm/unsupported-kinds`) make it return `{:status :unsupported}` so no
+  change is silently dropped.
 
-  Copies follow the merged components: a copy attr no side overrode is
-  no conflict, and after the merge (and its repair) applies, the copies
-  of every local component whose main it changed are synced on the source
-  (`bm/sync-copies`). The sync changes go into the same `file_change`
-  row and the same validation as the merge."
+  Otherwise the source gets the branch's changes, the ones in `excluded`
+  left out (`integrate-into-source`): a safety snapshot of the source,
+  the changes applied through the production change pipeline, the
+  copies of every local component whose main they changed synced
+  (`bm/sync-copies`), all of it validated and logged in one `file_change`
+  row. The merge is recorded with its `comment` (`file_branch_merge`),
+  the open tasks move into the source, and the branch and its file are
+  deleted. Open clients are notified via msgbus after the commit."
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:merge-file-branch
    ::climit/id [[:merge-file-branch/by-profile ::rpc/profile-id]
-                [:merge-file-branch/global]]}
+                [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
-   {:keys [::rpc/profile-id ::rpc/session-id branch-id resolutions expected-source-revn comment excluded
+   {:keys [::rpc/profile-id ::rpc/session-id branch-id expected-source-revn comment excluded
            notify-assignees]}]
   (bp/with-policies
     (check-branching-enabled!)
-    (let [branch (db/get* cfg :file-branch {:id branch-id})]
-      (when (nil? branch)
-        (ex/raise :type :not-found
-                  :code :branch-not-found
-                  :branch-id branch-id))
-      (when (not= "open" (:status branch))
-        (ex/raise :type :validation
-                  :code :branch-not-open
-                  :branch-id branch-id))
+    (let [branch         (get-open-branch cfg branch-id)
+          tpoint         (ct/tpoint)
+          source-id      (:source-file-id branch)
+          branch-file-id (:branch-file-id branch)
+          messages       (volatile! [])]
+      ;; Only editors of the source can integrate (same rule as Figma).
+      (files/check-edition-permissions! cfg profile-id source-id)
 
-      (let [tpoint         (ct/tpoint)
-            source-id      (:source-file-id branch)
-            branch-file-id (:branch-file-id branch)
-            messages       (volatile! [])]
-        ;; Only editors of the source can integrate (same rule as Figma).
-        (files/check-edition-permissions! cfg profile-id source-id)
+      (tx-run-notify!
+       cfg
+       msgbus
+       messages
+       (fn [{:keys [::db/conn] :as cfg}]
+         (let [{:keys [branch source-stored source-file base-data new-media fresh-map branch-data]}
+               (read-for-integration cfg branch {:expected-source-revn expected-source-revn
+                                                 :operation :merge})
 
-        (tx-run-notify!
-         cfg
-         msgbus
-         messages
-         (fn [{:keys [::db/conn] :as cfg}]
-           ;; Serialize against concurrent edits/merges on BOTH files (same
-           ;; advisory lock the normal update-file path takes; stable order
-           ;; to avoid deadlocks): without the branch lock, edits saved to
-           ;; the branch while the merge runs would be silently lost when
-           ;; the branch is marked merged and deleted below.
-           (run! (partial db/xact-lock! conn) (sort [source-id branch-file-id]))
+               summary (bm/compute-merge base-data (:data source-file) branch-data :branch->source)
 
-           ;; the row read before the lock is stale by now: a competing
-           ;; merge, delete or archive may have committed while these
-           ;; locks were taken, so everything below works off the row as
-           ;; it stands under the lock
-           (let [branch      (or (db/get* conn :file-branch {:id branch-id})
-                                 (ex/raise :type :not-found
-                                           :code :branch-not-found
-                                           :branch-id branch-id))
-                 _           (when (not= "open" (:status branch))
-                               (ex/raise :type :validation
-                                         :code :branch-not-open
-                                         :branch-id branch-id))
-                 ;; a merge into a branch needs that branch open: an
-                 ;; archived target is set aside (`:branch-stacking`)
-                 _           (check-source-open conn source-id)
-                 [source-stored source-file] (read-source-for-write cfg source-id :merge)
-                 _           (check-oplog-depth-limit! (bfc/get-branch-oplog-depth cfg branch-file-id)
-                                                       branch-file-id
-                                                       :merge)
-                 branch-file (bfc/get-file cfg branch-file-id
-                                           :realize? true :include-base-data? true)
-                 base-data   (branch-base-data cfg source-id branch-file)
-
-                 ;; canonicalize the branch's local refs to the source's ids: the
-                 ;; branch file id (components, library color/typography
-                 ;; refs) and the paired media ids; media ADDED on the
-                 ;; branch gets fresh ids pre-allocated here — the rows are
-                 ;; copied into the source only if the merge actually applies.
-                 pairs       (branch-media-pairs cfg branch-file-id source-id)
-                 new-media   (unpaired-media-rows cfg branch-file-id (:data branch-file) pairs)
-                 fresh-map   (into {} (map (fn [row] [(:id row) (uuid/next)])) new-media)
-                 id-map      (-> pairs
-                                 (merge fresh-map)
-                                 (assoc branch-file-id source-id))
-                 branch-data (bm/remap-refs (:data branch-file) id-map)]
-
-             (when (and (some? expected-source-revn)
-                        (not= expected-source-revn (:revn source-file)))
-               (ex/raise :type :conflict
-                         :code :file-modified
-                         :hint "source was modified, recompute the diff and retry"))
-
-             (let [merge-summary (bm/compute-merge base-data (:data source-file)
-                                                   branch-data :branch->source
-                                                   ;; `:copies` for the conflict dialog
-                                                   {:copies? true})
-                   conflicts  (:conflicts merge-summary)
-                   ;; an excluded conflict is resolved: the exclusion IS the
-                   ;; recorded choice, so it lands on the target side
-                   ;; (`bm/compute-changes`: one side keeping its value is a recorded choice, never a silent win)
-                   resolved?  (fn [c] (or (contains? excluded (:key c))
-                                          (bm/conflict-resolved? c (get resolutions (:id c)))))
-                   unresolved (remove resolved? conflicts)
-                   ;; the user deselected everything: refuse rather than
-                   ;; integrate nothing (the PoC's check at
-                   ;; `merge-file-branch@2feb570d3f`)
-                   _          (when (bm/nothing-to-merge? merge-summary excluded)
-                                (ex/raise :type :validation
-                                          :code :nothing-to-merge
-                                          :hint "select at least one change to merge"))
-
-                   finish-branch!
-                   (fn [ts merged-data]
-                     ;; record the merge, mark the branch merged and
-                     ;; delete it and its file in this same transaction
-                     ;; (no client-driven second call, no window where a
-                     ;; crash leaves a stale copy); delete-branch!
-                     ;; releases the pinned base snapshot. The record is
-                     ;; written first: it reads the open review the lines
-                     ;; below close.
-                     (let [merge-id (record-merge conn branch {:kind "merge"
-                                                               :profile-id profile-id
-                                                               :comment comment
-                                                               :created-at ts})
-                           ;; the threads with an open task, and those
-                           ;; written outside any review, move to the source
-                           ;; with their tasks (on the layer the merge
-                           ;; left them); the other review threads stay
-                           ;; with the branch as the record of its review
-                           moved    (ftask/move-branch-tasks cfg {:branch-file-id branch-file-id
-                                                                  :target-id source-id
-                                                                  :merge-id merge-id
-                                                                  :branch-name (:name branch)
-                                                                  :profile-id profile-id
-                                                                  :notify-assignees notify-assignees
-                                                                  :merged-data merged-data
-                                                                  :branch-data branch-data
-                                                                  :base-data base-data})]
-                       ;; the source's open clients patch their task list
-                       (when (seq moved)
-                         (vswap! messages conj
-                                 {:topic source-id
-                                  :message (ftask/tasks-change-message
-                                            conn {:file-id source-id
-                                                  :profile-id profile-id
-                                                  :session-id session-id
-                                                  :task-ids (map :id moved)})})))
-                     ;; the open branches cut from this one follow it into
-                     ;; the target (`:branch-stacking`)
-                     (reparent-child-branches conn branch-file-id source-id)
-                     (db/update! conn :file-branch
-                                 {:status "merged"
-                                  :merged-at ts
-                                  :merged-by profile-id
-                                  :updated-at ts}
-                                 {:id branch-id}
-                                 {::db/return-keys false})
-                     ;; an open review of this branch has served its
-                     ;; purpose: mark it merged
-                     (close-branch-reviews cfg branch
-                                           {:profile-id profile-id
-                                            :status "merged"})
+               finish-branch!
+               (fn [ts merged-data]
+                 ;; record the merge, mark the branch merged and delete
+                 ;; it and its file in this same transaction (no
+                 ;; client-driven second call, no window where a crash
+                 ;; leaves a stale copy); delete-branch! releases the
+                 ;; pinned base snapshot. The record is written first: it
+                 ;; reads the open review the lines below close.
+                 (let [merge-id (record-merge conn branch {:kind "merge"
+                                                           :profile-id profile-id
+                                                           :comment comment
+                                                           :created-at ts})
+                       ;; the threads with an open task, and those written
+                       ;; outside any review, move to the source with their
+                       ;; tasks (on the layer the merge left them); the
+                       ;; other review threads stay with the branch as the
+                       ;; record of its review
+                       moved    (ftask/move-branch-tasks cfg {:branch-file-id branch-file-id
+                                                              :target-id source-id
+                                                              :merge-id merge-id
+                                                              :branch-name (:name branch)
+                                                              :profile-id profile-id
+                                                              :notify-assignees notify-assignees
+                                                              :merged-data merged-data
+                                                              :branch-data branch-data
+                                                              :base-data base-data})]
+                   ;; the source's open clients patch their task list
+                   (when (seq moved)
                      (vswap! messages conj
-                             (delete-branch! cfg branch {:profile-id profile-id
-                                                         :session-id session-id})))]
-               (cond
-                 (seq unresolved)
-                 ;; `:copies` tells the conflict dialog which copies the
-                 ;; integration syncs (`bm/compute-merge`)
-                 (audited {:status :conflicts :conflicts conflicts :copies (:copies merge-summary)
-                           :source-revn (:revn source-file)}
-                          tpoint :merge)
+                             {:topic source-id
+                              :message (ftask/tasks-change-message
+                                        conn {:file-id source-id
+                                              :profile-id profile-id
+                                              :session-id session-id
+                                              :task-ids (map :id moved)})})))
+                 ;; the open branches cut from this one follow it into the
+                 ;; target (`:branch-stacking`)
+                 (reparent-child-branches conn branch-file-id source-id)
+                 (db/update! conn :file-branch
+                             {:status "merged"
+                              :merged-at ts
+                              :merged-by profile-id
+                              :updated-at ts}
+                             {:id branch-id}
+                             {::db/return-keys false})
+                 ;; an open review of this branch has served its purpose:
+                 ;; mark it merged
+                 (close-branch-reviews cfg branch
+                                       {:profile-id profile-id
+                                        :status "merged"})
+                 (vswap! messages conj
+                         (delete-branch! cfg branch {:profile-id profile-id
+                                                     :session-id session-id})))]
 
-                 :else
-                 (let [{:keys [changes unsupported]}
-                       (bm/compute-changes base-data (:data source-file) branch-data
-                                           (or resolutions {})
-                                           merge-summary
-                                           excluded)]
-                   (cond
-                     (seq unsupported)
-                     (audited {:status :unsupported
-                               :kinds (vec unsupported)
-                               ;; the `:refuse` policies refuse on a named
-                               ;; entity: surface the summary entries so
-                               ;; the response names the parent or
-                               ;; container it refuses on
-                               :entities (vec (filter #(= :unsupported (:status %))
-                                                      (:changes merge-summary)))}
-                              tpoint :merge)
+           ;; up to date means the source moved nowhere the branch did not,
+           ;; so a conflict cannot be there; one that is refuses rather
+           ;; than drop a side
+           (when (seq (:conflicts summary))
+             (ex/raise :type :validation
+                       :code :branch-behind-source
+                       :hint "the source has changes the branch is missing; update the branch from the source first"
+                       :branch-id branch-id))
 
-                     (empty? changes)
-                     ;; Nothing to integrate (branch matches the source):
-                     ;; close the branch without touching the source.
-                     (let [ts (ct/now)]
-                       (finish-branch! ts (:data source-file))
-                       (audited {:status :merged :revn (:revn source-file) :source-file-id source-id}
-                                tpoint :merge))
+           ;; the user deselected everything: refuse rather than integrate
+           ;; nothing (the PoC's check at `merge-file-branch@2feb570d3f`)
+           (when (bm/nothing-to-merge? summary excluded)
+             (ex/raise :type :validation
+                       :code :nothing-to-merge
+                       :hint "select at least one change to merge"))
 
-                     :else
-                     (let [team  (teams/get-team conn :profile-id profile-id :file-id source-id)
-                           delay (ldel/get-deletion-delay team)
-                           ts    (ct/now)
+           (let [{:keys [changes unsupported]}
+                 (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
+             (cond
+               (seq unsupported)
+               (audited {:status :unsupported
+                         :kinds (vec unsupported)
+                         ;; the `:refuse` policies refuse on a named entity:
+                         ;; surface the summary entries so the response
+                         ;; names the parent or container it refuses on
+                         :entities (vec (filter #(= :unsupported (:status %))
+                                                (:changes summary)))}
+                        tpoint :merge)
 
-                           {merged :file}
-                           (integrate-into-source cfg {:source-id source-id
-                                                       :source-stored source-stored
-                                                       :source-file source-file
-                                                       :changes changes
-                                                       :fresh-map fresh-map
-                                                       :new-media new-media
-                                                       :label (str "pre-merge/" (:name branch))
-                                                       :deleted-at (ct/in-future delay)
-                                                       :profile-id profile-id
-                                                       :session-id session-id
-                                                       :ts ts})]
-                       (finish-branch! ts (:data merged))
+               (empty? changes)
+               ;; Nothing to integrate (branch matches the source): close
+               ;; the branch without touching the source.
+               (let [ts (ct/now)]
+                 (finish-branch! ts (:data source-file))
+                 (audited {:status :merged :revn (:revn source-file) :source-file-id source-id}
+                          tpoint :merge))
 
-                       (vswap! messages conj
-                               {:topic source-id
-                                :message {:type :file-merged
-                                          :file-id source-id
-                                          :session-id session-id
-                                          :revn (:revn merged)}})
+               :else
+               (let [team  (teams/get-team conn :profile-id profile-id :file-id source-id)
+                     delay (ldel/get-deletion-delay team)
+                     ts    (ct/now)
 
-                       (audited {:status :merged :revn (:revn merged) :source-file-id source-id}
-                                tpoint :merge)))))))))))))
+                     {merged :file}
+                     (integrate-into-source cfg {:source-id source-id
+                                                 :source-stored source-stored
+                                                 :source-file source-file
+                                                 :changes changes
+                                                 :fresh-map fresh-map
+                                                 :new-media new-media
+                                                 :label (str "pre-merge/" (:name branch))
+                                                 :deleted-at (ct/in-future delay)
+                                                 :profile-id profile-id
+                                                 :session-id session-id
+                                                 :ts ts})]
+                 (finish-branch! ts (:data merged))
+
+                 (vswap! messages conj
+                         {:topic source-id
+                          :message {:type :file-merged
+                                    :file-id source-id
+                                    :session-id session-id
+                                    :revn (:revn merged)}})
+
+                 (audited {:status :merged :revn (:revn merged) :source-file-id source-id}
+                          tpoint :merge))))))))))
 
 ;; --- COMMAND: update-file-branch-from-source
 
@@ -1670,7 +1728,7 @@
    ::webhooks/event? true
    ::sm/params schema:update-file-branch-from-source
    ::climit/id [[:update-file-branch-from-source/by-profile ::rpc/profile-id]
-                [:update-file-branch-from-source/global]]}
+                [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
    {:keys [::rpc/profile-id ::rpc/session-id branch-id resolutions expected-source-revn excluded]}]
   (bp/with-policies
@@ -1926,22 +1984,8 @@
                                        :hint "the update result still has validation errors after the repair"
                                        :codes (into [] (comp (map :code) (distinct)) errors)))
 
-                           (db/insert! conn :file-change
-                                       {:id (uuid/next)
-                                        :session-id session-id
-                                        :kind fchanges/revision-kind
-                                        :profile-id profile-id
-                                        :created-at ts
-                                        :updated-at ts
-                                        :deleted-at (ct/in-future {:hours 1})
-                                        :file-id branch-file-id
-                                        :revn (:revn updated)
-                                        :version (:version updated)
-                                        :features (into-array (:features updated))
-                                        :changes (blob/encode (-> (vec applied)
-                                                                  (into repair)
-                                                                  (into sync)))}
-                                       {::db/return-keys false})
+                           (insert-revision! conn updated (-> (vec applied) (into repair) (into sync))
+                                             {:session-id session-id :profile-id profile-id :ts ts})
 
                            ;; SQUASH: the new base (the source's current
                            ;; state) already carries everything the source contributed,
@@ -2003,29 +2047,6 @@
    ;; (`file_branch_merge`), shown in the list of merges of the source
    [:comment {:optional true} [:string {:max 4000}]]])
 
-(defn- check-up-to-date
-  "Refuse to apply a branch that lacks changes the source received since
-  its base: an apply integrates without conflicts and leaves the branch
-  sitting on the new source, which only holds when the source has
-  nothing the branch is missing. The source's revn at the base is the
-  cheap answer; past it, the comparison the listings report as `behind`
-  decides, bounded to the pages the source moved since the base
-  (`moved-pages`). Every document is in the source's id space;
-  `source-stored` is the source with its fragment pointers."
-  [{:keys [base-source-revn] :as branch} source-stored source-data base-data branch-data base-ids]
-  (when (> (:revn source-stored) base-source-revn)
-    (let [moved (moved-pages (:data source-stored) base-data base-ids)
-          ;; the source as the side reported: its changes against the base
-          {:keys [stats conflicts]}
-          (bm/compute-merge base-data branch-data source-data :branch->source
-                            (when moved {:only-pages moved}))]
-      (when (or (pos? (+ (:added stats) (:modified stats) (:deleted stats)))
-                (seq conflicts))
-        (ex/raise :type :validation
-                  :code :branch-behind-source
-                  :hint "the source has changes the branch is missing; update the branch from the source first"
-                  :branch-id (:id branch))))))
-
 (defn- rebase-branch-onto-source
   "Make `branch` sit on the source as an apply left it: the source's
   document becomes the merge base and the op log is replaced with the net
@@ -2033,33 +2054,58 @@
   branch went in, or the changes the user left out. Returns the branch
   revn.
 
-  `merged` is the source as written, `source-stored` the same document as
-  stored (its fragment pointers, read back after the write), and `extra`
-  the repair and sync changes the write added on top of the branch's own
-  work, in the source's id space. `extra` is the only thing the source
-  got that the branch lacks, so it is replayed on the branch, which moves
-  its revn; with no `extra` the branch document is left as it is and its
-  open clients keep working undisturbed.
+  `merged` is the source as written and `source-stored` the same
+  document as stored (its fragment pointers, read back after the write).
+  `repair`, `sync`, and `synced` are what the write added on top of the
+  branch's own work (`integrate-into-source`), in the source's id space:
+  the repair changes, the copy sync changes, and the components whose
+  copies the sync followed. The branch replays neither change list,
+  since both were computed on the source, which lacks the changes the
+  user left out of the apply: the source's repair detaches the shapes
+  of a component the apply left out, and the source's sync overwrites an
+  override it left out. The branch runs its own steps instead. When the
+  source needed a repair, the branch is validated and, when it has
+  errors of its own, repaired by itself. Then it runs its own sync of
+  `synced`, which keeps its overrides. When neither step changes
+  anything the branch document is left as it is and its open clients
+  keep working undisturbed; otherwise its revn moves.
 
   `media-map` ({source-media-id -> branch-media-id}) moves the source's
   document into the branch's id space, as the update does, and is stamped
   on the squash row (`persist-branch-update!`). The squash is bounded to
-  the pages the branch and `extra` touched when the source did not move
-  since the base, the only case where nothing else can differ."
+  the pages the branch, either repair, and either sync touched when the
+  source did not move since the base, the only case where nothing else
+  can differ."
   [{:keys [::db/conn] :as cfg}
-   {:keys [branch branch-file log merged source-stored extra media-map source-unmoved
-           profile-id session-id deleted-at ts]}]
+   {:keys [branch branch-file log merged source-stored repair sync synced media-map
+           source-unmoved profile-id session-id deleted-at ts]}]
   (let [branch-id      (:id branch)
         branch-file-id (:branch-file-id branch)
-        source-id        (:source-file-id branch)
+        source-id      (:source-file-id branch)
         apply-map      (assoc media-map source-id branch-file-id)
-        source-data      (bm/remap-refs (:data merged) apply-map)
-        extra          (bm/remap-changes extra apply-map)
+        source-data    (bm/remap-refs (:data merged) apply-map)
         before         (bm/remap-refs (:data branch-file) media-map)
+        branch-repair  (if (seq repair)
+                         (let [file   (assoc branch-file :data before)
+                               libs   (bfc/get-resolved-file-libraries cfg file)
+                               errors (not-empty (cfv/validate-file file libs))]
+                           (if errors
+                             (cfr/repair-file file libs errors)
+                             []))
+                         [])
+        repaired       (cond-> before
+                         (seq branch-repair)
+                         (cpc/process-changes branch-repair))
+
+        {branch-data :data branch-sync :changes}
+        (bm/sync-copies branch-file-id repaired
+                        (into synced (bm/changed-components before branch-repair)))
+
+        extra          (into branch-repair branch-sync)
         file           (cond-> (assoc branch-file :data before)
                          (seq extra)
                          (-> (update :revn inc)
-                             (update :data cpc/process-changes extra)))]
+                             (assoc :data branch-data)))]
 
     (when (seq extra)
       (let [libs   (bfc/get-resolved-file-libraries cfg file)
@@ -2067,32 +2113,17 @@
         (when errors
           (ex/raise :type :validation
                     :code :apply-result-invalid
-                    :hint "the branch has validation errors after replaying the source's repair"
+                    :hint "the branch has validation errors after its repair and its copy sync"
                     :codes (into [] (comp (map :code) (distinct)) errors))))
 
-      (db/insert! conn :file-change
-                  {:id (uuid/next)
-                   :session-id session-id
-                   :kind fchanges/revision-kind
-                   :profile-id profile-id
-                   :created-at ts
-                   :updated-at ts
-                   :deleted-at (ct/in-future {:hours 1})
-                   :file-id branch-file-id
-                   :revn (:revn file)
-                   :version (:version file)
-                   :features (into-array (:features file))
-                   :changes (blob/encode (vec extra))}
-                  {::db/return-keys false}))
+      (insert-revision! conn file extra
+                        {:session-id session-id :profile-id profile-id :ts ts}))
 
     ;; SQUASH: the new base carries everything the source holds, so the op log
     ;; is the net branch-only changes against it. Nothing is committed
     ;; yet: a net that cannot be replayed rolls the source back too.
     (let [pages   (when source-unmoved
-                    (let [log-pages   (affected-pages log)
-                          extra-pages (affected-pages extra)]
-                      (when (and log-pages extra-pages)
-                        (into log-pages extra-pages))))
+                    (affected-pages (-> (vec log) (into extra) (into repair) (into sync))))
           summary (bm/compute-merge source-data source-data (:data file) :branch->source
                                     (when pages {:only-pages pages}))
           {net :changes unsupported :unsupported}
@@ -2137,188 +2168,157 @@
   merged, and the tasks stay on the branch.
 
   Returns `{:status :applied}` with the source's revn and the branch's: the
-  branch revn moves only when the source's repair or copy sync had to be
-  replayed on the branch, and only then are its clients told to reload."
+  branch revn moves only when the source's repair had to be replayed on
+  the branch or the branch's own copy sync changed something, and only
+  then are its clients told to reload."
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:apply-file-branch
    ::climit/id [[:apply-file-branch/by-profile ::rpc/profile-id]
-                [:apply-file-branch/global]]}
+                [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
    {:keys [::rpc/profile-id ::rpc/session-id branch-id expected-source-revn comment excluded]}]
   (bp/with-policies
     (check-branching-enabled!)
-    (let [branch (db/get* cfg :file-branch {:id branch-id})]
-      (when (nil? branch)
-        (ex/raise :type :not-found
-                  :code :branch-not-found
-                  :branch-id branch-id))
-      (when (not= "open" (:status branch))
-        (ex/raise :type :validation
-                  :code :branch-not-open
-                  :branch-id branch-id))
+    (let [branch         (get-open-branch cfg branch-id)
+          tpoint         (ct/tpoint)
+          source-id      (:source-file-id branch)
+          branch-file-id (:branch-file-id branch)
+          messages       (volatile! [])]
+      ;; the source gets the changes and the branch a new base
+      (files/check-edition-permissions! cfg profile-id source-id)
+      (files/check-edition-permissions! cfg profile-id branch-file-id)
 
-      (let [tpoint         (ct/tpoint)
-            source-id        (:source-file-id branch)
-            branch-file-id (:branch-file-id branch)
-            messages       (volatile! [])]
-        ;; the source gets the changes and the branch a new base
-        (files/check-edition-permissions! cfg profile-id source-id)
-        (files/check-edition-permissions! cfg profile-id branch-file-id)
+      (tx-run-notify!
+       cfg
+       msgbus
+       messages
+       (fn [{:keys [::db/conn] :as cfg}]
+         (let [{:keys [branch source-stored source-file branch-file base-data pairs new-media
+                       fresh-map branch-data]}
+               (read-for-integration cfg branch {:expected-source-revn expected-source-revn
+                                                 :operation :apply})
 
-        (tx-run-notify!
-         cfg
-         msgbus
-         messages
-         (fn [{:keys [::db/conn] :as cfg}]
-           ;; both files change: the same locks, in the same order, as a
-           ;; merge, so saves, merges and deletes serialize against it
-           (run! (partial db/xact-lock! conn) (sort [source-id branch-file-id]))
+               log     (branch-log cfg branch-file-id)
 
-           (let [branch      (or (db/get* conn :file-branch {:id branch-id})
-                                 (ex/raise :type :not-found
-                                           :code :branch-not-found
-                                           :branch-id branch-id))
-                 _           (when (not= "open" (:status branch))
-                               (ex/raise :type :validation
-                                         :code :branch-not-open
-                                         :branch-id branch-id))
-                 ;; an apply into a branch needs that branch open: an
-                 ;; archived target is set aside (`:branch-stacking`)
-                 _           (check-source-open conn source-id)
-                 [source-stored source-file] (read-source-for-write cfg source-id :apply)
-                 _           (when (and (some? expected-source-revn)
-                                        (not= expected-source-revn (:revn source-file)))
-                               (ex/raise :type :conflict
-                                         :code :file-modified
-                                         :hint "source was modified, recompute the diff and retry"))
-                 _           (check-oplog-depth-limit! (bfc/get-branch-oplog-depth cfg branch-file-id)
-                                                       branch-file-id
-                                                       :apply)
-                 log         (branch-log cfg branch-file-id)
-                 branch-file (bfc/get-file cfg branch-file-id
-                                           :realize? true :include-base-data? true)
-                 base-data   (branch-base-data cfg source-id branch-file)
+               ;; the branch's changes are bounded to the pages its log
+               ;; touched, exactly as the comparison the user saw
+               summary (bm/compute-merge base-data (:data source-file) branch-data :branch->source
+                                         (when-let [pages (affected-pages log)]
+                                           {:only-pages pages}))]
 
-                 ;; the source's id space for the comparison and the write, as in
-                 ;; a merge: media added on the branch gets fresh ids, its
-                 ;; rows are copied into the source only if the write happens
-                 pairs       (branch-media-pairs cfg branch-file-id source-id)
-                 new-media   (unpaired-media-rows cfg branch-file-id (:data branch-file) pairs)
-                 fresh-map   (into {} (map (fn [row] [(:id row) (uuid/next)])) new-media)
-                 id-map      (-> pairs
-                                 (merge fresh-map)
-                                 (assoc branch-file-id source-id))
-                 branch-data (bm/remap-refs (:data branch-file) id-map)
+           ;; up to date means the source moved nowhere the branch did not, so
+           ;; a conflict cannot be there; one that is refuses rather than
+           ;; drop a side
+           (when (seq (:conflicts summary))
+             (ex/raise :type :validation
+                       :code :branch-behind-source
+                       :hint "the source has changes the branch is missing; update the branch from the source first"
+                       :branch-id branch-id))
 
-                 _           (check-up-to-date branch source-stored (:data source-file) base-data branch-data
-                                               (::bfc/base-page-pointers branch-file))
+           (when (bm/nothing-to-merge? summary excluded)
+             (ex/raise :type :validation
+                       :code :nothing-to-merge
+                       :hint "select at least one change to merge"))
 
-                 ;; the branch's changes are bounded to the pages its log
-                 ;; touched, exactly as the comparison the user saw
-                 summary     (bm/compute-merge base-data (:data source-file) branch-data :branch->source
-                                               (when-let [pages (affected-pages log)]
-                                                 {:only-pages pages}))]
+           (let [{:keys [changes unsupported]}
+                 (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
 
-             ;; up to date means the source moved nowhere the branch did not, so
-             ;; a conflict cannot be there; one that is refuses rather than
-             ;; drop a side
-             (when (seq (:conflicts summary))
-               (ex/raise :type :validation
-                         :code :branch-behind-source
-                         :hint "the source has changes the branch is missing; update the branch from the source first"
-                         :branch-id branch-id))
-
-             (when (bm/nothing-to-merge? summary excluded)
+             ;; unlike a merge, which closes the branch, an apply of
+             ;; nothing would only record an apply and close the review
+             (when (and (empty? changes) (empty? unsupported))
                (ex/raise :type :validation
                          :code :nothing-to-merge
-                         :hint "select at least one change to merge"))
+                         :hint "the branch has no change to apply"))
 
-             (let [{:keys [changes unsupported]}
-                   (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
+             (if (seq unsupported)
+               (audited {:status :unsupported
+                         :kinds (vec unsupported)
+                         :entities (vec (filter #(= :unsupported (:status %))
+                                                (:changes summary)))}
+                        tpoint :apply)
 
-               ;; unlike a merge, which closes the branch, an apply of
-               ;; nothing would only record an apply and close the review
-               (when (and (empty? changes) (empty? unsupported))
-                 (ex/raise :type :validation
-                           :code :nothing-to-merge
-                           :hint "the branch has no change to apply"))
+               (let [team       (teams/get-team conn :profile-id profile-id :file-id source-id)
+                     deleted-at (ct/in-future (ldel/get-deletion-delay team))
+                     ts         (ct/now)
 
-               (if (seq unsupported)
-                 (audited {:status :unsupported
-                           :kinds (vec unsupported)
-                           :entities (vec (filter #(= :unsupported (:status %))
-                                                  (:changes summary)))}
-                          tpoint :apply)
+                     {merged :file copied :fresh-map :keys [repair sync synced]}
+                     (integrate-into-source cfg {:source-id source-id
+                                                 :source-stored source-stored
+                                                 :source-file source-file
+                                                 :changes changes
+                                                 :fresh-map fresh-map
+                                                 :new-media new-media
+                                                 :label (str "pre-apply/" (:name branch))
+                                                 :deleted-at deleted-at
+                                                 :profile-id profile-id
+                                                 :session-id session-id
+                                                 :ts ts})
 
-                 (let [team       (teams/get-team conn :profile-id profile-id :file-id source-id)
-                       deleted-at (ct/in-future (ldel/get-deletion-delay team))
-                       ts         (ct/now)
+                     ;; the base names the fragments the source holds NOW: the
+                     ;; write gave every page it changed a new one
+                     source-stored (bfc/get-file cfg source-id)
 
-                       {merged :file extra :extra}
-                       (integrate-into-source cfg {:source-id source-id
-                                                   :source-stored source-stored
-                                                   :source-file source-file
-                                                   :changes changes
-                                                   :fresh-map fresh-map
-                                                   :new-media new-media
-                                                   :label (str "pre-apply/" (:name branch))
-                                                   :deleted-at deleted-at
-                                                   :profile-id profile-id
-                                                   :session-id session-id
-                                                   :ts ts})
+                     branch-revn
+                     (rebase-branch-onto-source cfg {:branch branch
+                                                     :branch-file branch-file
+                                                     :log log
+                                                     :merged merged
+                                                     :source-stored source-stored
+                                                     :repair repair
+                                                     :sync sync
+                                                     :synced synced
+                                                     ;; {source-media-id -> branch-media-id}; a row
+                                                     ;; the write did not copy stays unpaired, so a
+                                                     ;; later apply copies it
+                                                     :media-map (set/map-invert (merge pairs copied))
+                                                     :source-unmoved (= (:revn source-file) (:base-source-revn branch))
+                                                     :profile-id profile-id
+                                                     :session-id session-id
+                                                     :deleted-at deleted-at
+                                                     :ts ts})]
 
-                       ;; the base names the fragments the source holds NOW: the
-                       ;; write gave every page it changed a new one
-                       source-stored (bfc/get-file cfg source-id)
+                 (record-merge conn branch {:kind "apply"
+                                            :profile-id profile-id
+                                            :comment comment
+                                            :created-at ts})
 
-                       branch-revn
-                       (rebase-branch-onto-source cfg {:branch branch
-                                                       :branch-file branch-file
-                                                       :log log
-                                                       :merged merged
-                                                       :source-stored source-stored
-                                                       :extra extra
-                                                       ;; {source-media-id -> branch-media-id}
-                                                       :media-map (set/map-invert (merge pairs fresh-map))
-                                                       :source-unmoved (= (:revn source-file) (:base-source-revn branch))
-                                                       :profile-id profile-id
-                                                       :session-id session-id
-                                                       :deleted-at deleted-at
-                                                       :ts ts})]
-
-                   (record-merge conn branch {:kind "apply"
-                                              :profile-id profile-id
-                                              :comment comment
-                                              :created-at ts})
-
-                   ;; the review accepted what went in; the branch stays
-                   ;; open for the next one. Its threads and tasks stay
-                   ;; with it: the branch is still where they are worked
-                   ;; on, so none moves to the source as at a merge
-                   (close-branch-reviews cfg branch {:profile-id profile-id
-                                                     :status "merged"})
-
+                 ;; the review accepted what went in; the branch stays
+                 ;; open for the next one. Its threads and tasks stay
+                 ;; with it: the branch is still where they are worked
+                 ;; on, so none moves to the source as at a merge. A
+                 ;; session previewing the review sits on the branch
+                 ;; file, which hears nothing else when its revn did
+                 ;; not move, so it is told on the branch's topic
+                 (doseq [review-id (close-branch-reviews cfg branch {:profile-id profile-id
+                                                                     :status "merged"})]
                    (vswap! messages conj
-                           {:topic source-id
+                           {:topic branch-file-id
+                            :message {:type :branch-review-closed
+                                      :file-id branch-file-id
+                                      :review-id review-id
+                                      :profile-id profile-id}}))
+
+                 (vswap! messages conj
+                         {:topic source-id
+                          :message {:type :file-merged
+                                    :file-id source-id
+                                    :session-id session-id
+                                    :revn (:revn merged)}})
+
+                 (when (not= branch-revn (:revn branch-file))
+                   (vswap! messages conj
+                           {:topic branch-file-id
                             :message {:type :file-merged
-                                      :file-id source-id
+                                      :file-id branch-file-id
                                       :session-id session-id
-                                      :revn (:revn merged)}})
+                                      :revn branch-revn}}))
 
-                   (when (not= branch-revn (:revn branch-file))
-                     (vswap! messages conj
-                             {:topic branch-file-id
-                              :message {:type :file-merged
-                                        :file-id branch-file-id
-                                        :session-id session-id
-                                        :revn branch-revn}}))
-
-                   (audited {:status :applied
-                             :revn (:revn merged)
-                             :branch-revn branch-revn
-                             :source-file-id source-id}
-                            tpoint :apply)))))))))))
+                 (audited {:status :applied
+                           :revn (:revn merged)
+                           :branch-revn branch-revn
+                           :source-file-id source-id}
+                          tpoint :apply))))))))))
 
 ;; --- COMMAND: detach-file-branch
 
