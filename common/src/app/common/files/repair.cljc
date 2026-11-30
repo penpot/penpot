@@ -641,23 +641,37 @@
         (ctpl/pages-seq file-data)))
 
 (defn- detach-copies
-  "Return `changes` with every copy of `component`, and its subtree, detached
-  on every page of the file: they become plain shapes and survive the removal
-  of the component, with no dangling references."
+  "Return `changes` with every copy of `component` detached on every page of
+  the file, so none points to the removed component.
+
+  A copy nested in a copy of another component links to the main of that
+  other component, which still exists: it only loses its head, and keeps its
+  `:shape-ref`s. Any other copy links to the missing main, so it becomes plain
+  shapes with all its subtree. The copies of other components nested in it
+  lose their links too: they point to shapes of the missing main, so there is
+  nothing to advance them to."
   [changes file-data component]
   (reduce
    (fn [changes page]
-     (let [objects   (:objects page)
-           shape-ids (->> (ctn/shapes-seq page)
-                          (filter #(and (= (:component-id %) (:id component))
-                                        (= (:component-file %) (:id file-data))))
-                          (mapcat #(cfh/get-children-ids-with-self objects (:id %)))
-                          vec)]
-       (if (empty? shape-ids)
+     (let [objects    (:objects page)
+           heads      (filter #(ctk/instance-of? % (:id file-data) (:id component))
+                              (ctn/shapes-seq page))
+           in-copy?   (fn [head]
+                        (let [parent-head (ctn/get-head-shape objects (get objects (:parent-id head)))]
+                          (and (ctk/subinstance-head? head)
+                               (nil? (ctk/get-swap-slot head))
+                               (some? parent-head)
+                               (not (ctk/main-instance? parent-head)))))
+           nested-ids (into [] (comp (filter in-copy?) (map :id)) heads)
+           flat-ids   (into [] (comp (remove in-copy?)
+                                     (mapcat #(cfh/get-children-ids-with-self objects (:id %))))
+                            heads)]
+       (if (empty? heads)
          changes
          (let [detach (-> (pcb/empty-changes nil (:id page))
                           (pcb/with-file-data file-data)
-                          (pcb/update-shapes shape-ids ctk/detach-shape))]
+                          (pcb/update-shapes nested-ids ctk/unhead-shape)
+                          (pcb/update-shapes flat-ids ctk/detach-shape))]
            (-> changes
                (update :redo-changes into (:redo-changes detach))
                (update :undo-changes #(concat (:undo-changes detach) %)))))))
