@@ -605,3 +605,30 @@
         result (await (reset-overrides-on setup :copy-child))]
     (t/is (re-find #"not a component copy head" (:error result)))
     (t/is (empty? (:events result)))))
+
+(t/deftest remove-rejects-the-page-root
+  ;; `page.findShapes()` returns the page root, so a plugin that removes
+  ;; every shape it finds used to delete the root and leave the page
+  ;; without one (penpot/penpot#13416). Removing the root must be rejected
+  ;; while any other shape is still removed.
+  (let [file-id  (uuid/next)
+        page-id  (uuid/next)
+        shape-id (uuid/next)
+        errors   (atom [])
+        emitted  (atom [])]
+    (set! st/state (atom {:current-file-id file-id
+                          :current-page-id page-id
+                          :permissions {:can-edit true}}))
+    (with-redefs [u/not-valid (mock/stub (fn [pid prop msg]
+                                           (swap! errors conj [pid prop msg])))
+                  st/emit!    (mock/stub (fn [event]
+                                           (swap! emitted conj event)))]
+      (.remove (shape/shape-proxy plugin-id file-id page-id uuid/zero))
+      (t/is (= [[plugin-id :remove "Cannot remove the root shape of a page"]]
+               @errors))
+      (t/is (empty? @emitted))
+
+      (.remove (shape/shape-proxy plugin-id file-id page-id shape-id))
+      (t/is (= 1 (count @errors)))
+      (t/is (= [:app.main.data.workspace.shapes/delete-shapes]
+               (map ptk/type @emitted))))))

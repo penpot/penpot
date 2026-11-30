@@ -1124,6 +1124,9 @@
                (not (u/page-active? page-id))
                (u/not-valid plugin-id :remove "Cannot modify a page that is not currently active")
 
+               (= id uuid/zero)
+               (u/not-valid plugin-id :remove "Cannot remove the root shape of a page")
+
                :else
                (st/emit! (dwsh/delete-shapes #{id}))))
 

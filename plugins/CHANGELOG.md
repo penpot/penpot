@@ -4,6 +4,8 @@
 
 ### 🩹 Fixes
 
+- **plugins-runtime:** `Shape.remove()` on the root shape of a page (`page.root`, also returned by `page.findShapes()`) now raises a validation error. It used to delete the root and every shape in the page; the next save then failed, or the page was saved without a root and could no longer be edited. Closes #13416.
+
 ## 1.7.0 (2026-12-03)
 
 ### 🚀 Features
