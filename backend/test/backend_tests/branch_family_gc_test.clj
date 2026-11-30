@@ -482,6 +482,45 @@
         (t/is (empty? (th/db-query :file-branch-review-activity
                                    {:review-id (:id review)})))))))
 
+(t/deftest a-deleted-applied-branch-is-still-unmerged
+  ;; An apply records itself next to the merges but leaves the branch
+  ;; open with its thread and its task; deleting the branch afterwards
+  ;; deletes them as for any branch no merge accepted. The review the
+  ;; apply closed stays, because the record of the apply names it.
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [author page-id file branch branch-file-id review]}
+          (setup-reviewed-branch)
+
+          thread (create-thread* author branch-file-id page-id {:anchor {:type :point}})]
+
+      (t/is (nil? (:error (add-rect* author branch-file-id page-id (uuid/random) "Badge"))))
+
+      (let [out (th/command! {::th/type :apply-file-branch
+                              ::rpc/profile-id (:id author)
+                              :branch-id (:id branch)})]
+        (t/is (= :applied (-> out :result :status))))
+
+      (t/testing "the thread of the open branch cannot be moved to the source"
+        (let [out (th/command! {::th/type :move-branch-review-thread
+                                ::rpc/profile-id (:id author)
+                                :thread-id (:id thread)})]
+          (t/is (some? (:error out)))
+          (t/is (= branch-file-id (:file-id (row :comment-thread (:id thread)))))))
+
+      (t/is (nil? (:error (th/command! {::th/type :delete-file-branch
+                                        ::rpc/profile-id (:id author)
+                                        :branch-id (:id branch)}))))
+
+      (run-gc!)
+
+      (t/testing "the edge and the thread are gone"
+        (t/is (nil? (row :file-branch (:id branch))))
+        (t/is (nil? (row :comment-thread (:id thread)))))
+
+      (t/testing "the review the apply names stays with the record"
+        (t/is (some? (row :file-branch-review (:id review))))
+        (t/is (= 1 (count (th/db-query :file-branch-merge {:file-id (:id file)}))))))))
+
 (defn- stacked-branches
   "A file, a branch of it, and a branch of that branch, which only the
   `:branch-stacking` flag allows."

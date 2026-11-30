@@ -1331,7 +1331,7 @@
      FROM comment_thread AS ct
      JOIN file_branch_review AS r ON (r.id = ct.review_id AND r.deleted_at IS NULL)
      JOIN file_branch AS fb ON (fb.id = r.file_branch_id)
-     LEFT JOIN file_branch_merge AS m ON (m.file_branch_id = fb.id)
+     LEFT JOIN file_branch_merge AS m ON (m.file_branch_id = fb.id AND m.kind = 'merge')
     WHERE ct.id = ?")
 
 (defn- stored-lost-layer

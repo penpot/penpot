@@ -85,7 +85,8 @@
           fb.source_file_id,
           EXISTS (SELECT 1
                     FROM file_branch_merge AS fbm
-                   WHERE fbm.file_branch_id = fb.id) AS merged
+                   WHERE fbm.file_branch_id = fb.id
+                     AND fbm.kind = 'merge') AS merged
      FROM file_branch AS fb
     WHERE fb.branch_file_id = ?")
 
