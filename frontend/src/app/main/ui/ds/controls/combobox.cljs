@@ -37,13 +37,14 @@
    [:disabled {:optional true} :boolean]
    [:default-selected {:optional true} :string]
    [:select-only {:optional true} :boolean]
+   [:strict {:optional true} :boolean]
    [:on-change {:optional true} fn?]
    [:empty-to-end {:optional true} [:maybe :boolean]]
    [:has-error {:optional true} :boolean]])
 
 (mf/defc combobox*
   {::mf/schema schema:combobox}
-  [{:keys [id options class placeholder icon disabled has-error default-selected select-only max-length empty-to-end on-change] :rest props}]
+  [{:keys [id options class placeholder icon disabled has-error default-selected select-only strict max-length empty-to-end on-change] :rest props}]
   (let [;; NOTE: we use mfu/bean here for transparently handle
         ;; options provide as clojure data structures or javascript
         ;; plain objects and lists.
@@ -51,6 +52,9 @@
                        (mfu/bean options)
                        options)
         select-only  (d/nilv select-only false)
+        ;; Strict: typing filters the options, but only a listed option
+        ;; can be chosen. The typed text is a search, never a value.
+        strict       (and (not select-only) (d/nilv strict false))
         empty-to-end (d/nilv empty-to-end false)
 
         is-open*     (mf/use-state false)
@@ -61,6 +65,11 @@
 
         filter-id*   (mf/use-state "")
         filter-id    (deref filter-id*)
+
+        ;; Text typed in strict mode, shown instead of the selected
+        ;; option until an option is chosen or the search is dropped
+        query*       (mf/use-state nil)
+        query        (deref query*)
 
         focused-id*  (mf/use-state nil)
         focused-id   (deref focused-id*)
@@ -108,6 +117,7 @@
                  option (d/seek #(= id (get % :id)) options)]
              (when-not (true? (:disabled option))
                (reset! selected-id* id)
+               (reset! query* nil)
                (reset! is-open* false)
                (reset! focused-id* nil)
                (mf/set-ref-val! value-ref nil)
@@ -121,13 +131,14 @@
            (dom/stop-propagation event)
            (when-not disabled
              (when-not (deref is-open*)
-               (reset! filter-id* ""))
+               (reset! filter-id* "")
+               (reset! query* nil))
              (swap! is-open* not))))
 
 
         on-blur
         (mf/use-fn
-         (mf/deps on-change options selected-id select-only)
+         (mf/deps on-change options selected-id select-only strict)
          (fn [event]
            (dom/stop-propagation event)
            (let [target   (dom/get-related-target event)
@@ -135,7 +146,9 @@
              (when-not (dom/is-child? self-node target)
                (reset! is-open* false)
                (reset! focused-id* nil)
-               (when (fn? on-change)
+               ;; Leaving without choosing drops the search
+               (reset! query* nil)
+               (when (and (fn? on-change) (not strict))
                  (when-let [input-node (mf/ref-val input-ref)]
                    (let [input-value (dom/get-input-value input-node)
                          selected-option (d/seek #(= selected-id (get % :id)) options)
@@ -208,6 +221,7 @@
                    (let [focused-option (d/seek #(= focused-id (get % :id)) options)]
                      (when-not (true? (:disabled focused-option))
                        (reset! selected-id* focused-id)
+                       (reset! query* nil)
                        (reset! is-open* false)
                        (reset! focused-id* nil)
                        (mf/set-ref-val! value-ref nil)
@@ -219,6 +233,7 @@
                    (kbd/esc? event)
                    (do (reset! is-open* false)
                        (reset! focused-id* nil)
+                       (reset! query* nil)
                        (dom/blur! (mf/ref-val input-ref))))
 
                  (cond
@@ -230,17 +245,24 @@
 
         on-input-change
         (mf/use-fn
-         (mf/deps select-only)
+         (mf/deps select-only strict)
          (fn [event]
            (dom/stop-propagation event)
-           (when-not select-only
-             (let [value (-> event
-                             dom/get-target
-                             dom/get-value)]
-               (mf/set-ref-val! value-ref value)
-               (reset! selected-id* value)
-               (reset! filter-id* value)
-               (reset! focused-id* nil)))))
+           (let [value (-> event
+                           dom/get-target
+                           dom/get-value)]
+             (cond
+               strict
+               (do (reset! query* value)
+                   (reset! filter-id* value)
+                   (reset! focused-id* nil)
+                   (reset! is-open* true))
+
+               (not select-only)
+               (do (mf/set-ref-val! value-ref value)
+                   (reset! selected-id* value)
+                   (reset! filter-id* value)
+                   (reset! focused-id* nil))))))
 
         selected-option
         (mf/with-memo [options selected-id]
@@ -312,7 +334,7 @@
                 :role "combobox"
                 :class (stl/css :input)
                 :auto-complete "off"
-                :aria-autocomplete (if select-only "none" "both")
+                :aria-autocomplete (cond select-only "none" strict "list" :else "both")
                 :aria-expanded is-open
                 :aria-controls listbox-id
                 :aria-activedescendant focused-id
@@ -320,8 +342,14 @@
                 :max-length (d/nilv max-length max-input-length)
                 :disabled disabled
                 :read-only select-only
-                :value (if select-only
+                :value (cond
+                         (some? query)
+                         query
+
+                         select-only
                          (d/nilv (:label selected-option) "")
+
+                         :else
                          (if (str/empty? (:id selected-option))
                            (d/nilv selected-id "")
                            (d/nilv (:label selected-option) "")))

@@ -22,6 +22,7 @@
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
+   [app.main.ui.ds.controls.combobox :refer [combobox*]]
    [app.main.ui.ds.controls.input :refer [input*]]
    [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
@@ -220,9 +221,8 @@
         change-destination
         (mf/use-fn
          (mf/deps index update-interaction)
-         (fn [event]
-           (let [value event
-                 value (when (not= value "") (uuid/parse value))]
+         (fn [id]
+           (let [value (when (not= id "none") (uuid/parse id))]
              (update-interaction index #(ctsi/set-destination % value)))))
 
         change-position-relative-to
@@ -354,7 +354,11 @@
         destination-options
         (mf/with-memo [frames-opts default-opts]
           (let [sorted-frames-opts (sort-by :label frames-opts)]
-            (d/concat-vec default-opts sorted-frames-opts)))
+            ;; "none" stands for the blank value: combobox* shows a blank
+            ;; id as an empty field
+            (mapv (fn [{:keys [value label]}]
+                    {:id (if (= value "") "none" value) :label label})
+                  (d/concat-vec default-opts sorted-frames-opts))))
 
         shape-parents-opts (get-shared-frames-options shape-parents)
 
@@ -444,11 +448,13 @@
             [:div {:class (stl/css :interaction-row-name)}
              (tr "workspace.options.interaction-destination")]]
            [:div {:class (stl/css :interaction-row-select)}
-            [:& select {:default-value (str (:destination interaction))
-                        :options destination-options
-                        :on-change change-destination
-                        :searchable? true
-                        :search-placeholder (tr "workspace.options.interaction-destination")}]]])
+            [:> combobox* {:default-selected (if-let [destination (:destination interaction)]
+                                               (str destination)
+                                               "none")
+                           :options destination-options
+                           :on-change change-destination
+                           :strict true
+                           :placeholder (tr "workspace.options.interaction-destination")}]]])
 
         ;; Preserve scroll
         (when (ctsi/has-preserve-scroll interaction)

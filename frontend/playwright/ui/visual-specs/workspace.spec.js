@@ -1726,6 +1726,88 @@ test.describe("Shadow type select", () => {
   });
 });
 
+test.describe("Interaction destination select", () => {
+  test("Shows the destination closed, open, filtered and changed", async ({
+    page,
+  }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(
+      /get\-file\?/,
+      "workspace/get-file-export-frames.json",
+    );
+    await workspace.mockRPC(
+      "get-file-object-thumbnails?file-id=*",
+      "workspace/get-file-object-thumbnails-blank.json",
+    );
+    await workspace.mockRPC(
+      "get-file-fragment?file-id=*",
+      "workspace/get-file-fragment-blank.json",
+    );
+    await workspace.mockRPC(
+      "update-file?id=*",
+      "workspace/update-file-empty.json",
+    );
+    await workspace.goToWorkspace({
+      fileId: "8d102c33-b98f-81f6-8006-fdd4ea9780d7",
+      pageId: "8d102c33-b98f-81f6-8006-fdd4ea9780d8",
+    });
+    await workspace.layers.getByText("Board 1", { exact: true }).click();
+    await workspace.rightSidebar
+      .getByRole("tab", { name: "Prototype" })
+      .click();
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Add interaction" })
+      .click();
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Options" })
+      .click();
+
+    const row = workspace.rightSidebar
+      .locator("[class*='interaction-row']")
+      .filter({ hasText: "Destination" })
+      .first();
+    const select = row.locator("[class*='interaction-row-select']");
+    await expect(select).toBeVisible();
+    const sidebarBox = await workspace.rightSidebar.boundingBox();
+    const rowBox = await row.boundingBox();
+    // The destination row, with room below it for the open list.
+    const clip = {
+      x: Math.floor(sidebarBox.x),
+      y: Math.floor(rowBox.y) - 8,
+      width: Math.ceil(sidebarBox.width),
+      height: 220,
+    };
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await select.click();
+    const board2 = workspace.rightSidebar.getByText("Board 2", { exact: true });
+    await expect(board2).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    // Typing filters the list.
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("2");
+    await expect(board2).toBeVisible();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await board2.click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    // Text that matches no board is a search, never a destination.
+    const input = row.getByRole("combobox");
+    await input.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("xyz");
+    await page.keyboard.press("Tab");
+    await expect(input).toHaveValue("Board 2");
+  });
+});
+
 test.describe("Color mode select", () => {
   test("Shows the color mode select closed, open and changed", async ({
     page,
