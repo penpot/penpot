@@ -92,23 +92,89 @@
 
 (defn scale-state-for-selection
   "Starts a scale session for the selected IDs, remembering the size the
-  selection had at that moment."
+  selection had at that moment and a factor of one."
   [selected size]
-  {:selection selected :initial-size size})
+  {:selection selected :base-size size :factor 1})
 
 (defn selection-scale-factor
-  "Returns the scale applied since the session started. Canvas resizes in
-  scale mode keep the proportions, so the ratio between the live size and
-  the size the session started with is the factor."
-  [scale-state selected size]
-  (let [initial-size (:initial-size scale-state)]
-    (if (and (= selected (:selection scale-state))
-             (some? initial-size)
-             (not (mth/almost-zero? initial-size))
-             (some? size)
-             (not (mth/almost-zero? size)))
-      (/ size initial-size)
-      1)))
+  "Returns the multiplier applied to the selection since the session
+  started. The factor is tracked from the resizes observed during the
+  session (see `update-scale-state`) instead of being recomputed from
+  the bounds, so resizes that change the selection size without scaling
+  the content, like the image crop, do not move it."
+  [scale-state selected]
+  (if (= selected (:selection scale-state))
+    (:factor scale-state)
+    1))
+
+(def ^:private crop-properties
+  "Fill properties that only the image crop resize changes: the crop
+  keeps the picture in place and updates its transform instead."
+  #{:fills :fill-image})
+
+(defn- crop-resize-changes?
+  "True when any of the structure operations changes an image fill, the
+  mark of the image crop resize (mod key on an image). The crop replaces
+  the resize ratios with the crop-window ones, so the selection bounds
+  it produces stop tracking the scale applied to the content."
+  [operations]
+  (boolean
+   (some (fn [operation]
+           (and (= (:type operation) :change-property)
+                (contains? crop-properties (:property operation))))
+         operations)))
+
+(defn update-scale-state
+  "Advances the scale session state with what the panel last observed:
+  the selection, the size of its bounds, whether the current preview
+  modifiers crop an image, and whether any transform preview is being
+  displayed at all.
+
+  Every observed size change is a resize that scaled the content, so
+  the factor accumulates the ratio between the observed size and the
+  last measured one. The image crop resize is excluded: its preview
+  freezes the factor, and the cropped window becomes the measured size
+  once the crop is committed and no preview is left, so the crop never
+  moves the factor."
+  [{:keys [selection base-size factor] :as state}
+   selected size crop-resize? preview-active?]
+  (cond
+    (not= selected selection)
+    (scale-state-for-selection selected size)
+
+    (or (nil? size) (mth/almost-zero? size))
+    state
+
+    (or (nil? base-size) (mth/almost-zero? base-size))
+    (assoc state :base-size size)
+
+    crop-resize?
+    (assoc state :cropping true)
+
+    (and (:cropping state) preview-active?)
+    ;; A crop ended but its commit has not replaced the preview with the
+    ;; committed size yet: keep waiting before measuring again.
+    state
+
+    (:cropping state)
+    ;; The cropped window is committed: measure from it, so the crop
+    ;; leaves the factor untouched.
+    (-> state
+        (assoc :base-size size)
+        (dissoc :cropping))
+
+    preview-active?
+    (-> state
+        (assoc :factor (* factor (/ size base-size)))
+        (assoc :base-size size))
+
+    (not (mth/close? size base-size))
+    (-> state
+        (assoc :factor (* factor (/ size base-size)))
+        (assoc :base-size size))
+
+    :else
+    state))
 
 (defn selection-anchor
   "Returns the saved anchor, or the center for a new non-empty selection."
@@ -168,6 +234,7 @@
 
         workspace-modifiers (mf/deref refs/workspace-modifiers)
         wasm-modifiers      (mf/deref refs/workspace-wasm-modifiers)
+        wasm-props          (mf/deref refs/workspace-wasm-props)
         wasm?               (features/active-feature? @st/state "render-wasm/v1")
 
         selected-shapes (mf/with-memo [shapes-data]
@@ -191,9 +258,21 @@
         width-disabled  (or disabled (mth/almost-zero? (d/nilv width 0)))
         height-disabled (or disabled (mth/almost-zero? (d/nilv height 0)))
 
+        crop-resize?
+        (if wasm?
+          (crop-resize-changes? (map second wasm-props))
+          (crop-resize-changes?
+           (mapcat (comp :structure-parent :modifiers)
+                   (vals workspace-modifiers))))
+
+        preview-active?
+        (if wasm?
+          (seq wasm-modifiers)
+          (seq workspace-modifiers))
+
         scale-state* (mf/use-state (scale-state-for-selection selected size))
         scale-state  (deref scale-state*)
-        factor       (selection-scale-factor scale-state selected size)
+        factor       (selection-scale-factor scale-state selected)
 
         factor-str (factor->string factor)
         factor-id  (str factor-str)
@@ -273,21 +352,12 @@
         (mf/use-fn
          #(st/emit! (dw/remove-layout-flag :scale-text)))]
 
-    (mf/with-layout-effect [selected size]
-      (let [current      (deref scale-state*)
-            initial-size (:initial-size current)]
-        (cond
-          (not= selected (:selection current))
-          (do
-            (reset! scale-state* (scale-state-for-selection selected size))
-            (reset! anchor* nil))
-
-          ;; The session started without a usable size, so take the first one
-          ;; that arrives as the baseline.
-          (and (or (nil? initial-size) (mth/almost-zero? initial-size))
-               (some? size)
-               (not (mth/almost-zero? size)))
-          (swap! scale-state* assoc :initial-size size))))
+    (mf/with-layout-effect [selected size crop-resize? preview-active?]
+      (let [current (deref scale-state*)]
+        (when (not= selected (:selection current))
+          (reset! anchor* nil))
+        (swap! scale-state* update-scale-state
+               selected size crop-resize? preview-active?)))
 
     [:div {:class (stl/css :scale-sidebar)}
      [:> panel-title* {:class (stl/css :scale-title)

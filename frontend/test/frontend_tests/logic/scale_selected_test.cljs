@@ -39,6 +39,9 @@
 (def ^:private calculate-handlers
   @#'sel/calculate-handlers)
 
+(def ^:private crop-resize-changes?
+  @#'scale/crop-resize-changes?)
+
 (t/use-fixtures :each
   {:before (fn []
              (cthi/reset-idmap!)
@@ -62,31 +65,91 @@
   (doseq [selection [#{:shape}
                      #{:shape-1 :shape-2}]]
     (let [state (scale/scale-state-for-selection selection 100)]
-      (t/is (= 1 (scale/selection-scale-factor state selection 100))
+      (t/is (= 1 (scale/selection-scale-factor state selection))
             (str "starts at 1x for selection " selection)))))
 
 (t/deftest scale-sidebar-factor-resets-for-a-different-selection
   (let [state (scale/scale-state-for-selection #{:shape-1} 100)]
-    (t/is (= 1 (scale/selection-scale-factor state #{:shape-1 :shape-2} 300)))))
+    (t/is (= 1 (scale/selection-scale-factor state #{:shape-1 :shape-2})))))
 
 (t/deftest scale-sidebar-factor-is-one-without-a-usable-size
   (t/is (= 1 (scale/selection-scale-factor
               (scale/scale-state-for-selection #{:shape} nil)
-              #{:shape}
-              nil)))
+              #{:shape})))
   (t/is (= 1 (scale/selection-scale-factor
               (scale/scale-state-for-selection #{:shape} 0)
-              #{:shape}
-              100))))
+              #{:shape}))))
+
+(t/deftest scale-sidebar-captures-the-first-usable-size-as-baseline
+  ;; The session started without a usable size: the first observed one
+  ;; becomes the measured size without moving the factor.
+  (let [state (scale/scale-state-for-selection #{:shape} nil)]
+    (t/is (= 100 (get (scale/update-scale-state state #{:shape} 100 false false)
+                      :base-size)))
+    (t/is (= 1 (scale/selection-scale-factor
+                (scale/update-scale-state state #{:shape} 100 false false)
+                #{:shape})))))
 
 (t/deftest scale-sidebar-factor-updates-after-canvas-resize
-  (doseq [selection [#{:shape}
-                     #{:shape-1 :shape-2}]]
-    (let [state (scale/scale-state-for-selection selection 100)]
-      (t/is (= 1.5 (scale/selection-scale-factor state selection 150))
-            (str "updates the factor for selection " selection))
-      (t/is (= 2 (scale/selection-scale-factor state selection 200))
-            (str "tracks cumulative canvas resizing for selection " selection)))))
+  (let [state (scale/scale-state-for-selection #{:shape} 100)
+        after-resize (scale/update-scale-state state #{:shape} 150 false false)]
+    (t/is (= 1.5 (scale/selection-scale-factor after-resize #{:shape})))
+    ;; Each observed size is measured against the last one, so repeated
+    ;; resizes accumulate instead of restarting from the first size.
+    (t/is (= 2 (scale/selection-scale-factor
+                (scale/update-scale-state after-resize #{:shape} 200 false false)
+                #{:shape})))))
+
+(t/deftest scale-sidebar-factor-ignores-crop-resizes
+  ;; The crop resize (mod key on an image) changes the crop window and
+  ;; keeps the picture in place, so the observed size must not move the
+  ;; factor while the crop preview is up.
+  (let [state        (scale/scale-state-for-selection #{:shape} 200)
+        while-crop   (scale/update-scale-state state #{:shape} 150 true true)
+        after-crop   (scale/update-scale-state while-crop #{:shape} 150 true true)
+        ;; The crop commits: the preview is gone and the committed size
+        ;; lands. The cropped window becomes the measured size and the
+        ;; factor stays where it was.
+        committed    (scale/update-scale-state while-crop #{:shape} 150 false false)
+        ;; The commit can land while a preview is still being displayed,
+        ;; for example the geometry preview the renderer has not cleared
+        ;; yet: keep waiting.
+        settling     (scale/update-scale-state while-crop #{:shape} 150 false true)
+        settled      (scale/update-scale-state settling #{:shape} 150 false false)]
+    (t/is (= 1 (scale/selection-scale-factor while-crop #{:shape})))
+    (t/is (= 1 (scale/selection-scale-factor after-crop #{:shape})))
+    (t/is (= 1 (scale/selection-scale-factor committed #{:shape})))
+    (t/is (= 150 (get committed :base-size)))
+    (t/is (= 1 (scale/selection-scale-factor settled #{:shape})))
+    (t/is (= 150 (get settled :base-size)))))
+
+(t/deftest scale-sidebar-measures-after-a-crop-from-the-cropped-window
+  ;; After a crop, the next real resize is measured against the cropped
+  ;; window, not against the size the crop started from.
+  (let [state      (scale/scale-state-for-selection #{:shape} 200)
+        while-crop (scale/update-scale-state state #{:shape} 150 true true)
+        committed  (scale/update-scale-state while-crop #{:shape} 150 false false)
+        scaled     (scale/update-scale-state committed #{:shape} 300 false false)]
+    (t/is (= 2 (scale/selection-scale-factor scaled #{:shape})))))
+
+(t/deftest scale-sidebar-detects-crop-resize-modifiers
+  (let [crop-props (-> (ctm/empty)
+                       (ctm/change-property :fills [])
+                       :structure-parent)
+        crop-fill-image (-> (ctm/empty)
+                            (ctm/change-property :fill-image {})
+                            :structure-parent)
+        grow-type (-> (ctm/empty)
+                      (ctm/change-property :grow-type :fixed)
+                      :structure-parent)
+        resize    (-> (ctm/empty)
+                      (ctm/resize (gpt/point 2 2) (gpt/point 0 0))
+                      :geometry-child)]
+    (t/is (crop-resize-changes? crop-props))
+    (t/is (crop-resize-changes? crop-fill-image))
+    (t/is (not (crop-resize-changes? grow-type)))
+    (t/is (not (crop-resize-changes? resize)))
+    (t/is (not (crop-resize-changes? nil)))))
 
 (t/deftest scale-sidebar-size-uses-live-resize-modifiers
   (let [file       (-> (cthf/sample-file :file1)
