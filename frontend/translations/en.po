@@ -7438,6 +7438,16 @@ msgstr "Restore"
 msgid "workspace.branches.merge.action"
 msgstr "Merge into main"
 
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.merge.behind"
+msgstr ""
+"Main has changes this branch is missing. Update the branch from main, then "
+"merge it."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.merge.behind-hint"
+msgstr "Update this branch from main before you merge it."
+
 msgid "workspace.branches.merge.comment-label"
 msgstr "Merge comment"
 

@@ -291,8 +291,9 @@
   "What the integration does with the branch: a merge deletes it, an
   apply keeps it open on top of the new main. Each option says in one
   line what happens, or why it cannot be picked now: neither while the
-  branch has conflicts with main, which are resolved on the branch, and
-  no apply while main has changes the branch lacks."
+  branch has conflicts with main, which are resolved on the branch, or
+  while main has changes the branch lacks, which an update from main
+  brings first."
   {::mf/private true}
   [{:keys [mode has-conflicts is-behind on-change]}]
   [:> radio-cards* {:name "merge-branch-mode"
@@ -303,10 +304,11 @@
                                :value "merge"
                                :icon i/git-merge
                                :label (tr "workspace.branches.apply.mode-merge")
-                               :description (if has-conflicts
-                                              (tr "workspace.branches.apply.conflicts-hint")
-                                              (tr "workspace.branches.apply.mode-merge-hint"))
-                               :disabled has-conflicts}
+                               :description (cond
+                                              has-conflicts (tr "workspace.branches.apply.conflicts-hint")
+                                              is-behind     (tr "workspace.branches.merge.behind-hint")
+                                              :else         (tr "workspace.branches.apply.mode-merge-hint"))
+                               :disabled (or has-conflicts is-behind)}
                               {:id "merge-branch-mode-apply"
                                :value "apply"
                                :icon i/git-branch
@@ -321,7 +323,8 @@
   "Bring the changes of a branch into main. The user picks what happens
   to the branch (`integration-mode*`): merge it, which deletes it, or
   apply it, which keeps it open. A branch with conflicts does neither:
-  the dialog takes the user to resolve them on the branch."
+  the dialog takes the user to resolve them on the branch. Nor does a
+  branch behind main, until an update from main brings what it lacks."
   {::mf/register modal/components
    ::mf/register-as :merge-branch}
   [{:keys [branch excluded]}]
@@ -335,13 +338,13 @@
         has-conflicts (pos? (or (:conflicts counts) 0))
         is-behind     (pos? (or (:behind counts) 0))
 
-        ;; the user's choice stays as picked: an apply that turns
+        ;; the user's choice stays as picked: an option that turns
         ;; unavailable while the dialog is open (the counts refresh on
-        ;; focus) disables the button, it never becomes a merge
+        ;; focus) disables the button, it never becomes the other one
         mode*     (mf/use-state "merge")
         mode      (deref mode*)
         apply?    (= "apply" mode)
-        blocked?  (and apply? (or has-conflicts is-behind))
+        blocked?  (or has-conflicts is-behind)
         on-mode   (mf/use-fn (fn [value _] (reset! mode* value)))
 
         ;; the open tasks of the branch move to main as they are on a

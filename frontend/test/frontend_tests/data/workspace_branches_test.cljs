@@ -13,7 +13,9 @@
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
+   [app.main.data.workspace.compare :as dwcp]
    [app.main.repo :as rp]
+   [app.main.router :as rt]
    [app.util.dom :as dom]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -22,19 +24,21 @@
    [potok.v2.core :as ptk]))
 
 (def ^:private conflict-revn
-  "Main's revn in the conflict answer of the faked merge/update command."
+  "Main's revn in the conflict answer of the faked update command."
   7)
 
 (defn- cmd-stub
   "Fake `rp/cmd!` that records every call into `calls`. The branch diff
-  fetch never answers, so the diff stays loading. A merge or update without
+  fetch never answers, so the diff stays loading. An update without
   resolutions answers with one conflict computed at `conflict-revn`; one
-  with resolutions answers nothing."
+  with resolutions answers nothing, and so does a merge, which never
+  meets conflicts."
   [calls conflict-id]
   (mock/stub (fn [cmd params]
                (swap! calls conj [cmd params])
                (cond
                  (= cmd :get-file-branch-diff)    (rx/subject)
+                 (= cmd :merge-file-branch)       (rx/empty)
                  (seq (:resolutions params)) (rx/empty)
                  :else                       (rx/of {:status :conflicts
                                                      :conflicts [{:id conflict-id}]
@@ -139,26 +143,24 @@
           (done'))
         done))))
 
-(t/deftest a-merge-that-meets-conflicts-sends-them-to-the-branch
+(t/deftest a-merge-of-a-branch-behind-its-source-says-so
   (t/async done
-    (let [calls       (atom [])
-          conflict-id (uuid/next)]
-      (mock/with-mocks
-        {rp/cmd! (cmd-stub calls conflict-id)}
-        (fn [done']
-          (let [branch {:id (uuid/next) :branch-file-id (uuid/next)}
-                store  (make-store)]
-            (ptk/emit! store (dwb/merge-branch branch))
-            (let [attempt (:workspace-branch-conflicts @store)]
-              (t/is (= (:id branch) (:branch-id attempt)))
-              (t/is (= branch (:branch attempt)))
-              (t/is (empty? (:conflicts attempt))
-                    "the merge's set is not kept: the branch resolves its own")
-              (t/is (not (contains? attempt :mode))))
-            (t/is (= :warning (get-in @store [:notification :level])))
-            (rx/dispose! store))
-          (done'))
-        done))))
+    (mock/with-mocks
+      {rp/cmd! (mock/stub (fn [_ _]
+                            (rx/throw (ex-info "behind" {:type :validation
+                                                         :code :branch-behind-source}))))}
+      (fn [done']
+        (let [branch {:id (uuid/next) :branch-file-id (uuid/next)}
+              store  (make-store)]
+          (ptk/emit! store (dwb/merge-branch branch))
+          (t/is (= :warning (get-in @store [:notification :level])))
+          (t/is (= "workspace.branches.merge.behind" (get-in @store [:notification :content]))
+                "the merge names its own refusal, not the apply's")
+          (t/is (nil? (:workspace-branch-conflicts @store))
+                "nothing waits to be resolved: the update from main does that")
+          (rx/dispose! store))
+        (done'))
+      done)))
 
 ;;; --- Selective merge: the per-change selection ---
 
@@ -744,4 +746,112 @@
                (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
                (await (async/wait-for #(some? (:notification @store)) "a notification shows"))
                (t/is (= :warning (get-in @store [:notification :level])))
+               (rx/dispose! store))))))
+
+;;; --- An apply of another branch leaves the open branch as it is
+
+(def ^:private sibling-branch-id (uuid/next))
+(def ^:private sibling-branch-file-id (uuid/next))
+
+(def ^:private sibling-branch
+  {:id sibling-branch-id
+   :branch-file-id sibling-branch-file-id
+   :name "feature-signup"})
+
+(defn- on-the-sibling-branch
+  "The open file is a branch other than the applied one, with its diff
+  loaded and one change left out of it."
+  []
+  {:current-file-id sibling-branch-file-id
+   :files {sibling-branch-file-id {:id sibling-branch-file-id :revn 2}}
+   :workspace-branch-context {:file-id sibling-branch-file-id
+                              :loaded? true
+                              :info {:id sibling-branch-id :behind 0 :ahead 1}}
+   :workspace-branch-diff {:branch-id sibling-branch-id
+                           :status :loaded
+                           :direction :branch->source
+                           :excluded {:branch->source #{"color//b/1"}}
+                           :diff {:meta {:source-revn 5}}}})
+
+(defn- sibling-stub
+  "Fake `rp/cmd!` for an apply of `applied-branch` answered as applied,
+  with the sibling branch open. Main moved, so the sibling's context comes
+  back one revision behind. Every call is recorded into `calls`."
+  [calls]
+  (mock/stub (fn [cmd params]
+               (swap! calls conj [cmd params])
+               (case cmd
+                 :apply-file-branch    (rx/of {:status :applied
+                                               :source-file-id applied-main-id
+                                               :branch-revn 3})
+                 :get-file-branch-info (rx/of {:id sibling-branch-id :behind 1 :ahead 1})
+                 (rx/empty)))))
+
+(defn- ^:async apply-from-the-sibling!
+  "Apply `applied-branch` from the store open on the sibling branch, and
+  wait until the apply has run its course: the sibling's context reloaded."
+  [store]
+  (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
+  (await (async/wait-for-store store
+                               #(= 1 (get-in @store [:workspace-branch-context :info :behind]))
+                               "the sibling's context reloads"))
+  (await (async/settle)))
+
+(t/deftest ^:async an-apply-of-another-branch-keeps-the-sibling-review-preview
+  (let [calls   (atom [])
+        navs    (atom [])
+        reloads (atom 0)
+        pr-id   (uuid/next)]
+    (await (mock/with-mocks*
+             {rp/cmd! (sibling-stub calls)
+              rt/nav  (mock/stub (fn [& args]
+                                   (swap! navs conj args)
+                                   (ptk/data-event ::nav args)))
+              dom/reload-current-window (reload-stub reloads)}
+             (let [store (make-store-with
+                          (assoc (on-the-sibling-branch)
+                                 :workspace-pr-preview {:pr-id pr-id :status :loaded}))]
+               (await (apply-from-the-sibling! store))
+               (t/is (= 0 @reloads) "neither main nor the applied branch is open")
+               (t/is (= pr-id (get-in @store [:workspace-pr-preview :pr-id]))
+                     "the preview of the sibling's review stays")
+               (t/is (empty? @navs) "the url keeps the review")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-apply-of-another-branch-keeps-the-sibling-compare-mode
+  (let [calls   (atom [])
+        stopper (rx/subject)]
+    (await (mock/with-mocks*
+             {rp/cmd! (sibling-stub calls)}
+             (let [store (make-store-with
+                          (assoc (on-the-sibling-branch)
+                                 :workspace-compare {:branch sibling-branch :phase :compare}))]
+               (ptk/emit! store (dwcp/watch-events stopper))
+               (await (apply-from-the-sibling! store))
+               (t/is (dwcp/comparing? @store) "the sibling's compare mode stays")
+               (t/is (= #{"color//b/1"} (dwb/diff-excluded (:workspace-branch-diff @store)))
+                     "the sibling's per-change selection stays")
+               (t/is (= sibling-branch-id (get-in @store [:workspace-branch-diff :branch-id]))
+                     "the sibling's diff stays loaded")
+               (t/is (not-any? (comp #{:get-file-branch-diff} first) @calls)
+                     "the sibling's diff is not asked again")
+               (rx/push! stopper nil)
+               (rx/dispose! store))))))
+
+(t/deftest ^:async the-marker-of-another-branch-applied-keeps-the-compare-mode
+  (let [stopper (rx/subject)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [_ _] (rx/empty)))}
+             (let [store (make-store-with
+                          (assoc (on-the-sibling-branch)
+                                 :workspace-compare {:branch sibling-branch :phase :compare}))]
+               (ptk/emit! store (dwcp/watch-events stopper))
+               (ptk/emit! store (dwb/branch-applied applied-branch-id))
+               (await (async/settle))
+               (t/is (dwcp/comparing? @store)
+                     "only the marker of the compared branch leaves the mode")
+               (ptk/emit! store (dwb/branch-applied sibling-branch-id))
+               (await (async/wait-for-store store #(not (dwcp/comparing? @store))
+                                            "the marker of the compared branch leaves it"))
+               (rx/push! stopper nil)
                (rx/dispose! store))))))

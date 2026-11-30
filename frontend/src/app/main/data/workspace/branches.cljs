@@ -850,9 +850,8 @@
      `app.common.files.branch-merge/change-key`) naming the changes the
      user deselected, which the target keeps its own value for.
 
-  A merge never resolves conflicts: when the server finds some, the user
-  is taken to resolve them on the branch (`resolve-on-branch`), and merges
-  or applies once they are gone.
+  A branch behind main is refused (`:branch-behind-source`): the user
+  updates it from main first, and conflicts are resolved on that update.
 
   When the current diff in state belongs to this branch, its source revn
   is sent as `expected-source-revn` so the server refuses a merge
@@ -886,19 +885,21 @@
                     ;; happened server-side.
                     :merged      (rx/of (ntf/success (tr "workspace.branches.merge.success"))
                                         (show-merge-result source-file-id))
-                    ;; the conflicts are resolved on the branch, which then
-                    ;; merges clean
-                    :conflicts   (rx/of (ntf/warn (tr "workspace.branches.conflicts.resolve-first"))
-                                        (resolve-on-branch branch))
                     :unsupported (rx/of (ntf/warn (tr "workspace.branches.merge.unsupported")))
                     (rx/of (ntf/error (tr "workspace.branches.merge.error"))))))
                (rx/catch
                 (fn [cause]
-                  (if (= :file-modified (:code (ex-data cause)))
+                  (case (:code (ex-data cause))
                     ;; main moved under our feet: reload the diff so the
                     ;; user reviews the current state
+                    :file-modified
                     (rx/of (ntf/warn (tr "workspace.branches.merge.main-moved"))
                            (fetch-branch-diff branch-id))
+
+                    ;; a merge needs the branch up to date with main
+                    :branch-behind-source
+                    (rx/of (ntf/warn (tr "workspace.branches.merge.behind")))
+
                     (rx/of (refusal-notification cause (tr "workspace.branches.merge.error")))))))))))))
 
 (defn branch-applied
@@ -916,7 +917,9 @@
   is, and only what describes it is refreshed: its context, its reviews
   (the apply closed the open one), the diff loaded for it (it still
   counts the changes that went in), the compare mode and a review the
-  apply completed."
+  apply completed. Any other branch open (the apply ran from the list of
+  branches) keeps its compare mode, its review preview, and its diff:
+  only its context, now behind main, and the reviews are refreshed."
   [{:keys [source-file-id branch-file-id branch-id branch-revn]}]
   (ptk/reify ::show-apply-result
     ptk/WatchEvent
@@ -931,6 +934,10 @@
                (some? branch-revn)
                (not= branch-revn revn))
           (rx/of (reload-file-window))
+
+          (not= file-id branch-file-id)
+          (rx/of (fetch-branch-context)
+                 (dwbr/fetch-branch-reviews))
 
           :else
           (rx/concat

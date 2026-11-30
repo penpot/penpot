@@ -7544,6 +7544,16 @@ msgstr "Restaurar"
 msgid "workspace.branches.merge.action"
 msgstr "Fusionar en main"
 
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.merge.behind"
+msgstr ""
+"Main tiene cambios que faltan en esta rama. Actualiza la rama desde main y "
+"luego fusiónala."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.merge.behind-hint"
+msgstr "Actualiza esta rama desde main antes de fusionarla."
+
 msgid "workspace.branches.merge.comment-label"
 msgstr "Comentario de la fusión"
 
