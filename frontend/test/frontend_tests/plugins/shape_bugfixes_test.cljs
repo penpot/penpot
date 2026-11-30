@@ -624,7 +624,9 @@
                   st/emit!    (mock/stub (fn [event]
                                            (swap! emitted conj event)))]
       (.remove (shape/shape-proxy plugin-id file-id page-id uuid/zero))
-      (t/is (= [[plugin-id :remove "Cannot remove the root shape of a page"]]
+      (t/is (= [[plugin-id :remove (str "Cannot remove the root shape of a page; "
+                                        "to clear a page, remove the children of "
+                                        "page.root")]]
                @errors))
       (t/is (empty? @emitted))
 
