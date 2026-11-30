@@ -35,10 +35,7 @@
 (defprotocol IObjectsMap
   (^:no-doc compact [this])
   (^:no-doc get-data [this] "retrieve internal data")
-  (^:no-doc -hash-for-key [this key] "retrieve a hash for a key")
-  (get-encoded [this key]
-    "The encoded form of the object under `key` while it has not been
-    decoded yet, nil otherwise."))
+  (^:no-doc -hash-for-key [this key] "retrieve a hash for a key"))
 
 #?(:cljs
    (deftype ObjectsMapEntry [key omap]
@@ -160,14 +157,10 @@
          (ObjectsMapEntry. (key entry) omap)))))
 
 #?(:cljs
-   ;; `decoded` is a js/Map from id to the pair of an encoded object and
-   ;; its decoded value, shared by all the maps derived from one another,
-   ;; so an object is decoded once for all of them
    (deftype ObjectsMap [metadata cache
                         ^:mutable data
                         ^:mutable modified
-                        ^:mutable hash
-                        decoded]
+                        ^:mutable hash]
      Object
      (toString [this]
        (pr-str* this))
@@ -211,12 +204,6 @@
          (c/-hash (c/-lookup cache key))
          (c/-hash (c/-lookup this key))))
 
-     (get-encoded [_ key]
-       (when-not (c/-contains-key? cache key)
-         (let [value (c/-lookup data key)]
-           (when (string? value)
-             value))))
-
      c/IWithMeta
      (-with-meta [this new-meta]
        (if (identical? new-meta metadata)
@@ -225,8 +212,7 @@
                       cache
                       data
                       modified
-                      hash
-                      decoded)))
+                      hash)))
 
      c/IMeta
      (-meta [_] metadata)
@@ -234,7 +220,7 @@
      c/ICloneable
      (-clone [this]
        (compact this)
-       (ObjectsMap. metadata {} data false nil decoded))
+       (ObjectsMap. metadata {} data false nil))
 
      c/IIterable
      (-iterator [this]
@@ -287,13 +273,8 @@
      (-lookup [this k]
        (or (c/-lookup cache k)
            (if (c/-contains-key? data k)
-             (let [encoded (c/-lookup data k)
-                   entry   (.get decoded k)
-                   v       (if (and (some? entry) (identical? (aget entry 0) encoded))
-                             (aget entry 1)
-                             (let [v (t/decode-str encoded)]
-                               (.set decoded k #js [encoded v])
-                               v))]
+             (let [v (c/-lookup data k)
+                   v (t/decode-str v)]
                (set! (.-cache this) (c/-assoc cache k v))
                v)
              (do
@@ -311,8 +292,7 @@
                     (c/-assoc cache k v)
                     (c/-assoc data k nil)
                     true
-                    nil
-                    decoded))
+                    nil))
 
      (-contains-key? [_ k]
        (c/-contains-key? data k))
@@ -328,8 +308,7 @@
                     (c/-dissoc cache k)
                     (c/-dissoc data k)
                     true
-                    nil
-                    decoded))
+                    nil))
 
      c/IKVReduce
      (-kv-reduce [this f init]
@@ -391,12 +370,6 @@
        (if (contains? cache key)
          (c/hash (get cache key))
          (c/hash (get this key))))
-
-     (get-encoded [_ key]
-       (when-not (contains? cache key)
-         (let [value (get data key)]
-           (when (string? value)
-             value))))
 
      json/JSONWriter
      (-write [this writter options]
@@ -503,36 +476,14 @@
 
 (defn from-data
   [data]
-  #?(:cljs (ObjectsMap. {} {} data false nil (js/Map.))
-     :clj  (ObjectsMap. {} {} data false nil)))
+  (ObjectsMap. {} {}
+               data
+               false
+               nil))
 
 (defn objects-map?
   [o]
   (instance? ObjectsMap o))
-
-#?(:cljs
-   (defn changed-ids
-     "Ids of the objects set in `objects` since it was last compacted: the
-     ones `compact` encodes."
-     [^ObjectsMap objects]
-     (into [] (keep (fn [[id encoded]] (when (nil? encoded) id))) (.-data objects))))
-
-#?(:cljs
-   (defn compact-ids
-     "Encodes, of the objects set in `objects` since it was last compacted,
-     those of `ids`, so `compact` can be done a part at a time. Returns
-     `objects`."
-     [^ObjectsMap objects ids]
-     (let [cache (.-cache objects)]
-       (set! (.-data objects)
-             (persistent!
-              (reduce (fn [data id]
-                        (if (and (contains? data id) (nil? (get data id)))
-                          (assoc! data id (t/encode-str (get cache id)))
-                          data))
-                      (transient (.-data objects))
-                      ids)))
-       objects)))
 
 (defn create
   ([] (from-data {}))
@@ -544,24 +495,6 @@
      :else
      (throw #?(:clj (UnsupportedOperationException. "invalid arguments")
                :cljs (js/Error. "invalid arguments"))))))
-
-(defn assoc-all
-  "`objects` with every shape of `shapes`, a map of id to shape, assoc'ed.
-  An objects map is built with transients, in one go."
-  [objects shapes]
-  #?(:cljs
-     (if (instance? ObjectsMap objects)
-       (ObjectsMap. (.-metadata ^ObjectsMap objects)
-                    (persistent! (reduce-kv assoc! (transient (.-cache ^ObjectsMap objects)) shapes))
-                    (persistent! (reduce-kv (fn [data id _] (assoc! data id nil))
-                                            (transient (.-data ^ObjectsMap objects))
-                                            shapes))
-                    true
-                    nil
-                    (.-decoded ^ObjectsMap objects))
-       (into objects shapes))
-     :clj
-     (into objects shapes)))
 
 (defn wrap
   [objects]

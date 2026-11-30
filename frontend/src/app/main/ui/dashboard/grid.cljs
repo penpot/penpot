@@ -68,9 +68,7 @@
   (->> (mw/ask! {:cmd :thumbnails/generate-for-file-wasm
                  :revn revn
                  :file-id file-id
-                 :width wasm-thumbnail-width
-                 :custom-fonts (fonts/custom-fonts)
-                 :tokenscript (contains? cf/flags :tokenscript)})
+                 :width wasm-thumbnail-width})
        (rx/map :blob)))
 
 (defn- render-thumbnail-with-svg
@@ -79,9 +77,7 @@
   (->> (mw/ask! {:cmd :thumbnails/generate-for-file
                  :revn revn
                  :file-id file-id
-                 :width thumbnail-width
-                 :custom-fonts (fonts/custom-fonts)
-                 :tokenscript (contains? cf/flags :tokenscript)})
+                 :width thumbnail-width})
        (rx/mapcat
         (fn [{:keys [fonts] :as result}]
           (->> (fonts/render-font-styles fonts)
