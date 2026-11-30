@@ -335,8 +335,13 @@
         has-conflicts (pos? (or (:conflicts counts) 0))
         is-behind     (pos? (or (:behind counts) 0))
 
+        ;; the user's choice stays as picked: an apply that turns
+        ;; unavailable while the dialog is open (the counts refresh on
+        ;; focus) disables the button, it never becomes a merge
         mode*     (mf/use-state "merge")
-        apply?    (and (= "apply" (deref mode*)) (not has-conflicts) (not is-behind))
+        mode      (deref mode*)
+        apply?    (= "apply" mode)
+        blocked?  (and apply? (or has-conflicts is-behind))
         on-mode   (mf/use-fn (fn [value _] (reset! mode* value)))
 
         ;; the open tasks of the branch move to main as they are on a
@@ -369,7 +374,7 @@
         ;; whole sentence stays in a single translation and the (user
         ;; controlled) branch name is rendered as escaped text, not HTML.
         message-parts
-        (let [sep  ""
+        (let [sep  "\uE000"
               name (str sep "\"" (:name branch) "\"" sep)
               main (str sep (tr "workspace.branches.main") sep)
               msg  (if apply?
@@ -433,7 +438,7 @@
         (tr "workspace.branches.apply.mode-label")]
        (when (pos? (+ going-in left-out))
          [:> change-counts* {:going-in going-in :left-out left-out}])
-       [:> integration-mode* {:mode (if apply? "apply" "merge")
+       [:> integration-mode* {:mode mode
                               :has-conflicts has-conflicts
                               :is-behind is-behind
                               :on-change on-mode}]]
@@ -489,6 +494,7 @@
          (tr "workspace.branches.conflicts.resolve")]
         [:> button* {:variant "primary"
                      :icon (if apply? i/git-commit i/git-merge)
+                     :disabled blocked?
                      :on-click on-submit}
          (cond
            apply?           (tr "workspace.branches.apply.confirm-accept")

@@ -913,8 +913,10 @@
   now stands. Main got the changes, so it reloads when it is the open
   file. The branch reloads only when the apply had to change it
   (`branch-revn` moved past the revn it holds); otherwise it stays as it
-  is, and only what describes it is refreshed: its context, the compare
-  mode and a review the apply completed."
+  is, and only what describes it is refreshed: its context, its reviews
+  (the apply closed the open one), the diff loaded for it (it still
+  counts the changes that went in), the compare mode and a review the
+  apply completed."
   [{:keys [source-file-id branch-file-id branch-id branch-revn]}]
   (ptk/reify ::show-apply-result
     ptk/WatchEvent
@@ -933,7 +935,11 @@
           :else
           (rx/concat
            (rx/of (branch-applied branch-id)
-                  (fetch-branch-context))
+                  (fetch-branch-context)
+                  (dwbr/fetch-branch-reviews))
+           (if (= branch-id (get-in state [:workspace-branch-diff :branch-id]))
+             (rx/of (fetch-branch-diff branch-id))
+             (rx/empty))
            (if (get-in state [:workspace-pr-preview :pr-id])
              (rx/of (dwbr/exit-branch-review-preview))
              (rx/empty))))))))

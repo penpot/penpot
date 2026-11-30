@@ -691,12 +691,18 @@
                                                 :source-file-id applied-main-id
                                                 :branch-revn 3}))
               dom/reload-current-window (reload-stub reloads)}
-             (let [store (make-store-with (on-the-applied-branch 3))]
+             (let [store (make-store-with
+                          (assoc (on-the-applied-branch 3)
+                                 :workspace-branch-diff {:branch-id applied-branch-id
+                                                         :status :loaded
+                                                         :diff {:meta {:source-revn 5}}}))]
                (ptk/emit! store (dwb/apply-branch-to-main applied-branch))
                (await (async/wait-for #(some (comp #{:get-file-branch-info} first) @calls)
                                       "the branch context is asked again"))
                (await (async/wait-for #(= 0 (get-in @store [:workspace-branch-context :info :ahead]))
                                       "the fresh counts land"))
+               (await (async/wait-for #(some (comp #{:get-file-branch-diff} first) @calls)
+                                      "the diff, which still counts what went in, is asked again"))
                (t/is (= 0 @reloads) "the branch did not move, so it is not reloaded")
                (rx/dispose! store))))))
 
