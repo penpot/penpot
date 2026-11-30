@@ -126,7 +126,7 @@
                :skip-children skip-children}]]))))))
 
 (defn- fetch-objects-bundle
-  [& {:keys [file-id page-id share-id object-id embed?] :as options}]
+  [& {:keys [file-id page-id share-id object-id embed] :as options}]
   (ptk/reify ::fetch-objects-bundle
     ptk/WatchEvent
     (watch [_ state _]
@@ -148,7 +148,7 @@
              (rx/map (fn [objects]
                        (render/adapt-objects-for-shape objects object-id)))
              (rx/merge-map (fn [objects]
-                             (if-not embed?
+                             (if-not embed
                                (rx/of #(assoc % :objects objects))
 
                                ;; Populate the cache before rendering. The
@@ -186,7 +186,7 @@
                                       :page-id page-id
                                       :share-id share-id
                                       :object-id object-id
-                                      :embed? embed))
+                                      :embed embed))
       (if (uuid? object-id)
         (mf/html
          [:& object-svg

@@ -10,6 +10,7 @@
    [app.browser :as bw]
    [app.common.logging :as l]
    [app.renderer.bitmap :as bitmap]
+   [app.renderer.svg :as svg]
    [cljs.test :as t :include-macros true]
    [promesa.core :as p]))
 
@@ -83,9 +84,10 @@
 (t/deftest visible-before-wait-before-each-capture
   (t/async done
     (let [events (atom [])
+          url (atom nil)
           old-exec bw/exec!
           scans (atom 0)
-          page #js {:goto (fn [& _] (p/resolved nil))
+          page #js {:goto (fn [value & _] (reset! url value) (p/resolved nil))
                     :waitForTimeout (fn [& _] (p/resolved nil))
                     :waitForFunction (fn [& _] (p/resolved nil))
                     :evaluate (fn [f]
@@ -102,9 +104,24 @@
       (set! bw/exec! (fn [_ f] (f page)))
       (-> (bitmap/render {:objects [{:id "a"} {:id "b"}] :type :png} (constantly nil))
           (p/then (fn []
+                    (t/is (= "true" (some-> @url js/URL. .-searchParams (.get "embed"))))
                     (t/is (= [[:visible "#screenshot-a"] [:images] [:capture "#screenshot-a"]
                               [:visible "#screenshot-b"] [:images] [:capture "#screenshot-b"]]
                              @events))))
+          (p/catch (fn [error] (t/is false (str error))))
+          (p/finally (fn [] (set! bw/exec! old-exec) (done)))))))
+
+(t/deftest svg-navigation-requests-embedded-images
+  (t/async done
+    (let [url (atom nil)
+          old-exec bw/exec!
+          page #js {:goto (fn [value & _] (reset! url value) (p/resolved nil))
+                    :waitForTimeout (fn [& _] (p/resolved nil))
+                    :waitForFunction (fn [& _] (p/resolved nil))}]
+      (set! bw/exec! (fn [_ f] (f page)))
+      (-> (svg/render {:objects [] :type :svg} (constantly nil))
+          (p/then (fn []
+                    (t/is (= "true" (some-> @url js/URL. .-searchParams (.get "embed"))))))
           (p/catch (fn [error] (t/is false (str error))))
           (p/finally (fn [] (set! bw/exec! old-exec) (done)))))))
 
