@@ -10,6 +10,7 @@
    [app.common.types.tokens-status :as ctos]
    [app.main.data.style-dictionary :as sd]
    [app.main.data.workspace.modifiers :as dwm]
+   [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.tokens.propagation :as dwtp]
@@ -452,3 +453,99 @@
        (t/is (contains? (active-themes store) (thi/id :mobile)))
        (t/is (not (contains? (active-themes store) (thi/id :desktop))))))
     (rx/dispose! store)))
+
+;; ---- Boards laid out again
+
+(defn- setup-file-with-padding
+  "`pad` is 8 in the Mobile set and 16 in the Desktop one, applied to the
+  padding of the flex board `board-1`, which holds `rect-1`. `rect-2`
+  takes the edits made around the change."
+  []
+  (-> (tho/sample-file-with-tokens
+       :lib-fn #(-> %
+                    (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-mobile) :name "mobile"))
+                    (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-desktop) :name "desktop"))
+                    (ctob/add-theme (ctob/make-token-theme :id (thi/new-id! :mobile)
+                                                           :name "Mobile"
+                                                           :group "Platform"
+                                                           :sets #{"mobile"}))
+                    (ctob/add-theme (ctob/make-token-theme :id (thi/new-id! :desktop)
+                                                           :name "Desktop"
+                                                           :group "Platform"
+                                                           :sets #{"desktop"}))
+                    (ctob/add-token (thi/id :set-mobile)
+                                    (ctob/make-token {:name "pad" :value "8" :type :spacing}))
+                    (ctob/add-token (thi/id :set-desktop)
+                                    (ctob/make-token {:name "pad" :value "16" :type :spacing})))
+       :status-fn #(ctos/set-tokens-status % #{(thi/id :mobile)} #{(thi/id :set-mobile)}))
+      (ctho/add-frame-with-child :board-1 :rect-1
+                                 :frame-params {:x 0 :y 0 :width 100 :height 100
+                                                :layout :flex
+                                                :layout-flex-dir :row
+                                                :layout-padding-type :simple
+                                                :layout-padding {:p1 0 :p2 0 :p3 0 :p4 0}
+                                                :applied-tokens {:p1 "pad" :p2 "pad" :p3 "pad" :p4 "pad"}}
+                                 :child-params {:x 0 :y 0 :width 10 :height 10})
+      (ctho/add-rect :rect-2)))
+
+(defn- padding-of
+  [store]
+  (get-in (shape-of store :board-1) [:layout-padding :p1]))
+
+(defn- child-x
+  [store]
+  (:x (shape-of store :rect-1)))
+
+(defn- ^:async start-layout-store
+  [store]
+  (st/emit! (tohs/watch-undo-stack)
+            (dwsl/initialize-shape-layout)
+            (dwtp/propagate-workspace-tokens))
+  (await (async/wait-for-store store #(= 8 (child-x store)) "file propagated and laid out"))
+  (await (wait-action-done store "nothing pending"))
+  (st/emit! dwu/reinitialize-undo))
+
+;; The test renderer is the SVG one: the WASM mocks do not lay out boards
+
+(t/deftest ^:async test-undo-action-includes-the-layout-reflow
+  (t/testing "the board laid out again is part of the change"
+    (let [store (ths/setup-store (setup-file-with-padding) {:renderer :svg})]
+      (await
+       (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
+         (await (start-layout-store store))
+         (st/emit! (dwtl/set-token-theme-active (thi/id :desktop) true))
+         (await (async/wait-for-store store #(= 16 (child-x store)) "laid out again"))
+         (await (wait-action-done store "action done"))
+         (t/is (= 1 (count (get-in @store [:workspace-undo :items]))))
+         (st/emit! dwu/undo)
+         (await (async/wait-for-store store #(= 8 (padding-of store)) "undone"))
+         (t/is (= 8 (child-x store)))))
+      (ptk/emit! store (dwsl/finalize-shape-layout))
+      (rx/dispose! store))))
+
+(t/deftest ^:async test-edit-before-the-layout-reflow-stays-apart
+  (t/testing "an edit made before the board is laid out again is its own entry"
+    (let [store (ths/setup-store (setup-file-with-padding) {:renderer :svg})]
+      (await
+       (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
+         (await (start-layout-store store))
+         (st/emit! (dwtl/set-token-theme-active (thi/id :desktop) true))
+         ;; The reflow waits for the layout updates of the next 100 ms
+         (await (async/wait-for-store store #(= 16 (padding-of store)) "padding propagated"))
+         (t/is (= 8 (child-x store)) "not laid out yet")
+         (st/emit! (rename :rect-2 "during"))
+         (await (async/wait-for-store store #(= 16 (child-x store)) "laid out again"))
+         (await (wait-action-done store "action done"))
+         (t/is (= 2 (count (get-in @store [:workspace-undo :items]))))
+
+         (st/emit! dwu/undo)
+         (await (async/wait-for-store store #(not= "during" (:name (shape-of store :rect-2)))
+                                      "edit undone"))
+         (t/is (= 16 (padding-of store)))
+         (t/is (= 16 (child-x store)) "the first undo only reverts the edit")
+
+         (st/emit! dwu/undo)
+         (await (async/wait-for-store store #(= 8 (padding-of store)) "change undone"))
+         (t/is (= 8 (child-x store)) "the second undo reverts the change and its reflow")))
+      (ptk/emit! store (dwsl/finalize-shape-layout))
+      (rx/dispose! store))))
