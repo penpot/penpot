@@ -337,8 +337,10 @@
                                                 (get-in pair [:candidate :preparations]))) pairs))
            "SOFTWARE RENDERER recorded\n")
          "Baseline " (pr-str (:run-id baseline)) " Git " (pr-str (get-in baseline [:metadata :git]))
+         (browser-text (:metadata baseline))
          "\nBaseline termination " (pr-str (dissoc (:termination baseline) :failure))
          "\nCandidate " (pr-str (:run-id candidate)) " Git " (pr-str (get-in candidate [:metadata :git]))
+         (browser-text (:metadata candidate))
          "\nCandidate termination " (pr-str (dissoc (:termination candidate) :failure))
          "\nAnalysis " (pr-str analysis) "\n" source-coverage "\n" interpretation
          (failures->text "Baseline failures" baseline-failures)

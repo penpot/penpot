@@ -1099,6 +1099,10 @@ mismatch with the rule that allowed it.
   parameters, and differences in fingerprint content. Execution settings stay
   strict. Missing or varying fingerprint evidence still needs the
   all-differences permission.
+- `--allow-browser-differences` acknowledges Chromium and Firefox's engine,
+  version, launch settings and graphics identity differences. It requires the
+  same rendering class (both hardware or both software) and the same effective
+  WebGL settings. The report keeps both vendor and renderer strings visible.
 - `--allow-all-differences` acknowledges every compatibility difference,
   including mixed quantity units. The report compares valid raw execution sums
   in their recorded units. Record validation and measurement validity still
@@ -1320,6 +1324,8 @@ and saved result.
 ```bash
 pnpm run render-bench run --build <build-id> --filter rects/blocking-full \
   --browser chromium --browser firefox --output-dir out
+pnpm run render-bench compare out/chromium/run.transit out/firefox/run.transit \
+  --allow-browser-differences
 ```
 
 A Firefox run requires a build with a browser-aware bridge. Prepare a new

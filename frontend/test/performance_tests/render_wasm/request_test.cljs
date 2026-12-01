@@ -51,7 +51,7 @@
     {:command "compare" :console console-defaults
      :options (assoc comparison-defaults
                      :baseline-path "base.transit"
-                     :candidate-path "candidate.transit" :case-pair nil)}]
+                     :candidate-path "candidate.transit" :case-pair nil :allow-browser-differences false)}]
    [{:command "merge"
      :options {:base-path "base.transit" :additional-path "extra.transit"}}
     {:command "merge" :console console-defaults
@@ -83,7 +83,7 @@
                  :options {:baseline-path " ./base " :candidate-path " ./candidate "
                            :case-pair [" rects/load " "other/load"]}}]
     (t/is (= (assoc partial :console console-defaults
-                    :options (merge comparison-defaults (:options partial)))
+                    :options (merge comparison-defaults {:allow-browser-differences false} (:options partial)))
              (request/check (request/apply-defaults partial)))))
   (t/is (= existing-run
            (request/check
