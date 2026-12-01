@@ -113,7 +113,8 @@ produce deployable artifacts.
   as skipped. `render-wasm` uses `./lint`, `./test`, and `cargo fmt`.
 - `scripts/test_ci.py` (unittest, `python3 scripts/test_ci.py`) covers the
   flag wiring, one build command per module and the help text through
-  `--dry-run`; it executes no real build.
+  `--dry-run`; it also checks library's format check and fix commands and executes no real build.
+- Library formatting uses its `check-fmt` and `fmt` package scripts, not the `:clj` suffixed names used by other modules.
 - Exports `PENPOT_FLAGS` with `enable-backend-asserts` appended to any
   existing value, so backend test runs compile in and exercise
   precondition asserts; see `mem:backend/testing`.
