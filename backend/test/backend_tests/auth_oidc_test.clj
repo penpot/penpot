@@ -97,6 +97,43 @@
     (t/is (= 302 (::yres/status result)))
     (t/is (= "https://example.com/path" (get-in result [::yres/headers "location"])))))
 
+(defn- organization-sso-error-redirect
+  [organization-name]
+  (#'oidc/redirect-with-organization-sso-error
+   {:dest-url "https://example.com/penpot?outer=keep#/workspace?screen=design"
+    :organization-id "org-123"
+    :organization-name organization-name}))
+
+(t/deftest redirect-with-organization-sso-error-without-organization-name
+  (let [result   (organization-sso-error-redirect nil)
+        location (get-in result [::yres/headers "location"])
+        uri      (u/uri location)
+        fragment (u/uri (:fragment uri))]
+    (t/is (= 302 (::yres/status result)))
+    (t/is (string? location))
+    (t/is (= "https://example.com/penpot" (str (assoc uri :query nil :fragment nil))))
+    (t/is (= "outer=keep" (:query uri)))
+    (t/is (= "/workspace" (:path fragment)))
+    (t/is (= {:screen "design" :sso-error "true" :organization-id "org-123"}
+             (u/query-string->map (:query fragment))))))
+
+(t/deftest redirect-with-organization-sso-error-encodes-organization-name
+  (let [result   (organization-sso-error-redirect "R&D / café?")
+        location (get-in result [::yres/headers "location"])
+        uri      (u/uri location)
+        fragment (u/uri (:fragment uri))]
+    (t/is (= 302 (::yres/status result)))
+    (t/is (string? location))
+    (t/is (= "https://example.com/penpot" (str (assoc uri :query nil :fragment nil))))
+    (t/is (= "outer=keep" (:query uri)))
+    (t/is (= "/workspace" (:path fragment)))
+    (t/is (= {:screen "design"
+              :sso-error "true"
+              :organization-id "org-123"
+              :organization-name "R&D / café?"}
+             (u/query-string->map (:query fragment))))
+    (t/is (.contains location "organization-name=R%26D+/+caf%C3%A9%3F"))))
+
 (t/deftest valid-info-validates-info-map
   (t/testing "valid info maps pass validation"
     (t/is (#'oidc/valid-info?

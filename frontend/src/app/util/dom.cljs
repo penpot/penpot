@@ -889,13 +889,13 @@
   "Return a new URL string with the given query parameter added or replaced.
   Handles both plain query strings and fragment-based (hash) URLs."
   [url key value]
-  (u/append-query-param url key value))
+  (str (u/append-query-param url key value)))
 
 (defn remove-query-param
   "Return a new URL string with the given query parameter removed.
   Handles both plain query strings and fragment-based (hash) URLs."
   [url key]
-  (u/remove-query-param url key))
+  (str (u/remove-query-param url key)))
 
 (defn reload-current-window
   ([]

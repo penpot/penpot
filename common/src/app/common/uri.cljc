@@ -68,8 +68,9 @@
               (str path "/")))))
 
 (defn- update-query-params
-  "Apply `f` to the query-params map of `url`, returning the updated URL string.
-  Handles both plain query strings and fragment-based (hash) URLs."
+  "Apply `f` to the query-params map of `url`, returning the updated URI.
+  Handles both plain query strings and fragment-based (hash) URLs. A nil URL
+  retains the legacy string result."
   [url f]
   (let [transform (fn [parsed]
                     (update parsed :query
@@ -79,21 +80,38 @@
                                   map->query-string))))
         parsed    (uri url)
         fragment  (:fragment parsed)]
-    (if (str/blank? fragment)
+    (cond
+      (nil? parsed)
       (str (transform parsed))
-      (-> parsed
-          (assoc :fragment (str (transform (parse fragment))))
-          str))))
 
-(defn append-query-param
-  "Return a new URL string with the given query parameter added or replaced.
-  Handles both plain query strings and fragment-based (hash) URLs."
+      (str/blank? fragment)
+      (transform parsed)
+
+      :else
+      (assoc parsed :fragment (str (transform (parse fragment)))))))
+
+(defn ^:deprecated append-query-param
+  "Deprecated: use `add-query-param` for HTTP query parameters.
+  Return a new URI with the given query parameter added or replaced.
+  Handles both plain query strings and fragment-based (hash) URLs. A nil URL
+  retains the legacy string result."
   [url key value]
   (update-query-params url #(assoc % key value)))
 
+(defn add-query-param
+  "Add or replace a parameter in the HTTP query, preserving the fragment.
+  Unlike `append-query-param`, this never updates the fragment's query.
+  Returns a URI, or nil when the URL is nil. A nil value removes the parameter."
+  [url key value]
+  (some-> (uri url)
+          (update :query #(-> (query-string->map (or % ""))
+                              (assoc key value)
+                              map->query-string))))
+
 (defn remove-query-param
-  "Return a new URL string with the given query parameter removed.
-  Handles both plain query strings and fragment-based (hash) URLs."
+  "Return a new URI with the given query parameter removed.
+  Handles both plain query strings and fragment-based (hash) URLs. A nil URL
+  retains the legacy string result."
   [url key]
   (update-query-params url #(dissoc % key)))
 

@@ -46,8 +46,8 @@
   [public-uri build-tag]
   (let [host (u/join public-uri "plugins/mcp/")]
     (assoc default-manifest
-           :code (u/append-query-param "plugin.js" "version" build-tag)
-           :url (u/append-query-param (str (u/join host "manifest.json")) "version" build-tag)
+           :code (str (u/append-query-param "plugin.js" "version" build-tag))
+           :url (str (u/append-query-param (str (u/join host "manifest.json")) "version" build-tag))
            :host (str host))))
 
 (defonce interval-sub
