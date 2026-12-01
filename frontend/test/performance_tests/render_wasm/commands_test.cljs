@@ -14,6 +14,7 @@
    [benches.render-wasm.errors :as errors]
    [benches.render-wasm.runtime.camera :as camera]
    [benches.render-wasm.runtime.commands :as cmd :refer [defcommand]]
+   [benches.render-wasm.runtime.render :as render]
    [cljs.test :as t]))
 
 (defcommand move
@@ -351,9 +352,11 @@
         (t/is (= [] (:events invalid)))
         (t/is (zero? @clock))))))
 
-(t/deftest ^:async load-and-restore-finish-at-the-renderer-endpoint
-  (doseq [[command restore measured] [[camera/load false false] [camera/load* false true]
-                                      [camera/restore true false] [camera/restore* true true]]]
+(t/deftest ^:async to-full-and-restore-finish-at-the-renderer-endpoint
+  (doseq [[command restore measured] [[render/to-full false false]
+                                      [render/to-full* false true]
+                                      [camera/restore true false]
+                                      [camera/restore* true true]]]
     (let [clock  (volatile! 0)
           view   (volatile! nil)
           target {:scale 2 :x 30 :y -10}
@@ -372,12 +375,12 @@
       (t/is (= (if restore 510 523) @clock))
       (when measured
         (let [event (first (:events result))]
-          (t/is (= (if restore ::camera/restore ::camera/load) (:command event)))
+          (t/is (= (if restore ::camera/restore ::render/to-full) (:command event)))
           (t/is (= [(if restore 10 23)] (get-in event [:metrics :command/elapsed])))
           (t/is (= [7] (get-in event [:metrics :renderer/call-elapsed])))
           (t/is (= (if restore 10 23) (get-in event [:trace :end-ms])))
           (when-not restore
-            (t/is (= [23] (get-in event [:metrics :renderer/prepared-scene-to-full])))))))))
+            (t/is (= 23 (get-in event [:trace :full-ms])))))))))
 
 (t/deftest ^:async invalid-camera-targets-fail-before-changing-renderer-state
   (doseq [[command options view]

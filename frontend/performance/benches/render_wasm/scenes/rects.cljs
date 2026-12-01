@@ -16,7 +16,8 @@
    [app.common.schema :as sm]
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
-   [benches.render-wasm.runtime.camera :as camera]))
+   [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.render :as render]))
 
 ;; This namespace is also loaded by Node discovery. Keep operation helpers
 ;; portable: browser API/helper imports belong in browser adapters supplied
@@ -80,7 +81,7 @@
    :context :fresh
    :preparation {:render :none}}
   [rtx]
-  (camera/load* rtx))
+  (render/to-full* rtx))
 
 (decl/defcase :rects/pan
   {:params default-params
