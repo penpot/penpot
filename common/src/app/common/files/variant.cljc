@@ -6,8 +6,6 @@
 (ns app.common.files.variant
   (:require
    [app.common.data.macros :as dm]
-   [app.common.files.changes-builder :as pcb]
-   [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.variant :as ctv]))
@@ -107,22 +105,6 @@
   (let [shapes (get-variant-mains data component)]
     (and (seq shapes)
          (not= (:main-instance-id component) (last shapes)))))
-
-(defn generate-detach-variant
-  "Add to `changes` the edits that turn the variant main `shape` into a
-   plain component main named `new-name`: drop the variant fields from the
-   shape and its component, and take the component's path and name from
-   `new-name`."
-  [changes shape new-name]
-  (let [[cpath cname] (cpn/split-group-name new-name)]
-    (-> changes
-        (pcb/update-component (:component-id shape)
-                              #(-> (dissoc % :variant-id :variant-properties)
-                                   (assoc :name cname :path cpath))
-                              {:apply-changes-local-library? true})
-        (pcb/update-shapes [(:id shape)]
-                           #(-> (dissoc % :variant-id :variant-name)
-                                (assoc :name new-name))))))
 
 (defn get-primary-variant
   "Return the main instance of the primary variant (the last one) in the variant container."

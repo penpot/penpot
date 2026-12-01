@@ -243,9 +243,25 @@
                                (str "generate-add-new-property: " variant-id
                                     " name: " property-name)))))))
 
+(defn generate-detach-variant
+  "Add to `changes` the edits that turn the variant main `shape` into a
+   plain component main named `new-name`: drop the variant fields from the
+   shape and its component, and take the component's path and name from
+   `new-name`."
+  [changes shape new-name]
+  (let [[cpath cname] (cpn/split-group-name new-name)]
+    (-> changes
+        (pcb/update-component (:component-id shape)
+                              #(-> (dissoc % :variant-id :variant-properties)
+                                   (assoc :name cname :path cpath))
+                              {:apply-changes-local-library? true})
+        (pcb/update-shapes [(:id shape)]
+                           #(-> (dissoc % :variant-id :variant-name)
+                                (assoc :name new-name))))))
+
 (defn- generate-make-shape-no-variant
   [changes shape]
-  (cfv/generate-detach-variant changes shape (ctv/variant-name-to-name shape)))
+  (generate-detach-variant changes shape (ctv/variant-name-to-name shape)))
 
 (defn generate-make-shapes-no-variant
   "Extract some components from a variant, removing the variant-id and variant-name from the 
