@@ -27,7 +27,7 @@
 ;; ======================================================================
 
 (def ^:private migration-id
-  "0037-fix-shape-svg-attrs-and-defs")
+  "0037-fix-shape-svg-attrs-and-defs-v2")
 
 (defn- make-shape
   [shape-id shape]
@@ -456,3 +456,25 @@
         file'   (cfm/migrate-file file {})]
     (t/is (contains? (:migrations file') migration-id))
     (t/is (= :g (get-in file' [:data :pages-index page-id :objects raw-id :content :tag])))))
+
+(t/deftest migration-0037-v2-reruns-for-files-that-recorded-withdrawn-0037
+  ;; Files that recorded the first 0037 can still hold svg nodes the
+  ;; closed schema rejects; v2 replaces it, so it must run on them again.
+  (let [shape-id (uuid/next)
+        file     (ctf/make-file {:name "Svg root stored as a def"})
+        page-id  (first (get-in file [:data :pages]))
+        shape    (-> (cts/setup-shape {:id shape-id :type :rect})
+                     (assoc :svg-defs (select-keys (malformed-defs) ["Ebene_1"])))
+        file     (-> file
+                     (assoc :migrations (-> cfm/available-migrations
+                                            (disj migration-id)
+                                            (conj "0037-fix-shape-svg-attrs-and-defs")))
+                     (assoc-in [:data :pages-index page-id :objects shape-id] shape))
+        file'    (cfm/migrate-file file {})]
+    (t/is (cfm/need-migration? file) "new migration detected")
+    (t/is (not (cfm/need-migration? file')) "new migration recorded")
+    (t/is (not (contains? cfm/available-migrations "0037-fix-shape-svg-attrs-and-defs"))
+          "the withdrawn 0037 id stays out of available-migrations")
+    (t/is (= #{:tag :attrs :content}
+             (set (keys (get-in file' [:data :pages-index page-id :objects shape-id :svg-defs "Ebene_1"]))))
+          "migration repaired file data before schema validation")))
