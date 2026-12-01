@@ -55,7 +55,7 @@
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
 
-(declare v2-update-text-shape-content)
+(declare update-text-shape-content)
 
 (defn- bridge-to-measurement
   "Marks `ids` pending until the text pipeline marks its own work:
@@ -222,11 +222,11 @@
            (= "root" (:type content))
            (or (nil? (:children content))
                (empty? (:children content))))
-    (let [base (tc/v2-default-text-content)]
+    (let [base (tc/default-text-content)]
       (d/txt-merge base (select-keys content txt/root-attrs)))
     (remove-nil-style-attrs content)))
 
-(defn- v2-content-has-text?
+(defn- has-text?
   [content]
   (boolean
    (when content
@@ -613,7 +613,7 @@
                 ;; `validate-shape` schema requires :children to
                 ;; contain at least one paragraph-set.
                 (assoc shape :content
-                       (d/txt-merge (tc/v2-default-text-content) attrs))))
+                       (d/txt-merge (tc/default-text-content) attrs))))
 
             shape-ids
             (cond (cfh/text-shape? shape)  [id]
@@ -742,7 +742,7 @@
                                       (comp update-node-fn migrate-node)
                                       {:with-fills? true})]
                           (when result
-                            (rx/of (v2-update-text-shape-content
+                            (rx/of (update-text-shape-content
                                     (:shape-id result)
                                     (:content result)
                                     :update-name? true)
@@ -923,7 +923,7 @@
 (defn merge-live-text-dimensions
   "Pick displayed width/height while editing auto-grow text.
 
-  Geometry commits are finalize-only (see `v2-update-text-shape-content`), so the
+  Geometry commits are finalize-only (see `update-text-shape-content`), so the
   Design tab and edition outline read live WASM layout for growing axes:
   - `:auto-width` → live width and height
   - `:auto-height` → selrect width, live height
@@ -1131,7 +1131,7 @@
              (rx/empty)
 
              (some? result)
-             (rx/of (v2-update-text-shape-content
+             (rx/of (update-text-shape-content
                      (:shape-id result) (:content result)
                      :update-name? true))
 
@@ -1162,7 +1162,7 @@
                   (when (not (empty? span-attrs))
                     (let [result (wasm.api/apply-styles-to-selection span-attrs)]
                       (when result
-                        (rx/of (v2-update-text-shape-content
+                        (rx/of (update-text-shape-content
                                 (:shape-id result) (:content result)
                                 :update-name? true))))))))
             ;; Resize (with delay for font-id changes). Only auto-height and
@@ -1285,18 +1285,16 @@
                                    geom-keys)
       base)))
 
-(defn v2-update-text-shape-content
+(defn update-text-shape-content
   [id content & {:keys [update-name? name finalize? save-undo? original-content]
                  :or {update-name? false name nil finalize? false save-undo? true original-content nil}}]
   ;; Defensive: ensure the content we are about to commit has the
-  ;; canonical root/paragraph-set/paragraph/span tree. The v2 editor
-  ;; always produces well-formed content from `dom->cljs`, but legacy
-  ;; producers (or programmatic API calls) can still pass a root with
-  ;; empty :children, which would fail the backend `validate-shape`
-  ;; schema.
+  ;; canonical root/paragraph-set/paragraph/span tree. Programmatic
+  ;; callers can still pass a root with empty :children, which would
+  ;; fail the backend `validate-shape` schema.
   (let [content (ensure-valid-text-content content)
         original-content (ensure-valid-text-content original-content)]
-    (ptk/reify ::v2-update-text-shape-content
+    (ptk/reify ::update-text-shape-content
       ptk/WatchEvent
       (watch [it state _]
         (cond
@@ -1322,8 +1320,8 @@
                 ;; not in the shape, to avoid persisting session-only data.
                 session-start-geom (or (get-in state [:workspace-text-session-geom id])
                                        (select-keys shape [:selrect :points :width :height]))
-                content-has-text? (v2-content-has-text? content)
-                prev-content-has-text? (v2-content-has-text? prev-content)
+                content-has-text? (has-text? content)
+                prev-content-has-text? (has-text? prev-content)
                 ;; Only measure/resize the shape on finalize. While the user is
                 ;; actively typing, the WASM editor already renders the growing text
                 ;; (and the editor overlay measures it live), so a per-keystroke
@@ -1397,7 +1395,7 @@
                (rx/concat
                 (if (and (not content-has-text?) (some? id))
                   (rx/concat
-                   (if (and (some? original-content) (v2-content-has-text? original-content))
+                   (if (and (some? original-content) (has-text? original-content))
                      (rx/of
                       (dwsh/update-shapes
                        [id]
@@ -1439,10 +1437,10 @@
   (let [text (txt/content->text content)
         name (when (not= text "")
                (txt/generate-shape-name text))]
-    (v2-update-text-shape-content shape-id content
-                                  :update-name? true
-                                  :name name
-                                  :finalize? finalize?)))
+    (update-text-shape-content shape-id content
+                               :update-name? true
+                               :name name
+                               :finalize? finalize?)))
 
 (defn- layout-item
   "The ancestor of `shape` (or `shape` itself) that is a direct child of its board."

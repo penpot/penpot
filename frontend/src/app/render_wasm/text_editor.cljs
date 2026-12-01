@@ -648,7 +648,7 @@
   Exports the current span texts from WASM, merges them into the shape's
   cached content tree (preserving per-span styling), and returns the
   shape-id and the fully merged content map ready for
-  v2-update-text-shape-content."
+  update-text-shape-content."
   []
   (when (and (wasm/ready?) (text-editor-has-focus?))
     (let [shape-id  (text-editor-get-active-shape-id)

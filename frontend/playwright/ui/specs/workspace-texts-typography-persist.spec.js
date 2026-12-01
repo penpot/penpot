@@ -9,7 +9,7 @@ import { WasmWorkspacePage } from "../pages/WasmWorkspacePage";
 // `save-font` writes the current font (plus the typography refs of the edited
 // shape, when it uses one) into the session-global `:workspace-global
 // :default-font`. That state is what seeds the content of brand-new text
-// shapes via `v2-default-text-content`. Because it is session-global it
+// shapes via `default-text-content`. Because it is session-global it
 // survives a file switch, so a text created in file B could end up referencing
 // a typography asset that only exists in file A (see workspace/texts.cljs
 // save-font and workspace.cljs initialize/finalize-workspace).

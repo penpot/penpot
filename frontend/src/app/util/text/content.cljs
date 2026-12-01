@@ -9,10 +9,10 @@
    [app.common.types.text :as txt]
    [app.main.refs :as refs]))
 
-(defn v2-default-text-content
+(defn default-text-content
   "Build the base text tree (root -> paragraph-set -> paragraph -> span) with the
-  current default typography. Used by the V2 editor/WASM path when a shape is
-  created with no content yet."
+  current default typography. Used by the WASM path when a shape is created
+  with no content yet."
   []
   (let [default-font  (deref refs/default-font)
         text-defaults (merge (txt/get-default-text-attrs) default-font)
