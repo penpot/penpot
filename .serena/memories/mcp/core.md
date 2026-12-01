@@ -112,7 +112,7 @@ In the normal Penpot devenv MCP path, the browser plugin does not discover or ro
 
 The live plugin connection registry is in-memory inside each MCP server process (`PluginBridge.connectedClients` / `clientsByToken`). The database only stores MCP access tokens and profile props such as `mcp-enabled`; it does not manage which plugin is connected to which MCP server.
 
-- The integrated MCP manifest is built in memory; its `plugin.js` code URL uses `cf/compiled-version-tag` as `?version=`. The CDN must include the query in its cache key. The iframe and its `index.js` are not versioned by this mechanism. The tag separates cache entries, not builds on the origin: a mixed rollout can serve another build under the requested query. Existing tabs keep their already loaded code.
+- The integrated MCP manifest is built in memory; its `plugin.js` code URL uses `cf/compiled-version-tag` as `?version=`. New iframe document navigations use the plugin runtime's fresh cache query; `index.js` is a separate request and is not versioned by it. The CDN must include the query in its cache key. These parameters separate cache entries, not builds on the origin: a mixed rollout can serve another build under the requested query. Existing tabs keep their already loaded code.
 
 For parallel devenvs, prefer same-origin MCP routing: each Penpot instance should expose `/mcp/ws` through its own nginx/Caddy path to the MCP server running inside the same main container. Keep container-internal ports fixed (MCP defaults `4401/4402/4403`, backend/exporter/frontend defaults, etc.) and only offset host-side published ports per instance. If internal ports are offset, hardcoded local proxy config such as `docker/devenv/files/nginx.conf` will misroute unless templated too.
 

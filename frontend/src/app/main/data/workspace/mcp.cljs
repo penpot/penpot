@@ -44,11 +44,12 @@
 
 (defn- get-mcp-manifest
   [public-uri build-tag]
-  (let [host (u/join public-uri "plugins/mcp/")]
-    (assoc default-manifest
-           :code (str (u/append-query-param "plugin.js" "version" build-tag))
-           :url (str (u/append-query-param (str (u/join host "manifest.json")) "version" build-tag))
-           :host (str host))))
+  (let [host-uri     (u/join public-uri "plugins/mcp/")
+        manifest-uri (u/join host-uri "manifest.json")]
+    (-> default-manifest
+        (update :code #(str (u/add-query-param % :version build-tag)))
+        (assoc :url (str (u/add-query-param manifest-uri :version build-tag))
+               :host (str host-uri)))))
 
 (defonce interval-sub
   (atom nil))

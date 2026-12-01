@@ -6,11 +6,18 @@
 
 (ns frontend-tests.plugins.runtime-unavailable-test
   (:require
+   [app.config :as cf]
+   [app.main.data.modal :as modal]
    [app.main.data.plugins :as dp]
+   [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.plugins.register :as preg]
    [app.util.globals :as ug]
+   [app.util.http :as http]
    [app.util.object :as obj]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as a]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]
    [promesa.core :as p]))
@@ -55,3 +62,88 @@
         types   (mapv ptk/type emitted)]
     (t/is (not-any? #{:app.main.data.notifications/show} types)
           "does not emit a notification when the plugin runtime is available")))
+
+(t/deftest ^:async manifest-requests-use-build-tag-with-stable-plugin-identity
+  (let [url      "https://example.com/plugins/manifest.json?x=a%2Fb&version=old#route"
+        requests (atom [])
+        dialogs  (atom [])
+        emitted  (atom [])
+        body     #js {:name "Cache test plugin"
+                      :description "Test plugin"
+                      :code "plugin.js"
+                      :version 2
+                      :permissions #js ["content:read"]}]
+    (await
+     (mock/with-mocks*
+       {http/send! (mock/stub (fn [request]
+                                (swap! requests conj request)
+                                (->> (rx/of {:body body}) (rx/observe-on :async))))
+        rp/cmd! (mock/stub (fn [_ _] (->> (rx/of {}) (rx/observe-on :async))))
+        modal/show! (mock/stub (fn [kind props] (swap! dialogs conj [kind props])))
+        st/emit! (fn
+                   ([event] (swap! emitted conj event))
+                   ([event & events] (swap! emitted into (cons event events))))}
+       (let [installed (await (a/->promise (dp/fetch-manifest url)))]
+         (preg/install-plugin! installed)
+         (dp/open-plugin! installed true)
+         (await (a/wait-for #(some #{::dp/save-current-plugin} (map ptk/type @emitted))
+                            "plugin reopen effects"))
+         (await (a/settle))
+         (let [[first-request second-request] @requests
+               first-url  (js/URL. (:uri first-request))
+               second-url (js/URL. (:uri second-request))
+               first-keys (array-seq (.getAll (.-searchParams first-url) "version"))
+               next-keys  (array-seq (.getAll (.-searchParams second-url) "version"))]
+           (t/is (= [cf/compiled-version-tag] (vec first-keys) (vec next-keys)))
+           (t/is (= "a/b" (.get (.-searchParams first-url) "x")))
+           (t/is (= "#route" (.-hash first-url) (.-hash second-url)))
+           (t/is (= :get (:method first-request)))
+           (t/is (:omit-default-headers first-request))
+           (t/is (= :json (:response-type first-request)))
+           (t/is (= url (:url installed)))
+           (t/is (= installed (preg/get-plugin (:plugin-id installed))))
+           (t/is (empty? @dialogs))
+           (t/is (some #{::dp/save-current-plugin} (map ptk/type @emitted)))))))))
+
+(t/deftest ^:async non-http-manifest-url-is-rejected
+  (let [requests (atom [])
+        errors   (atom [])]
+    (await
+     (mock/with-mocks*
+       {http/send! (mock/stub (fn [request]
+                                (swap! requests conj request)
+                                (rx/of {})))}
+       (await (a/observe (dp/fetch-manifest "data:application/json,%7B%7D")
+                         :on-error #(swap! errors conj %)))
+       (t/is (empty? @requests))
+       (t/is (= :validation (:type (ex-data (first @errors)))))
+       (t/is (= :invalid-manifest-url (:code (ex-data (first @errors)))))))))
+
+(t/deftest ^:async malformed-manifest-url-is-rejected
+  (let [requests (atom [])
+        errors   (atom [])]
+    (await
+     (mock/with-mocks*
+       {http/send! (mock/stub (fn [request]
+                                (swap! requests conj request)
+                                (rx/of {})))}
+       (await (a/observe (dp/fetch-manifest "https://[invalid")
+                         :on-error #(swap! errors conj %)))
+       (t/is (empty? @requests))
+       (t/is (= :validation (:type (ex-data (first @errors)))))
+       (t/is (= :invalid-manifest-url (:code (ex-data (first @errors)))))))))
+
+(t/deftest ^:async manifest-permissions-still-reject-untrusted-global-plugin
+  (let [errors (atom [])]
+    (await
+     (mock/with-mocks*
+       {http/send! (mock/stub
+                    (fn [_]
+                      (->> (rx/of {:body #js {:name "Untrusted"
+                                              :description "Test plugin"
+                                              :code "plugin.js"
+                                              :scope "global"}})
+                           (rx/observe-on :async))))}
+       (await (a/observe (dp/fetch-manifest "https://example.com/manifest.json")
+                         :on-error #(swap! errors conj %)))
+       (t/is (= ::preg/global-not-allowed (:type (ex-data (first @errors)))))))))

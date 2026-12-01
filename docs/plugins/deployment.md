@@ -23,6 +23,14 @@ Examples:
 ![Vue dist example](/img/plugins/vue_dist.png)
 ![Angular dist example](/img/plugins/angular_dist.png)
 
+### Plugin resource caching
+
+Plugin manifest URLs must use HTTP or HTTPS. Relative URLs resolve against the current page.
+
+When Penpot requests a plugin manifest, it adds or replaces the `version` query parameter with the Penpot frontend build tag. Requests in the same build use the same value, so this does not guarantee a fresh manifest when a plugin changes independently of Penpot. New plugin UI navigations instead receive a fresh `__penpot_plugin_resource_cache_bust` query parameter. Configure your server to accept additional query parameters and your CDN to include them in its cache key. Signed URLs or servers that reject unknown parameters may fail. If a UI URL already contains the cache-busting parameter, Penpot keeps it and appends another value; a server or CDN that uses only one duplicate value may still serve cached content.
+
+For version 2 manifests, Penpot moves the plugin UI's existing query parameters into the URL fragment. The cache parameter remains in the HTTP query. The HTML document's scripts, styles, and other assets use separate requests and need their own cache policy or versioned URLs. The cache parameter cannot select a particular build on your server or refresh an already open UI.
+
 ## 3.2. Netlify
 
 ### Create an account
@@ -221,5 +229,3 @@ Success! - Published to example-plugin-penpot.surge.sh
 ## 3.5. Submitting to Penpot
 
 To make your finished plugin available in our catalog, submit it on the [plugin submission page](https://penpot.app/penpothub/plugins/create-plugin). Once it becomes available, any Penpot user will be able to install and use it.
-
-
