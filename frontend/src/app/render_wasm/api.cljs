@@ -176,19 +176,44 @@
    Called once the target page's shapes have been loaded into WASM, so the
    earlier/empty frames rendered while the previous page is still mounted and
    while the fresh canvas re-initializes cannot dismiss the blur prematurely.
-   No-op when no transition is active."
+   No-op when no transition is active.
+
+   Optional `after-end` runs after the overlay is cleared (e.g. background
+   preload). Must not run before the first paint: preload temporarily switches
+   the active page pool and would cancel the reveal render."
+  ([]
+   (arm-page-transition-end! nil))
+  ([after-end]
+   (when @page-transition?
+     (set-transition-tiles-complete-handler!
+      @transition-epoch*
+      (fn []
+        (end-page-transition!)
+        (when after-end (after-end)))))))
+
+;; False while the open file still has page geometry to upload into WASM.
+;; The workspace file loader stays up until this is true so the user cannot
+;; navigate to a page whose shapes are not in a pool yet.
+(defonce file-geometry-ready? (atom true))
+
+(defn- mark-file-geometry-pending
   []
-  (when @page-transition?
-    (set-transition-tiles-complete-handler! @transition-epoch* end-page-transition!)))
+  (reset! file-geometry-ready? false))
+
+(defn- mark-file-geometry-ready
+  []
+  (reset! file-geometry-ready? true))
 
 (defn start-initial-load-transition!
   "Starts a page-transition workflow for initial file open.
 
+   - Marks file geometry as not ready (keeps the workspace file loader up)
    - Sets `page-transition?` to true
    - Uses a solid background-color placeholder as the transition image
    - The tiles-complete handler that ends the transition is armed later, once
      the page's shapes are loaded (see `arm-page-transition-end!`)"
   [background]
+  (mark-file-geometry-pending)
   (reset! transition-reveal-rulers? true) ; reveal the live rulers
   ;; If something already toggled `page-transition?` (e.g. legacy init code paths),
   ;; ensure we still have a deterministic placeholder on initial load.
@@ -219,6 +244,13 @@
                      (fn [_]
                        (f))
                      #js {:once true}))
+
+(defn- schedule-after-page-paint
+  "Run `f` after the next full tile pass (and after any page-transition overlay)."
+  [f]
+  (if @page-transition?
+    (arm-page-transition-end! f)
+    (listen-tiles-render-complete-once! f)))
 
 (def ^:const UUID-U8-SIZE 16)
 (def ^:const UUID-U32-SIZE (/ UUID-U8-SIZE 4))
@@ -549,6 +581,77 @@
 ;; Bumped by `clear-canvas`. An async load started under an older value
 ;; belongs to a torn-down renderer and stops at its next chunk.
 (defonce ^:private load-generation (atom 0))
+
+;; Pages whose geometry already lives in a per-page WASM shapes pool.
+;; Keys are page UUIDs; values are {:root-children [uuid…] :media-loaded? bool}.
+;; Cleared on file leave / hard teardown (`clear-canvas`), not on page switch.
+;; Each page keeps its own pool (including its own uuid/zero root) because
+;; page-duplicate historically reuses shape ids across pages.
+(defonce ^:private page-registry* (atom {}))
+(defonce ^:private active-page-id* (atom nil))
+;; Bumped when a foreground (active-page) geometry upload starts so in-flight
+;; background preloads stop before they interleave `_set_shapes_batch`.
+(defonce ^:private bg-upload-generation (atom 0))
+
+(defn- clear-page-registry
+  []
+  (reset! page-registry* {})
+  (reset! active-page-id* nil)
+  (swap! bg-upload-generation inc))
+
+(defn page-geometry-loaded?
+  "True when this page's shapes are already in a WASM page pool."
+  [page-id]
+  (contains? @page-registry* page-id))
+
+(defn- get-root-children-ids
+  [objects]
+  (vec (or (get-in objects [uuid/zero :shapes]) [])))
+
+(defn- register-page-geometry
+  [page-id objects & {:keys [media-loaded?] :or {media-loaded? false}}]
+  (when page-id
+    (swap! page-registry* assoc page-id
+           {:root-children (get-root-children-ids objects)
+            :media-loaded? media-loaded?})))
+
+(defn- mark-page-media-loaded
+  [page-id]
+  (when page-id
+    (swap! page-registry* update page-id
+           (fn [entry]
+             (when entry
+               (assoc entry :media-loaded? true))))))
+
+(defn- page-media-loaded?
+  [page-id]
+  (boolean (:media-loaded? (get @page-registry* page-id))))
+
+(defn- call-set-active-page
+  "Switch the WASM active shapes pool. `for-display?` invalidates tile cache."
+  [page-id for-display?]
+  (when page-id
+    (when (wasm/live?)
+      (let [buffer (uuid/get-u32 page-id)]
+        (h/call wasm/internal-module "_set_active_page"
+                (aget buffer 0)
+                (aget buffer 1)
+                (aget buffer 2)
+                (aget buffer 3)
+                (if for-display? 1 0))))
+    (reset! active-page-id* page-id)))
+
+(defn- call-clear-page-pools
+  []
+  (when (wasm/live?)
+    (h/call wasm/internal-module "_clear_page_pools")))
+
+(defn- activate-page
+  "Make `page-id` the active WASM pool for on-screen rendering."
+  [page-id]
+  (when (and page-id (page-geometry-loaded? page-id))
+    (call-set-active-page page-id true)
+    true))
 
 (defonce deferred-render? (atom false))
 
@@ -1814,10 +1917,9 @@
   "Process up to `BATCH_MAX_SHAPES` shapes starting at `start-index`.
 
    Structural attrs are uploaded in one `_set_shapes_batch` FFI per chunk;
-   host-specific attrs (fills/strokes/text/grid/path) stay per-shape.
-
-   Returns {:thumbnails [...] :full [...] :text-font-state {...} :next-index n}"
-  [shapes start-index thumbnails-acc full-acc text-font-state-acc]
+   host-specific attrs (fills/strokes/text/grid/path) stay per-shape unless
+   `geometry-only?` is true (background preload of inactive pages)."
+  [shapes start-index thumbnails-acc full-acc text-font-state-acc geometry-only?]
   (let [total     (count shapes)
         end-index (min total (+ start-index BATCH_MAX_SHAPES))
         chunk     (into [] (subvec (if (vector? shapes) shapes (vec shapes))
@@ -1826,75 +1928,79 @@
                    chunk
                    {:include-layout? true
                     :include-fills-strokes? true})]
-
-    (loop [xs prepared
-           t-acc (transient thumbnails-acc)
-           f-acc (transient full-acc)
-           font-state-acc text-font-state-acc]
-      (if-let [shape (first xs)]
-        (let [{:keys [thumbnails full font-face-keys pending-font-face-keys]}
-              (set-object-host-attrs shape true :skip-fills-strokes? true)]
-          (recur (next xs)
-                 (reduce conj! t-acc thumbnails)
-                 (reduce conj! f-acc full)
-                 (acc-text-font-state font-state-acc
-                                      (:id shape)
-                                      font-face-keys
-                                      pending-font-face-keys)))
-        {:thumbnails (persistent! t-acc)
-         :full (persistent! f-acc)
-         :text-font-state font-state-acc
-         :next-index end-index}))))
+    (if geometry-only?
+      {:thumbnails thumbnails-acc
+       :full full-acc
+       :text-font-state text-font-state-acc
+       :next-index end-index}
+      (loop [xs prepared
+             t-acc (transient thumbnails-acc)
+             f-acc (transient full-acc)
+             font-state-acc text-font-state-acc]
+        (if-let [shape (first xs)]
+          (let [{:keys [thumbnails full font-face-keys pending-font-face-keys]}
+                (set-object-host-attrs shape true :skip-fills-strokes? true)]
+            (recur (next xs)
+                   (reduce conj! t-acc thumbnails)
+                   (reduce conj! f-acc full)
+                   (acc-text-font-state font-state-acc
+                                        (:id shape)
+                                        font-face-keys
+                                        pending-font-face-keys)))
+          {:thumbnails (persistent! t-acc)
+           :full (persistent! f-acc)
+           :text-font-state font-state-acc
+           :next-index end-index})))))
 
 (defn- set-objects-async
   "Asynchronously process shapes in time-budgeted chunks, yielding to the
    browser between chunks so the UI stays responsive.
+
+   When `background?` is true (inactive-page preload), uploads geometry only:
+   no loading gate, no reveal, no host fonts/images/text.
+
    Returns a promise that resolves when all shapes are processed."
-  [shapes render-callback on-shapes-ready]
+  [shapes render-callback on-shapes-ready background?]
   (let [total-shapes (count shapes)
         generation   @load-generation
-        stale?       #(not= generation @load-generation)]
+        bg-gen       @bg-upload-generation
+        stale?       #(or (not= generation @load-generation)
+                          (and background? (not= bg-gen @bg-upload-generation)))]
     (p/create
      (fn [resolve _reject]
        (letfn [(process-next-chunk [index thumbnails-acc full-acc text-font-state-acc]
                  (cond
-                   ;; The renderer was torn down; the next one has its own load.
                    (stale?)
                    (resolve nil)
 
                    (< index total-shapes)
-                   ;; Process one time-budgeted chunk
                    (let [{:keys [thumbnails full text-font-state next-index]}
                          (process-shapes-chunk shapes index
-                                               thumbnails-acc full-acc text-font-state-acc)]
-                     ;; Yield to browser, then continue with next chunk
+                                               thumbnails-acc full-acc text-font-state-acc
+                                               background?)]
                      (-> (yield-to-browser)
                          (p/then (fn [_]
                                    (process-next-chunk next-index thumbnails full text-font-state)))))
-                   ;; All chunks done - finalize
+
                    :else
                    (do
                      (perf/end-measure "set-objects")
-
-                     ;; Notify that shapes are loaded and tiles rebuilt
                      (when on-shapes-ready (on-shapes-ready))
-                     (if-not (wasm/live?)
+                     (cond
+                       background?
+                       (resolve nil)
+
+                       (not (wasm/live?))
                        (do
                          (end-shapes-loading!)
                          (resolve nil))
+
+                       :else
                        (do
-                         ;; Show shapes immediately: end loading overlay + unblock rendering
                          (h/call wasm/internal-module "_end_loading")
                          (end-shapes-loading!)
-
-                         ;; Rebuild the tile index so _render knows which shapes
-                         ;; map to which tiles after a page switch.
                          (h/call wasm/internal-module "_set_view_end")
                          (reset! view-interaction-active? false)
-
-                         ;; Text layouts must run after _end_loading (they
-                         ;; depend on state that is only correct when loading
-                         ;; is false).  Each call touch_shape → touched_ids.
                          (let [text-ids (into [] (comp (filter cfh/text-shape?) (map :id)) shapes)]
                            (when (seq text-ids)
                              (update-text-layouts text-ids)
@@ -1904,10 +2010,6 @@
                            (request-render "set-objects-complete"))
                          (ug/dispatch! (ug/event "penpot:wasm:set-objects"))
                          (resolve nil)
-
-                         ;; Kick off image fetches in the background.
-                         ;; The promise is already resolved so these don't
-                         ;; block the caller.
                          (let [pending-thumbnails (d/index-by :key :callback thumbnails-acc)
                                pending-full       (d/index-by :key :callback full-acc)]
                            (when (or (seq pending-thumbnails) (seq pending-full))
@@ -2049,6 +2151,14 @@
             (keep #(get objects %))
             all-ordered-ids))))
 
+(defn- run-after-objects
+  [on-complete]
+  (when on-complete
+    (try
+      (on-complete)
+      (catch :default error
+        (js/console.error "set-objects on-complete failed" error)))))
+
 (defn set-objects
   "Set all shape objects for rendering.
 
@@ -2058,26 +2168,50 @@
    on-shapes-ready is an optional callback invoked right after shapes are
    loaded into WASM (and tiles rebuilt for async). It fires before image
    loading begins, allowing callers to reveal the page content during
-   transitions."
+   transitions.
+
+   `background?` uploads geometry without the loading gate or host
+   fonts/images (inactive-page preload). `on-complete` runs when the async
+   work finishes."
   ([objects]
-   (set-objects objects nil nil false))
+   (set-objects objects nil nil false false nil))
   ([objects render-callback]
-   (set-objects objects render-callback nil false))
+   (set-objects objects render-callback nil false false nil))
   ([objects render-callback on-shapes-ready force-sync]
+   (set-objects objects render-callback on-shapes-ready force-sync false nil))
+  ([objects render-callback on-shapes-ready force-sync background?]
+   (set-objects objects render-callback on-shapes-ready force-sync background? nil))
+  ([objects render-callback on-shapes-ready force-sync background? on-complete]
    (when (wasm/live?)
      (perf/begin-measure "set-objects")
      (let [shapes (shapes-in-tree-order objects)
-           total-shapes (count shapes)]
-       (if (or force-sync (< total-shapes ASYNC_THRESHOLD))
-         (set-objects-sync shapes render-callback on-shapes-ready)
+           total-shapes (count shapes)
+           quiet-async? (and background? (not force-sync))]
+       (cond
+         (or force-sync (and (not background?) (< total-shapes ASYNC_THRESHOLD)))
+         (do
+           (set-objects-sync shapes render-callback on-shapes-ready)
+           (run-after-objects on-complete))
+
+         quiet-async?
+         (try
+           (-> (set-objects-async shapes render-callback on-shapes-ready true)
+               (p/then (fn [_] (run-after-objects on-complete)))
+               (p/catch (fn [error]
+                          (js/console.error "Background WASM shape loading failed" error)
+                          (run-after-objects on-complete))))
+           (catch :default error
+             (js/console.error "Background WASM shape loading failed" error)
+             (run-after-objects on-complete)
+             (throw error)))
+
+         :else
          (do
            (begin-shapes-loading!)
            (h/call wasm/internal-module "_begin_loading")
-           ;; NOTE: to render a loading overlay in the future
-           ;;  (when-not on-shapes-ready
-           ;;    (h/call wasm/internal-module "_render_loading_overlay"))
            (try
-             (-> (set-objects-async shapes render-callback on-shapes-ready)
+             (-> (set-objects-async shapes render-callback on-shapes-ready false)
+                 (p/then (fn [_] (run-after-objects on-complete)))
                  (p/catch (fn [error]
                             (h/call wasm/internal-module "_end_loading")
                             (end-shapes-loading!)
@@ -2210,21 +2344,243 @@
       (modifiers/set-modifiers entries)
       (request-render "set-modifiers"))))
 
-(defn initialize-viewport
-  [base-objects zoom vbox &
-   {:keys [background background-opacity on-render on-shapes-ready force-sync]
-    :or {background-opacity 1}}]
+(defn- finish-page-activate
+  "Shared warm-path finish: view end + optional ready callback + render."
+  [on-render on-shapes-ready]
   (when (wasm/live?)
-    (let [rgba (when background (sr-clr/hex->u32argb background background-opacity))
-          total-shapes (count (vals base-objects))]
+    (h/call wasm/internal-module "_set_view_end")
+    (when on-shapes-ready (on-shapes-ready))
+    (if on-render
+      (on-render)
+      (request-render "activate-page"))))
 
-      ;; Stop Partial/ViewportReady follow-ups before we clear the shapes pool.
+(defn- load-page-media-async
+  "Apply host fonts/images/text for shapes already in the pool (warm activate
+   of a page that was geometry-preloaded without media)."
+  [page-id shapes]
+  (let [total-shapes (count shapes)
+        generation   @load-generation
+        stale?       #(or (not= generation @load-generation)
+                          (not= page-id @active-page-id*))]
+    (p/create
+     (fn [resolve _reject]
+       (letfn [(process-next-chunk [index thumbnails-acc full-acc text-font-state-acc]
+                 (cond
+                   (stale?)
+                   (resolve nil)
+
+                   (< index total-shapes)
+                   (let [end-index (min total-shapes (+ index BATCH_MAX_SHAPES))
+                         chunk (into [] (subvec (if (vector? shapes) shapes (vec shapes))
+                                                index end-index))
+                         {:keys [thumbnails full text-font-state]}
+                         (loop [xs chunk
+                                t-acc (transient thumbnails-acc)
+                                f-acc (transient full-acc)
+                                font-state-acc text-font-state-acc]
+                           (if-let [shape (first xs)]
+                             (let [{:keys [thumbnails full font-face-keys pending-font-face-keys]}
+                                   (set-object-host-attrs shape true :skip-fills-strokes? true)]
+                               (recur (next xs)
+                                      (reduce conj! t-acc thumbnails)
+                                      (reduce conj! f-acc full)
+                                      (acc-text-font-state font-state-acc
+                                                           (:id shape)
+                                                           font-face-keys
+                                                           pending-font-face-keys)))
+                             {:thumbnails (persistent! t-acc)
+                              :full (persistent! f-acc)
+                              :text-font-state font-state-acc}))]
+                     (-> (yield-to-browser)
+                         (p/then (fn [_]
+                                   (process-next-chunk end-index thumbnails full text-font-state)))))
+
+                   :else
+                   (do
+                     (when (and (wasm/live?) (not (stale?)))
+                       (let [text-ids (into [] (comp (filter cfh/text-shape?) (map :id)) shapes)
+                             finish-media (fn []
+                                            (when-not (stale?)
+                                              (mark-page-media-loaded page-id)
+                                              (request-render "page-media-loaded")))]
+                         (when (seq text-ids)
+                           (update-text-layouts text-ids)
+                           (sync-loaded-text-selrects shapes text-font-state-acc))
+                         (if (and (empty? thumbnails-acc) (empty? full-acc))
+                           (finish-media)
+                           (process-pending shapes thumbnails-acc full-acc text-font-state-acc
+                                            finish-media))))
+                     (resolve nil))))]
+         (process-next-chunk 0 [] [] empty-text-font-state))))))
+
+(defn- upload-page-geometry
+  "Upload page shapes into that page's WASM pool without changing the camera.
+
+   Each page has its own pool (including uuid/zero). Navigation sets
+   `activate?` so the page stays active after upload. Background preload
+   temporarily activates the target pool (with renders suppressed and
+   WASM `loading` so tile touches are skipped), then restores the
+   previously active page without invalidating its tile cache."
+  [page-id objects &
+   {:keys [on-render on-shapes-ready on-complete force-sync force-reset?
+           activate? background?]
+    :or {force-reset? false
+         activate? true
+         background? false}}]
+  (when (wasm/live?)
+    (let [prev-active   @active-page-id*
+          new-page?     (not (page-geometry-loaded? page-id))
+          restore?      (and background?
+                             (some? prev-active)
+                             (not= prev-active page-id))
+          prev-disable  (when restore? @wasm/disable-request-render?)
+          for-display?  (and activate? (not background?))
+          wrapped-ready (fn []
+                          (register-page-geometry page-id objects
+                                                  :media-loaded? (not background?))
+                          (when on-shapes-ready (on-shapes-ready)))
+          finish-upload (fn []
+                          (when restore?
+                            (when (wasm/live?)
+                              (h/call wasm/internal-module "_end_loading"))
+                            (call-set-active-page prev-active false)
+                            (reset! wasm/disable-request-render? (boolean prev-disable))
+                            ;; Preload paused progressive work on the visible page.
+                            (when (wasm/live?)
+                              (request-render "preload-restore")))
+                          (when (and for-display? page-id)
+                            (reset! active-page-id* page-id))
+                          (when on-complete (on-complete)))]
+      (when-not background?
+        ;; Cancel any in-flight inactive-page preload before foreground work.
+        (swap! bg-upload-generation inc))
+      (when force-reset?
+        (clear-page-registry)
+        (call-clear-page-pools))
+      (when restore?
+        (stop-progressive-render!)
+        (reset! wasm/disable-request-render? true)
+        ;; Skip tile touches while the preload page is temporarily active.
+        (h/call wasm/internal-module "_begin_loading"))
+      (call-set-active-page page-id for-display?)
+      (when (or force-reset? new-page?)
+        (h/call wasm/internal-module "_init_shapes_pool" (count (vals objects))))
+      (set-objects objects
+                   (when-not background? on-render)
+                   wrapped-ready
+                   force-sync
+                   background?
+                   finish-upload))))
+
+(defn- get-unloaded-page-ids
+  "Page ids in file order that are not yet in the WASM geometry registry."
+  [file-data]
+  (into []
+        (remove page-geometry-loaded?)
+        (or (:pages file-data) [])))
+
+(defn- preload-remaining-pages
+  "After the active page is ready, upload other pages' geometry without
+   activating them or moving the camera. Resolves when every remaining page
+   is registered (or work is cancelled as stale)."
+  [except-page-id]
+  (let [generation @load-generation
+        bg-gen     @bg-upload-generation
+        stale?     #(or (not= generation @load-generation)
+                        (not= bg-gen @bg-upload-generation))
+        file-data  (dsh/lookup-file-data @st/state)
+        page-ids   (->> (get-unloaded-page-ids file-data)
+                        (remove #(= % except-page-id))
+                        vec)]
+    (p/create
+     (fn [resolve _]
+       (letfn [(step [ids]
+                 (cond
+                   (stale?)
+                   (resolve nil)
+
+                   (empty? ids)
+                   (resolve nil)
+
+                   :else
+                   (let [pid (first ids)
+                         objects (dsh/lookup-page-objects @st/state pid)]
+                     (if (or (page-geometry-loaded? pid)
+                             (empty? objects))
+                       (step (next ids))
+                       (-> (p/create
+                            (fn [page-resolve _]
+                              (upload-page-geometry
+                               pid objects
+                               :activate? false
+                               :background? true
+                               :on-shapes-ready #(page-resolve nil))))
+                           (p/then (fn [_]
+                                     (-> (yield-to-browser)
+                                         (p/then (fn [_] (step (next ids))))))))))))]
+         (step page-ids))))))
+
+(defn initialize-viewport
+  "Load or activate a page in the WASM renderer.
+
+   Across page switches each page keeps its own shapes pool. When `page-id`
+   is already registered, `set_active_page` parks the previous pool and
+   restores this one (warm path). Otherwise shapes are uploaded into a new
+   page pool. After the active page paints, remaining pages are geometry-
+   preloaded; the workspace file loader stays up until that finishes.
+   Fonts/images for a page load when it becomes active."
+  [base-objects zoom vbox &
+   {:keys [background background-opacity on-render on-shapes-ready force-sync
+           page-id force-reset? activate?]
+    :or {background-opacity 1
+         force-reset? false
+         activate? true}}]
+  (when (wasm/live?)
+    (let [rgba  (when background (sr-clr/hex->u32argb background background-opacity))
+          warm? (and (some? page-id)
+                     (not force-reset?)
+                     (page-geometry-loaded? page-id))
+          generation @load-generation
+          finish-file-geometry (fn []
+                                 (when (= generation @load-generation)
+                                   (mark-file-geometry-ready)))
+          ;; Preload must not run until the visible page has painted: it
+          ;; temporarily activates another pool and stops progressive render.
+          after-paint-work (fn []
+                             (-> (if (page-media-loaded? page-id)
+                                   (p/resolved nil)
+                                   (load-page-media-async
+                                    page-id
+                                    (shapes-in-tree-order base-objects)))
+                                 (p/then (fn [_]
+                                           (if (and activate? page-id)
+                                             (preload-remaining-pages page-id)
+                                             (p/resolved nil))))
+                                 (p/then (fn [_] (finish-file-geometry)))))
+          wrap-ready (fn []
+                       (schedule-after-page-paint after-paint-work)
+                       (when on-shapes-ready (on-shapes-ready)))]
+      (when force-reset?
+        (mark-file-geometry-pending))
       (stop-progressive-render!)
       (when rgba (h/call wasm/internal-module "_set_canvas_background" rgba))
       (h/call wasm/internal-module "_set_view" zoom (- (:x vbox)) (- (:y vbox)))
-      (h/call wasm/internal-module "_init_shapes_pool" total-shapes)
-      (set-objects base-objects on-render on-shapes-ready force-sync))))
 
+      (cond
+        warm?
+        (do
+          (activate-page page-id)
+          ;; Arm paint callback before requesting the reveal frame.
+          (wrap-ready)
+          (finish-page-activate on-render nil))
+
+        :else
+        (upload-page-geometry page-id base-objects
+                              :on-render on-render
+                              :on-shapes-ready wrap-ready
+                              :force-sync force-sync
+                              :force-reset? force-reset?
+                              :activate? activate?)))))
 (defn- run-resource-callbacks!
   [entries]
   (if (seq entries)
@@ -2470,6 +2826,8 @@
      :or {lose-browser-context? true}}]
    ;; Stop async loads still writing into the renderer torn down here.
    (swap! load-generation inc)
+   (clear-page-registry)
+   (mark-file-geometry-ready)
    (try
      ;; Release GPU objects while the context is still current.
      (free-gpu-resources)
@@ -2482,6 +2840,8 @@
      (reset! shapes-loading? false)
      (reset! deferred-render? false)
      (reset! view-interaction-active? false)
+     ;; Preload may have set this; leaving it true blanks the next file open.
+     (reset! wasm/disable-request-render? false)
 
      ;; Remove listener before losing/deleting context.
      (when wasm/canvas
@@ -2489,11 +2849,17 @@
        (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
      (stop-canvas-snapshot-listener!)
 
+     (when-let [^js prev wasm/canvas-snapshot]
+       (set! wasm/canvas-snapshot nil)
+       (when (and (exists? (.-close prev)) (fn? (.-close prev)))
+         (.close prev)))
+
      (when (wasm/module-ready?)
+       ;; Drops DESIGN_STATE (active + parked page pools) and render/GPU globals.
        (h/call wasm/internal-module "_clean_up"))
 
      ;; Ensure the WebGL context is properly disposed so browsers do not keep
-     ;; accumulating active contexts between page switches.
+     ;; accumulating active contexts when leaving a file / tearing down.
      (when-let [handle wasm/gl-context-handle]
        (try
          ;; For hard teardown we can explicitly lose browser context.

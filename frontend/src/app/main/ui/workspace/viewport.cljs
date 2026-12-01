@@ -779,10 +779,16 @@
 
 (mf/defc viewport*
   [{:keys [file page] :as props}]
-  (let [vern         (get file :vern)
+  (let [file-id      (get file :id)
+        vern         (get file :vern)
         page-id      (get page :id)
         render-wasm? (features/use-feature "render-wasm/v1")]
-    [:* {:key (dm/str "viewport-" page-id "-" vern)}
+    ;; WASM keeps the WebGL context and shape pool across page switches, so the
+    ;; key must not include page-id (that remount would destroy the context).
+    ;; Classic SVG still remounts per page.
+    [:* {:key (if ^boolean render-wasm?
+                (dm/str "viewport-wasm-" file-id "-" vern)
+                (dm/str "viewport-" page-id "-" vern))}
      (if ^boolean render-wasm?
        [:> viewport.wasm/viewport* props]
        [:> viewport-classic* props])]))

@@ -45,6 +45,7 @@
    [app.main.ui.workspace.tokens.themes.create-modal]
    [app.main.ui.workspace.viewport :refer [viewport*]]
    [app.main.ui.workspace.webgl-unavailable-modal]
+   [app.render-wasm.api :as wasm.api]
    [app.util.debug :as dbg]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
@@ -73,6 +74,14 @@
         colorpalette?  (:colorpalette layout)
         textpalette?   (:textpalette layout)
         hide-ui?       (:hide-ui layout)
+        file-id        (get file :id)
+        render-wasm?   (features/use-feature "render-wasm/v1")
+        ;; WASM keeps the WebGL context across pages; a page-id key remounts
+        ;; this section and clears the shapes pool. Classic SVG still remounts
+        ;; per page.
+        content-key    (if ^boolean render-wasm?
+                         (dm/str "workspace-wasm-" file-id)
+                         (dm/str "workspace-" page-id))
 
         on-resize
         (mf/use-fn
@@ -94,7 +103,7 @@
                      :on-change-size on-resize-palette}])
 
      [:section
-      {:key (dm/str "workspace-" page-id)
+      {:key content-key
        :class (stl/css :workspace-content)
        :ref node-ref}
 
@@ -177,10 +186,15 @@
   (let [page-ref      (mf/with-memo [file-id page-id]
                         (make-page-ref file-id page-id))
         page          (mf/deref page-ref)
+        ;; Keep the last ready page mounted while the next page initializes.
+        ;; Swapping to the loader unmounted the WASM viewport and cleared the
+        ;; shapes pool on every page switch.
+        last-page-ref (mf/use-ref nil)
+        _             (when (some? page)
+                        (mf/set-ref-val! last-page-ref page))
+        shown-page    (or page (mf/ref-val last-page-ref))
 
-        ;; NOTE: lives here because the sidebar unmounts on every page
-        ;; switch (the loader replaces `workspace-content*` until the
-        ;; new page is ready), so the scroll positions must outlive it
+        ;; Sidebar scroll must outlive brief content swaps / remounts.
         scroll-store* (mf/use-var {})]
 
     (mf/with-effect []
@@ -188,14 +202,17 @@
             key       (events/listen js/window "blur" focus-out)]
         (partial events/unlistenByKey key)))
 
+    (mf/with-effect [file-id]
+      (mf/set-ref-val! last-page-ref nil))
+
     (mf/with-effect [file-id page-id]
       (st/emit! (dw/initialize-page file-id page-id))
       (fn []
         (st/emit! (dw/finalize-page file-id page-id))))
 
-    (if (some? page)
+    (if (some? shown-page)
       [:> workspace-content* {:file file
-                              :page page
+                              :page shown-page
                               :wglobal wglobal
                               :layout layout
                               :scroll-store scroll-store*}]
@@ -227,8 +244,7 @@
         design-tokens?   (features/use-feature "design-tokens/v1")
 
         wasm-renderer-enabled? (features/use-feature "render-wasm/v1")
-
-        first-frame-rendered?  (mf/use-state false)
+        file-geometry-ready?   (mf/deref wasm.api/file-geometry-ready?)
 
         background-color (:background-color wglobal)]
 
@@ -257,17 +273,6 @@
       (when (and file-loaded? (not page-id))
         (st/emit! (dcm/go-to-workspace :file-id file-id ::rt/replace true))))
 
-    (mf/with-effect [file-id page-id]
-      (reset! first-frame-rendered? false))
-
-    (mf/with-effect []
-      (let [handle-wasm-render
-            (fn [_]
-              (reset! first-frame-rendered? true))
-            listener-key (events/listen js/document "penpot:wasm:render" handle-wasm-render)]
-        (fn []
-          (events/unlistenByKey listener-key))))
-
     [:> (mf/provider ctx/current-project-id) {:value project-id}
      [:> (mf/provider ctx/current-file-id) {:value file-id}
       [:> (mf/provider ctx/current-page-id) {:value page-id}
@@ -288,11 +293,10 @@
               :wglobal wglobal
               :layout layout}])
           (when (or (not (and file-loaded? page-id))
-                    ;; in wasm renderer, extend the pixel loader until the first frame is rendered
-                    ;; but do not apply it when switching pages
+                    ;; Keep the file loader up until every page's geometry is
+                    ;; in WASM so page switches cannot race background preload.
                     (and wasm-renderer-enabled?
-                         (not file-loaded?)
-                         (not @first-frame-rendered?)))
+                         (not file-geometry-ready?)))
             [:> workspace-loader*])]]]]]]))
 
 (mf/defc workspace-page*
