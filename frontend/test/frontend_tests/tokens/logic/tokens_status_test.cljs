@@ -9,10 +9,12 @@
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [app.main.data.style-dictionary :as sd]
+   [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.store :as st]
    [app.render-wasm.api :as wasm.api]
    [app.render-wasm.api.fonts :as wasm.fonts]
@@ -393,6 +395,9 @@
 (t/deftest ^:async test-undo-action-waits-for-the-text-resize
   (let [store      (ths/setup-store (setup-file-with-text))
         font-ready (atom true)
+        resizes    (atom [])
+        apply-wasm dwm/apply-wasm-modifiers
+        request    dwwt/resize-wasm-text-debounce-inner
         measure    (fn [& _]
                      (let [size (js/parseFloat (or (font-size-of store) "14"))]
                        {:x 0 :y 0 :width (* 5 size) :height size :max-width (* 5 size)}))]
@@ -401,7 +406,18 @@
                         st/stream (ptk/input-stream store)
                         wasm.api/get-text-dimensions (mock/stub measure)
                         wasm.fonts/get-content-fonts (mock/stub (fn [_] [{:font-id "sourcesanspro"}]))
-                        wasm.fonts/font-ready? (mock/stub (fn [_] @font-ready))}
+                        wasm.fonts/font-ready? (mock/stub (fn [_] @font-ready))
+                        dwm/apply-wasm-modifiers (fn [modifiers & opts]
+                                                   (swap! resizes conj (if (map? (first opts))
+                                                                         (first opts)
+                                                                         (apply hash-map opts)))
+                                                   (apply apply-wasm modifiers opts))
+                        ;; Every request of the batch skips the component
+                        ;; sync, as automatic text size heals do
+                        dwwt/resize-wasm-text-debounce-inner
+                        (fn
+                          ([id] (request id {:skip-component-sync? true}))
+                          ([id opts] (request id (assoc opts :skip-component-sync? true))))}
        (st/emit! (tohs/watch-undo-stack)
                  (dwtp/propagate-workspace-tokens))
        (await (async/wait-for-store store #(= [70 14] (text-size store)) "file propagated"))
@@ -416,9 +432,12 @@
        (t/is (= [70 14] (text-size store)) "the text waits for its font")
        (t/is (seq (pending-actions store)) "the undo action waits for the resize")
 
+       (reset! resizes [])
        (reset! font-ready true)
        (await (async/wait-for-store store #(= [120 24] (text-size store)) "text resized"))
        (await (wait-action-done store "action done"))
+       (t/is (some #(and (some? (:undo-group %)) (:skip-component-sync? %)) @resizes)
+             "the resize keeps the options of its batch")
        (t/is (= 1 (count (get-in @store [:workspace-undo :items])))
              "the resize is part of the theme switch entry")
 

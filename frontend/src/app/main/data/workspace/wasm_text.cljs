@@ -152,6 +152,17 @@
                {}
                ids))
 
+            ;; When undo-id is present, extend the current undo transaction instead of
+            ;; creating a new one, and commit it after the resize (single undo action).
+            extend-tx? (some? undo-id)
+            ;; Auto-grow size is derived; hardcode here (debounce caller opts
+            ;; whitelist does not forward :ignore-touched).
+            apply-opts (cond-> {:ignore-touched true}
+                         (some? undo-group) (assoc :undo-group undo-group)
+                         extend-tx? (assoc :undo-transation? false)
+                         skip-component-sync? (assoc :skip-component-sync? true)
+                         (false? save-undo?) (assoc :save-undo? false))
+
             ;; Texts changed by a pending undo action (a token theme switch)
             ;; are resized in its history entry, whatever was done since
             action-ids
@@ -163,24 +174,13 @@
                     (let [modifiers (resize-modifiers ids)]
                       (when (seq modifiers)
                         (dwm/apply-wasm-modifiers modifiers
-                                                  {:ignore-touched true
-                                                   :undo-group action-group
-                                                   :undo-transation? false}))))
+                                                  (assoc apply-opts
+                                                         :undo-group action-group
+                                                         :undo-transation? false)))))
                   action-ids)
 
             modifiers
-            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))
-
-            ;; When undo-id is present, extend the current undo transaction instead of
-            ;; creating a new one, and commit it after the resize (single undo action).
-            extend-tx? (some? undo-id)
-            ;; Auto-grow size is derived; hardcode here (debounce caller opts
-            ;; whitelist does not forward :ignore-touched).
-            apply-opts (cond-> {:ignore-touched true}
-                         (some? undo-group) (assoc :undo-group undo-group)
-                         extend-tx? (assoc :undo-transation? false)
-                         skip-component-sync? (assoc :skip-component-sync? true)
-                         (false? save-undo?) (assoc :save-undo? false))]
+            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))]
         (rx/concat
          (rx/from action-resizes)
          (cond
