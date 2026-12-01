@@ -1,0 +1,54 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+@use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
+@use "ds/typography.scss" as t;
+
+.page-pools-debug {
+  position: absolute;
+  inset-block-start: $sz-32;
+  inset-inline-end: var(--sp-s);
+  z-index: var(--z-index-set);
+  max-inline-size: $sz-400;
+  max-block-size: $sz-500;
+  overflow: auto;
+  padding: var(--sp-s);
+  border-radius: $br-8;
+  background-color: var(--color-background-primary);
+  border: $b-1 solid var(--color-background-quaternary);
+  box-shadow: 0 0 var(--sp-s) 0 var(--color-shadow-light);
+  color: var(--color-foreground-secondary);
+
+  @include t.use-typography("code-font");
+}
+
+.title {
+  color: var(--color-foreground-primary);
+  margin-block-end: var(--sp-xxs);
+  font-weight: var(--font-weight-medium);
+}
+
+.section {
+  margin-block-start: var(--sp-s);
+  color: var(--color-foreground-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.row {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+
+.warn {
+  color: var(--color-accent-error);
+}
+
+.active {
+  color: var(--color-accent-primary);
+}

@@ -461,6 +461,40 @@ pub extern "C" fn drop_page_pool(a: u32, b: u32, c: u32, d: u32) -> Result<bool>
 
 #[no_mangle]
 #[wasm_error]
+pub extern "C" fn get_retained_page_pool_count() -> Result<u32> {
+    with_state!(state, {
+        return Ok(state.retained_page_pool_count() as u32);
+    });
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn get_retained_shape_count() -> Result<u32> {
+    with_state!(state, {
+        return Ok(state.retained_shape_count() as u32);
+    });
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn get_doc_atlas_approx_bytes() -> Result<f64> {
+    if !has_render_state() {
+        return Ok(0.0);
+    }
+    Ok(get_render_state().surfaces.doc_atlas_approx_bytes() as f64)
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn get_tile_atlas_approx_bytes() -> Result<f64> {
+    if !has_render_state() {
+        return Ok(0.0);
+    }
+    Ok(get_render_state().surfaces.tile_atlas_approx_bytes() as f64)
+}
+
+#[no_mangle]
+#[wasm_error]
 pub extern "C" fn use_shape(a: u32, b: u32, c: u32, d: u32) -> Result<()> {
     with_state!(state, {
         let id = uuid_from_u32_quartet(a, b, c, d);

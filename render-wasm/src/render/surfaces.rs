@@ -1540,6 +1540,20 @@ impl Surfaces {
     /// This forces all tiles to be re-rendered, but preserves the cache canvas
     /// so that `render_from_cache` can still show a scaled preview of the old
     /// content while new tiles are being rendered.
+    /// Approximate DocAtlas GPU storage (RGBA8): width × height × 4.
+    pub fn doc_atlas_approx_bytes(&self) -> u64 {
+        let w = self.atlas.size.width.max(0) as u64;
+        let h = self.atlas.size.height.max(0) as u64;
+        w.saturating_mul(h).saturating_mul(4)
+    }
+
+    /// Approximate tile-atlas surface allocation (RGBA8).
+    pub fn tile_atlas_approx_bytes(&self) -> u64 {
+        let w = self.tile_atlas.width().max(0) as u64;
+        let h = self.tile_atlas.height().max(0) as u64;
+        w.saturating_mul(h).saturating_mul(4)
+    }
+
     pub fn invalidate_tile_cache(&mut self) {
         self.tiles.clear();
         self.atlas.tile_doc_rects.clear();

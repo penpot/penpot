@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns frontend-tests.render-wasm.page-registry-test
-  "Geometry registry and memory-budget helpers for WASM page pools."
+  "Geometry registry and Figma-style WASM ceiling helpers for page pools."
   (:require
    [app.common.uuid :as uuid]
    [app.render-wasm.api :as wasm.api]
@@ -100,26 +100,41 @@
   (#'wasm.api/mark-file-geometry-ready)
   (t/is (true? @wasm.api/file-geometry-ready?)))
 
-(t/deftest memory-over-budget-uses-wasm-and-js-signals
-  (t/is (false? (#'wasm.api/memory-over-budget? nil nil (* 1024 1024 1024))))
-  (t/is (true? (#'wasm.api/memory-over-budget?
-                (* 0.8 1024 1024 1024)
-                nil
-                (* 1024 1024 1024))))
-  (t/is (true? (#'wasm.api/memory-over-budget?
-                nil
-                {:used 900 :limit 1000}
-                (* 1024 1024 1024))))
-  (t/is (false? (#'wasm.api/memory-over-budget?
-                 (* 0.2 1024 1024 1024)
-                 {:used 100 :limit 1000}
-                 (* 1024 1024 1024)))))
+(t/deftest wasm-memory-ceiling-clamps-device-ram
+  (let [gib (* 1024 1024 1024)]
+    (t/is (= gib (#'wasm.api/get-wasm-memory-ceiling-bytes nil)))
+    ;; 4 GB × 0.25 = 1 GiB → clamp min
+    (t/is (= gib (#'wasm.api/get-wasm-memory-ceiling-bytes 4)))
+    ;; 8 GB × 0.25 = 2 GiB → clamp max
+    (t/is (= (* 2 gib) (#'wasm.api/get-wasm-memory-ceiling-bytes 8)))
+    ;; 16 GB × 0.25 = 4 GiB → clamp max 2 GiB
+    (t/is (= (* 2 gib) (#'wasm.api/get-wasm-memory-ceiling-bytes 16)))))
 
-(t/deftest device-memory-budget-scales-with-navigator
-  (t/is (= (* 1024 1024 1024)
-           (#'wasm.api/get-device-memory-budget-bytes nil (* 1024 1024 1024))))
-  (t/is (= (long (* 8 1024 1024 1024 0.35))
-           (#'wasm.api/get-device-memory-budget-bytes 8 (* 1024 1024 1024)))))
+(t/deftest retention-stop-reason-uses-wasm-ceiling
+  (let [ceiling (* 1024 1024 1024)]
+    (t/is (nil? (#'wasm.api/retention-stop-reason
+                 (* 0.5 ceiling) nil ceiling)))
+    (t/is (= :wasm-soft
+             (#'wasm.api/retention-stop-reason
+              (* 0.90 ceiling) nil ceiling)))
+    (t/is (= :wasm-hard
+             (#'wasm.api/retention-stop-reason
+              (* 0.96 ceiling) nil ceiling)))
+    (t/is (= :js-heap
+             (#'wasm.api/retention-stop-reason
+              (* 0.1 ceiling)
+              {:used 900 :limit 1000}
+              ceiling)))))
+
+(t/deftest memory-over-budget-follows-retention-stop
+  (let [ceiling (* 1024 1024 1024)]
+    (t/is (false? (#'wasm.api/memory-over-budget? nil nil ceiling)))
+    (t/is (true? (#'wasm.api/memory-over-budget?
+                  (* 0.90 ceiling) nil ceiling)))
+    (t/is (false? (#'wasm.api/memory-over-budget?
+                   (* 0.2 ceiling)
+                   {:used 100 :limit 1000}
+                   ceiling)))))
 
 (t/deftest lru-eviction-candidates-skip-active
   (let [a (random-uuid)
@@ -140,10 +155,11 @@
     (register! page-a objects)
     (register! page-b objects)
     (#'wasm.api/activate-page page-a)
-    (t/is (true? (#'wasm.api/drop-page-pool page-b :budget)))
+    (t/is (true? (#'wasm.api/drop-page-pool page-b :wasm-soft)))
     (let [snap (wasm.api/get-page-pool-memory-debug)]
       (t/is (= page-a (:active-page-id snap)))
       (t/is (false? (contains? (:pages snap) page-b)))
       (t/is (= page-b (:page-id (last (:evictions snap)))))
-      (t/is (= :budget (:reason (last (:evictions snap))))))
+      (t/is (= :wasm-soft (:reason (last (:evictions snap)))))
+      (t/is (number? (:ceiling-bytes snap))))
     (clear!)))

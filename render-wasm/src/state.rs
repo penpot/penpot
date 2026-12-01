@@ -120,6 +120,22 @@ impl State {
         self.page_pools.remove(&page_id).is_some()
     }
 
+    /// Number of retained page pools (active + parked).
+    pub fn retained_page_pool_count(&self) -> usize {
+        let active = if self.active_page_id.is_some() { 1 } else { 0 };
+        active + self.page_pools.len()
+    }
+
+    /// Total shapes across the active pool and all parked pools.
+    pub fn retained_shape_count(&self) -> usize {
+        self.shapes.len()
+            + self
+                .page_pools
+                .values()
+                .map(|pool| pool.len())
+                .sum::<usize>()
+    }
+
     pub fn render_from_cache(&mut self) {
         get_render_state().render_from_cache(&self.shapes);
     }
@@ -552,6 +568,18 @@ mod tests {
         assert!(state.active_page_id.is_none());
         assert!(state.page_pools.is_empty());
         assert!(!state.has_shape(shape_id()));
+    }
+
+    #[test]
+    fn retained_counts_include_active_and_parked() {
+        let mut state = State::new();
+        state.set_active_page(page_a(), false);
+        state.use_shape(Uuid::from_u64_pair(0, 1));
+        state.set_active_page(page_b(), false);
+        state.use_shape(Uuid::from_u64_pair(0, 2));
+        state.use_shape(Uuid::from_u64_pair(0, 3));
+        assert_eq!(state.retained_page_pool_count(), 2);
+        assert_eq!(state.retained_shape_count(), 3);
     }
 
     #[test]

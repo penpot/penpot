@@ -296,8 +296,8 @@
               :wglobal wglobal
               :layout layout}])
           (when (or (not (and file-loaded? page-id))
-                    ;; Keep the file loader up until the budgeted geometry
-                    ;; preload pass finishes (all pages or memory soft-cap).
+                    ;; Keep the file loader up until the active page's
+                    ;; geometry has painted (other pages load on demand).
                     (and wasm-renderer-enabled?
                          (not file-geometry-ready?)))
             [:> workspace-loader*])]]]]]]))
