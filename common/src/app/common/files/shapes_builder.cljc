@@ -226,8 +226,7 @@
 
          ;; Resolve gradient href references in all defs before processing shapes
          ;; then normalize them to the stored kebab convention
-         def-nodes (d/mapm (fn [_ node] (csvg/normalize-def-node node))
-                           (resolve-gradient-href def-nodes))
+         def-nodes (csvg/normalize-defs (resolve-gradient-href def-nodes))
 
          ;; In penpot groups have the size of their children. To
          ;; respect the imported svg size and empty space let's create

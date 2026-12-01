@@ -418,7 +418,7 @@
                 (d/update-when :svg-defs
                                (fn [defs]
                                  (if (map? defs)
-                                   (d/mapm (fn [_ node] (csvg/normalize-def-node node)) defs)
+                                   (csvg/normalize-defs defs)
                                    defs)))
                 (cond-> (= :svg-raw (:type params))
                   (d/update-when :content csvg/kebabize-content-node))
