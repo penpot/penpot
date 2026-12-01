@@ -63,6 +63,12 @@
 (def ^:private drifting-geometry-attrs
   #{:x :y :width :height :selrect :points})
 
+;; Constraints where nil means "the default for the shape's placement",
+;; so nil and that default are the same value.
+(def ^:private default-constraints-fns
+  {:constraints-h gsh/default-constraints-h
+   :constraints-v gsh/default-constraints-v})
+
 (defn- position-data-close?
   "Compares text position-data entry by entry: numbers with tolerance,
   every other field (fills, fonts, text) exactly."
@@ -92,6 +98,10 @@
 
           (= :position-data attr)
           (position-data-close? origin-val dest-val)
+
+          (contains? default-constraints-fns attr)
+          (let [default ((get default-constraints-fns attr) dest-shape)]
+            (= (or origin-val default) (or dest-val default)))
 
           :else
           false))))
@@ -2995,11 +3005,13 @@
   [changes objects shape file page libraries id-new-component
    index target-cell keep-props-values ignore-swapped?]
   (let [;; When we keep the touched properties, we can't delete the
-        ;; swapped children (we will keep them too)
+        ;; swapped children (we will keep them too). That includes the
+        ;; children swapped in an outer main, above the main of the shape
         ignore-swapped-fn
         (if ignore-swapped?
-          #(-> (get objects %)
-               (ctk/get-swap-slot))
+          (let [outer-swaps (ctf/get-outer-swaps (ctn/make-container page :page) libraries shape)]
+            #(or (some? (ctk/get-swap-slot (get objects %)))
+                 (contains? outer-swaps %)))
           (constantly false))
 
         ;; In the cases where the swapped shape was the first element of the masked group it would make the group to loose the

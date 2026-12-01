@@ -21,11 +21,12 @@ use skia_safe::{
 };
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::text_presentation::{font_families_for, split_presentation_runs, Presentation};
 use super::FontFamily;
 use crate::math::Point;
 use crate::shapes::{self, merge_fills, Shape, Type, VerticalAlign};
@@ -90,10 +91,14 @@ pub struct TextContentSize {
 
 const DEFAULT_TEXT_CONTENT_SIZE: f32 = 0.01;
 
-/// Matches `marginRight: "1px"` on `.paragraph-set` in the HTML text renderer
-/// (`frontend/src/app/main/ui/shapes/text/styles.cljs`). DOM `getBoundingClientRect`
-/// includes that margin in auto-width measurements; Skia `longest_line()` does not.
+/// The 1px `marginRight` of `.paragraph-set` (frontend `shapes/text/styles.cljs`), which DOM
+/// auto-width measurements include and Skia `max_intrinsic_width()` does not.
 const PARAGRAPH_SET_MARGIN_RIGHT: f32 = 1.0;
+
+/// Below this on-screen size, glyph rasterization costs more than the specks
+/// it draws. The tile paints letter marks from the cached Skia layout instead.
+/// Tiles are keyed by scale, so zooming in draws the real glyphs.
+pub const TEXT_GLYPH_MIN_DEVICE_PX: f32 = 4.0;
 
 impl TextContentSize {
     pub fn default() -> Self {
@@ -455,6 +460,15 @@ pub struct TextContent {
     /// Box size the gradient and image shaders were built for. They are relative
     /// to the whole box, so a new size must rebuild them.
     layout_paint_size: Option<(f32, f32)>,
+    trailing_space_anchors: RefCell<Option<TrailingSpaceAnchors>>,
+}
+
+/// Which paragraphs get a trailing space anchor, for one content version and width.
+#[derive(Debug, Clone)]
+struct TrailingSpaceAnchors {
+    content_version: u64,
+    width: f32,
+    anchored: Rc<Vec<bool>>,
 }
 
 impl PartialEq for TextContent {
@@ -480,6 +494,7 @@ impl TextContent {
             layout_width: None,
             layout_paint_origin: None,
             layout_paint_size: None,
+            trailing_space_anchors: RefCell::new(None),
         }
     }
 
@@ -497,6 +512,7 @@ impl TextContent {
             layout_width: None,
             layout_paint_origin: None,
             layout_paint_size: None,
+            trailing_space_anchors: RefCell::new(None),
         }
     }
 
@@ -537,6 +553,120 @@ impl TextContent {
 
     pub fn set_xywh(&mut self, x: f32, y: f32, w: f32, h: f32) {
         self.bounds = Rect::from_xywh(x, y, w, h);
+    }
+
+    /// Largest span size, in design pixels. `0` when the text has no spans.
+    pub fn max_font_size(&self) -> f32 {
+        let mut max_size = 0.0;
+        for paragraph in &self.paragraphs {
+            for span in paragraph.children() {
+                if span.font_size > max_size {
+                    max_size = span.font_size;
+                }
+            }
+        }
+        max_size
+    }
+
+    /// True when letters at `scale` (zoom × dpr) are still large enough to paint.
+    pub fn glyphs_visible_at_scale(&self, scale: f32) -> bool {
+        self.max_font_size() * scale >= TEXT_GLYPH_MIN_DEVICE_PX
+    }
+
+    /// True when every span fill is solid. Gradients and images keep the glyph
+    /// path — a single mark color cannot stand in for them.
+    pub fn overview_fills_are_solid(&self) -> bool {
+        self.paragraphs
+            .iter()
+            .flat_map(|p| p.children())
+            .all(|span| {
+                !span.fills.is_empty()
+                    && span
+                        .fills
+                        .iter()
+                        .all(|fill| matches!(fill, shapes::Fill::Solid(_)))
+            })
+    }
+
+    /// Letter marks from the cached Skia paragraphs. `None` when there is no
+    /// usable layout yet — the caller must paint real glyphs (and fill the
+    /// cache). Each mark keeps the topmost solid color of its span.
+    pub fn overview_runs(
+        &self,
+        selrect: &Rect,
+        valign: VerticalAlign,
+    ) -> Option<Vec<(Rect, skia::Color)>> {
+        if selrect.width() <= 0.0 || selrect.height() <= 0.0 {
+            return Some(Vec::new());
+        }
+        if self.layout.needs_update() || self.layout_version != self.content_version {
+            return None;
+        }
+
+        let paragraphs = &self.layout.paragraphs;
+        let total_height: f32 = paragraphs
+            .iter()
+            .filter_map(|group| group.first())
+            .map(|p| p.height())
+            .sum();
+        let vertical_offset = vertical_align_offset(selrect.height(), total_height, valign);
+        let origin_x = selrect.x();
+        let mut y_accum = selrect.y() + vertical_offset;
+        let mut runs = Vec::new();
+
+        for (index, group) in paragraphs.iter().enumerate() {
+            let Some(skia_para) = group.first() else {
+                continue;
+            };
+            let Some(model_para) = self.paragraphs.get(index) else {
+                continue;
+            };
+
+            // UTF-16 offsets → grapheme [start, end) and span color.
+            let mut graphemes = Vec::new();
+            let mut utf16 = 0usize;
+            for span in model_para.children() {
+                let color = span.overview_color()?;
+                for grapheme in span.text.graphemes(true) {
+                    let len = grapheme.encode_utf16().count();
+                    let start = utf16;
+                    utf16 += len;
+                    if !grapheme.chars().all(char::is_whitespace) {
+                        graphemes.push((start, utf16, color));
+                    }
+                }
+            }
+
+            for line in skia_para.get_line_metrics() {
+                for &(start, end, color) in &graphemes {
+                    if start < line.start_index || start >= line.end_excluding_whitespaces {
+                        continue;
+                    }
+                    let rects = skia_para.get_rects_for_range(
+                        start..end.min(line.end_index),
+                        RectHeightStyle::Tight,
+                        RectWidthStyle::Tight,
+                    );
+                    let Some(first) = rects.first() else {
+                        continue;
+                    };
+                    let mut box_rect = first.rect;
+                    for next in rects.iter().skip(1) {
+                        box_rect.join(next.rect);
+                    }
+                    if box_rect.width() < 0.05 && box_rect.height() < 0.05 {
+                        continue;
+                    }
+                    let ink_w = (box_rect.width() * OVERVIEW_MARK_RATIO).max(0.4);
+                    let ink_h = (box_rect.height() * OVERVIEW_INK_RATIO).max(0.4);
+                    let ink_x = origin_x + box_rect.left + (box_rect.width() - ink_w) * 0.5;
+                    let ink_y = y_accum + box_rect.top + (box_rect.height() - ink_h) * 0.5;
+                    runs.push((Rect::from_xywh(ink_x, ink_y, ink_w, ink_h), color));
+                }
+            }
+            y_accum += skia_para.height();
+        }
+        Some(runs)
     }
 
     /// Distinct font families referenced by this content's spans, in first-seen
@@ -648,6 +778,16 @@ impl TextContent {
                     max_y = max_y.max(line_baseline + line.descent as f32);
                     min_x = min_x.min(x + line.left as f32);
                     max_x = max_x.max(x + line.left as f32 + line.width as f32);
+
+                    // line.width drops trailing spaces, which some fonts paint.
+                    for text_box in paragraph.get_rects_for_range(
+                        line.start_index..line.end_index,
+                        RectHeightStyle::Tight,
+                        RectWidthStyle::Tight,
+                    ) {
+                        min_x = min_x.min(x + text_box.rect.left);
+                        max_x = max_x.max(x + text_box.rect.right);
+                    }
                     has_lines = true;
                 }
                 y_accum += paragraph.height();
@@ -971,9 +1111,10 @@ impl TextContent {
     ) -> Vec<ParagraphBuilderGroup> {
         let fonts = get_font_collection();
         let fallback_fonts = get_fallback_fonts();
+        let anchors = self.trailing_space_anchors();
         let mut paragraph_group = Vec::new();
 
-        for paragraph in self.paragraphs() {
+        for (index, paragraph) in self.paragraphs().iter().enumerate() {
             let mut paragraph_style = paragraph.paragraph_to_style();
             if let Some(align) = align_override {
                 paragraph_style.set_text_align(align);
@@ -981,72 +1122,81 @@ impl TextContent {
             let mut builder = ParagraphBuilder::new(&paragraph_style, fonts);
             let mut has_text = false;
             for span in paragraph.children() {
-                let text_style = if let Some((layer, image_fill)) = opaque_image_layer {
-                    let mut style = span.to_style(
-                        &self.bounds(),
-                        fallback_fonts,
-                        false,
-                        paragraph.line_height(),
-                    );
-                    let mut paint = paint::Paint::default();
-                    match span.fills_from_bottom(layer) {
-                        Some(shapes::Fill::Image(img)) if img == image_fill => {
-                            paint.set_color(skia::Color::BLACK);
-                            paint.set_alpha(255);
-                        }
-                        _ => {
-                            paint.set_color(skia::Color::TRANSPARENT);
-                        }
-                    }
-                    style.set_foreground_paint(&paint);
-                    style
-                } else if let (Some(layer), Some(skip)) = (fill_layer, skip_image_ids) {
-                    let skip_span = matches!(
-                        span.fills_from_bottom(layer),
-                        Some(shapes::Fill::Image(img)) if skip.contains(&img.id())
-                    );
-                    if skip_span {
-                        let mut style = span.to_style(
-                            &self.bounds(),
-                            fallback_fonts,
-                            false,
-                            paragraph.line_height(),
-                        );
-                        let mut paint = paint::Paint::default();
-                        paint.set_color(skia::Color::TRANSPARENT);
-                        style.set_foreground_paint(&paint);
-                        style
-                    } else {
-                        let remove_alpha =
-                            opaque || (use_shadow.unwrap_or(false) && !span.is_transparent());
-                        span.to_style_with_paint(
-                            &self.bounds(),
-                            fallback_fonts,
-                            remove_alpha,
-                            paragraph.line_height(),
-                            fill_layer,
-                        )
-                    }
-                } else {
-                    let remove_alpha =
-                        opaque || (use_shadow.unwrap_or(false) && !span.is_transparent());
-                    span.to_style_with_paint(
-                        &self.bounds(),
-                        fallback_fonts,
-                        remove_alpha,
-                        paragraph.line_height(),
-                        fill_layer,
-                    )
-                };
                 let text: String = span.apply_text_transform();
                 if !text.is_empty() {
                     has_text = true;
                 }
-                builder.push_style(&text_style);
-                add_text_with_tabs(&mut builder, &text, span.font_size);
+                push_text_with_presentation_styles(
+                    &mut builder,
+                    &text,
+                    span,
+                    fallback_fonts,
+                    || {
+                        if let Some((layer, image_fill)) = opaque_image_layer {
+                            let mut style = span.to_style(
+                                &self.bounds(),
+                                fallback_fonts,
+                                false,
+                                paragraph.line_height(),
+                            );
+                            let mut paint = paint::Paint::default();
+                            match span.fills_from_bottom(layer) {
+                                Some(shapes::Fill::Image(img)) if img == image_fill => {
+                                    paint.set_color(skia::Color::BLACK);
+                                    paint.set_alpha(255);
+                                }
+                                _ => {
+                                    paint.set_color(skia::Color::TRANSPARENT);
+                                }
+                            }
+                            style.set_foreground_paint(&paint);
+                            style
+                        } else if let (Some(layer), Some(skip)) = (fill_layer, skip_image_ids) {
+                            let skip_span = matches!(
+                                span.fills_from_bottom(layer),
+                                Some(shapes::Fill::Image(img)) if skip.contains(&img.id())
+                            );
+                            if skip_span {
+                                let mut style = span.to_style(
+                                    &self.bounds(),
+                                    fallback_fonts,
+                                    false,
+                                    paragraph.line_height(),
+                                );
+                                let mut paint = paint::Paint::default();
+                                paint.set_color(skia::Color::TRANSPARENT);
+                                style.set_foreground_paint(&paint);
+                                style
+                            } else {
+                                let remove_alpha = opaque
+                                    || (use_shadow.unwrap_or(false) && !span.is_transparent());
+                                span.to_style_with_paint(
+                                    &self.bounds(),
+                                    fallback_fonts,
+                                    remove_alpha,
+                                    paragraph.line_height(),
+                                    fill_layer,
+                                )
+                            }
+                        } else {
+                            let remove_alpha =
+                                opaque || (use_shadow.unwrap_or(false) && !span.is_transparent());
+                            span.to_style_with_paint(
+                                &self.bounds(),
+                                fallback_fonts,
+                                remove_alpha,
+                                paragraph.line_height(),
+                                fill_layer,
+                            )
+                        }
+                    },
+                );
             }
             if !has_text {
                 builder.add_text(" ");
+            }
+            if anchors.get(index).copied().unwrap_or(false) {
+                add_trailing_space_anchor(&mut builder);
             }
             paragraph_group.push(vec![builder]);
         }
@@ -1054,9 +1204,72 @@ impl TextContent {
         paragraph_group
     }
 
+    /// Per paragraph, whether its builders end with [`add_trailing_space_anchor`].
+    ///
+    /// Only paragraphs ending in whitespace get one, unless the anchor would wrap onto a
+    /// line of its own, which would add an empty line.
+    pub fn trailing_space_anchors(&self) -> Rc<Vec<bool>> {
+        let width = if self.grow_type() == GrowType::AutoWidth {
+            f32::MAX
+        } else {
+            self.bounds.width()
+        };
+        if let Some(cached) = self.trailing_space_anchors.borrow().as_ref() {
+            if cached.content_version == self.content_version
+                && cached.width == width
+                && cached.anchored.len() == self.paragraphs.len()
+            {
+                return Rc::clone(&cached.anchored);
+            }
+        }
+        let anchored: Rc<Vec<bool>> = Rc::new(
+            self.paragraphs
+                .iter()
+                .map(|paragraph| {
+                    ends_with_trailing_space(paragraph)
+                        && (width == f32::MAX || self.anchor_shares_last_line(paragraph, width))
+                })
+                .collect(),
+        );
+        *self.trailing_space_anchors.borrow_mut() = Some(TrailingSpaceAnchors {
+            content_version: self.content_version,
+            width,
+            anchored: Rc::clone(&anchored),
+        });
+        anchored
+    }
+
+    /// Whether an anchored `paragraph` laid out at `width` keeps the anchor next to text.
+    fn anchor_shares_last_line(&self, paragraph: &Paragraph, width: f32) -> bool {
+        let fallback_fonts = get_fallback_fonts();
+        let mut builder =
+            ParagraphBuilder::new(&paragraph.paragraph_to_style(), get_font_collection());
+        let mut text_len = 0;
+        for span in paragraph.children() {
+            let style = span.to_style(
+                &self.bounds(),
+                fallback_fonts,
+                false,
+                paragraph.line_height(),
+            );
+            let text = span.apply_text_transform();
+            text_len += text.encode_utf16().count();
+            builder.push_style(&style);
+            add_text_with_tabs(&mut builder, &text, span.font_size);
+        }
+        add_trailing_space_anchor(&mut builder);
+        let mut probe = builder.build();
+        probe.layout(width);
+        probe
+            .get_line_metrics()
+            .last()
+            .is_some_and(|line| line.start_index < text_len)
+    }
+
     /// Performs an Auto Width text layout.
     fn text_layout_auto_width(&self) -> TextContentLayoutResult {
-        // Left-aligned MAX-width pass: longest_line() is glyph width, not the huge container.
+        // Left-aligned MAX-width pass. max_intrinsic_width() keeps trailing spaces;
+        // longest_line() drops them.
         let mut measure_builders = self.paragraph_builders(
             None,
             false,
@@ -1076,7 +1289,7 @@ impl TextContent {
             .iter()
             .flatten()
             .fold(0.0_f32, |auto_width, paragraph| {
-                f32::max(paragraph.longest_line(), auto_width)
+                f32::max(paragraph.max_intrinsic_width(), auto_width)
             })
             .ceil();
 
@@ -1442,6 +1655,7 @@ impl Default for TextContent {
             layout_width: None,
             layout_paint_origin: None,
             layout_paint_size: None,
+            trailing_space_anchors: RefCell::new(None),
         }
     }
 }
@@ -1679,7 +1893,39 @@ fn capitalize_words(text: &str) -> String {
     result
 }
 
+/// Mark height as a fraction of the tight glyph box.
+const OVERVIEW_INK_RATIO: f32 = 0.62;
+
+/// Mark width as a fraction of the tight glyph box. The rest is the white
+/// between letters.
+const OVERVIEW_MARK_RATIO: f32 = 0.42;
+
 /// Add `text`, pushing every '\t' as a one em wide placeholder.
+/// Ends a paragraph with a zero-size placeholder, so Skia doesn't trim the spaces before it
+/// and measures and paints them.
+pub fn add_trailing_space_anchor(builder: &mut ParagraphBuilder) {
+    builder.add_placeholder(&PlaceholderStyle::new(
+        0.0,
+        0.0,
+        PlaceholderAlignment::Baseline,
+        TextBaseline::Alphabetic,
+        0.0,
+    ));
+}
+
+fn ends_with_trailing_space(paragraph: &Paragraph) -> bool {
+    paragraph
+        .children()
+        .iter()
+        .rev()
+        .map(|span| span.apply_text_transform())
+        .find(|text| !text.is_empty())
+        .and_then(|text| text.chars().last())
+        .is_some_and(|ch| {
+            ch.is_whitespace() && !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+        })
+}
+
 pub fn add_text_with_tabs(builder: &mut ParagraphBuilder, text: &str, font_size: f32) {
     let tab = PlaceholderStyle::new(
         font_size,
@@ -1694,6 +1940,34 @@ pub fn add_text_with_tabs(builder: &mut ParagraphBuilder, text: &str, font_size:
             builder.add_placeholder(&tab);
         }
         builder.add_text(segment);
+    }
+}
+
+/// Push `text` as presentation runs. `make_style` supplies paint/size; this
+/// overrides `font_families` per run (text vs emoji).
+pub fn push_text_with_presentation_styles<F>(
+    builder: &mut ParagraphBuilder,
+    text: &str,
+    span: &TextSpan,
+    fallback_fonts: &HashSet<String>,
+    mut make_style: F,
+) where
+    F: FnMut() -> skia::textlayout::TextStyle,
+{
+    let primary = format!("{}", span.font_family);
+    let default = default_font();
+    for (kind, run) in split_presentation_runs(text) {
+        let mut style = make_style();
+        let families = font_families_for(
+            kind,
+            primary.clone(),
+            default.clone(),
+            DEFAULT_EMOJI_FONT,
+            fallback_fonts,
+        );
+        style.set_font_families(&families);
+        builder.push_style(&style);
+        add_text_with_tabs(builder, &run, span.font_size);
     }
 }
 
@@ -1742,6 +2016,23 @@ impl TextSpan {
             Some(&self.fills[self.fills.len() - 1 - layer])
         } else {
             None
+        }
+    }
+
+    /// Topmost solid fill, for overview marks. Gradients and images return
+    /// `None` so the text stays on the glyph path.
+    fn overview_color(&self) -> Option<skia::Color> {
+        if self.fills.is_empty()
+            || self
+                .fills
+                .iter()
+                .any(|fill| !matches!(fill, shapes::Fill::Solid(_)))
+        {
+            return None;
+        }
+        match self.fills.last() {
+            Some(shapes::Fill::Solid(shapes::SolidColor(color))) => Some(*color),
+            _ => None,
         }
     }
 
@@ -1840,13 +2131,15 @@ impl TextSpan {
         // Trick to avoid showing the text decoration
         style.set_decoration_thickness_multiplier(0.0);
 
-        let mut font_families = vec![
+        // Text presentation stack; emoji runs override this in
+        // push_text_with_presentation_styles.
+        let font_families = font_families_for(
+            Presentation::Text,
             self.serialized_font_family(),
             default_font(),
-            DEFAULT_EMOJI_FONT.to_string(),
-        ];
-
-        font_families.extend(fallback_fonts.iter().cloned());
+            DEFAULT_EMOJI_FONT,
+            fallback_fonts,
+        );
         style.set_font_families(&font_families);
         style.set_font_size(self.font_size);
         style.set_letter_spacing(self.letter_spacing);
@@ -2357,6 +2650,195 @@ mod tests {
         content
     }
 
+    fn content_with_font_sizes(sizes: &[f32]) -> TextContent {
+        let mut paragraph = test_paragraph(&["label"]);
+        paragraph.children_mut()[0].font_size = sizes[0];
+        if sizes.len() > 1 {
+            let mut extra = test_paragraph(&["label"]);
+            extra.children_mut()[0].font_size = sizes[1];
+            let mut content =
+                TextContent::new(Rect::from_xywh(0.0, 0.0, 80.0, 20.0), GrowType::Fixed);
+            content.add_paragraph(paragraph);
+            content.add_paragraph(extra);
+            return content;
+        }
+        let mut content = TextContent::new(Rect::from_xywh(0.0, 0.0, 80.0, 20.0), GrowType::Fixed);
+        content.add_paragraph(paragraph);
+        content
+    }
+
+    #[test]
+    fn glyphs_hide_when_the_body_is_under_four_device_pixels() {
+        let content = content_with_font_sizes(&[14.0]);
+        // 14 × 0.2 = 2.8px
+        assert!(!content.glyphs_visible_at_scale(0.2));
+        // 14 × 0.3 = 4.2px
+        assert!(content.glyphs_visible_at_scale(0.3));
+    }
+
+    #[test]
+    fn glyph_visibility_uses_the_largest_span() {
+        let content = content_with_font_sizes(&[12.0, 48.0]);
+        // 48 × 0.1 = 4.8px, even though the other span is 1.2px
+        assert!(content.glyphs_visible_at_scale(0.1));
+        assert_eq!(content.max_font_size(), 48.0);
+    }
+
+    #[test]
+    fn empty_text_has_no_glyphs_to_show() {
+        let content = TextContent::new(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), GrowType::Fixed);
+        assert!(!content.glyphs_visible_at_scale(1.0));
+        assert!(content.overview_fills_are_solid());
+    }
+
+    fn overview_shape(text: &str, align: TextAlign, w: f32, h: f32) -> Shape {
+        let span = TextSpan::new(
+            text.to_string(),
+            FontFamily::new(Uuid::nil(), 400, crate::shapes::FontStyle::Normal),
+            16.0,
+            1.5,
+            0.0,
+            None,
+            None,
+            TextDirection::LTR,
+            400,
+            Uuid::nil(),
+            vec![shapes::Fill::Solid(shapes::SolidColor(skia::Color::BLACK))],
+        );
+        let paragraph = Paragraph::new(align, TextDirection::LTR, None, None, 1.5, 0.0, vec![span]);
+        let mut content = TextContent::new(Rect::from_xywh(0.0, 0.0, w, h), GrowType::Fixed);
+        content.add_paragraph(paragraph);
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(shapes::Type::Text(content));
+        shape.set_selrect(0.0, 0.0, w, h);
+        shape
+    }
+
+    #[test]
+    fn overview_runs_need_a_laid_out_cache() {
+        let content = TextContent::new(Rect::from_xywh(0.0, 0.0, 100.0, 40.0), GrowType::Fixed);
+        assert!(content
+            .overview_runs(
+                &Rect::from_xywh(0.0, 0.0, 100.0, 40.0),
+                crate::shapes::VerticalAlign::Top
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn overview_ink_covers_the_line_not_the_frame() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = overview_shape("Enter a description...", TextAlign::Left, 292.0, 110.0);
+        let content = shape.get_text_content();
+        let selrect = shape.selrect();
+        let runs = content
+            .overview_runs(&selrect, crate::shapes::VerticalAlign::Top)
+            .expect("laid out");
+
+        // One mark per grapheme. "Enter a description..." is 5 + 1 + 14 marks,
+        // with a wider hole at the word space than between letters.
+        assert_eq!(runs.len(), 20);
+        assert!(runs[0].0.height() < 16.0, "height {}", runs[0].0.height());
+        assert!(runs[0].0.x() < 5.0, "x {}", runs[0].0.x());
+        let letter_gap = runs[1].0.x() - runs[0].0.right();
+        let word_gap = runs[5].0.x() - runs[4].0.right();
+        assert!(letter_gap > 0.2, "letter gap {letter_gap}");
+        assert!(word_gap > letter_gap + 1.0, "word gap {word_gap}");
+        assert!(runs[19].0.right() < 220.0, "right {}", runs[19].0.right());
+        assert!(runs[0].0.bottom() < 40.0, "bottom {}", runs[0].0.bottom());
+    }
+
+    #[test]
+    fn overview_ink_treats_an_emoji_as_one_mark() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = overview_shape("hi 👍🏽", TextAlign::Left, 200.0, 40.0);
+        let runs = shape
+            .get_text_content()
+            .overview_runs(&shape.selrect(), crate::shapes::VerticalAlign::Top)
+            .expect("laid out");
+        // "h", "i", and one skin-toned emoji — not one mark per code point.
+        assert_eq!(runs.len(), 3);
+    }
+
+    #[test]
+    fn overview_ink_centers_a_short_line() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = overview_shape("label", TextAlign::Center, 200.0, 80.0);
+        let runs = shape
+            .get_text_content()
+            .overview_runs(&shape.selrect(), crate::shapes::VerticalAlign::Center)
+            .expect("laid out");
+        assert_eq!(runs.len(), 5);
+        assert!(runs[1].0.x() > runs[0].0.right(), "letters touch");
+        let ink = runs[0].0;
+        assert!(ink.x() > 40.0, "x {}", ink.x());
+        assert!(runs[4].0.right() < 160.0, "right {}", runs[4].0.right());
+        assert!(ink.y() > 10.0, "y {}", ink.y());
+        assert!(ink.bottom() < 70.0, "bottom {}", ink.bottom());
+    }
+
+    #[test]
+    fn overview_marks_keep_each_span_color() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let red = skia::Color::from_argb(255, 200, 0, 0);
+        let blue = skia::Color::from_argb(255, 0, 0, 200);
+        let red_span = TextSpan::new(
+            "ab".to_string(),
+            FontFamily::new(Uuid::nil(), 400, crate::shapes::FontStyle::Normal),
+            16.0,
+            1.2,
+            0.0,
+            None,
+            None,
+            TextDirection::LTR,
+            400,
+            Uuid::nil(),
+            vec![shapes::Fill::Solid(shapes::SolidColor(red))],
+        );
+        let blue_span = TextSpan::new(
+            "cd".to_string(),
+            FontFamily::new(Uuid::nil(), 400, crate::shapes::FontStyle::Normal),
+            16.0,
+            1.2,
+            0.0,
+            None,
+            None,
+            TextDirection::LTR,
+            400,
+            Uuid::nil(),
+            vec![shapes::Fill::Solid(shapes::SolidColor(blue))],
+        );
+        let paragraph = Paragraph::new(
+            TextAlign::Left,
+            TextDirection::LTR,
+            None,
+            None,
+            1.2,
+            0.0,
+            vec![red_span, blue_span],
+        );
+        let mut content = TextContent::new(Rect::from_xywh(0.0, 0.0, 200.0, 40.0), GrowType::Fixed);
+        content.add_paragraph(paragraph);
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(shapes::Type::Text(content));
+        shape.set_selrect(0.0, 0.0, 200.0, 40.0);
+
+        let runs = shape
+            .get_text_content()
+            .overview_runs(&shape.selrect(), crate::shapes::VerticalAlign::Top)
+            .expect("laid out");
+        assert_eq!(runs.len(), 4);
+        assert_eq!(runs[0].1, red);
+        assert_eq!(runs[1].1, red);
+        assert_eq!(runs[2].1, blue);
+        assert_eq!(runs[3].1, blue);
+        assert!(shape.get_text_content().overview_fills_are_solid());
+    }
+
     #[test]
     fn has_usable_paint_layout_false_when_paragraphs_empty() {
         let content = TextContent::new(Rect::from_xywh(0.0, 0.0, 100.0, 50.0), GrowType::Fixed);
@@ -2730,5 +3212,202 @@ mod tests {
         layout.paragraphs = Rc::new(vec![vec![]]);
         layout.clear();
         assert!(layout.needs_update());
+    }
+
+    /// A laid-out 200x100 text at the origin with one paragraph of `text`.
+    fn plain_text_shape(grow_type: GrowType, text: &str) -> Shape {
+        let mut content = TextContent::new(Rect::from_xywh(0.0, 0.0, 200.0, 100.0), grow_type);
+        content.add_paragraph(test_paragraph(&[text]));
+
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(shapes::Type::Text(content));
+        shape.set_selrect(0.0, 0.0, 200.0, 100.0);
+        shape
+    }
+
+    fn auto_width_of(text: &str) -> f32 {
+        let mut content =
+            TextContent::new(Rect::from_xywh(0.0, 0.0, 200.0, 100.0), GrowType::AutoWidth);
+        content.add_paragraph(test_paragraph(&[text]));
+        content
+            .update_layout(Rect::from_xywh(0.0, 0.0, 200.0, 100.0))
+            .width
+    }
+
+    #[test]
+    fn auto_width_includes_trailing_spaces() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let trimmed = auto_width_of("hello");
+        let with_spaces = auto_width_of("hello   ");
+        assert!(
+            with_spaces > trimmed + 3.0,
+            "trimmed: {trimmed}, with spaces: {with_spaces}"
+        );
+    }
+
+    #[test]
+    fn auto_width_counts_leading_and_trailing_spaces_alike() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let leading = auto_width_of("   hello");
+        let trailing = auto_width_of("hello   ");
+        assert!(
+            (leading - trailing).abs() < 1.0,
+            "leading: {leading}, trailing: {trailing}"
+        );
+    }
+
+    #[test]
+    fn extrect_includes_trailing_spaces() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        for grow_type in [GrowType::Fixed, GrowType::AutoHeight] {
+            let trimmed = text_extrect(&plain_text_shape(grow_type, "hello"));
+            let with_spaces = text_extrect(&plain_text_shape(grow_type, "hello   "));
+            assert!(
+                with_spaces.right() > trimmed.right() + 3.0,
+                "{grow_type:?}: trimmed {trimmed:?}, with spaces {with_spaces:?}"
+            );
+        }
+    }
+
+    /// A laid-out fixed or auto-height text, `width` wide, with one paragraph of `text`.
+    fn laid_out_content(grow_type: GrowType, text: &str, width: f32) -> TextContent {
+        let selrect = Rect::from_xywh(0.0, 0.0, width, 100.0);
+        let mut content = TextContent::new(selrect, grow_type);
+        content.add_paragraph(test_paragraph(&[text]));
+        content.update_layout(selrect);
+        content
+    }
+
+    /// Glyphs Skia paints for each paragraph of `builders` laid out at `width`.
+    fn painted_glyphs(builders: &mut [ParagraphBuilderGroup], width: f32) -> Vec<usize> {
+        build_paragraphs_from_paragraph_builders(builders, width)
+            .into_iter()
+            .flatten()
+            .map(|mut paragraph| {
+                let mut count = 0;
+                paragraph.visit(|_, info| {
+                    if let Some(info) = info {
+                        count += info.count();
+                    }
+                });
+                count
+            })
+            .collect()
+    }
+
+    fn hello_width() -> f32 {
+        let content = laid_out_content(GrowType::AutoWidth, "hello", 200.0);
+        content.size.width
+    }
+
+    #[test]
+    fn trailing_spaces_are_painted() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        for grow_type in [GrowType::Fixed, GrowType::AutoHeight, GrowType::AutoWidth] {
+            let content = laid_out_content(grow_type, "hello   ", 200.0);
+            let mut builders = content.paragraph_builder_group_from_text(None);
+            let width = content.get_width(200.0);
+            assert_eq!(
+                painted_glyphs(&mut builders, width),
+                vec![8],
+                "{grow_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_spaces_are_painted_by_strokes() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let content = laid_out_content(GrowType::Fixed, "hello   ", 200.0);
+        let mut stroke = shapes::Stroke::new_center_stroke(
+            1.0,
+            shapes::StrokeStyle::Solid,
+            None,
+            None,
+            None,
+            None,
+        );
+        stroke.fill = solid_fill();
+        let (mut builders, _) = crate::render::text::stroke_paragraph_builder_group_from_text(
+            &content,
+            &stroke,
+            &content.bounds(),
+            None,
+        );
+        assert_eq!(painted_glyphs(&mut builders, 200.0), vec![8]);
+    }
+
+    #[test]
+    fn a_paragraph_of_only_spaces_is_painted() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let content = laid_out_content(GrowType::Fixed, "   ", 200.0);
+        let mut builders = content.paragraph_builder_group_from_text(None);
+        assert_eq!(painted_glyphs(&mut builders, 200.0), vec![3]);
+    }
+
+    #[test]
+    fn only_paragraphs_ending_in_whitespace_get_an_anchor() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let selrect = Rect::from_xywh(0.0, 0.0, 200.0, 100.0);
+        let mut content = TextContent::new(selrect, GrowType::Fixed);
+        for text in ["hello   ", "   hello", "", "hello\t"] {
+            content.add_paragraph(test_paragraph(&[text]));
+        }
+        content.update_layout(selrect);
+        assert_eq!(
+            *content.trailing_space_anchors(),
+            vec![true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn no_anchor_when_it_would_wrap_onto_its_own_line() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let width = hello_width();
+        for grow_type in [GrowType::Fixed, GrowType::AutoHeight] {
+            let trimmed = laid_out_content(grow_type, "hello", width);
+            let content = laid_out_content(grow_type, "hello   ", width);
+            assert_eq!(
+                *content.trailing_space_anchors(),
+                vec![false],
+                "{grow_type:?}"
+            );
+            assert_eq!(content.size.height, trimmed.size.height, "{grow_type:?}");
+        }
+    }
+
+    #[test]
+    fn trailing_space_anchor_keeps_the_height() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        for grow_type in [GrowType::Fixed, GrowType::AutoHeight, GrowType::AutoWidth] {
+            let trimmed = laid_out_content(grow_type, "hello", 200.0);
+            let content = laid_out_content(grow_type, "hello   ", 200.0);
+            assert_eq!(
+                *content.trailing_space_anchors(),
+                vec![true],
+                "{grow_type:?}"
+            );
+            assert_eq!(content.size.height, trimmed.size.height, "{grow_type:?}");
+        }
+    }
+
+    #[test]
+    fn caret_past_a_trailing_space_anchor_stays_at_the_text_end() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let content = laid_out_content(GrowType::Fixed, "hello   ", 200.0);
+        let position = content
+            .get_caret_position_from_shape_coords(&Point::new(190.0, 5.0))
+            .expect("caret position");
+        assert_eq!(position.offset, 8);
     }
 }

@@ -15,18 +15,26 @@
    [app.common.types.token :as ctt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.main.data.notifications :as ntf]
    [app.main.data.workspace.colors :as dc]
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
+   [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.wasm-text :as dwwt]
+   [app.main.store :as st]
+   [app.util.i18n :refer [tr]]
    [app.util.storage :as storage]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [cuerdas.core :as str]
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.state :as tohs]
-   [frontend-tests.tokens.helpers.tokens :as toht]))
+   [frontend-tests.tokens.helpers.tokens :as toht]
+   [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
   {:before (fn []
@@ -462,7 +470,7 @@
             events [(dwta/apply-token {:shape-ids [(:id rect-1)]
                                        :attributes #{:width :height}
                                        :token (toht/get-token file "sizing.sm")
-                                       :on-update-shape dwta/apply-dimensions-token})]]
+                                       :on-update-shape dwta/apply-sizing-token})]]
         (tohs/run-store-async
          store done events
          (fn [new-state]
@@ -603,6 +611,94 @@
                (t/is (= (:stroke-width-bottom (:applied-tokens rect-without-stroke')) (:name token-target')))
                (t/is (= (:stroke-width-left (:applied-tokens rect-without-stroke')) (:name token-target')))
                (t/is (= (get-in rect-without-stroke' [:strokes 0 :stroke-width]) 10))))))))))
+
+(defn- setup-file-with-shared-value-tokens
+  "A file whose active set has `tokens`, all resolving to 4, and a shape
+  added by `add-shape-fn` with stored values out of date with them."
+  [tokens add-shape-fn]
+  (-> (ctht/sample-file-with-tokens
+       :lib-fn #(reduce (fn [lib [name type]]
+                          (ctob/add-token lib (cthi/id :set-a)
+                                          (ctob/make-token {:name name :value "4" :type type})))
+                        (-> %
+                            (ctob/add-set (ctob/make-token-set :id (cthi/new-id! :set-a)
+                                                               :name "Set A"))
+                            (ctob/add-theme (ctob/make-token-theme :id (cthi/new-id! :theme-a)
+                                                                   :name "Theme A"
+                                                                   :sets #{"Set A"})))
+                        tokens)
+       :status-fn #(ctos/set-tokens-status % #{(cthi/id :theme-a)} #{(cthi/id :set-a)}))
+      (add-shape-fn)))
+
+(def ^:private out-of-date-radius-and-stroke
+  {:r1 0 :r2 0 :r3 0 :r4 0
+   :strokes [{:stroke-alignment :inner
+              :stroke-style :solid
+              :stroke-color "#000000"
+              :stroke-opacity 1
+              :stroke-width 1}]
+   :applied-tokens {:r1 "radius" :r2 "radius" :r3 "radius" :r4 "radius"
+                    :stroke-width-top "stroke"
+                    :stroke-width-right "stroke"
+                    :stroke-width-bottom "stroke"
+                    :stroke-width-left "stroke"}})
+
+(defn- propagate-and-check
+  [done file check-fn]
+  (tohs/run-store-async
+   (ths/setup-store file) done [(dwtp/propagate-workspace-tokens)]
+   (fn [new-state]
+     (check-fn (ths/get-file-from-state new-state)))))
+
+(t/deftest test-propagate-tokens-sharing-a-value
+  (t/testing "tokens of different types resolved to the same value are all propagated"
+    (t/async
+      done
+      (propagate-and-check
+       done
+       (setup-file-with-shared-value-tokens
+        [["radius" :border-radius] ["stroke" :stroke-width]]
+        #(ctho/add-rect % :rect-1 out-of-date-radius-and-stroke))
+       (fn [file']
+         (let [rect' (cths/get-shape file' :rect-1)]
+           (t/is (= 4 (:r1 rect')))
+           (t/is (= 4 (get-in rect' [:strokes 0 :stroke-width])))))))))
+
+(t/deftest test-propagate-tokens-sharing-a-value-with-dimensions
+  (t/testing "the attributes left once the width and height are set apart are split by action"
+    (t/async
+      done
+      (propagate-and-check
+       done
+       (setup-file-with-shared-value-tokens
+        [["radius" :border-radius] ["stroke" :stroke-width] ["size" :sizing]]
+        #(ctho/add-rect % :rect-1 (-> out-of-date-radius-and-stroke
+                                      (assoc :width 100 :height 100)
+                                      (update :applied-tokens assoc :width "size" :height "size"))))
+       (fn [file']
+         (let [rect' (cths/get-shape file' :rect-1)]
+           (t/is (= 4 (:width rect')))
+           (t/is (= 4 (:height rect')))
+           (t/is (= 4 (:r1 rect')))
+           (t/is (= 4 (get-in rect' [:strokes 0 :stroke-width])))))))))
+
+(t/deftest test-propagate-tokens-sharing-a-value-with-spacing
+  (t/testing "the attributes left once the padding is set apart are split by action"
+    (t/async
+      done
+      (propagate-and-check
+       done
+       (setup-file-with-shared-value-tokens
+        [["radius" :border-radius] ["stroke" :stroke-width] ["pad" :spacing]]
+        #(ctho/add-frame % :frame-1 (-> out-of-date-radius-and-stroke
+                                        (assoc :layout :flex
+                                               :layout-padding {:p1 0 :p2 0 :p3 0 :p4 0})
+                                        (update :applied-tokens assoc :p1 "pad" :p2 "pad" :p3 "pad" :p4 "pad"))))
+       (fn [file']
+         (let [frame' (cths/get-shape file' :frame-1)]
+           (t/is (= {:p1 4 :p2 4 :p3 4 :p4 4} (:layout-padding frame')))
+           (t/is (= 4 (:r1 frame')))
+           (t/is (= 4 (get-in frame' [:strokes 0 :stroke-width])))))))))
 
 (t/deftest test-apply-stroke-width-per-side-new-shape
   (t/testing "applying a stroke-width token to one side of a shape without strokes zeroes the other sides"
@@ -1034,6 +1130,34 @@
                              :on-update-shape dwta/update-stroke-width})]
          step2)))))
 
+(t/deftest test-detach-tokens-by-attribute
+  (t/testing "detaching attributes removes whichever token they have, also one missing from the library"
+    (t/async
+      done
+      (let [file   (-> (setup-file-with-tokens)
+                       (ctht/apply-token-to-shape :rect-1 "radius.md" #{:r1 :r2 :r3 :r4} #{:r1 :r2 :r3 :r4} 8)
+                       (ctht/apply-token-to-shape :rect-2 "radius.lg" #{:r1} #{:r1} 16))
+            store  (ths/setup-store file)
+            events [(dwta/unapply-multiple-tokens {:attributes #{:r1 :r2}
+                                                   :shape-ids [(cthi/id :rect-1) (cthi/id :rect-2) (cthi/id :rect-3)]})]]
+        (tohs/run-store-async
+         store done events
+         (fn [new-state]
+           (let [file'   (ths/get-file-from-state new-state)
+                 rect-1' (cths/get-shape file' :rect-1)
+                 rect-2' (cths/get-shape file' :rect-2)]
+             (t/testing "removes the tokens from those attributes only"
+               (t/is (= {:r3 "radius.md" :r4 "radius.md"} (:applied-tokens rect-1')))
+               (t/is (empty? (:applied-tokens rect-2'))))
+
+             (t/testing "keeps the values the tokens had set"
+               (t/is (= 8 (:r1 rect-1')))
+               (t/is (= 16 (:r1 rect-2'))))
+
+             (t/testing "a shape without tokens stays as it is"
+               (t/is (= (:applied-tokens (cths/get-shape file :rect-3))
+                        (:applied-tokens (cths/get-shape file' :rect-3))))))))))))
+
 (t/deftest test-apply-shadow
   (t/testing "applies shadow token and updates the shapes with shadow"
     (t/async
@@ -1336,6 +1460,79 @@
                (t/is (pos? (thw/call-count :set-shape-text-content)))
                (t/is (pos? (thw/call-count :get-text-dimensions))))))
          debounce-text-stop)))))
+
+(defn- text-styles
+  "The styles of the first run of text in `shape`."
+  [shape]
+  (->> (txt/content->text+styles (:content shape))
+       (some (fn [[style text]]
+               (when (seq text)
+                 style)))))
+
+(defn- add-font-weight-token
+  [file token-name value]
+  (update-in file [:data :tokens-lib]
+             #(ctob/add-token % (cthi/id :set-a)
+                              (ctob/make-token {:name token-name
+                                                :value value
+                                                :type :font-weight}))))
+
+(defn- ^:async apply-font-weight-token
+  "Applies the font weight token to the text the way the token pill does,
+  and waits until the text has been measured again."
+  [store file token-name]
+  (let [resized (async/observe
+                 (->> (ptk/input-stream store)
+                      (rx/filter (ptk/type? ::dwwt/resize-wasm-text-debounce-commit))
+                      (rx/take 1)))]
+    (ptk/emit! store (dwta/apply-token {:shape-ids [(cthi/id :text-1)]
+                                        :attributes #{:font-weight}
+                                        :token (toht/get-token file token-name)
+                                        :on-update-shape dwta/update-font-weight-interactive}))
+    (await resized)))
+
+(t/deftest ^:async test-apply-font-weight-without-matching-variant
+  (let [file    (-> (setup-file-with-tokens)
+                    (add-font-weight-token "font-weight.thin" "100"))
+        store   (ths/setup-store file)
+        emitted (atom [])]
+    (await (mock/with-mocks*
+             {st/emit! (mock/stub (fn [& events] (swap! emitted into events) nil))}
+             (await (apply-font-weight-token store file "font-weight.thin"))))
+
+    (let [styles (text-styles (cths/get-shape (ths/get-file-from-state @store) :text-1))]
+      (t/testing "keeps the token's weight and uses the closest variant of the font"
+        (t/is (= "100" (:font-weight styles)))
+        (t/is (= "200" (:font-variant-id styles)))))
+
+    (t/testing "warns that the font has no variant for the weight"
+      (t/is (= {:content (tr "workspace.tokens.font-variant-not-found")
+                :type :toast
+                :level :warning}
+               (some #(when (ptk/type? ::ntf/show %)
+                        (-> (ptk/update % {})
+                            :notification
+                            (select-keys [:content :type :level])))
+                     @emitted))))
+
+    (rx/dispose! store)))
+
+(t/deftest ^:async test-apply-font-weight-with-matching-variant
+  (let [file    (-> (setup-file-with-tokens)
+                    (add-font-weight-token "font-weight.light-italic" "300 italic"))
+        store   (ths/setup-store file)
+        emitted (atom [])]
+    (await (mock/with-mocks*
+             {st/emit! (mock/stub (fn [& events] (swap! emitted into events) nil))}
+             (await (apply-font-weight-token store file "font-weight.light-italic"))))
+
+    (let [styles (text-styles (cths/get-shape (ths/get-file-from-state @store) :text-1))]
+      (t/is (= "300" (:font-weight styles)))
+      (t/is (= "italic" (:font-style styles)))
+      (t/is (= "300italic" (:font-variant-id styles))))
+    (t/is (not-any? (ptk/type? ::ntf/show) @emitted))
+
+    (rx/dispose! store)))
 
 (t/deftest test-toggle-token-none
   (t/testing "should apply token to all selected items, where no item has the token applied"

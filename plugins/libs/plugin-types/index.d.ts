@@ -1655,8 +1655,9 @@ export interface Context {
    * rejected with an Error on save failure, when changes are rolled back
    * during the wait, on timeout, or on an invalid timeout value. A save
    * that failed before the call also rejects: with `save-retrying` while
-   * Penpot keeps retrying it, otherwise with the failure code until the
-   * file is reopened. The Error `code` property tells the cases apart:
+   * Penpot keeps retrying it, otherwise with the failure code while the
+   * error remains. Recovery may discard unsaved changes. The Error `code`
+   * property tells the cases apart:
    * `save-timeout`, `rolled-back`, `save-retrying`, or the failure code
    * (`save-failed` unless the backend gave a more specific one).
    */
@@ -1966,6 +1967,23 @@ export interface File extends PluginData {
    * The `revn` will change for every document update
    */
   readonly revn: number;
+
+  /**
+   * The features of the open file, sorted by name, e.g. `"components/v2"`
+   * or `"variants/v1"`. It also lists the features active in the session,
+   * such as `"render-wasm/v1"` when the new render engine (WebGL) draws the
+   * file. Each read returns a new array.
+   *
+   * Only `penpot.currentFile` answers it: for any other file, such as a
+   * library, or a `File` kept after the user opens another file, it is
+   * `null`.
+   *
+   * @example
+   * ```js
+   * const webgl = penpot.currentFile.features.includes('render-wasm/v1');
+   * ```
+   */
+  readonly features: string[] | null;
 
   /**
    * List all the pages for the current file
@@ -3625,7 +3643,9 @@ export interface Page extends PluginData {
   getShapeById(id: string): Shape | null;
 
   /**
-   * Finds all shapes on the page.
+   * Finds all shapes on the page, the page root (`page.root`) included.
+   * The root cannot be removed, so skip it before calling `remove()` on the
+   * results.
    * Optionally it gets a criteria object to search for specific criteria
    * @param criteria
    * @example
@@ -4550,6 +4570,9 @@ export interface ShapeBase extends PluginData {
 
   /**
    * Removes the shape from its parent.
+   * The root shape of a page (`page.root`) cannot be removed: the call raises a
+   * validation error. To clear a page, remove the children of its root:
+   * `page.root.children.forEach((shape) => shape.remove())`.
    */
   remove(): void;
 

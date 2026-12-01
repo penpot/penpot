@@ -2,7 +2,7 @@
 ;; License, v. 2.0. If a copy of the MPL was not distributed with this
 ;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
 ;;
-;; Copyright (c) KALEIDOS INC Sucursal en España SL
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns backend-tests.auth-login-lockout-test
   (:require
@@ -13,7 +13,7 @@
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
-(t/use-fixtures :once (partial th/init-system))
+(t/use-fixtures :once th/state-init)
 (t/use-fixtures :each (partial th/init-config [:enable-account-lockout]))
 
 (t/deftest record-failed-attempt-returns-nil-when-disabled
