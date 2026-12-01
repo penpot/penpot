@@ -20,12 +20,14 @@
       ntf/show is emitted synchronously
     - organization SSO recovery   – expired SSO sessions go back to the provider
     - invalid-sso-config handler  – requires :organization-id to promote to :sso-error
+    - referential-integrity handler – shows a modal instead of the error page
     - save failure notification   – sticky toast carrying the error report
     - delegated save failures     – causes handled by the handler for their type"
   (:require
    [app.common.exceptions :as ex]
    [app.common.uuid :as uuid]
    [app.main.data.event :as ev]
+   [app.main.data.modal :as modal]
    [app.main.data.persistence :as dps]
    [app.main.data.workspace :as-alias dw]
    [app.main.errors :as errors]
@@ -863,6 +865,32 @@
       (t/is (= :validation (:type assigned)))
       (t/is (nil? (:organization-id assigned)))
       (t/is (= :invalid-sso-config (:code assigned))))))
+
+;; ---------------------------------------------------------------------------
+;; :validation / :referential-integrity
+;;
+;; A change rejected while applying it locally (the :validate-shapes change
+;; aborts the commit) must show a modal instead of the internal error page:
+;; the user keeps working, and the edit simply was not applied.
+;; ---------------------------------------------------------------------------
+
+(t/deftest referential-integrity-shows-a-modal-instead-of-the-error-page
+  (t/testing "a rejected local change shows a modal and never assigns the exception"
+    (let [events (atom [])]
+      (with-redefs [st/async-emit!      (fn [& emitted] (swap! events into emitted))
+                    rt/assign-exception (fn [err] (ptk/data-event ::assigned err))
+                    i18n/tr             (fn ([key] key)
+                                          ([key & _] key))]
+        (ptk/handle-error {:type :validation
+                           :code :referential-integrity
+                           :hint "error on validating shapes: test"}))
+      (t/is (= [::modal/show-modal] (mapv ptk/type @events)))
+      (let [event (first @events)]
+        (when (= ::modal/show-modal (ptk/type event))
+          (let [state (ptk/update event {})]
+            (t/is (= :alert (get-in state [::modal/modal :type])))
+            (t/is (= "errors.referential-integrity"
+                     (get-in state [::modal/modal :props :message])))))))))
 
 (t/deftest persistence-notifications-do-not-expire-but-other-flashes-do
   (doseq [[notify timeout] [[#(errors/flash :hint "Ordinary error") 5000]
