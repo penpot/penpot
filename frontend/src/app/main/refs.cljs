@@ -391,14 +391,8 @@
 (def workspace-frames
   (l/derived ctt/get-frames workspace-page-objects =))
 
-(def workspace-editor
-  (l/derived :workspace-editor st/state))
-
 (def workspace-editor-state
   (l/derived :workspace-editor-state st/state))
-
-(def workspace-v2-editor-state
-  (l/derived :workspace-v2-editor-state st/state))
 
 (def workspace-modifiers
   (l/derived :workspace-modifiers st/state))
