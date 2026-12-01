@@ -9,10 +9,10 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
-   [app.common.json :as json]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -278,8 +278,9 @@
 
           (decode-payload [payload]
             (try
-              (let [payload  (json/decode payload)
-                    job-id   (uuid/parse (first payload))
+              (let [payload  (transit/decode-str payload)
+                    id       (first payload)
+                    job-id   (if (uuid? id) id (uuid/parse id))
                     sched-at (ct/inst (second payload))]
                 (if (and (uuid? job-id)
                          (ct/inst? sched-at))
