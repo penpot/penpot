@@ -127,6 +127,27 @@
 (declare sync-workspace-local-viewport!)
 
 
+(defn- close-image-bitmap!
+  "Releases a browser `ImageBitmap` when present. No-op for strings/data URLs."
+  [img]
+  (when (and (some? img)
+             (exists? (.-close img))
+             (fn? (.-close img)))
+    (try
+      (.close ^js img)
+      (catch :default _
+        nil))))
+
+(defn- clear-transition-image!
+  "Drops `transition-image*`, closing the bitmap unless it is still the live
+   canvas snapshot (cleared later by `clear-canvas`)."
+  []
+  (let [img @transition-image*]
+    (reset! transition-image* nil)
+    (when (and (some? img)
+               (not (identical? img wasm/canvas-snapshot)))
+      (close-image-bitmap! img))))
+
 (defn set-transition-image-from-background!
   "Sets `transition-image*` to a data URL representing a solid background color."
   [background]
@@ -134,6 +155,7 @@
     (let [svg (str "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'>"
                    "<rect width='1' height='1' fill='" background "'/>"
                    "</svg>")]
+      (clear-transition-image!)
       (reset! transition-image*
               (str "data:image/svg+xml;charset=utf-8," (js/encodeURIComponent svg))))))
 
@@ -149,7 +171,7 @@
   (when-let [prev @transition-tiles-handler*]
     (.removeEventListener ^js ug/document "penpot:wasm:tiles-complete" prev))
   (reset! transition-tiles-handler* nil)
-  (reset! transition-image* nil)
+  (clear-transition-image!)
   ;; Keyboard/wheel may have moved workspace-local while WASM was frozen.
   (when (and (initialized?) @viewport-dirty-during-transition?)
     (reset! viewport-dirty-during-transition? false)
@@ -232,7 +254,7 @@
   []
   (reset! context-loss-overlay? false)
   (when-not @page-transition?
-    (reset! transition-image* nil)))
+    (clear-transition-image!)))
 
 (defn listen-tiles-render-complete-once!
   "Registers a one-shot listener for `penpot:wasm:tiles-complete`, dispatched from WASM
@@ -1243,39 +1265,45 @@
 
 (defn- store-image-texture
   "Creates a WebGL texture from a decoded image and passes the texture ID to
-   WASM. This avoids decoding the image twice (once in browser, once in WASM)."
+   WASM. This avoids decoding the image twice (once in browser, once in WASM).
+
+   Closes `img` when it is an `ImageBitmap`: keeping it after `texImage2D`
+   retains a full decoded copy in the JS heap across file open/close."
   [shape-id image-id thumbnail? img]
-  (when-let [gl (webgl/get-webgl-context)]
-    (let [texture (webgl/create-webgl-texture-from-image gl img)
-          texture-id (get-texture-id-for-gl-object texture)
-          width  (.-width ^js img)
-          height (.-height ^js img)
-          ;; Header: 32 bytes (2 UUIDs) + 4 bytes (thumbnail)
-          ;;     + 4 bytes (texture ID) + 8 bytes (dimensions)
-          total-bytes 48
-          offset (mem/alloc->offset-32 total-bytes)
-          heap32 (mem/get-heap-u32)]
+  (try
+    (when-let [gl (webgl/get-webgl-context)]
+      (let [texture (webgl/create-webgl-texture-from-image gl img)
+            texture-id (get-texture-id-for-gl-object texture)
+            width  (.-width ^js img)
+            height (.-height ^js img)
+            ;; Header: 32 bytes (2 UUIDs) + 4 bytes (thumbnail)
+            ;;     + 4 bytes (texture ID) + 8 bytes (dimensions)
+            total-bytes 48
+            offset (mem/alloc->offset-32 total-bytes)
+            heap32 (mem/get-heap-u32)]
 
-      ;; 1. Set shape id (offset + 0 to offset + 3)
-      (mem.h32/write-uuid offset heap32 shape-id)
+        ;; 1. Set shape id (offset + 0 to offset + 3)
+        (mem.h32/write-uuid offset heap32 shape-id)
 
-      ;; 2. Set image id (offset + 4 to offset + 7)
-      (mem.h32/write-uuid (+ offset 4) heap32 image-id)
+        ;; 2. Set image id (offset + 4 to offset + 7)
+        (mem.h32/write-uuid (+ offset 4) heap32 image-id)
 
-      ;; 3. Set thumbnail flag as u32 (offset + 8)
-      (aset heap32 (+ offset 8) (if thumbnail? 1 0))
+        ;; 3. Set thumbnail flag as u32 (offset + 8)
+        (aset heap32 (+ offset 8) (if thumbnail? 1 0))
 
-      ;; 4. Set texture ID (offset + 9)
-      (aset heap32 (+ offset 9) texture-id)
+        ;; 4. Set texture ID (offset + 9)
+        (aset heap32 (+ offset 9) texture-id)
 
-      ;; 5. Set width (offset + 10)
-      (aset heap32 (+ offset 10) width)
+        ;; 5. Set width (offset + 10)
+        (aset heap32 (+ offset 10) width)
 
-      ;; 6. Set height (offset + 11)
-      (aset heap32 (+ offset 11) height)
+        ;; 6. Set height (offset + 11)
+        (aset heap32 (+ offset 11) height)
 
-      (h/call wasm/internal-module "_store_image_from_texture")
-      true)))
+        (h/call wasm/internal-module "_store_image_from_texture")
+        true))
+    (finally
+      (close-image-bitmap! img))))
 
 (defn- fetch-image
   "Loads an image and hands it to WASM. Raster images are decoded by the
@@ -3022,8 +3050,13 @@
 
      (when-let [^js prev wasm/canvas-snapshot]
        (set! wasm/canvas-snapshot nil)
-       (when (and (exists? (.-close prev)) (fn? (.-close prev)))
-         (.close prev)))
+       ;; Avoid double-close when the transition overlay still holds this bitmap.
+       (when (identical? prev @transition-image*)
+         (reset! transition-image* nil))
+       (close-image-bitmap! prev))
+     (clear-transition-image!)
+     ;; Drop in-flight font fetch bookkeeping for the closed file.
+     (reset! f/fetching {})
 
      (when (wasm/module-ready?)
        ;; Drops DESIGN_STATE (active + parked page pools) and render/GPU globals.

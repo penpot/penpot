@@ -5,8 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.main.ui.workspace.page-pools-debug
-  "TEMP overlay for WASM page-pool memory budget debugging. Remove once the
-   retention strategy is validated in real files."
+  "TEMP overlay for WASM page-pool memory debugging. Remove once validated."
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
@@ -29,9 +28,9 @@
     :else (dm/str (.toFixed (/ n (* 1024 1024 1024)) 2) " GB")))
 
 (defn- format-pct
-  [n]
-  (if (number? n)
-    (dm/str (.toFixed n 0) "%")
+  [used total]
+  (if (and (number? used) (number? total) (pos? total))
+    (dm/str (.toFixed (* 100 (/ used total)) 0) "%")
     "n/a"))
 
 (defn- short-id
@@ -77,60 +76,28 @@
             (js/clearInterval id)))))
 
     (when visible?
-      (let [{:keys [device-memory-gb ceiling-bytes wasm-heap-bytes wasm-soft-bytes
-                    wasm-hard-bytes wasm-pct js-heap js-emergency-ratio over-budget
-                    stop-reason accounted file-geometry-ready retained-count
-                    active-page-id lru pages evictions last-retention-note]}
+      (let [{:keys [js-heap over-budget stop-reason accounted
+                    file-geometry-ready retained-count active-page-id
+                    lru pages evictions]}
             @snapshot*
             js-used (:used js-heap)
             js-limit (:limit js-heap)
-            accounted (or accounted {})
-            pools-heap (:pools-heap-bytes accounted)
-            live-gpu (+ (or (:doc-atlas-bytes accounted) 0)
-                        (or (:tile-atlas-bytes accounted) 0))]
+            accounted (or accounted {})]
         [:div {:class (stl/css :page-pools-debug)
                :data-testid "wasm-page-pools-debug"}
          [:div {:class (stl/css :title)} "WASM page pools (TEMP)"]
          [:div {:class (stl/css-case :row true :warn over-budget)}
-          (dm/str "live pools ~" (format-bytes pools-heap)
-                  " · shapes " (or (:retained-shapes accounted) "?")
-                  " · pools " (or (:retained-pools accounted) "?")
+          (dm/str "js heap " (format-bytes js-used)
+                  " / " (format-bytes js-limit)
+                  " (" (format-pct js-used js-limit) ")"
                   (when stop-reason
                     (dm/str " · " (name stop-reason))))]
          [:div {:class (stl/css :row)}
-          (dm/str "live GPU approx doc-atlas "
-                  (format-bytes (:doc-atlas-bytes accounted))
-                  " · tile-atlas "
-                  (format-bytes (:tile-atlas-bytes accounted))
-                  " · sum " (format-bytes live-gpu))]
-         [:div {:class (stl/css :row)}
-          (dm/str "HEAPU8 reserved " (format-bytes wasm-heap-bytes)
-                  " / ceiling " (format-bytes ceiling-bytes)
-                  " (" (format-pct wasm-pct) ")"
-                  " — high-water, rarely shrinks")]
-         [:div {:class (stl/css :row)}
-          (dm/str "  soft " (format-bytes wasm-soft-bytes)
-                  " · hard " (format-bytes wasm-hard-bytes)
-                  (when (number? device-memory-gb)
-                    (dm/str " · device " device-memory-gb " GB")))]
-         [:div {:class (stl/css :row)}
-          (dm/str "js heap " (format-bytes js-used)
-                  " / " (format-bytes js-limit)
-                  " (includes HEAPU8 buffer; not Task Manager"
-                  (when (number? js-emergency-ratio)
-                    (dm/str "; brake≥"
-                            (js/Math.round (* 100 js-emergency-ratio))
-                            "%"))
-                  ")")]
-         [:div {:class (stl/css :row)}
-          "Task Manager footprint still includes more GPU/native than these lines"]
-         [:div {:class (stl/css :row)}
-          (dm/str "file-ready " (boolean file-geometry-ready)
+          (dm/str "pools ~" (format-bytes (:pools-heap-bytes accounted))
+                  " · shapes " (or (:retained-shapes accounted) "?")
                   " · pages " (or retained-count 0)
-                  (when-let [note last-retention-note]
-                    (dm/str " · " (name (:reason note))
-                            " @" (format-clock (:at note)))))]
-         [:div {:class (stl/css :section)} "retained (LRU old→new)"]
+                  " · ready " (boolean file-geometry-ready))]
+         [:div {:class (stl/css :section)} "retained"]
          (if (seq lru)
            (for [page-id lru]
              (let [active? (= page-id active-page-id)
@@ -141,9 +108,9 @@
                         (page-label pages-index page-id)
                         (when media? " · media"))]))
            [:div {:class (stl/css :row)} "(none)"])
-         [:div {:class (stl/css :section)} "recently discarded"]
+         [:div {:class (stl/css :section)} "discarded"]
          (if (seq evictions)
-           (for [[idx entry] (map-indexed vector (reverse evictions))]
+           (for [[idx entry] (map-indexed vector (reverse (take-last 8 evictions)))]
              [:div {:key (dm/str idx "-" (:page-id entry) "-" (:at entry))
                     :class (stl/css :row)}
               (dm/str (page-label pages-index (:page-id entry))
