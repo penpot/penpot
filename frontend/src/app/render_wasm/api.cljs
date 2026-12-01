@@ -125,6 +125,7 @@
   (wasm/ready?))
 
 (declare sync-workspace-local-viewport!)
+(declare drop-wasm-module)
 
 
 (defn- close-image-bitmap!
@@ -3021,73 +3022,83 @@
 (defn clear-canvas
   ([]
    (clear-canvas {}))
-  ([{:keys [lose-browser-context?]
-     :or {lose-browser-context? true}}]
-   ;; Stop async loads still writing into the renderer torn down here.
-   (swap! load-generation inc)
-   (clear-page-registry)
-   (mark-file-geometry-ready)
-   (try
-     ;; Release GPU objects while the context is still current.
-     (free-gpu-resources)
+  ([{:keys [lose-browser-context? drop-module?]
+     :or {lose-browser-context? true}
+     :as opts}]
+   ;; Hard leave (dashboard) drops the Emscripten instance so WASM Memory can
+   ;; be GC'd. Mid-file reload keeps the instance (`drop-module?` false).
+   (let [drop-module? (if (contains? opts :drop-module?)
+                        drop-module?
+                        lose-browser-context?)]
+     ;; Stop async loads still writing into the renderer torn down here.
+     (swap! load-generation inc)
+     (clear-page-registry)
+     (mark-file-geometry-ready)
+     (try
+       ;; Release GPU objects while the context is still current.
+       (free-gpu-resources)
 
-     (set! wasm/context-initialized? false)
+       (set! wasm/context-initialized? false)
 
-     (stop-progressive-render!)
+       (stop-progressive-render!)
 
-     ;; Reset remaining render flags so teardown cannot schedule work.
-     (reset! shapes-loading? false)
-     (reset! deferred-render? false)
-     (reset! view-interaction-active? false)
-     ;; Preload may have set this; leaving it true blanks the next file open.
-     (reset! wasm/disable-request-render? false)
+       ;; Reset remaining render flags so teardown cannot schedule work.
+       (reset! shapes-loading? false)
+       (reset! deferred-render? false)
+       (reset! view-interaction-active? false)
+       ;; Preload may have set this; leaving it true blanks the next file open.
+       (reset! wasm/disable-request-render? false)
 
-     ;; Remove listener before losing/deleting context.
-     (when wasm/canvas
-       (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
-       (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
-     (stop-canvas-snapshot-listener!)
+       ;; Remove listener before losing/deleting context.
+       (when wasm/canvas
+         (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
+         (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
+       (stop-canvas-snapshot-listener!)
 
-     (when-let [^js prev wasm/canvas-snapshot]
-       (set! wasm/canvas-snapshot nil)
-       ;; Avoid double-close when the transition overlay still holds this bitmap.
-       (when (identical? prev @transition-image*)
-         (reset! transition-image* nil))
-       (close-image-bitmap! prev))
-     (clear-transition-image!)
-     ;; Drop in-flight font fetch bookkeeping for the closed file.
-     (reset! f/fetching {})
+       (when-let [^js prev wasm/canvas-snapshot]
+         (set! wasm/canvas-snapshot nil)
+         ;; Avoid double-close when the transition overlay still holds this bitmap.
+         (when (identical? prev @transition-image*)
+           (reset! transition-image* nil))
+         (close-image-bitmap! prev))
+       (clear-transition-image!)
+       ;; Drop in-flight font fetch bookkeeping for the closed file.
+       (reset! f/fetching {})
 
-     (when (wasm/module-ready?)
-       ;; Drops DESIGN_STATE (active + parked page pools) and render/GPU globals.
-       (h/call wasm/internal-module "_clean_up"))
+       (when (wasm/module-ready?)
+         ;; Drops DESIGN_STATE (active + parked page pools) and render/GPU globals.
+         (h/call wasm/internal-module "_clean_up"))
 
-     ;; Ensure the WebGL context is properly disposed so browsers do not keep
-     ;; accumulating active contexts when leaving a file / tearing down.
-     (when-let [handle wasm/gl-context-handle]
-       (try
-         ;; For hard teardown we can explicitly lose browser context.
-         ;; For reload->reinit flows we skip this because immediate context
-         ;; recreation may fail on some browsers/GPUs while context is lost.
-         (when lose-browser-context?
-           (when-let [ctx wasm/gl-context]
-             (when-let [lose-ext (.getExtension ^js ctx "WEBGL_lose_context")]
-               (.loseContext ^js lose-ext))))
-         (webgl/delete-context! wasm/internal-module handle)
-         (catch :default dispose-error
-           (.error js/console dispose-error))))
+       ;; Ensure the WebGL context is properly disposed so browsers do not keep
+       ;; accumulating active contexts when leaving a file / tearing down.
+       (when-let [handle wasm/gl-context-handle]
+         (try
+           ;; For hard teardown we can explicitly lose browser context.
+           ;; For reload->reinit flows we skip this because immediate context
+           ;; recreation may fail on some browsers/GPUs while context is lost.
+           (when lose-browser-context?
+             (when-let [ctx wasm/gl-context]
+               (when-let [lose-ext (.getExtension ^js ctx "WEBGL_lose_context")]
+                 (.loseContext ^js lose-ext))))
+           (webgl/delete-context! wasm/internal-module handle)
+           (catch :default dispose-error
+             (.error js/console dispose-error))))
 
-     (wasm-gesture/reset-after-wasm-reload!)
-     (wasm/reset-context-state!)
-     true
-
-     ;; If this panics we don't want to crash. This happens sometimes with
-     ;; hot-reload in development.
-     (catch :default error
-       (.error js/console error)
        (wasm-gesture/reset-after-wasm-reload!)
        (wasm/reset-context-state!)
-       false))))
+       (when drop-module?
+         (drop-wasm-module))
+       true
+
+       ;; If this panics we don't want to crash. This happens sometimes with
+       ;; hot-reload in development.
+       (catch :default error
+         (.error js/console error)
+         (wasm-gesture/reset-after-wasm-reload!)
+         (wasm/reset-context-state!)
+         (when drop-module?
+           (drop-wasm-module))
+         false)))))
 
 (defn reload-renderer!
   [{:keys [canvas
@@ -3647,32 +3658,121 @@
       (mem/free)
       result)))
 
-(defn init-wasm-module
-  [module]
-  (let [default-fn (unchecked-get module "default")
-        href       (cf/resolve-href "js/render-wasm.wasm")]
-    (default-fn #js {:locateFile (constantly href)})))
+;; Emscripten factory (downloaded JS) vs live instance (WebAssembly.Memory).
+;; Leaving a file drops the instance so linear memory can be GC'd; the factory
+;; stays cached for a cheap re-instantiate on the next open.
+(defonce ^:private wasm-factory-promise* (atom nil))
+(defonce ^:private wasm-instance-promise* (atom nil))
+(defonce ^:private wasm-instance-generation (atom 0))
 
-(defonce module
-  (delay
-    (if (exists? js/dynamicImport)
-      (let [uri (cf/resolve-href "js/render-wasm.js")]
-        (->> (mod/import uri)
-             (p/mcat init-wasm-module)
-             (p/fmap
-              (fn [default]
-                (set! wasm/internal-module default)
-                true))
-             (p/merr
-              (fn [cause]
-                (js/console.error cause)
-                (p/resolved false)))))
-      (p/resolved false))))
+(defn- get-wasm-factory
+  "Promise resolving to the Emscripten factory fn (`render-wasm.js` default)."
+  []
+  (if-let [cached @wasm-factory-promise*]
+    cached
+    (if-not (exists? js/dynamicImport)
+      (p/resolved nil)
+      (let [uri  (cf/resolve-href "js/render-wasm.js")
+            work (atom nil)
+            p    (->> (mod/import uri)
+                      (p/fmap (fn [es-module]
+                                (unchecked-get es-module "default")))
+                      (p/merr
+                       (fn [cause]
+                         (js/console.error cause)
+                         (when (identical? @wasm-factory-promise* @work)
+                           (reset! wasm-factory-promise* nil))
+                         (p/resolved nil))))]
+        (reset! work p)
+        (reset! wasm-factory-promise* p)
+        p))))
+
+(defn- instantiate-wasm-module
+  "Runs the Emscripten factory and installs the instance when still current.
+
+  Stale instances (generation bumped by `drop-wasm-module`) are abandoned by
+  dropping our only reference — do not null `wasmMemory`/HEAP* on the object:
+  Emscripten aborts if a late callback still touches a cleared module."
+  [factory gen]
+  (if-not (fn? factory)
+    (p/resolved false)
+    (let [href (cf/resolve-href "js/render-wasm.wasm")]
+      (->> (factory #js {:locateFile (constantly href)})
+           (p/fmap
+            (fn [instance]
+              (if (not= gen @wasm-instance-generation)
+                false
+                (do
+                  (set! wasm/internal-module instance)
+                  true))))
+           (p/merr
+            (fn [cause]
+              (js/console.error cause)
+              (p/resolved false)))))))
+
+(defn ensure-wasm-module
+  "Promise resolving to true when a live Emscripten instance is installed."
+  []
+  (cond
+    (wasm/module-ready?)
+    (p/resolved true)
+
+    @wasm-instance-promise*
+    @wasm-instance-promise*
+
+    :else
+    (let [gen  @wasm-instance-generation
+          work (atom nil)
+          p    (->> (get-wasm-factory)
+                    (p/mcat (fn [factory]
+                              (instantiate-wasm-module factory gen)))
+                    (p/fmap
+                     (fn [ready?]
+                       (when (and (not ready?)
+                                  (identical? @wasm-instance-promise* @work))
+                         (reset! wasm-instance-promise* nil))
+                       ready?))
+                    (p/merr
+                     (fn [cause]
+                       (js/console.error cause)
+                       (when (identical? @wasm-instance-promise* @work)
+                         (reset! wasm-instance-promise* nil))
+                       (p/resolved false))))]
+      (reset! work p)
+      (reset! wasm-instance-promise* p)
+      p)))
+
+(defn drop-wasm-module
+  "Drops the live Emscripten instance so WebAssembly.Memory can be collected.
+   Keeps the downloaded factory for the next `ensure-wasm-module`.
+
+   Only clears our `internal-module` ref. Mutating HEAP*/`wasmMemory` on the
+   old object races with Emscripten callbacks and aborts the tab."
+  []
+  (swap! wasm-instance-generation inc)
+  (reset! wasm-instance-promise* nil)
+  (set! wasm/internal-module #js {})
+  nil)
+
+(defn init-wasm-module
+  "Legacy helper: instantiate from a dynamic-import ES module object."
+  [es-module]
+  (let [factory (unchecked-get es-module "default")
+        href    (cf/resolve-href "js/render-wasm.wasm")]
+    (factory #js {:locateFile (constantly href)})))
+
+(def module
+  "Deref yields a promise of instance readiness (true/false). Re-instantiates
+   after `drop-wasm-module` / hard `clear-canvas`."
+  (reify
+    IDeref
+    (-deref [_]
+      (ensure-wasm-module))))
 
 (defn preload-module!
-  "Starts downloading + compiling the WASM engine now instead of on first
-   viewport mount. Idempotent: the `delay` caches its in-flight promise."
+  "Starts downloading the WASM JS factory now. Does not allocate Memory;
+   the instance is created on first viewport/export use."
   []
-  @module)
+  (get-wasm-factory))
 
 
