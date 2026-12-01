@@ -191,6 +191,7 @@
                          :build (fn [_] (throw (js/Error. "planning must not construct a scene")))})
   (doseq [id [:feature-plan-fixture/second :feature-plan-fixture/first]]
     (decl/register-case! {:id id :scene :feature-plan-fixture :ns "feature-comparison-test"
+                          :description "Defines a case for feature comparison planning."
                           :params {:count 17} :view {:scale 2 :x 10 :y -5} :context :reuse
                           :preparation {:reset :outside-timing :data [1 2]}
                           :run! (fn [_] (throw (js/Error. "planning must not run an operation")))}))

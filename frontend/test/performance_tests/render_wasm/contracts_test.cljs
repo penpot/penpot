@@ -29,7 +29,8 @@
   params)
 
 (decl/defcase :contracts-scene/case
-  {:params {}
+  {:description "Records one context transition."
+   :params {}
    :view {:scale 1 :x 0 :y 0}
    :context :fresh}
   [ctx]
@@ -60,6 +61,7 @@
   (decl/register-case! {:id (keyword (name scene-id) "case")
                         :scene scene-id
                         :ns "contracts-test"
+                        :description "Defines a case with synthetic parameters."
                         :params case-params
                         :view {:scale 1 :x 0 :y 0}
                         :context :fresh})
@@ -99,6 +101,7 @@
     (fn []
       (let [preparation {:render :none :settle-ms 25}
             registered  (decl/registered-case :contracts-prepared/case)]
+        (decl/unregister-case! (:id registered))
         (decl/register-case! (assoc registered
                                     :preparation (assoc preparation :callback identity)
                                     :reset identity))
@@ -108,6 +111,7 @@
           (t/is (= collected decoded))
           (t/is (= preparation (:preparation (first decoded))))
           (t/is (= (first decoded) (decl/check-collected-case (first decoded)))))
+        (decl/unregister-case! (:id registered))
         (decl/register-case! (assoc registered :preparation {:asset {:loader identity}}))
         (t/is (= ::cases/invalid-case
                  (:type (failure-data #(cases/collect-cases {:master-seed 42 :filter "contracts-prepared/"})))))))))
@@ -224,63 +228,72 @@
                (:type (failure-data #(decl/check-collected-case bad))))
             (pr-str bad)))))
 
-(t/deftest duplicate-scene-id-from-another-namespace-is-rejected
-  (t/is (= ::decl/duplicate-scene
-           (:type (failure-data
-                   #(decl/register-scene! {:id :rects
-                                           :ns "another-namespace"
-                                           :description "x"
-                                           :params-schema [:map]
-                                           :build (fn [params] params)}))))))
-
-(t/deftest scene-replacement-preserves-order-and-unregister-removes
-  (let [ids        [:contracts-first :contracts-middle :contracts-last]
-        scene      {:ns "contracts-test" :description "first"
-                    :params-schema [:map] :build identity}
-        get-scenes #(filterv (comp (set ids) :id) (decl/scenes))]
+(t/deftest duplicate-scene-id-from-another-namespace-fails-collection
+  (let [scene {:id :contracts-duplicate-scene
+               :description "A scene with no cases"
+               :params-schema [:map {:closed true}]
+               :build identity}]
     (try
-      (doseq [id ids]
-        (decl/register-scene! (assoc scene :id id)))
-      (decl/register-scene! (assoc scene :id :contracts-middle :description "second"))
-      (t/is (= ids (mapv :id (get-scenes))))
-      (t/is (= ["first" "second" "first"] (mapv :description (get-scenes))))
-      (decl/unregister-scene! :contracts-middle)
-      (t/is (= [:contracts-first :contracts-last] (mapv :id (get-scenes))))
-      (t/is (nil? (decl/registered-scene :contracts-middle)))
+      (decl/register-scene! (assoc scene :ns "first-scene-namespace"))
+      (decl/register-scene! (assoc scene :ns "second-scene-namespace"))
+      (let [data (failure-data #(cases/collect-catalog {:master-seed 42}))]
+        (t/is (= ::decl/duplicate-scene (:type data)))
+        (t/is (= ["first-scene-namespace" "second-scene-namespace"] (:locations data))))
       (finally
-        (doseq [id ids]
-          (decl/unregister-scene! id))))))
+        (decl/unregister-scene! :contracts-duplicate-scene)))))
 
-(t/deftest duplicate-case-id-from-another-namespace-is-rejected
+(t/deftest duplicate-case-id-from-the-same-namespace-fails-collection
   (try
-    (decl/register-scene! {:id :contracts-dup
-                           :ns "contracts-test"
-                           :description "x"
-                           :params-schema [:map]
-                           :build (fn [params] params)})
-    (decl/register-case! {:id :contracts-dup/case
-                          :scene :contracts-dup
-                          :ns "contracts-test"
-                          :params {}
-                          :view {:scale 1 :x 0 :y 0}
-                          :context :fresh})
-    (t/is (= ::decl/duplicate-case
-             (:type (failure-data
-                     #(decl/register-case! {:id :contracts-dup/case
-                                            :scene :contracts-dup
-                                            :ns "another-namespace"
-                                            :params {}
-                                            :view {:scale 1 :x 0 :y 0}
-                                            :context :fresh})))))
+    (decl/defscene :contracts-duplicate
+      {:description "One scene with repeated case declarations"
+       :params-schema [:map {:closed true}]}
+      [params]
+      params)
+    (let [opts {:description "Exercises a duplicate declaration."
+                :params {} :view {:scale 1 :x 0 :y 0} :context :fresh}]
+      (decl/defcase :contracts-duplicate/case opts)
+      (decl/defcase :contracts-duplicate/case opts))
+    (let [data (failure-data #(cases/collect-cases {:master-seed 42 :filter "rects"}))]
+      (t/is (= ::decl/duplicate-case (:type data)))
+      (t/is (= :contracts-duplicate/case (:id data)))
+      (t/is (= 2 (count (set (:locations data)))))
+      (t/is (every? #(re-find #"contracts_test\.cljs:[0-9]+:[0-9]+$" %) (:locations data))))
     (finally
-      (decl/unregister-case! :contracts-dup/case)
-      (decl/unregister-scene! :contracts-dup))))
+      (decl/unregister-case! :contracts-duplicate/case)
+      (decl/unregister-scene! :contracts-duplicate))))
+
+(t/deftest invalid-case-description-fails-collection
+  (with-synthetic-scene :contracts-description {:count 1}
+    (fn []
+      (let [id         :contracts-description/case
+            registered (decl/registered-case id)]
+        (doseq [description [nil "  "]]
+          (decl/unregister-case! id)
+          (decl/register-case! (cond-> (dissoc registered :description)
+                                 description (assoc :description description)))
+          (let [data (failure-data #(cases/collect-catalog {:master-seed 42}))]
+            (t/is (= id (:id data)))
+            (t/is (some? (:description (sm/simplify (::sm/explain data)))))))))))
+
+(t/deftest listing-includes-scenes-without-cases
+  (try
+    (decl/defscene :contracts-empty-scene
+      {:description "An empty scene"
+       :params-schema [:map {:closed true}]}
+      [params]
+      params)
+    (let [scenes (cases/collect-catalog {:master-seed 42})]
+      (t/is (= {:id :contracts-empty-scene :description "An empty scene" :cases []}
+               (some #(when (= :contracts-empty-scene (:id %)) %) scenes))))
+    (finally
+      (decl/unregister-scene! :contracts-empty-scene))))
 
 (t/deftest unknown-scene-reference-is-rejected
   (try
     (decl/register-case! {:id :contracts-missing/case
                           :scene :contracts-missing
                           :ns "contracts-test"
+                          :description "Exercises case validation."
                           :params {}
                           :view {:scale 1 :x 0 :y 0}
                           :context :fresh})
@@ -301,6 +314,7 @@
     (decl/register-case! {:id :contracts-other/case
                           :scene :rects
                           :ns "contracts-test"
+                          :description "Exercises case validation."
                           :params {}
                           :view {:scale 1 :x 0 :y 0}
                           :context :fresh})
@@ -365,6 +379,7 @@
     (decl/register-case! {:id :contracts-incomplete/case
                           :scene :contracts-incomplete
                           :ns "contracts-test"
+                          :description "Exercises case validation."
                           :params {}
                           :context :fresh})
     (t/is (= ::cases/invalid-case
@@ -378,27 +393,6 @@
   (let [point (->Point 1 2)]
     (t/is (false? (decl/transit-round-trips? point)))
     (t/is (false? (decl/transit-round-trips? {:point point})))))
-
-(t/deftest case-replacement-preserves-order-and-unregister-removes
-  (let [ids        [:contracts-replacecase/first :contracts-replacecase/middle :contracts-replacecase/last]
-        bench-case {:scene :contracts-replacecase :ns "contracts-test"
-                    :params {} :view {:scale 1 :x 0 :y 0} :context :fresh}
-        get-cases  #(filterv (comp (set ids) :id) (decl/cases))]
-    (try
-      (decl/register-scene! {:id :contracts-replacecase :ns "contracts-test"
-                             :description "x" :params-schema [:map] :build identity})
-      (doseq [id ids]
-        (decl/register-case! (assoc bench-case :id id)))
-      (decl/register-case! (assoc bench-case :id :contracts-replacecase/middle :view {:scale 2 :x 0 :y 0}))
-      (t/is (= ids (mapv :id (get-cases))))
-      (t/is (= [1 2 1] (mapv #(get-in % [:view :scale]) (get-cases))))
-      (decl/unregister-case! :contracts-replacecase/middle)
-      (t/is (= [:contracts-replacecase/first :contracts-replacecase/last] (mapv :id (get-cases))))
-      (t/is (nil? (decl/registered-case :contracts-replacecase/middle)))
-      (finally
-        (doseq [id ids]
-          (decl/unregister-case! id))
-        (decl/unregister-scene! :contracts-replacecase)))))
 
 (t/deftest invalid-master-seed-is-rejected
   (doseq [seed [-1 4294967296 "42" nil 0.5 js/NaN js/Infinity js/-Infinity]]

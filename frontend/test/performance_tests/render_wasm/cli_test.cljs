@@ -73,7 +73,7 @@
       (t/is (= expected (cli/parse-resolve argv))))))
 
 (t/deftest console-flags-compose-with-every-command
-  (doseq [argv [["build"] ["run"] ["ab" "--features" "cache" "--dry-run"]
+  (doseq [argv [["list"] ["build"] ["run"] ["ab" "--features" "cache" "--dry-run"]
                 ["compare" "base" "candidate"] ["merge" "base" "extra"]
                 ["purge" "runs"] ["--help"]]
           [flags console] [[["-q" "--no-color"] {:level :warn :color :never}
@@ -241,7 +241,7 @@
     (t/is (str/includes? (ex-message (ex-cause error)) "--confirm"))))
 
 (t/deftest help-skips-required-command-arguments-and-keeps-syntax-checks
-  (doseq [command ["build" "run" "ab" "compare" "merge" "purge"]]
+  (doseq [command ["list" "build" "run" "ab" "compare" "merge" "purge"]]
     (t/is (= (resolved "help" {:topic command})
              (cli/parse-resolve [command "--help"]))))
   (t/is (= (assoc (resolved "help" {:topic "compare"})
@@ -269,7 +269,7 @@
       (t/is (str/includes? text (str "Usage: runner " topic)))
       (t/is (= (into #{"--help" "--quiet" "--verbose" "--[no-]color"} flags)
                (set (re-seq #"--(?:\[no-\])?[a-z][a-z-]*" text))))))
-  (t/is (= ["build" "run" "ab" "compare" "merge" "purge"]
+  (t/is (= ["list" "build" "run" "ab" "compare" "merge" "purge"]
            (mapv second (re-seq #"(?m)^  runner ([a-z]+)" (cli/get-help nil)))))
   (doseq [[topic pattern] [["build" #"--build-timeout-ms MS\s+300000"]
                            ["run" #"--warmups N\s+3"]

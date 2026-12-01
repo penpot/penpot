@@ -84,18 +84,22 @@
           (mod/resize* frame 24 sx sy anchor))
         render/to-full)))
 
-(decl/defcase :flex/resize-row (case-opts :row)
+(decl/defcase :flex/resize-row
+  (assoc (case-opts :row) :description "Widens a row with one item that fills the extra space.")
   [rtx]
   (resize-once rtx 1.5 1))
 
-(decl/defcase :flex/resize-row-round-trip (case-opts :row)
+(decl/defcase :flex/resize-row-round-trip
+  (assoc (case-opts :row) :description "Expands, contracts, then expands the row over more steps.")
   [rtx]
   (resize-round-trip rtx 1.5 1))
 
-(decl/defcase :flex/resize-column (case-opts :column)
+(decl/defcase :flex/resize-column
+  (assoc (case-opts :column) :description "Makes a column taller with one item that fills the extra space.")
   [rtx]
   (resize-once rtx 1 1.5))
 
-(decl/defcase :flex/resize-column-round-trip (case-opts :column)
+(decl/defcase :flex/resize-column-round-trip
+  (assoc (case-opts :column) :description "Expands, contracts, then expands the column over more steps.")
   [rtx]
   (resize-round-trip rtx 1 1.5))
