@@ -64,8 +64,12 @@
         length     (aget heapu32 offset)
         start      (inc offset)
         end        (+ start (* length MODIFIER-U32-SIZE))]
-    (mapv (partial get-modifier-entry heapu32 heapf32)
-          (range start end MODIFIER-U32-SIZE))))
+    (loop [result (transient [])
+           offset start]
+      (if (< offset end)
+        (recur (conj! result (get-modifier-entry heapu32 heapf32 offset))
+               (+ offset MODIFIER-U32-SIZE))
+        (persistent! result)))))
 
 (defn propagate-modifiers
   "Propagates geometry transforms through the shape tree.
