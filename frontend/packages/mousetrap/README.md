@@ -4,6 +4,8 @@ Vendored keyboard-shortcut library (based on Mousetrap 1.6.5), migrated
 from `code`/`keyCode` to `event.key` with lowercase canonical tokens so
 shortcuts behave the same across keyboard layouts.
 
+Keyboard events can target non-HTML objects such as `document`; targets without editable-element properties do not block shortcuts. An empty composed path leaves the original target in place.
+
 ## Tests
 
 Unit suite with the Node standard runner, no browser and no extra

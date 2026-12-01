@@ -436,7 +436,7 @@
 
                 :else
                 (let [id (obj/get self "$id")]
-                  (st/emit! (dwsh/update-shapes [id] #(assoc % :hidden value))))))}
+                  (st/emit! (dwsh/update-shape-flags [id] {:hidden value})))))}
 
            :visible
            {:this true
@@ -455,7 +455,7 @@
 
                 :else
                 (let [id (obj/get self "$id")]
-                  (st/emit! (dwsh/update-shapes [id] #(assoc % :hidden (not value)))))))}
+                  (st/emit! (dwsh/update-shape-flags [id] {:hidden (not value)})))))}
 
            :proportionLock
            {:this true
@@ -1636,7 +1636,9 @@
 
            :resetOverrides
            (fn []
-             (let [shape (u/locate-shape file-id page-id id)]
+             (let [shape     (u/locate-shape file-id page-id id)
+                   component (when (ctk/instance-head? shape)
+                               (u/locate-library-component (:component-file shape) (:component-id shape)))]
                (cond
                  (not (r/check-permission plugin-id "content:write"))
                  (u/not-valid plugin-id :resetOverrides "Plugin doesn't have 'content:write' permission")
@@ -1646,6 +1648,12 @@
 
                  (not (ctk/in-component-copy? shape))
                  (u/not-valid plugin-id :resetOverrides "The shape is not a component copy instance")
+
+                 (not (ctk/instance-head? shape))
+                 (u/not-valid plugin-id :resetOverrides "The shape is not a component copy head")
+
+                 (or (nil? component) (:deleted component))
+                 (u/not-valid plugin-id :resetOverrides "The main component does not exist or is deleted")
 
                  :else
                  (st/emit! (dwl/reset-component id)))))
@@ -2075,7 +2083,7 @@
                        (u/not-valid plugin-id :horizontalSizing "Cannot modify a page that is not currently active")
 
                        :else
-                       (st/emit! (dwsl/update-layout #{id} {:layout-item-h-sizing value})))))}
+                       (st/emit! (dwsl/update-layout-child #{id} {:layout-item-h-sizing value})))))}
 
                 {:name "verticalSizing"
                  :get #(-> % u/proxy->shape :layout-item-v-sizing (d/nilv :fix) d/name)
@@ -2094,7 +2102,7 @@
                        (u/not-valid plugin-id :verticalSizing "Cannot modify a page that is not currently active")
 
                        :else
-                       (st/emit! (dwsl/update-layout #{id} {:layout-item-v-sizing value})))))}
+                       (st/emit! (dwsl/update-layout-child #{id} {:layout-item-v-sizing value})))))}
 
                 {:name "variants"
                  :enumerable false

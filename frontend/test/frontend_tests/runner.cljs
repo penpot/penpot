@@ -41,8 +41,10 @@
    [frontend-tests.data.workspace-colors-test]
    [frontend-tests.data.workspace-comments-test]
    [frontend-tests.data.workspace-context-menu-test]
+   [frontend-tests.data.workspace-fit-content-test]
    [frontend-tests.data.workspace-focus-test]
    [frontend-tests.data.workspace-heal-undo-test]
+   [frontend-tests.data.workspace-hug-parents-test]
    [frontend-tests.data.workspace-interactions-test]
    [frontend-tests.data.workspace-layout-other-page-test]
    [frontend-tests.data.workspace-libraries-link-test]
@@ -183,6 +185,7 @@
    [frontend-tests.ui.dashboard-import-linking-test]
    [frontend-tests.ui.drawarea-test]
    [frontend-tests.ui.ds-controls-numeric-input-test]
+   [frontend-tests.ui.editable-select-test]
    [frontend-tests.ui.error-boundary-test]
    [frontend-tests.ui.export-preview-test]
    [frontend-tests.ui.file-restored-modal-test]
@@ -196,6 +199,7 @@
    [frontend-tests.ui.mcp-authorize-test]
    [frontend-tests.ui.measurements-test]
    [frontend-tests.ui.measures-menu-props-test]
+   [frontend-tests.ui.options-path-editing-test]
    [frontend-tests.ui.organization-team-switch-test]
    [frontend-tests.ui.routes-test]
    [frontend-tests.ui.settings-password-schema-test]
@@ -291,8 +295,10 @@
    'frontend-tests.data.workspace-colors-test
    'frontend-tests.data.workspace-comments-test
    'frontend-tests.data.workspace-context-menu-test
+   'frontend-tests.data.workspace-fit-content-test
    'frontend-tests.data.workspace-focus-test
    'frontend-tests.data.workspace-heal-undo-test
+   'frontend-tests.data.workspace-hug-parents-test
    'frontend-tests.data.workspace-interactions-test
    'frontend-tests.data.workspace-layout-other-page-test
    'frontend-tests.data.workspace-libraries-link-test
@@ -431,6 +437,7 @@
    'frontend-tests.ui.dashboard-import-linking-test
    'frontend-tests.ui.drawarea-test
    'frontend-tests.ui.ds-controls-numeric-input-test
+   'frontend-tests.ui.editable-select-test
    'frontend-tests.ui.error-boundary-test
    'frontend-tests.ui.export-preview-test
    'frontend-tests.ui.file-restored-modal-test
@@ -443,6 +450,7 @@
    'frontend-tests.ui.layout-container-multiple-test
    'frontend-tests.ui.measurements-test
    'frontend-tests.ui.measures-menu-props-test
+   'frontend-tests.ui.options-path-editing-test
    'frontend-tests.ui.organization-team-switch-test
    'frontend-tests.ui.mcp-authorize-test
    'frontend-tests.ui.routes-test
