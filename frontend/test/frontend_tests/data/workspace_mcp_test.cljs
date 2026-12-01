@@ -271,6 +271,18 @@
   (let [state {:mcp {:connection-requested false :connection-status "disconnected"}}]
     (t/is (= state (ptk/update (mcp/update-mcp-connection-status "connected") state)))))
 
+(t/deftest test-mcp-manifest-versioned-by-build
+  (let [old-manifest (#'mcp/get-mcp-manifest "https://example.test/penpot/" "2.19.5-build")
+        new-manifest (#'mcp/get-mcp-manifest "https://example.test/penpot/" "2.20.0-build")]
+    (t/is (= "https://example.test/penpot/plugins/mcp/" (:host new-manifest)))
+    (t/is (= "https://example.test/penpot/plugins/mcp/manifest.json?version=2.20.0-build" (:url new-manifest)))
+    (t/is (= "plugin.js?version=2.19.5-build" (:code old-manifest)))
+    (t/is (= "plugin.js?version=2.20.0-build" (:code new-manifest)))))
+
+(t/deftest test-mcp-manifest-encodes-build-tag
+  (let [manifest (#'mcp/get-mcp-manifest "https://example.test/" "build&other=1")]
+    (t/is (= "plugin.js?version=build%26other%3D1" (:code manifest)))))
+
 (t/deftest test-plugin-callbacks-stop-with-app-session
   (doseq [stop-event [:app.main.data.auth/logged-out
                       :app.main.data.workspace.mcp/init]]

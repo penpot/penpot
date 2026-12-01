@@ -2378,7 +2378,7 @@
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
 
-(defmethod migrate-data "0037-fix-shape-svg-attrs-and-defs"
+(defmethod migrate-data "0037-fix-shape-svg-attrs-and-defs-v2"
   ;; Stored svg attribute keys are kebab-case (issue #11947): the v3 reader
   ;; already outputs kebab and birth normalizes any outside spelling, so
   ;; export/import converges to the same state. Old birth and the cleaner
@@ -2400,6 +2400,12 @@
   ;; becomes a matrix, because the svg defs renderer multiplies it as one.
   ;; Non-lowercase XML ids stay lossy: the reader lowercases them before
   ;; anything runs.
+  ;; v2 replaces "0037-fix-shape-svg-attrs-and-defs" (withdrawn): that
+  ;; version kept svg nodes the closed schema rejects, such as an uploaded
+  ;; svg root stored as a def with its upload keys, and those files failed
+  ;; to open in 2.20.0. `normalize-shape` now repairs or drops them; files
+  ;; that recorded the old id run this one again, which is safe since
+  ;; normalized shapes pass through unchanged.
   [data _]
   (some-> cfeat/*new* (swap! conj "fdata/shape-data-type"))
   (letfn [(migrate-container [container]
@@ -2608,7 +2614,7 @@
          "0034-fix-path-content-offset"
          "0035-fix-dangling-children"
          "0036-clear-nil-keys-in-objects"
-         "0037-fix-shape-svg-attrs-and-defs"
+         "0037-fix-shape-svg-attrs-and-defs-v2"
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
          "0040-repair-collapsed-layout-children"]))

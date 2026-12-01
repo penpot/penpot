@@ -42,6 +42,14 @@
    :permissions
    preg/mcp-permissions})
 
+(defn- get-mcp-manifest
+  [public-uri build-tag]
+  (let [host (u/join public-uri "plugins/mcp/")]
+    (assoc default-manifest
+           :code (u/append-query-param "plugin.js" "version" build-tag)
+           :url (u/append-query-param (str (u/join host "manifest.json")) "version" build-tag)
+           :host (str host))))
+
 (defonce interval-sub
   (atom nil))
 
@@ -203,9 +211,7 @@
   (ptk/reify ::init-mcp-plugin
     ptk/EffectEvent
     (effect [_ _ stream]
-      (let [manifest  (-> default-manifest
-                          (assoc :url (str (u/join cf/public-uri "plugins/mcp/manifest.json")))
-                          (assoc :host (str (u/join cf/public-uri "plugins/mcp/"))))
+      (let [manifest  (get-mcp-manifest cf/public-uri cf/compiled-version-tag)
 
             stopper-s (rx/merge
                        (rx/filter (ptk/type? ::auth/logged-out) stream)

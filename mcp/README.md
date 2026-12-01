@@ -256,6 +256,8 @@ Choose a session for your agent:
 For integrated remote MCP connection controls and session behavior, see the
 [Help Center guide](../docs/mcp/index.md#working-with-multiple-files).
 
+The integrated plugin adds the frontend build tag to the `plugin.js` request to keep cached plugin code from another build separate. A CDN must include the query string in its cache key. The iframe and its `index.js` are not versioned by this mechanism. The tag does not select an origin build: during a mixed-version rollout an instance can still serve its own assets for another build's URL. Open tabs keep their existing code until reloaded.
+
 ## Repository Structure
 
 This repository is a monorepo containing four main components:

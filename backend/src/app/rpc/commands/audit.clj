@@ -134,7 +134,8 @@
 
     ;; Look for error reports and save them on internal reports table
     (when-let [events (->> events
-                           (sequence (filter exception-event?))
+                           (filter exception-event?)
+                           (mapv #(assoc % :id (uuid/next)))
                            (not-empty))]
       (run! (partial loggers.db/emit cfg) events)
       (run! (partial loggers.mm/emit cfg) events))
