@@ -9,7 +9,8 @@
   (:require
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
-   [benches.render-wasm.runtime.camera :as camera]))
+   [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.render :as render]))
 
 (def ^:const ^:private default-params
   {:width 1920 :height 1080})
@@ -44,7 +45,7 @@
 (decl/defcase :masks/load
   {:params default-params :view base-view :context :fresh :preparation {:render :none}}
   [rtx]
-  (camera/load* rtx))
+  (render/to-full* rtx))
 
 (decl/defcase :masks/pan
   {:params default-params :view base-view :context :reuse

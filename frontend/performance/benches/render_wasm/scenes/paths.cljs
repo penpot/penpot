@@ -12,7 +12,8 @@
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
    [benches.render-wasm.random :refer [rng-int]]
-   [benches.render-wasm.runtime.camera :as camera]))
+   [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.render :as render]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Config
@@ -63,7 +64,7 @@
 (decl/defcase :paths/load
   {:params default-params :view base-view :context :fresh :preparation {:render :none}}
   [rtx]
-  (camera/load* rtx))
+  (render/to-full* rtx))
 
 (decl/defcase :paths/pan
   {:params default-params :view base-view :context :reuse

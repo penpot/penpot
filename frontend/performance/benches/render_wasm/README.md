@@ -53,8 +53,9 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
   executable body. A case is the unit that is measured.
 - **Case body**: the function declared by `defcase` that performs a case's work
   during one attempt. It receives a command context with the case data, scene
-  snapshot, current view, and hooks. It can call `render-sync`, `load`, `pan`,
-  `zoom`, or `restore` and their measured variants.
+  snapshot, current view, and hooks. It can call `render/to-full`,
+  `camera/render-sync`, `camera/pan`, `camera/zoom`, or `camera/restore` and
+  their measured variants.
 - **View**: the camera's zoom `:scale` and offsets `:x` and `:y`.
   Optional `:viewport` settings give the canvas width, height, and device pixel
   ratio, the number of drawing-buffer pixels per CSS pixel along each dimension.
@@ -479,7 +480,7 @@ shape.
 The current catalogue has 14 cases: load, pan, and zoom for each scene, plus
 `rects/blocking-full` and `rects/mixed-pans`. Every load case is cold, with
 `:context :fresh` and `:preparation {:render :none}`, and its body calls
-`camera/load*`. The pan and zoom cases for each scene reuse one prepared context
+`render/to-full*`. The pan and zoom cases for each scene reuse one prepared context
 and keep their declared offsets, steps, factor, and settling time; their reset
 calls the bare `camera/restore` to return to the case view without recording an
 event. `rects/blocking-full` is another fresh cold case and calls
@@ -522,20 +523,19 @@ a Promise of the next context.
 | Command | Work | Recorded metric types |
 | --- | --- | --- |
 | `render-sync` | Runs the blocking renderer path once. | `:command/elapsed` |
-| `load` | Waits for an animation frame, then renders until `Full`. | `:command/elapsed`, `:renderer/call-elapsed`, `:renderer/prepared-scene-to-full` |
+| `render/to-full` | Waits for an animation frame, then renders until `Full`. | `:command/elapsed`, `:renderer/call-elapsed` |
 | `pan` | Moves by `:dx` and `:dy` through `:steps` cached previews, waits `:settle-ms`, ends the interaction, and renders until `Full`. | `:command/elapsed`, `:renderer/cache-call-elapsed`, `:renderer/call-elapsed`, `:camera/finalization-to-full` |
 | `zoom` | Multiplies scale by `:factor` with the same camera session. | The same types as `pan`. |
 | `restore` | Applies a view and renders immediately with `SyncTiles` until `Full`. | `:command/elapsed`, `:renderer/call-elapsed` |
 
 Bare commands update the context but record no event. A measured command records
-one event. `load`, `pan`, `zoom`, and `restore` carry the final renderer return
-captured by the protocol into `:end-ms`; their command elapsed ends at that
-endpoint, not at a later Promise callback. `:renderer/call-elapsed` holds one
-duration per renderer call in the final drain, in call order. `pan` and `zoom`
+one event. `render/to-full`, `pan`, `zoom`, and `restore` carry the final
+renderer return into `:end-ms`. Command timing ends at that return.
+`:renderer/call-elapsed` holds one duration per renderer call in the final
+drain, in call order. `pan` and `zoom`
 also record one `:renderer/cache-call-elapsed` value per cached preview and a
-single `:camera/finalization-to-full` value. `load` adds
-`:renderer/prepared-scene-to-full`, the drain's `:full-ms`. `render-sync` is
-synchronous and records only its command elapsed.
+single `:camera/finalization-to-full` value. `render/to-full*` also keeps the
+drain's `:full-ms` in its trace. `render-sync` records only its command elapsed.
 
 `restore` requires the target view's resolved viewport to equal the current
 context's resolved viewport. A different width, height, or device pixel ratio
@@ -607,20 +607,13 @@ The command supplies `:command/elapsed`, its body duration in milliseconds.
 `:metrics` supplies additional quantities. Command events preserve zero,
 negative, `NaN`, and infinite numeric values as raw measurements.
 
-Camera completion illustrates the callback interface. The current helpers copy
-the protocol's captured endpoint and renderer call durations into the completion
-map:
+Camera completion uses `render/drain-evidence` to include the protocol's
+captured endpoint and renderer call durations in the completion map:
 
 ```clojure
-(defn- render-evidence
-  [evidence]
-  {:end-ms (:end-ms evidence)
-   :metrics {:renderer/call-elapsed (mapv :duration-ms (:slices evidence))}
-   :trace evidence})
-
 (defn- camera-evidence
   [evidence]
-  (-> (render-evidence evidence)
+  (-> (render/drain-evidence evidence)
       (assoc-in [:metrics :renderer/cache-call-elapsed]
                 (mapv :duration-ms (:cached-slices evidence)))
       (assoc-in [:metrics :camera/finalization-to-full]
@@ -857,10 +850,9 @@ Both drains and camera sessions return `end-ms`, the clock reading immediately
 after the final renderer call returns `Full`. Completion durations end at that
 reading. Promise callbacks can run later as the browser schedules queued work.
 
-A `load` or `restore` command uses the final drain trace directly. `load` also
-records `:renderer/prepared-scene-to-full` from `:full-ms`. `restore` starts its
-drain immediately with `SyncTiles` and records the same per-call durations as the
-final drain.
+Both `render/to-full*` and `camera/restore*` record the final drain trace and
+its per-call durations. `camera/restore` starts its drain immediately with
+`SyncTiles`.
 
 Measured command events keep each metric's raw values in a vector. Repeated
 commands produce separate events, including when they name the same metric.
