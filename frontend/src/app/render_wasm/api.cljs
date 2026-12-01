@@ -20,6 +20,7 @@
    [app.common.render-wasm.api.modifiers :as modifiers]
    [app.common.render-wasm.api.props :as props]
    [app.common.render-wasm.api.select :as wselect]
+   [app.common.render-wasm.api.text :as text-api]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.mem :as mem]
    [app.common.render-wasm.mem.heap32 :as mem.h32]
@@ -327,7 +328,7 @@
 
 ;; forward declare helpers so render can call them
 (declare request-render)
-(declare set-shape-vertical-align fonts-from-text-content)
+(declare fonts-from-text-content)
 (declare reload-renderer!)
 (declare request-render-preserving-target)
 (declare render-pending?)
@@ -724,17 +725,6 @@
                   (aget buffer 3))]
       (= result 1))))
 
-(defn- write-text-content!
-  "Push every paragraph of `content` to the current WASM text shape."
-  [content]
-  (let [paragraph-set (first (get content :children))
-        paragraphs    (get paragraph-set :children)]
-    (doseq [paragraph paragraphs
-            :let [spans (get paragraph :children)]
-            :when (seq spans)]
-      (let [text (apply str (map :text spans))]
-        (t/write-shape-text spans paragraph text)))))
-
 (defn- text-content-fonts
   "Content fonts and fallback faces (emoji, Noto, ...) of a text content."
   [content]
@@ -752,12 +742,12 @@
   ;; `reloading?` still blocks external app callers. Geometry shapes already
   ;; use `live?` via `set-shape-base-props`; text must match that path.
   (when (wasm/live?)
-    (h/call wasm/internal-module "_clear_shape_text")
+    (text-api/clear)
 
-    (set-shape-vertical-align (get content :vertical-align))
+    (text-api/set-vertical-align (get content :vertical-align))
 
     (let [result (f/store-fonts (concat fonts fallback-fonts))]
-      (write-text-content! content)
+      (t/write-content content)
       (f/load-fallback-fonts-for-editor! fallback-fonts)
       (h/call wasm/internal-module "_update_shape_text_layout")
       result)))
@@ -1086,10 +1076,6 @@
   ;; These values correspond to skia::BlendMode representation
   ;; https://rust-skia.github.io/doc/skia_safe/enum.BlendMode.html
   (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode)))
-
-(defn set-shape-vertical-align
-  [vertical-align]
-  (h/call wasm/internal-module "_set_shape_vertical_align" (sr/translate-vertical-align vertical-align)))
 
 (defn set-shape-opacity
   [opacity]
@@ -1637,7 +1623,7 @@
   "Synchronously update text layouts for all shapes and send rect updates
    to the worker index."
   [text-ids]
-  (run! f/update-text-layout text-ids))
+  (run! text-api/update-layout-for text-ids))
 
 (defn- force-update-text-layouts
   "Like update-text-layouts but forces a relayout. Use after pending fonts
