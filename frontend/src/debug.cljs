@@ -43,6 +43,7 @@
    [app.main.errors :as errors]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.render-wasm.api :as wasm.api]
    [app.util.debug :as dbg]
    [app.util.dom :as dom]
    [app.util.http :as http]
@@ -113,6 +114,13 @@
     (if (dbg/enabled? option)
       (disable! option)
       (enable! option))))
+
+(defn ^:export wasm-page-pools-debug
+  "TEMP: dump WASM page-pool memory budget snapshot to the console/return value."
+  []
+  (let [snap (wasm.api/get-page-pool-memory-debug)]
+    (js/console.log "wasm-page-pools" (clj->js snap :keyword-fn name))
+    snap))
 
 (defn ^:export debug-all
   []

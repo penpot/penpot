@@ -104,6 +104,9 @@
     ;; Show viewbox.
     :wasm-viewbox
 
+    ;; TEMP: overlay with WASM page-pool memory budget / retained pages.
+    :wasm-page-pools
+
     ;; Makes the GL context to fail on initialization.
     :wasm-gl-context-init-error
 

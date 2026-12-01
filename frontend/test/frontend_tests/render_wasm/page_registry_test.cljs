@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns frontend-tests.render-wasm.page-registry-test
-  "Geometry registry used to keep all visited pages in the WASM pool."
+  "Geometry registry and memory-budget helpers for WASM page pools."
   (:require
    [app.common.uuid :as uuid]
    [app.render-wasm.api :as wasm.api]
@@ -99,3 +99,51 @@
   (t/is (false? @wasm.api/file-geometry-ready?))
   (#'wasm.api/mark-file-geometry-ready)
   (t/is (true? @wasm.api/file-geometry-ready?)))
+
+(t/deftest memory-over-budget-uses-wasm-and-js-signals
+  (t/is (false? (#'wasm.api/memory-over-budget? nil nil (* 1024 1024 1024))))
+  (t/is (true? (#'wasm.api/memory-over-budget?
+                (* 0.8 1024 1024 1024)
+                nil
+                (* 1024 1024 1024))))
+  (t/is (true? (#'wasm.api/memory-over-budget?
+                nil
+                {:used 900 :limit 1000}
+                (* 1024 1024 1024))))
+  (t/is (false? (#'wasm.api/memory-over-budget?
+                 (* 0.2 1024 1024 1024)
+                 {:used 100 :limit 1000}
+                 (* 1024 1024 1024)))))
+
+(t/deftest device-memory-budget-scales-with-navigator
+  (t/is (= (* 1024 1024 1024)
+           (#'wasm.api/get-device-memory-budget-bytes nil (* 1024 1024 1024))))
+  (t/is (= (long (* 8 1024 1024 1024 0.35))
+           (#'wasm.api/get-device-memory-budget-bytes 8 (* 1024 1024 1024)))))
+
+(t/deftest lru-eviction-candidates-skip-active
+  (let [a (random-uuid)
+        b (random-uuid)
+        c (random-uuid)]
+    (t/is (= [a c]
+             (#'wasm.api/get-lru-eviction-candidates [a b c] b)))
+    (t/is (= [a]
+             (#'wasm.api/get-lru-eviction-candidates [a b c] b c)))))
+
+(t/deftest page-pool-memory-debug-tracks-evictions
+  (let [page-a (random-uuid)
+        page-b (random-uuid)
+        frame  (random-uuid)
+        objects {uuid/zero {:id uuid/zero :shapes [frame]}
+                 frame {:id frame :type :frame}}]
+    (clear!)
+    (register! page-a objects)
+    (register! page-b objects)
+    (#'wasm.api/activate-page page-a)
+    (t/is (true? (#'wasm.api/drop-page-pool page-b :budget)))
+    (let [snap (wasm.api/get-page-pool-memory-debug)]
+      (t/is (= page-a (:active-page-id snap)))
+      (t/is (false? (contains? (:pages snap) page-b)))
+      (t/is (= page-b (:page-id (last (:evictions snap)))))
+      (t/is (= :budget (:reason (last (:evictions snap))))))
+    (clear!)))

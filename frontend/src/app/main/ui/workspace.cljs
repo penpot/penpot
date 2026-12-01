@@ -30,6 +30,7 @@
    [app.main.ui.workspace.file-restored-modal]
    [app.main.ui.workspace.libraries]
    [app.main.ui.workspace.nudge]
+   [app.main.ui.workspace.page-pools-debug :refer [page-pools-debug-overlay*]]
    [app.main.ui.workspace.palette :refer [palette*]]
    [app.main.ui.workspace.plugins]
    [app.main.ui.workspace.sidebar :refer [sidebar*]]
@@ -115,6 +116,8 @@
          [:div {:class (stl/css :history-debug-overlay)}
           [:button {:on-click #(st/emit! dw/reinitialize-undo)} "CLEAR"]
           [:> history-toolbox*]])
+
+       [:> page-pools-debug-overlay*]
 
        [:> viewport*
         {:file file
@@ -293,8 +296,8 @@
               :wglobal wglobal
               :layout layout}])
           (when (or (not (and file-loaded? page-id))
-                    ;; Keep the file loader up until every page's geometry is
-                    ;; in WASM so page switches cannot race background preload.
+                    ;; Keep the file loader up until the budgeted geometry
+                    ;; preload pass finishes (all pages or memory soft-cap).
                     (and wasm-renderer-enabled?
                          (not file-geometry-ready?)))
             [:> workspace-loader*])]]]]]]))

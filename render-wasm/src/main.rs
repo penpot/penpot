@@ -414,13 +414,7 @@ pub extern "C" fn init_shapes_pool(capacity: usize) -> Result<()> {
 
 #[no_mangle]
 #[wasm_error]
-pub extern "C" fn set_active_page(
-    a: u32,
-    b: u32,
-    c: u32,
-    d: u32,
-    for_display: u8,
-) -> Result<()> {
+pub extern "C" fn set_active_page(a: u32, b: u32, c: u32, d: u32, for_display: u8) -> Result<()> {
     with_state!(state, {
         let page_id = uuid_from_u32_quartet(a, b, c, d);
         state.set_active_page(page_id, for_display != 0);
@@ -439,13 +433,7 @@ pub extern "C" fn clear_page_pools() -> Result<()> {
 
 #[no_mangle]
 #[wasm_error]
-pub extern "C" fn ensure_page_pool(
-    a: u32,
-    b: u32,
-    c: u32,
-    d: u32,
-    capacity: usize,
-) -> Result<()> {
+pub extern "C" fn ensure_page_pool(a: u32, b: u32, c: u32, d: u32, capacity: usize) -> Result<()> {
     with_state!(state, {
         let page_id = uuid_from_u32_quartet(a, b, c, d);
         state.ensure_page_pool(page_id, capacity);
@@ -459,6 +447,15 @@ pub extern "C" fn has_page_pool(a: u32, b: u32, c: u32, d: u32) -> Result<bool> 
     with_state!(state, {
         let page_id = uuid_from_u32_quartet(a, b, c, d);
         return Ok(state.has_page_pool(&page_id));
+    });
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn drop_page_pool(a: u32, b: u32, c: u32, d: u32) -> Result<bool> {
+    with_state!(state, {
+        let page_id = uuid_from_u32_quartet(a, b, c, d);
+        return Ok(state.drop_page_pool(page_id));
     });
 }
 

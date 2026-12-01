@@ -191,9 +191,10 @@
         (end-page-transition!)
         (when after-end (after-end)))))))
 
-;; False while the open file still has page geometry to upload into WASM.
-;; The workspace file loader stays up until this is true so the user cannot
-;; navigate to a page whose shapes are not in a pool yet.
+;; False while the initial budgeted geometry pass is still running.
+;; The workspace file loader stays up until this is true. After that, pages
+;; not yet in WASM cold-load on navigate (preload may have stopped early
+;; under the memory budget).
 (defonce file-geometry-ready? (atom true))
 
 (defn- mark-file-geometry-pending
@@ -589,15 +590,47 @@
 ;; page-duplicate historically reuses shape ids across pages.
 (defonce ^:private page-registry* (atom {}))
 (defonce ^:private active-page-id* (atom nil))
+;; Oldest → newest page ids that currently have a pool (for LRU eviction).
+(defonce ^:private page-pool-lru* (atom []))
 ;; Bumped when a foreground (active-page) geometry upload starts so in-flight
 ;; background preloads stop before they interleave `_set_shapes_batch`.
 (defonce ^:private bg-upload-generation (atom 0))
+
+;; Soft caps before we stop retaining more page pools. Relative budgets avoid
+;; false positives on high-RAM machines and still trip earlier on phones.
+(def ^:private ^:const default-memory-budget-bytes (* 1024 1024 1024))
+(def ^:private ^:const device-memory-budget-fraction 0.35)
+(def ^:private ^:const wasm-heap-soft-ratio 0.70)
+(def ^:private ^:const js-heap-soft-ratio 0.75)
+
+;; TEMP debug: recent pool drops and last preload stop reason for the overlay.
+(def ^:private ^:const page-pool-eviction-log-limit 24)
+(defonce ^:private page-pool-evictions* (atom []))
+(defonce ^:private last-preload-stop* (atom nil))
 
 (defn- clear-page-registry
   []
   (reset! page-registry* {})
   (reset! active-page-id* nil)
+  (reset! page-pool-lru* [])
+  (reset! page-pool-evictions* [])
+  (reset! last-preload-stop* nil)
   (swap! bg-upload-generation inc))
+
+(defn- record-page-pool-eviction
+  [page-id reason]
+  (when page-id
+    (swap! page-pool-evictions*
+           (fn [entries]
+             (->> (conj entries {:page-id page-id
+                                 :reason  reason
+                                 :at      (js/Date.now)})
+                  (take-last page-pool-eviction-log-limit)
+                  (vec))))))
+
+(defn- record-preload-stop
+  [reason]
+  (reset! last-preload-stop* {:reason reason :at (js/Date.now)}))
 
 (defn page-geometry-loaded?
   "True when this page's shapes are already in a WASM page pool."
@@ -608,12 +641,20 @@
   [objects]
   (vec (or (get-in objects [uuid/zero :shapes]) [])))
 
+(defn- touch-page-pool-lru
+  [page-id]
+  (when page-id
+    (swap! page-pool-lru*
+           (fn [ids]
+             (conj (into [] (remove #(= % page-id)) ids) page-id)))))
+
 (defn- register-page-geometry
   [page-id objects & {:keys [media-loaded?] :or {media-loaded? false}}]
   (when page-id
     (swap! page-registry* assoc page-id
            {:root-children (get-root-children-ids objects)
-            :media-loaded? media-loaded?})))
+            :media-loaded? media-loaded?})
+    (touch-page-pool-lru page-id)))
 
 (defn- mark-page-media-loaded
   [page-id]
@@ -627,6 +668,63 @@
   [page-id]
   (boolean (:media-loaded? (get @page-registry* page-id))))
 
+(defn- get-device-memory-budget-bytes
+  "Soft byte budget for retaining page pools, derived from device RAM when known."
+  ([]
+   (get-device-memory-budget-bytes
+    (unchecked-get js/navigator "deviceMemory")
+    default-memory-budget-bytes))
+  ([device-memory-gb fallback-bytes]
+   (if (and (number? device-memory-gb) (pos? device-memory-gb))
+     (long (* device-memory-gb 1024 1024 1024 device-memory-budget-fraction))
+     fallback-bytes)))
+
+(defn- get-wasm-heap-bytes
+  "Current WASM linear-memory size (high-water mark; does not shrink)."
+  []
+  (when (wasm/module-ready?)
+    (or (some-> (unchecked-get wasm/internal-module "HEAPU8") .-buffer .-byteLength)
+        (some-> (unchecked-get wasm/internal-module "wasmMemory") .-buffer .-byteLength))))
+
+(defn- get-js-heap-stats
+  "Chromium `performance.memory` used/limit, or nil when unavailable."
+  ([]
+   (get-js-heap-stats (unchecked-get js/performance "memory")))
+  ([mem]
+   (when (some? mem)
+     (let [used  (unchecked-get mem "usedJSHeapSize")
+           limit (unchecked-get mem "jsHeapSizeLimit")]
+       (when (and (number? used) (number? limit) (pos? limit))
+         {:used used :limit limit})))))
+
+(defn- memory-over-budget?
+  "True when WASM heap or JS heap suggests we should stop retaining more pages."
+  ([]
+   (memory-over-budget?
+    (get-wasm-heap-bytes)
+    (get-js-heap-stats)
+    (get-device-memory-budget-bytes)))
+  ([wasm-bytes js-stats budget-bytes]
+   (let [wasm-over? (and (number? wasm-bytes)
+                         (number? budget-bytes)
+                         (pos? budget-bytes)
+                         (>= wasm-bytes (* budget-bytes wasm-heap-soft-ratio)))
+         js-over?   (and (map? js-stats)
+                         (number? (:used js-stats))
+                         (number? (:limit js-stats))
+                         (pos? (:limit js-stats))
+                         (>= (/ (:used js-stats) (:limit js-stats)) js-heap-soft-ratio))]
+     (boolean (or wasm-over? js-over?)))))
+
+(defn- get-lru-eviction-candidates
+  "Parked page ids oldest-first, never the active page."
+  ([lru active-id]
+   (get-lru-eviction-candidates lru active-id nil))
+  ([lru active-id also-keep-id]
+   (into []
+         (remove #(or (= % active-id) (= % also-keep-id)))
+         lru)))
+
 (defn- call-set-active-page
   "Switch the WASM active shapes pool. `for-display?` invalidates tile cache."
   [page-id for-display?]
@@ -639,12 +737,81 @@
                 (aget buffer 2)
                 (aget buffer 3)
                 (if for-display? 1 0))))
-    (reset! active-page-id* page-id)))
+    (reset! active-page-id* page-id)
+    (touch-page-pool-lru page-id)))
 
 (defn- call-clear-page-pools
   []
   (when (wasm/live?)
     (h/call wasm/internal-module "_clear_page_pools")))
+
+(defn- drop-page-pool
+  "Drop a parked page pool from WASM and the CLJS registry (LRU eviction)."
+  ([page-id]
+   (drop-page-pool page-id :budget))
+  ([page-id reason]
+   (when (and page-id (not= page-id @active-page-id*))
+     (when (wasm/live?)
+       (let [buffer (uuid/get-u32 page-id)]
+         (h/call wasm/internal-module "_drop_page_pool"
+                 (aget buffer 0)
+                 (aget buffer 1)
+                 (aget buffer 2)
+                 (aget buffer 3))))
+     (swap! page-registry* dissoc page-id)
+     (swap! page-pool-lru* #(into [] (remove #{page-id}) %))
+     (record-page-pool-eviction page-id reason)
+     true)))
+
+(defn- evict-parked-pages-for-budget
+  "Drop oldest parked pools while memory is over budget. Keeps `keep-id`."
+  ([]
+   (evict-parked-pages-for-budget nil))
+  ([keep-id]
+   (loop [guard 32]
+     (when (and (pos? guard) (memory-over-budget?))
+       (let [victim (first (get-lru-eviction-candidates
+                            @page-pool-lru* @active-page-id* keep-id))]
+         (when (and victim (drop-page-pool victim :budget))
+           (recur (dec guard))))))))
+
+(defn get-page-pool-memory-debug
+  "TEMP debug snapshot for the workspace memory overlay / console.
+
+   Chrome's `usedJSHeapSize` usually already includes the WASM linear-memory
+   ArrayBuffer, so do not add wasm+js. Task-manager Memory footprint is still
+   higher: GPU textures, Skia/tile caches and other native process memory."
+  []
+  (let [device-memory-gb (unchecked-get js/navigator "deviceMemory")
+        budget-bytes    (get-device-memory-budget-bytes)
+        wasm-bytes      (get-wasm-heap-bytes)
+        js-stats        (get-js-heap-stats)
+        js-used         (:used js-stats)
+        wasm-soft       (when (number? budget-bytes)
+                          (* budget-bytes wasm-heap-soft-ratio))
+        ;; Best-effort: JS heap minus WASM buffer when the buffer sits inside it.
+        js-outside-wasm (when (and (number? js-used) (number? wasm-bytes))
+                          (max 0 (- js-used wasm-bytes)))]
+    {:device-memory-gb       device-memory-gb
+     :budget-bytes          budget-bytes
+     :budget-fraction       device-memory-budget-fraction
+     :wasm-heap-bytes       wasm-bytes
+     :wasm-soft-bytes       wasm-soft
+     :wasm-soft-ratio       wasm-heap-soft-ratio
+     :js-heap               js-stats
+     :js-outside-wasm-bytes js-outside-wasm
+     :js-soft-ratio         js-heap-soft-ratio
+     :over-budget           (memory-over-budget? wasm-bytes js-stats budget-bytes)
+     :file-geometry-ready   @file-geometry-ready?
+     :active-page-id        @active-page-id*
+     :retained-count        (count @page-registry*)
+     :lru                   (vec @page-pool-lru*)
+     :pages                 (into {}
+                                  (map (fn [[id entry]]
+                                         [id (select-keys entry [:media-loaded?])]))
+                                  @page-registry*)
+     :evictions             (vec @page-pool-evictions*)
+     :last-preload-stop     @last-preload-stop*}))
 
 (defn- activate-page
   "Make `page-id` the active WASM pool for on-screen rendering."
@@ -2457,6 +2624,9 @@
       (when force-reset?
         (clear-page-registry)
         (call-clear-page-pools))
+      ;; Growing the retained set: free oldest parked pools first if needed.
+      (when new-page?
+        (evict-parked-pages-for-budget page-id))
       (when restore?
         (stop-progressive-render!)
         (reset! wasm/disable-request-render? true)
@@ -2481,8 +2651,9 @@
 
 (defn- preload-remaining-pages
   "After the active page is ready, upload other pages' geometry without
-   activating them or moving the camera. Resolves when every remaining page
-   is registered (or work is cancelled as stale)."
+   activating them or moving the camera. Continues while memory stays under
+   budget; stops early (and resolves) when the soft cap is hit so the file
+   loader can clear. Unloaded pages cold-load on later navigation."
   [except-page-id]
   (let [generation @load-generation
         bg-gen     @bg-upload-generation
@@ -2494,13 +2665,19 @@
                         vec)]
     (p/create
      (fn [resolve _]
-       (letfn [(step [ids]
+       (letfn [(finish [reason]
+                 (record-preload-stop reason)
+                 (resolve nil))
+               (step [ids]
                  (cond
                    (stale?)
-                   (resolve nil)
+                   (finish :stale)
 
                    (empty? ids)
-                   (resolve nil)
+                   (finish :done)
+
+                   (memory-over-budget?)
+                   (finish :budget)
 
                    :else
                    (let [pid (first ids)
@@ -2527,8 +2704,9 @@
    is already registered, `set_active_page` parks the previous pool and
    restores this one (warm path). Otherwise shapes are uploaded into a new
    page pool. After the active page paints, remaining pages are geometry-
-   preloaded; the workspace file loader stays up until that finishes.
-   Fonts/images for a page load when it becomes active."
+   preloaded while memory stays under budget; the file loader clears when
+   that pass finishes (even if some pages were skipped). Fonts/images load
+   when a page becomes active."
   [base-objects zoom vbox &
    {:keys [background background-opacity on-render on-shapes-ready force-sync
            page-id force-reset? activate?]

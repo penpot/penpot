@@ -24,7 +24,8 @@
   #{:shape-panel
     :show-ids
     :show-touched
-    :components-debugger})
+    :components-debugger
+    :wasm-page-pools})
 
 (mf/defc debug-panel*
   [{:keys [class]}]

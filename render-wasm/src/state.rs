@@ -99,10 +99,7 @@ impl State {
             self.page_pools.insert(old_id, parked);
         }
 
-        self.shapes = self
-            .page_pools
-            .remove(&page_id)
-            .unwrap_or_else(ShapesPool::new);
+        self.shapes = self.page_pools.remove(&page_id).unwrap_or_default();
         self.active_page_id = Some(page_id);
         self.current_id = None;
 
@@ -113,6 +110,14 @@ impl State {
 
     pub fn has_page_pool(&self, page_id: &Uuid) -> bool {
         self.active_page_id.as_ref() == Some(page_id) || self.page_pools.contains_key(page_id)
+    }
+
+    /// Drop a parked page pool to free memory. Refuses to drop the active page.
+    pub fn drop_page_pool(&mut self, page_id: Uuid) -> bool {
+        if self.active_page_id == Some(page_id) {
+            return false;
+        }
+        self.page_pools.remove(&page_id).is_some()
     }
 
     pub fn render_from_cache(&mut self) {
@@ -277,7 +282,7 @@ impl State {
             }
             return;
         }
-        let pool = self.page_pools.entry(page_id).or_insert_with(ShapesPool::new);
+        let pool = self.page_pools.entry(page_id).or_default();
         if pool.len() == 0 {
             pool.initialize(capacity);
         }
@@ -547,5 +552,19 @@ mod tests {
         assert!(state.active_page_id.is_none());
         assert!(state.page_pools.is_empty());
         assert!(!state.has_shape(shape_id()));
+    }
+
+    #[test]
+    fn drop_page_pool_removes_parked_not_active() {
+        let mut state = State::new();
+        state.set_active_page(page_a(), false);
+        state.use_shape(shape_id());
+        state.set_active_page(page_b(), false);
+        state.use_shape(shape_id());
+
+        assert!(!state.drop_page_pool(page_b()));
+        assert!(state.drop_page_pool(page_a()));
+        assert!(!state.has_page_pool(&page_a()));
+        assert!(state.has_page_pool(&page_b()));
     }
 }
