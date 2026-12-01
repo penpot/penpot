@@ -6,12 +6,17 @@
 
 (ns exporter-tests.wasm-test
   (:require
+   ["node:fs" :as fs]
+   [app.common.render-wasm.api.fonts :as font-api]
    [app.common.render-wasm.serializers :as sr]
    [app.common.render-wasm.text-content :as tc]
    [app.common.render-wasm.wasm :as wasm]
+   [app.common.uuid :as uuid]
+   [app.wasm :as wasm-io]
    [app.wasm.enums]
    [app.wasm.text :as text]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [promesa.core :as p]))
 
 (defn- text-module
   [events]
@@ -60,3 +65,27 @@
     (with-redefs [wasm/internal-module (text-module events)]
       (text/set-shape-text! nil)
       (t/is (empty? @events)))))
+
+(t/deftest supplied-font-registers-the-requested-face
+  (t/async done
+    (let [previous-module      wasm/internal-module
+          previous-initialized wasm/context-initialized?]
+      (-> (p/resolved nil)
+          (p/then (fn [_] (wasm-io/init!)))
+          (p/then
+           (fn [_]
+             (let [id    (uuid/get-u32 (uuid/next))
+                   style (sr/translate-font-style "normal")
+                   face  {:family-id id :weight 400 :style style}
+                   bytes (fs/readFileSync "../frontend/resources/fonts/WorkSans-Regular.ttf")]
+               (t/is (false? (font-api/registered? face)))
+               (wasm-io/store-font! {:id id :weight 400 :style style} bytes)
+               (t/is (true? (font-api/registered? face))))))
+          (p/handle
+           (fn [_ cause]
+             (set! wasm/internal-module previous-module)
+             (set! wasm/context-initialized? previous-initialized)
+             (when cause
+               (t/do-report {:type :error :message "Font registration failed" :actual cause}))
+             (done)
+             nil))))))
