@@ -810,6 +810,7 @@
     (try
       {:retained-pools (h/call wasm/internal-module "_get_retained_page_pool_count")
        :retained-shapes (h/call wasm/internal-module "_get_retained_shape_count")
+       :pools-heap-bytes (h/call wasm/internal-module "_get_retained_pools_approx_heap_bytes")
        :doc-atlas-bytes (h/call wasm/internal-module "_get_doc_atlas_approx_bytes")
        :tile-atlas-bytes (h/call wasm/internal-module "_get_tile_atlas_approx_bytes")}
       (catch :default _

@@ -477,6 +477,14 @@ pub extern "C" fn get_retained_shape_count() -> Result<u32> {
 
 #[no_mangle]
 #[wasm_error]
+pub extern "C" fn get_retained_pools_approx_heap_bytes() -> Result<f64> {
+    with_state!(state, {
+        return Ok(state.retained_pools_approx_heap_bytes() as f64);
+    });
+}
+
+#[no_mangle]
+#[wasm_error]
 pub extern "C" fn get_doc_atlas_approx_bytes() -> Result<f64> {
     if !has_render_state() {
         return Ok(0.0);

@@ -136,6 +136,16 @@ impl State {
                 .sum::<usize>()
     }
 
+    /// Approximate WASM-heap bytes held by retained shape pools (not GPU).
+    pub fn retained_pools_approx_heap_bytes(&self) -> u64 {
+        self.shapes.approx_heap_bytes()
+            + self
+                .page_pools
+                .values()
+                .map(|pool| pool.approx_heap_bytes())
+                .sum::<u64>()
+    }
+
     pub fn render_from_cache(&mut self) {
         get_render_state().render_from_cache(&self.shapes);
     }

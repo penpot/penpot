@@ -138,6 +138,16 @@ impl ShapesPoolImpl {
         self.uuid_to_idx.len()
     }
 
+    /// Lower-bound estimate of pool storage in the WASM heap (Shape slots +
+    /// index map entries). Does not include GPU textures.
+    pub fn approx_heap_bytes(&self) -> u64 {
+        let shape_bytes =
+            (self.shapes.capacity() as u64).saturating_mul(std::mem::size_of::<Shape>() as u64);
+        let index_bytes = (self.uuid_to_idx.capacity() as u64)
+            .saturating_mul(std::mem::size_of::<(Uuid, usize)>() as u64);
+        shape_bytes.saturating_add(index_bytes)
+    }
+
     pub fn has(&self, id: &Uuid) -> bool {
         self.uuid_to_idx.contains_key(id)
     }

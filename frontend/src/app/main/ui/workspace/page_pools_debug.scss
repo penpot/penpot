@@ -13,6 +13,7 @@
   inset-block-start: $sz-32;
   inset-inline-end: var(--sp-s);
   z-index: var(--z-index-set);
+  inline-size: min(100%, $sz-400);
   max-inline-size: $sz-400;
   max-block-size: $sz-500;
   overflow: auto;
@@ -39,9 +40,8 @@
 }
 
 .row {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.35;
 }
 
