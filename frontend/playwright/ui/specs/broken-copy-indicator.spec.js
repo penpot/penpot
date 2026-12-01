@@ -119,3 +119,67 @@ test("Offers no detach on a broken copy nested in a copy", async ({ page }) => {
     workspacePage.rightSidebar.getByRole("button", { name: "Options" }),
   ).toHaveCount(0);
 });
+
+// A selection only offers the actions that every selected component allows.
+
+test("Offers only detach on a mix of broken and healthy copies", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  await workspacePage.clickLeafLayer("Deleted copy");
+  await workspacePage.clickLeafLayer("Healthy copy", { modifiers: ["ControlOrMeta"] });
+
+  await expect(brokenIndicator(workspacePage)).toHaveCount(0);
+  await openComponentMenu(workspacePage);
+  await expect(page.getByText("Detach instances")).toBeVisible();
+  await expect(page.getByText("Restore main component")).toHaveCount(0);
+});
+
+test("Offers only detach on the right-click menu of broken and healthy copies", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  await workspacePage.clickLeafLayer("Deleted copy");
+  await workspacePage.clickLeafLayer("Healthy copy", { modifiers: ["ControlOrMeta"] });
+  await workspacePage.layerRow("Healthy copy").click({ button: "right" });
+
+  const contextMenu = workspacePage.contextMenuForShape;
+  await expect(contextMenu.getByText("Detach instances")).toBeVisible();
+  await expect(contextMenu.getByText("Restore main component")).toHaveCount(
+    0,
+  );
+});
+
+test("Offers no actions on a main selected with a copy", async ({ page }) => {
+  const workspacePage = new WorkspacePage(page);
+  await workspacePage.selectLayer("Banner");
+  await workspacePage
+    .layerRow("Healthy copy")
+    .click({ modifiers: ["ControlOrMeta"] });
+
+  await expect(
+    workspacePage.rightSidebar.getByTestId("component-pill-button"),
+  ).toBeVisible();
+  await expect(
+    workspacePage.rightSidebar.getByRole("button", { name: "Options" }),
+  ).toHaveCount(0);
+});
+
+test("Offers no actions when a broken copy nested in a broken copy is selected", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  // Deleting the "Banner" main breaks "Banner copy", which holds the broken
+  // "Nested in copy".
+  await workspacePage.selectLayer("Banner");
+  await page.keyboard.press("Delete");
+  await workspacePage.clickToggableLayer("Banner copy");
+
+  await workspacePage.clickLeafLayer("Nested in copy");
+  await workspacePage.clickLeafLayer("Deleted copy", { modifiers: ["ControlOrMeta"] });
+
+  await expect(brokenIndicator(workspacePage)).toBeVisible();
+  await expect(
+    workspacePage.rightSidebar.getByRole("button", { name: "Options" }),
+  ).toHaveCount(0);
+});
