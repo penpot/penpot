@@ -205,3 +205,15 @@
         (write-spans dview spans paragraph normalize-font-id)
         (mem/write-buffer heapu8 text-buffer))
     (h/call wasm/internal-module "_set_shape_text_content")))
+
+(defn write-content
+  "Appends paragraphs from the first paragraph set to the current text shape.
+   Skips paragraphs with no spans and keeps spans with empty text. Requires a
+   live renderer and a free byte slot. Encoding options follow
+   `write-shape-text!`; normalization preserves span text."
+  [content opts]
+  (let [paragraph-set (first (:children content))]
+    (doseq [paragraph (:children paragraph-set)
+            :let [spans (:children paragraph)]
+            :when (seq spans)]
+      (write-shape-text! spans paragraph (apply str (map :text spans)) opts))))

@@ -100,16 +100,6 @@
     (let [variant (font-db-data font-id font-variant-id font-weight font-style)]
       (:ttf-url variant))))
 
-(defn update-text-layout
-  [id]
-  (when (wasm/live?)
-    (let [shape-id-buffer (uuid/get-u32 id)]
-      (h/call wasm/internal-module "_update_shape_text_layout_for"
-              (aget shape-id-buffer 0)
-              (aget shape-id-buffer 1)
-              (aget shape-id-buffer 2)
-              (aget shape-id-buffer 3)))))
-
 (defn force-update-text-layout
   [id]
   (when (wasm/live?)
