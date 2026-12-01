@@ -98,8 +98,7 @@ jobs:
       preview: true
       # The preview cluster is x86.
       platforms: 'linux/amd64'
-      # storybook and mcp are not useful in a preview.
-      images: 'backend frontend exporter'
+      images: 'backend frontend exporter mcp'
       # Not published, so there is nothing to attest.
       attestations: false
       # The important one: moving them would change what the fixed
