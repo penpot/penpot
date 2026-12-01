@@ -968,11 +968,12 @@
                                                       current-file
                                                       libraries
                                                       {:include-deleted? true}) shapes)
-        same-variant?   (ctv/same-variant? components)
+        broken          (map broken-copy? shapes components)
+        all-broken?     (every? true? broken)
 
-        ;; TODO: a selection that mixes broken and healthy copies shows
-        ;; no indicator until design decides how it should look (#12134).
-        all-broken?     (every? true? (map broken-copy? shapes components))
+        ;; A broken copy hides the variant data of the whole selection
+        same-variant?   (and (ctv/same-variant? components)
+                             (not-any? true? broken))
 
         ;; For when it's only one shape
         shape           (first shapes)
