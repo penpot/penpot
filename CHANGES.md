@@ -16,6 +16,8 @@ If you upgrade with `PENPOT_FILE_DATA_BACKEND=legacy-db` still set nothing break
 
 This manual upgrade procedure is only for large instances: databases with hundreds of GB in `file_change`, `file_data` or `audit_log`. If you can afford a prolonged stop while 2.20.0 starts, let the migration system do the work: the boot migrations apply the three changes automatically, with no intervention from you. Do not follow the runbook on a small or medium instance.
 
+One step applies whatever the size: if `:audit-log-archive` or `:audit-log-gc` was on in 2.19, do the consumer handover (steps 1 and 2 of the [consumer generalization runbook](https://github.com/penpot/penpot/blob/staging/operations/2.20.0-consumer-generalization.md)) before upgrading. Skipping it replays rows the old archiver already sent, and the old GC can delete rows the new consumers have not read.
+
 Release 2.20.0 changes three database areas in the same upgrade: `file_change` is partitioned by `file_id` into 16 partitions aligned with `file_data`, with the primary key changing to `(file_id, id)`; the file data storage pointer moves from `file_data.metadata->>'storage-ref-id'` into a `file_data.storage_object_id` column with a foreign key to `storage_object(id)`; and the audit-log buffer moves to per-consumer cursors with a new jobs substrate. The four snapshot RPC methods (`update-file-snapshot`, `delete-file-snapshot`, `lock-file-snapshot`, `unlock-file-snapshot`) now require `file-id`; API clients must add it.
 
 On the large instances that need the manual path, run the pre-flight queries first: they size the three areas and tell you whether the storage backend was ever used. Do not let the boot migrations run: register the migration steps and pre-apply the DDL online before upgrading, while 2.19 still serves traffic. If the storage backend, tiered offload or pending offloads are present, the deploy is a coordinated full stop with the backfill inside it, not a rolling one. The partitioned-table cutover is the one maintenance window with backend and workers stopped, after the deploy. Keep `:audit-log-archive` and `:audit-log-gc` off while old and new versions coexist; after every instance runs 2.20.0, remove `:audit-log-archive` and turn on `:audit-log-gc`.
@@ -160,6 +162,8 @@ If you upgrade a large instance without preparing it, the boot migration can fai
 - Fix pasting a component copied from 2.19 failing with an "expected valid shape" error [#13327](https://github.com/penpot/penpot/issues/13327) (PR: [#13334](https://github.com/penpot/penpot/pull/13334))
 - Fix the workspace no longer saving when a main boolean becomes a group and its copy was moved [#13336](https://github.com/penpot/penpot/issues/13336) (PR: [#13337](https://github.com/penpot/penpot/pull/13337))
 - Fix the new render engine wrapping text in component copies whose text box collapsed to 0.01 px width [#13353](https://github.com/penpot/penpot/issues/13353) (PR: [#13358](https://github.com/penpot/penpot/pull/13358))
+- Fix copies of deleted components in an unlinked library failing validation with component-not-found while the backend accepts their saves [#13323](https://github.com/penpot/penpot/issues/13323) (PR: [#13330](https://github.com/penpot/penpot/pull/13330))
+- Fix the design panel crashing when the path being edited is deleted [#13369](https://github.com/penpot/penpot/issues/13369) (PR: [#13371](https://github.com/penpot/penpot/pull/13371))
 
 ## 2.19.5
 
