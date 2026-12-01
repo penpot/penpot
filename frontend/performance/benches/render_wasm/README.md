@@ -1,7 +1,7 @@
 # WASM renderer benchmarks
 
 The renderer benchmark suite measures the Penpot WebAssembly (WASM) renderer in
-Chromium. Scenes describe shapes; cases describe the work to perform on them.
+Chromium and Firefox. Scenes describe shapes; cases describe the work to perform on them.
 The suite records setup, rendering, pan and zoom durations and compares runs
 with different renderer builds. [How to run](#how-to-run) gives the commands.
 
@@ -106,7 +106,7 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
   Node, owns the page's renderer context, runs preparations and attempts, and
   returns plain results.
 - **Runner**: the Node command line interface that builds or reuses a build,
-  selects cases, serves the build, launches Chromium, runs attempts, saves
+  selects cases, serves the build, launches the browser, runs attempts, saves
   records, and prints reports.
 - **Browser executor**: the compiled page and JavaScript that execute
   preparations and case bodies. Its bridge exposes the requests that Node can
@@ -221,7 +221,7 @@ controls the experiment.
 - it prepares or loads a build;
 - it reads the compiled catalogue and selects cases;
 - it serves the selected build from a server on `127.0.0.1`;
-- it launches Chromium and creates pages;
+- it launches the selected browser and creates pages;
 - it schedules warmups and measured attempts;
 - it records preparations, attempts, failures, and termination;
 - it writes the run record as work progresses;
@@ -259,7 +259,7 @@ sequenceDiagram
 
     N->>N: select cases from the catalogue
     N->>S: serve the selected build
-    N->>N: launch Chromium
+    N->>N: launch browser
     N->>B: open a page
     B->>W: instantiate the module
     B->>W: create the WebGL2 context
@@ -320,10 +320,13 @@ ClojureScript compilation.
 The runner serves the selected build directory from `127.0.0.1` on an allocated
 port.
 
-The runner launches headless Chromium with Playwright and owns the browser
-process it starts. Cases run serially. A fresh case gets a new page and context
-for each preparation. A warm case keeps one page and context for all of its
-attempts.
+Playwright launches and closes headless Chromium and Firefox. Chromium uses
+the full bundled browser and excludes Playwright's extra launch flags for
+features, scheduling, and other browser defaults. Review the flag filter
+when changing the Playwright version. The runner requires local headless
+execution, so unset `SELENIUM_REMOTE_URL` and keep `PWDEBUG` off. Cases run serially. A fresh case gets
+a new page and context for each preparation. A warm case keeps one page and
+context for all of its attempts.
 
 Before cases run, `--startup-timeout-ms` bounds Git provenance, server startup,
 and the initial browser launch. Each case then gets one absolute `--timeout-ms`
@@ -333,8 +336,13 @@ attempt, or browser replacement. Work on a reused preparation keeps its original
 case deadline; a request timeout can only tighten that deadline. A browser
 launched after a failed case uses the next case's remaining deadline.
 
-When a page stalls past its deadline, Node stops the browser process and records
-the failure. The browser bridge also checks for context loss, expired deadlines,
+When a page stalls past its deadline, Node records the failure and closes the
+browser through Playwright before running another case. Playwright can take up
+to 30 seconds to try a force kill during shutdown. An unexpected disconnect
+can leave process exit uncertain because Playwright owns the process handle.
+The runner stops if it sees a disconnect before shutdown. If an interruption
+arrives during launch, the runner waits for launch to settle and closes any browser
+it receives. Startup and shutdown time stay outside the measured phases. The browser bridge also checks for context loss, expired deadlines,
 and work associated with a superseded renderer owner before and after
 asynchronous work. A browser thread occupied by synchronous work relies on the
 Node deadline to stop it. The runner persists each delivered preparation and
@@ -343,7 +351,8 @@ data when a blocked browser cannot return; records delivered before the block
 remain saved.
 
 Clean-up closes the page, then the browser, then the server. The runner deletes
-a build selected with `--remove` only after the final run record is saved.
+a build selected with `--remove` after its final browser shuts down and saves
+its run record.
 
 ## Workloads
 
@@ -892,8 +901,10 @@ strings, and a software rendering warning.
 
 Benchmarks run inside the Linux development container. Start it with
 `./manage.sh run-devenv --gpu` to enable hardware access. This sets
-`PENPOT_GPU=1`; the runner then selects ANGLE Vulkan, and `pnpm run render-bench`
-starts Xvfb to supply the display that hardware rendering needs in the container.
+`PENPOT_GPU=1`. Chromium uses ANGLE Vulkan and `pnpm run render-bench` starts
+Xvfb to supply its display in the container. Headless Firefox uses EGL for
+WebGL2 and inherits the GPU driver settings of the process. Firefox results
+describe Playwright's bundled Firefox with its browser patches.
 
 `--require-gpu` makes `run` and `ab` require hardware WebGL2. The command first
 checks for `PENPOT_GPU=1`, before builds, catalogue checks, or output allocation.
@@ -907,8 +918,7 @@ commands needed to enable GPU access. `ab --dry-run` skips these GPU checks.
 
 Each preparation records the graphics identity of its own context. The run stores
 the GPU policy and environment signal under diagnostics. Default runs allow
-SwiftShader fallback and warn when they record software
-rendering. Comparisons check effective graphics settings and resolved launch
+software rendering and warn when they record it. Comparisons check effective graphics settings and resolved launch
 arguments. Comparing hardware and software runs requires
 `--allow-all-differences`.
 
@@ -1139,18 +1149,19 @@ compares each edge once, in the direction from off to on. For features
 is absent, the command requires `--confirm` for more than 8 configurations
 or a filter that is absent, empty, or contains only whitespace. `--dry-run`
 checks the requested features using Cargo metadata, selects cases from their
-declarations, and prints the features, configurations, edges, selected case
-count, and time limits. It creates no comparison directory, compiles no build,
-and launches no browser.
+declarations, and prints the browsers, build and run counts, features,
+configurations, edges, selected case count, and time limits. It creates no
+comparison directory, builds no renderer, and launches no browser.
 
 ### Running a feature comparison
 
-Every configuration gets its own build, catalogue, browser executor, server,
-browser, and run. Each configuration runs and cleans up before the next one
-starts. The configurations share the selected cases and their seeds, parameters,
-views, context policies, preparation settings, and case deadlines. Collection
-checks each configuration's catalogue identity and requires the same selected
-case descriptors in the same order.
+Each feature configuration gets one compiled build. Each selected browser
+runs the configurations in turn and writes its own feature comparison, with
+edges between runs from that browser. Each run owns its asset server and
+browser. All runs share the selected cases, seeds, parameters, views, context
+policies, preparation settings, and case deadlines. Collection checks each
+configuration's catalogue identity and requires the same selected case
+descriptors in the same order.
 
 ```bash
 pnpm run build:renderer-benchmarks:runner
@@ -1230,13 +1241,14 @@ a causal effect requires experimental control and repeated measurements.
 ## How to run
 
 Run these commands from `frontend/` inside the development container with
-dependencies and Playwright Chromium installed. Keep renderer watchers stopped
-until preparation finishes.
+dependencies and the selected Playwright browsers installed. Chromium is the
+default. Install Firefox with `pnpm exec playwright install firefox` if setup
+did not provision it. Keep renderer watchers stopped until preparation finishes.
 
 List the commands, or show one command's options and defaults:
 
 ```bash
-pnpm run render-benchhelp
+pnpm run render-bench --help
 pnpm run render-bench run --help
 ```
 
@@ -1297,6 +1309,21 @@ with `:software false` in each preparation's `:effective-graphics`.
 
 Choose a new path for `--output-dir`. The runner rejects an existing output
 directory. A/B feature comparisons apply the same rule.
+
+Pass `--browser` once or select both engines in the order you want to measure
+them. The commands reuse the same build and save a separate result for each
+browser. With two browsers, `--output-dir` groups their results in named
+subdirectories. A browser failure returns exit 1; the runner tries the other
+browser if it can safely continue. Each browser keeps its own progress log
+and saved result.
+
+```bash
+pnpm run render-bench run --build <build-id> --filter rects/blocking-full \
+  --browser chromium --browser firefox --output-dir out
+```
+
+A Firefox run requires a build with a browser-aware bridge. Prepare a new
+build if a retained browser bundle does not identify Firefox.
 
 Compare two saved runs offline:
 
@@ -1412,7 +1439,7 @@ id.
 ## Unit tests
 
 Run these commands from `frontend/` inside the development container with
-dependencies and Playwright Chromium installed. The benchmark tests use the
+dependencies and Playwright Chromium and Firefox installed. The tests use the
 `performance-tests` build target and the runner in
 `test/performance_tests/render_wasm/runner.cljs`.
 
@@ -1446,7 +1473,7 @@ pass and 1 when they fail.
 ## Scope and limitations
 
 The suite records durations for setup, render calls, and camera movement inside
-Chromium.
+the selected browser.
 Rendering durations end when the renderer returns after submitting work.
 Memory, power, frame rate, frame drops, visual correctness, network latency,
 and editor input-to-paint each require measurements for those quantities.

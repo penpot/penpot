@@ -17,7 +17,7 @@
 (def ^:private measurement-defaults
   {:seed 42 :filter nil :warmups 3 :repetitions 10
    :timeout-ms 30000 :startup-timeout-ms 30000 :output-dir nil
-   :screenshots false :require-gpu false})
+   :screenshots false :require-gpu false :browsers [:chromium]})
 
 (def ^:private comparison-defaults
   {:allow-build-differences false :allow-scene-differences false

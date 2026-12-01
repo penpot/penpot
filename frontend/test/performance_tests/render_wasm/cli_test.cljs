@@ -15,7 +15,7 @@
 (def ^:private measurement-defaults
   {:seed 42 :filter nil :warmups 3 :repetitions 10
    :timeout-ms 30000 :startup-timeout-ms 30000 :output-dir nil
-   :screenshots false :require-gpu false})
+   :screenshots false :require-gpu false :browsers [:chromium]})
 
 (def ^:private comparison-defaults
   {:allow-build-differences false :allow-scene-differences false
@@ -95,13 +95,21 @@
                               :features ["a" "b"] :build-timeout-ms 5000}
                       :seed 0 :filter " rects " :warmups 0 :repetitions 2
                       :timeout-ms 1000 :startup-timeout-ms 2000 :output-dir " ./runs "
-                      :screenshots true :remove true :require-gpu true}}
+                      :screenshots true :remove true :require-gpu true :browsers [:chromium]}}
            (cli/parse-resolve
             ["run" "--no-default-features" "--features" " b,a,b "
              "--build-timeout-ms" "5000" "--seed" "0" "--filter" " rects "
              "--warmups" "0" "--repetitions" "2" "--timeout-ms" "1000"
              "--startup-timeout-ms" "2000" "--output-dir" " ./runs "
              "--screenshots" "--remove" "--require-gpu" "--no-color"]))))
+
+(t/deftest measurement-commands-select-browsers-in-flag-order
+  (doseq [base [["run"] ["ab" "--features" "cache" "--filter" "rects"]]]
+    (t/is (= [:firefox :chromium]
+             (get-in (cli/parse-resolve (into base ["--browser=firefox" "--browser" "chromium"]))
+                     [:options :browsers]))))
+  (doseq [flags [["--browser" "webkit"] ["--browser" "firefox" "--browser" "firefox"]]]
+    (t/is (some? (failure (into ["run"] flags))))))
 
 (t/deftest retained-build-conflicts-use-supplied-flags
   (doseq [flags [["--features" "cache"] ["--default-features"]
@@ -248,10 +256,10 @@
           [["build" #{"--[no-]default-features" "--features" "--build-timeout-ms"}]
            ["run" #{"--build" "--[no-]default-features" "--features" "--build-timeout-ms"
                     "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
-                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--remove"}]
+                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser" "--remove"}]
            ["ab" #{"--features" "--max-features" "--confirm" "--dry-run" "--build-timeout-ms"
                    "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
-                   "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu"
+                   "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser"
                    "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"}]
            ["compare" #{"--cases" "--allow-build-differences"
                         "--allow-scene-differences" "--allow-all-differences"}]

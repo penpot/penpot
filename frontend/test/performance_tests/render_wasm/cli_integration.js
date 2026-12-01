@@ -197,7 +197,10 @@ test("deferred transport carries a complete request and numeric status", testOpt
       return Promise.resolve(37);
     }
   `);
-  const result = await runCli(fixture, ["run", "--build", "ready", "--warmups", "0", "--quiet", "--no-color"]);
+  const result = await runCli(fixture, [
+    "run", "--build", "ready", "--warmups", "0", "--quiet", "--no-color",
+    "--browser", "firefox", "--browser", "chromium",
+  ]);
   assert.equal(result.exitCode, 37, result.stderr);
   const k = transit.keyword;
   const request = readManifest(capture);
@@ -210,6 +213,7 @@ test("deferred transport carries a complete request and numeric status", testOpt
   assert.equal(options.get(k("warmups")), 0);
   assert.equal(options.get(k("repetitions")), 10);
   assert.equal(options.get(k("startup-timeout-ms")), 30000);
+  assert.deepEqual(options.get(k("browsers")).map(String), [":firefox", ":chromium"]);
 });
 
 test("decoded requests reject incomplete, unsupported and policy-invalid commands before acquisition", testOptions, async (t) => {
@@ -222,13 +226,13 @@ test("decoded requests reject incomplete, unsupported and policy-invalid command
     process.exitCode = code;
   `);
   const before = tree(fixture.managed);
-  const measurement = { seed: 42, filter: null, warmups: 3, repetitions: 10,
+  const k = transit.keyword;
+  const measurement = { browsers: [k("chromium")], seed: 42, filter: null, warmups: 3, repetitions: 10,
     "timeout-ms": 30000, "startup-timeout-ms": 30000, "output-dir": null,
     screenshots: false, "require-gpu": false };
   const ab = { ...measurement, features: ["a"], "max-features": 3, confirm: false,
     "dry-run": false, "build-timeout-ms": 300000, "allow-build-differences": false,
     "allow-scene-differences": false, "allow-all-differences": false };
-  const k = transit.keyword;
   const build = { "default-features": true, features: [], "build-timeout-ms": 300000 };
   for (const [text, diagnostic] of [
     ["invalid Transit", /JSON/],

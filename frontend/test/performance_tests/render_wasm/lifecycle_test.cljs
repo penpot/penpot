@@ -455,7 +455,9 @@
   (doseq [[identity software] [[{:vendor "NVIDIA" :renderer "ANGLE (NVIDIA, Vulkan)"} false]
                                [{:vendor "Google" :renderer "ANGLE (SwiftShader)"} true]
                                [{:vendor "Mesa" :renderer "llvmpipe (LLVM)"} true]
-                               [nil false]]]
+                               [{:vendor "Mesa" :renderer "softpipe"} true]
+                               [{:vendor "Mozilla" :renderer "WebGL renderer"} nil]
+                               [nil nil]]]
     (await
      (with-entry-env
        (^:async fn [cleanup]
