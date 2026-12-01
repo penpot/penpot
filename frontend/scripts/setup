@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
 
 pnpm install;
-pnpm exec playwright install chromium;
+
+browsers=(chromium)
+if [ "${PENPOT_DEVENV:-}" = "true" ]; then
+    browsers+=(firefox)
+fi
+
+pnpm exec playwright install "${browsers[@]}";
