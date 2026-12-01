@@ -1,7 +1,8 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-24 14:51+0000\n"
-"Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-02 17:51+0000\n"
+"Last-Translator: Ingrid Pigueron "
+"<ingridpuxd@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
 "Language: fr\n"
@@ -9,7 +10,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n!=1);\n"
-"X-Generator: Weblate 2026.12.dev0\n"
+"X-Generator: Weblate 2026.12.1.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -85,7 +86,7 @@ msgstr "Vous faites désormais partie de %s"
 
 #: src/app/main/ui/auth/recovery.cljs:52
 msgid "auth.notifications.password-changed-successfully"
-msgstr "Votre mot de passe a été modifié"
+msgstr "Le mot de passe a été modifié"
 
 #: src/app/main/ui/auth/recovery_request.cljs:50
 msgid "auth.notifications.profile-not-verified"
@@ -1482,8 +1483,8 @@ msgstr ""
 #: src/app/main/ui/auth/login.cljs:113
 msgid "errors.account-locked"
 msgstr ""
-"Trop de tentatives échouées. Votre compte est verrouillé pendant %s "
-"minutes. Veuillez réessayer plus tard."
+"Trop de tentatives échouées. Votre compte est verrouillé pendant %s minutes. "
+"Réessayez plus tard."
 
 #: src/app/main/data/auth.cljs:344
 msgid "errors.auth-provider-not-allowed"
@@ -1527,14 +1528,13 @@ msgstr ""
 
 #: src/app/main/data/workspace/clipboard.cljs:554
 msgid "errors.clipboard-not-implemented"
-msgstr "Votre navigateur ne peut pas effectuer cette opération"
+msgstr "Le navigateur ne peut pas effectuer cette opération"
 
 #: src/app/util/clipboard.cljs:271
 msgid "errors.clipboard-permission-denied"
 msgstr ""
-"Accès au presse-papiers refusé. Veuillez autoriser l'accès au "
-"presse-papiers dans les paramètres de votre navigateur pour coller du "
-"contenu"
+"Accès au presse-papiers refusé. Autorisez l'accès au presse-papiers dans les "
+"paramètres du navigateur pour coller du contenu"
 
 #: src/app/main/errors.cljs:944
 msgid "errors.comment-error"
@@ -1737,7 +1737,7 @@ msgstr "Seul le créateur d'une version peut la déverrouiller"
 
 #: src/app/main/data/nitrate.cljs:209
 msgid "errors.organization-leave.no-valid-teams"
-msgstr "Un problème est survenu en quittant l'organisation. Veuillez réessayer."
+msgstr "Un problème est survenu en quittant l'organisation. Réessayez."
 
 #: src/app/main/data/nitrate.cljs:210
 msgid "errors.organization-leave.organization-owner-cannot-leave"
@@ -2570,8 +2570,8 @@ msgstr ""
 #: src/app/main/ui/settings/integrations.cljs:515
 msgid "integrations.mcp-server.status.expired.1"
 msgstr ""
-"Veuillez régénérer la clé MCP et mettre à jour la configuration de votre "
-"client avec la nouvelle clé."
+"Régénérez la clé MCP et mettre à jour la configuration de votre client avec "
+"la nouvelle clé."
 
 #: src/app/main/ui/settings/integrations.cljs:489
 msgid "integrations.mcp-server.title"
@@ -3103,7 +3103,7 @@ msgstr "guide technique"
 msgid "labels.nitrate-unavailable.main-message"
 msgstr ""
 "Penpot est temporairement indisponible en raison d'un problème système. "
-"Veuillez réessayer sous peu."
+"Réessayez dans quelques instants."
 
 #: src/app/main/ui/dashboard/comments.cljs:118, src/app/main/ui/workspace/comments.cljs:171
 msgid "labels.no-comments-available"
@@ -4280,9 +4280,9 @@ msgstr "Contacter l'équipe commerciale"
 #: src/app/main/ui/settings/subscription.cljs:926
 msgid "nitrate.contact-sales.downgrade-contact-info"
 msgstr ""
-"Pour passer à cet abonnement, veuillez contacter notre équipe commerciale. "
-"Nous vous aiderons à mettre à jour votre abonnement et à vérifier que tout "
-"est correctement configuré."
+"Pour passer à cet abonnement, contactez notre équipe commerciale. Nous vous "
+"aiderons à mettre à jour votre abonnement et à vérifier que tout est "
+"correctement configuré."
 
 #: src/app/main/ui/settings/subscription.cljs:912
 msgid "nitrate.contact-sales.downgrade-organization-deleted"
@@ -4404,7 +4404,7 @@ msgstr "Annuler l'abonnement"
 
 #: src/app/main/ui/settings/subscription.cljs:966
 msgid "nitrate.subscription.settings.manual-contact-us"
-msgstr "Pour annuler votre abonnement Nitrate, veuillez nous contacter à :"
+msgstr "Pour annuler votre abonnement Nitrate, contactz-nous à :"
 
 #: src/app/main/ui/settings/subscription.cljs:113
 msgid "nitrate.subscription.settings.renew-with-code"
@@ -5681,8 +5681,8 @@ msgstr "Le paiement n'a pas été finalisé. Réessayez quand vous êtes prêt."
 #: src/app/main/ui/settings/subscription.cljs:438, src/app/main/ui/settings/subscription.cljs:458
 msgid "subscription.error.nitrate.checkout-failed"
 msgstr ""
-"Le paiement n'a pas été finalisé. Veuillez réessayer. Si le problème "
-"persiste, contactez-nous : support@penpot.app."
+"Le paiement n'a pas été finalisé. Réessayez. Si le problème persiste, "
+"contactez-nous : support@penpot.app."
 
 #: src/app/main/ui/settings/sidebar.cljs:122, src/app/main/ui/settings/subscription.cljs:564, src/app/main/ui/settings/subscription.cljs:625
 msgid "subscription.labels"
@@ -6134,10 +6134,9 @@ msgstr "Guide de dépannage"
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:62
 msgid "webgl.modals.webgl-unavailable.message"
 msgstr ""
-"WebGL n'est pas disponible dans votre navigateur, alors qu'il est "
-"nécessaire au fonctionnement de Penpot. Veuillez vérifier les paramètres de "
-"votre navigateur et/ou fermer les onglets gourmands en ressources "
-"graphiques."
+"WebGL n'est pas disponible dans votre navigateur, alors qu'il est nécessaire "
+"au fonctionnement de Penpot. Vérifiez les paramètres de votre navigateur et/"
+"ou fermez les onglets gourmands en ressources graphiques."
 
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
 msgid "webgl.modals.webgl-unavailable.title"
@@ -7295,7 +7294,7 @@ msgstr "Suffixe"
 
 #: src/app/main/ui/exports/assets.cljs:260
 msgid "workspace.options.exporting-busy"
-msgstr "Le service d'export est occupé, veuillez réessayer plus tard"
+msgstr "Le service d'export est occupé. Réessayez plus tard"
 
 #: src/app/main/ui/exports/assets.cljs:263
 msgid "workspace.options.exporting-cancelled"
@@ -8270,11 +8269,11 @@ msgstr "Stockez les données dans le navigateur."
 
 #: src/app/main/ui/workspace/plugins.cljs:378
 msgid "workspace.plugins.permissions.clipboard-read"
-msgstr "Lire le contenu de votre presse-papiers."
+msgstr "Lire le contenu du presse-papiers."
 
 #: src/app/main/ui/workspace/plugins.cljs:372
 msgid "workspace.plugins.permissions.clipboard-write"
-msgstr "Lire et écrire dans votre presse-papiers."
+msgstr "Lire et écrire dans le presse-papiers."
 
 #: src/app/main/ui/workspace/plugins.cljs:323
 msgid "workspace.plugins.permissions.comment-read"
