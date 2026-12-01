@@ -7,20 +7,7 @@
 (ns app.util.text.content
   (:require
    [app.common.types.text :as txt]
-   [app.main.refs :as refs]
-   [app.util.text.content.from-dom :as fd]
-   [app.util.text.content.to-dom :as td]))
-
-(defn dom->cljs
-  "Gets the editor content from a DOM structure"
-  [root]
-  (when (some? root)
-    (fd/create-root root)))
-
-(defn cljs->dom
-  "Sets the editor content from a CLJS structure"
-  [root]
-  (td/create-root root))
+   [app.main.refs :as refs]))
 
 (defn v2-default-text-content
   "Build the base text tree (root -> paragraph-set -> paragraph -> span) with the

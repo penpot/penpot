@@ -6,7 +6,6 @@
 
 (ns app.main.data.workspace.texts
   (:require
-   ["@penpot/text-editor" :as editor.v2]
    [app.common.attrs :as attrs]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
@@ -55,10 +54,6 @@
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
-
-;; -- HTML Paste Helpers
-
-(def ^function create-root-from-html editor.v2/createRootFromHTML)
 
 (declare v2-update-text-shape-content)
 
