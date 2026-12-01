@@ -427,6 +427,14 @@ The case declares:
   main execution and returns the next context or its Promise. Reset runs after
   every successful main, including warmups and the final attempt.
 
+A reused case that commits modifiers can declare `:reset scene/reset`.
+This command rebuilds the declared scene with the case's parameters and
+scene seed, restores the geometry on the same renderer, and renders the
+declared view through Full. It clears the modifier preview, leaves modifier
+mode, and restores the defaults for snapping. It requires the declared shape
+IDs and hierarchy. A case that uses a preparation callback to customize its
+starting geometry or view can supply its own reset or use a fresh context.
+
 The case body owns the command sequence, arguments, and any deliberate
 repetition. The declaration supplies the starting settings; the body and the
 commands it calls own the work.
@@ -581,6 +589,17 @@ the drag:
           (mod/resize* current group 12 1.125 1 (gpt/point x y)))))
     render/to-full)
 ```
+
+The group scene uses a nested 8 × 8 grid. `groups/drag-child` measures a
+snapped tile drag. `groups/resize-inner` measures an unsnapped resize of the
+inner group. `groups/drag-resize-pan-zoom` measures the four gestures
+separately and resets the reused scene after each successful attempt.
+
+The flex cases resize a row or column with one fill item between two fixed
+items. `flex/resize-row` and `flex/resize-column` measure one 12-pose resize.
+Their round-trip cases expand, contract and expand again in 12, 12 and 24
+poses, with a commit after each gesture. Each case starts from a fresh
+context and renders through Full after leaving modifier mode.
 
 Bare commands update the context but record no event. A measured command records
 one event. `render/to-full`, `pan`, `zoom`, and `restore` carry the final

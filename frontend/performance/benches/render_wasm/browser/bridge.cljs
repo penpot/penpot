@@ -88,6 +88,7 @@
    [benches.render-wasm.result :as result]
    [benches.render-wasm.runtime.commands :as commands]
    [benches.render-wasm.runtime.protocol :as protocol]
+   [benches.render-wasm.runtime.scene :as scene]
    [benches.render-wasm.snapshot :as snapshot]))
 
 ;; Forward decls
@@ -711,7 +712,6 @@
     scene: registered scene declaration with a `:build` function.
     case-desc: collected case descriptor whose `:params` are passed to the
       builder.
-    seed: scene seed supplied as `:seed` to the builder.
     graphics: graphics map to extend.
 
   Returns:
@@ -720,10 +720,10 @@
   Throws:
     The stale marker when `epoch` is no longer current. Other scene
     preparation failures throw an exception with phase `scene-build`."
-  [epoch scene case-desc seed graphics]
+  [epoch scene case-desc graphics]
   (guard-current! epoch "scene-build")
   (try
-    (let [snapshot ((:build scene) (assoc (:params case-desc) :seed seed))]
+    (let [snapshot (scene/build scene case-desc)]
       (assoc graphics
              :snapshot snapshot
              :fingerprint (fingerprint/fingerprint snapshot)
@@ -765,7 +765,7 @@
       (let [uploaded (attempt :catch-fatal
                               (serialize-shape/serialize-shapes-batch
                                (:ordered graphics)
-                               {:include-layout? false
+                               {:include-layout? true
                                 :include-fills-strokes? true})
                               nil)
             ended    (attempt :catch-fatal (h/call wasm/internal-module "_end_loading") nil)]
@@ -981,7 +981,7 @@
                           (initialize-graphics! epoch dims)
                           (record-setup available))
             graphics (->> graphics
-                          (prepare-scene epoch scene case-desc (:scene-seed case-desc))
+                          (prepare-scene epoch scene case-desc)
                           (record-setup available))
             graphics (->> graphics
                           (upload-scene! epoch case-desc)
