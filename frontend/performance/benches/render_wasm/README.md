@@ -494,17 +494,20 @@ render. Each case declares its sequence, arguments, and reset behavior in code.
 ## Renderer commands
 
 A renderer command accepts a command context or its Promise and returns a
-Promise of the next context. The command context has four fields:
+Promise of the next context. The command context has these fields:
 
 | Field | Meaning |
 | --- | --- |
 | `:case` | Case descriptor, including the case id. |
-| `:scene` | Prepared starting snapshot with concrete shapes and references. |
+| `:scene` | Current committed snapshot with concrete shapes and references. |
+| `:modifier-update` | Optional pending pose, managed by modifier commands. |
+| `:snap-pixel` | Optional pixel snapping for modifier propagation, false by default. |
+| `:snap-ignore-axis` | Optional axis (:x or :y) to leave unsnapped. |
 | `:view` | Current zoom scale, camera offsets, and optional viewport settings. |
 | `:hooks` | Functions for clocks, scheduling, rendering, view changes, and the execution guard. |
 
-The `:scene` field describes the starting snapshot. Commands return view changes
-through `:view` and apply renderer work through hooks. Every command context
+Commands return committed geometry through `:scene`, view changes through
+`:view`, and apply renderer work through hooks. Every command context
 supplies `:now`, `:check`, `:frame`, `:sleep`, `:render`, `:render-sync`,
 `:render-from-cache`, `:set-view`, `:set-view-start`, and `:set-view-end` as
 functions. The `:now` hook returns a clock reading in milliseconds.
@@ -516,9 +519,8 @@ completion.
 
 ### Public commands
 
-The runtime provides five public commands. Each has a bare function and a
-measured variant with `*`. Both forms accept a context or its Promise and return
-a Promise of the next context.
+Each command has a bare function and a measured variant with `*`. Both accept
+a context or its Promise and return a Promise of the next context.
 
 | Command | Work | Recorded metric types |
 | --- | --- | --- |
@@ -528,13 +530,65 @@ a Promise of the next context.
 | `zoom` | Multiplies scale by `:factor` with the same camera session. | The same types as `pan`. |
 | `restore` | Applies a view and renders immediately with `SyncTiles` until `Full`. | `:command/elapsed`, `:renderer/call-elapsed` |
 
+Modifier commands separate interactive mode from geometry: `modifiers/start`
+and `modifiers/end` only change mode. `modifiers/propagate` takes
+`{:transforms [[id matrix] ...]}` relative to committed geometry. It uses the
+context's snapping settings unless the options supply `:snap-pixel` or
+`:snap-ignore-axis`. Propagation clears the previous transforms.
+`modifiers/apply-preview` installs the result temporarily; draw after applying
+it. Author each replacement pose for the same targets. `modifiers/commit`
+accepts the applied pose in the context it receives.
+
+`modifiers/drag` takes `(rtx target steps dx dy)` in page coordinates.
+`modifiers/resize` takes `(rtx target steps sx sy anchor)` with positive
+scale factors and a fixed point in page coordinates for the requested scale.
+Both accept a shape UUID and draw one replacement preview per animation frame.
+An empty propagation result previews the committed geometry. Committing that
+pose leaves the geometry unchanged.
+Measured variants record time for propagation, preview application, and rendering,
+plus the active interval spanning those stages. The command interval includes
+frame waits and ends at the last renderer return.
+
+`modifiers/set-snap` takes a boolean and sets pixel snapping for subsequent
+modifier poses. It preserves the ignored axis and leaves the current preview
+untouched.
+
+`modifiers/sequence` enters interactive modifier mode and runs thread-first
+steps. It accepts a context or its Promise, and awaits each step before
+evaluating the next one with the resolved context. On success it leaves
+modifier mode and resolves to the final context. Enter with modifier mode
+off and run one sequence at a time. If a step fails, the case runner
+handles cleanup.
+
+Use `modifiers/commit` as a step to accept a preview. With a leading
+`:auto-commit` after the context, the sequence accepts any applied preview
+after each step and waits for the commit. Steps without an applied preview
+pass their context through. A sequence records measurements from its
+starred commands. Render through `Full` with a separate command.
+
+With the modifier namespace aliased as `mod` and `tile` and `group` resolved
+from the scene's references, use `as->` to read the committed anchor after
+the drag:
+
+```clojure
+(-> rtx
+    (mod/set-snap true)
+    (mod/sequence :auto-commit
+      (mod/drag* tile 12 -479.75 0)
+      (mod/set-snap false)
+      (as-> current
+        (let [{:keys [x y]} (get-in current [:scene :objects group :selrect])]
+          (mod/resize* current group 12 1.125 1 (gpt/point x y)))))
+    render/to-full)
+```
+
 Bare commands update the context but record no event. A measured command records
 one event. `render/to-full`, `pan`, `zoom`, and `restore` carry the final
 renderer return into `:end-ms`. Command timing ends at that return.
-`:renderer/call-elapsed` holds one duration per renderer call in the final
-drain, in call order. `pan` and `zoom`
-also record one `:renderer/cache-call-elapsed` value per cached preview and a
-single `:camera/finalization-to-full` value. `render/to-full*` also keeps the
+In drains and modifier gestures, `:renderer/call-elapsed` holds one duration
+per renderer call, in call order. `pan` and `zoom` also record one
+`:renderer/cache-call-elapsed` value per cached preview and a single
+`:camera/finalization-to-full` value. `render/to-full*` also keeps the
 drain's `:full-ms` in its trace. `render-sync` records only its command elapsed.
 
 `restore` requires the target view's resolved viewport to equal the current

@@ -31,10 +31,10 @@
   main and optional reset blocks at the top level and keeps the preparation
   evidence captured for that attempt.
 
-  A command context has exactly four fields: `:case`, the collected case
-  descriptor; `:scene`, the snapshot; `:view`, the camera scale and offsets;
+  A command context contains `:case`, the collected case
+  descriptor; `:scene`, the current committed snapshot; `:view`, the camera scale and offsets;
   and `:hooks`, the functions for time, scheduling, checks and renderer
-  operations. Every command receives the full hook map with its context. The
+  operations. A pose in progress adds browser-local `:modifier-update` data. The
   context, module, graphics handles, canvas and snapshot stay in the browser.
   Only projected evidence, such as preparation data, phase blocks, identity
   data and summary or comparison data, crosses Transit.
@@ -61,6 +61,10 @@
   (:require-macros
    [app.common.exceptions :as ex])
   (:require
+   [app.common.geom.matrix :as gmt]
+   [app.common.render-wasm.api.modifiers :as modifiers]
+   [app.common.render-wasm.api.props :as props]
+   [app.common.render-wasm.api.select :as wselect]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.serialize-shape :as serialize-shape]
    [app.common.render-wasm.serializers :as sr]
@@ -110,6 +114,20 @@
   covers blocked pages."
   30000)
 
+(defn- set-base-geometry
+  [shapes]
+  (when-not (wasm/live?)
+    (throw (ex-info "Renderer is unavailable for a geometry update"
+                    {:phase "modifiers"})))
+  (modifiers/clean-modifiers)
+  (doseq [{:keys [id type transform selrect rotation content]} shapes]
+    (wselect/use-shape id)
+    (props/set-shape-transform (or transform (gmt/matrix)))
+    (props/set-shape-selrect selrect)
+    (props/set-shape-rotation (or rotation 0))
+    (when (contains? #{:path :bool} type)
+      (props/set-shape-path-content content))))
+
 (defn- browser-hooks
   "Returns the command hooks for one owner epoch and deadline.
 
@@ -118,9 +136,8 @@
     deadline-ms: deadline in milliseconds on the `now` clock.
 
   Returns:
-    A map with `:now`, `:frame`, `:sleep`, `:check`, `:render`,
-    `:render-sync`, `:render-from-cache`, `:set-view`, `:set-view-start` and
-    `:set-view-end`. `:check` rejects work after the owner is superseded, the
+    Functions for clocks, frames, rendering, the camera and modifiers.
+    `:check` rejects work after the owner is superseded, the
     WebGL context is lost or the deadline passes."
   [epoch deadline-ms]
   {:now               now
@@ -146,7 +163,12 @@
    :set-view          #(h/call wasm/internal-module "_set_view"
                                (:scale %) (- (:x %)) (- (:y %)))
    :set-view-start    #(h/call wasm/internal-module "_set_view_start")
-   :set-view-end      #(h/call wasm/internal-module "_set_view_end")})
+   :set-view-end      #(h/call wasm/internal-module "_set_view_end")
+   :modifier-start   modifiers/set-modifiers-start
+   :modifier-end     modifiers/set-modifiers-end
+   :propagate-modifiers modifiers/propagate-modifiers
+   :apply-modifier-preview modifiers/set-modifiers
+   :set-base-geometry set-base-geometry})
 
 
 ;; Monotonic owner generation. Async continuations capture the current epoch
@@ -785,7 +807,7 @@
                     setup-render (assoc :setup-render setup-render))}))
 
 (defn- command-context
-  "Returns the four-field command context for one preparation.
+  "Returns the initial command context for one preparation.
 
   Args:
     case-desc: collected case descriptor.
