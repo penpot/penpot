@@ -316,23 +316,28 @@
     (t/is (= themes (active-themes store)) "the undo only reverts the later edit")))
 
 (t/deftest ^:async test-failed-resolution-releases-the-action
-  (let [errors (atom [])
-        store  (ths/setup-store (setup-file-for-undo) {:on-error #(swap! errors conj %)})]
-    (await
-     (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
-       (await (start-store store))
-       (await
-        (mock/with-mocks* {sd/resolve-tokens (mock/stub (fn [_] (rx/throw (ex-info "resolver failed" {}))))}
-          (st/emit! (dwtl/set-token-theme-active (thi/id :desktop) true))
-          (await (async/wait-for #(seq @errors) "the error is reported"))))
-       (await (wait-action-done store "action done"))
-       (assert-released store)
-       (t/is (contains? (active-themes store) (thi/id :desktop)))
-       (await (assert-later-edit-undoes-alone store))
-       (st/emit! dwu/undo)
-       (await (async/wait-for-store store #(not (contains? (active-themes store) (thi/id :desktop)))
-                                    "change undone"))))
-    (rx/dispose! store)))
+  (doseq [[what resolver] {"a resolution that fails"
+                           (fn [_] (rx/throw (ex-info "resolver failed" {})))
+                           "a resolver that throws right away"
+                           (fn [_] (throw (ex-info "resolver failed" {})))}]
+    (t/testing what
+      (let [errors (atom [])
+            store  (ths/setup-store (setup-file-for-undo) {:on-error #(swap! errors conj %)})]
+        (await
+         (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
+           (await (start-store store))
+           (await
+            (mock/with-mocks* {sd/resolve-tokens (mock/stub resolver)}
+              (st/emit! (dwtl/set-token-theme-active (thi/id :desktop) true))
+              (await (async/wait-for #(seq @errors) "the error is reported"))))
+           (await (wait-action-done store "action done"))
+           (assert-released store)
+           (t/is (contains? (active-themes store) (thi/id :desktop)))
+           (await (assert-later-edit-undoes-alone store))
+           (st/emit! dwu/undo)
+           (await (async/wait-for-store store #(not (contains? (active-themes store) (thi/id :desktop)))
+                                        "change undone"))))
+        (rx/dispose! store)))))
 
 (t/deftest ^:async test-failed-propagation-releases-the-buffer-and-the-action
   (doseq [[what event] {"theme switch" #(dwtl/set-token-theme-active (thi/id :desktop) true)

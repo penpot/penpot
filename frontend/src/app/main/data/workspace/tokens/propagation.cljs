@@ -340,8 +340,14 @@
   (ptk/reify ::propagate-action
     ptk/WatchEvent
     (watch [_ state _]
-      (let [finish (rx/of (dwu/finish-action undo-group))]
-        (if-let [resolved (resolve-active-tokens state)]
+      (let [finish   (rx/of (dwu/finish-action undo-group))
+            ;; A resolver that throws right away fails like one that
+            ;; fails later, so the action is ended too
+            resolved (try
+                       (resolve-active-tokens state)
+                       (catch :default cause
+                         (rx/throw cause)))]
+        (if (some? resolved)
           (->> resolved
                (rx/mapcat
                 (fn [sd-tokens]
