@@ -122,10 +122,9 @@
   [track-list]
   (let [calc-tracks-total-frs
         (fn [acc {:keys [type value]}]
-          (let [value (max 1 value)]
-            (cond-> acc
-              (= type :flex)
-              (+ value))))]
+          (cond-> acc
+            (= type :flex)
+            (+ (max 1 value))))]
     (->> track-list (reduce calc-tracks-total-frs 0))))
 
 (defn tracks-total-autos

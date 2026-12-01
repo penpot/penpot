@@ -67,6 +67,12 @@
 (defn- flex-track [fr]
   {:type :flex :value fr :size 0.01 :max-size ##Inf})
 
+(t/deftest tracks-total-frs-ignores-non-flex-tracks
+  (t/is (= 4 (gld/tracks-total-frs [{:type :auto}
+                                    {:type :fixed :value 50}
+                                    {:type :flex :value 0}
+                                    {:type :flex :value 3}]))))
+
 ;; Build a parent frame for column testing with given column-gap.
 (defn- auto-col-parent
   ([] (auto-col-parent 0))
