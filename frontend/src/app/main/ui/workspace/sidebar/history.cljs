@@ -129,6 +129,7 @@
         (str "workspace.undo.entry.multiple." attribute))
       "single"
       (case attribute
+        "bool" (tr "workspace.undo.entry.single.bool")
         "circle" (tr "workspace.undo.entry.single.circle")
         "color" (tr "workspace.undo.entry.single.color")
         "component" (tr "workspace.undo.entry.single.component")
@@ -142,6 +143,7 @@
         "path" (tr "workspace.undo.entry.single.path")
         "rect" (tr "workspace.undo.entry.single.rect")
         "shape" (tr "workspace.undo.entry.single.shape")
+        "svg-raw" (tr "workspace.undo.entry.single.svg-raw")
         "text" (tr "workspace.undo.entry.single.text")
         "typography" (tr "workspace.undo.entry.single.typography")
         (str "workspace.undo.entry.single." attribute)))))
