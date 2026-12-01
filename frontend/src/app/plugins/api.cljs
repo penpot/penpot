@@ -377,6 +377,9 @@
               (some #(not (u/page-active? (obj/get % "$page"))) rest))
           (u/not-valid plugin-id :ungroup "Cannot modify a page that is not currently active")
 
+          (contains? ids uuid/zero)
+          (u/not-valid plugin-id :ungroup "Cannot ungroup the root shape of a page")
+
           (some #(u/inside-component-copy? objects %) shape-objs)
           (u/not-valid plugin-id :ungroup "Cannot change the structure of a component copy")
 
