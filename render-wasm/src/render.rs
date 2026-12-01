@@ -1009,6 +1009,24 @@ impl RenderState {
         self.surfaces.atlas.clear();
     }
 
+    /// Drop every tile/atlas cache that still shows the previous page.
+    ///
+    /// Shape ids are page-scoped, so a warm page switch must not leave the old
+    /// DocAtlas or tile textures available to `render_from_cache` / zoom
+    /// overlays. Soft-invalidating the texture grid alone is not enough: zoom
+    /// previews blit the DocAtlas surface directly.
+    pub fn invalidate_caches_for_page_change(&mut self) {
+        self.tiles.invalidate();
+        self.surfaces.remove_cached_tiles(self.background_color);
+        self.surfaces.gc();
+        self.surfaces.atlas.clear();
+        self.surfaces.clear_tile_atlas();
+        self.surfaces.clear_target(self.background_color);
+        self.surfaces.clear_backbuffer(self.background_color);
+        self.backbuffer_crop_cache.clear();
+        self.viewport_presented = false;
+    }
+
     pub fn set_preview_mode(&mut self, enabled: bool) {
         self.preview_mode = enabled;
     }

@@ -107,9 +107,7 @@ impl State {
         self.current_id = None;
 
         if for_display && has_render_state() {
-            let render_state = get_render_state();
-            render_state.tiles.invalidate();
-            render_state.surfaces.invalidate_tile_cache();
+            get_render_state().invalidate_caches_for_page_change();
         }
     }
 
