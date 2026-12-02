@@ -29,6 +29,7 @@
    [benches.render-wasm.node.process :as process]
    [benches.render-wasm.node.settings :as settings]
    [benches.render-wasm.node.storage.artifacts :as artifacts]
+   [benches.render-wasm.node.storage.font-files :as font-files]
    [clojure.string :as str]))
 
 (defn ^:async git-provenance
@@ -87,12 +88,26 @@
                                                :env {"RENDER_BENCH_MODULE_URL" module-url}})))]
     (check-profile-marks (identity/check (:id build) (transit/decode-str (:stdout result))))))
 
+(defn- retain-font-assets
+  [build-ref root font-dirs definitions]
+  (let [assets (font-files/get-assets root font-dirs definitions)]
+    (when (seq (:fonts assets))
+      (let [provenance (font-files/get-provenance assets)]
+        (font-files/write-assets
+         (:dir @build-ref) assets
+         #(swap! build-ref
+                 (fn [build]
+                   (artifacts/write-manifest
+                    build (update (:manifest build) :provenance merge provenance))))))))
+  @build-ref)
+
 (defn ^:async prepare
   "Build the renderer and the programs that run benchmarks, and save the files
   for later benchmark runs.
 
   Pass an options map with :root set to the frontend directory. If omitted,
   the function locates that directory from the Node program's location.
+  Optional `:font-dirs` supplies additional font directories in search order.
 
   Cargo features choose which optional parts of the renderer to compile. Use
   :selection {:default-features? true :features []} to enable Cargo's defaults.
@@ -117,7 +132,7 @@
 
   A failure rejects the promise and keeps any files already written for
   inspection. Error data includes :build-id and :log-path when available."
-  [{:keys [root features selection build-timeout-ms signal on-created]
+  [{:keys [root features selection build-timeout-ms signal on-created font-dirs]
     :or {build-timeout-ms settings/default-build-timeout-ms}}]
   (when-not (and (js/Number.isSafeInteger build-timeout-ms) (pos? build-timeout-ms))
     (throw (ex-info "build timeout must be a positive integer" {:type ::invalid-timeout})))
@@ -184,15 +199,18 @@
           (reset! phase :identity)
           (log/info "Validating")
           (check-profile-marks (await (catalog/build-identity build)))
-          (await (catalog/collect build {:master-seed 42}))
-          (await (validate-browser build root bounds))
-          (artifacts/check-files build)
-          (when (zero? (process/remaining deadline))
-            (throw (ex-info "preparation deadline expired" {:type :process-timeout})))
-          (log/info "  ready")
-          (let [ready (artifacts/write-manifest build (assoc (:manifest build) :status :ready))]
-            (reset! build-ref ready)
-            (artifacts/load-build root (:id ready))))
+          (let [definitions (await (catalog/collect build {:master-seed 42}))
+                _           (reset! phase :font-fixtures)
+                build       (retain-font-assets build-ref root font-dirs definitions)]
+            (reset! phase :identity)
+            (await (validate-browser build root bounds))
+            (artifacts/check-files build)
+            (when (zero? (process/remaining deadline))
+              (throw (ex-info "preparation deadline expired" {:type :process-timeout})))
+            (log/info "  ready")
+            (let [ready (artifacts/write-manifest build (assoc (:manifest build) :status :ready))]
+              (reset! build-ref ready)
+              ready)))
         (catch :default cause
           (let [build          @build-ref
                 context        (errors/project-context (ex-data cause))

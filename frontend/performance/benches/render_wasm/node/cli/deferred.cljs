@@ -50,6 +50,7 @@
                                   :selection {:default-features? (:default-features options)
                                               :features (:features options)}
                                   :build-timeout-ms (:build-timeout-ms options)
+                                  :font-dirs (:font-dirs options)
                                   :signal signal :on-created #(reset! created %)})))
         result  (if (failure? result)
                   (outcome/failed result {:build @created})
