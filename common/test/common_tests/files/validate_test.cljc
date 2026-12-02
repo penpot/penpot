@@ -604,7 +604,12 @@
       (t/is (not (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]))))
 
     (t/testing "a file level change does not check the invalid page"
-      (t/is (not (schema-error? file [{:type :del-color :id (uuid/next)}]))))))
+      (t/is (not (schema-error? file [{:type :del-color :id (uuid/next)}]))))
+
+    (t/testing "a validate-shapes change does not force the whole file check"
+      (t/is (not (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}
+                                      {:type :validate-shapes :page-id (thi/id :page1)
+                                       :shape-ids [] :context "test"}]))))))
 
 (t/deftest validate-file-schema-affected!-checks-the-rest-of-the-file
   (let [color-id (uuid/next)
