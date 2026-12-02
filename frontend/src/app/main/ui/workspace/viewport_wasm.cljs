@@ -61,6 +61,7 @@
    [app.main.ui.workspace.viewport.widgets :as widgets]
    [app.render-wasm.api :as wasm.api]
    [app.render-wasm.api.webgl :as webgl]
+   [app.render-wasm.memory-flight-recorder :as wasm.flight]
    [app.render-wasm.rulers-state :as rs]
    [app.util.debug :as dbg]
    [app.util.text-editor :as ted]
@@ -509,7 +510,9 @@
             (vreset! unmounted? true)
             (when-let [timeout-id @timeout-id-ref]
               (js/clearTimeout timeout-id))
-            (wasm.api/clear-canvas)))))
+            (wasm.api/clear-canvas)
+            ;; Intentional leave (dashboard / file switch): not an OOM crash.
+            (wasm.flight/mark-graceful-shutdown)))))
 
     (with-wasm-effect [show-text-editor? workspace-editor-state edition @canvas-init? @initialized?]
       (let [active-editor-state (get workspace-editor-state edition)]

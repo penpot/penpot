@@ -134,6 +134,7 @@
    [frontend-tests.render-wasm.serialization-test]
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.wasm-module-lifecycle-test]
+   [frontend-tests.render-wasm.memory-flight-recorder-test]
    [frontend-tests.render-wasm.shape-proxy-test]
    [frontend-tests.render-wasm.stale-text-selrects-test]
    [frontend-tests.render-wasm.text-editor-apply-styles-test]
@@ -384,6 +385,7 @@
    'frontend-tests.render-wasm.serialization-test
    'frontend-tests.render-wasm.set-objects-async-test
    'frontend-tests.render-wasm.wasm-module-lifecycle-test
+   'frontend-tests.render-wasm.memory-flight-recorder-test
    'frontend-tests.render-wasm.shape-proxy-test
    'frontend-tests.render-wasm.stale-text-selrects-test
    'frontend-tests.render-wasm.text-editor-apply-styles-test

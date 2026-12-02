@@ -227,6 +227,16 @@ fn rasterize_svg(
 }
 
 impl ImageStore {
+    /// Approximate retained cost of stored images (encoded bytes or RGBA for
+    /// GL-backed entries). Does not include Skia's internal GPU caches.
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.images.len()
+    }
+
     pub fn new() -> Self {
         let gpu_state = get_gpu_state();
         let context = &gpu_state.context;

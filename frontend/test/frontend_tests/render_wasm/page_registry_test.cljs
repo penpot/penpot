@@ -163,3 +163,6 @@
       (t/is (= :wasm-soft (:reason (last (:evictions snap)))))
       (t/is (number? (:ceiling-bytes snap))))
     (clear!)))
+
+(t/deftest accounted-stats-nil-when-module-not-live
+  (t/is (nil? (#'wasm.api/get-wasm-accounted-stats))))

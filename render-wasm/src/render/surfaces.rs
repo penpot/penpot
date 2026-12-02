@@ -27,6 +27,13 @@ const TILE_DRAWABLE_RECT: IRect = IRect {
 };
 const DOC_ATLAS_MAX_DIM: i32 = 4096;
 
+/// Lower-bound RGBA8 storage for a GPU surface of the given pixel size.
+fn surface_rgba8_approx_bytes(width: i32, height: i32) -> u64 {
+    let w = width.max(0) as u64;
+    let h = height.max(0) as u64;
+    w.saturating_mul(h).saturating_mul(4)
+}
+
 /// GPU→GPU copy of `src` from `from` into `dst`, replacing destination pixels,
 /// including transparent pixels, within the current canvas clip.
 fn draw_surface_src_rect_to_dst(
@@ -1542,16 +1549,40 @@ impl Surfaces {
     /// content while new tiles are being rendered.
     /// Approximate DocAtlas GPU storage (RGBA8): width × height × 4.
     pub fn doc_atlas_approx_bytes(&self) -> u64 {
-        let w = self.atlas.size.width.max(0) as u64;
-        let h = self.atlas.size.height.max(0) as u64;
-        w.saturating_mul(h).saturating_mul(4)
+        surface_rgba8_approx_bytes(self.atlas.size.width, self.atlas.size.height)
     }
 
     /// Approximate tile-atlas surface allocation (RGBA8).
     pub fn tile_atlas_approx_bytes(&self) -> u64 {
-        let w = self.tile_atlas.width().max(0) as u64;
-        let h = self.tile_atlas.height().max(0) as u64;
-        w.saturating_mul(h).saturating_mul(4)
+        surface_rgba8_approx_bytes(self.tile_atlas.width(), self.tile_atlas.height())
+    }
+
+    /// Work / scratch GPU surfaces (target, filter, shadows, cache, UI, …).
+    /// Excludes doc atlas and tile atlas (reported separately). Lower bound:
+    /// Skia may keep additional GPU resources behind these surfaces.
+    pub fn scratch_surfaces_approx_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for surface in [
+            &self.target,
+            &self.filter,
+            &self.cache,
+            &self.current,
+            &self.drop_shadows,
+            &self.inner_shadows,
+            &self.text_drop_shadows,
+            &self.shape_fills,
+            &self.shape_strokes,
+            &self.ui,
+            &self.debug,
+            &self.export,
+            &self.backbuffer,
+        ] {
+            total = total.saturating_add(surface_rgba8_approx_bytes(
+                surface.width(),
+                surface.height(),
+            ));
+        }
+        total
     }
 
     pub fn invalidate_tile_cache(&mut self) {
@@ -2003,5 +2034,17 @@ impl TileTextureCache {
         for k in self.grid.keys() {
             self.removed.insert(*k);
         }
+    }
+}
+
+#[cfg(test)]
+mod approx_bytes_tests {
+    use super::surface_rgba8_approx_bytes;
+
+    #[test]
+    fn rgba8_bytes_are_width_times_height_times_4() {
+        assert_eq!(surface_rgba8_approx_bytes(100, 200), 80_000);
+        assert_eq!(surface_rgba8_approx_bytes(0, 10), 0);
+        assert_eq!(surface_rgba8_approx_bytes(-1, 10), 0);
     }
 }

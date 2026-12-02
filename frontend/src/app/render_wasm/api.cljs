@@ -827,15 +827,33 @@
            (recur (dec guard))))))))
 
 (defn- get-wasm-accounted-stats
-  "Internal pool/atlas counters from WASM when the module is live."
+  "Internal pool / image / atlas / scratch counters when the module is live.
+
+   Mixed CPU+GPU lower bounds: pools are WASM-heap Shape storage; the rest
+   approximate RGBA8 (or encoded image) footprints Skia/GL hold."
   []
   (when (wasm/live?)
     (try
-      {:retained-pools (h/call wasm/internal-module "_get_retained_page_pool_count")
-       :retained-shapes (h/call wasm/internal-module "_get_retained_shape_count")
-       :pools-heap-bytes (h/call wasm/internal-module "_get_retained_pools_approx_heap_bytes")
-       :doc-atlas-bytes (h/call wasm/internal-module "_get_doc_atlas_approx_bytes")
-       :tile-atlas-bytes (h/call wasm/internal-module "_get_tile_atlas_approx_bytes")}
+      (let [pools-heap-bytes (h/call wasm/internal-module "_get_retained_pools_approx_heap_bytes")
+            image-bytes      (h/call wasm/internal-module "_get_image_store_approx_bytes")
+            doc-atlas-bytes  (h/call wasm/internal-module "_get_doc_atlas_approx_bytes")
+            tile-atlas-bytes (h/call wasm/internal-module "_get_tile_atlas_approx_bytes")
+            scratch-bytes    (h/call wasm/internal-module "_get_scratch_surfaces_approx_bytes")
+            atlas-bytes      (+ (or doc-atlas-bytes 0) (or tile-atlas-bytes 0))
+            accounted-bytes  (+ (or pools-heap-bytes 0)
+                                (or image-bytes 0)
+                                atlas-bytes
+                                (or scratch-bytes 0))]
+        {:retained-pools   (h/call wasm/internal-module "_get_retained_page_pool_count")
+         :retained-shapes  (h/call wasm/internal-module "_get_retained_shape_count")
+         :pools-heap-bytes pools-heap-bytes
+         :image-bytes      image-bytes
+         :image-count      (h/call wasm/internal-module "_get_image_store_count")
+         :doc-atlas-bytes  doc-atlas-bytes
+         :tile-atlas-bytes tile-atlas-bytes
+         :atlas-bytes      atlas-bytes
+         :scratch-bytes    scratch-bytes
+         :accounted-bytes  accounted-bytes})
       (catch :default _
         nil))))
 

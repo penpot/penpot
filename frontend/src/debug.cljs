@@ -44,6 +44,7 @@
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.render-wasm.api :as wasm.api]
+   [app.render-wasm.memory-flight-recorder :as wasm.flight]
    [app.util.debug :as dbg]
    [app.util.dom :as dom]
    [app.util.http :as http]
@@ -121,6 +122,16 @@
   (let [snap (wasm.api/get-page-pool-memory-debug)]
     (js/console.log "wasm-page-pools" (clj->js snap :keyword-fn name))
     snap))
+
+(defn ^:export wasm-memory-flight
+  "TEMP: dump recovered (non-graceful) WASM memory flight trail, if any."
+  []
+  (let [flight (wasm.flight/get-recovered-flight)
+        summary (wasm.flight/summarize-flight flight)]
+    (js/console.log "wasm-memory-flight" (clj->js summary :keyword-fn name))
+    (js/console.log "wasm-memory-flight-samples"
+                    (clj->js (:samples flight) :keyword-fn name))
+    flight))
 
 (defn ^:export debug-all
   []

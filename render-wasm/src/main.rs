@@ -23,7 +23,10 @@ use crate::error::{Error, Result};
 use crate::render::raster::RasterFormat;
 use crate::render::{FrameType, RenderFlag};
 
-use globals::{get_design_state, get_gpu_state, get_render_state, get_resources, has_render_state};
+use globals::{
+    get_design_state, get_gpu_state, get_render_state, get_resources, has_render_resources,
+    has_render_state,
+};
 
 use macros::wasm_error;
 use math::{Bounds, Matrix};
@@ -499,6 +502,35 @@ pub extern "C" fn get_tile_atlas_approx_bytes() -> Result<f64> {
         return Ok(0.0);
     }
     Ok(get_render_state().surfaces.tile_atlas_approx_bytes() as f64)
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn get_scratch_surfaces_approx_bytes() -> Result<f64> {
+    if !has_render_state() {
+        return Ok(0.0);
+    }
+    Ok(get_render_state()
+        .surfaces
+        .scratch_surfaces_approx_bytes() as f64)
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn get_image_store_approx_bytes() -> Result<f64> {
+    if !has_render_resources() {
+        return Ok(0.0);
+    }
+    Ok(get_resources().images.total_bytes() as f64)
+}
+
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn get_image_store_count() -> Result<u32> {
+    if !has_render_resources() {
+        return Ok(0);
+    }
+    Ok(get_resources().images.len() as u32)
 }
 
 #[no_mangle]
