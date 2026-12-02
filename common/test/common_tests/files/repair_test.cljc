@@ -2064,3 +2064,54 @@
       (t/is (= (thi/id :page1) (:main-instance-page component')))
       (t/is (= (thi/id :component1) (:component-id copy1')))
       (t/is (some? (:shape-ref copy1'))))))
+
+(defn- file-with-damaged-root
+  "A file with two top-level boards where `damage-root` replaced the page
+  root."
+  [damage-root]
+  (-> (thf/sample-file :file1 :page-label :page1)
+      (ths/add-sample-shape :board1 :type :frame)
+      (ths/add-sample-shape :board2 :type :frame)
+      (ctf/update-file-data
+       (fn [data]
+         (ctpl/update-page data (thi/id :page1) #(update % :objects damage-root))))))
+
+(defn- remove-root
+  [objects]
+  (dissoc objects uuid/zero))
+
+(defn- replace-root-with-stub
+  [objects]
+  (assoc objects uuid/zero {:shapes [(thi/id :board2)]}))
+
+(t/deftest validate-page-without-valid-root
+  (t/testing "a page with no root reports only :root-not-found"
+    (let [errors (cfv/validate-file (file-with-damaged-root remove-root) {})]
+      (t/is (= [:root-not-found] (mapv :code errors)))))
+
+  (t/testing "a page whose root is a stub reports only :root-not-found"
+    (let [errors (cfv/validate-file (file-with-damaged-root replace-root-with-stub) {})]
+      (t/is (= [:root-not-found] (mapv :code errors))))))
+
+(t/deftest repair-page-without-valid-root
+  (doseq [[label damage-root] [["no root" remove-root]
+                               ["a stub root" replace-root-with-stub]]]
+    (t/testing (str "repair a page with " label)
+      (let [file    (file-with-damaged-root damage-root)
+            result  (repair-until-valid file)
+            file'   (:file result)
+            root'   (ths/get-shape-by-id file' uuid/zero :page-label :page1)]
+        (t/is (nil? (:errors result)))
+        (t/is (nil? (cfv/validate-file file' {})))
+        (t/is (cfh/root? root'))
+        (t/is (= #{(thi/id :board1) (thi/id :board2)} (set (:shapes root'))))
+        (t/is (= 2 (count (:shapes root'))))
+        (t/is (= (thi/id :board2) (last (:shapes root'))))))
+
+    (t/testing (str "repair changes for " label " apply with validation on")
+      (let [file    (file-with-damaged-root damage-root)
+            result  (repair-until-valid file)
+            file'   (thf/apply-changes
+                     file
+                     {:redo-changes (:changes result)})]
+        (t/is (nil? (cfv/validate-file file' {})))))))

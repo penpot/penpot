@@ -267,6 +267,20 @@
               (io/copy input zout))
             (.closeEntry zout)))))))
 
+(defn- remove-zip-entries
+  "Copy the zip `src` to `dst` without the entries whose name ends with
+  `suffix`."
+  [src dst suffix]
+  (with-open [zin  (ZipFile. (.toFile ^java.nio.file.Path src))
+              zout (ZipOutputStream. (io/output-stream dst))]
+    (doseq [entry (enumeration-seq (.entries zin))]
+      (let [name (.getName ^ZipEntry entry)]
+        (when-not (str/ends-with? name suffix)
+          (.putNextEntry zout (ZipEntry. name))
+          (with-open [input (.getInputStream zin entry)]
+            (io/copy input zout))
+          (.closeEntry zout))))))
+
 (defn- prepare-victim-file
   [n]
   (let [profile  (th/create-profile* n)
@@ -3637,3 +3651,55 @@
       (t/is (empty? (th/db-query :file-library-sync {:library-file-id (:id victim)})))
       (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id file)})))
       (t/is (empty? (th/db-query :file-library-sync {:library-file-id (:id file)}))))))
+
+(t/deftest import-v3-adds-missing-page-root
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-simple-file profile)
+        bundle   (export-file file)
+        damaged  (tmp/tempfile :suffix ".zip")
+        _        (remove-zip-entries bundle damaged (str "/" uuid/zero ".json"))
+        [file-id] (import-bundle profile damaged)
+        imported (bfc/get-file th/*system* file-id :realize? true)
+        page     (get-in imported [:data :pages-index (uuid/custom 1 1)])
+        root     (get-in page [:objects uuid/zero])]
+    (t/is (= :frame (:type root)))
+    (t/is (= [(uuid/custom 2 1)] (:shapes root)))
+    (t/is (nil? (cfv/validate-file imported {})))))
+
+(t/deftest import-v3-keeps-existing-page-root
+  (let [profile   (th/create-profile* 1)
+        file      (prepare-simple-file profile)
+        page-id   (uuid/custom 1 1)
+        first-id  (uuid/custom 2 1)
+        second-id (uuid/custom 2 2)
+        ;; The new shape goes first in the root and the root gets a custom
+        ;; name, so a rebuilt root would differ from the stored one.
+        _         (update-file!
+                   :file-id (:id file)
+                   :profile-id (:id profile)
+                   :revn 2
+                   :vern 0
+                   :changes
+                   [{:type :add-obj
+                     :page-id page-id
+                     :id second-id
+                     :parent-id uuid/zero
+                     :frame-id uuid/zero
+                     :index 0
+                     :components-v2 true
+                     :obj (cts/setup-shape
+                           {:id second-id
+                            :name "second"
+                            :frame-id uuid/zero
+                            :parent-id uuid/zero
+                            :type :rect})}
+                    {:type :mod-obj
+                     :page-id page-id
+                     :id uuid/zero
+                     :operations [{:type :set :attr :name :val "Custom root"}]}])
+        [file-id] (import-bundle profile (export-file file))
+        imported  (bfc/get-file th/*system* file-id :realize? true)
+        root      (get-in imported [:data :pages-index page-id :objects uuid/zero])]
+    (t/is (= [second-id first-id] (:shapes root)))
+    (t/is (= "Custom root" (:name root)))))
+

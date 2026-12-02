@@ -596,3 +596,11 @@
                  (inject-invalid-page :page2))]
     (t/is (schema-error? file [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}
                                {:type :some-future-change}]))))
+
+(t/deftest validate-file-affected-reports-a-missing-root
+  (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                 (ctf/update-file-data
+                  (fn [data]
+                    (ctpl/update-page data (thi/id :page1) #(update % :objects dissoc uuid/zero)))))
+        changes [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]]
+    (t/is (= [:root-not-found] (mapv :code (cfv/validate-file-affected file {} changes))))))

@@ -19,6 +19,7 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.page :as ctp]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.variant :as ctv]
@@ -26,6 +27,16 @@
 
 (defmulti repair-error
   (fn [code _error _file-data _libraries] code))
+
+(defmethod repair-error :root-not-found
+  [_ {:keys [page-id]} file-data _]
+  ;; Add a new root that lists every top-level shape of the page
+  (log/debug :hint "repairing page :root-not-found" :page-id page-id)
+  (let [objects (dm/get-in file-data [:pages-index page-id :objects])
+        root    (ctp/make-root-shape objects)]
+    (-> (pcb/empty-changes nil page-id)
+        (pcb/with-file-data file-data)
+        (pcb/add-object root {:ignore-touched true}))))
 
 (defmethod repair-error :invalid-geometry
   [_ {:keys [shape page-id] :as error} file-data _]

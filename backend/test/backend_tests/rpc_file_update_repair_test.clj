@@ -19,6 +19,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
    [app.features.file-snapshots :as fsnap]
    [app.metrics :as mtx]
    [app.msgbus :as mbus]
@@ -465,3 +466,42 @@
         (t/is (nil? (cfv/validate-file stored {})))
         (t/is (= "renamed"
                  (get-in stored [:data :pages-index page-id :objects shape-b :name])))))))
+
+(defn- damage-page-objects
+  "Apply `f` to the objects of the stored page, bypassing the change
+  pipeline: no change can build a page without a valid root."
+  [file-id page-id f]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (fdata/with-tracked-pointers cfg
+                  (bfc/update-file! cfg
+                                    (-> (bfc/get-file cfg file-id)
+                                        (update-in [:data :pages-index page-id :objects] f)))))))
+
+(defn- check-repairs-damaged-root
+  [damage-objects]
+  (with-full-repair-flags
+    (fn []
+      (let [{:keys [profile file-id page-id shape-a shape-b]} (setup-file)
+            _      (damage-page-objects file-id page-id damage-objects)
+            broken (stored-file file-id)
+            before (repair-count :repaired)
+            out    (update-file (:id profile) file-id (:revn broken)
+                                [(set-attr page-id shape-b :name "renamed")])
+            stored (stored-file file-id)
+            root   (get-in stored [:data :pages-index page-id :objects uuid/zero])]
+        (t/is (= [:root-not-found] (mapv :code (cfv/validate-file broken {}))))
+        (t/is (th/success? out))
+        (t/is (nil? (cfv/validate-file stored {})))
+        (t/is (= #{shape-a shape-b} (set (:shapes root))))
+        (t/is (= "renamed"
+                 (get-in stored [:data :pages-index page-id :objects shape-b :name])))
+        (t/is (= 1.0 (- (repair-count :repaired) before)))))))
+
+(t/deftest repairs-page-without-root
+  (check-repairs-damaged-root #(dissoc % uuid/zero)))
+
+(t/deftest repairs-page-with-stub-root
+  (check-repairs-damaged-root
+   (fn [objects]
+     (assoc objects uuid/zero {:shapes [(last (:shapes (get objects uuid/zero)))]}))))
