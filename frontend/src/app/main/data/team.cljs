@@ -159,7 +159,7 @@
                         {:type :alert
                          :title (tr "labels.create-team")
                          :message (tr "dashboard.create-team.organization-viewer" (:name organization))
-                         :accept-style :primary}))
+                         :accept-style :secondary}))
 
                 (not can-create?)
                 (rx/of (modal/show :no-permission-modal {:type :create-team

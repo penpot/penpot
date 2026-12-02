@@ -335,8 +335,10 @@
              [:span {:class (stl/css :info-text-highlight)}
               (tr "dashboard.trash-info-text-part2" deletion-days)]
              (tr "dashboard.trash-info-text-part3")
-             [:br]
-             (tr "dashboard.trash-info-text-part4")]
+             (when can-recover
+               [:*
+                [:br]
+                (tr "dashboard.trash-info-text-part4")])]
             [:div {:class (stl/css :deleted-options)}
              (when can-recover
                [:> button* {:variant "ghost"

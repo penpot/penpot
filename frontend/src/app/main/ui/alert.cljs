@@ -85,6 +85,9 @@
 
       (when-not hide-actions?
         [:div {:class (stl/css :modal-footer)}
-         [:> button* {:variant (if (= accept-style :danger) "destructive" "primary")
+         [:> button* {:variant (case accept-style
+                                 :danger "destructive"
+                                 :secondary "secondary"
+                                 "primary")
                       :on-click accept-fn}
           accept-label]])]]))
