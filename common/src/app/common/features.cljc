@@ -42,6 +42,7 @@
 (def supported-features
   #{"fdata/objects-map"
     "fdata/pointer-map"
+    "fdata/tokens-objects-map"
     "fdata/shape-data-type"
     "fdata/path-data"
     "components/v2"
@@ -87,7 +88,8 @@
 ;; fallback when frontend reports no support for it
 (def backend-only-features
   #{"fdata/pointer-map"
-    "fdata/objects-map"})
+    "fdata/objects-map"
+    "fdata/tokens-objects-map"})
 
 ;; A set of features that should not be propagated to team on creating
 ;; or modifying a file or creating or modifying a team
@@ -125,6 +127,7 @@
     :feature-styles-v2 "styles/v2"
     :feature-fdata-objects-map "fdata/objects-map"
     :feature-fdata-pointer-map "fdata/pointer-map"
+    :feature-fdata-tokens-objects-map "fdata/tokens-objects-map"
     :feature-plugins "plugins/runtime"
     :feature-design-tokens "design-tokens/v1"
     :feature-text-editor-v2 "text-editor/v2"

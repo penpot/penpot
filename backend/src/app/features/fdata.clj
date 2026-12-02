@@ -14,6 +14,7 @@
    [app.common.time :as ct]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
+   [app.common.types.tokens-lib :as ctob]
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
@@ -86,6 +87,18 @@
     (-> file
         (update :data update-data)
         (update :features disj "fdata/objects-map"))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; TOKENS-OBJECTS-MAP
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn enable-tokens-objects-map
+  "Keep the sets of the file's tokens library in an ObjectsMap, so a
+  save writes the sets it didn't change back without reading them."
+  [file]
+  (-> file
+      (update :data d/update-when :tokens-lib ctob/wrap-sets)
+      (update :features conj "fdata/tokens-objects-map")))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; STORAGE

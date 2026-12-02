@@ -865,6 +865,11 @@
           file (if (and (contains? features "fdata/pointer-map")
                         (:data file))
                  (fdata/enable-pointer-map file)
+                 file)
+
+          file (if (and (contains? features "fdata/tokens-objects-map")
+                        (:data file))
+                 (fdata/enable-tokens-objects-map file)
                  file)]
 
       (when (and (contains? features "fdata/pointer-map")
