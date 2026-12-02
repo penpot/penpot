@@ -892,8 +892,8 @@
   (str (u/add-query-param url key value)))
 
 (defn remove-query-param
-  "Return a new URL string with the given query parameter removed.
-  Handles both plain query strings and fragment-based (hash) URLs."
+  "Return a URL string with the HTTP query parameter removed,
+  preserving any fragment."
   [url key]
   (str (u/remove-query-param url key)))
 

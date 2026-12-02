@@ -13,5 +13,4 @@
 - Backend shared builders are `app.config/join-uri` and `app.config/get-public-uri`. A past refactor moved Nitrate's per-request helper onto them without the segment normalization and broke every multi-segment Nitrate URL that passes `"api/teams/" team-id "users/" profile-id`.
 ## Query parameters
 
-- `append-query-param` is deprecated and retained for compatibility only; use `add-query-param` for HTTP queries. `append-query-param` and `remove-query-param` operate on a nonblank fragment query instead of the HTTP query; a nil URL preserves their legacy string result. The frontend DOM append wrapper uses the HTTP query and returns an empty string for a nil URL, while its remove wrapper retains fragment behavior.
-- `add-query-param` updates the actual HTTP query and preserves the fragment unchanged, unlike `append-query-param`, which updates the fragment query when the fragment is nonblank. It returns a URI for a non-nil URL and nil for a nil URL; a nil parameter value removes that key.
+- `add-query-param` and `remove-query-param` update the HTTP query and preserve the fragment unchanged. Both return a URI for a non-nil URL and nil for a nil URL; a nil value passed to `add-query-param` removes the key. Frontend DOM wrappers return strings, including an empty string for a nil URL.

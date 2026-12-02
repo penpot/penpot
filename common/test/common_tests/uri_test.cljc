@@ -9,18 +9,22 @@
    [app.common.uri :as u]
    [clojure.test :as t]))
 
-(t/deftest remove-query-param-removes-fragment-query-parameter
-  (let [result (u/remove-query-param "https://example.test/path?outer=1#/workspace?keep=1&remove=2" :remove)]
+(t/deftest remove-query-param-removes-http-query-and-preserves-fragment
+  (let [result (u/remove-query-param "https://example.test/path?keep=1&remove=2#/workspace?remove=3" :remove)]
     (t/is (u/uri? result))
-    (t/is (= "https://example.test/path?outer=1#/workspace?keep=1" (str result)))))
+    (t/is (= "https://example.test/path?keep=1#/workspace?remove=3" (str result)))))
 
 (t/deftest remove-query-param-removes-http-query-parameter
   (let [result (u/remove-query-param "/path?keep=1&remove=2" :remove)]
     (t/is (u/uri? result))
     (t/is (= "/path?keep=1" (str result)))))
 
-(t/deftest remove-query-param-preserves-nil-url-result
-  (t/is (= (str {:query nil}) (u/remove-query-param nil :name))))
+(t/deftest remove-query-param-returns-nil-for-nil-url
+  (t/is (nil? (u/remove-query-param nil :name))))
+
+(t/deftest remove-query-param-accepts-uri-input
+  (t/is (= "/path?keep=1#section"
+           (str (u/remove-query-param (u/uri "/path?keep=1&remove=2#section") :remove)))))
 
 (t/deftest add-query-param-updates-new-http-query
   (let [result (u/add-query-param "https://example.test/path" :name "value")]

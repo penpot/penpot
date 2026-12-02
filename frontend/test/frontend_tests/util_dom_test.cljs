@@ -22,6 +22,9 @@
 (t/deftest remove-query-param-returns-string
   (t/is (= "/path" (dom/remove-query-param "/path?q=a" :q))))
 
-(t/deftest remove-query-param-still-supports-fragment-query
-  (t/is (= "https://example.test/base#/route"
-           (dom/remove-query-param "https://example.test/base#/route?q=a" :q))))
+(t/deftest remove-query-param-updates-http-query-and-preserves-fragment
+  (t/is (= "https://example.test/base#/route?q=a"
+           (dom/remove-query-param "https://example.test/base?q=b#/route?q=a" :q))))
+
+(t/deftest remove-query-param-returns-empty-string-for-nil-url
+  (t/is (= "" (dom/remove-query-param nil :q))))

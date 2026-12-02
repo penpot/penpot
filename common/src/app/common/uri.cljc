@@ -67,40 +67,8 @@
               path
               (str path "/")))))
 
-(defn- update-query-params
-  "Apply `f` to the query-params map of `url`, returning the updated URI.
-  Handles both plain query strings and fragment-based (hash) URLs. A nil URL
-  retains the legacy string result."
-  [url f]
-  (let [transform (fn [parsed]
-                    (update parsed :query
-                            (fn [q]
-                              (-> (query-string->map (or q ""))
-                                  f
-                                  map->query-string))))
-        parsed    (uri url)
-        fragment  (:fragment parsed)]
-    (cond
-      (nil? parsed)
-      (str (transform parsed))
-
-      (str/blank? fragment)
-      (transform parsed)
-
-      :else
-      (assoc parsed :fragment (str (transform (parse fragment)))))))
-
-(defn ^:deprecated append-query-param
-  "Deprecated: use `add-query-param` for HTTP query parameters.
-  Return a new URI with the given query parameter added or replaced.
-  Handles both plain query strings and fragment-based (hash) URLs. A nil URL
-  retains the legacy string result."
-  [url key value]
-  (update-query-params url #(assoc % key value)))
-
 (defn add-query-param
   "Add or replace a parameter in the HTTP query, preserving the fragment.
-  Unlike `append-query-param`, this never updates the fragment's query.
   Returns a URI, or nil when the URL is nil. A nil value removes the parameter."
   [url key value]
   (some-> (uri url)
@@ -109,11 +77,10 @@
                               map->query-string))))
 
 (defn remove-query-param
-  "Return a new URI with the given query parameter removed.
-  Handles both plain query strings and fragment-based (hash) URLs. A nil URL
-  retains the legacy string result."
+  "Remove a parameter from the HTTP query, preserving the fragment.
+  Returns a URI, or nil when the URL is nil."
   [url key]
-  (update-query-params url #(dissoc % key)))
+  (add-query-param url key nil))
 
 #?(:clj
    (defmethod print-method lambdaisland.uri.URI [^URI this ^java.io.Writer writer]
