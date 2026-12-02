@@ -705,10 +705,10 @@
 (defn- redirect-with-organization-sso-error
   [{:keys [dest-url organization-id organization-name]}]
   (-> (str (or dest-url (public-uri-base)))
-      (u/append-query-param :sso-error true)
-      (u/append-query-param :organization-id organization-id)
+      (u/add-query-param :sso-error true)
+      (u/add-query-param :organization-id organization-id)
       (cond-> organization-name
-        (u/append-query-param :organization-name organization-name))
+        (u/add-query-param :organization-name organization-name))
       (redirect-response)))
 
 (defn- routable-params?

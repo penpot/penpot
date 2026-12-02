@@ -9,6 +9,10 @@ Penpot uses Skia's [Paragraph](https://github.com/google/skia/blob/main/modules/
 
 Some styles, like strokes, are applied to the whole paragraph. Others, like fills, can be applied to individual text nodes, allowing for complex mixed-style designs within a single shape.
 
+## Auto-width text in a layout
+
+Auto-width text still reports its intrinsic size when its horizontal sizing is Fill. For alignment, the renderer lays out its lines at the larger of the intrinsic width and the width assigned by the parent layout. This gives centered and right-aligned text room to align without wrapping at a width below its intrinsic size. Cached paragraphs for Fill text must match this line width; auto-width text without Fill can reuse its paragraphs when only the container width changes, unless a fill shader depends on the box size.
+
 ## Fills and Strokes
 
 Penpot uses Skia's paint API for both fills and strokes.

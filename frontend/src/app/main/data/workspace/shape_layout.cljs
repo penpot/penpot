@@ -20,6 +20,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.token :as cto]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
@@ -32,6 +33,7 @@
    [app.main.data.workspace.selection :as dwse]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
@@ -284,17 +286,45 @@
            (rx/of (ptk/data-event :layout/update {:ids [new-shape-id]})
                   (dwu/commit-undo-transaction undo-id))))))))
 
+(defn- fill-auto-grow-text-ids
+  "Ids of the direct text children of `ids` whose grow type grows an axis
+  sized with Fill, so the layout, not the text, set that size."
+  [objects ids]
+  (into []
+        (comp (mapcat #(dm/get-in objects [% :shapes]))
+              (map (d/getf objects))
+              (filter cfh/text-shape?)
+              (filter (fn [{:keys [grow-type] :as shape}]
+                        (case grow-type
+                          :auto-width  (or (ctl/fill-width? shape)
+                                           (ctl/fill-height? shape))
+                          :auto-height (ctl/fill-height? shape)
+                          false)))
+              (map :id))
+        ids))
+
 (defn remove-layout
   [ids]
   (ptk/reify ::remove-shape-layout
     ptk/WatchEvent
-    (watch [_ _ _]
-      (let [undo-id (js/Symbol)]
-        (rx/of
-         (dwu/start-undo-transaction undo-id)
-         (dwsh/update-shapes ids #(apply dissoc % layout-keys))
-         (ptk/data-event :layout/update {:ids ids})
-         (dwu/commit-undo-transaction undo-id))))))
+    (watch [_ state _]
+      (let [undo-id   (js/Symbol)
+            objects   (dsh/lookup-page-objects state)
+            child-ids (into [] (mapcat #(dm/get-in objects [% :shapes])) ids)
+            ;; WASM measures a text only when the text itself changes
+            text-ids  (when (features/active-feature? state "render-wasm/v1")
+                        (fill-auto-grow-text-ids objects ids))]
+        (rx/concat
+         (rx/of
+          (dwu/start-undo-transaction undo-id)
+          (dwsh/update-shapes ids #(apply dissoc % layout-keys))
+          ;; As when a shape moves out of a layout
+          (dwsh/update-shapes child-ids (comp cto/unapply-layout-item-tokens
+                                              ctl/remove-layout-item-data))
+          (ptk/data-event :layout/update {:ids ids}))
+         (->> (rx/from text-ids)
+              (rx/map #(dwwt/resize-wasm-text % {:undo-transation? false})))
+         (rx/of (dwu/commit-undo-transaction undo-id)))))))
 
 (defn create-layout
   [type]

@@ -156,7 +156,10 @@
   {:target :esm
    :output-dir "target/tests"
    :runtime :custom
-   :js-options {:js-provider :import}
+   ;; Node ignores the runtime package's "module" entry point.
+   :js-options {:js-provider :import
+                :resolve {"@penpot/plugins-runtime" {:target :file
+                                                     :file "test/frontend_tests/helpers/plugins_runtime.js"}}}
 
 
    :modules

@@ -101,6 +101,31 @@
     (t/is (= 302 (::yres/status result)))
     (t/is (= "https://example.com/path" (get-in result [::yres/headers "location"])))))
 
+(defn- organization-sso-error-redirect
+  [organization-name]
+  (#'oidc/redirect-with-organization-sso-error
+   {:dest-url "https://example.com/penpot?screen=workspace&outer=keep"
+    :organization-id "org-123"
+    :organization-name organization-name}))
+
+(t/deftest redirect-sso-error-adds-params-to-http-query
+  (let [result   (organization-sso-error-redirect nil)
+        location (get-in result [::yres/headers "location"])
+        uri      (u/uri location)]
+    (t/is (= 302 (::yres/status result)))
+    (t/is (string? location))
+    (t/is (= {:screen "workspace" :outer "keep" :sso-error "true" :organization-id "org-123"}
+             (u/query-string->map (:query uri))))))
+
+(t/deftest redirect-sso-error-encodes-organization-name-in-http-query
+  (let [result   (organization-sso-error-redirect "R&D / café?")
+        location (get-in result [::yres/headers "location"])
+        uri      (u/uri location)]
+    (t/is (= {:screen "workspace" :outer "keep" :sso-error "true" :organization-id "org-123"
+              :organization-name "R&D / café?"}
+             (u/query-string->map (:query uri))))
+    (t/is (.contains location "organization-name=R%26D+/+caf%C3%A9%3F"))))
+
 (t/deftest valid-info-validates-info-map
   (t/testing "valid info maps pass validation"
     (t/is (#'oidc/valid-info?

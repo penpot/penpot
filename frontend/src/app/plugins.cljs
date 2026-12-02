@@ -8,6 +8,7 @@
   "RPC for plugins runtime."
   (:require
    ["@penpot/plugins-runtime" :as runtime]
+   [app.config :as cf]
    [app.main.data.event :as ev]
    [app.main.errors :as errors]
    [app.main.features :as features]
@@ -31,7 +32,8 @@
 
 (defn init-plugins-runtime
   []
-  (runtime/initPluginsRuntime (fn [plugin-id] (api/create-context plugin-id)))
+  (runtime/initPluginsRuntime (fn [plugin-id] (api/create-context plugin-id))
+                              #js {:resourceCacheTag cf/compiled-version-tag})
   ;; Signal even when the runtime failed to start: MCP initialization waits
   ;; for this promise and would otherwise hang forever.
   (preg/signal-runtime-ready)
