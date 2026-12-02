@@ -52,6 +52,14 @@
    [okulary.core :as l]
    [rumext.v2 :as mf]))
 
+(defn content-mount-key
+  "React key for workspace content. WASM keeps WebGL across page switches, so
+   the key is file-scoped; classic SVG remounts per page."
+  [render-wasm? file-id page-id]
+  (if ^boolean render-wasm?
+    (dm/str "workspace-wasm-" file-id)
+    (dm/str "workspace-" page-id)))
+
 (mf/defc workspace-content*
   {::mf/private true}
   [{:keys [file layout page wglobal scroll-store]}]
@@ -73,6 +81,12 @@
         colorpalette?  (:colorpalette layout)
         textpalette?   (:textpalette layout)
         hide-ui?       (:hide-ui layout)
+        file-id        (get file :id)
+        render-wasm?   (features/use-feature "render-wasm/v1")
+        ;; WASM keeps the WebGL context across pages; a page-id key remounts
+        ;; this section and clears the canvas. Classic SVG still remounts
+        ;; per page.
+        content-key    (content-mount-key render-wasm? file-id page-id)
 
         on-resize
         (mf/use-fn
@@ -94,7 +108,7 @@
                      :on-change-size on-resize-palette}])
 
      [:section
-      {:key (dm/str "workspace-" page-id)
+      {:key content-key
        :class (stl/css :workspace-content)
        :ref node-ref}
 
@@ -177,10 +191,15 @@
   (let [page-ref      (mf/with-memo [file-id page-id]
                         (make-page-ref file-id page-id))
         page          (mf/deref page-ref)
+        ;; Keep the last ready page mounted while the next page initializes.
+        ;; Swapping to the loader unmounted the WASM viewport and destroyed
+        ;; the WebGL context on every page switch.
+        last-page-ref (mf/use-ref nil)
+        _             (when (some? page)
+                        (mf/set-ref-val! last-page-ref page))
+        shown-page    (or page (mf/ref-val last-page-ref))
 
-        ;; NOTE: lives here because the sidebar unmounts on every page
-        ;; switch (the loader replaces `workspace-content*` until the
-        ;; new page is ready), so the scroll positions must outlive it
+        ;; Sidebar scroll must outlive brief content swaps / remounts.
         scroll-store* (mf/use-var {})]
 
     (mf/with-effect []
@@ -188,14 +207,17 @@
             key       (events/listen js/window "blur" focus-out)]
         (partial events/unlistenByKey key)))
 
+    (mf/with-effect [file-id]
+      (mf/set-ref-val! last-page-ref nil))
+
     (mf/with-effect [file-id page-id]
       (st/emit! (dw/initialize-page file-id page-id))
       (fn []
         (st/emit! (dw/finalize-page file-id page-id))))
 
-    (if (some? page)
+    (if (some? shown-page)
       [:> workspace-content* {:file file
-                              :page page
+                              :page shown-page
                               :wglobal wglobal
                               :layout layout
                               :scroll-store scroll-store*}]

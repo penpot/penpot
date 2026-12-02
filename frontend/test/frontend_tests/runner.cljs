@@ -218,6 +218,7 @@
    [frontend-tests.ui.viewport-texts-html-test]
    [frontend-tests.ui.viewport-top-bar-test]
    [frontend-tests.ui.workspace-libraries-test]
+   [frontend-tests.ui.workspace-webgl-mount-test]
    [frontend-tests.util-clipboard-test]
    [frontend-tests.util-http-test]
    [frontend-tests.util-i18n-test]
@@ -473,6 +474,7 @@
    'frontend-tests.ui.viewport-texts-html-test
    'frontend-tests.ui.viewport-top-bar-test
    'frontend-tests.ui.workspace-libraries-test
+   'frontend-tests.ui.workspace-webgl-mount-test
    'frontend-tests.util-clipboard-test
    'frontend-tests.util-http-test
    'frontend-tests.util-i18n-test

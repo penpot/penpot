@@ -777,12 +777,21 @@
           :vbox vbox
           :bottom-padding (when palete-size (+ palete-size 8))}]]]]]))
 
+(defn viewport-mount-key
+  "React key for the viewport root. WASM keeps the WebGL context across page
+   switches, so the key must not include page-id; classic SVG remounts per page."
+  [render-wasm? file-id page-id vern]
+  (if ^boolean render-wasm?
+    (dm/str "viewport-wasm-" file-id "-" vern)
+    (dm/str "viewport-" page-id "-" vern)))
+
 (mf/defc viewport*
   [{:keys [file page] :as props}]
-  (let [vern         (get file :vern)
+  (let [file-id      (get file :id)
+        vern         (get file :vern)
         page-id      (get page :id)
         render-wasm? (features/use-feature "render-wasm/v1")]
-    [:* {:key (dm/str "viewport-" page-id "-" vern)}
+    [:* {:key (viewport-mount-key render-wasm? file-id page-id vern)}
      (if ^boolean render-wasm?
        [:> viewport.wasm/viewport* props]
        [:> viewport-classic* props])]))

@@ -126,6 +126,28 @@
       (uuid? outlined-frame-id) (conj outlined-frame-id)
       (uuid? edition) (disj edition))))
 
+(defn canvas-mount-key
+  "Stable canvas React key so the WebGL context survives page switches."
+  [file-id]
+  (dm/str "render-" file-id))
+
+(defn shapes-reload-kind
+  "Why the shape pool should reload without recreating WebGL.
+   Returns `:initial`, `:page`, `:vern`, or `nil`."
+  [initialized? page-id prev-page-id vern prev-vern]
+  (cond
+    (not initialized?)
+    :initial
+
+    (and (some? prev-page-id) (not= page-id prev-page-id))
+    :page
+
+    (and (some? vern) (some? prev-vern) (not= vern prev-vern))
+    :vern
+
+    :else
+    nil))
+
 (mf/defc transition-overlay*
   "Frozen-frame overlay shown while switching pages or recovering from WebGL
    context loss. `image` is either an `ImageBitmap` snapshot of the canvas or
@@ -258,6 +280,7 @@
         canvas-ref        (mf/use-ref nil)
         text-editor-ref   (mf/use-ref nil)
         last-vern-ref     (mf/use-ref nil)
+        last-page-id-ref  (mf/use-ref nil)
 
         ;; WASM grid overlay was visible last run (`hover-grid?` true). Used so `clear-grid`
         ;; runs only when hiding the overlay.
@@ -458,11 +481,9 @@
         shapes-loading? (mf/deref wasm.api/shapes-loading?)
         transition-image (mf/deref wasm.api/transition-image*)]
 
-    ;; NOTE: We need this page-id dependency to react to it and reset the
-    ;;       canvas, even though we are not using `page-id` inside the hook.
-    ;;       We think moving this out to a handler will make the render code
-    ;;       harder to follow through.
-    (with-wasm-effect [page-id]
+    ;; Canvas / WebGL lifetime follows the open file, not the current page.
+    ;; Page switches reload shapes via `initialize-viewport` on the same context.
+    (with-wasm-effect [file-id]
       (when-let [canvas (mf/ref-val canvas-ref)]
         (let [timeout-id-ref   (volatile! nil)
               unmounted?       (volatile! false)
@@ -501,6 +522,8 @@
                       :else
                       (show-unavailable)))))]
           (reset! canvas-init? false)
+          (reset! initialized? false)
+          (mf/set-ref-val! last-page-id-ref nil)
           (->> @wasm.api/module
                (p/fmap (fn [ready?]
                          (when ready?
@@ -542,32 +565,40 @@
       (when (and @canvas-init? preview-blend)
         (wasm.api/request-render "with-effect")))
 
-    (with-wasm-effect [@canvas-init? vern zoom vbox background]
-      (when @canvas-init?
-        (if (not @initialized?)
-          (do
-            (mf/set-ref-val! last-vern-ref vern)
-            ;; Initial file open uses the same transition workflow as page switches,
-            ;; but with a solid background-color blurred placeholder.
-            (wasm.api/start-initial-load-transition! background)
-            ;; Keep the blurred previous-page preview (page switch) or
-            ;; blank canvas (first load) visible while shapes load.
-            ;; The loading overlay is suppressed because on-shapes-ready
-            ;; is set.
+    (with-wasm-effect [@canvas-init? page-id vern]
+      (when (and @canvas-init? (some? page-id))
+        (let [prev-page-id (mf/ref-val last-page-id-ref)
+              prev-vern    (mf/ref-val last-vern-ref)
+              kind         (shapes-reload-kind @initialized? page-id prev-page-id vern prev-vern)
+              on-shapes-ready
+              (fn []
+                (wasm.api/arm-page-transition-end!)
+                (st/emit! (dw/update-page-position-data)))]
+          (mf/set-ref-val! last-page-id-ref page-id)
+          (mf/set-ref-val! last-vern-ref vern)
+          (case kind
+            :initial
+            (do
+              ;; Initial file open uses the same transition workflow as page
+              ;; switches, but with a solid background-color blurred placeholder.
+              (wasm.api/start-initial-load-transition! background)
+              (wasm.api/initialize-viewport base-objects zoom vbox
+                                            :background background
+                                            :on-shapes-ready on-shapes-ready)
+              (reset! initialized? true))
+
+            :page
+            ;; Sitemap already started the blur transition; reload shapes on the
+            ;; existing WebGL context and arm the reveal when they are ready.
             (wasm.api/initialize-viewport base-objects zoom vbox
                                           :background background
-                                          :on-shapes-ready
-                                          (fn []
-                                            ;; The target page's shapes are now loaded; arm
-                                            ;; the transition so the next full frame (the one
-                                            ;; that actually shows this page) removes the blur.
-                                            (wasm.api/arm-page-transition-end!)
-                                            (st/emit! (dw/update-page-position-data))))
-            (reset! initialized? true))
+                                          :on-shapes-ready on-shapes-ready)
 
-          (when (and (some? vern) (not= vern (mf/ref-val last-vern-ref)))
-            (wasm.api/initialize-viewport base-objects zoom vbox :background background)
-            (mf/set-ref-val! last-vern-ref vern)))))
+            :vern
+            (wasm.api/initialize-viewport base-objects zoom vbox
+                                          :background background)
+
+            nil))))
 
     (mf/with-effect [focus]
       (when (and @canvas-init? @initialized?)
@@ -715,7 +746,8 @@
                :data-testid "canvas-wasm-shapes"
                :ref canvas-ref
                :class (stl/css :render-shapes)
-               :key (dm/str "render" page-id)
+               ;; Stable across page switches so the WebGL context survives.
+               :key (canvas-mount-key file-id)
                :style {:background-color background
                        :pointer-events "none"}}]
 
