@@ -451,7 +451,7 @@
 
 - `:graph` is defined in `common/src/app/common/flags.cljc`.
 - The flag is off by default.
-- `com.ladybugdb/lbug` version `0.20.4` is a backend dependency.
+- `com.ladybugdb/lbug` version `0.22.3` is a backend dependency.
 - `org.apache.arrow/arrow-memory-netty` version `19.0.0` supports Arrow `RootAllocator`.
 - The JVM uses `--enable-native-access=ALL-UNNAMED`.
 - The JVM uses `--add-opens=java.base/java.nio=ALL-UNNAMED`.
@@ -625,9 +625,9 @@
 ## Development Commands
 
 - Run backend commands from the `backend/` directory.
-- Run focused parity tests with `clojure -M:dev:test --focus backend-tests.graph-sync-parity-test`.
-- Run focused binder tests with `clojure -M:dev:test --focus backend-tests.graph-binder-gate-test`.
-- Run the backend test suite with `clojure -M:dev:test`.
+- Run focused parity tests with `PENPOT_FLAGS="enable-backend-asserts" clojure -M:dev:test --focus backend-tests.graph-sync-parity-test`.
+- Run focused binder tests with `PENPOT_FLAGS="enable-backend-asserts" clojure -M:dev:test --focus backend-tests.graph-binder-gate-test`.
+- Run the backend test suite from the repo root with `./scripts/ci backend --test`.
 - Examine Clojure formatting with `pnpm run check-fmt:clj`.
 - Run backend Clojure lint with `pnpm run lint:clj`.
 - Write test output to a file before reading or filtering it.
