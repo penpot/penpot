@@ -295,7 +295,16 @@
                                                     (assoc :profile-email (:email profile))
                                                     (audit/clean-props)))))))
 
-            (let [accepted-team-id (accept-invitation cfg claims invitation profile)]
+            (let [;; A Viewer of the organization joins its teams as
+                  ;; viewer, even from an invitation made before (for
+                  ;; instance, before the team joined the organization).
+                  invitation       (cond-> invitation
+                                     (and team-id
+                                          (:organization-id membership)
+                                          (contains? (nitrate/get-team-organization-viewer-ids-strict cfg team-id)
+                                                     (:id profile)))
+                                     (assoc :role "viewer"))
+                  accepted-team-id (accept-invitation cfg claims invitation profile)]
               ;; NOTE: the browser used to re-submit a copy of this event from
               ;; the `:organization-invitation-audit` payload of this response,
               ;; which wrote two rows per acceptance with two prop vocabularies
