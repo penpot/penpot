@@ -134,6 +134,7 @@
    [common-tests.types.tokens-status-test]
    [common-tests.types.variant-test]
    [common-tests.undo-stack-test]
+   [common-tests.uri-test]
    [common-tests.uuid-test]
    [common-tests.variant-test]))
 
@@ -261,6 +262,7 @@
    'common-tests.types.tokens-status-test
    'common-tests.types.variant-test
    'common-tests.undo-stack-test
+   'common-tests.uri-test
    'common-tests.uuid-test
    'common-tests.variant-test])
 

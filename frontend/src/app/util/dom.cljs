@@ -886,16 +886,16 @@
   (.replaceState (.-history globals/window) nil "" url))
 
 (defn append-query-param
-  "Return a new URL string with the given query parameter added or replaced.
-  Handles both plain query strings and fragment-based (hash) URLs."
+  "Return a URL string with the HTTP query parameter added or replaced,
+  preserving any fragment."
   [url key value]
-  (u/append-query-param url key value))
+  (str (u/add-query-param url key value)))
 
 (defn remove-query-param
-  "Return a new URL string with the given query parameter removed.
-  Handles both plain query strings and fragment-based (hash) URLs."
+  "Return a URL string with the HTTP query parameter removed,
+  preserving any fragment."
   [url key]
-  (u/remove-query-param url key))
+  (str (u/remove-query-param url key)))
 
 (defn reload-current-window
   ([]

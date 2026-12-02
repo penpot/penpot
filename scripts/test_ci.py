@@ -100,6 +100,22 @@ class BuildTaskTests(unittest.TestCase):
         self.assertEqual(before, log_snapshot())
 
 
+class LibraryFormatTests(unittest.TestCase):
+    def test_library_format_check_uses_existing_script(self):
+        code, out = run_ci("--fmt", "--dry-run", "library")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("pnpm run check-fmt", out)
+        self.assertNotIn("pnpm run check-fmt:clj", out)
+
+    def test_library_format_fix_uses_existing_script(self):
+        code, out = run_ci("--fmt", "--fix", "--dry-run", "library")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("pnpm run fmt", out)
+        self.assertNotIn("pnpm run fmt:clj", out)
+
+
 class MediaProcessorModuleTests(unittest.TestCase):
     def test_module_is_accepted_and_lint_is_skipped(self):
         code, out = run_ci("--dry-run", "media-processor")
