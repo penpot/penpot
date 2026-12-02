@@ -504,6 +504,13 @@
                       [:vector ::sm/uuid]
                       params))
 
+(defn- get-team-organization-viewers-api
+  [cfg {:keys [team-id] :as params}]
+  (request-to-nitrate cfg :get
+                      (generate-nitrate-uri "api/teams/" (str team-id "/") "viewers")
+                      [:vector ::sm/uuid]
+                      params))
+
 (defn- redeem-activation-code-api
   [cfg params]
   (request-to-nitrate cfg :post
@@ -552,6 +559,7 @@
      :get-owned-organizations             (partial get-owned-organizations-api cfg)
      :get-owned-organizations-summary     (partial get-owned-organizations-summary-api cfg)
      :get-organization-members            (partial get-organization-members-api cfg)
+     :get-team-organization-viewers       (partial get-team-organization-viewers-api cfg)
      :cleanup-deleted-penpot-user         (partial cleanup-deleted-penpot-user-api cfg)
      :add-profile-to-organization         (partial add-profile-to-organization-api cfg)
      :remove-profile-from-organization    (partial remove-profile-from-organization-api cfg)
@@ -710,6 +718,33 @@
 
       :else
       (apply-organization-info-to-team team team-with-organization))))
+
+(defn get-team-organization-viewer-ids
+  "The ids of the profiles that are Viewers in the organization of the
+  team: they can only be viewers in it. Empty when the team belongs to no
+  organization. Only to show information: a failed lookup is logged and
+  answers no Viewers. Checks use `get-team-organization-viewer-ids-strict`."
+  [cfg team-id]
+  (try
+    (into #{} (call cfg :get-team-organization-viewers {:team-id team-id}))
+    (catch Throwable cause
+      (l/error :hint "failed to get team organization viewers"
+               :team-id team-id
+               :cause cause)
+      #{})))
+
+(defn get-team-organization-viewer-ids-strict
+  "Like `get-team-organization-viewer-ids`, but fails closed: any failed
+  lookup raises instead of looking like a team without Viewers."
+  [cfg team-id]
+  (if (contains? cf/flags :admin-console)
+    (let [viewer-ids (call cfg :get-team-organization-viewers {:team-id team-id
+                                                               :throw-on-error? true})]
+      (when (nil? viewer-ids)
+        (ex/raise :type :nitrate-unavailable
+                  :hint "nitrate did not return a valid team viewers response"))
+      (into #{} viewer-ids))
+    #{}))
 
 (defn add-organization-info-to-teams
   "Enriches teams with organization information using one batched Nitrate request.

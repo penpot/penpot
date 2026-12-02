@@ -44,6 +44,19 @@
                          :teams teams
                          :deleted-teams deleted-teams})))
 
+(defn notify-organization-member-role-change
+  "Tells the dashboards open on a team of the organization that a member
+  changed between Editor and Viewer, so they read the team members and
+  invitations again."
+  [cfg organization-id profile-id role]
+  (let [msgbus (::mbus/msgbus cfg)]
+    (mbus/pub! msgbus
+               :topic organization-id
+               :message {:type :organization-member-role-change
+                         :organization-id organization-id
+                         :profile-id profile-id
+                         :role role})))
+
 (defn notify-organization-change-sso
   [cfg organization-id]
   (let [msgbus (::mbus/msgbus cfg)]

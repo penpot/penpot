@@ -392,6 +392,18 @@
          [:span {:class (stl/css :you)} (tr "labels.you")])]
       [:div {:class (stl/css :member-email)} (:email member)]]]))
 
+(mf/defc organization-viewer-role*
+  "The role of a Viewer of the organization: always viewer, and it cannot
+  be changed from the team. The tooltip tells why."
+  {::mf/private true}
+  [{:keys [id]}]
+  [:> tooltip* {:content (tr "dashboard.organization-viewer-role")
+                :id id
+                :placement "bottom"
+                :tab-index 0}
+   [:div {:class (stl/css :rol-selector :rol-locked)}
+    [:span {:class (stl/css :rol-label)} (tr "labels.viewer")]]])
+
 (mf/defc rol-info*
   [{:keys [member team on-set-admin on-set-editor on-set-owner on-set-viewer profile]}]
   (let [member-is-owner  (:is-owner member)
@@ -599,13 +611,15 @@
       [:> member-info* {:member member :profile profile}]]
 
      [:div {:class (stl/css :table-field :field-roles)}
-      [:> rol-info*  {:member member
-                      :team team
-                      :on-set-admin on-set-admin
-                      :on-set-editor on-set-editor
-                      :on-set-viewer on-set-viewer
-                      :on-set-owner on-set-owner
-                      :profile profile}]]
+      (if (and (:is-organization-viewer member) (not (:is-owner member)))
+        [:> organization-viewer-role* {:id (dm/str "member-role-locked-" (:id member))}]
+        [:> rol-info*  {:member member
+                        :team team
+                        :on-set-admin on-set-admin
+                        :on-set-editor on-set-editor
+                        :on-set-viewer on-set-viewer
+                        :on-set-owner on-set-owner
+                        :profile profile}])]
 
      [:div {:class (stl/css :table-field :field-actions)}
       [:> member-actions* {:member member
@@ -827,7 +841,8 @@
          (mf/deps email team-id)
          (fn [role _event]
            (let [params {:email email :team-id team-id :role role}
-                 mdata  {:on-success #(st/emit! (dtm/fetch-invitations))}]
+                 mdata  {:on-success #(st/emit! (dtm/fetch-invitations))
+                         :on-error   dtm/handle-organization-viewer-error}]
              (st/emit! (dtm/update-invitation-role (with-meta params mdata))))))]
 
     [:div {:class (stl/css :table-row :table-row-invitations)}
@@ -851,11 +866,13 @@
         [:div email])]
 
      [:div {:class (stl/css :table-field :field-roles)}
-      [:> invitation-role-selector*
-       {:role role
-        :status status
-        :can-invite can-invite
-        :on-change on-change-role}]]
+      (if (and (:is-organization-viewer invitation) (= status :pending))
+        [:> organization-viewer-role* {:id (dm/str "invitation-role-locked-" email)}]
+        [:> invitation-role-selector*
+         {:role role
+          :status status
+          :can-invite can-invite
+          :on-change on-change-role}])]
 
      [:div {:class (stl/css :table-field :field-status)}
       [:& badge-notification {:type type :content badge-content}]]

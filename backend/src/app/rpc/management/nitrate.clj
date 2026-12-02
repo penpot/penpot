@@ -29,7 +29,6 @@
    [app.loggers.audit :as audit]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
-   [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
    [app.rpc :as rpc]
    [app.rpc.commands.auth :as auth]
@@ -828,7 +827,7 @@ RETURNING id, deleted_at;")
 
 ;; API: remove-from-organization
 
-(def ^:private sql:get-reassign-to
+(def ^:private sql:get-reassign-candidates
   "SELECT tpr.profile_id
      FROM team_profile_rel AS tpr
     WHERE tpr.team_id = ?
@@ -836,20 +835,25 @@ RETURNING id, deleted_at;")
       AND tpr.is_owner IS NOT TRUE
     ORDER BY CASE
                WHEN tpr.is_admin IS TRUE THEN 1
-               ELSE 2
+               WHEN tpr.can_edit IS TRUE THEN 2
+               ELSE 3
              END,
              tpr.created_at,
-             tpr.profile_id
-    LIMIT 1;")
+             tpr.profile_id")
 
-(defn add-reassign-to [cfg profile-id team-to-transfer]
-  (let [reassign-to (-> (db/exec-one! cfg [sql:get-reassign-to (:id team-to-transfer) profile-id])
-                        :profile-id)]
-    (when-not reassign-to
-      (ex/raise :type :validation
-                :code :nobody-to-reassign-team))
-
-    (assoc team-to-transfer :reassign-to reassign-to)))
+(defn add-reassign-to
+  "Picks who takes over the team: an admin first, then an editor, then
+  anybody else, but never a Viewer of the organization, who cannot own
+  its teams. With only Viewers left, the organization owner takes it
+  over, as when the owner of a team becomes a Viewer."
+  [cfg profile-id organization-owner-id team-to-transfer]
+  (let [team-id     (:id team-to-transfer)
+        viewer-ids  (nitrate/get-team-organization-viewer-ids-strict cfg team-id)
+        reassign-to (->> (db/exec! cfg [sql:get-reassign-candidates team-id profile-id])
+                         (map :profile-id)
+                         (remove viewer-ids)
+                         (first))]
+    (assoc team-to-transfer :reassign-to (or reassign-to organization-owner-id))))
 
 (sv/defmethod ::remove-from-organization
   "Remove an user from an organization"
@@ -869,11 +873,18 @@ RETURNING id, deleted_at;")
                            actor-profile-id)
         {:keys [valid-teams-to-delete-ids
                 valid-teams-to-transfer
-                valid-teams-to-exit]} (cnit/get-valid-teams cfg organization-id profile-id default-team-id)
-        add-reassign-to (partial add-reassign-to cfg profile-id)
+                valid-teams-to-exit
+                organization-owner-id]} (cnit/get-valid-teams cfg organization-id profile-id default-team-id)
+        add-reassign-to (partial add-reassign-to cfg profile-id organization-owner-id)
 
-        valid-teams-to-leave (into valid-teams-to-exit
-                                   (map add-reassign-to valid-teams-to-transfer))]
+        teams-to-transfer    (mapv add-reassign-to valid-teams-to-transfer)
+        valid-teams-to-leave (into valid-teams-to-exit teams-to-transfer)]
+
+    ;; `leave-team` only hands a team to one of its members: the
+    ;; organization owner joins the teams it takes over and is not in.
+    (doseq [{:keys [id reassign-to]} teams-to-transfer
+            :when (= reassign-to organization-owner-id)]
+      (teams/assign-team-owner cfg id organization-owner-id))
 
     (cnit/leave-organization cfg (assoc params
                                         :id organization-id
@@ -924,33 +935,6 @@ RETURNING id, deleted_at;")
 
 ;; API: set-organization-member-viewer
 
-;; The teams of the organization where the member can still edit: the
-;; ones whose role has to drop to viewer. Default teams stay out: an
-;; organization's "Your Penpot" team is not flagged `is_default` here,
-;; so Nitrate leaves it out of `team-ids`, and this check covers the
-;; profile's own default team.
-(def ^:private sql:get-member-editable-teams
-  "SELECT t.id, t.name, t.photo_id, tpr.is_owner
-     FROM team_profile_rel AS tpr
-     JOIN team AS t ON t.id = tpr.team_id
-    WHERE tpr.profile_id = ?
-      AND t.id = ANY(?)
-      AND t.deleted_at IS NULL
-      AND t.is_default IS FALSE
-      AND tpr.can_edit IS TRUE
-      FOR UPDATE OF tpr")
-
-(def ^:private sql:downgrade-member-team-invitations
-  "UPDATE team_invitation AS ti
-      SET role = 'viewer',
-          updated_at = now()
-     FROM profile AS p
-    WHERE p.id = ?
-      AND lower(ti.email_to) = lower(p.email)
-      AND ti.team_id = ANY(?)
-      AND ti.role IN ('editor', 'admin')
-RETURNING ti.team_id, ti.email_to")
-
 (def ^:private schema:set-organization-member-viewer-params
   [:map
    [:profile-id ::sm/uuid]
@@ -968,36 +952,6 @@ RETURNING ti.team_id, ti.email_to")
               [:name ::sm/text]
               [:photo-url {:optional true} ::sm/uri]]]]])
 
-(defn- assign-team-owner
-  "Makes `owner-id` the owner of the team, adding them to it when they
-  are not a member yet."
-  [{:keys [::db/conn] :as cfg} team-id owner-id]
-  (let [owner-flags (get ctt/permissions-for-role :owner)]
-    (if (db/get* conn :team-profile-rel {:team-id team-id :profile-id owner-id})
-      (db/update! conn :team-profile-rel
-                  owner-flags
-                  {:team-id team-id :profile-id owner-id})
-      (teams/add-profile-to-team! cfg (assoc owner-flags
-                                             :team-id team-id
-                                             :profile-id owner-id)))))
-
-(defn- submit-invitation-role-event
-  "Records a pending invitation turned into a viewer invitation with the
-  event and props of the same change made by hand, attributed to the
-  organization owner who asked for it. The organization travels with it:
-  the team could leave it before the event is archived."
-  [cfg {:keys [organization-owner-id organization-id] :as params} {:keys [team-id email-to]}]
-  (when cf/audit-persist?
-    (audit/submit cfg
-                  (-> (audit/event-from-rpc-params params)
-                      (assoc :name "update-team-invitation-role"
-                             :profile-id organization-owner-id
-                             :props (d/without-nils
-                                     {:organization-id organization-id
-                                      :team-id team-id
-                                      :email email-to
-                                      :role :viewer}))))))
-
 (sv/defmethod ::set-organization-member-viewer
   "Limits a member of an organization to viewer in every team of the
   organization: their team roles drop to viewer, the teams they own pass
@@ -1010,57 +964,12 @@ RETURNING ti.team_id, ti.email_to")
    ::sm/result schema:set-organization-member-viewer-result
    ::db/transaction true
    ::nitrate/sso false}
-  [{:keys [::db/conn ::mbus/msgbus] :as cfg} {:keys [profile-id organization-owner-id team-ids] :as params}]
-  (when (= profile-id organization-owner-id)
-    (ex/raise :type :validation
-              :code :cant-change-organization-owner-role))
-
-  (let [team-ids-array (db/create-array conn "uuid" team-ids)
-        teams          (db/exec! conn [sql:get-member-editable-teams profile-id team-ids-array])
-        owned-teams    (filterv :is-owner teams)
-        owner-name     (when (seq owned-teams)
-                         (:fullname (db/get conn :profile {:id organization-owner-id})))
-        viewer-flags   (get ctt/permissions-for-role :viewer)]
-
-    ;; The organization owner asked for this from the admin console, so
-    ;; no message goes to their sessions: the dashboard reads the team
-    ;; again the next time they open it.
-    (doseq [{:keys [id]} owned-teams]
-      (assign-team-owner cfg id organization-owner-id))
-
-    (doseq [{:keys [id]} teams]
-      (db/update! conn :team-profile-rel
-                  viewer-flags
-                  {:team-id id :profile-id profile-id}))
-
-    (doseq [invitation (db/exec! conn [sql:downgrade-member-team-invitations profile-id team-ids-array])]
-      (submit-invitation-role-event cfg params invitation))
-
-    ;; Deferred past the commit: the member's sessions read the team
-    ;; again when told, and a rolled back change must not be announced.
-    ;; The former owner learns who owns the team now; everybody else
-    ;; gets the plain role change.
-    (db/after-commit
-     (fn []
-       (doseq [{:keys [id name is-owner]} teams]
-         (mbus/pub! msgbus
-                    :topic profile-id
-                    :message (cond-> {:type :team-role-change
-                                      :topic profile-id
-                                      :team-id id
-                                      :role :viewer}
-                               is-owner
-                               (assoc :team-name name
-                                      :new-owner-name owner-name))))))
-
-    (when (seq teams)
-      (notifications/notify-permissions-changed cfg profile-id))
-
-    {:transferred-teams
-     (mapv (fn [{:keys [id name photo-id]}]
-             (cond-> {:id id :name name}
-               photo-id (assoc :photo-url (files/resolve-public-uri photo-id))))
-           owned-teams)}))
+  [cfg params]
+  {:transferred-teams
+   (mapv (fn [{:keys [id name photo-id]}]
+           (cond-> {:id id :name name}
+             photo-id (assoc :photo-url (files/resolve-public-uri photo-id))))
+         (teams/limit-member-to-viewer cfg params))})
 
 ;; API: send-renewal-email
 
@@ -1456,6 +1365,26 @@ RETURNING ti.team_id, ti.email_to")
   (notifications/notify-organization-change-sso cfg organization-id)
   (when announce-activation
     (neh/send-organization-setup-sso-emails! cfg organization-id))
+  nil)
+
+;; ---- API: notify-organization-member-role-change
+
+(def ^:private schema:notify-organization-member-role-change
+  [:map
+   [:organization-id ::sm/uuid]
+   [:profile-id ::sm/uuid]
+   [:role [:enum :editor :viewer]]])
+
+(sv/defmethod ::notify-organization-member-role-change
+  "Nitrate notifies that the organization owner changed a member between
+  Editor and Viewer. Nitrate has already stored the new org role, so the
+  dashboards that read the team again see it."
+  {::doc/added "3.0"
+   ::rpc/allowed-shared-keys allowed-shared-key-ids
+   ::sm/params schema:notify-organization-member-role-change
+   ::rpc/auth false}
+  [cfg {:keys [organization-id profile-id role]}]
+  (notifications/notify-organization-member-role-change cfg organization-id profile-id role)
   nil)
 
 ;; ---- API: send-organization-setup-sso-emails-for-team

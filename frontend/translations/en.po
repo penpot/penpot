@@ -1035,6 +1035,10 @@ msgstr "Order by status"
 msgid "dashboard.organization-deleted"
 msgstr "The %s organization has been deleted."
 
+#: src/app/main/data/team.cljs:387, src/app/main/ui/dashboard/team.cljs:400
+msgid "dashboard.organization-viewer-role"
+msgstr "People with the Viewer role in the organization can only be viewers in teams."
+
 #: src/app/main/ui/dashboard/organization_team_switch.cljs:236, src/app/main/ui/dashboard/organization_team_switch.cljs:237
 msgid "dashboard.other-teams"
 msgstr "Other teams"
@@ -4302,6 +4306,10 @@ msgid "modals.leave-and-reassign.hint1"
 msgstr ""
 "You are the owner of this team. Please select another member to promote to "
 "owner before you leave."
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "Organization owner"
 
 #: src/app/main/ui/dashboard/change_owner.cljs:79, src/app/main/ui/dashboard/change_owner.cljs:186
 msgid "modals.leave-and-reassign.promote-and-leave"
