@@ -20,6 +20,7 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.types.file :as ctf]
+   [app.common.types.team :as ctt]
    [app.common.uuid :as uuid]
    [app.common.weak :as weak]
    [app.config :as cf]
@@ -511,17 +512,12 @@
 
 (defn get-file-permissions
   ([conn profile-id file-id]
-   (let [rows     (get-file-permissions* conn profile-id file-id)
-         is-owner (boolean (some :is-owner rows))
-         is-admin (boolean (some :is-admin rows))
-         can-edit (boolean (some :can-edit rows))]
+   (let [rows (get-file-permissions* conn profile-id file-id)]
      (when (seq rows)
-       {:type :membership
-        :is-owner is-owner
-        :is-admin (or is-owner is-admin)
-        :can-edit (or is-owner is-admin can-edit)
-        :can-read true
-        :is-logged (some? profile-id)})))
+       (assoc (ctt/derive-role-flags rows)
+              :type :membership
+              :can-read true
+              :is-logged (some? profile-id)))))
 
   ([conn profile-id file-id share-id]
    (let [perms  (get-file-permissions conn profile-id file-id)

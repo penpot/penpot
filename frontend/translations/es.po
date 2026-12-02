@@ -390,6 +390,12 @@ msgstr "Crear nuevo equipo"
 msgid "dashboard.create-team-in-organization"
 msgstr "Crea un nuevo equipo en %s"
 
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"Eres Lector en %s. Los lectores pueden ver y comentar, pero no pueden crear "
+"equipos en ella."
+
 #: src/app/main/ui/workspace/main_menu.cljs:712
 msgid "dashboard.create-version-menu"
 msgstr "Guardar esta versión"
@@ -1114,6 +1120,12 @@ msgstr "Ahora eres lector del equipo."
 msgid "dashboard.personal-projects"
 msgstr "Proyectos Personales"
 
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"Eres Lector en %s. Puedes ver y comentar estos archivos, pero no puedes "
+"editarlos."
+
 #: src/app/main/ui/dashboard/project_menu.cljs:108
 msgid "dashboard.pin"
 msgstr "Anclar"
@@ -1252,6 +1264,12 @@ msgstr "Elige una organización"
 #: src/app/main/data/nitrate.cljs:526, src/app/main/data/nitrate.cljs:546, src/app/main/ui/dashboard/team_form.cljs:161
 msgid "dashboard.select-organization-modal.title"
 msgstr "Añadir el equipo a una organización"
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"Eres Lector en %s. Los lectores pueden ver y comentar, pero no pueden traer "
+"equipos a ella."
 
 #: src/app/main/ui/settings/options.cljs:69
 msgid "dashboard.select-ui-language"

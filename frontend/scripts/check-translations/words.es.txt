@@ -257,6 +257,7 @@ desbloquearla
 deseleccionar
 desuscripción
 durante
+editarlos
 editores
 eje
 eliminarla

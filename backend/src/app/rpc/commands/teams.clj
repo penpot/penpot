@@ -53,15 +53,9 @@
 
 (defn get-permissions
   [conn profile-id team-id]
-  (let [rows     (db/exec! conn [sql:team-permissions profile-id team-id])
-        is-owner (boolean (some :is-owner rows))
-        is-admin (boolean (some :is-admin rows))
-        can-edit (boolean (some :can-edit rows))]
+  (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
     (when (seq rows)
-      {:is-owner is-owner
-       :is-admin (or is-owner is-admin)
-       :can-edit (or is-owner is-admin can-edit)
-       :can-read true})))
+      (assoc (types.team/derive-role-flags rows) :can-read true))))
 
 (defn get-read-permissions
   [cfg profile-id team-id]
@@ -77,8 +71,14 @@
 (def has-read-permissions?
   (perms/make-read-predicate-fn get-read-permissions))
 
+(def has-delete-permissions?
+  (perms/make-deletion-predicate-fn get-permissions))
+
 (def check-admin-permissions!
   (perms/make-check-fn has-admin-permissions?))
+
+(def check-delete-permissions
+  (perms/make-check-fn has-delete-permissions?))
 
 (def check-edition-permissions!
   (perms/make-check-fn has-edit-permissions?))
@@ -96,6 +96,24 @@
       (ex/raise :type :validation
                 :code :insufficient-permissions))
     perms))
+
+(def ^:private sql:restore-read-only-owners
+  "UPDATE team_profile_rel
+      SET is_admin = TRUE,
+          can_edit = TRUE
+    WHERE team_id = ANY(?)
+      AND is_owner IS TRUE
+      AND is_admin IS FALSE
+      AND can_edit IS FALSE")
+
+(defn restore-read-only-owners
+  "Gives the read-only owners of `team-ids` full ownership back. A
+  read-only owner marks the Personal Projects team of an organization
+  Viewer, so a team that leaves its organization must not keep one."
+  [conn team-ids]
+  (when (seq team-ids)
+    (db/exec-one! conn [sql:restore-read-only-owners
+                        (db/create-array conn "uuid" team-ids)])))
 
 (defn decode-row
   [{:keys [features subscription] :as row}]
@@ -177,13 +195,8 @@
 
 (defn process-permissions
   [team]
-  (let [is-owner    (:is-owner team)
-        is-admin    (:is-admin team)
-        can-edit    (:can-edit team)
-        permissions {:type :membership
-                     :is-owner is-owner
-                     :is-admin (or is-owner is-admin)
-                     :can-edit (or is-owner is-admin can-edit)}]
+  (let [permissions (-> (types.team/derive-role-flags [team])
+                        (assoc :type :membership))]
     (-> team
         (dissoc :is-owner :is-admin :can-edit)
         (assoc :permissions permissions))))
@@ -909,8 +922,12 @@
       ;; than the current profile-id, we proceed to reassing the
       ;; owner role to profile identified by the `reassign-to`.
       ;; Ignore the reasignation if the current profile is not
-      ;; the owner
-      (and reassign-to (not= reassign-to profile-id) (:is-owner perms))
+      ;; the owner. A read-only owner works in the team as a viewer and
+      ;; cannot hand it over either.
+      (and reassign-to
+           (not= reassign-to profile-id)
+           (:is-owner perms)
+           (not (types.team/read-only-owner? perms)))
       (let [member (d/seek #(= reassign-to (:id %)) members)]
         ;; Besides a member, the organization owner can take the team
         ;; over: with only Viewers of the organization left, nobody else can
@@ -1075,8 +1092,9 @@
       (ex/raise :type :not-found
                 :code :member-does-not-exist))
 
-    ;; First check if we have permissions to change roles
-    (when-not (or is-owner? is-admin?)
+    ;; First check if we have permissions to change roles. An owner is
+    ;; always an admin too, except a read-only owner, who cannot.
+    (when-not is-admin?
       (ex/raise :type :validation
                 :code :insufficient-permissions))
 
@@ -1262,8 +1280,9 @@ RETURNING ti.team_id, ti.email_to")
         perms   (get-permissions conn profile-id team-id)
         members (get-team-members conn team-id)
         member  (d/seek #(= member-id (:id %)) members)]
-    (when-not (or (:is-owner perms)
-                  (:is-admin perms))
+    ;; An owner is always an admin too, except a read-only owner, who
+    ;; cannot remove members.
+    (when-not (:is-admin perms)
       (ex/raise :type :validation
                 :code :insufficient-permissions))
 

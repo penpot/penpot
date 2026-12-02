@@ -473,7 +473,8 @@
                        [:organization-id ::sm/uuid]
                        [:owner-id ::sm/uuid]
                        [:permissions [:map-of :keyword :string]]
-                       [:restrictions-met {:optional true} [:maybe [:map-of :keyword :boolean]]]]
+                       [:restrictions-met {:optional true} [:maybe [:map-of :keyword :boolean]]]
+                       [:org-role {:optional true} [:maybe :string]]]
                       params))
 
 (defn- get-organization-sso-api

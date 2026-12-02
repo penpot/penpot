@@ -43,6 +43,15 @@
   gap: var(--sp-s);
 }
 
+.option-with-aside {
+  grid-template-columns: 1fr auto auto;
+
+  &.option-with-icon,
+  &.option-with-avatar {
+    grid-template-columns: auto 1fr auto auto;
+  }
+}
+
 .option-text {
   @include use-typography("body-small");
 
@@ -80,4 +89,22 @@
 .option-check {
   color: var(--token-options-icon-fg-color);
   min-width: var(--sp-l);
+}
+
+.option-aside {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+}
+
+.option-hint {
+  @include use-typography("body-small");
+
+  font-style: italic;
+  color: var(--color-foreground-secondary);
+}
+
+.option-info {
+  display: flex;
+  color: var(--color-foreground-secondary);
 }

@@ -92,8 +92,14 @@
 (def has-comment-permissions?
   (perms/make-comment-predicate-fn perms/get-file-read-permissions))
 
+(def has-delete-permissions?
+  (perms/make-deletion-predicate-fn bfc/get-file-permissions))
+
 (def check-edition-permissions!
   (perms/make-check-fn has-edit-permissions?))
+
+(def check-delete-permissions
+  (perms/make-check-fn has-delete-permissions?))
 
 (def check-read-permissions!
   (perms/make-check-fn has-read-permissions?))
@@ -1184,7 +1190,7 @@
 
 (defn- delete-file
   [{:keys [::db/conn] :as cfg} {:keys [profile-id id] :as params}]
-  (check-edition-permissions! conn profile-id id)
+  (check-delete-permissions conn profile-id id)
   (let [team (teams/get-team conn
                              :profile-id profile-id
                              :file-id id)
@@ -1405,7 +1411,7 @@
    ::sm/params schema:permanently-delete-team-files}
 
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id] :as params}]
-  (teams/check-edition-permissions! pool profile-id team-id)
+  (teams/check-delete-permissions pool profile-id team-id)
   (sse/response #(db/tx-run! cfg permanently-delete-team-files params)))
 
 ;; --- MUTATION COMMAND: restore-files-immediatelly

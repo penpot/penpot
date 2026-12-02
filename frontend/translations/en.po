@@ -384,6 +384,12 @@ msgstr "Create new team"
 msgid "dashboard.create-team-in-organization"
 msgstr "Create new team in %s"
 
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't create "
+"teams in it."
+
 #: src/app/main/ui/workspace/main_menu.cljs:712
 msgid "dashboard.create-version-menu"
 msgstr "Pin this version"
@@ -1095,6 +1101,12 @@ msgstr "You are now a viewer on this team."
 msgid "dashboard.personal-projects"
 msgstr "Personal Projects"
 
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. You can view and comment on these files, but you "
+"can't edit them."
+
 #: src/app/main/ui/dashboard/project_menu.cljs:108
 msgid "dashboard.pin"
 msgstr "Pin"
@@ -1232,6 +1244,12 @@ msgstr "Select an organization"
 #: src/app/main/data/nitrate.cljs:526, src/app/main/data/nitrate.cljs:546, src/app/main/ui/dashboard/team_form.cljs:161
 msgid "dashboard.select-organization-modal.title"
 msgstr "Add team to an organization"
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't bring teams "
+"into it."
 
 #: src/app/main/ui/settings/options.cljs:69
 msgid "dashboard.select-ui-language"

@@ -66,6 +66,24 @@ the user types a value that matches no option.
 ```
 
 
+### Disabled options with a reason
+
+A disabled option can explain why it is not available. `hint` shows a short
+label after the option text, and `info` shows an info icon whose tooltip holds
+the full reason.
+
+<Canvas of={ComboboxStories.WithDisabledOptionReason} />
+
+```clj
+[:> combobox*
+    {:options [{ :label "Moringa"
+                 :id "moringa"
+                 :disabled true
+                 :dimmed true
+                 :hint "Viewer"
+                 :info "You are a Viewer in Moringa." }]}]
+```
+
 ### Avatars
 
 Each option of `combobox*` also accepts an optional `avatar` map.

@@ -10,6 +10,7 @@
    [app.main.style :as stl])
   (:require
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [rumext.v2 :as mf]))
 
 (def ^:private schema:option
@@ -24,6 +25,8 @@
     [:dimmed {:optional true} :boolean]
     [:label {:optional true} :string]
     [:title {:optional true} [:maybe :string]]
+    [:hint {:optional true} [:maybe :string]]
+    [:info {:optional true} [:maybe :string]]
     [:avatar {:optional true}
      [:maybe
       [:map
@@ -41,13 +44,16 @@
 
 (mf/defc option*
   {::mf/schema schema:option}
-  [{:keys [id ref label icon avatar aria-label on-click selected focused disabled dimmed title] :rest props}]
+  [{:keys [id ref label icon avatar aria-label on-click selected focused disabled dimmed title hint info] :rest props}]
   (let [render-avatar-fn (when avatar
                            (get avatar :render-fn))
+
+        has-aside        (or (some? hint) (some? info))
 
         class (stl/css-case :option true
                             :option-with-icon (some? icon)
                             :option-with-avatar (fn? render-avatar-fn)
+                            :option-with-aside has-aside
                             :option-disabled disabled
                             :option-selected selected
                             :option-current focused)]
@@ -78,6 +84,17 @@
      [:span {:class (stl/css-case :option-text true
                                   :option-text-dimmed dimmed)}
       label]
+
+     (when ^boolean has-aside
+       [:div {:class (stl/css :option-aside)}
+        (when (some? hint)
+          [:span {:class (stl/css :option-hint)} hint])
+        (when (some? info)
+          [:> tooltip* {:content info
+                        :class (stl/css :option-info)}
+           [:> icon* {:icon-id i/info
+                      :size "s"
+                      :aria-label info}]])])
 
      (when ^boolean selected
        [:> icon*

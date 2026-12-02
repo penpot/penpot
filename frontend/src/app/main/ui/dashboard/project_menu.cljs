@@ -30,7 +30,7 @@
 ;; hidden input mounted for as long as the row itself exists instead.
 (mf/defc project-menu-items*
   {::mf/private true}
-  [{:keys [project on-edit on-import-click]}]
+  [{:keys [project can-edit can-delete on-edit on-import-click]}]
 
   (assert (some? project) "missing `project` prop")
   (assert (fn? on-edit) "missing `on-edit` prop")
@@ -91,11 +91,11 @@
                         :on-accept delete-fn})))]
 
     [:*
-     (when-not is-default?
+     (when (and can-edit (not is-default?))
        [:> menu-item* {:id "project-rename" :on-action on-edit}
         (tr "labels.rename")])
 
-     (when-not is-default?
+     (when (and can-edit (not is-default?))
        [:> menu-item* {:id "project-duplicate" :on-action on-duplicate}
         (tr "dashboard.duplicate")])
 
@@ -107,7 +107,7 @@
           (tr "dashboard.unpin")
           (tr "dashboard.pin"))])
 
-     (when (and (seq other-teams) (not is-default?))
+     (when (and can-edit (seq other-teams) (not is-default?))
        [:> sub-menu* {:id "project-move-to" :trigger (tr "dashboard.move-to") :variant "drilldown"}
         (for [team other-teams]
           [:> menu-item* {:key (:id team)
@@ -118,24 +118,26 @@
      [:> menu-item* {:id "project-copy-link" :on-action on-copy-link}
       (tr "dashboard.copy-link")]
 
-     (when (some? on-import-click)
+     (when (and can-edit (some? on-import-click))
        [:*
         [:> menu-separator*]
         [:> menu-item* {:id "file-import" :on-action on-import-click}
          (tr "dashboard.import")]])
 
-     (when-not is-default?
+     (when (and can-delete (not is-default?))
        [:*
         [:> menu-separator*]
         [:> menu-item* {:id "project-delete" :on-action on-delete}
          (tr "labels.delete")]])]))
 
 (mf/defc project-menu*
-  [{:keys [project is-open on-open-change on-edit on-import-click trigger placement]}]
+  [{:keys [project can-edit can-delete is-open on-open-change on-edit on-import-click trigger placement]}]
   [:> menu* {:is-open is-open
              :on-open-change on-open-change
              :placement placement
              :trigger trigger}
    [:> project-menu-items* {:project project
+                            :can-edit can-edit
+                            :can-delete can-delete
                             :on-edit on-edit
                             :on-import-click on-import-click}]])

@@ -15,6 +15,7 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.types.organization :as cto]
+   [app.common.types.team :as ctt]
    [app.config :as cf]
    [app.db :as db]
    [app.loggers.audit :as audit]
@@ -30,9 +31,13 @@
    [buddy.core.codecs :as bc]))
 
 
-(defn assert-is-owner [cfg profile-id team-id]
+(defn assert-is-owner
+  "Raises unless `profile-id` fully owns the team: a read-only owner works
+  in it as a viewer and cannot move it between organizations."
+  [cfg profile-id team-id]
   (let [perms (teams/get-permissions cfg profile-id team-id)]
-    (when-not (:is-owner perms)
+    (when-not (and (:is-owner perms)
+                   (not (ctt/read-only-owner? perms)))
       (ex/raise :type :validation
                 :code :insufficient-permissions))))
 
@@ -361,7 +366,10 @@
     ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
     (when default-team-id
       (if keep-default-team?
-        (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
+        (do
+          (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
+          ;; Out of the organization the member is no longer a Viewer there.
+          (teams/restore-read-only-owners conn [default-team-id]))
         (teams/delete-team cfg {:profile-id profile-id
                                 :team-id default-team-id})))
 
@@ -668,7 +676,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-id]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
       (nitrate/assert-membership cfg profile-id organization-id)
@@ -692,7 +701,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-ids]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
 
@@ -729,7 +739,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-id]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
       (nitrate/assert-membership cfg profile-id organization-id)

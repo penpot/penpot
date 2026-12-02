@@ -12,6 +12,7 @@
    [app.main.router :as rt]
    [app.main.ui.dashboard.change-owner :as change-owner]
    [app.main.ui.dashboard.team :as dtui]
+   [app.util.i18n :refer [tr]]
    [app.util.session-state :as ss]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -242,3 +243,83 @@
     (t/is (= admin (change-owner/get-default-new-owner [editor admin])))
     (t/is (= editor (change-owner/get-default-new-owner [editor])))
     (t/is (nil? (change-owner/get-default-new-owner [])))))
+
+;; --- Viewers in an organization
+
+(defn- ^:async observe-check-and-create-team
+  "Runs `check-and-create-team` targeting `team` and resolves to the
+  requests sent and the events emitted."
+  [team profile-id]
+  (let [requests (atom [])
+        emitted  (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [command params]
+                   (swap! requests conj [command params])
+                   (case command
+                     :get-teams (rx/of [team])
+                     :check-nitrate-sso (rx/of {:authorized true}))))
+        modal/show (mock/stub (fn [& args] {:modal-show args}))}
+       (await (async/observe
+               (ptk/watch (dtm/check-and-create-team (:id team))
+                          {:profile {:id profile-id}}
+                          nil)
+               :on-next #(swap! emitted conj %)))))
+    {:requests @requests :events @emitted}))
+
+(t/deftest ^:async check-and-create-team-tells-a-viewer-the-target-organization
+  (let [team-id    "00000000-0000-4000-8000-000000000001"
+        profile-id "00000000-0000-4000-8000-000000000003"
+        team       {:id team-id
+                    :organization {:id "00000000-0000-4000-8000-000000000002"
+                                   :name "Moringa"
+                                   :owner-id "00000000-0000-4000-8000-000000000004"
+                                   :org-role "viewer"
+                                   :restrictions-met {:create-teams false}}}
+        {:keys [requests events]} (await (observe-check-and-create-team team profile-id))
+        [modal-props]             (-> events last :modal-show)]
+    (t/is (= [[:get-teams nil]] requests))
+    (t/is (= :alert (:type modal-props)))
+    (t/is (= (tr "labels.create-team") (:title modal-props)))
+    (t/is (= (tr "dashboard.create-team.organization-viewer" "Moringa")
+             (:message modal-props)))))
+
+(t/deftest ^:async check-and-create-team-names-the-target-organization-when-not-allowed
+  (let [team-id    "00000000-0000-4000-8000-000000000001"
+        profile-id "00000000-0000-4000-8000-000000000003"
+        team       {:id team-id
+                    :organization {:id "00000000-0000-4000-8000-000000000002"
+                                   :name "Moringa"
+                                   :owner-id "00000000-0000-4000-8000-000000000004"
+                                   :org-role "editor"
+                                   :permissions {:create-teams "onlyMe"}}}
+        {:keys [events]} (await (observe-check-and-create-team team profile-id))]
+    (t/is (= {:modal-show [:no-permission-modal {:type :create-team
+                                                 :organization-name "Moringa"}]}
+             (last events)))))
+
+(t/deftest a-read-only-owner-deletes-without-editing
+  (t/are [permissions can-delete]
+         (= can-delete (dtm/can-delete-content? permissions))
+    {:is-owner true  :is-admin true  :can-edit true}  true
+    {:is-owner false :is-admin true  :can-edit true}  true
+    {:is-owner false :is-admin false :can-edit true}  true
+    {:is-owner false :is-admin false :can-edit false} false
+    {:is-owner true  :is-admin false :can-edit false} true))
+
+(t/deftest viewer-organization-is-found-only-in-a-read-only-personal-projects
+  (let [organization {:id "org-1" :name "Moringa"}
+        read-only    {:is-owner true :is-admin false :can-edit false}
+        owner        {:is-owner true :is-admin true :can-edit true}]
+    (t/is (= organization (dtm/get-viewer-organization {:is-default true
+                                                        :organization organization
+                                                        :permissions read-only})))
+    (t/is (nil? (dtm/get-viewer-organization {:is-default true
+                                              :organization organization
+                                              :permissions owner})))
+    (t/is (nil? (dtm/get-viewer-organization {:is-default false
+                                              :organization organization
+                                              :permissions read-only})))
+    (t/is (nil? (dtm/get-viewer-organization {:is-default true
+                                              :permissions read-only})))))

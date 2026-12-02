@@ -101,6 +101,23 @@
     :else
     state))
 
+(defn can-delete-content?
+  "True when `permissions` allow deleting projects and files, and deleting
+  them forever from the trash. Restoring them still needs `:can-edit`."
+  [permissions]
+  (or (true? (:can-edit permissions))
+      (true? (:is-owner permissions))))
+
+(defn get-viewer-organization
+  "The organization of `team` when `team` is the Personal Projects of a
+  Viewer in that organization, nil otherwise."
+  [team]
+  (let [organization (:organization team)]
+    (when (and (:is-default team)
+               (some? organization)
+               (ctt/read-only-owner? (:permissions team)))
+      organization)))
+
 (defn with-refreshed-team
   "Fetches fresh team data from the server to ensure up-to-date organization
   permissions, updates the app state, and calls f with the fresh team data.
@@ -137,8 +154,16 @@
                                                             :organization-name (:name organization)}
                                                            {}))]
               (cond
+                (and in-organization? (cto/viewer? organization))
+                (rx/of (modal/show
+                        {:type :alert
+                         :title (tr "labels.create-team")
+                         :message (tr "dashboard.create-team.organization-viewer" (:name organization))
+                         :accept-style :primary}))
+
                 (not can-create?)
-                (rx/of (modal/show :no-permission-modal {:type :create-team}))
+                (rx/of (modal/show :no-permission-modal {:type :create-team
+                                                         :organization-name (:name organization)}))
 
                 (not in-organization?)
                 (rx/of team-form-modal)

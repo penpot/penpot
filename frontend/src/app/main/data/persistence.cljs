@@ -1430,6 +1430,7 @@
 
          (->> stream
               (rx/filter #(or (ptk/type? ::dc/change-team-role %)
+                              (ptk/type? ::dc/change-team-permissions %)
                               (ptk/type? ::dw/workspace-initialized %)))
               (rx/map #(recover-persistence (ptk/type? ::dw/workspace-initialized %)))
               (rx/take-until stoper-s))
@@ -1475,7 +1476,8 @@
                               (ptk/type? ::persistence-failed %)
                               (ptk/type? ::resume-persistence %)
                               (ptk/type? ::discard-commit %)
-                              (ptk/type? ::dc/change-team-role %)))
+                              (ptk/type? ::dc/change-team-role %)
+                              (ptk/type? ::dc/change-team-permissions %)))
               (rx/map (fn [_] (plk/sync-failure-lock)))
               (rx/take-until stoper-s))
 

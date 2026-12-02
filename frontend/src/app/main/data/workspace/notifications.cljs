@@ -130,28 +130,44 @@
                       (rx/empty)
                       (rx/of (dws/send endmsg)))))))))
 
+(defn- switch-team-edition
+  "Applies `change-event`, a change of the session permissions in
+  `team-id`. When the open file belongs to that team, the workspace
+  switches to view and comment, or back to edition when `can-edit`."
+  [state team-id change-event can-edit]
+  ;; A change to another team must not touch the open file: only
+  ;; the team that owns it changes what can be done here
+  (if (not= team-id (:current-team-id state))
+    (rx/of change-event)
+    (rx/concat
+     (rx/of :interrupt
+            (dwe/clear-edition-mode)
+            (dwc/set-workspace-read-only false))
+     (->> (rx/of change-event
+                 ::dwt/update-editor-state)
+          ;; Delay so anything that launched :interrupt can finish
+          (rx/delay 100))
+     (if can-edit
+       (rx/of (dwly/set-options-mode :design))
+       (rx/of (modal/hide)
+              (dwly/set-options-mode :inspect)
+              (dpl/close-current-plugin {:close-only-edition-plugins? true}))))))
+
 (defn- handle-change-team-role
   [{:keys [team-id role] :as msg}]
   (ptk/reify ::handle-change-team-role
     ptk/WatchEvent
     (watch [_ state _]
-      ;; A change to another team must not touch the open file: only
-      ;; the team that owns it changes what can be done here
-      (if (not= team-id (:current-team-id state))
-        (rx/of (dc/change-team-role msg))
-        (rx/concat
-         (rx/of :interrupt
-                (dwe/clear-edition-mode)
-                (dwc/set-workspace-read-only false))
-         (->> (rx/of (dc/change-team-role msg)
-                     ::dwt/update-editor-state)
-              ;; Delay so anything that launched :interrupt can finish
-              (rx/delay 100))
-         (if (= :viewer role)
-           (rx/of (modal/hide)
-                  (dwly/set-options-mode :inspect)
-                  (dpl/close-current-plugin {:close-only-edition-plugins? true}))
-           (rx/of (dwly/set-options-mode :design))))))))
+      (switch-team-edition state team-id (dc/change-team-role msg) (not= :viewer role)))))
+
+(defn- handle-change-team-permissions
+  [{:keys [team-id permissions] :as msg}]
+  (ptk/reify ::handle-change-team-permissions
+    ptk/WatchEvent
+    (watch [_ state _]
+      (switch-team-edition state team-id
+                           (dc/change-team-permissions msg)
+                           (true? (:can-edit permissions))))))
 
 (defn- process-message
   [{:keys [type] :as msg}]
@@ -167,6 +183,7 @@
     :library-change          (handle-library-change msg)
     :notification            (dc/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
+    :team-permissions-change (handle-change-team-permissions msg)
     :team-membership-change  (dc/team-membership-change msg)
     :team-organization-change         (dc/handle-change-team-organization msg)
     :organization-change-sso (dc/handle-organization-change-sso msg)

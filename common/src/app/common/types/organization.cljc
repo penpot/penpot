@@ -7,7 +7,8 @@
 (ns app.common.types.organization
   (:require
    [app.common.flags :as flags]
-   [app.common.schema :as sm]))
+   [app.common.schema :as sm]
+   [app.common.types.team :as ctt]))
 
 (def schema:organization
   [:map
@@ -20,6 +21,11 @@
    [:expired-license {:optional true} [:maybe :boolean]]
    [:sso-active {:optional true} [:maybe :boolean]]
    [:restrictions-met {:optional true} [:maybe [:map-of :keyword :boolean]]]
+   ;; The role of the requesting profile in the organization: "owner",
+   ;; "editor" or "viewer". Nitrate sends it only when it knows the profile
+   ;; and the profile is a member. A plain string, so a role added later
+   ;; does not make the whole organization fail validation.
+   [:org-role {:optional true} [:maybe :string]]
    [:permissions {:optional true}
     [:maybe [:map
              [:create-teams {:optional true} [:maybe [:enum "any" "onlyMe"]]]
@@ -37,7 +43,12 @@
 
 (def organization->team-keys
   "Organization field keys to include in the nested :organization map."
-  [:id :name :custom-photo :slug :avatar-bg-url :owner-id :expired-license :permissions :sso-active :restrictions-met])
+  [:id :name :custom-photo :slug :avatar-bg-url :owner-id :expired-license :permissions :sso-active :restrictions-met :org-role])
+
+(defn viewer?
+  "True when the requesting profile is a Viewer in `organization`."
+  [organization]
+  (= "viewer" (:org-role organization)))
 
 (defn apply-organization
   "Updates a team map with organization fields in a nested :organization map.
@@ -128,6 +139,8 @@
 (defn- can-invite-to-team?
   [{:keys [permission-value team-perms restrictions-met?]}]
   (and
+   ;; A read-only owner works in the team as a viewer.
+   (not (ctt/read-only-owner? team-perms))
    (cond
      (= permission-value "ownersAndAdmins")
      (or (boolean (:is-owner team-perms))
@@ -193,5 +206,6 @@
               {:organization-perms organization
                :profile-id profile-id
                :team-perms team-permissions})
-    (or (boolean (:is-owner team-permissions))
-        (boolean (:is-admin team-permissions)))))
+    (and (not (ctt/read-only-owner? team-permissions))
+         (or (boolean (:is-owner team-permissions))
+             (boolean (:is-admin team-permissions))))))

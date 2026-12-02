@@ -810,6 +810,7 @@
   (case type
     :notification            (dcm/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
+    :team-permissions-change (dcm/change-team-permissions msg)
     :team-membership-change  (dcm/team-membership-change msg)
     :team-organization-change         (dcm/handle-change-team-organization msg)
     :user-organization-change         (handle-user-organization-change msg)

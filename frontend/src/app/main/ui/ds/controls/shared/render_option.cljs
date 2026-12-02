@@ -60,6 +60,8 @@
                     :id id
                     :label (get option :label)
                     :title (get option :title)
+                    :hint (get option :hint)
+                    :info (get option :info)
                     :aria-label (get option :aria-label)
                     :icon (get option :icon)
                     :avatar (get option :avatar)
