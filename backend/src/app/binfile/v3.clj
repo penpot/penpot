@@ -15,6 +15,7 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as-alias fmg]
    [app.common.files.tokens :as cfo]
    [app.common.json :as json]
@@ -904,7 +905,10 @@
                    (tap-progress cfg {:section :page :id id :file-id file-id
                                       :current (inc index) :total (count entries)})
                    (when (= id (:id page))
-                     (let [objects (read-file-shapes cfg file-id id)]
+                     (let [objects (read-file-shapes cfg file-id id)
+                           objects (cond-> objects
+                                     (not (cfh/root? (get objects uuid/zero)))
+                                     (assoc uuid/zero (ctp/make-root-shape objects)))]
                        (assoc page :objects objects))))))
          (sort-by :index)
          (reduce (fn [result {:keys [id] :as page}]
