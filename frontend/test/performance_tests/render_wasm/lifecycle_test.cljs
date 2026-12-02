@@ -288,6 +288,7 @@
         prev-now-fn      (unchecked-get prev-performance "now")
         prev-now-desc    (js/Object.getOwnPropertyDescriptor prev-performance "now")
         prev-now         (unchecked-get js/globalThis "__benchNow")
+        prev-durations   (unchecked-get js/globalThis "__benchCallDurations")
         prev-script      (unchecked-get js/globalThis "__benchRenderScript")
         prev-calls       (unchecked-get js/globalThis "__benchCalls")
         prev-factory     (unchecked-get js/globalThis "__benchFactoryCalls")
@@ -337,6 +338,7 @@
         (js-delete prev-performance "now")
         (js/Object.defineProperty prev-performance "now" prev-now-desc))
       (unchecked-set js/globalThis "__benchNow" prev-now)
+      (unchecked-set js/globalThis "__benchCallDurations" prev-durations)
       (unchecked-set js/globalThis "__benchRenderScript" prev-script)
       (unchecked-set js/globalThis "__benchCalls" prev-calls)
       (unchecked-set js/globalThis "__benchFactoryCalls" prev-factory)
@@ -393,6 +395,8 @@
        "if (p in t) return t[p];"
        "return function () {"
        "push(['call', p]);"
+       "var durations = globalThis.__benchCallDurations;"
+       "if (durations && durations[p]) globalThis.__benchNow += durations[p];"
        "var faults = globalThis.__benchThrowIn;"
        "if (Array.isArray(faults) ? faults.includes(p) : faults === p) throw new Error('fake ' + p + ' failure');"
        "return 0;"
@@ -417,6 +421,7 @@
   (unchecked-set js/globalThis "__benchGateRaf" false)
   (unchecked-set js/globalThis "__benchRafCb" nil)
   (unchecked-set js/globalThis "__benchNow" nil)
+  (unchecked-set js/globalThis "__benchCallDurations" nil)
   (unchecked-set js/globalThis "__benchRenderScript" nil))
 
 (defn- read-calls
@@ -1133,6 +1138,44 @@
                         (t/is (= functions (mapv #(get-in % [:cause 0 :fn]) (:errors m))))
                         (t/is (decl/transit-round-trips? m))
                         (cleanup))))))))
+
+(def ^:private setup-call-durations
+  #js {"_set_view" 2
+       "_set_shapes_batch" 3
+       "_end_loading" 17
+       "_set_view_end" 23})
+
+(defn- get-setup-calls
+  []
+  (->> (read-calls)
+       (keep (fn [[kind operation]]
+               (case kind
+                 "render" "render"
+                 "call" (when (or (some? (aget setup-call-durations operation))
+                                  (= "_render_sync" operation))
+                          operation)
+                 nil)))
+       vec))
+
+(t/deftest ^:async geometry-finalizes-the-view-before-the-preparation-callback
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchCallDurations" setup-call-durations)
+         (register-phase-case {:params {:count 2}
+                               :preparation {:callback camera/render-sync}}
+                              identity)
+         (let [args     (scene-args 7 {})
+               evidence (transit/decode-str (await (browser/load-scene args)))]
+           (t/is (= "ok" (:status evidence)))
+           (t/is (= ["_set_view" "_set_shapes_batch" "_end_loading" "_set_view_end"
+                     "_render_sync" "render"]
+                    (get-setup-calls)))
+           (t/is (= 22 (get-in evidence [:preparation :diagnostics :upload-ms]))))
+         (finally
+           (cleanup)))))))
 
 (t/deftest nested-stale-marker-does-not-resolve-stale
   (let [terminate @#'browser/terminal-failure

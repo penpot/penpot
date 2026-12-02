@@ -773,7 +773,6 @@
           (throw (errors/combine
                   [{:phase "upload" :operation :serialize-shapes :error uploaded}
                    {:phase "upload" :operation :end-loading :error ended}]))))
-      (h/call wasm/internal-module "_set_view_end")
       (assoc graphics :upload-ms (- (now) u0) :view view))
     (catch :default cause
       (if (errors/stale? cause)
@@ -824,7 +823,7 @@
    :hooks hooks})
 
 (defn- ^:async prepare-initial-view
-  "Runs the preparation callback, then renders the initial Full frame.
+  "Finalizes the view, runs the preparation callback and renders the initial Full frame.
 
   Args:
     callback: function from a command context to the next context or a
@@ -838,6 +837,9 @@
     context's hooks, starts with flags 0 and records its traces and durations
     in `setup-render`. A callback or drain failure rejects the Promise."
   [callback render-mode setup-render rtx]
+  (let [hooks (:hooks rtx)]
+    ((:check hooks))
+    ((:set-view-end hooks)))
   (let [rtx (await (callback rtx))]
     (when-not (= :none render-mode)
       (let [hooks (:hooks rtx)]
