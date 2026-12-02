@@ -7,34 +7,31 @@
 (ns benches.render-wasm.node.catalog.loader
   "Loads case descriptors from a selected build, without the runner's registry."
   (:require
-   ["module" :as node-module]
    [app.common.transit :as transit]
    [benches.render-wasm.codec :as codec]
    [benches.render-wasm.declarations :as declarations]
-   [benches.render-wasm.identity :as identity]))
+   [benches.render-wasm.identity :as identity]
+   [benches.render-wasm.node.esm :as esm]))
 
-(defn- load-catalog
+(defn- ^:async load-catalog
   [build]
-  (let [cases-path (:cases-path build)]
-    (if (exists? js/require)
-      (js/require cases-path)
-      ((node-module/createRequire cases-path) cases-path))))
+  (esm/import-module (:cases-path build)))
 
-(defn build-identity
+(defn ^:async build-identity
   "Reads and validates the selected catalog's compiled build facts."
   [build]
-  (let [loaded (transit/decode-str (.buildIdentity ^js (load-catalog build)))]
+  (let [^js catalog (await (load-catalog build))
+        loaded      (transit/decode-str (.buildIdentity catalog))]
     (identity/check (:id build) loaded)
     loaded))
 
-(defn collect
-  "Requires the selected cases.cjs and checks both identity responses.
+(defn ^:async collect
+  "Loads the selected cases.js and checks both identity responses.
 
-  build comes from artifacts/load-build or a newly completed build. The
-  createRequire branch also supports the Node ESM test entry points."
+  build comes from artifacts/load-build or a newly completed build."
   [build selection]
-  (let [catalog    (load-catalog build)
-        loaded     (transit/decode-str (.buildIdentity ^js catalog))]
+  (let [^js catalog (await (load-catalog build))
+        loaded      (transit/decode-str (.buildIdentity catalog))]
     (identity/check (:id build) loaded)
     (let [response (transit/decode-str
                     (.collectCases ^js catalog (codec/encode-str selection)))

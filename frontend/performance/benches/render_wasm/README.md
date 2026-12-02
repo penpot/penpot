@@ -1494,7 +1494,7 @@ frontend/test/performance_tests/render_wasm/
 ├── runner.cljs         test entry point, namespace registration, focus selection
 ├── *_test.cljs         tests for benchmark modules
 ├── test_helpers.cljs   shared scene-test helpers
-└── cli_integration.cjs tests for the CLI through Node
+└── cli_integration.js  tests for the CLI through Node
 
 frontend/package.json          build and test commands
 frontend/shadow-cljs.edn       benchmark and performance-tests build targets

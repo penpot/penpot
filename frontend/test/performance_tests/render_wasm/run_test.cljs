@@ -246,11 +246,11 @@
                     (path/join (:renderer-dir build) "shared.js")]]
         (fs/writeFileSync file "fixture" "utf8"))
       (fs/writeFileSync (:cases-path build)
-                        (str "module.exports = {buildIdentity() {return "
+                        (str "export function buildIdentity() {return "
                              (js/JSON.stringify (transit/encode-str {:build-id (:id build)}))
-                             ";}, collectCases() {return "
+                             ";} export function collectCases() {return "
                              (js/JSON.stringify (transit/encode-str {:build-id (:id build) :cases cases}))
-                             ";}};") "utf8")
+                             ";}") "utf8")
       (artifacts/write-manifest build (assoc (:manifest build) :status :ready))
       (log/configure {:level level :color :never
                       :stdout #js {:write #(swap! stdout str %)}

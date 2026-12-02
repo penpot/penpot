@@ -14,7 +14,7 @@
   boundary.
 
   Requiring this namespace loads the benchmark scene declarations. Each build's
-  `cases.cjs` artifact has its own scene registry and compiled identity; load
+  `cases.js` artifact has its own scene registry and compiled identity; load
   the artifact of the build being queried."
   (:require
    [app.common.transit :as transit]

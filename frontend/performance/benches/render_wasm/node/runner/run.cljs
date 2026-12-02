@@ -878,10 +878,10 @@
                         :selection {:default-features? default-features :features features}
                         :build-timeout-ms build-timeout-ms :signal signal})))))
 
-(defn- get-cases
+(defn- ^:async get-cases
   [selected-build opts]
   (try
-    (catalog/collect selected-build {:master-seed (:seed opts) :filter (:filter opts)})
+    (await (catalog/collect selected-build {:master-seed (:seed opts) :filter (:filter opts)}))
     (catch :default cause
       (throw (ex-info (errors/message-of cause)
                       (assoc (ex-data cause) :build-id (:id selected-build)
@@ -906,7 +906,7 @@
     (binding [log/*log-path* (:log-path home)]
       (try
         (let [selected-build (await (get-selected-build root options signal))
-              cases          (get-cases selected-build opts)]
+              cases          (await (get-cases selected-build opts))]
           (log/info (str "  build " (:id selected-build)))
           (log/info (str "  selected " (count cases) " cases"))
           (await (execute root home selected-build cases opts signal)))

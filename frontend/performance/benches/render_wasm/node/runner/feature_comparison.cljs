@@ -350,17 +350,17 @@
 
         :else (accept-build state flow built)))))
 
-(defn- check-catalog
+(defn- ^:async check-catalog
   [state flow]
   (if (:outcome flow)
     flow
     (let [slug      (get-in flow [:configuration :slug])
           selected  (:build flow)
           mismatch? (-> (attempt
-                         (not= ((:collect-catalog (:services state))
-                                selected
-                                {:master-seed (get-in state [:options :seed])
-                                 :filter (get-in state [:options :filter])})
+                         (not= (await ((:collect-catalog (:services state))
+                                       selected
+                                       {:master-seed (get-in state [:options :seed])
+                                        :filter (get-in state [:options :filter])}))
                                (:cases state)))
                         (errors/with-data {:log-path (:log-path selected)}))
           signal    (process/signal-name (:signal state))
@@ -513,7 +513,7 @@
   [state configuration]
   (let [started    (begin-configuration state configuration)
         built      (await (build-configuration state started))
-        catalogued (check-catalog state built)
+        catalogued (await (check-catalog state built))
         allocated  (allocate-run state catalogued)
         executed   (await (run-configuration state allocated))]
     (:outcome executed)))

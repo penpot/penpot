@@ -14,7 +14,7 @@
 // It cannot test the assembled executable, so here we test:
 // - exit codes of the real process, including 130/143 for SIGINT/SIGTERM,
 // - stdout and stderr separation as the shell sees it,
-// - that runner.cjs finds commands.cjs next to itself,
+// - that runner.js finds commands.js next to itself,
 // - that help, compare, and merge never load execution dependencies,
 // - release-compiled file and manifest behavior on the real filesystem,
 
@@ -22,22 +22,22 @@
 //
 //   pnpm run build:renderer-benchmarks:runner
 //   pnpm run build:renderer-benchmarks:tests
-//   RENDER_WASM_RUNNER_BOOT=target/performance/render-wasm/runner.cjs \
-//     node --test test/performance_tests/render_wasm/cli_integration.cjs
+//   RENDER_WASM_RUNNER_BOOT=target/performance/render-wasm/runner.js \
+//     node --test test/performance_tests/render_wasm/cli_integration.js
 //
 // The normal unit test build does not build this CLI.
 
-const assert = require("node:assert/strict");
-const { execFile, spawn, spawnSync } = require("node:child_process");
-const { once } = require("node:events");
-const { setTimeout: pause } = require("node:timers/promises");
-const { randomUUID } = require("node:crypto");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { before, test } = require("node:test");
-const { pathToFileURL } = require("node:url");
-const { promisify } = require("node:util");
+import assert from "node:assert/strict";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as pause } from "node:timers/promises";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { before, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 const testOptions = { timeout: 60000 };
@@ -48,7 +48,7 @@ let transit;
 before(async () => {
   assert.ok(
     process.env.RENDER_WASM_RUNNER_BOOT,
-    "Set RENDER_WASM_RUNNER_BOOT to the release-compiled runner.cjs",
+    "Set RENDER_WASM_RUNNER_BOOT to the release-compiled runner.js",
   );
   bootstrap = path.resolve(process.env.RENDER_WASM_RUNNER_BOOT);
   assert.ok(
@@ -87,16 +87,17 @@ function createFrontend(t) {
   const root = path.join(temporary, "frontend");
   const managed = path.join(root, "target", "performance", "render-wasm");
   const renderer = path.join(temporary, "render-wasm");
-  const runner = path.join(managed, "runner.cjs");
+  const runner = path.join(managed, "runner.js");
   fs.mkdirSync(path.join(root, "performance", "benches", "render_wasm"), {
     recursive: true,
   });
   fs.writeFileSync(path.join(root, "deps.edn"), "{}\n");
+  fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
   fs.mkdirSync(managed, { recursive: true });
   fs.copyFileSync(bootstrap, runner);
   fs.copyFileSync(
-    path.join(path.dirname(bootstrap), "commands.cjs"),
-    path.join(managed, "commands.cjs"),
+    path.join(path.dirname(bootstrap), "commands.js"),
+    path.join(managed, "commands.js"),
   );
   fs.symlinkSync(
     path.join(frontendRoot, "node_modules"),
@@ -119,6 +120,28 @@ function createFrontend(t) {
     comparisons: path.join(managed, "feature-comparisons"),
     env: {},
   };
+}
+
+function writeOfflineGuard(file) {
+  fs.writeFileSync(
+    file,
+    `
+    const Module = require("node:module");
+    const blocked = new Set(["playwright", "http", "node:http", "child_process", "node:child_process"]);
+    const message = (id) => "Offline command imported execution dependency: " + id;
+    const load = Module._load;
+    Module._load = function (id, ...args) {
+      if (blocked.has(id)) throw new Error(message(id));
+      return load.call(this, id, ...args);
+    };
+    Module.registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (blocked.has(specifier)) throw new Error(message(specifier));
+        return nextResolve(specifier, context);
+      },
+    });
+  `,
+  );
 }
 
 async function runCli(fixture, args) {
@@ -166,12 +189,13 @@ function requestText(command, options, color = "never") {
 test("deferred transport carries a complete request and numeric status", testOptions, async (t) => {
   const fixture = createFrontend(t);
   const capture = path.join(fixture.managed, "request.transit");
-  fs.writeFileSync(path.join(fixture.managed, "commands.cjs"), `
-    module.exports.execute = (text) => {
+  fs.writeFileSync(path.join(fixture.managed, "commands.js"), `
+    import fs from "node:fs";
+    export function execute(text) {
       if (typeof text !== "string") throw new Error("expected Transit text");
-      require("node:fs").writeFileSync(${JSON.stringify(capture)}, text);
+      fs.writeFileSync(${JSON.stringify(capture)}, text);
       return Promise.resolve(37);
-    };
+    }
   `);
   const result = await runCli(fixture, ["run", "--build", "ready", "--warmups", "0", "--quiet", "--no-color"]);
   assert.equal(result.exitCode, 37, result.stderr);
@@ -191,10 +215,11 @@ test("deferred transport carries a complete request and numeric status", testOpt
 test("decoded requests reject incomplete, unsupported and policy-invalid commands before acquisition", testOptions, async (t) => {
   const fixture = createFrontend(t);
   fs.unlinkSync(path.resolve(fixture.managed, "../../../deps.edn"));
-  const entry = path.join(fixture.managed, "receive.cjs");
+  const entry = path.join(fixture.managed, "receive.js");
   fs.writeFileSync(entry, `
-    require("./commands.cjs").execute(process.env.COMMAND_REQUEST)
-      .then(code => { process.exitCode = code; });
+    import { execute } from "./commands.js";
+    const code = await execute(process.env.COMMAND_REQUEST);
+    process.exitCode = code;
   `);
   const before = tree(fixture.managed);
   const measurement = { seed: 42, filter: null, warmups: 3, repetitions: 10,
@@ -246,16 +271,7 @@ test("final publication failures select a failing status in local and deferred c
 test("merge and purge execute with unavailable process, HTTP and browser dependencies", testOptions, async (t) => {
   const fixture = createFrontend(t);
   const guard = path.join(fixture.managed, "offline.cjs");
-  fs.writeFileSync(guard, `
-    const Module = require("node:module");
-    const load = Module._load;
-    Module._load = function (id, ...args) {
-      if (["playwright", "http", "node:http", "child_process", "node:child_process"].includes(id)) {
-        throw new Error("Unavailable dependency: " + id);
-      }
-      return load.call(this, id, ...args);
-    };
-  `);
+  writeOfflineGuard(guard);
   fixture.nodeArgs = ["--require", guard];
   const base = path.join(fixture.managed, "base.transit");
   const additional = path.join(fixture.managed, "additional.transit");
@@ -427,10 +443,10 @@ const fs = require('node:fs'); const path = require('node:path');
 const id = process.env.RENDER_BENCH_BUILD_ID;
 const identity = ${JSON.stringify(identity)}.replaceAll(${JSON.stringify(marker)}, id);
 const catalog = ${JSON.stringify(catalog)}.replaceAll(${JSON.stringify(marker)}, id);
-fs.writeFileSync(process.env.RENDER_BENCH_CASES_PATH, 'module.exports = {buildIdentity() {return ' + JSON.stringify(identity) + ';}, collectCases() {return ' + JSON.stringify(catalog) + ';}};');
-const log = path.join(path.dirname(process.env.RENDER_BENCH_CASES_PATH), 'build.log');
+fs.writeFileSync(path.join(process.env.RENDER_BENCH_CASES_DIR, 'cases.js'), 'export function buildIdentity() {return ' + JSON.stringify(identity) + ';} export function collectCases() {return ' + JSON.stringify(catalog) + ';}');
+const log = path.join(process.env.RENDER_BENCH_CASES_DIR, 'build.log');
 const sabotage = ${breakLog ? "'fs.unlinkSync(' + JSON.stringify(log) + '); fs.mkdirSync(' + JSON.stringify(log) + ');'" : "''"};
-fs.writeFileSync(path.join(process.env.RENDER_BENCH_BROWSER_DIR, 'browser.js'), 'const fs = require("node:fs"); module.exports = {buildIdentity() {' + sabotage + 'return ' + JSON.stringify(identity) + ';}};');
+fs.writeFileSync(path.join(process.env.RENDER_BENCH_BROWSER_DIR, 'browser.js'), 'import fs from "node:fs"; export default {buildIdentity() {' + sabotage + 'return ' + JSON.stringify(identity) + ';}};');
 `,
     { mode: 0o755 },
   );
@@ -1507,27 +1523,16 @@ test(
       path.join(os.tmpdir(), "render-wasm-offline-"),
     );
     t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
-    const runner = path.join(temporary, "runner.cjs");
+    const runner = path.join(temporary, "runner.js");
     const guard = path.join(temporary, "guard.cjs");
+    fs.writeFileSync(path.join(temporary, "package.json"), '{"type":"module"}\n');
     fs.copyFileSync(bootstrap, runner);
     fs.symlinkSync(
       path.join(frontendRoot, "node_modules"),
       path.join(temporary, "node_modules"),
       "dir",
     );
-    fs.writeFileSync(
-      guard,
-      `
-    const Module = require("node:module");
-    const load = Module._load;
-    Module._load = function (id, ...args) {
-      if (["playwright", "http", "node:http", "child_process", "node:child_process"].includes(id)) {
-        throw new Error("Offline command imported execution dependency: " + id);
-      }
-      return load.call(this, id, ...args);
-    };
-  `,
-    );
+    writeOfflineGuard(guard);
     const baseline = path.join(temporary, "baseline.transit");
     const candidate = path.join(temporary, "candidate.transit");
     fs.writeFileSync(
@@ -1577,9 +1582,26 @@ test(
       assert.equal(allowed.exitCode, 0, allowed.stderr);
       assert.match(allowed.stdout, /median change/);
     }
-    assert.equal(fs.existsSync(path.join(temporary, "commands.cjs")), false);
+    assert.equal(fs.existsSync(path.join(temporary, "commands.js")), false);
   },
 );
+
+test("offline guard rejects native ESM imports", testOptions, async (t) => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "render-wasm-guard-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const guard = path.join(temporary, "guard.cjs");
+  const probe = path.join(temporary, "probe.mjs");
+  writeOfflineGuard(guard);
+  fs.writeFileSync(probe, 'await import("node:http");\n');
+  const result = spawnSync(process.execPath, ["--require", guard, probe], {
+    encoding: "utf8",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(
+    result.stderr,
+    /Offline command imported execution dependency: node:http/,
+  );
+});
 
 test(
   "help lists run and compare without touching managed storage",
