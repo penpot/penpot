@@ -1382,3 +1382,76 @@
     ;; ==== Check
     (t/is (contains? (constraints-attrs sync-changes) :constraints-h))
     (t/is (= :right (:constraints-h (ths/get-shape file' :copy-child))))))
+
+(defn- file-with-overridden-text-copy
+  "A text component whose copy overrides the text, so its auto-grow width
+  differs from the main's. `grow-type` sets the copy's grow type."
+  [grow-type]
+  (let [file (-> (thf/sample-file :file1)
+                 (tho/add-frame-with-text :main-root :main-child "Label")
+                 (thc/make-component :component1 :main-root)
+                 (thc/instantiate-component :component1 :copy-root {:children-labels [:copy-child]}))
+        page (thf/current-page file)]
+    (thf/apply-changes
+     file
+     (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                 #{(thi/id :copy-child)}
+                                 #(-> %
+                                      (assoc :grow-type grow-type
+                                             :touched #{:content-group :text-content-text})
+                                      (assoc-in [:content :children 0 :children 0 :children 0 :text] "Override")
+                                      (as-> shape (gsh/transform-shape shape (ctm/change-size shape (* 2 (:width shape)) nil))))
+                                 (:objects page)
+                                 {}))))
+
+(t/deftest test-no-sync-changes-for-size-of-overridden-auto-grow-text
+  ;; The width of an auto-grow text comes from its content, so a copy with
+  ;; an overridden text must not sync the main's width back.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        copy-child   (ths/get-shape file :copy-child)
+        main-child   (ths/get-shape file :main-child)
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-root :main-child] (gpt/point 1 0))
+        sync-changes (sync-file-changes updated-file)]
+
+    ;; ==== Check
+    (t/is (not= (:width main-child) (:width copy-child)))
+    (t/is (= #{} (changes-attrs sync-changes)))
+    (t/is (empty? (:redo-changes sync-changes)))))
+
+(t/deftest test-sync-size-of-overridden-fixed-text
+  ;; A fixed text has no derived size, so the main's size still syncs.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :fixed)
+        updated-file (move-shapes file [:main-root :main-child] (gpt/point 1 0))
+        sync-changes (sync-file-changes updated-file)]
+
+    ;; ==== Check
+    (t/is (contains? (changes-attrs sync-changes) :width))))
+
+(t/deftest test-sync-content-of-overridden-auto-grow-text
+  ;; Skipping the derived size must not stop the main's style changes from
+  ;; reaching a copy that overrides the text.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        page         (thf/current-page file)
+        updated-file (thf/apply-changes
+                      file
+                      (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                  #{(thi/id :main-child)}
+                                                  #(assoc-in % [:content :children 0 :children 0 :children 0 :font-size] "32")
+                                                  (:objects page)
+                                                  {}))
+
+        ;; ==== Action
+        sync-changes (sync-file-changes updated-file)
+        file'        (thf/apply-changes updated-file sync-changes)
+        line         (get-in (ths/get-shape file' :copy-child) [:content :children 0 :children 0 :children 0])]
+
+    ;; ==== Check
+    (t/is (contains? (changes-attrs sync-changes) :content))
+    (t/is (not (contains? (changes-attrs sync-changes) :width)))
+    (t/is (= "32" (:font-size line)))
+    (t/is (= "Override" (:text line)))))

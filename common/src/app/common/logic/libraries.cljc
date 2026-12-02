@@ -78,6 +78,19 @@
     (and (= (count a) (count b))
          (every? true? (map mth/close-map? a b)))))
 
+(def ^:private text-derived-size-attrs
+  #{:width :height :selrect :points})
+
+(defn- derived-text-size?
+  "True when `attr` is part of the size of an auto-grow text whose
+  content the copy overrides. That size comes from the content, so the
+  main's size is not a change to sync."
+  [attr dest-shape]
+  (and (contains? text-derived-size-attrs attr)
+       (cfh/text-shape? dest-shape)
+       (contains? #{:auto-width :auto-height} (:grow-type dest-shape))
+       (ctk/touched-group? dest-shape :content-group)))
+
 (defn- attr-equal?
   [attr origin-shape dest-shape]
   (let [origin-val (get origin-shape attr)
@@ -2116,6 +2129,8 @@
 
                 skip-operations?
                 (or (attr-equal? attr origin-shape dest-shape)
+                    (and omit-touched?
+                         (derived-text-size? attr dest-shape))
                     (and (touched sync-group)
                          omit-touched?
                          ;; When it is a text-partial-change, we should generate operations
