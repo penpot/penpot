@@ -290,7 +290,7 @@ current window.
 For more info: https://tmuxcheatsheet.com/
 
 It may take a minute or so, but once all of the services have started, you can
-connect to penpot by browsing to http://localhost:3449 .
+connect to penpot by browsing to https://localhost:3449 .
 
 <!-- ## Inside the tmux session -->
 
