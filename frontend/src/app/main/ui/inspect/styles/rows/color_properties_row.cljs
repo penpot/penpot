@@ -28,11 +28,12 @@
    [:color :any] ;; color object with :color, :gradient or :image
    [:format {:optional true} :string] ;; color format, e.g., "hex", "rgba", etc.
    [:token {:optional true} :any] ;; resolved token object
+   [:gradient-size {:optional true} :any] ;; {:width :height} of the shape the gradient fills
    [:copiable {:optional true} :boolean]])
 
 (mf/defc color-properties-row*
   {::mf/schema schema:color-properties-row}
-  [{:keys [class term color format token]}]
+  [{:keys [class term color format token gradient-size]}]
   (let [copied* (mf/use-state false)
         copied (deref copied*)
         color-value (:color color)
@@ -74,12 +75,12 @@
                      (str/replace #"^-" ""))
 
         copiable-value (mf/use-memo
-                        (mf/deps color token format color-opacity)
+                        (mf/deps color token format color-opacity gradient-size)
                         #(if (some? token)
                            (:name token)
                            (cond
                              (:color color) (dm/str css-term ": " (uc/color->format->background color (keyword format)) ";")
-                             (:gradient color) (dm/str css-term ": " (uc/color->background color) ";")
+                             (:gradient color) (dm/str css-term ": " (uc/gradient->css (:gradient color) gradient-size) ";")
                              (:image color) (dm/str css-term ": url(" color-image-url ") no-repeat center center / cover;")
                              :else "none")))
         copy-attr
