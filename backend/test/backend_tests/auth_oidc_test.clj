@@ -100,38 +100,26 @@
 (defn- organization-sso-error-redirect
   [organization-name]
   (#'oidc/redirect-with-organization-sso-error
-   {:dest-url "https://example.com/penpot?outer=keep#/workspace?screen=design"
+   {:dest-url "https://example.com/penpot?screen=workspace&outer=keep"
     :organization-id "org-123"
     :organization-name organization-name}))
 
-(t/deftest redirect-with-organization-sso-error-without-organization-name
+(t/deftest redirect-sso-error-adds-params-to-http-query
   (let [result   (organization-sso-error-redirect nil)
         location (get-in result [::yres/headers "location"])
-        uri      (u/uri location)
-        fragment (u/uri (:fragment uri))]
+        uri      (u/uri location)]
     (t/is (= 302 (::yres/status result)))
     (t/is (string? location))
-    (t/is (= "https://example.com/penpot" (str (assoc uri :query nil :fragment nil))))
-    (t/is (= "outer=keep" (:query uri)))
-    (t/is (= "/workspace" (:path fragment)))
-    (t/is (= {:screen "design" :sso-error "true" :organization-id "org-123"}
-             (u/query-string->map (:query fragment))))))
+    (t/is (= {:screen "workspace" :outer "keep" :sso-error "true" :organization-id "org-123"}
+             (u/query-string->map (:query uri))))))
 
-(t/deftest redirect-with-organization-sso-error-encodes-organization-name
+(t/deftest redirect-sso-error-encodes-organization-name-in-http-query
   (let [result   (organization-sso-error-redirect "R&D / café?")
         location (get-in result [::yres/headers "location"])
-        uri      (u/uri location)
-        fragment (u/uri (:fragment uri))]
-    (t/is (= 302 (::yres/status result)))
-    (t/is (string? location))
-    (t/is (= "https://example.com/penpot" (str (assoc uri :query nil :fragment nil))))
-    (t/is (= "outer=keep" (:query uri)))
-    (t/is (= "/workspace" (:path fragment)))
-    (t/is (= {:screen "design"
-              :sso-error "true"
-              :organization-id "org-123"
+        uri      (u/uri location)]
+    (t/is (= {:screen "workspace" :outer "keep" :sso-error "true" :organization-id "org-123"
               :organization-name "R&D / café?"}
-             (u/query-string->map (:query fragment))))
+             (u/query-string->map (:query uri))))
     (t/is (.contains location "organization-name=R%26D+/+caf%C3%A9%3F"))))
 
 (t/deftest valid-info-validates-info-map

@@ -9,13 +9,19 @@
    [app.util.dom :as dom]
    [cljs.test :as t :include-macros true]))
 
-(t/deftest query-param-wrappers-return-strings
-  (doseq [[result expected]
-          [[(dom/append-query-param "/path" "q" "a&b") "/path?q=a%26b"]
-           [(dom/remove-query-param "/path?q=a" :q) "/path"]
-           [(dom/append-query-param "https://example.test/base#/route" "q" "a&b")
-            "https://example.test/base#/route?q=a%26b"]
-           [(dom/remove-query-param "https://example.test/base#/route?q=a" :q)
-            "https://example.test/base#/route"]]]
-    (t/is (string? result))
-    (t/is (= expected result))))
+(t/deftest append-query-param-returns-string-with-http-query
+  (t/is (= "/path?q=a%26b" (dom/append-query-param "/path" "q" "a&b"))))
+
+(t/deftest append-query-param-preserves-fragment-and-updates-http-query
+  (t/is (= "https://example.test/base?q=a%26b#/route?existing=1"
+           (dom/append-query-param "https://example.test/base#/route?existing=1" "q" "a&b"))))
+
+(t/deftest append-query-param-returns-empty-string-for-nil-url
+  (t/is (= "" (dom/append-query-param nil :q "value"))))
+
+(t/deftest remove-query-param-returns-string
+  (t/is (= "/path" (dom/remove-query-param "/path?q=a" :q))))
+
+(t/deftest remove-query-param-still-supports-fragment-query
+  (t/is (= "https://example.test/base#/route"
+           (dom/remove-query-param "https://example.test/base#/route?q=a" :q))))
