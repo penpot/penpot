@@ -18,6 +18,7 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.common :as gco]
+   [app.common.geom.shapes.text :as gst]
    [app.common.logging :as log]
    [app.common.logic.shapes :as cls]
    [app.common.logic.variant-properties :as clvp]
@@ -78,18 +79,23 @@
     (and (= (count a) (count b))
          (every? true? (map mth/close-map? a b)))))
 
-(def ^:private text-derived-size-attrs
-  #{:width :height :selrect :points})
-
-(defn- derived-text-size?
-  "True when `attr` is part of the size of an auto-grow text whose
-  content the copy overrides. That size comes from the content, so the
-  main's size is not a change to sync."
-  [attr dest-shape]
-  (and (contains? text-derived-size-attrs attr)
-       (cfh/text-shape? dest-shape)
-       (contains? #{:auto-width :auto-height} (:grow-type dest-shape))
-       (ctk/touched-group? dest-shape :content-group)))
+(defn- with-own-text-size
+  "`origin-shape` resized to the size of `dest-shape` on each axis that
+  the copy's content sets (see `gst/grows-width?` and `gst/grows-height?`),
+  when the copy overrides its content. That size comes from the content,
+  so the main's size is not a change to sync, but the copy still follows
+  the main's position, rotation and other axis. `dest-shape` must carry
+  the grow type the copy ends with after the sync.
+  Any touch of :content-group counts, also one that does not change the
+  layout, such as a fill."
+  [origin-shape dest-shape]
+  (let [own? (and (cfh/text-shape? dest-shape)
+                  (ctk/touched-group? dest-shape :content-group))
+        width  (when (and own? (gst/grows-width? dest-shape)) (:width dest-shape))
+        height (when (and own? (gst/grows-height? dest-shape)) (:height dest-shape))]
+    (if (or width height)
+      (gsh/transform-shape origin-shape (ctm/change-size origin-shape width height))
+      origin-shape)))
 
 (defn- attr-equal?
   [attr origin-shape dest-shape]
@@ -104,6 +110,13 @@
 
           (contains? drifting-geometry-attrs attr)
           (gsh/close-attrs? attr origin-val dest-val)
+
+          ;; A resize rebuilds the matrices from the points, which adds
+          ;; float noise to a rotated shape
+          (contains? #{:transform :transform-inverse} attr)
+          (and (some? origin-val)
+               (some? dest-val)
+               (gmt/close? origin-val dest-val))
 
           (and (= :content attr)
                (or (cfh/path-shape? origin-shape) (cfh/bool-shape? origin-shape)))
@@ -2083,7 +2096,18 @@
         type-group   (ctk/resolve-sync-group (:type origin-shape) :type)
         synced-type  (if (and omit-touched? (touched type-group))
                        (:type dest-shape)
-                       (:type origin-shape))]
+                       (:type origin-shape))
+
+        ;; :grow-type syncs in this same pass, so the grow type the copy
+        ;; ends with decides which size axes are its own.
+        grow-group   (ctk/resolve-sync-group (:type origin-shape) :grow-type)
+        synced-grow  (if (touched grow-group)
+                       (:grow-type dest-shape)
+                       (:grow-type origin-shape))
+
+        origin-shape (cond-> origin-shape
+                       omit-touched?
+                       (with-own-text-size (assoc dest-shape :grow-type synced-grow)))]
 
     (loop [attrs updatable-attrs
            roperations []
@@ -2129,8 +2153,6 @@
 
                 skip-operations?
                 (or (attr-equal? attr origin-shape dest-shape)
-                    (and omit-touched?
-                         (derived-text-size? attr dest-shape))
                     (and (touched sync-group)
                          omit-touched?
                          ;; When it is a text-partial-change, we should generate operations
