@@ -9,6 +9,7 @@
   (:require
    [app.common.data :as d]
    [app.common.files.builder :as fb]
+   [app.common.files.tokens :as cfo]
    [app.common.json :as json]
    [app.common.media :as media]
    [app.common.schema :as sm]
@@ -153,6 +154,13 @@
       (list [(str "files/" id "/tokens.json")
              (delay (-> tokens-lib
                         encode-tokens-lib
+                        json/encode))]
+            ;; The builder declares the 0027-separate-tokens-status migration
+            ;; as applied, so the importer will not build the status from the
+            ;; legacy active themes: the export has to carry it.
+            [(str "files/" id "/tokens-status.json")
+             (delay (-> (cfo/make-tokens-status-from-lib tokens-lib)
+                        (cfo/ids->names tokens-lib)
                         json/encode))])))))
 
 (defn- generate-files-export-procs
