@@ -10,6 +10,11 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
+   ;; Loading the namespace app.common.files.validate registers the `:validate-shapes`
+   ;; method of `app.common.files.changes/process-change`, used when a commit is
+   ;; applied locally.
+   ^{:clj-kondo/ignore [:unused-namespace]}
+   [app.common.files.validate]
    [app.common.logging :as log]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]

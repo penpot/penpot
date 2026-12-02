@@ -6,7 +6,6 @@
 
 (ns app.common.files.changes
   (:require
-   #?(:cljs [app.common.files.validate :as val])
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
@@ -462,6 +461,19 @@
 
 (def check-changes
   (sm/check-fn schema:changes))
+
+(def file-level-change-types
+  "Change types that leave every page as it was. Used by the file schema
+  validation to pick the pages it must check."
+  #{:del-page :mov-page
+    :add-color :mod-color :del-color
+    :add-media :mod-media :del-media
+    :add-component :mod-component :del-component :restore-component :purge-component
+    :add-typography :mod-typography :del-typography
+    :set-tokens-lib :set-token :set-token-set :set-token-theme :set-tokens-status
+    :rename-token-set-group :move-token-set :move-token-set-group
+    :set-base-font-size :set-tokens-source
+    :validate-shapes})
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Specific helpers
@@ -1187,30 +1199,11 @@
   [changes]
   (remove #(= :validate-shapes (:type %)) changes))
 
+;; The frontend method of this change lives in `app.common.files.validate`,
+;; which extends the processor here. The backend ignores the change.
 #?(:clj
    (defmethod process-change :validate-shapes
      [data _ _]
-     data))
-
-#?(:cljs
-   (defmethod process-change :validate-shapes
-     [data {:keys [page-id shape-ids context]} libraries]
-     (when libraries
-       (let [file {:id (:id data) :data data}
-             errors (reduce (fn [acc shape-id]
-                              (if-let [page (ctpl/get-page data page-id)]
-                                (let [page-errors (val/validate-shape shape-id file page libraries)]
-                                  (if (seq page-errors)
-                                    (into acc page-errors)
-                                    acc))
-                                acc))
-                            []
-                            shape-ids)]
-         (when (seq errors)
-           (ex/raise :type :validation
-                     :code :referential-integrity
-                     :hint (str "error on validating shapes: " context)
-                     :details errors))))
      data))
 
 ;; === Operations
