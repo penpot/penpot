@@ -10,8 +10,7 @@
    [benches.render-wasm.runtime.commands :refer [defcommand]]))
 
 (defcommand layout
-  "Updates layout for a nonempty sequence of text shape IDs. Unchanged text
-  can reuse its cached layout. Returns a Promise of the command context."
+  "Updates the layout for a sequence of text shapes."
   [rtx ids]
   {:pre [(sequential? ids)
          (seq ids)

@@ -63,6 +63,7 @@
   (:require
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
+   [app.common.render-wasm.api.fonts :as font-api]
    [app.common.render-wasm.api.modifiers :as modifiers]
    [app.common.render-wasm.api.props :as props]
    [app.common.render-wasm.api.select :as wselect]
@@ -74,6 +75,7 @@
    [app.common.render-wasm.wasm :as wasm]
    [app.common.schema :as sm]
    [app.common.transit :as t]
+   [app.common.uuid :as uuid]
    ;; bind the enum table from the prepared renderer build's `shared.js` so
    ;; a missing `shared.js` fails the compile. A stale or mismatched one throws
    ;; at load
@@ -90,6 +92,7 @@
    [benches.render-wasm.report.summarize :as summary]
    [benches.render-wasm.result :as result]
    [benches.render-wasm.runtime.commands :as commands]
+   [benches.render-wasm.runtime.fonts :as fonts]
    [benches.render-wasm.runtime.protocol :as protocol]
    [benches.render-wasm.runtime.scene :as scene]
    [benches.render-wasm.runtime.text :as text]
@@ -174,7 +177,8 @@
    :propagate-modifiers modifiers/propagate-modifiers
    :apply-modifier-preview modifiers/set-modifiers
    :set-base-geometry set-base-geometry
-   :layout-text-for   text-api/update-layout-for})
+   :layout-text-for   text-api/update-layout-for
+   :upload-font       font-api/store})
 
 
 ;; Monotonic owner generation. Async continuations capture the current epoch
@@ -747,7 +751,7 @@
   [shapes]
   (let [start (now)]
     (doseq [{:keys [id content]} shapes]
-      (select/use-shape id)
+      (wselect/use-shape id)
       (text-api/clear)
       (text-api/set-vertical-align (:vertical-align content))
       (text-content/write-content content {}))
@@ -836,13 +840,48 @@
    :view (:view graphics)
    :hooks hooks})
 
+(defn- ^:async fetch-font
+  [file]
+  (let [url          (str "/fonts/" (js/encodeURIComponent file))
+        ^js response (await (.fetch js/window url))]
+    (when-not (.-ok response)
+      (throw (ex-info (str "font fixture " file " returned HTTP " (.-status response))
+                      {:type ::font-fetch-failed :path file})))
+    (.arrayBuffer response)))
+
+(defn- ^:async register-initial-fonts
+  [rtx fixtures]
+  (loop [rtx rtx
+         remaining (seq fixtures)]
+    (if-let [{:keys [file family-id weight style]} (first remaining)]
+      (let [check (get-in rtx [:hooks :check])
+            face  {:family-id (uuid/get-u32 family-id)
+                   :weight weight
+                   :style (sr/translate-font-style (name style))}]
+        (check)
+        (let [bytes (await (fetch-font file))]
+          (check)
+          (when (font-api/registered? face)
+            (throw (ex-info (str "font fixture face is already registered: " file)
+                            {:type ::font-already-registered :path file})))
+          (let [rtx (await (fonts/upload* rtx face bytes))]
+            (check)
+            (when-not (font-api/registered? face)
+              (throw (ex-info (str "renderer did not register font fixture: " file)
+                              {:type ::font-registration-failed :path file})))
+            (recur rtx (next remaining)))))
+      rtx)))
+
 (defn- ^:async prepare-initial-view
-  "Lays out saved text and finalizes the view before the preparation callback.
+  "Registers initial fonts, lays out saved text and finalizes the view before
+  the preparation callback.
   Returns a Promise of the callback's context and records the initial Full
   render trace when the case requests that render."
   [text-ids callback render-mode setup-render rtx]
   (let [rtx   (if (seq text-ids)
-                (await (text/layout* rtx text-ids))
+                (let [fixtures (get-in rtx [:case :params :font-fixtures])
+                      rtx      (if (seq fixtures) (await (register-initial-fonts rtx fixtures)) rtx)]
+                  (await (text/layout* rtx text-ids)))
                 rtx)
         hooks (:hooks rtx)]
     ((:check hooks))

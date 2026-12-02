@@ -151,6 +151,51 @@
       (t/is (str/includes? text "ACKNOWLEDGED DIFFERENCE"))
       (t/is (str/includes? text "Pair a/load,b/load")))))
 
+(defn- font-run
+  [id digests]
+  (let [face {:family-id #uuid "852b51d2-8ea2-4719-8aa1-e75eb687c70b"
+              :weight 400 :style :normal}
+        run  (make-run id :case/load 10
+                       :case-settings {:params {:font-fixtures [(assoc face :file "sample.ttf")
+                                                                (assoc face :file "unused.ttf" :weight 700)]}})]
+    (assoc-in run [:metadata :build :provenance :font-digests] digests)))
+
+(t/deftest compares-declared-font-digests-for-the-selected-case
+  (let [a        (apply str (repeat 64 "a"))
+        b        (apply str (repeat 64 "b"))
+        digests  {"sample.ttf" a "unused.ttf" a "other-case.ttf" a}
+        baseline (font-run "baseline" digests)
+        other    (font-run "candidate" (assoc digests "other-case.ttf" b))]
+    (t/is (= [] (get-in (report-compare/compare-runs baseline other)
+                        [:pairs 0 :mismatches])))
+    (doseq [file ["sample.ttf" "unused.ttf"]]
+      (let [candidate (font-run "candidate" (assoc digests file b))
+            strict    (failure #(report-compare/compare-runs baseline candidate))
+            allowed   (report-compare/compare-runs baseline candidate {:allow-scene-differences true})
+            [diff]    (get-in allowed [:pairs 0 :mismatches])]
+        (t/is (= ::report-compare/incompatible (:type (ex-data strict))))
+        (t/is (= {:field :scene :rule :scene :waived? true}
+                 (select-keys diff [:field :rule :waived?])))
+        (t/is (= a (get-in diff [:baseline :font-digests file])))
+        (t/is (= b (get-in diff [:candidate :font-digests file])))))))
+
+(t/deftest missing-or-invalid-font-digests-are-incomplete-evidence
+  (let [a        (apply str (repeat 64 "a"))
+        b        (apply str (repeat 64 "b"))
+        baseline (font-run "baseline" {"sample.ttf" a "unused.ttf" a})
+        options  {:allow-scene-differences true}]
+    (doseq [[digests changed] [[{"sample.ttf" a} false]
+                               [{"sample.ttf" a "unused.ttf" "invalid"} false]
+                               [{"sample.ttf" b} true]]]
+      (let [candidate (font-run "candidate" digests)
+            cause     (failure #(report-compare/compare-runs baseline candidate options))
+            expected  (cond-> []
+                        changed (conj {:field :scene :waived? true})
+                        true (conj {:field [:font-digests :incomplete-evidence] :waived? false}))]
+        (t/is (= ::report-compare/incompatible (:type (ex-data cause))))
+        (t/is (= expected
+                 (mapv #(select-keys % [:field :waived?]) (:mismatches (ex-data cause)))))))))
+
 (t/deftest build-permission-allows-build-differences-only
   (let [baseline  (write-run (path/join @temporary-root "baseline.transit")
                              (make-run "baseline" :case/load 10))
