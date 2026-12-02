@@ -65,8 +65,8 @@ implementation of the whole suite.
 - **Case body**: the function declared by `defcase` that performs a case's work
   during one attempt. It receives a command context with the case data, scene
   snapshot, current view, and hooks. It can call `render/to-full`,
-  `camera/render-sync`, `camera/pan`, `camera/zoom`, or `camera/restore` and
-  their measured variants.
+  `camera/render-sync`, `camera/pan`, `camera/zoom`, `camera/restore`, or
+  `text/layout` and their measured variants.
 - **View**: the camera's zoom `:scale` and offsets `:x` and `:y`.
   Optional `:viewport` settings give the canvas width, height, and device pixel
   ratio, the number of drawing-buffer pixels per CSS pixel along each dimension.
@@ -96,8 +96,9 @@ implementation of the whole suite.
   context, snapshot, and upload serve all attempts of the case.
 - **Preparation**: setup for one graphics context. It covers module
   instantiation, WebGL2 context creation, scene build, snapshot validation,
-  fingerprinting, upload-order derivation, and upload. It then runs the optional
-  preparation callback and drains to `Full` unless the case declares
+  fingerprinting, upload-order derivation, and upload. It lays out saved text,
+  finalizes the view, runs the optional preparation callback, and drains to
+  `Full` unless the case declares
   `:preparation {:render :none}`. One page owns one preparation.
 - **Attempt**: one execution of a case against a preparation. It records an
   `:attempt-id`, one outcome, main and optional reset phase blocks, and failure
@@ -498,12 +499,14 @@ shape.
 | `paths` | 1000 curved paths with fills and strokes                                | load, pan, zoom                        |
 | `plus`  | 1000 plus signs made from two open line subpaths                        | load, pan, zoom                        |
 | `masks` | 24 masked groups, each with a circle mask and 8 striped rectangles      | load, pan, zoom                        |
+| `texts` | Two saved paragraphs in a fixed box                                     | load                                   |
 
 The examples above have load, pan, and zoom cases. The rectangle scene also
-defines `rects/blocking-full` and `rects/mixed-pans`. Every load case is cold, with
-`:context :fresh` and `:preparation {:render :none}`, and its body calls
-`render/to-full*`. The pan and zoom cases for each scene reuse one prepared context
-and keep their declared offsets, steps, factor, and settling time; their reset
+defines `rects/blocking-full` and `rects/mixed-pans`. Every load case starts
+from a fresh renderer, with `:context :fresh` and
+`:preparation {:render :none}`, and its body calls `render/to-full*`. The pan
+and zoom cases for each scene reuse one prepared context and keep their
+declared offsets, steps, factor, and settling time; their reset
 calls the bare `camera/restore` to return to the case view without recording an
 event. `rects/blocking-full` is another fresh cold case and calls
 `camera/render-sync*`. `rects/mixed-pans` runs two measured pans around one bare
@@ -851,7 +854,7 @@ Preparation diagnostics time:
 
 - module instantiation;
 - graphics context creation and initial size synchronization;
-- shape batch upload, including the loading lifecycle and first view setup;
+- upload from setting the initial view through the end of bulk loading;
 - the automatic render drain to `Full`.
 
 Measured commands record their own intervals during preparation, main, or reset.
@@ -866,8 +869,10 @@ flowchart TD
     B --> C[Time graphics start]
     C --> D[Build and validate snapshot - untimed]
     D --> E[Fingerprint and derive upload order - untimed]
-    E --> F[Time upload and first view setup]
-    F --> G[Run preparation callback]
+    E --> F[Time upload through end of bulk loading]
+    F --> P[Measure layout when the scene contains text]
+    P --> V[Finalize the initial view]
+    V --> G[Run preparation callback]
     G --> H[Render initial Full unless render is none]
     H --> I[Run main]
     I --> J[Run reset after successful main]
@@ -877,9 +882,10 @@ flowchart TD
 
 The module script import is untimed because the browser loads it once per page.
 Module instantiation starts a new renderer state. Graphics start creates the
-WebGL2 context and synchronizes the drawing buffer. Upload covers the loading
-lifecycle, batch serialization, and tile preparation. Each measured command
-starts its clock immediately before its work.
+WebGL2 context and synchronizes the drawing buffer. Upload covers the initial
+view, shape pool, structural batch, and saved paragraph writes. Preparation
+lays out text before view finalization indexes shape bounds. Each measured
+command starts its clock immediately before its work.
 
 ### Warm interactions
 
@@ -905,6 +911,10 @@ also records that call's duration.
 
 The browser returns ordered events within each phase. Preparation diagnostics
 retain `module-init-ms`, `graphics-init-ms`, and `upload-ms` separately.
+Text scenes also record `saved-text-upload-ms` from the first text shape
+selection through the last paragraph write, including selection, clearing,
+alignment and encoding. This subduration sits inside `upload-ms`. Layout
+records its own preparation event. View finalization runs after both intervals.
 
 A render drain retains these trace fields:
 

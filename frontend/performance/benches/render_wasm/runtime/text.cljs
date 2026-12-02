@@ -6,13 +6,16 @@
 
 (ns benches.render-wasm.runtime.text
   (:require
+   [app.common.files.helpers :as cfh]
    [benches.render-wasm.runtime.commands :refer [defcommand]]))
 
 (defcommand layout
-  "Updates layout for the given text shape ids. Unchanged text can reuse its
-  cached layout. Returns a Promise of the command context."
+  "Updates layout for a nonempty sequence of text shape IDs. Unchanged text
+  can reuse its cached layout. Returns a Promise of the command context."
   [rtx ids]
-  {:pre [(sequential? ids) (every? uuid? ids)]}
+  {:pre [(sequential? ids)
+         (seq ids)
+         (every? #(cfh/text-shape? (get-in rtx [:scene :objects %])) ids)]}
   (let [layout-for (get-in rtx [:hooks :layout-text-for])]
     (doseq [id ids]
       (layout-for id)))

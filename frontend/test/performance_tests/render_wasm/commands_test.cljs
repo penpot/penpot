@@ -10,6 +10,7 @@
    [app.common.geom.point :as gpt]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.schema :as sm]
+   [app.common.uuid :as uuid]
    [benches.render-wasm.builder :as builder]
    [benches.render-wasm.cases :as cases]
    [benches.render-wasm.declarations :as decl]
@@ -19,6 +20,7 @@
    [benches.render-wasm.runtime.modifiers :as modifiers]
    [benches.render-wasm.runtime.render :as render]
    [benches.render-wasm.runtime.text :as text]
+   [benches.render-wasm.snapshot :as snapshot]
    [cljs.test :as t]))
 
 (defcommand move
@@ -86,15 +88,23 @@
 (t/deftest ^:async text-layout-measures-only-the-starred-call
   (let [clock (volatile! 0)
         calls (volatile! [])
-        a     (random-uuid)
-        b     (random-uuid)
-        rtx   (assoc-in (context clock) [:hooks :layout-text-for]
-                        (fn [id] (vswap! calls conj id) (vswap! clock + 4)))
+        scene (builder/scene {:seed 1}
+                             (builder/text :a {:x 20 :y 20 :width 60 :height 40})
+                             (builder/text :b {:x 20 :y 60 :width 60 :height 40}))
+        a     (snapshot/ref-id scene :a)
+        b     (snapshot/ref-id scene :b)
+        rtx   (-> (context clock)
+                  (assoc :scene scene)
+                  (assoc-in [:hooks :layout-text-for]
+                            (fn [id] (vswap! calls conj id) (vswap! clock + 4))))
         run   (fn [rtx] (-> rtx (text/layout [a]) (text/layout* [a b])))
         {:keys [outcome events]} (await (cmd/execute rtx run))]
     (t/is (= :completed outcome))
     (t/is (= [a a b] @calls))
-    (t/is (= [{:command ::text/layout :metrics {:command/elapsed [8]}}] events))))
+    (t/is (= [{:command ::text/layout :metrics {:command/elapsed [8]}}] events))
+    (doseq [ids [[] [(random-uuid)] [uuid/zero]]]
+      (let [result (await (cmd/execute rtx #(text/layout* % ids)))]
+        (t/is (= :failed (:outcome result)))))))
 
 (t/deftest ^:async measurement-uses-core-time
   (let [clock (volatile! 0)

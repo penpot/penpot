@@ -394,7 +394,8 @@
        "if (p === 'then') return undefined;"
        "if (p in t) return t[p];"
        "return function () {"
-       "push(['call', p]);"
+       "push(p === '_use_shape' || p === '_update_shape_text_layout_for'"
+       " ? ['call', p, ...arguments] : ['call', p]);"
        "var durations = globalThis.__benchCallDurations;"
        "if (durations && durations[p]) globalThis.__benchNow += durations[p];"
        "var faults = globalThis.__benchThrowIn;"
@@ -1141,8 +1142,15 @@
 
 (def ^:private setup-call-durations
   #js {"_set_view" 2
+       "_init_shapes_pool" 3
+       "_begin_loading" 1
        "_set_shapes_batch" 3
+       "_use_shape" 5
+       "_clear_shape_text" 7
+       "_set_shape_vertical_align" 11
+       "_set_shape_text_content" 13
        "_end_loading" 17
+       "_update_shape_text_layout_for" 19
        "_set_view_end" 23})
 
 (defn- get-setup-calls
@@ -1157,6 +1165,33 @@
                  nil)))
        vec))
 
+(t/deftest ^:async saved-text-layout-precedes-view-finalization-and-first-render
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchCallDurations" setup-call-durations)
+         (let [args     (scene-args 7 {:id :texts/load})
+               evidence (transit/decode-str (await (browser/load-scene args)))
+               prep     (:preparation evidence)
+               targets  (keep (fn [[_ operation & words]]
+                                (when (#{"_use_shape" "_update_shape_text_layout_for"} operation)
+                                  words))
+                              (read-calls))]
+           (t/is (= "ok" (:status evidence)))
+           (t/is (= ["_set_view" "_init_shapes_pool" "_begin_loading" "_set_shapes_batch" "_use_shape" "_clear_shape_text"
+                     "_set_shape_vertical_align" "_set_shape_text_content" "_set_shape_text_content"
+                     "_end_loading" "_update_shape_text_layout_for" "_set_view_end" "render"]
+                    (get-setup-calls)))
+           (t/is (= 1 (count (set targets))) "layout targets the selected text shape")
+           (t/is (= {:upload-ms 75 :saved-text-upload-ms 49}
+                    (select-keys (:diagnostics prep) [:upload-ms :saved-text-upload-ms])))
+           (t/is (= [{:command :benches.render-wasm.runtime.text/layout :metrics {:command/elapsed [19]}}]
+                    (get-in prep [:phases 0 :events]))))
+         (finally
+           (cleanup)))))))
+
 (t/deftest ^:async geometry-finalizes-the-view-before-the-preparation-callback
   (await
    (with-entry-env
@@ -1170,12 +1205,37 @@
          (let [args     (scene-args 7 {})
                evidence (transit/decode-str (await (browser/load-scene args)))]
            (t/is (= "ok" (:status evidence)))
-           (t/is (= ["_set_view" "_set_shapes_batch" "_end_loading" "_set_view_end"
+           (t/is (= ["_set_view" "_init_shapes_pool" "_begin_loading" "_set_shapes_batch" "_end_loading" "_set_view_end"
                      "_render_sync" "render"]
                     (get-setup-calls)))
-           (t/is (= 22 (get-in evidence [:preparation :diagnostics :upload-ms]))))
+           (t/is (= {:upload-ms 26}
+                    (select-keys (get-in evidence [:preparation :diagnostics])
+                                 [:upload-ms :saved-text-upload-ms]))))
          (finally
            (cleanup)))))))
+
+(t/deftest ^:async saved-text-upload-failure-ends-loading-and-releases-the-owner
+  (doseq [[faults operations saved-text-ms]
+          [[["_set_shape_text_content" "_end_loading"] [:write-saved-text :end-loading] nil]
+           [["_end_loading"] [:end-loading] 49]]]
+    (await
+     (with-entry-env
+       (^:async fn [cleanup]
+         (try
+           (unchecked-set js/globalThis "__benchNow" 0)
+           (unchecked-set js/globalThis "__benchCallDurations" setup-call-durations)
+           (unchecked-set js/globalThis "__benchThrowIn" (to-array faults))
+           (let [args     (scene-args 7 {:id :texts/load})
+                 evidence (transit/decode-str (await (browser/load-scene args)))
+                 setup    (get-in evidence [:partial :setup])]
+             (t/is (= "failed" (:status evidence)))
+             (t/is (= "upload" (:phase evidence)))
+             (t/is (= operations (mapv :operation (:errors evidence))))
+             (t/is (= "_end_loading" (peek (get-setup-calls))))
+             (t/is (= saved-text-ms (:saved-text-upload-ms setup)))
+             (t/is (= 1 (effect-count (read-calls) "clean"))))
+           (finally
+             (cleanup))))))))
 
 (t/deftest nested-stale-marker-does-not-resolve-stale
   (let [terminate @#'browser/terminal-failure
