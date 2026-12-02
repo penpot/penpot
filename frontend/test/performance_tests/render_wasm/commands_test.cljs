@@ -18,6 +18,7 @@
    [benches.render-wasm.runtime.commands :as cmd :refer [defcommand]]
    [benches.render-wasm.runtime.modifiers :as modifiers]
    [benches.render-wasm.runtime.render :as render]
+   [benches.render-wasm.runtime.text :as text]
    [cljs.test :as t]))
 
 (defcommand move
@@ -81,6 +82,19 @@
            :set-view (fn [_])
            :set-view-start (fn [])
            :set-view-end #(vswap! clock + 3)}})
+
+(t/deftest ^:async text-layout-measures-only-the-starred-call
+  (let [clock (volatile! 0)
+        calls (volatile! [])
+        a     (random-uuid)
+        b     (random-uuid)
+        rtx   (assoc-in (context clock) [:hooks :layout-text-for]
+                        (fn [id] (vswap! calls conj id) (vswap! clock + 4)))
+        run   (fn [rtx] (-> rtx (text/layout [a]) (text/layout* [a b])))
+        {:keys [outcome events]} (await (cmd/execute rtx run))]
+    (t/is (= :completed outcome))
+    (t/is (= [a a b] @calls))
+    (t/is (= [{:command ::text/layout :metrics {:command/elapsed [8]}}] events))))
 
 (t/deftest ^:async measurement-uses-core-time
   (let [clock (volatile! 0)

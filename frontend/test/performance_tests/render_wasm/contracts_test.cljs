@@ -8,14 +8,35 @@
   (:require
    [app.common.schema :as sm]
    [app.common.transit :as transit]
+   [app.common.types.text :as txt]
    [benches.render-wasm.cases :as cases]
    [benches.render-wasm.declarations :as decl]
+   [benches.render-wasm.fingerprint :as fingerprint]
+   [benches.render-wasm.scenes.texts]
+   [benches.render-wasm.snapshot :as snapshot]
    [cljs.test :as t :include-macros true]))
 
 (defrecord Point [x y])
 
 (def ^:private body-calls
   (atom []))
+
+(t/deftest saved-text-case-builds-a-canonical-snapshot
+  (let [[case] (cases/collect-cases {:master-seed 42 :filter "texts/load"})
+        build  (:build (decl/registered-scene (:scene case)))
+        params (assoc (:params case) :seed (:scene-seed case))
+        scene  (build params)
+        again  (build params)
+        shape  (get (:objects scene) (snapshot/ref-id scene :sample))
+        digest (fingerprint/fingerprint scene)]
+    (t/is (= scene (snapshot/validate! scene)))
+    (t/is (= :text (:type shape)))
+    (t/is (= :fixed (:grow-type shape)))
+    (t/is (= ["Saved text benchmark" "The quick brown fox jumps."]
+             (mapv :text (txt/node-seq txt/is-text-node? (:content shape)))))
+    (t/is (= scene again))
+    (t/is (= digest (fingerprint/fingerprint again)))
+    (t/is (not= digest (fingerprint/fingerprint (build (update params :seed inc)))))))
 
 (defn- touch!
   [rtx]
