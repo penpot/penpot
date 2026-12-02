@@ -35,6 +35,7 @@
    [app.render-wasm.shape :as wasm.shape]
    [app.util.http :as http]
    [app.util.i18n :as i18n :refer [tr]]
+   [app.worker.trim :as trim]
    [beicon.v2.core :as rx]
    [cljs.spec.alpha :as s]
    [cuerdas.core :as str]
@@ -86,13 +87,16 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [page (dsh/lookup-page state file-id page-id)
-            uris (into #{} xf:collect-file-media (:objects page))]
+            uris (into #{} xf:collect-file-media (:objects page))
+            ;; Trim before postMessage so the worker clone is the slim index
+            ;; shape, not the full ObjectsMap / fat page (peak memory on switch).
+            index-page (trim/trim-page page)]
         (rx/merge
          (rx/of (ptk/data-event ::initialized page-id))
          (->> (rx/from uris)
               (rx/map #(http/fetch-data-uri % false))
               (rx/ignore))
-         (->> (mw/ask! {:cmd :index/initialize :page page})
+         (->> (mw/ask! {:cmd :index/initialize :page index-page})
               (rx/ignore)))))))
 
 (defn initialize-page

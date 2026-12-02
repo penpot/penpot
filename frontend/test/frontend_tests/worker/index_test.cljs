@@ -13,6 +13,7 @@
    [app.common.uuid :as uuid]
    [app.worker.impl :as impl]
    [app.worker.index :as idx]
+   [app.worker.trim :as trim]
    [cljs.test :as t :include-macros true]
    [clojure.set :as set]))
 
@@ -28,8 +29,9 @@
       (fb/get-current-page)))
 
 (defn- initialize
+  "Mirror production: main trims before `:index/initialize`."
   [page]
-  (impl/handler {:cmd :index/initialize :page page}))
+  (impl/handler {:cmd :index/initialize :page (trim/trim-page page)}))
 
 (defn- update-index
   [page-id changes]

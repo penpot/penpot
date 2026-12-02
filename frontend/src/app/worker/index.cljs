@@ -60,9 +60,10 @@
        (not= old-object new-object)))
 
 (defmethod impl/handler :index/initialize
+  ;; Page must already be trimmed on the main thread
+  ;; (`app.main.data.workspace.pages`) so we do not walk objects again here.
   [{:keys [page] :as message}]
-  (let [tpoint (ct/tpoint-ms)
-        page   (trim/trim-page page)]
+  (let [tpoint (ct/tpoint-ms)]
     (try
       (swap! state update :pages-index assoc (:id page) page)
       (swap! state update ::selection selection/add-page page)
