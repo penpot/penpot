@@ -12,6 +12,9 @@
 (t/deftest append-query-param-returns-string-with-http-query
   (t/is (= "/path?q=a%26b" (dom/append-query-param "/path" "q" "a&b"))))
 
+(t/deftest append-query-param-replaces-existing-parameter-with-string-key
+  (t/is (= "/path?q=new" (dom/append-query-param "/path?q=old&q=older" "q" "new"))))
+
 (t/deftest append-query-param-preserves-fragment-and-updates-http-query
   (t/is (= "https://example.test/base?q=a%26b#/route?existing=1"
            (dom/append-query-param "https://example.test/base#/route?existing=1" "q" "a&b"))))
@@ -21,6 +24,9 @@
 
 (t/deftest remove-query-param-returns-string
   (t/is (= "/path" (dom/remove-query-param "/path?q=a" :q))))
+
+(t/deftest remove-query-param-removes-existing-parameter-with-string-key
+  (t/is (= "/path" (dom/remove-query-param "/path?q=old&q=older" "q"))))
 
 (t/deftest remove-query-param-updates-http-query-and-preserves-fragment
   (t/is (= "https://example.test/base#/route?q=a"

@@ -25,7 +25,7 @@ Examples:
 
 ### Plugin resource caching
 
-Plugin manifest URLs must use HTTP or HTTPS. Relative URLs resolve against the current page.
+Plugin manifest URLs must use HTTP or HTTPS. Penpot resolves relative manifest URLs against the current page to fetch the manifest and locate plugin resources. It saves the original manifest URL, whether relative or absolute.
 
 When Penpot requests a plugin manifest, it adds or replaces the `version` query parameter with the frontend build tag. Plugin UI navigations use the same build tag in the `__penpot_plugin_resource_cache_bust` query parameter. Requests in the same build use the same values, so these parameters do not guarantee fresh content when a plugin changes independently of Penpot. Configure your server to accept additional query parameters and your CDN to include them in its cache key. Signed URLs or servers that reject unknown parameters may fail. If a UI URL already contains the cache parameter, Penpot keeps it and appends another value; a server or CDN that uses only one duplicate value may still serve cached content.
 

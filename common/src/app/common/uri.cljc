@@ -69,12 +69,14 @@
 
 (defn add-query-param
   "Add or replace a parameter in the HTTP query, preserving the fragment.
+  String and keyword keys identify the same parameter (e.g. \"q\" and :q).
   Returns a URI, or nil when the URL is nil. A nil value removes the parameter."
   [url key value]
-  (some-> (uri url)
-          (update :query #(-> (query-string->map (or % ""))
-                              (assoc key value)
-                              map->query-string))))
+  (let [key (if (string? key) (keyword key) key)]
+    (some-> (uri url)
+            (update :query #(-> (query-string->map (or % ""))
+                                (assoc key value)
+                                map->query-string)))))
 
 (defn remove-query-param
   "Remove a parameter from the HTTP query, preserving the fragment.

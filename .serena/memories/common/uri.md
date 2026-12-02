@@ -11,6 +11,8 @@
 - A segment starting with `/` resolves against the host root and silently drops the base subpath; reject it.
 - Frontend `app.config` normalizes the base (`normalize-uri`) and relies on callers passing trailing-slash segments by convention (`resolve-file-media` joins `"assets/by-file-media-id/"` then `"<id>/thumbnail"`); it does not normalize segments.
 - Backend shared builders are `app.config/join-uri` and `app.config/get-public-uri`. A past refactor moved Nitrate's per-request helper onto them without the segment normalization and broke every multi-segment Nitrate URL that passes `"api/teams/" team-id "users/" profile-id`.
+
 ## Query parameters
 
 - `add-query-param` and `remove-query-param` update the HTTP query and preserve the fragment unchanged. Both return a URI for a non-nil URL and nil for a nil URL; a nil value passed to `add-query-param` removes the key. Frontend DOM wrappers return strings, including an empty string for a nil URL.
+- The parser returns keyword keys and keeps repeated values in vectors. `add-query-param` normalizes string keys to those same keywords, so `"q"` and `:q` both replace or remove all occurrences of `q` without dropping repeated values for other keys. `remove-query-param` and the frontend DOM wrappers rely on this shared normalization.

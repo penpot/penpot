@@ -35,25 +35,26 @@
     (update [_ state]
       (assoc-in state [:plugins-permissions-peek :data id] permissions))))
 
-(defn- http-manifest-url?
+(defn- resolve-http-manifest-url
   [url]
-  (try
-    (let [base     (some-> ug/global .-location .-href)
-          parsed   (if base (js/URL. url base) (js/URL. url))
-          protocol (.-protocol parsed)]
-      (contains? #{"http:" "https:"} protocol))
-    (catch :default _ false)))
+  (when (string? url)
+    (try
+      (let [base   (some-> ug/global .-location .-href)
+            parsed (if base (js/URL. url base) (js/URL. url))]
+        (when (contains? #{"http:" "https:"} (.-protocol parsed))
+          (.-href parsed)))
+      (catch :default _ nil))))
 
 (defn fetch-manifest
   [plugin-url]
-  (if (http-manifest-url? plugin-url)
+  (if-let [resolved-url (resolve-http-manifest-url plugin-url)]
     (->> (http/send! {:method :get
-                      :uri (str (u/add-query-param plugin-url :version cf/compiled-version-tag))
+                      :uri (str (u/add-query-param resolved-url :version cf/compiled-version-tag))
                       :omit-default-headers true
                       :response-type :json})
          (rx/timeout 15000)
          (rx/map :body)
-         (rx/map #(preg/parse-manifest plugin-url %)))
+         (rx/map #(preg/parse-manifest plugin-url resolved-url %)))
     (rx/throw (ex/error :type :validation
                         :code :invalid-manifest-url
                         :hint "Plugin manifest URL must use HTTP or HTTPS"))))

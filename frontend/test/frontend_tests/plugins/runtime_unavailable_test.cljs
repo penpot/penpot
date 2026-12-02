@@ -129,6 +129,79 @@
            (t/is (empty? @dialogs))
            (t/is (some #{::dp/save-current-plugin} (map ptk/type @emitted)))))))))
 
+(t/deftest ^:async relative-v2-manifest-keeps-its-reference-and-opens-with-an-absolute-code-base
+  (let [global            ug/global
+        page              "https://app.example.test/penpot/?screen=workspace"
+        reference         "plugins/demo/manifest.json"
+        base              "https://app.example.test/penpot/plugins/demo/"
+        requests          (atom [])
+        dialogs           (atom [])
+        loaded            (atom nil)
+        body              #js {:name "Relative v2 plugin"
+                               :code "plugin.js"
+                               :version 2
+                               :permissions #js ["content:read"]}
+        previous-location (js/Object.getOwnPropertyDescriptor global "location")
+        previous-loader   (js/Object.getOwnPropertyDescriptor global "ɵloadPlugin")]
+    (try
+      (obj/set! global "location" #js {:href page})
+      (obj/set! global "ɵloadPlugin"
+                (fn [manifest _]
+                  (reset! loaded manifest)
+                  (p/resolved nil)))
+      (await
+       (mock/with-mocks*
+         {http/send! (mock/stub (fn [request]
+                                  (swap! requests conj (:uri request))
+                                  (->> (rx/of {:body body}) (rx/observe-on :async))))
+          rp/cmd! (mock/stub (fn [_ _] (->> (rx/of {}) (rx/observe-on :async))))
+          modal/show! (mock/stub (fn [kind _] (swap! dialogs conj kind)))
+          st/emit! (fn ([_]) ([_ & _events]))}
+         (let [installed (await (a/->promise (dp/fetch-manifest reference)))]
+           (preg/install-plugin! installed)
+           (try
+             (dp/open-plugin! installed true)
+             (await (a/wait-for #(or @loaded (seq @dialogs)) "plugin reopen effects"))
+             (await (a/settle))
+             (let [request-url (first @requests)
+                   params      (.-searchParams (js/URL. request-url page))
+                   manifest    @loaded
+                   code-url    (try
+                                 (.-href (js/URL. (obj/get manifest "code")
+                                                  (obj/get manifest "host")))
+                                 (catch :default _ nil))]
+               (t/is (= (str base "manifest.json") (first (.split request-url "?"))))
+               (t/is (= [cf/compiled-version-tag] (vec (.getAll params "version"))))
+               (t/is (= reference (:url (preg/get-plugin (:plugin-id installed)))))
+               (t/is (= base (obj/get manifest "host")))
+               (t/is (= (str base "plugin.js") code-url))
+               (t/is (= (:plugin-id installed) (obj/get manifest "pluginId")))
+               (t/is (empty? @dialogs)))
+             (finally
+               (await (a/settle))
+               (preg/remove-plugin! installed)
+               (await (a/settle)))))))
+      (finally
+        (if previous-location
+          (js/Object.defineProperty global "location" previous-location)
+          (obj/unset! global "location"))
+        (if previous-loader
+          (js/Object.defineProperty global "ɵloadPlugin" previous-loader)
+          (obj/unset! global "ɵloadPlugin"))))))
+
+(t/deftest ^:async absolute-v1-manifest-resolves-code-from-the-origin-root
+  (let [reference "https://example.com/plugins/v1/manifest.json"
+        body      #js {:name "Absolute v1 plugin"
+                       :code "plugin.js"
+                       :version 1
+                       :permissions #js ["content:read"]}]
+    (await
+     (mock/with-mocks*
+       {http/send! (mock/stub (fn [_] (->> (rx/of {:body body}) (rx/observe-on :async))))}
+       (let [{:keys [url host code]} (await (a/->promise (dp/fetch-manifest reference)))]
+         (t/is (= reference url))
+         (t/is (= "https://example.com/plugin.js" (.-href (js/URL. code host)))))))))
+
 (t/deftest ^:async non-http-manifest-url-is-rejected
   (let [requests (atom [])
         errors   (atom [])]

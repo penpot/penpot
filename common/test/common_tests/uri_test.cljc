@@ -19,6 +19,14 @@
     (t/is (u/uri? result))
     (t/is (= "/path?keep=1" (str result)))))
 
+(t/deftest remove-query-param-removes-all-occurrences-with-string-key
+  (let [result (u/remove-query-param "/path?q=old&tag=a&q=older&tag=b" "q")]
+    (t/is (= {:tag ["a" "b"]} (u/query-string->map (:query result))))))
+
+(t/deftest remove-query-param-removes-all-occurrences-with-keyword-key
+  (let [result (u/remove-query-param "/path?q=old&tag=a&q=older&tag=b" :q)]
+    (t/is (= {:tag ["a" "b"]} (u/query-string->map (:query result))))))
+
 (t/deftest remove-query-param-returns-nil-for-nil-url
   (t/is (nil? (u/remove-query-param nil :name))))
 
@@ -40,6 +48,14 @@
   (let [result (u/add-query-param "/path?name=old&keep=1#section" :name "new")]
     (t/is (u/uri? result))
     (t/is (= "/path?name=new&keep=1#section" (str result)))))
+
+(t/deftest add-query-param-replaces-all-occurrences-with-string-key
+  (let [result (u/add-query-param "/path?q=old&tag=a&q=older&tag=b" "q" "new")]
+    (t/is (= {:q "new" :tag ["a" "b"]} (u/query-string->map (:query result))))))
+
+(t/deftest add-query-param-replaces-all-occurrences-with-keyword-key
+  (let [result (u/add-query-param "/path?q=old&tag=a&q=older&tag=b" :q "new")]
+    (t/is (= {:q "new" :tag ["a" "b"]} (u/query-string->map (:query result))))))
 
 (t/deftest add-query-param-updates-encoded-value
   (let [result (u/add-query-param "/path" :name "a & é")]
