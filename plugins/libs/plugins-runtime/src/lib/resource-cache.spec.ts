@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from '@penpot/plugin-types';
-import { loadManifest } from './parse-manifest.js';
+import { loadManifest, setResourceCacheTag } from './parse-manifest.js';
 import { createPluginManager } from './plugin-manager.js';
 import { ɵloadPluginByUrl } from './load-plugin.js';
 import './modal/plugin-modal.js';
@@ -15,12 +15,32 @@ const manifest = {
 };
 
 afterEach(() => {
+  setResourceCacheTag(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
 
 describe('manifest requests', () => {
+  it('uses the configured build tag across requests and changes it for a new build', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ json: async () => manifest });
+    vi.stubGlobal('fetch', fetchMock);
+    setResourceCacheTag('build /1');
+    await loadManifest('/manifest.json');
+    await loadManifest('/manifest.json');
+    setResourceCacheTag('build-2');
+    await loadManifest('/manifest.json');
+
+    expect(
+      new URL(fetchMock.mock.calls[0][0], location.href).searchParams.get(key),
+    ).toBe('build /1');
+    expect(
+      new URL(fetchMock.mock.calls[1][0], location.href).searchParams.get(key),
+    ).toBe('build /1');
+    expect(
+      new URL(fetchMock.mock.calls[2][0], location.href).searchParams.get(key),
+    ).toBe('build-2');
+  });
   it('appends a fresh query value without changing the manifest or existing URL components', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ json: async () => manifest });
     vi.stubGlobal('fetch', fetchMock);
@@ -147,6 +167,31 @@ describe('UI navigation', () => {
     addListener: () => Symbol(),
     removeListener: () => {},
   } as unknown as Context;
+
+  it.each([1, 2])(
+    'uses the configured build tag for v%i UI navigations',
+    async (version) => {
+      setResourceCacheTag('build /1');
+      const manager = await createPluginManager(
+        context,
+        { ...manifest, host: '', version },
+        () => {},
+        () => {},
+      );
+      manager.manifest.host = location.origin;
+      manager.openModal('Test', '/first');
+      const first = new URL(
+        manager.getModal()!.shadowRoot!.querySelector('iframe')!.src,
+      );
+      manager.openModal('Other', '/second');
+      const second = new URL(
+        manager.getModal()!.shadowRoot!.querySelector('iframe')!.src,
+      );
+      expect(first.searchParams.get(key)).toBe('build /1');
+      expect(second.searchParams.get(key)).toBe('build /1');
+      manager.close();
+    },
+  );
 
   it.each([1, 2])(
     'versions actual iframe requests for manifest v%i and keeps same-modal idempotence',

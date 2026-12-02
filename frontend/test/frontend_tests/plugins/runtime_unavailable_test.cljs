@@ -6,11 +6,14 @@
 
 (ns frontend-tests.plugins.runtime-unavailable-test
   (:require
+   ["@penpot/plugins-runtime" :as runtime]
    [app.config :as cf]
    [app.main.data.modal :as modal]
    [app.main.data.plugins :as dp]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.plugins :as plugins]
+   [app.plugins.api :as api]
    [app.plugins.register :as preg]
    [app.util.globals :as ug]
    [app.util.http :as http]
@@ -21,6 +24,27 @@
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]
    [promesa.core :as p]))
+
+(t/deftest runtime-initialization-forwards-compiled-build-tag
+  (let [config (atom nil)
+        builder (atom nil)
+        ready (atom false)
+        context #js {}]
+    (try
+      (runtime/setInitializeHandler
+       (fn [context-builder options]
+         (reset! builder context-builder)
+         (reset! config options)))
+      (with-redefs [preg/signal-runtime-ready #(reset! ready true)
+                    api/create-context (fn [_] context)]
+        (plugins/init-plugins-runtime)
+        (t/is (= cf/compiled-version-tag
+                 (when-some [options @config]
+                   (.-resourceCacheTag ^js options))))
+        (t/is (identical? context (@builder "plugin-id")))
+        (t/is @ready))
+      (finally
+        (runtime/setInitializeHandler nil)))))
 
 (def ^:private test-manifest
   {:plugin-id "test-plugin"
