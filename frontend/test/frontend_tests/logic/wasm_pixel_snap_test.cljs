@@ -8,9 +8,10 @@
   "Covers which pixel-grid snapping options reach the WASM renderer.
 
    The rounding happens in Rust, so these tests assert on the arguments
-   crossing the bridge: which axis an axis-locked drag leaves alone, and
-   that rotation does not snap."
+   crossing the bridge: which axis an axis-locked drag leaves alone, that a
+   move preview does not walk children, and that rotation does not snap."
   (:require
+   [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
@@ -28,17 +29,28 @@
   "One entry per `wasm.api/propagate-modifiers` call during a test."
   (atom []))
 
+(def ^:private captured-previews
+  "The transforms of every `wasm.api/set-modifiers` call during a test."
+  (atom []))
+
 (defn- install-capturing-spy!
-  "Records the snap options of every propagation. Must run after
-   `thw/setup-wasm-mocks!` so teardown restores the real implementation."
+  "Records the snap options and entry kinds of every propagation, and the
+   previews sent to the renderer. Must run after `thw/setup-wasm-mocks!` so
+   teardown restores the real implementation."
   []
   (set! wasm.api/propagate-modifiers
         (fn [entries snap-pixel? snap-ignore-axis]
           (swap! captured-snap-options conj
-                 {:snap-pixel? snap-pixel? :snap-ignore-axis snap-ignore-axis})
+                 {:snap-pixel? snap-pixel?
+                  :snap-ignore-axis snap-ignore-axis
+                  :kinds (mapv (comp :kind second) entries)})
           (into []
                 (map (fn [[id data]] [id (:transform data)]))
-                entries))))
+                entries)))
+  (set! wasm.api/set-modifiers
+        (fn [modifiers]
+          (swap! captured-previews conj modifiers)
+          nil)))
 
 (defn- enable-pixel-grid
   []
@@ -49,6 +61,7 @@
   {:before (fn []
              (cthi/reset-idmap!)
              (reset! captured-snap-options [])
+             (reset! captured-previews [])
              (thw/setup-wasm-mocks!)
              (install-capturing-spy!))
    :after  (fn []
@@ -68,7 +81,7 @@
       (ths/run-store
        store done events
        (fn [_new-state]
-         (t/is (= [{:snap-pixel? true :snap-ignore-axis :y}]
+         (t/is (= [{:snap-pixel? true :snap-ignore-axis :y :kinds [:child]}]
                   @captured-snap-options)))))))
 
 (t/deftest move-without-axis-lock-snaps-both-axes
@@ -85,8 +98,33 @@
       (ths/run-store
        store done events
        (fn [_new-state]
-         (t/is (= [{:snap-pixel? true :snap-ignore-axis nil}]
-                  @captured-snap-options)))))))
+         (t/is (= [{:snap-pixel? true :snap-ignore-axis nil :kinds [:child]}]
+                  @captured-snap-options)
+               "the commit walks the children"))))))
+
+(t/deftest move-preview-rounds-the-moved-shapes-without-walking-children
+  (t/async
+    done
+    (let [file       (-> (cthf/sample-file :file1)
+                         (ctho/add-frame :board :x 10.4 :y 20.6 :width 200 :height 100)
+                         (ctho/add-rect :rect1 :x 30.2 :y 40.8 :width 50 :height 20
+                                        :parent-label :board))
+          store      (ths/setup-store file)
+          board      (cths/get-shape file :board)
+          move       (gpt/point 5.2 3.7)
+          modif-tree (dwm/create-modif-tree [(:id board)] (ctm/move-modifiers move))
+          events     [(enable-pixel-grid)
+                      (dwm/set-wasm-modifiers modif-tree :interactive? false)]]
+      (ths/run-store
+       store done events
+       (fn [_new-state]
+         (t/is (= [{:snap-pixel? true :snap-ignore-axis nil :kinds [:parent]}]
+                  @captured-snap-options))
+         (let [[[[id transform] :as preview] :as previews] @captured-previews]
+           (t/is (= 1 (count previews)))
+           (t/is (= 1 (count preview)) "the renderer gets the propagation as it is")
+           (t/is (= (:id board) id))
+           (t/is (gmt/close? (gmt/translate-matrix move) transform))))))))
 
 (t/deftest rotation-does-not-snap-to-the-pixel-grid
   (t/async
@@ -100,5 +138,5 @@
       (ths/run-store
        store done events
        (fn [_new-state]
-         (t/is (= [{:snap-pixel? false :snap-ignore-axis nil}]
+         (t/is (= [{:snap-pixel? false :snap-ignore-axis nil :kinds [:child]}]
                   @captured-snap-options)))))))
