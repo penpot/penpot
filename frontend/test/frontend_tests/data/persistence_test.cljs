@@ -32,6 +32,7 @@
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.main.worker :as mw]
    [app.util.i18n :as i18n]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -1554,3 +1555,66 @@
          (await (async/wait-for #(= 2 (count @requests)) "the buffered edit is sent" {:signal requests$}))
          (await (thp/answer! response answers {:revn 2}))
          (await (async/wait-for released? "the waiters are released")))))))
+
+;; Scenario: the frontend validation rejects a local commit while it is
+;; applied. Proves: the rejected edit is dropped from the save pipeline —
+;; never buffered, queued nor sent — while the error still reaches the error
+;; handler and the file data is left as it was.
+(t/deftest ^:async a-locally-rejected-commit-is-not-saved
+  (let [file-id   (uuid/next)
+        page-id   (uuid/next)
+        shape-id  (uuid/next)
+        broken-id (uuid/next)
+        commit-id (uuid/next)
+        requests  (atom [])
+        errors    (atom [])
+        store     (ptk/store {:state {:current-file-id file-id
+                                      :permissions {:can-edit true}
+                                      :files {file-id {:id file-id :revn 0 :vern 0}}}
+                              :on-error #(swap! errors conj %)})
+        data      (-> (thp/file-data page-id shape-id "Rect")
+                      (assoc :id file-id)
+                      (assoc-in [:pages-index page-id :objects shape-id :parent-id]
+                                broken-id))]
+
+    (await
+     (mock/with-mocks*
+       {rp/cmd!          (mock/stub (fn [cmd params]
+                                      (swap! requests conj [cmd params])
+                                      (rx/of {:revn 1})))
+        errors/flash     mock/noop
+        mw/ask!          (mock/stub (fn [_] (rx/empty)))
+        st/ongoing-tasks (atom #{})}
+       (try
+         (ptk/emit! store
+                    (dps/initialize-persistence)
+                    (thp/open-file file-id page-id data)
+                    (dch/commit {:commit-id commit-id
+                                 :file-id file-id
+                                 :file-revn 0
+                                 :file-vern 0
+                                 :source :local
+                                 :redo-changes [{:type :validate-shapes
+                                                 :page-id page-id
+                                                 :shape-ids [shape-id]
+                                                 :context "test"}]
+                                 :undo-changes []}))
+         (await (async/settle))
+
+         (t/testing "the rejected commit is not buffered nor queued"
+           (t/is (empty? (get-in @store [:persistence :buffer])))
+           (t/is (empty? (get-in @store [:persistence :queue])))
+           (t/is (nil? (get-in @store [:persistence :index commit-id])))
+           (t/is (empty? (get-in @store [:persistence :rejected]))))
+
+         (t/testing "nothing was sent to the backend"
+           (t/is (empty? @requests)))
+
+         (t/testing "the validation error reaches the error handler"
+           (t/is (some #(= :referential-integrity (:code (ex-data %))) @errors)))
+
+         (t/testing "the file data is left as it was"
+           (t/is (= broken-id (get-in @store [:files file-id :data :pages-index page-id
+                                              :objects shape-id :parent-id]))))
+         (finally
+           (rx/dispose! store)))))))

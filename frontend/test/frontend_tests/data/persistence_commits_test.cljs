@@ -173,3 +173,24 @@
               :shape-ids          #{s1 s2 s3 s5}
               :comment-thread-ids #{c1}}
              (pcm/rollback-targets plan)))))
+
+(t/deftest rejecting-a-commit-drops-it-and-remembers-it
+  (let [file-id (uuid/next)
+        c1      (commit file-id (uuid/next))
+        c2      (commit file-id (uuid/next))
+        c3      (commit file-id (uuid/next))
+        pstate  (-> (queued (pcm/queue-entry [c1 c2]))
+                    (assoc :buffer [c3]))]
+
+    (t/testing "a queued commit leaves the queue and the index"
+      (let [pstate (pcm/reject-commit pstate (:id c2))]
+        (t/is (= [(:id c1)] (vec (:queue pstate))))
+        (t/is (= [(:id c1)] (mapv :id (get-in pstate [:index (:id c1) :commits]))))
+        (t/is (nil? (get-in pstate [:index (:id c2)])))
+        (t/is (= #{(:id c2)} (:rejected pstate)))
+        (t/is (= [(:id c3)] (mapv :id (:buffer pstate))))))
+
+    (t/testing "a buffered commit leaves the buffer"
+      (let [pstate (pcm/reject-commit pstate (:id c3))]
+        (t/is (empty? (:buffer pstate)))
+        (t/is (= #{(:id c3)} (:rejected pstate)))))))

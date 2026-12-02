@@ -431,13 +431,18 @@
     (into [] (remove #(contains? ids (:id %))) buffer)))
 
 (defn- buffer-commit
-  "Keeps a local commit in the buffer until the next flush."
+  "Keeps a local commit in the buffer until the next flush. A commit the
+  local validation rejected is not kept: its edit was not applied and must
+  not be saved."
   [commit]
   (ptk/reify ::buffer-commit
     ptk/UpdateEvent
     (update [_ state]
-      (let [number (get-in state [:persistence :remote-seq] 0)]
-        (update-in state [:persistence :buffer] (fnil conj []) (assoc commit :remote-seq number))))))
+      (let [id (:id commit)]
+        (if (contains? (get-in state [:persistence :rejected]) id)
+          (update-in state [:persistence :rejected] disj id)
+          (let [number (get-in state [:persistence :remote-seq] 0)]
+            (update-in state [:persistence :buffer] (fnil conj []) (assoc commit :remote-seq number))))))))
 
 (defn- append-commit
   "Event used internally to append the current change to the

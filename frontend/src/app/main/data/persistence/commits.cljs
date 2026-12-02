@@ -231,6 +231,16 @@
         (update :index #(apply dissoc (merge % trimmed) emptied))
         (update :buffer #(into [] (remove dropped?) %)))))
 
+(defn reject-commit
+  "Removes `commit-id` from the buffered and queued commits, and remembers it
+  as rejected so a commit buffered after this runs is not added back. Used
+  when applying a commit locally failed: the edit was rejected and must not
+  be saved."
+  [pstate commit-id]
+  (-> pstate
+      (drop-commits #{commit-id})
+      (update :rejected (fnil conj #{}) commit-id)))
+
 (defn without-rolled-back
   "Removes from `pstate` the commits `plan` reverts or compensates. The
   in-flight `entry` keeps only the commits that stay saved."

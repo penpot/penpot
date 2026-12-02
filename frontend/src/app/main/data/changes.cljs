@@ -109,59 +109,73 @@
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
 (defn- apply-changes-locally
-  [{:keys [file-id redo-changes ignore-wasm?] :as commit} pending]
-  (ptk/reify ::apply-changes-locally
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [libraries (dsh/lookup-libraries state)
+  "Applies `commit` to the local file data. A failure leaves the data as it
+  was, records the cause in `failure` so the watch re-raises it, and drops a
+  local commit from the persistence state: the edit was rejected and must
+  not be saved."
+  ([commit pending]
+   (apply-changes-locally commit pending (volatile! nil)))
+  ([{:keys [file-id redo-changes ignore-wasm?] :as commit} pending failure]
+   (ptk/reify ::apply-changes-locally
+     ptk/UpdateEvent
+     (update [_ state]
+       (try
+         (let [libraries (dsh/lookup-libraries state)
 
-            undo-changes
-            (if pending
-              (->> pending
-                   (map :undo-changes)
-                   (reverse)
-                   (mapcat identity)
-                   (vec))
-              nil)
+               undo-changes
+               (if pending
+                 (->> pending
+                      (map :undo-changes)
+                      (reverse)
+                      (mapcat identity)
+                      (vec))
+                 nil)
 
-            redo-changes
-            (if pending
-              (into redo-changes
-                    (mapcat :redo-changes)
-                    pending)
-              redo-changes)
+               redo-changes
+               (if pending
+                 (into redo-changes
+                       (mapcat :redo-changes)
+                       pending)
+                 redo-changes)
 
-            apply-changes
-            (fn [fdata]
-              (let [fdata (cpc/process-changes fdata undo-changes false libraries)
-                    fdata (cpc/process-changes fdata redo-changes false libraries)
-                    pids (into #{} xf:map-page-id redo-changes)]
-                (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
+               apply-changes
+               (fn [fdata]
+                 (let [fdata (cpc/process-changes fdata undo-changes false libraries)
+                       fdata (cpc/process-changes fdata redo-changes false libraries)
+                       pids (into #{} xf:map-page-id redo-changes)]
+                   (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
 
-        (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
-          ;; Update the wasm model
-          (let [shape-changes (js/Map.)
+           (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
+             ;; Update the wasm model
+             (let [shape-changes (js/Map.)
 
-                state
-                (binding [cts/*shape-changes* shape-changes]
-                  (update-in state [:files file-id :data] apply-changes))]
+                   state
+                   (binding [cts/*shape-changes* shape-changes]
+                     (update-in state [:files file-id :data] apply-changes))]
 
-            (let [objects (dm/get-in state [:files file-id :data :pages-index (:current-page-id state) :objects])]
-              (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes))))
+               (let [objects (dm/get-in state [:files file-id :data :pages-index (:current-page-id state) :objects])]
+                 (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes))))
 
-            state)
+               state)
 
-          ;; wasm renderer deactivated
-          (update-in state [:files file-id :data] apply-changes))))
+             ;; wasm renderer deactivated
+             (update-in state [:files file-id :data] apply-changes)))
+         (catch :default cause
+           (vreset! failure cause)
+           (if (= :local (:source commit))
+             (update state :persistence pcm/reject-commit (:id commit))
+             state))))
 
-    ptk/WatchEvent
-    (watch [_ state _]
-      ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
-      ;; Emit only for structural commits, after file data is in state.
-      (when (and (not ignore-wasm?)
-                 (features/active-feature? state "render-wasm/v1")
-                 (redo-changes-need-wasm-object-sync? redo-changes))
-        (rx/of (sync-wasm-structural-changes {:redo-changes redo-changes}))))))
+     ptk/WatchEvent
+     (watch [_ state _]
+       (if-let [cause @failure]
+         (rx/throw cause)
+         ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
+         ;; Emit only for structural commits, after file data is in state.
+         (when (and (not ignore-wasm?)
+                    (features/active-feature? state "render-wasm/v1")
+                    (redo-changes-need-wasm-object-sync? redo-changes))
+           (rx/of (sync-wasm-structural-changes {:redo-changes redo-changes}))))))))
 
 (defn commit
   "Create a commit event instance"
@@ -241,7 +255,8 @@
                                    (into (mapcat :undo-changes) (reverse undo))
                                    (into remote)
                                    (into (mapcat :redo-changes) redo))}
-        event   (apply-changes-locally commit nil)
+        failure (volatile! nil)
+        event   (apply-changes-locally commit nil failure)
         failed? (volatile! false)]
     (ptk/reify ::rebase-commits
       IDeref
@@ -253,12 +268,11 @@
       ptk/UpdateEvent
       (update [_ state]
         (if (dsh/lookup-file-data state file-id)
-          (try
-            (ptk/update event state)
-            (catch :default cause
+          (let [state (ptk/update event state)]
+            (when-let [cause @failure]
               (log/error :hint "unable to rebase commits" :file-id (str file-id) :cause cause)
-              (vreset! failed? true)
-              state))
+              (vreset! failed? true))
+            state)
           state))
 
       ptk/WatchEvent
