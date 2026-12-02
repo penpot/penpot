@@ -1257,6 +1257,15 @@
          (update-in state [:workspace-assets :selected] dissoc file-id)
          (update state :workspace-assets dissoc :selected))))))
 
+(defn- get-primary-component-for-assets
+  "The component the assets panel must show for `component-id`: the primary
+  variant when the component belongs to a variant set, the component itself
+  otherwise. The selection and the scroll target must agree on it."
+  [state component-id]
+  (let [file-id (:current-file-id state)
+        fdata   (dsh/lookup-file-data state file-id)]
+    (cfv/get-primary-component fdata component-id)))
+
 (defn show-component-in-assets
   [component-id]
 
@@ -1264,8 +1273,7 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-id           (:current-file-id state)
-            fdata             (dsh/lookup-file-data state file-id)
-            primary-component (cfv/get-primary-component fdata component-id)
+            primary-component (get-primary-component-for-assets state component-id)
             cpath             (:path primary-component)
             cpath             (cpn/split-path cpath)
             paths             (map (fn [i] (cpn/join-path (take (inc i) cpath)))
@@ -1279,11 +1287,7 @@
 
     ptk/EffectEvent
     (effect [_ state _]
-      (let [file-id           (:current-file-id state)
-            fdata             (dsh/lookup-file-data state file-id)
-            component         (ctkl/get-component fdata component-id)
-            primary-variant   (cfv/get-primary-variant fdata component)
-            primary-component (ctkl/get-component fdata (:component-id primary-variant))
+      (let [primary-component (get-primary-component-for-assets state component-id)
             wrapper-id        (str "component-shape-id-" (:id primary-component))]
         (tm/schedule-on-idle #(dom/scroll-into-view-if-needed! (dom/get-element wrapper-id)))))))
 
