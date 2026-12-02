@@ -7,6 +7,7 @@
 (ns frontend-tests.plugins.runtime-unavailable-test
   (:require
    ["@penpot/plugins-runtime" :as runtime]
+   [app.common.uri :as u]
    [app.config :as cf]
    [app.main.data.modal :as modal]
    [app.main.data.plugins :as dp]
@@ -24,6 +25,14 @@
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]
    [promesa.core :as p]))
+
+(t/use-fixtures :each
+  (let [previous (volatile! nil)]
+    {:before (fn []
+               (vreset! previous cf/public-uri)
+               (set! cf/public-uri (u/uri "https://app.example.test/penpot/")))
+     :after  (fn []
+               (set! cf/public-uri @previous))}))
 
 (t/deftest runtime-initialization-forwards-compiled-build-tag
   (let [config (atom nil)
@@ -114,13 +123,13 @@
                             "plugin reopen effects"))
          (await (a/settle))
          (let [[first-request second-request] @requests
-               first-url  (js/URL. (:uri first-request))
-               second-url (js/URL. (:uri second-request))
-               first-keys (array-seq (.getAll (.-searchParams first-url) "version"))
-               next-keys  (array-seq (.getAll (.-searchParams second-url) "version"))]
-           (t/is (= [cf/compiled-version-tag] (vec first-keys) (vec next-keys)))
-           (t/is (= "a/b" (.get (.-searchParams first-url) "x")))
-           (t/is (= "#route" (.-hash first-url) (.-hash second-url)))
+               first-url    (u/uri (:uri first-request))
+               second-url   (u/uri (:uri second-request))
+               first-query  (u/query-string->map (:query first-url))
+               second-query (u/query-string->map (:query second-url))]
+           (t/is (= cf/compiled-version-tag (:version first-query) (:version second-query)))
+           (t/is (= "a/b" (:x first-query)))
+           (t/is (= "route" (:fragment first-url) (:fragment second-url)))
            (t/is (= :get (:method first-request)))
            (t/is (:omit-default-headers first-request))
            (t/is (= :json (:response-type first-request)))
@@ -129,9 +138,9 @@
            (t/is (empty? @dialogs))
            (t/is (some #{::dp/save-current-plugin} (map ptk/type @emitted)))))))))
 
-(t/deftest ^:async relative-v2-manifest-keeps-its-reference-and-opens-with-an-absolute-code-base
+(t/deftest ^:async relative-v2-manifest-opens-using-the-configured-public-uri
   (let [global            ug/global
-        page              "https://app.example.test/penpot/?screen=workspace"
+        page              "https://app.example.test/other/?screen=workspace"
         reference         "plugins/demo/manifest.json"
         base              "https://app.example.test/penpot/plugins/demo/"
         requests          (atom [])
@@ -163,18 +172,16 @@
              (dp/open-plugin! installed true)
              (await (a/wait-for #(or @loaded (seq @dialogs)) "plugin reopen effects"))
              (await (a/settle))
-             (let [request-url (first @requests)
-                   params      (.-searchParams (js/URL. request-url page))
+             (let [request-url (u/uri (first @requests))
+                   params      (u/query-string->map (:query request-url))
                    manifest    @loaded
-                   code-url    (try
-                                 (.-href (js/URL. (obj/get manifest "code")
-                                                  (obj/get manifest "host")))
-                                 (catch :default _ nil))]
-               (t/is (= (str base "manifest.json") (first (.split request-url "?"))))
-               (t/is (= [cf/compiled-version-tag] (vec (.getAll params "version"))))
+                   host        (obj/get manifest "host")
+                   code        (obj/get manifest "code")]
+               (t/is (= (str base "manifest.json") (str (assoc request-url :query nil))))
+               (t/is (= cf/compiled-version-tag (:version params)))
                (t/is (= reference (:url (preg/get-plugin (:plugin-id installed)))))
-               (t/is (= base (obj/get manifest "host")))
-               (t/is (= (str base "plugin.js") code-url))
+               (t/is (= base host))
+               (t/is (= (str base "plugin.js") (str (u/join host code))))
                (t/is (= (:plugin-id installed) (obj/get manifest "pluginId")))
                (t/is (empty? @dialogs)))
              (finally
@@ -200,7 +207,7 @@
        {http/send! (mock/stub (fn [_] (->> (rx/of {:body body}) (rx/observe-on :async))))}
        (let [{:keys [url host code]} (await (a/->promise (dp/fetch-manifest reference)))]
          (t/is (= reference url))
-         (t/is (= "https://example.com/plugin.js" (.-href (js/URL. code host)))))))))
+         (t/is (= "https://example.com/plugin.js" (str (u/join host code)))))))))
 
 (t/deftest ^:async non-http-manifest-url-is-rejected
   (let [requests (atom [])

@@ -39,8 +39,7 @@
   [url]
   (when (string? url)
     (try
-      (let [base   (some-> ug/global .-location .-href)
-            parsed (if base (js/URL. url base) (js/URL. url))]
+      (let [parsed (js/URL. url (str cf/public-uri))]
         (when (contains? #{"http:" "https:"} (.-protocol parsed))
           (.-href parsed)))
       (catch :default _ nil))))
