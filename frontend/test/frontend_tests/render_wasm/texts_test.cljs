@@ -104,6 +104,17 @@
              (text-editor/selection-cjk-styles
               content (selection 0 1 0 2))))))
 
+(t/deftest readings-of-one-character-each-read-back-spaced
+  (let [content {:type "root"
+                 :children [{:type "paragraph-set"
+                             :children [{:type "paragraph"
+                                         :children [{:text "漢" :ruby "かん" :ruby-group "a"}
+                                                    {:text "字" :ruby "じ" :ruby-group "b"}
+                                                    {:text "東京" :ruby "とうきょう" :ruby-group "c"}]}]}]}]
+    (t/is (= "かん じ" (:ruby (text-editor/selection-cjk-styles content (selection 0 0 0 2)))))
+    (t/is (= :multiple (:ruby (text-editor/selection-cjk-styles content (selection 0 0 0 4))))
+          "a reading over two characters does not read back split")))
+
 (t/deftest paragraph-profiles-follow-the-editor-selection
   (let [content {:type "root"
                  :children [{:type "paragraph-set"

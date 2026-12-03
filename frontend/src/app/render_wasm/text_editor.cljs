@@ -993,6 +993,20 @@
              text (apply str (map :text (:children paragraph)))]
          (cjk/zhuyin-base? (subs text start-offset end-offset)))))
 
+(defn- split-reading-text
+  "Readings of `spans`, one per character, joined by spaces, as typed to
+  split them: nil unless every span has a reading and every reading covers
+  one character."
+  [spans]
+  (let [groups (partition-by :ruby-group spans)]
+    (when (and (< 1 (count groups))
+               (every? (fn [group]
+                         (and (not (str/blank? (:ruby (first group))))
+                              (not (str/blank? (:ruby-group (first group))))
+                              (= 1 (count (cjk/text-chars (apply str (map :text group)))))))
+                       groups))
+      (str/join " " (map (comp :ruby first) groups)))))
+
 (defn selection-cjk-styles
   "CJK span styles of a WASM selection, read from the cached content.
    A range with differing values reports :multiple; a caret reports its
@@ -1011,10 +1025,13 @@
                     vector)
             (selected-spans paragraphs sel-range))]
       (when (seq spans)
-        (reduce (fn [result span]
-                  (merge-selection-styles result (span-cjk-styles span)))
-                {}
-                spans)))))
+        (let [styles (reduce (fn [result span]
+                               (merge-selection-styles result (span-cjk-styles span)))
+                             {}
+                             spans)]
+          (cond-> styles
+            (= :multiple (:ruby styles))
+            (assoc :ruby (or (split-reading-text spans) :multiple))))))))
 
 (defn selection-paragraph-styles
   "Language attrs of the selected paragraphs, including unset and mixed values."
@@ -1279,11 +1296,34 @@
     (assoc styles :ruby-group (if (str/blank? (:ruby styles)) "" (str (uuid/next))))
     styles))
 
+(defn- split-reading-over-range
+  "`content` with a reading set over the char `range` of one paragraph:
+  one reading per character when `cjk/split-reading` splits it over the
+  text of the range, each with its own `:ruby-group`, so equal readings
+  side by side stay apart. Nil when the reading does not split."
+  [content {:keys [start-para start-offset end-para end-offset]} styles]
+  (when (and (map? styles) (= start-para end-para))
+    (let [paragraph (get-in content [:children 0 :children start-para])
+          base      (subs (apply str (map :text (:children paragraph))) start-offset end-offset)]
+      (when-let [parts (cjk/split-reading (:ruby styles) base)]
+        (first
+         (reduce (fn [[content offset] [part char]]
+                   (let [end (+ offset (count char))]
+                     [(apply-styles-over-range
+                       content
+                       {:start-para start-para :start-offset offset
+                        :end-para start-para :end-offset end}
+                       (with-ruby-group (assoc styles :ruby part)))
+                      end]))
+                 [content start-offset]
+                 (map vector parts (cjk/text-chars base))))))))
+
 (defn apply-styles-to-selection
-  "Apply `styles` (attrs map, or a fn per span) to the selected spans; `:with-fills?` also returns `:fills`."
+  "Apply `styles` (attrs map, or a fn per span) to the selected spans; `:with-fills?` also returns `:fills`.
+  A reading that `cjk/split-reading` splits gives each character its own."
   [styles use-shape-fn set-shape-text-content-fn & [{:keys [with-fills?]}]]
   (when (wasm/ready?)
-    (let [styles    (-> styles clean-styles with-ruby-group)
+    (let [styles    (clean-styles styles)
           shape-id  (text-editor-get-active-shape-id)
           selection (text-editor-get-selection)]
 
@@ -1296,7 +1336,9 @@
                   collapsed?  (and (= start-para end-para) (= start-offset end-offset))
 
                   new-content (when (not collapsed?)
-                                (apply-styles-over-range content normalized-selection styles))]
+                                (or (split-reading-over-range content normalized-selection styles)
+                                    (apply-styles-over-range content normalized-selection
+                                                             (with-ruby-group styles))))]
 
               (when new-content
                 (update-cached-content! shape-id new-content)

@@ -20638,8 +20638,10 @@ Text:
         Set a string to annotate the whole text, or `null` or `''` to remove it.
         Adding a reading to a text with more than one text span (a run of
         characters with the same style; styling part of a text splits it) is
-        rejected: use a `TextRange` inside one span. Returns 'mixed' if text
-        spans carry different ruby values.
+        rejected: use a `TextRange` inside one span. A reading split by spaces
+        (U+0020 or U+3000) into one part per character instead sets one reading
+        per character, in any number of spans: `'に ほん ご'` over `日本語`.
+        Returns 'mixed' if text spans carry different ruby values.
 
         Only Japanese and Chinese text render it (see `lang`); other languages
         keep the value without effect.
@@ -21604,8 +21606,11 @@ TextRange:
         Ruby (furigana) annotation for the text range, as one group reading.
         Set `null` to remove it. A reading must cover characters of a single
         text span (a run of characters with the same style; styling part of a
-        text splits it); a range that covers several spans is rejected. Returns
-        'mixed' if the range contains different ruby values.
+        text splits it); a range that covers several spans is rejected. A
+        reading split by spaces (U+0020 or U+3000) into one part per character
+        instead sets one reading per character, in any number of spans:
+        `'に ほん ご'` over `日本語`. Returns 'mixed' if the range contains
+        different ruby values.
 
         Only Japanese and Chinese text render it (see `lang`); other languages
         keep the value without effect.

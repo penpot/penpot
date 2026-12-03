@@ -658,12 +658,60 @@
    #(d/patch-object % attrs)
    content))
 
+(declare update-text-range-attrs apply-text-range-attrs)
+
+(defn- range-text
+  "Text of the characters [start, end) of a range-decorated `content`."
+  [content start end]
+  (->> (overlapping-text-nodes content start end)
+       (map (fn [node]
+              (let [{node-start :start} (meta node)
+                    text                (:text node)]
+                (subs text (max 0 (- start node-start)) (min (count text) (- end node-start))))))
+       (apply str)))
+
+(defn reading-splits?
+  "True when `cjk/split-reading` splits `reading` over the characters
+  [start, end) of `content`."
+  [content start end reading]
+  (some? (cjk/split-reading reading (range-text (decorate-range-info content) start end))))
+
+(defn content-length
+  "Number of characters of `content`, as text ranges count them."
+  [content]
+  (-> content decorate-range-info meta :end))
+
+(defn- split-reading-range-attrs
+  "`shape` with the reading of `attrs` set over [start, end), one per
+  character, when `cjk/split-reading` splits it over their text; each takes
+  its own `:ruby-group`, so equal readings side by side stay apart. Nil
+  when the reading does not split."
+  [shape start end attrs]
+  (let [base (range-text (decorate-range-info (:content shape)) start end)]
+    (when-let [parts (cjk/split-reading (:ruby attrs) base)]
+      (first
+       (reduce (fn [[shape offset] [part char]]
+                 (let [end (+ offset (count char))]
+                   [(update-text-range-attrs shape offset end
+                                             (assoc attrs :ruby part :ruby-group (str (uuid/next))))
+                    end]))
+               ;; A reading already there would widen each piece to all of it.
+               [(update-text-range-attrs shape start end {:ruby nil :ruby-group nil}) start]
+               (map vector parts (cjk/text-chars base)))))))
+
 (defn update-text-range-attrs
   "Applies `attrs` to the characters [start, end) of a text shape. A range
    that cuts a ruby or warichu span covers the whole span. Spans left with
    the same style as their neighbour are joined back. Paragraph attrs (the
    alignment, the direction and the language) go to the whole paragraphs
-   the range touches."
+   the range touches. A reading that `cjk/split-reading` splits gives each
+   character its own."
+  [shape start end attrs]
+  (or (when (contains? attrs :ruby)
+        (split-reading-range-attrs shape start end attrs))
+      (apply-text-range-attrs shape start end attrs)))
+
+(defn- apply-text-range-attrs
   [shape start end attrs]
   (let [content     (decorate-range-info (:content shape))
         [start end] (annotated-span-bounds content start end)

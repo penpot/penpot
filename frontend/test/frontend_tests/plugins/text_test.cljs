@@ -328,6 +328,25 @@
         result (capture-japanese-update text "ruby" "" two-span-content)]
     (t/is (= {:ruby ""} (:attrs result)))))
 
+(t/deftest a-spaced-reading-over-several-spans-is-applied
+  (let [range  (plugins.text/text-range-proxy plugin-id (random-uuid) (random-uuid) (random-uuid) 0 2)
+        result (capture-japanese-update range "ruby" "かん じ" two-span-content)]
+    (t/is (= {:ruby "かん じ"} (:attrs result)))
+    (t/is (nil? (:rejected result)))))
+
+(t/deftest a-spaced-reading-on-a-text-goes-over-its-whole-range
+  (let [text     (plugins.text/add-text-props #js {:$id (random-uuid) :$page (random-uuid)} plugin-id)
+        captured (atom nil)]
+    (with-redefs [r/check-permission (constantly true)
+                  u/page-active? (constantly true)
+                  u/proxy->shape (constantly {:content two-span-content})
+                  u/not-valid (fn [_ _ reason] (reset! captured {:rejected reason}))
+                  dwt/update-text-range
+                  (fn [_ start end attrs] (reset! captured {:range [start end] :attrs attrs}) :update)
+                  st/emit! mock/noop]
+      (unchecked-set text "ruby" "かん　じ")
+      (t/is (= {:range [0 2] :attrs {:ruby "かん　じ"}} @captured)))))
+
 (defn- text-proxy-over
   [content]
   [(plugins.text/add-text-props #js {:$id (random-uuid) :$page (random-uuid)} plugin-id)

@@ -227,6 +227,8 @@ two-line inline notes (割注 / warichu), and the line-breaking and punctuation-
     inside one text span (a run of characters with the same style): a range across a style change, or a whole `Text` with
     several spans, throws. Annotate before applying other styles that would split the run; each reading becomes its own
     span, so several readings can be added one after another.
+  * A reading split by spaces (U+0020 or U+3000) into one part per character sets one reading per character instead, in
+    any number of spans: `text.getRange(0, 3).ruby = "に ほん ご"` over 日本語.
   * `getRange(i, i + 1).ruby` reads the reading at a character (`null` if none). To change a reading, set `ruby` again on
     the range it covers.
   * Readings and emphasis marks sit in the gap between lines; set `annotationClearance = "auto"` to make room for them.
