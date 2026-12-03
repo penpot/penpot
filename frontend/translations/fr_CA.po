@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-17 20:51+0000\n"
-"Last-Translator: imagoiq <imagoiq@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-03 23:09+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French (Canada) <https://hosted.weblate.org/projects/penpot/"
 "frontend/fr_CA/>\n"
 "Language: fr_CA\n"
@@ -9,7 +9,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.12.dev0\n"
+"X-Generator: Weblate 2026.12.1.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -936,6 +936,7 @@ msgid "dashboard.num-of-members"
 msgstr "%s membres"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
+#, fuzzy
 msgid "dashboard.open-in-new-tab"
 msgstr "Ouvrir le fichier dans un nouvel onglet"
 
@@ -1611,11 +1612,12 @@ msgstr ""
 "%s » doivent être appliquées avant d'ouvrir le fichier."
 
 #: src/app/main/ui/dashboard/fonts.cljs:358
+#, fuzzy
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "Le nom de la police de caractères ne peut contenir que des lettres, des "
-"chiffres, des espaces, des traits-d'union, des traits de soulignement et "
-"des points."
+"chiffres, des espaces, des traits-d'union, des traits de soulignement et des "
+"points."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:564, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
