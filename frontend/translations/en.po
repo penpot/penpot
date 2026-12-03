@@ -3255,6 +3255,10 @@ msgstr "Something bad happened."
 msgid "labels.internal-error.desc-message-second"
 msgstr "You can retry the operation or contact support to report the error."
 
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "Go to team page"
+
 #: src/app/main/ui/static.cljs:425
 msgid "labels.internal-error.main-message"
 msgstr "Internal Error"
