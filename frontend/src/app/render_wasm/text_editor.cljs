@@ -846,6 +846,36 @@
   [para]
   (apply + (map (fn [span] (count (:text span))) (:children para))))
 
+(defn- previous-char-offset
+  "Offset of the character before `offset` in `text`, a surrogate pair
+  counting as one character; nil at the start."
+  [text offset]
+  (when (pos? offset)
+    (let [code (.charCodeAt text (dec offset))]
+      (if (and (<= 0xDC00 code 0xDFFF) (> offset 1)
+               (<= 0xD800 (.charCodeAt text (- offset 2)) 0xDBFF))
+        (- offset 2)
+        (dec offset)))))
+
+(defn letter-spacing-gap-range
+  "Range of the character before `selection` of `content` when letter
+  spacing set on the selection also takes the gap before it. Spacing goes
+  after each character, so the gap before a character belongs to the one
+  before it. A caret takes the gap at it, and a single selected character
+  the gaps on both sides. Nil for other selections and at the start of a
+  paragraph, which has no gap before it."
+  [content selection]
+  (let [{:keys [start-para start-offset end-para end-offset]} (normalize-selection selection)
+        para  (get-in content [:children 0 :children start-para])
+        text  (apply str (map :text (:children para)))
+        start (previous-char-offset text start-offset)
+        after (+ start-offset (if (< 0xFFFF (.codePointAt text start-offset)) 2 1))]
+    (when (and (some? start)
+               (= start-para end-para)
+               (or (= start-offset end-offset) (= after end-offset)))
+      {:start-para start-para :start-offset start
+       :end-para start-para :end-offset start-offset})))
+
 (defn- span-cjk-styles
   "CJK span attributes with their defaults filled in. Every selection
    snapshot carries all of them, so moving onto an unstyled span resets the

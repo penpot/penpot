@@ -816,6 +816,22 @@
     (request-render "apply-paragraph-attrs-to-selection")
     result))
 
+(defn apply-letter-spacing-gap
+  "Set `letter-spacing` on the gap before the editor selection when it takes
+  one (see `text-editor/letter-spacing-gap-range`). Returns
+  {:shape-id :content}, or nil when the selection takes no such gap."
+  [letter-spacing]
+  (let [shape-id  (text-editor/text-editor-get-active-shape-id)
+        content   (some-> shape-id text-editor/get-cached-content)
+        selection (text-editor/text-editor-get-selection)]
+    (when-let [range (and content selection
+                          (text-editor/letter-spacing-gap-range content selection))]
+      (let [result (text-editor/apply-styles-to-range
+                    shape-id range {:letter-spacing letter-spacing}
+                    wselect/use-shape set-shape-text-content)]
+        (request-render "apply-letter-spacing-gap")
+        result))))
+
 (defn apply-pending-caret-styles!
   "Apply the shape's pending caret style over `range` (the just-typed text) and
    clear it; returns {:shape-id :content} or nil when there is none."

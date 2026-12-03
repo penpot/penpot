@@ -1345,16 +1345,17 @@
 
            (if (features/active-feature? state "render-wasm/v1")
              (rx/concat
-              ;; Apply style to selected spans and sync content
-              (let [has-selection? (wasm.api/text-editor-has-selection?)]
-                (when has-selection?
-                  (let [span-attrs (select-keys attrs txt/text-node-attrs)]
-                    (when (not (empty? span-attrs))
-                      (let [result (wasm.api/apply-styles-to-selection span-attrs)]
-                        (when result
-                          (rx/of (v2-update-text-shape-content
-                                  (:shape-id result) (:content result)
-                                  :update-name? true))))))))
+              ;; Apply style to selected spans and sync content. Letter spacing
+              ;; also takes the gap before a caret or a single character.
+              (let [span-attrs (select-keys attrs txt/text-node-attrs)
+                    selected   (when (and (wasm.api/text-editor-has-selection?) (seq span-attrs))
+                                 (wasm.api/apply-styles-to-selection span-attrs))
+                    gap        (when (and wasm-editing? (contains? span-attrs :letter-spacing))
+                                 (wasm.api/apply-letter-spacing-gap (:letter-spacing span-attrs)))]
+                (when-let [result (or gap selected)]
+                  (rx/of (v2-update-text-shape-content
+                          (:shape-id result) (:content result)
+                          :update-name? true))))
               ;; Resize (with delay for font-id changes). Only auto-height and
               ;; auto-width shapes have geometry to recompute.
               (let [auto-ids    (into [] (remove #(= :fixed (:grow-type (get objects %)))) text-ids)
