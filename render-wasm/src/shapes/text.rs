@@ -27,7 +27,7 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::text_presentation::{font_families_for, split_presentation_runs, Presentation};
-use super::FontFamily;
+use super::{FontFamily, TextWarp};
 use crate::math::Point;
 use crate::shapes::{self, merge_fills, Shape, Type, VerticalAlign};
 use crate::utils::{get_fallback_fonts, get_font_collection};
@@ -468,6 +468,8 @@ pub struct TextContent {
     /// to the whole box, so a new size must rebuild them.
     layout_paint_size: Option<(f32, f32)>,
     trailing_space_anchors: RefCell<Option<TrailingSpaceAnchors>>,
+    /// Maps the flat layout onto a curve or another shape when set.
+    warp: Option<TextWarp>,
 }
 
 /// Which paragraphs get a trailing space anchor, for one content version and width.
@@ -503,6 +505,7 @@ impl TextContent {
             layout_paint_origin: None,
             layout_paint_size: None,
             trailing_space_anchors: RefCell::new(None),
+            warp: None,
         }
     }
 
@@ -522,6 +525,7 @@ impl TextContent {
             layout_paint_origin: None,
             layout_paint_size: None,
             trailing_space_anchors: RefCell::new(None),
+            warp: self.warp.clone(),
         }
     }
 
@@ -992,6 +996,17 @@ impl TextContent {
         let p1 = transform.map_point(skia::Point::new(left, top));
         let p2 = transform.map_point(skia::Point::new(right, bottom));
         self.bounds = Rect::from_ltrb(p1.x, p1.y, p2.x, p2.y);
+        if let Some(warp) = &mut self.warp {
+            warp.transform(transform);
+        }
+    }
+
+    pub fn warp(&self) -> Option<&TextWarp> {
+        self.warp.as_ref()
+    }
+
+    pub fn set_warp(&mut self, warp: Option<TextWarp>) {
+        self.warp = warp;
     }
 
     pub fn get_caret_position_from_shape_coords(
@@ -1704,6 +1719,7 @@ impl Default for TextContent {
             layout_paint_origin: None,
             layout_paint_size: None,
             trailing_space_anchors: RefCell::new(None),
+            warp: None,
         }
     }
 }

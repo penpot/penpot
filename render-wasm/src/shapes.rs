@@ -29,6 +29,7 @@ mod svgraw;
 mod text;
 pub mod text_paths;
 mod text_presentation;
+mod text_warp;
 mod transform;
 
 pub use blend::*;
@@ -50,6 +51,7 @@ pub use strokes::*;
 pub use svg_attrs::*;
 pub use svgraw::*;
 pub use text::*;
+pub use text_warp::*;
 pub use transform::*;
 
 use crate::math::{self, Bounds, Matrix, Point};
