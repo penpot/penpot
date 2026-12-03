@@ -131,7 +131,7 @@
        (fn [state]
          (t/is (= text (cths/get-shape (ths/get-file-from-state state) :text1))))))))
 
-(t/deftest put-text-on-line-lays-it-on-a-line-and-edits-it
+(t/deftest put-text-on-line-lays-it-on-an-arc-and-edits-it
   (t/async
     done
     (let [file  (cths/add-sample-shape (cthf/sample-file :file1) :text1
@@ -143,8 +143,9 @@
        (fn [state]
          (let [text'   (cths/get-shape (ths/get-file-from-state state) :text1)
                content (vec (get-in text' [:text-path :content]))]
-           (t/is (= 2 (count content)))
+           (t/is (= [:move-to :curve-to] (mapv :command content)))
            (t/is (= {:x 10 :y 50} (select-keys (:params (first content)) [:x :y])))
-           (t/is (= 50 (get-in content [1 :params :y])))
+           (t/is (= {:x 90 :y 50} (select-keys (get-in content [1 :params]) [:x :y])))
+           (t/is (< (get-in content [1 :params :c1y]) 50) "the arc rises")
            (t/is (= (:id text) (get-in state [:workspace-local :edition])))
            (t/is (= :path (get-in state [:workspace-drawing :object :type])))))))))
