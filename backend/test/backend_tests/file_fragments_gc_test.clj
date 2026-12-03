@@ -15,9 +15,12 @@
    [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.tasks.file-fragments-gc :as gc]
+   [app.tasks.reconcile-file-fragments-gc :as pending]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [app.worker :as wrk]
+   [app.worker.cron :as cron]
+   [app.worker.dispatcher :as dispatcher]
    [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -26,13 +29,14 @@
 (t/use-fixtures :each th/database-reset)
 
 (defn- fixture-file
-  []
-  (let [profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)})]
-    (th/db-exec-one! ["UPDATE file SET modified_at = ? WHERE id = ?"
-                      (ct/in-past "72h") (:id file)])
-    file))
+  ([] (fixture-file 1))
+  ([i]
+   (let [profile (th/create-profile* i)
+         file    (th/create-file* i {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})]
+     (th/db-exec-one! ["UPDATE file SET modified_at = ? WHERE id = ?"
+                       (ct/in-past "72h") (:id file)])
+     file)))
 
 (defn- fragment
   [file-id]
@@ -98,6 +102,337 @@
   (let [jobs (th/db-query :job {:name "file-fragments-gc" :status "new"})]
     (t/is (= 1 (count jobs)))
     (first jobs)))
+
+(defn- register-pending
+  [file-id]
+  (pending/register th/*system* file-id))
+
+(defn- get-pending
+  [file-id]
+  (th/db-get :file-fragment-gc-pending {:file-id file-id}))
+
+(defn- reconcile
+  []
+  (let [job-id (cron/submit-cron-job th/*system* {:id :reconcile-file-fragments-gc
+                                                  :job :reconcile-file-fragments-gc})]
+    (:result (finish-queued-job (th/db-get :job {:id job-id})))))
+
+(defn- abort-on-expired-lease
+  [job-id]
+  (th/db-update! :job {:modified-at (ct/in-past "2h")} {:id job-id})
+  (db/tx-run! (assoc th/*system*
+                     ::dispatcher/timestamp (ct/now)
+                     ::dispatcher/lease (ct/duration "1m")
+                     ::wrk/tenant (cf/get :tenant))
+              #'dispatcher/mark-orphan-jobs)
+  (t/is (= "aborted" (:status (jobs/get-job th/*system* job-id)))))
+
+(t/deftest reconciliation-recovers-exhausted-fragment-gc-without-a-save
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          orphan (fragment id)]
+      (register-pending id)
+      (t/is (= {:scheduled 1} (reconcile)))
+      (let [job  (get-pending-fragment-gc)
+            data (:data (th/db-get :file-data {:file-id id :id id}))]
+        ;; Fail the attempt with real validation, then repair the input without a save.
+        (th/db-update! :file-data {:data nil} {:file-id id :id id})
+        (let [{:keys [status error]} (execute-queued-job (assoc job :max-retries 0))]
+          (t/is (= "failed" status))
+          (t/is (= 1 (jobs/fail th/*system* (:id job)
+                                (select-keys (ex-data error) [:type :code :hint])))))
+        (t/is (= "failed" (:status (jobs/get-job th/*system* (:id job)))))
+        (th/db-update! :file-data {:data data} {:file-id id :id id})
+        (t/is (= {:scheduled 0} (reconcile)))
+        (t/is (not (marked? id orphan)))
+        (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+          (t/is (= {:scheduled 1} (reconcile)))
+          (let [job (finish-queued-job (get-pending-fragment-gc))]
+            (t/is (= :complete (get-in job [:result :status])))
+            (t/is (= 1 (get-in job [:result :marked])))))
+        (t/is (marked? id orphan))
+        (t/is (nil? (get-pending id)))))))
+
+(t/deftest reconciliation-keeps-a-save-job-deadline
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          deadline (ct/in-future "6h")
+          job-id   (jobs/submit th/*system* {::jobs/name :file-fragments-gc
+                                             ::jobs/params {:file-id id}
+                                             ::jobs/label (str id)
+                                             ::jobs/debounce true
+                                             ::jobs/delay (ct/duration "6h")})
+          original (:scheduled-at (jobs/get-job th/*system* job-id))]
+      (register-pending id)
+      (t/is (= {:scheduled 0} (reconcile)))
+      (t/is (= [job-id] (mapv :id (get-jobs "file-fragments-gc"))))
+      (t/is (= original (:scheduled-at (jobs/get-job th/*system* job-id))))
+      (t/is (ct/is-before? (:next-attempt-at (get-pending id)) deadline)))))
+
+(t/deftest reconciliation-does-not-pile-up-behind-a-live-job
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)]
+      (register-pending id)
+      (t/is (= {:scheduled 1} (reconcile)))
+      (let [{job-id :id :keys [scheduled-at]} (get-pending-fragment-gc)]
+        (th/db-update! :job {:status "scheduled"} {:id job-id})
+        (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+          (t/is (= {:scheduled 0} (reconcile))))
+        (jobs/claim th/*system* job-id scheduled-at)
+        (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+          (t/is (= {:scheduled 0} (reconcile))))
+        (t/is (= [job-id] (mapv :id (get-jobs "file-fragments-gc"))))))))
+
+(t/deftest pending-work-survives-an-abort-even-after-the-handler-returns
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)]
+      (register-pending id)
+      (t/is (= {:scheduled 1} (reconcile)))
+      (let [{job-id :id :as job} (get-pending-fragment-gc)
+            {:keys [status result]} (execute-queued-job job)]
+        (t/is (= "completed" status))
+        (t/is (= :complete (:status result)))
+        (abort-on-expired-lease job-id)
+        (t/is (zero? (jobs/complete th/*system* :job-id job-id :result result)))
+        (t/is (some? (get-pending id)))
+        (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+          (t/is (= {:scheduled 1} (reconcile)))
+          (finish-queued-job (get-pending-fragment-gc)))
+        (t/is (nil? (get-pending id)))))))
+
+(t/deftest reconciliation-rolls-back-the-deadline-together-with-the-job
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          submit jobs/submit]
+      (register-pending id)
+      (let [before (get-pending id)]
+        (with-redefs [jobs/submit (fn [cfg opts]
+                                    (submit cfg opts)
+                                    (throw (ex-info "could not finish scheduling" {})))]
+          (t/is (thrown-with-msg? Exception #"could not finish scheduling"
+                                  (th/run-task! :reconcile-file-fragments-gc))))
+        (t/is (= before (get-pending id)))
+        (t/is (empty? (get-jobs "file-fragments-gc")))
+        (t/is (= {:scheduled 1} (reconcile)))))))
+
+(t/deftest reconcile-only-a-bounded-batch-of-due-pending-files
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)
+            ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T12:00:00Z"))]
+    (let [{older :id} (fixture-file)
+          {due :id}   (fixture-file 2)
+          {later :id} (fixture-file 3)]
+      (binding [ct/*clock* (ct/fixed-clock (ct/in-past "1m"))]
+        (register-pending older))
+      (register-pending due)
+      (binding [ct/*clock* (ct/fixed-clock (ct/in-future "1m"))]
+        (register-pending later))
+      (with-redefs [pending/batch-size 1]
+        (t/is (= {:scheduled 1} (reconcile)))
+        (t/is (= (str older) (:label (get-pending-fragment-gc))))
+        (t/is (= {:scheduled 1} (reconcile)))
+        (t/is (= #{(str older) (str due)} (into #{} (map :label) (get-jobs "file-fragments-gc"))))
+        (t/is (= {:scheduled 0} (reconcile)))))))
+
+(t/deftest reconciliation-and-marking-leave-pending-work-alone-with-pointer-maps-disabled
+  (binding [cf/flags (-> cf/flags
+                         (disj :feature-fdata-pointer-map)
+                         (conj :file-fragments-gc-reconciliation))]
+    (let [{:keys [id]} (fixture-file)
+          orphan (fragment id)]
+      (register-pending id)
+      (let [before (get-pending id)]
+        (t/is (= {:scheduled 0} (reconcile)))
+        (t/is (empty? (get-jobs "file-fragments-gc")))
+        (t/is (= {:status :disabled :file-id id :marked 0} (run-gc id)))
+        (t/is (= before (get-pending id)))
+        (t/is (not (marked? id orphan)))))))
+
+(t/deftest pending-work-cascades-with-the-file-and-cannot-be-registered-again
+  (let [{:keys [id]} (fixture-file)]
+    (register-pending id)
+    (t/is (some? (get-pending id)))
+    (th/db-update! :file {:deleted-at (ct/in-past "1h") :deletion-state "trashed"} {:id id})
+    (th/run-task! :objects-gc {:skip-delay true})
+    (t/is (nil? (th/db-get :file {:id id} {::db/remove-deleted false})))
+    (t/is (nil? (get-pending id)))
+    (register-pending id)
+    (t/is (nil? (get-pending id)))))
+
+(t/deftest a-full-candidate-lot-does-not-confirm-even-if-it-marks-fewer-rows
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          orphan (fragment id)
+          mark   (deref #'gc/mark-lot)]
+      (fragment id)
+      (register-pending id)
+      (reconcile)
+      (with-redefs [gc/max-fragment-candidates-per-run 2
+                    gc/mark-lot (fn [cfg lot]
+                                  (th/db-update! :file-data {:deleted-at (ct/now)}
+                                                 {:file-id id :id orphan})
+                                  (mark cfg lot))]
+        (t/is (= {:status :complete :file-id id :marked 1}
+                 (:result (finish-queued-job (get-pending-fragment-gc))))))
+      (t/is (some? (get-pending id)))
+      (t/is (empty? (th/db-query :job {:name "file-fragments-gc" :status "new"})))
+      (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+        (t/is (= {:scheduled 1} (reconcile)))
+        (finish-queued-job (get-pending-fragment-gc)))
+      (t/is (nil? (get-pending id))))))
+
+(t/deftest a-signal-committed-while-reading-roots-survives-the-old-pass
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          orphan    (fragment id)
+          read-main (deref #'gc/get-main-fragment-ids)
+          entered   (promise)
+          proceed   (promise)]
+      (register-pending id)
+      (reconcile)
+      (let [initial (get-pending id)
+            job     (get-pending-fragment-gc)]
+        (with-redefs [gc/get-main-fragment-ids (fn [cfg main]
+                                                 (deliver entered true)
+                                                 (when-not (deref proceed 10000 nil)
+                                                   (throw (ex-info "test did not release GC" {})))
+                                                 (read-main cfg main))]
+          (let [pass (future (finish-queued-job job))]
+            (try
+              (t/is (true? (deref entered 10000 nil)))
+              (register-pending id)
+              (finally (deliver proceed true)))
+            (t/is (= (:generation initial)
+                     (get-in (deref pass 10000 nil) [:result :pending-generation])))))
+        (let [pending (get-pending id)]
+          (t/is (marked? id orphan))
+          (t/is (some? pending))
+          (t/is (not= (:generation initial) (:generation pending)))
+          (t/is (= (:next-attempt-at initial) (:next-attempt-at pending))))))))
+
+(t/deftest a-late-completion-cannot-clear-work-registered-after-confirmation
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          ready   (promise)
+          proceed (promise)]
+      (register-pending id)
+      (reconcile)
+      (let [job        (get-pending-fragment-gc)
+            generation (:generation (get-pending id))
+            late       (future
+                         (let [{:keys [result]} (execute-queued-job job)]
+                           (deliver ready result)
+                           (when-not (deref proceed 10000 nil)
+                             (throw (ex-info "test did not release completion" {})))
+                           (jobs/complete th/*system* :job-id (:id job) :result result)))]
+        (try
+          (t/is (= generation (:pending-generation (deref ready 10000 nil))))
+          (let [job-id (jobs/submit th/*system* {::jobs/name :file-fragments-gc
+                                                 ::jobs/params {:file-id id}})]
+            (finish-queued-job (th/db-get :job {:id job-id})))
+          (t/is (nil? (get-pending id)))
+          (register-pending id)
+          (t/is (not= generation (:generation (get-pending id))))
+          (finally (deliver proceed true)))
+        (t/is (= 1 (deref late 10000 nil)))
+        (t/is (some? (get-pending id)))))))
+
+(t/deftest a-busy-file-keeps-its-pending-check
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          orphan (fragment id)]
+      (register-pending id)
+      (reconcile)
+      (let [job (get-pending-fragment-gc)]
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (db/exec-one! cfg ["SELECT id FROM file WHERE id = ? FOR UPDATE" id])
+                      (t/is (= {:status :busy :file-id id :marked 0}
+                               (:result (finish-queued-job job)))))))
+      (t/is (some? (get-pending id)))
+      (t/is (not (marked? id orphan)))
+      (t/is (empty? (th/db-query :job {:name "file-fragments-gc" :status "new"}))))))
+
+(t/deftest a-recent-file-defers-its-pending-check-until-it-is-inactive
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          orphan   (fragment id)
+          modified (ct/truncate (ct/now) :millisecond)
+          deadline (ct/plus modified (cf/get-file-clean-delay))]
+      (th/db-update! :file {:modified-at modified} {:id id})
+      (register-pending id)
+      (reconcile)
+      (t/is (= {:status :recent :file-id id :marked 0}
+               (:result (finish-queued-job (get-pending-fragment-gc)))))
+      (t/is (= deadline (:next-attempt-at (get-pending id))))
+      (t/is (not (marked? id orphan)))
+      (t/is (empty? (th/db-query :job {:name "file-fragments-gc" :status "new"}))))))
+
+(t/deftest pending-work-survives-missing-history-coverage-until-indexing-finishes
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id] :as file} (fixture-file)
+          orphan      (fragment id)
+          history-ref (fragment id)
+          snapshot-id (uuid/next)]
+      (db/tx-run! th/*system* insert-snapshot file snapshot-id history-ref)
+      (register-pending id)
+      (reconcile)
+      (t/is (= {:status :waiting-for-index :file-id id :marked 0}
+               (:result (finish-queued-job (get-pending-fragment-gc)))))
+      (t/is (not (marked? id orphan)))
+      (t/is (empty? (th/db-query :job {:name "file-fragments-gc" :status "new"})))
+      (finish-queued-job (first (get-jobs "index-file-change-refs-scheduler")))
+      (finish-queued-job (first (get-jobs "index-file-change-refs")))
+      (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+        (t/is (= {:scheduled 1} (reconcile)))
+        (finish-queued-job (get-pending-fragment-gc)))
+      (t/is (marked? id orphan))
+      (t/is (not (marked? id history-ref)))
+      (t/is (nil? (get-pending id))))))
+
+(t/deftest a-save-job-still-reschedules-with-a-pending-check-when-reconciliation-is-off
+  (binding [cf/flags (-> cf/flags
+                         (disj :file-fragments-gc-reconciliation)
+                         (conj :feature-fdata-pointer-map))
+            ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T12:00:00Z"))]
+    (let [{:keys [id] :as file} (fixture-file)
+          snapshot-id (uuid/next)
+          orphan      (fragment id)
+          job-id      (jobs/submit th/*system* {::jobs/name :file-fragments-gc
+                                                ::jobs/params {:file-id id}
+                                                ::jobs/label (str id)
+                                                ::jobs/debounce true})]
+      (db/tx-run! th/*system* insert-snapshot file snapshot-id (fragment id))
+      (register-pending id)
+      (t/is (= {:scheduled 0} (reconcile)))
+      (t/is (= {:status :waiting-for-index :file-id id :marked 0}
+               (:result (finish-queued-job (th/db-get :job {:id job-id})))))
+      (t/is (some? (get-pending id)))
+      (when-let [next (get-pending-fragment-gc)]
+        (t/is (= (ct/in-future "1m") (:scheduled-at next)))
+        (finish-queued-job (first (get-jobs "index-file-change-refs-scheduler")))
+        (finish-queued-job (first (get-jobs "index-file-change-refs")))
+        (binding [ct/*clock* (ct/fixed-clock (:scheduled-at next))]
+          (t/is (= :complete (get-in (finish-queued-job next) [:result :status])))))
+      (t/is (marked? id orphan))
+      (t/is (nil? (get-pending id))))))
+
+(t/deftest a-file-in-trash-keeps-its-pending-check-after-a-gone-result
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (let [{:keys [id]} (fixture-file)
+          orphan (fragment id)]
+      (register-pending id)
+      (th/db-update! :file {:deleted-at (ct/in-future "1h") :deletion-state "trashed"} {:id id})
+      (reconcile)
+      (t/is (= {:status :gone :file-id id :marked 0}
+               (:result (finish-queued-job (get-pending-fragment-gc)))))
+      (t/is (not (marked? id orphan)))
+      (t/is (= {:scheduled 0} (reconcile)))
+      (th/db-update! :file {:deleted-at nil :deletion-state nil} {:id id})
+      (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+        (t/is (= {:scheduled 1} (reconcile)))
+        (finish-queued-job (get-pending-fragment-gc)))
+      (t/is (marked? id orphan))
+      (t/is (nil? (get-pending id))))))
 
 (t/deftest fragment-gc-result-is-validated-and-decoded
   (let [{file-id :id} (fixture-file)

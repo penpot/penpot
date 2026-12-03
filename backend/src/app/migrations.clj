@@ -550,7 +550,10 @@
     :fn (mg/resource "app/migrations/sql/0160-add-file-change-refs.sql")}
 
    {:name "0161-add-file-deletion-state"
-    :fn (mg/resource "app/migrations/sql/0161-add-file-deletion-state.sql")}])
+    :fn (mg/resource "app/migrations/sql/0161-add-file-deletion-state.sql")}
+
+   {:name "0162-add-file-fragment-gc-pending"
+    :fn (mg/resource "app/migrations/sql/0162-add-file-fragment-gc-pending.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

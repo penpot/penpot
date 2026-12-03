@@ -82,6 +82,17 @@
              (into [] (comp (map :job) (filter names)) (main/worker-cron-entries))))
     (t/is (= #{:storage-gc-pending} (into #{} (filter names) (keys jobs))))))
 
+(t/deftest fragment-gc-reconciler-cron-requires-pointer-maps-and-rollout-opt-in
+  (let [job   :reconcile-file-fragments-gc
+        flags (disj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+    (t/is (contains? (::jobs/defs main/system-config) job))
+    (binding [cf/flags (conj flags :file-fragments-gc-reconciliation)]
+      (t/is (not-any? #(= job (:job %)) (main/worker-cron-entries))))
+    (binding [cf/flags (conj flags :feature-fdata-pointer-map)]
+      (t/is (not-any? #(= job (:job %)) (main/worker-cron-entries))))
+    (binding [cf/flags (conj flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]
+      (t/is (= 1 (count (filter #(= job (:job %)) (main/worker-cron-entries))))))))
+
 (t/deftest the-binfile-runner-is-wired
   (let [cfg (get main/worker-config [:app.main/binfile ::wrk/runner])]
 

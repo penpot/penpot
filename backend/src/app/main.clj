@@ -51,6 +51,7 @@
    [app.storage.gc-touched :as-alias sto.gc-touched]
    [app.storage.s3 :as-alias sto.s3]
    [app.system :as sys]
+   [app.tasks.reconcile-file-fragments-gc :as fragments-reconcile]
    [app.util.cron]
    [app.worker :as-alias wrk]
    [app.worker.executor]
@@ -660,6 +661,7 @@
     :process-webhook-event (ig/ref ::webhooks/process-webhook-event-job-def)
     :file-gc               (ig/ref :app.tasks.file-gc/job-def)
     :file-fragments-gc     (ig/ref :app.tasks.file-fragments-gc/job-def)
+    :reconcile-file-fragments-gc (ig/ref ::fragments-reconcile/job-def)
     :index-file-change-refs (ig/ref :app.tasks.index-file-change-refs/job-def)
     :index-file-change-refs-scheduler (ig/ref :app.tasks.index-file-change-refs-scheduler/job-def)
     :offload-file-data     (ig/ref :app.tasks.offload-file-data/job-def)
@@ -769,6 +771,10 @@
    :app.tasks.file-fragments-gc/job-def
    {::db/pool     (ig/ref ::db/pool)
     ::sto/storage (ig/ref ::sto/storage)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   ::fragments-reconcile/job-def
+   {::db/pool     (ig/ref ::db/pool)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
    :app.tasks.index-file-change-refs/job-def
@@ -901,6 +907,10 @@
 
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}
+
+         (when (fragments-reconcile/enabled?)
+           {:cron #penpot/cron "0 * * * * ?"
+            :job :reconcile-file-fragments-gc})
 
          (when (contains? cf/flags :audit-log-gc)
            {:cron #penpot/cron "45 */5 * * * ?" ;; every 5m

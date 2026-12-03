@@ -1034,7 +1034,11 @@ When upgrading from a version that does not coordinate file data writes with `st
 
 #### Fragment cleanup
 
-If `file-fragments-gc` finds file history that has not been indexed, it marks no fragments and completes with `waiting-for-index`. It requests indexing and schedules another pass in one minute unless a pass is already queued in `new` state. That pass keeps its scheduled time. Waiting does not use the worker's retry budget; actual failures still do.
+If `file-fragments-gc` finds file history that has not been indexed, it marks no fragments and completes with `waiting-for-index`. It requests indexing. If the file has no durable pending check or reconciliation is disabled, it also schedules another pass in one minute unless a pass is already queued in `new` state. That pass keeps its scheduled time. Waiting does not use the worker's retry budget; actual failures still do.
+
+For files with a durable pending check, `reconcile-file-fragments-gc` scans due checks once a minute in bounded batches. It waits at least five minutes between scheduling attempts for the same check and honors the file's inactivity deadline. It leaves existing save jobs in `new` state at their scheduled time and does not queue another recovery job while one is active. A pending check survives failed or aborted jobs, incomplete coverage, and recoverable trash. Only a successful pass that did not hit the candidate limit can clear the check it read. Permanent file deletion removes it. There is no global backfill, and installing the reconciler does not create pending checks for past changes.
+
+Apply database migration `0162` before starting updated workers. To schedule the reconciler, add `enable-file-fragments-gc-reconciliation` to `PENPOT_FLAGS` on workers for the tenant's `cron` and `default` queues after all `cron` runners recognize the new job. An older runner fails it with `no-job-definition`. Enable producers of pending checks only after the `default` runners support the generation in the fragment cleanup result and can confirm it. Removing the reconciliation flag stops recovery without dropping pending checks or changing the normal follow-ups from saves. Disabling `feature-fdata-pointer-map` also stops marking.
 
 During a mixed-version rollout, older workers still consume retries when they find missing history coverage. Older result validators do not accept `waiting-for-index`. A history row without a `kind` (for example, from an older writer) can keep cleanup waiting: rescheduling does not repair the index or bypass the coverage check.
 

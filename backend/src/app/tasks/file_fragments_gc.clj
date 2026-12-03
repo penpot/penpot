@@ -19,6 +19,7 @@
    [app.jobs :as jobs]
    [app.metrics :as mtx]
    [app.storage :as sto]
+   [app.tasks.reconcile-file-fragments-gc :as pending]
    [integrant.core :as ig]))
 
 (def ^:private max-fragments-per-marking-transaction 100)
@@ -119,12 +120,8 @@
            :data
            (fdata/get-used-pointer-ids)))
 
-(defn- prepare-lot
+(defn- prepare-file
   [{:keys [::db/conn] :as cfg} file-id]
-  ;; A fresh view per query could include a new snapshot ID
-  ;; in history-ids even though the coverage check missed it.
-  (db/set-tx-isolation cfg :repeatable-read)
-
   (if-let [file (get-live-file-gc-state cfg file-id)]
     (let [deadline (get-deadline file)]
       (cond
@@ -169,8 +166,17 @@
                     :hint "live file has no live main row in file_data"
                     :file-id file-id))))
 
-    ;; The file is missing or deleted; no follow-up is needed.
+    ;; An absent file is final, but a file in trash can still return.
     {:status :gone :file-id file-id :marked 0}))
+
+(defn- prepare-lot
+  [cfg file-id]
+  ;; A fresh view per query could include a new history ID missed by
+  ;; the coverage check, or a pending signal whose roots we did not read.
+  (db/set-tx-isolation cfg :repeatable-read)
+  (let [generation (pending/get-generation cfg file-id)]
+    (cond-> (prepare-file cfg file-id)
+      (some? generation) (assoc :pending-generation generation))))
 
 (defn- file-row-version-changed?
   [file {:keys [file-version]}]
@@ -248,10 +254,13 @@
 
 (defn execute-gc
   [cfg file-id]
-  (let [lot (-> (db/own-transaction cfg)
-                (assoc ::db/read-only true)
-                (db/tx-run! prepare-lot file-id))]
-    (loop [{:keys [status] :as result} lot]
+  (let [{:keys [pending-generation] :as lot}
+        (-> (db/own-transaction cfg)
+            (assoc ::db/read-only true)
+            (db/tx-run! prepare-lot file-id))
+
+        reconciled? (and (some? pending-generation) (pending/enabled?))]
+    (loop [{:keys [status] :as result} (dissoc lot :pending-generation)]
       (cond
         (= :prepared status)
         (recur (mark-prepared cfg result))
@@ -262,28 +271,36 @@
                             ::jobs/params {:file-id file-id}
                             ::jobs/label (str file-id)
                             ::jobs/dedupe true})
-          (schedule cfg file-id index-wait-delay)
+          (when-not reconciled?
+            (schedule cfg file-id index-wait-delay))
           result)
 
         (= :recent status)
         (let [now   (ct/now)
               until (:deadline result)]
-          (schedule cfg file-id
-                    (if (ct/is-after? until now)
-                      (ct/diff now until)
-                      0))
+          (when pending-generation
+            (pending/defer cfg file-id pending-generation until))
+          (when-not reconciled?
+            (schedule cfg file-id
+                      (if (ct/is-after? until now)
+                        (ct/diff now until)
+                        0)))
           (dissoc result :deadline))
 
         (contains? #{:stale :busy} status)
         (do
-          (schedule cfg file-id busy-or-stale-retry-delay)
+          (when-not reconciled?
+            (schedule cfg file-id busy-or-stale-retry-delay))
           result)
 
         (= :complete status)
-        (do
-          (when (fragment-candidate-limit-reached? lot)
-            (schedule cfg file-id 0))
-          result)
+        (if (fragment-candidate-limit-reached? lot)
+          (do
+            (when-not reconciled?
+              (schedule cfg file-id 0))
+            result)
+          (cond-> result
+            (some? pending-generation) (assoc :pending-generation pending-generation)))
 
         (= :gone status)
         result
@@ -303,7 +320,14 @@
   [:map {:closed true}
    [:status [::sm/one-of #{:complete :recent :stale :busy :gone :disabled :waiting-for-index}]]
    [:file-id ::sm/uuid]
-   [:marked [:int {:min 0}]]])
+   [:marked [:int {:min 0}]]
+   [:pending-generation {:optional true} [:int {:min 1}]]])
+
+(defn- confirm-on-completion
+  [cfg {:keys [status result]}]
+  (when (and (= "completed" status) (= :complete (:status result)))
+    (when-let [generation (:pending-generation result)]
+      (pending/confirm cfg (:file-id result) generation))))
 
 (defmethod ig/assert-key ::job-def
   [_ cfg]
@@ -322,4 +346,5 @@
                             {:status :disabled :file-id file-id :marked 0}))
    ::jobs/decoder       (sm/decoder schema:params sm/json-transformer)
    ::jobs/validator     (sm/validator schema:params)
-   ::jobs/result-schema schema:result})
+   ::jobs/result-schema schema:result
+   ::jobs/on-terminal   confirm-on-completion})
