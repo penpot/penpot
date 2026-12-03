@@ -50,8 +50,6 @@ on:
         required: true
       PREVIEW_REGISTRY_PASSWORD:
         required: false
-      PREVIEW_REGISTRY_URL:
-        required: false
       PREVIEW_REGISTRY_USERNAME:
         required: false
       PUB_DOCKER_PASSWORD:
@@ -64,9 +62,9 @@ on:
       build_key:
         description: 'Tag the images were published under'
         value: ${{ jobs.build-docker.outputs.build_key }}
-      admin_console_image:
-        description: 'Exact reference of the admin-console image'
-        value: ${{ jobs.build-docker-admin-console.outputs.image }}
+      admin_console_build_key:
+        description: 'Tag the admin-console image was published under'
+        value: ${{ jobs.build-docker-admin-console.outputs.build_key }}
 
 concurrency:
   group: preview-build-${{ inputs.gh_ref }}
@@ -106,7 +104,6 @@ jobs:
       DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
       MATTERMOST_WEBHOOK: ${{ secrets.MATTERMOST_WEBHOOK }}
       PREVIEW_REGISTRY_PASSWORD: ${{ secrets.PREVIEW_REGISTRY_PASSWORD }}
-      PREVIEW_REGISTRY_URL: ${{ secrets.PREVIEW_REGISTRY_URL }}
       PREVIEW_REGISTRY_USERNAME: ${{ secrets.PREVIEW_REGISTRY_USERNAME }}
       PUB_DOCKER_PASSWORD: ${{ secrets.PUB_DOCKER_PASSWORD }}
       PUB_DOCKER_USERNAME: ${{ secrets.PUB_DOCKER_USERNAME }}
@@ -136,7 +133,6 @@ jobs:
     secrets:
       DOCKER_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
       ORG_WORKFLOW_TOKEN: ${{ secrets.ORG_WORKFLOW_TOKEN }}
-      PREVIEW_REGISTRY_URL: ${{ secrets.PREVIEW_REGISTRY_URL }}
     with:
       gh_ref: ${{ inputs.nitrate_ref || inputs.gh_ref }}
       force: ${{ inputs.force }}

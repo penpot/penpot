@@ -80,7 +80,6 @@ jobs:
       MATTERMOST_WEBHOOK: ${{ secrets.MATTERMOST_WEBHOOK }}
       ORG_WORKFLOW_TOKEN: ${{ secrets.ORG_WORKFLOW_TOKEN }}
       PREVIEW_REGISTRY_PASSWORD: ${{ secrets.PREVIEW_REGISTRY_PASSWORD }}
-      PREVIEW_REGISTRY_URL: ${{ secrets.PREVIEW_REGISTRY_URL }}
       PREVIEW_REGISTRY_USERNAME: ${{ secrets.PREVIEW_REGISTRY_USERNAME }}
       PUB_DOCKER_PASSWORD: ${{ secrets.PUB_DOCKER_PASSWORD }}
       PUB_DOCKER_USERNAME: ${{ secrets.PUB_DOCKER_USERNAME }}
@@ -103,7 +102,7 @@ jobs:
           NAME: ${{ needs.resolve.outputs.name }}
           PUBLIC_URI: ${{ needs.resolve.outputs.url }}
           BUILD_KEY: ${{ needs.build.outputs.build_key }}
-          ADMIN_CONSOLE_IMAGE: ${{ needs.build.outputs.admin_console_image }}
+          ADMIN_CONSOLE_BUILD_KEY: ${{ needs.build.outputs.admin_console_build_key }}
           GH_REF: ${{ inputs.gh_ref }}
           ACTOR: ${{ github.actor }}
           STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
@@ -112,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for v in NAME PUBLIC_URI BUILD_KEY ADMIN_CONSOLE_IMAGE \
+          for v in NAME PUBLIC_URI BUILD_KEY ADMIN_CONSOLE_BUILD_KEY \
                    STATE_REPO STATE_USERNAME STATE_TOKEN; do
             if [ -z "${!v}" ]; then
               echo "::error::$v is empty"
@@ -162,7 +161,7 @@ jobs:
           export PREVIEW_HOST="${PUBLIC_URI#https://}"
           export PREVIEW_SECRET_KEY
           export PENPOT_IMAGE_TAG="$BUILD_KEY"
-          export ADMIN_CONSOLE_IMAGE_TAG="${ADMIN_CONSOLE_IMAGE##*:}"
+          export ADMIN_CONSOLE_IMAGE_TAG="$ADMIN_CONSOLE_BUILD_KEY"
 
           # The template decides which variables exist. Reading them back out
           # of it means a variable added there cannot be silently substituted
