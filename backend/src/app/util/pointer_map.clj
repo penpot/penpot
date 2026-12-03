@@ -40,8 +40,8 @@
 
   - *tracked*: when you instantiate an object or modify it, it is updated
     on the atom (holding a hashmap) binded to this var; if no binding is
-    available, no tracking is performed. Tracking is needed for finally
-    persist to external storage all modified objects.
+    available, no tracking is performed. The tracker can contain pointers
+    discarded by later edits; it does not determine what gets persisted.
 
   - *metadata*: extra metadata attached to every pointer created while
     it is binded; it is how the current file id reaches `wrap`."

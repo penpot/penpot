@@ -31,17 +31,18 @@
 (t/use-fixtures :each th/database-reset)
 
 (defn- update-file!
-  [& {:keys [profile-id file-id changes revn features]
+  [& {:keys [profile-id file-id changes changes-with-metadata revn features]
       :or {revn 0
            features cfeat/supported-features}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features features
-                :changes changes}
+  (let [params (cond-> {::th/type :update-file
+                        ::rpc/profile-id profile-id
+                        :id file-id
+                        :session-id (uuid/random)
+                        :revn revn
+                        :vern 0
+                        :features features}
+                 changes (assoc :changes changes)
+                 changes-with-metadata (assoc :changes-with-metadata changes-with-metadata))
         out    (th/command! params)]
     (t/is (nil? (:error out)))
     (:result out)))
@@ -717,6 +718,71 @@
           live (live-fragment-ids file-id)]
       (t/is (pos? (count used)))
       (t/is (every? live used)))))
+
+(defn- check-save-fragment-delta
+  [{:keys [snapshot partial]}]
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        file-id     (:id file)
+        untouched   (first (get-in file [:data :pages]))
+        removed     (uuid/next)
+        edited      (uuid/next)
+        kept-shape  (uuid/next)
+        changes     [(first (add-rect-change removed (uuid/next)))
+                     {:type :del-page :id removed}
+                     (first (add-rect-change edited kept-shape))]
+        rejected-id (uuid/next)]
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :changes [{:type :add-page :name "Removed" :id removed}
+                            {:type :add-page :name "Edited" :id edited}])
+    (let [before       (into #{} (map :id) (fragment-rows file-id))
+          main-before  (:data (bfc/get-file th/*system* file-id :migrate? false))
+          refs-before  (fdata/get-used-pointer-ids main-before)
+          args         {:profile-id (:id profile) :file-id file-id :revn 1}
+          result       (with-redefs [cf/flags (cond-> (disj cf/flags :auto-file-snapshot)
+                                                snapshot (conj :auto-file-snapshot))]
+                         (if partial
+                           (update-file!
+                            (assoc args :changes-with-metadata
+                                   [{:commit-id (uuid/next) :changes changes}
+                                    {:commit-id rejected-id
+                                     :changes [(first (add-rect-change untouched (uuid/next)))
+                                               ;; :add-page does not accept both forms at once.
+                                               {:type :add-page :id (uuid/next) :name "Invalid"
+                                                :page {:id (uuid/next) :name "Invalid" :objects {}}}]}]))
+                           (update-file! (assoc args :changes changes))))
+          main-after   (:data (bfc/get-file th/*system* file-id :migrate? false))
+          snapshot-ids (mapv :id (snapshots-by-revn file-id 1))
+          snap-refs    (into #{}
+                             (mapcat (fn [id]
+                                       (->> (fsnap/get-snapshot th/*system* file-id id)
+                                            :data
+                                            fdata/get-used-pointer-ids)))
+                             snapshot-ids)
+          refs         (into (fdata/get-used-pointer-ids main-after) snap-refs)
+          after        (into #{} (map :id) (fragment-rows file-id))
+          kept-id      (pmap/get-id (get-in main-after [:pages-index edited]))]
+      (t/is (= (when partial [rejected-id]) (get-in result [:rejected :commit-ids])))
+      (t/is (= #{untouched edited} (set (keys (:pages-index main-after)))))
+      (t/is (= (pmap/get-id (get-in main-before [:pages-index untouched]))
+               (pmap/get-id (get-in main-after [:pages-index untouched]))))
+      (t/is (not (contains? before kept-id)))
+      (t/is (contains? (fragment-objects file-id kept-id) kept-shape))
+      (t/is (= (if snapshot 1 0) (count snapshot-ids)))
+      (t/is (= (if snapshot refs-before #{}) snap-refs))
+      (t/is (= (set/difference refs before) (set/difference after before))
+            "Every new row must be referenced by the published file or snapshot"))))
+
+(t/deftest save-skips-discarded-fragments-without-auto-snapshot
+  (check-save-fragment-delta {:snapshot false}))
+
+(t/deftest save-skips-discarded-fragments-with-auto-snapshot
+  (check-save-fragment-delta {:snapshot true}))
+
+(t/deftest partial-save-skips-discarded-fragments-from-the-accepted-prefix
+  (check-save-fragment-delta {:snapshot true :partial true}))
 
 (t/deftest save-keeps-untouched-page-fragments
   ;; A save must not rewrite the fragments of pages it does not touch,

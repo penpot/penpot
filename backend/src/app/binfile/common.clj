@@ -852,11 +852,9 @@
 
 (defn- encode-file
   [cfg {:keys [id features] :as file}]
-  ;; One tracked set for both steps. Wrapping objects can produce a pointer
-  ;; (a loaded page whose fragment holds plain objects, i.e. a fragment
-  ;; written before the feature was enabled) and it must be persisted in the
-  ;; same pass that wraps the pages, not rely on `enable-pointer-map`
-  ;; tracking it afterwards.
+  ;; Keep the tracking scope around normalization, but persist from its
+  ;; result. Wrapping objects can replace a loaded page's pointer before
+  ;; pointer-map wraps entries, and the tracker can still hold discarded edits.
   (binding [pmap/*tracked* (pmap/create-tracked :inherit true)]
     (let [file (if (and (contains? features "fdata/objects-map")
                         (:data file))
@@ -870,7 +868,7 @@
 
       (when (and (contains? features "fdata/pointer-map")
                  (:data file))
-        (fdata/persist-pointers! cfg id))
+        (fdata/persist-pointers! cfg id (:data file)))
 
       (-> file
           (d/update-when :features into-array)

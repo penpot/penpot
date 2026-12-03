@@ -330,21 +330,6 @@
           (get :data)
           (blob/decode)))))
 
-(defn persist-pointers!
-  "Persist all currently tracked pointer objects"
-  [cfg file-id]
-  (doseq [[id item] @pmap/*tracked*]
-    (when (pmap/modified? item)
-      (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
-      (let [content (-> item deref blob/encode)]
-        ;; A modified pointer has a fresh id, so the fragment row is always a
-        ;; new insert: there is no previous storage object to touch.
-        (upsert! cfg {:id id
-                      :file-id file-id
-                      :type "fragment"
-                      :storage-object-id nil
-                      :data content})))))
-
 (defmacro with-pointers
   "Bind the fragment loader around `body`. All pointer derefs must happen
   inside the body; a pointer derefed outside of it raises because there is
@@ -357,8 +342,8 @@
 (defmacro with-tracked
   "Bind a fresh tracked set around `body`, without a fragment loader.
   For write paths that create pointers before any file exists to load
-  from (e.g. file creation): wrapping tracks new pointers for
-  persistence, while any deref still fails loudly."
+  from (e.g. file creation): wrapping tracks new pointers, while a
+  deref that needs the loader still fails loudly."
   [& body]
   `(binding [pmap/*tracked* (pmap/create-tracked)]
      ~@body))
@@ -400,9 +385,34 @@
   [cfg {:keys [data] :as file}]
   (assoc file :data (with-pointers cfg (process-pointers data deref))))
 
-(defn- used-pointers
+(defn- get-pointer-entries
+  "Return [path pointer] pairs from the payload without loading pointers
+  or collapsing distinct occurrences of the same fragment id."
   [data]
-  (filter pmap/pointer-map? (concat (vals data) (vals (:pages-index data)))))
+  (concat (keep (fn [[attr value]]
+                  (when (pmap/pointer-map? value)
+                    [[attr] value]))
+                data)
+          (keep (fn [[page-id value]]
+                  (when (pmap/pointer-map? value)
+                    [[:pages-index page-id] value]))
+                (:pages-index data))))
+
+(defn persist-pointers!
+  "Persist modified pointers from the final file data, not the edit tracker."
+  [cfg file-id data]
+  (doseq [[_ pointer] (get-pointer-entries data)]
+    (when (pmap/modified? pointer)
+      (let [id      (pmap/get-id pointer)
+            content (-> pointer deref blob/encode)]
+        (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
+        ;; A modified pointer has a fresh id, so the fragment row is always a
+        ;; new insert: there is no previous storage object to touch.
+        (upsert! cfg {:id id
+                      :file-id file-id
+                      :type "fragment"
+                      :storage-object-id nil
+                      :data content})))))
 
 (defn get-used-pointer-ids
   "Given a file data map, return all pointer ids used in the data.
@@ -410,7 +420,7 @@
   unions it over the main file and every unpurged snapshot (see
   `app.tasks.file-gc/clean-fragments!` for the actual liveness rule)."
   [data]
-  (into #{} (map pmap/get-id) (used-pointers data)))
+  (into #{} (map (comp pmap/get-id second)) (get-pointer-entries data)))
 
 (def ^:private sql:lock-fragments
   "SELECT id FROM file_data
@@ -446,7 +456,7 @@
   "Check that the snapshot pointers can be published without replacing them.
   The caller holds the file lock in the restore transaction."
   [{:keys [::db/conn] :as cfg} file-id data]
-  (let [pointers (used-pointers data)]
+  (let [pointers (map second (get-pointer-entries data))]
     (doseq [pointer pointers
             :let [owner (:file-id (meta pointer))]]
       (when (not= file-id owner)
