@@ -1010,9 +1010,11 @@ PENPOT_FLAGS: [...] enable-tiered-file-data-storage
 PENPOT_FILE_DATA_BACKEND: db
 ```
 
-Once enabled, the offload job handles one file per run in a single transaction. It skips locked or deleted files and selects only rows stored in PostgreSQL with no deletion deadline. A system snapshot with a future deadline can still be opened but is not offloaded. If a selected row changes or disappears before offload can attach the upload, the job leaves that row alone and storage GC can reclaim the unused upload.
+Once enabled, the offload job handles one file per run in a single transaction. It skips locked or deleted files and selects only rows stored in PostgreSQL with no deletion deadline. A system snapshot with a future deadline can still be opened but is not offloaded. If a selected row changes or disappears before offload can attach the upload, the job leaves that row alone and storage GC can reclaim the unused upload. If storage GC marks the upload first, offload keeps the PostgreSQL copy.
 
 `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` count only moves that commit (label `type="main|snapshot|fragment"`). `penpot_file_data_offload_timing_ms` measures the run (label `result="ok|skip|error"`). A run can report `ok` even if individual rows lost eligibility or there was nothing to move.
+
+When upgrading from a version that does not coordinate file data writes with `storage-gc-touched`, stop and drain old runs of that job, including manual runs. Keep the job paused until every backend that can write file data to object storage and every worker that can run the job has been updated, and all old writes have finished. Turning off tiered offload alone does not stop direct writes when `PENPOT_FILE_DATA_BACKEND=storage`.
 
 ### Autosave
 

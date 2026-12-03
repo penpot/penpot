@@ -228,7 +228,8 @@
         (raise-fragment-collision file-id id cause)
         (throw cause)))))
 
-(defn- upload-file-data
+(defn upload-file-data
+  "Upload a touched object on the storage pool. Does not attach it."
   [cfg {:keys [id file-id data]}]
   ;; Use the storage pool so a failed row write cannot roll back
   ;; the pending upload record or the touch on a completed object.
@@ -240,8 +241,18 @@
                          :file-id file-id
                          :id id})))
 
+(def ^:private sql:lock-file-data-upload
+  "SELECT id
+     FROM storage_object
+    WHERE id = ? AND status = 'valid' AND deleted_at IS NULL
+      FOR SHARE")
+
+(defn- lock-file-data-upload
+  [cfg storage-id]
+  (db/exec-one! cfg [sql:lock-file-data-upload storage-id]))
+
 (defn- handle-persistence
-  [cfg {:keys [backend] :as params} write-row]
+  [cfg {:keys [backend file-id id] :as params} write-row]
   (let [storage-id
         (case backend
           "storage" (upload-file-data cfg params)
@@ -254,8 +265,16 @@
         row
         (cond-> (assoc params :storage-object-id storage-id)
           (= backend "storage") (assoc :data nil))]
-    {:result (write-row cfg (prepare-database-row row))
-     :storage-object-id storage-id}))
+    (db/tx-run! cfg
+                (fn [cfg]
+                  (when (and storage-id (not (lock-file-data-upload cfg storage-id)))
+                    (ex/raise :type :internal
+                              :code :file-data-upload-unavailable
+                              :hint "uploaded file data object is no longer available"
+                              :file-id file-id
+                              :id id))
+                  {:result (write-row cfg (prepare-database-row row))
+                   :storage-object-id storage-id}))))
 
 (def ^:private sql:move-file-data-to-storage
   "UPDATE file_data
@@ -266,16 +285,15 @@
       AND backend = 'db' AND deleted_at IS NULL AND storage_object_id IS NULL
       AND xmin = ?::xid AND ctid = ?::tid")
 
-(defn move-to-storage
-  "Upload the bytes selected for offload and attach only to that live row
-  version. The caller holds the file lock. A concurrent snapshot deletion
-  does not take that lock, so check the tuple version again at attach.
-  Returns true if attached; otherwise the unused upload stays touched."
-  [cfg {:keys [file-id id row-xid row-tid] :as row}]
-  (let [storage-id (upload-file-data cfg row)
-        result     (db/exec-one! cfg [sql:move-file-data-to-storage
-                                      storage-id file-id id row-xid row-tid])]
-    (pos? (db/get-update-count result))))
+(defn attach-offload
+  "Attach a live upload only to the selected version of an unmarked DB
+  row. The caller holds the file lock and keeps the upload lock through
+  commit. Returns true only if attached."
+  [cfg {:keys [file-id id row-xid row-tid storage-object-id]}]
+  (and (some? (lock-file-data-upload cfg storage-object-id))
+       (pos? (db/get-update-count
+              (db/exec-one! cfg [sql:move-file-data-to-storage
+                                 storage-object-id file-id id row-xid row-tid])))))
 
 (defn touch-storage-object
   "Mark a storage object as touched so the storage GC can reclaim it once
@@ -335,16 +353,15 @@
   `:storage-object-id` of the object this write created, nil for the `db`
   and `legacy-db` backends."
   [cfg params & {:as opts}]
-  (let [params (-> (check-update-params params)
-                   (update :backend default-backend))]
-
-    (some->> (:storage-object-id params)
-             (touch-storage-object cfg))
-
-    (let [write-row (partial upsert-in-database (:storage-object-id params))
-          {:keys [result storage-object-id]} (handle-persistence cfg params write-row)]
-      {:written (pos? (db/get-update-count result))
-       :storage-object-id storage-object-id})))
+  (let [params        (-> (check-update-params params)
+                          (update :backend default-backend))
+        old-object-id (:storage-object-id params)
+        write-row     (fn [cfg row]
+                        (some->> old-object-id (touch-storage-object cfg))
+                        (upsert-in-database old-object-id cfg row))
+        {:keys [result storage-object-id]} (handle-persistence cfg params write-row)]
+    {:written (pos? (db/get-update-count result))
+     :storage-object-id storage-object-id}))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; POINTER-MAP

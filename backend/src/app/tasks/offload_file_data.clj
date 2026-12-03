@@ -32,19 +32,27 @@
   ;; Snapshot deletion can still mark its payload without this lock.
   "SELECT id FROM file WHERE id = ? AND deleted_at IS NULL FOR UPDATE SKIP LOCKED")
 
-(defn- offload-file-data
-  "Report the row type and migrated bytes only when the attach succeeds."
-  [cfg {:keys [id file-id type data] :as row}]
+(defn- upload-row
+  [cfg {:keys [id file-id type data row-xid row-tid] :as row}]
   (jobs/heartbeat cfg)
-  (when (fdata/move-to-storage cfg row)
-    (let [size (alength ^bytes data)]
-      (l/trc :hint "file data row offloaded"
-             :file-id (str file-id)
-             :id (str id)
-             :type type
-             :bytes size)
-      {:type type
-       :size size})))
+  {:id id
+   :file-id file-id
+   :type type
+   :size (alength ^bytes data)
+   :row-xid row-xid
+   :row-tid row-tid
+   :storage-object-id (fdata/upload-file-data cfg row)})
+
+(defn- attach-row
+  [cfg {:keys [id file-id type size] :as row}]
+  (jobs/heartbeat cfg)
+  (when (fdata/attach-offload cfg row)
+    (l/trc :hint "file data row offloaded"
+           :file-id (str file-id)
+           :id (str id)
+           :type type
+           :bytes size)
+    row))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; HANDLER
@@ -57,9 +65,13 @@
   bytes, per-type stats and the skipped flag."
   [{:keys [::db/conn] :as cfg} file-id]
   (if (db/exec-one! conn [sql:lock-file file-id])
-    (let [{:keys [rows bytes by-type]}
+    (let [;; Stage only upload IDs and tuple metadata, not payload bytes.
+          ;; Finish all uploads before holding any storage row locks.
+          uploads (into [] (map (partial upload-row cfg))
+                        (db/plan conn [sql:get-file-data file-id]))
+          {:keys [rows bytes by-type]}
           (transduce
-           (keep (partial offload-file-data cfg))
+           (keep (partial attach-row cfg))
            (completing
             (fn [stats {:keys [type size]}]
               (-> stats
@@ -69,7 +81,7 @@
                              (fn [{r :rows b :bytes :or {r 0 b 0}}]
                                {:rows (inc r) :bytes (+ b size)})))))
            {:rows 0 :bytes 0 :by-type {}}
-           (db/plan conn [sql:get-file-data file-id]))]
+           uploads)]
       (db/after-commit
        (fn []
          (doseq [[type {:keys [rows bytes]}] by-type]

@@ -527,6 +527,43 @@
     (let [row (th/db-exec-one! ["select deleted_at from storage_object where id = ?" (:id object1)])]
       (t/is (ct/is-before-or-equal? (:deleted-at row) (ct/plus now {:seconds 1}))))))
 
+(defn- upload-unattached-file-data
+  [storage]
+  (sto/put-object! storage {::sto/content (sto/content "file data")
+                            ::sto/touch true
+                            :bucket "file-data"
+                            :content-type "application/octet-stream"
+                            :file-id (uuid/next)
+                            :id (uuid/next)}))
+
+(t/deftest touched-gc-rechecks-file-data-touch-after-the-scan
+  (let [storage   (sto/resolve th/*system*)
+        object-id (:id (upload-unattached-file-data storage))
+        threshold (ct/in-future {:minutes 1})
+        retouched (ct/plus threshold {:minutes 1})
+        chunk     (:chunk (gc-touched/get-chunk th/*pool* threshold))]
+    (t/is (= [object-id] (mapv :id chunk)))
+    (binding [ct/*clock* (ct/fixed-clock retouched)]
+      (sto/touch-object! storage object-id))
+    (t/is (= [0 0]
+             (db/tx-run! (assoc th/*system* ::gc-touched/timestamp threshold)
+                         gc-touched/process-chunk chunk)))
+    (t/is (some? (sto/get-object storage object-id)))))
+
+(t/deftest touched-gc-does-not-move-a-file-data-deletion-deadline
+  (let [storage   (sto/resolve th/*system*)
+        object-id (:id (upload-unattached-file-data storage))]
+    (t/is (= 1 (:delete (th/run-task! :storage-gc-touched {:skip-delay true}))))
+    (let [deleted-at (:deleted-at (th/db-get :storage-object {:id object-id}
+                                             {::db/remove-deleted false}))]
+      (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 1}))]
+        (sto/touch-object! storage object-id)
+        (t/is (zero? (:delete (th/run-task! :storage-gc-touched {:skip-delay true})))))
+      (let [row (th/db-get :storage-object {:id object-id} {::db/remove-deleted false})]
+        (t/is (some? deleted-at))
+        (t/is (= deleted-at (:deleted-at row)))
+        (t/is (nil? (:touched-at row)))))))
+
 (t/deftest storage-gc-touched-null-metadata
   ;; A NULL metadata column (predates any normalization) flows through
   ;; the lookup fallback with a warning instead of breaking the GC loop.

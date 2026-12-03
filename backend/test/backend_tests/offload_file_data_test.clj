@@ -22,6 +22,7 @@
    [app.metrics.definition :as-alias mdef]
    [app.rpc :as-alias rpc]
    [app.storage :as sto]
+   [app.storage.gc-touched :as gc-touched]
    [app.storage.tmp :as tmp]
    [app.tasks.offload-file-data :as offload]
    [app.util.blob :as blob]
@@ -549,6 +550,139 @@
               (fn [cfg]
                 (let [file (fdata/realize-pointers cfg (bfc/get-file cfg file-id))]
                   (:data file)))))
+
+(defn- with-upload-boundary
+  [row-id on-upload run]
+  (let [put-object sto/put-object!]
+    (with-redefs [sto/put-object! (fn [storage params]
+                                    (let [object (put-object storage params)]
+                                      (when (= row-id (:id params))
+                                        (on-upload (:id object)))
+                                      object))]
+      (run))))
+
+(defn- mark-unattached-upload
+  [object-id]
+  ;; The upload committed on the storage pool; the file transaction
+  ;; still has no reference. Run GC on a separate connection.
+  (let [storage (sto/resolve th/*system*)]
+    (t/is (some? (sto/get-object storage object-id)))
+    (t/is (pos? (:delete (th/run-task! :storage-gc-touched {:skip-delay true}))))
+    (t/is (nil? (sto/get-object storage object-id)))))
+
+(defn- assert-write-rejects-marked-upload
+  [row-id write-row]
+  (with-upload-boundary
+    row-id
+    mark-unattached-upload
+    (fn []
+      (let [cause (try
+                    (write-row)
+                    nil
+                    (catch clojure.lang.ExceptionInfo cause cause))]
+        (t/is (th/ex-of-code? cause :file-data-upload-unavailable))))))
+
+(defn- assert-offload-keeps-hot-data-if-gc-wins
+  [file-id row-id]
+  (let [before (get-pointer-realized-data file-id)
+        row    (get-data-row file-id row-id)]
+    (with-upload-boundary
+      row-id
+      mark-unattached-upload
+      #(th/run-task! :offload-file-data {:file-id file-id}))
+    (let [after (get-data-row file-id row-id)]
+      (t/is (= "db" (:backend after)))
+      (t/is (nil? (:storage-object-id after)))
+      (t/is (= (vec (:data row)) (vec (:data after)))))
+    (t/is (= before (get-pointer-realized-data file-id)))))
+
+(t/deftest offload-keeps-main-in-db-if-gc-marks-its-upload-first
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-file 1 profile))]
+    (assert-offload-keeps-hot-data-if-gc-wins file-id file-id)))
+
+(t/deftest offload-keeps-fragment-in-db-if-gc-marks-its-upload-first
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-file 1 profile))
+        root    (blob/decode (:data (get-data-row file-id file-id)))
+        pointer (get-in root [:pages-index (first (:pages root))])]
+    (assert-offload-keeps-hot-data-if-gc-wins file-id (pmap/get-id pointer))))
+
+(t/deftest root-upsert-rejects-a-marked-upload
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-file 1 profile))
+        row     (get-data-row file-id file-id)]
+    (assert-write-rejects-marked-upload
+     file-id
+     #(fdata/upsert! th/*system* (assoc row :backend "storage" :storage-object-id nil)))
+    (let [after (get-data-row file-id file-id)]
+      (t/is (= "db" (:backend after)))
+      (t/is (= (vec (:data row)) (vec (:data after)))))))
+
+(t/deftest fragment-insert-rejects-a-marked-upload
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-file 1 profile))
+        before  (get-pointer-realized-data file-id)
+        pointer (binding [pmap/*metadata* {:file-id file-id}]
+                  (pmap/wrap {}))
+        row-id  (pmap/get-id pointer)]
+    (with-redefs [cf/config (assoc cf/config :file-data-backend "storage")]
+      (assert-write-rejects-marked-upload
+       row-id
+       #(db/tx-run! th/*system*
+                    (fn [cfg]
+                      (let [file (bfc/get-file cfg file-id :lock-for-update? true)]
+                        (bfc/update-file! cfg (assoc-in file [:data :components] pointer)))))))
+    (t/is (nil? (get-data-row file-id row-id)))
+    (t/is (= before (get-pointer-realized-data file-id)))))
+
+(t/deftest gc-leaves-an-in-flight-offload-attach-alone
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (create-file 1 profile))
+        before    (get-pointer-realized-data file-id)
+        timestamp (ct/in-future {:minutes 1})
+        scanned   (volatile! nil)]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (with-upload-boundary
+                    file-id
+                    (fn [object-id]
+                      (let [chunk (:chunk (gc-touched/get-chunk th/*pool* timestamp))]
+                        (vreset! scanned (filterv #(= object-id (:id %)) chunk))))
+                    #(offload/execute-offload-file-data cfg {:file-id file-id}))
+                  (t/is (= 1 (count @scanned)))
+                  ;; The candidate came from a real scan, before attachment.
+                  ;; Its reference is still uncommitted on the other connection.
+                  (db/tx-run! (assoc th/*system* ::gc-touched/timestamp timestamp)
+                              (fn [{:keys [::db/conn] :as gc-cfg}]
+                                (db/exec-one! conn ["SET LOCAL lock_timeout TO '2s'"])
+                                (t/is (= [0 0] (gc-touched/process-chunk gc-cfg @scanned)))))))
+    (let [object-id (:id (first @scanned))]
+      (t/is (= object-id (:storage-object-id (get-data-row file-id file-id))))
+      (t/is (some? (sto/get-object (sto/resolve th/*system*) object-id))))
+    (t/is (= [1 0]
+             (db/tx-run! (assoc th/*system* ::gc-touched/timestamp timestamp)
+                         gc-touched/process-chunk @scanned)))
+    (t/is (= before (get-pointer-realized-data file-id)))))
+
+(t/deftest offload-uploads-all-rows-before-locking-storage
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (create-file 1 profile))
+        row-count (count (db-rows file-id))
+        uploaded  (volatile! #{})
+        put-object sto/put-object!]
+    (t/is (> row-count 1))
+    (with-redefs [sto/put-object! (fn [storage params]
+                                    (let [object (put-object storage params)
+                                          ids    (vswap! uploaded conj (:id object))]
+                                      (when (= row-count (count ids))
+                                        ;; The scan uses FOR UPDATE SKIP LOCKED.
+                                        ;; It must see all uploads, even the first.
+                                        (let [chunk (:chunk (gc-touched/get-chunk th/*pool* (ct/now)))]
+                                          (t/is (= ids (into #{} (map :id) chunk)))))
+                                      object))]
+      (t/is (= row-count (:offloaded (th/run-task! :offload-file-data {:file-id file-id})))))
+    (t/is (= row-count (count @uploaded)))))
 
 (t/deftest offloaded-file-reads-identically
   (let [profile  (th/create-profile* 1 {:is-active true})
