@@ -1,8 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-02 17:51+0000\n"
-"Last-Translator: Ingrid Pigueron "
-"<ingridpuxd@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-03 23:07+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
 "Language: fr\n"
@@ -948,6 +947,7 @@ msgid "dashboard.num-of-members"
 msgstr "%s membres"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
+#, fuzzy
 msgid "dashboard.open-in-new-tab"
 msgstr "Ouvrir le fichier dans un nouvel onglet"
 
@@ -1631,6 +1631,7 @@ msgstr ""
 "pour « %s » avant de pouvoir ouvrir le fichier."
 
 #: src/app/main/ui/dashboard/fonts.cljs:358
+#, fuzzy
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "Le nom de la famille de police ne peut contenir que des lettres, chiffres, "
