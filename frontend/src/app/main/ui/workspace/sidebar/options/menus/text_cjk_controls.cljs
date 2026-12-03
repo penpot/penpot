@@ -13,6 +13,7 @@
    [app.common.types.text.cjk-layout :as cjk]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.input :refer [input*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
@@ -403,7 +404,8 @@
 (defonce ^:private last-ruby-options (atom {}))
 
 (def ruby-option-attrs
-  [:ruby-size :ruby-align :ruby-overhang :ruby-side])
+  [:ruby-size :ruby-size-percent :ruby-align :ruby-letter-spacing :ruby-offset
+   :ruby-overhang :ruby-side])
 
 (defn remember-ruby-options
   "Keeps the reading options among `attrs` as the last ones set."
@@ -431,14 +433,16 @@
   [translate]
   [{:id "half" :label (translate "workspace.options.text-options.ruby-size-half")}
    {:id "third" :label (translate "workspace.options.text-options.ruby-size-third")}
-   {:id "quarter" :label (translate "workspace.options.text-options.ruby-size-quarter")}])
+   {:id "quarter" :label (translate "workspace.options.text-options.ruby-size-quarter")}
+   {:id "custom" :label (translate "workspace.options.text-options.ruby-size-custom")}])
 
 (defn ruby-align-options
   [translate]
   [{:id "space-around" :label (translate "workspace.options.text-options.ruby-align-space-around")}
    {:id "center" :label (translate "workspace.options.text-options.ruby-align-center")}
    {:id "start" :label (translate "workspace.options.text-options.ruby-align-start")}
-   {:id "space-between" :label (translate "workspace.options.text-options.ruby-align-space-between")}])
+   {:id "space-between" :label (translate "workspace.options.text-options.ruby-align-space-between")}
+   {:id "end" :label (translate "workspace.options.text-options.ruby-align-end")}])
 
 (defn ruby-overhang-options
   [translate]
@@ -537,6 +541,37 @@
        ^boolean warn?
        [:p {:class (stl/css :ruby-warning) :role "status"} (:warning labels)])]))
 
+(defn- custom-ruby-size?
+  [values]
+  (= "custom" (:ruby-size values)))
+
+;; Limits of the number options of a reading.
+(def ^:private ruby-number-limits
+  {:ruby-size-percent {:min 1 :max 100}})
+
+(mf/defc ruby-number-input*
+  "Number input bound to the reading number attr `attr`, with mixed
+  values."
+  {::mf/private true}
+  [{:keys [values on-change on-blur attr label]}]
+  (let [value (get values attr)
+        {:keys [min max]} (get ruby-number-limits attr)
+        handle-change
+        (mf/use-fn
+         (mf/deps attr on-change on-blur)
+         (fn [value]
+           (when (number? value)
+             (on-change {attr value})
+             (when (some? on-blur) (on-blur)))))]
+    [:> numeric-input* {:value      (cond
+                                      (mixed-span-value? value) :multiple
+                                      (number? value) value
+                                      :else (get cjk/ruby-number-defaults attr))
+                        :property   label
+                        :min        min
+                        :max        max
+                        :on-change  handle-change}]))
+
 (defn- ruby-common-props
   [values on-change on-blur labels vertical]
   (mf/props
@@ -547,7 +582,8 @@
     :vertical  vertical}))
 
 (mf/defc ruby-presentation-fields*
-  "Size, alignment, overhang and side of the readings, one row each."
+  "Size, alignment, overhang, side, letter spacing and distance of the
+  readings, one row each. A custom size adds a row with its percent."
   [{:keys [values on-change on-blur labels vertical]}]
   (let [on-change    (use-remembering-change on-change)
         common-props (ruby-common-props values on-change on-blur labels vertical)
@@ -561,6 +597,11 @@
                                                :default-value (cjk/enum-default :ruby-size)
                                                :label (tr "workspace.options.text-options.ruby-size")
                                                :options (:ruby-size options)})]
+     (when (custom-ruby-size? values)
+       (let [label (tr "workspace.options.text-options.ruby-size-percent")]
+         [:> option-row* {:label label}
+          [:> ruby-number-input* (mf/spread-props common-props
+                                                  {:attr :ruby-size-percent :label label})]]))
      [:> span-select-option* (mf/spread-props common-props
                                               {:attr :ruby-align
                                                :default-value (cjk/enum-default :ruby-align)
@@ -573,13 +614,17 @@
                                                :options (:ruby-overhang options)})]
      [:> position-select-option* (mf/spread-props common-props
                                                   {:attr :ruby-side
-                                                   :label (tr "workspace.options.text-options.ruby-side")})]]))
+                                                   :label (tr "workspace.options.text-options.ruby-side")})]
+     (for [[attr label] [[:ruby-letter-spacing (tr "workspace.options.text-options.ruby-letter-spacing")]
+                         [:ruby-offset (tr "workspace.options.text-options.ruby-offset")]]]
+       [:> option-row* {:key (name attr) :label label}
+        [:> ruby-number-input* (mf/spread-props common-props {:attr attr :label label})]])]))
 
 (mf/defc ruby-presentation-cell*
   "One reading option of `ruby-presentation-grid*`: its label over its
   select, with a disabled entry for mixed values."
   {::mf/private true}
-  [{:keys [values on-change on-blur attr label options]}]
+  [{:keys [values on-change on-blur attr label options children]}]
   (let [value    (get values attr)
         selected (span-select-value value (cjk/enum-default attr))
         options  (with-mixed-span-option options value)
@@ -594,12 +639,22 @@
      [:> select* {:default-selected selected
                   :aria-label       label
                   :options          options
-                  :on-change        handle-change}]]))
+                  :on-change        handle-change}]
+     children]))
+
+(mf/defc ruby-number-cell*
+  "A number option of `ruby-presentation-grid*`: its label over its input."
+  {::mf/private true}
+  [{:keys [label] :as props}]
+  [:div {:class (stl/css :ruby-presentation-cell)}
+   [:span {:class (stl/css :option-label)} label]
+   [:> ruby-number-input* props]])
 
 (mf/defc ruby-presentation-grid*
-  "Size and side, then alignment and overhang of the readings, two to a
-  row. `boxed` draws them in a light box, to set them apart from the rows
-  around them when a button opens them. Side names the sides of
+  "Size and side, alignment and overhang, then letter spacing and
+  distance of the readings, two to a row. A custom size shows its percent
+  under the size. `boxed` draws them in a light box, to set them apart from
+  the rows around them when a button opens them. Side names the sides of
   `writing-mode`, the writing mode of the texts."
   [{:keys [values on-change on-blur class boxed writing-mode]}]
   (let [on-change (use-remembering-change on-change)
@@ -614,7 +669,10 @@
            :data-testid "ruby-presentation-options"}
      [:> ruby-presentation-cell* (mf/spread-props props {:attr :ruby-size
                                                          :label (tr "workspace.options.text-options.ruby-size")
-                                                         :options (:ruby-size options)})]
+                                                         :options (:ruby-size options)})
+      (when (custom-ruby-size? values)
+        [:> ruby-number-input* (mf/spread-props props {:attr :ruby-size-percent
+                                                       :label (tr "workspace.options.text-options.ruby-size-percent")})])]
      [:> ruby-presentation-cell* (mf/spread-props props {:attr :ruby-side
                                                          :label (tr "workspace.options.text-options.ruby-side")
                                                          :options (:ruby-side options)})]
@@ -623,7 +681,11 @@
                                                          :options (:ruby-align options)})]
      [:> ruby-presentation-cell* (mf/spread-props props {:attr :ruby-overhang
                                                          :label (tr "workspace.options.text-options.ruby-overhang")
-                                                         :options (:ruby-overhang options)})]]))
+                                                         :options (:ruby-overhang options)})]
+     [:> ruby-number-cell* (mf/spread-props props {:attr :ruby-letter-spacing
+                                                   :label (tr "workspace.options.text-options.ruby-letter-spacing")})]
+     [:> ruby-number-cell* (mf/spread-props props {:attr :ruby-offset
+                                                   :label (tr "workspace.options.text-options.ruby-offset")})]]))
 
 (mf/defc ruby-advanced-options*
   "Reading input of a text selection. Its ⋮ button opens the reading

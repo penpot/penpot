@@ -2752,6 +2752,12 @@ pub struct TextSpan {
     /// one base (`Paragraph::ruby_groups`).
     pub ruby_joins_previous: bool,
     pub ruby_size: RubySize,
+    /// Reading size of `RubySize::Custom`, in percent of the font size.
+    pub ruby_size_percent: f32,
+    /// Space added between the pieces of a reading before alignment.
+    pub ruby_letter_spacing: f32,
+    /// Distance of a reading from its base; negative moves it closer.
+    pub ruby_offset: f32,
     pub ruby_align: RubyAlign,
     pub ruby_overhang: RubyOverhang,
     pub ruby_side: AnnotationSide,
@@ -2792,6 +2798,9 @@ impl Default for TextSpan {
             hidden_annotation: false,
             ruby_joins_previous: false,
             ruby_size: RubySize::default(),
+            ruby_size_percent: 50.0,
+            ruby_letter_spacing: 0.0,
+            ruby_offset: 0.0,
             ruby_align: RubyAlign::default(),
             ruby_overhang: RubyOverhang::default(),
             ruby_side: AnnotationSide::default(),
@@ -2912,8 +2921,37 @@ impl TextSpan {
             * if self.is_zhuyin() {
                 super::text_zhuyin::FONT_SCALE
             } else {
-                self.ruby_size.scale()
+                self.ruby_scale()
             }
+    }
+
+    fn ruby_scale(&self) -> f32 {
+        self.ruby_size
+            .scale(self.ruby_size_percent.max(1.0) / 100.0)
+    }
+
+    /// Distance of the reading from its base. Zhuyin keeps its place.
+    pub fn ruby_distance(&self) -> f32 {
+        if self.is_zhuyin() {
+            0.0
+        } else {
+            self.ruby_offset
+        }
+    }
+
+    /// Space between the pieces of the reading. Zhuyin keeps its own.
+    pub fn ruby_spacing(&self) -> f32 {
+        if self.is_zhuyin() {
+            0.0
+        } else {
+            self.ruby_letter_spacing
+        }
+    }
+
+    /// Room the reading takes across the line: its size and its distance
+    /// from the base.
+    pub fn ruby_gutter(&self) -> f32 {
+        (self.ruby_font_size() + self.ruby_distance()).max(0.0)
     }
 
     pub fn is_zhuyin(&self) -> bool {
@@ -2931,8 +2969,10 @@ impl TextSpan {
     pub fn ruby_cross_room_em(&self) -> f32 {
         if self.is_zhuyin() {
             super::text_zhuyin::STRIP_WIDTH
+        } else if self.font_size > 0.0 {
+            self.ruby_gutter() / self.font_size
         } else {
-            self.ruby_size.scale()
+            self.ruby_scale()
         }
     }
 
@@ -2995,6 +3035,12 @@ impl TextSpan {
 
     pub fn ruby_decoration_offset(&self, vertical: bool) -> f32 {
         self.font_size * self.decoration_room_em(self.effective_ruby_side(), vertical)
+    }
+
+    /// How far the reading sits out from the base: past an underline on its
+    /// side, and at its distance.
+    pub fn ruby_outside_offset(&self, vertical: bool) -> f32 {
+        self.ruby_decoration_offset(vertical) + self.ruby_distance()
     }
 
     pub fn emphasis_outside_offset(&self, vertical: bool) -> f32 {

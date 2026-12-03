@@ -221,7 +221,8 @@
       (t/is (str/includes? markup group))
       (t/is (str/includes? markup "data-testid=\"ruby-presentation-options\""))
       (t/is (str/includes? markup "data-testid=\"ruby-visibility-toggle\""))
-      (doseq [label ["ruby-size" "ruby-align" "ruby-overhang" "ruby-side" "ruby-hidden"]]
+      (doseq [label ["ruby-size" "ruby-align" "ruby-overhang" "ruby-side" "ruby-hidden"
+                     "ruby-letter-spacing" "ruby-offset"]]
         (t/is (str/includes? markup (str "workspace.options.text-options." label)) label)))
     (t/is (not (str/includes? (render-language-view "ja" {:has-ruby true :selection true}) group))
           "with a selection, its reading options are the ones shown")
@@ -311,6 +312,21 @@
     (t/is (= "space-between" (.-rubyAlign style)))
     (t/is (= "none" (.-rubyOverhang style)))
     (t/is (= "under" (.-rubyPosition style)))))
+
+(t/deftest end-aligned-readings-are-centred-in-css
+  (t/is (= "center" (.-rubyAlign (text-styles/generate-ruby-container-styles {:ruby-align "end"})))))
+
+(t/deftest a-custom-reading-size-shows-its-percent
+  (let [grid (fn [values]
+               (with-redefs [hooks/use-portal-container (fn ([] nil) ([_] nil))]
+                 (rds/renderToStaticMarkup
+                  (mf/element tcc/ruby-presentation-grid* (mf/props {:values values :on-change identity})))))
+        inputs (fn [markup] (count (re-seq #"numeric-input-wrapper" markup)))
+        markup (grid {:ruby-size "custom" :ruby-size-percent 40})]
+    (t/is (= 2 (inputs (grid {:ruby-size "half"}))))
+    (t/is (= 3 (inputs markup)))
+    (t/is (str/includes? markup "value=\"40\""))
+    (t/is (str/includes? markup "workspace.options.text-options.ruby-size-percent"))))
 
 (def ^:private furigana-labels
   {:placeholder "workspace.options.text-options.ruby-placeholder"

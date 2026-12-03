@@ -124,6 +124,23 @@
   (when (set-value? font-features)
     (str/format "\"%s\"" font-features)))
 
+(defn- span-font-size
+  "Font size of a span in px."
+  [data]
+  (let [font-size (:font-size data)]
+    (js/parseFloat (if (and (string? font-size) (pos? (alength font-size)))
+                     font-size
+                     (:font-size txt/default-typography)))))
+
+(defn- ruby-room
+  "Room, in em of the span, its reading takes across the line: its size and
+   its distance from the base, never below zero."
+  [data]
+  (let [offset (or (:ruby-offset data) 0)
+        size   (span-font-size data)]
+    (max 0 (+ (cjk/ruby-font-scale (:ruby-size data) (:ruby-size-percent data))
+              (if (pos? size) (/ offset size) 0)))))
+
 (defn- annotation-line-height
   "CSS line height that adds the room of automatic annotation clearance (the
    ruby at its size plus the emphasis marks) to the paragraph line height,
@@ -131,7 +148,7 @@
    height wins when larger, as in the renderer. Nil under `none`."
   [data]
   (when (= "auto" (:annotation-clearance data))
-    (let [room      (+ (if (cjk/visible-ruby data) (cjk/ruby-font-scale (:ruby-size data)) 0)
+    (let [room      (+ (if (cjk/visible-ruby data) (ruby-room data) 0)
                        (if (set-value? (:text-emphasis data)) cjk/emphasis-font-scale 0))
           paragraph (str "var(--paragraph-line-height, "
                          (:line-height txt/default-typography) ")")
@@ -281,18 +298,21 @@
   "Pixel size of a span's ruby text. Paragraphs set font-size 0, so a
    relative size would resolve to nothing."
   [data]
-  (let [font-size (:font-size data)
-        font-size (js/parseFloat (if (and (string? font-size) (pos? (alength font-size)))
-                                   font-size
-                                   (:font-size txt/default-typography)))]
-    (str (* font-size (cjk/ruby-font-scale (:ruby-size data))) "px")))
+  (str (* (span-font-size data) (cjk/ruby-font-scale (:ruby-size data) (:ruby-size-percent data)))
+       "px"))
 
 (defn generate-ruby-styles
+  "Styles of a span's reading. CSS has no distance between a reading and
+   its base: the reading moves by it after layout, toward its side."
   [shape data]
   (-> (generate-text-styles shape data)
       (obj/set! "fontSize" (ruby-font-size data))
       (obj/set! "lineHeight" "1")
       (obj/set! "textDecoration" "none")
+      (obj/set! "letterSpacing" (str (or (:ruby-letter-spacing data) 0) "px"))
+      (obj/set! "position" "relative")
+      (obj/set! (if (= "under" (:ruby-side data)) "insetBlockEnd" "insetBlockStart")
+                (str (- (or (:ruby-offset data) 0)) "px"))
       ;; Base-span styles that belong to the base glyphs, not the reading.
       (obj/unset! "textCombineUpright")
       (obj/unset! "textEmphasis")
@@ -310,7 +330,10 @@
     (if (cjk/valid-enum-value? attr value) value (cjk/enum-default attr))))
 
 (defn generate-ruby-container-styles
+  "Styles of a span's ruby element. CSS has no end alignment: an end-aligned
+   reading is centred."
   [data]
   #js {:rubyPosition (enum-or-default data :ruby-side)
-       :rubyAlign    (enum-or-default data :ruby-align)
+       :rubyAlign    (let [align (enum-or-default data :ruby-align)]
+                       (if (= "end" align) "center" align))
        :rubyOverhang (enum-or-default data :ruby-overhang)})

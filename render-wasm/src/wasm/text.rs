@@ -165,6 +165,9 @@ pub struct RawTextSpan {
     text_length: u32,
     ruby_length: u32,
     fill_count: u32,
+    ruby_size_percent: f32,
+    ruby_letter_spacing: f32,
+    ruby_offset: f32,
     fills: [RawFillData; MAX_TEXT_FILLS],
 }
 
@@ -182,6 +185,15 @@ impl TryFrom<&[u8]> for RawTextSpan {
             .and_then(|slice| slice.try_into().ok())
             .ok_or("Invalid text span data".to_string())?;
         Ok(RawTextSpan::from(data))
+    }
+}
+
+/// `value`, or `fallback` when the bytes hold no finite number.
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
     }
 }
 
@@ -228,6 +240,9 @@ impl From<RawTextSpan> for shapes::TextSpan {
         span.ruby_size = RawRubySize::from(value.ruby_size).into();
         span.ruby_align = RawRubyAlign::from(value.ruby_align).into();
         span.ruby_overhang = RawRubyOverhang::from(value.ruby_overhang).into();
+        span.ruby_size_percent = finite_or(value.ruby_size_percent, 50.0);
+        span.ruby_letter_spacing = finite_or(value.ruby_letter_spacing, 0.0);
+        span.ruby_offset = finite_or(value.ruby_offset, 0.0);
         // Bit 3 marks an annotation that is not drawn, bit 2 joins the span
         // to the reading of the span before it, bit 1 selects Zhuyin and bit 0
         // retains the existing over/under side. Reject unknown flags instead
@@ -577,7 +592,7 @@ mod tests {
     #[test]
     fn raw_struct_sizes_match_cljs_writer() {
         const PARAGRAPH_ATTR_U8_SIZE: usize = 20;
-        const SPAN_ATTR_U8_SIZE: usize = 80;
+        const SPAN_ATTR_U8_SIZE: usize = 92;
         assert_eq!(RAW_PARAGRAPH_DATA_SIZE, 4 + PARAGRAPH_ATTR_U8_SIZE);
         assert_eq!(
             RAW_SPAN_DATA_SIZE,
@@ -708,6 +723,24 @@ mod tests {
         assert_eq!(span.ruby_align, RubyAlign::SpaceBetween);
         assert_eq!(span.ruby_overhang, RubyOverhang::None);
         assert_eq!(span.ruby_side, AnnotationSide::Under);
+    }
+
+    #[test]
+    fn raw_ruby_size_spacing_and_distance_deserialize_after_the_fill_count() {
+        let mut bytes = [0u8; RAW_SPAN_DATA_SIZE];
+        bytes[10] = RawRubySize::Custom as u8;
+        bytes[11] = RawRubyAlign::End as u8;
+        bytes[80..84].copy_from_slice(&40f32.to_le_bytes());
+        bytes[84..88].copy_from_slice(&2.5f32.to_le_bytes());
+        bytes[88..92].copy_from_slice(&(-3f32).to_le_bytes());
+
+        let span = shapes::TextSpan::from(RawTextSpan::from(bytes));
+
+        assert_eq!(span.ruby_size, RubySize::Custom);
+        assert_eq!(span.ruby_align, RubyAlign::End);
+        assert_eq!(span.ruby_size_percent, 40.0);
+        assert_eq!(span.ruby_letter_spacing, 2.5);
+        assert_eq!(span.ruby_offset, -3.0);
     }
 
     #[test]

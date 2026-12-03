@@ -302,7 +302,7 @@ impl ColumnGeometry {
                 .filter(|span| {
                     span.annotation_clearance.is_auto() && span.has_ruby() && span.ruby_side == side
                 })
-                .map(TextSpan::ruby_font_size)
+                .map(TextSpan::ruby_gutter)
                 .fold(0.0, f32::max);
             let emphasis = spans
                 .iter()

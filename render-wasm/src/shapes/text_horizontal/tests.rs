@@ -827,6 +827,25 @@ fn annotation_room_follows_ruby_size_and_clearance() {
 }
 
 #[test]
+fn custom_size_and_distance_set_the_reading_room() {
+    let mut span = TextSpan {
+        ruby: "かんじ".into(),
+        annotation_clearance: AnnotationClearance::Auto,
+        ruby_size: RubySize::Custom,
+        ruby_size_percent: 40.0,
+        ..make_span("漢字", 0.0)
+    };
+    span.font_size = 20.0;
+    assert!((span.ruby_font_size() - 8.0).abs() < 1e-5);
+    span.ruby_offset = 2.0;
+    assert!((span.annotation_room_em() - 0.5).abs() < 1e-5);
+    assert!((span.ruby_outside_offset(false) - 2.0).abs() < 1e-5);
+    // A reading pulled onto its base takes no room.
+    span.ruby_offset = -20.0;
+    assert_eq!(span.annotation_room_em(), 0.0);
+}
+
+#[test]
 fn horizontal_plans_are_cached_until_content_or_width_changes() {
     init_state();
     let mut content = super::super::text::TextContent::new(

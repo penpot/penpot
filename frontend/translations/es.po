@@ -8569,6 +8569,26 @@ msgstr "Ocultar lecturas"
 msgid "workspace.options.text-options.readings-shown"
 msgstr "Mostrar lecturas"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-align-end"
+msgstr "Final"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-letter-spacing"
+msgstr "Espaciado"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-offset"
+msgstr "Distancia"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-size-custom"
+msgstr "Personalizado"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-size-percent"
+msgstr "Tamaño personalizado (%)"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:212
 msgid "workspace.options.text-options.strikethrough"
 msgstr "Tachado (%s)"

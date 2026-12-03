@@ -9,8 +9,8 @@ use skia_safe::{self as skia, Font};
 
 use crate::shapes::text_attrs::{emphasis_char_allowed, EMPHASIS_FONT_SCALE};
 use crate::shapes::text_ruby::{
-    distribute_ruby_pieces, long_ruby_gap, reading_end_space, ruby_overhang_room, ruby_pieces,
-    OverhangClaims,
+    distribute_ruby_pieces, long_ruby_gap, reading_end_space, reading_spacing, ruby_overhang_room,
+    ruby_pieces, OverhangClaims,
 };
 use crate::shapes::{
     AnnotationSide, AppliedTextTransform, FontFeatures, Paragraph, RubyOverhang, TextContent,
@@ -168,16 +168,22 @@ pub(super) fn ruby_base_units(
             ruby_length: if span.is_zhuyin() {
                 span.font_size
             } else {
-                ruby_glyphs(
+                let glyphs = ruby_glyphs(
                     span.ruby_text(),
                     0,
                     &shape_ruby(span, fonts),
                     0,
                     span.ruby_font_size(),
-                )
-                .iter()
-                .map(|glyph| glyph.extent)
-                .sum()
+                );
+                let (pieces, _) = ruby_pieces(
+                    &glyphs
+                        .iter()
+                        .map(|glyph| (glyph.sideways, glyph.extent))
+                        .collect::<Vec<_>>(),
+                    span.ruby_font_size(),
+                );
+                glyphs.iter().map(|glyph| glyph.extent).sum::<f32>()
+                    + reading_spacing(pieces.len(), span.ruby_spacing())
             },
             ruby_font_size: span.ruby_font_size(),
             overhang: span.ruby_overhang,
@@ -543,7 +549,7 @@ pub(super) fn layout_ruby(
                     column: first.column,
                     font_size: span.ruby_font_size(),
                     base_font_size: span.font_size,
-                    outside_offset: span.ruby_decoration_offset(true),
+                    outside_offset: span.ruby_outside_offset(true),
                     side: AnnotationSide::Over,
                     paint: first.paint,
                 });
@@ -585,6 +591,7 @@ pub(super) fn layout_ruby(
                 top,
                 (bottom - top).max(0.0),
                 &pieces,
+                span.ruby_spacing(),
                 span.ruby_align,
                 room,
             );
@@ -601,7 +608,7 @@ pub(super) fn layout_ruby(
                 zhuyin_origins: None,
                 font_size: ruby_font_size,
                 base_font_size: span.font_size,
-                outside_offset: span.ruby_decoration_offset(true),
+                outside_offset: span.ruby_outside_offset(true),
                 side: span.ruby_side,
                 paint: first.paint,
             });

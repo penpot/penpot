@@ -140,6 +140,15 @@
   (fn [value]
     (cjk/valid-enum-value? attr value)))
 
+(defn- ruby-number?
+  "Validator of the reading number `attr`: a finite number, and a custom
+   size from 1 to 100 percent."
+  [attr]
+  (fn [value]
+    (and (number? value)
+         (js/isFinite value)
+         (or (not= attr :ruby-size-percent) (<= 1 value 100)))))
+
 (defn- optional-string?
   [value]
   (or (nil? value) (string? value)))
@@ -574,6 +583,21 @@
     {:this true
      :get (fn [self] (range-cjk-value self start end :ruby-side))
      :set (range-attr-setter plugin-id page-id id start end :rubySide :ruby-side (enum-value? :ruby-side))}
+
+    :rubySizePercent
+    {:this true
+     :get (fn [self] (range-cjk-value self start end :ruby-size-percent))
+     :set (range-attr-setter plugin-id page-id id start end :rubySizePercent :ruby-size-percent (ruby-number? :ruby-size-percent))}
+
+    :rubyLetterSpacing
+    {:this true
+     :get (fn [self] (range-cjk-value self start end :ruby-letter-spacing))
+     :set (range-attr-setter plugin-id page-id id start end :rubyLetterSpacing :ruby-letter-spacing (ruby-number? :ruby-letter-spacing))}
+
+    :rubyOffset
+    {:this true
+     :get (fn [self] (range-cjk-value self start end :ruby-offset))
+     :set (range-attr-setter plugin-id page-id id start end :rubyOffset :ruby-offset (ruby-number? :ruby-offset))}
 
     :lang
     {:this true
@@ -1055,6 +1079,18 @@
      {:name "rubyOverhang"
       :get #(shape-cjk-value % :ruby-overhang)
       :set (shape-attr-setter plugin-id page-id :rubyOverhang :ruby-overhang (enum-value? :ruby-overhang))}
+
+     {:name "rubySizePercent"
+      :get #(shape-cjk-value % :ruby-size-percent)
+      :set (shape-attr-setter plugin-id page-id :rubySizePercent :ruby-size-percent (ruby-number? :ruby-size-percent))}
+
+     {:name "rubyLetterSpacing"
+      :get #(shape-cjk-value % :ruby-letter-spacing)
+      :set (shape-attr-setter plugin-id page-id :rubyLetterSpacing :ruby-letter-spacing (ruby-number? :ruby-letter-spacing))}
+
+     {:name "rubyOffset"
+      :get #(shape-cjk-value % :ruby-offset)
+      :set (shape-attr-setter plugin-id page-id :rubyOffset :ruby-offset (ruby-number? :ruby-offset))}
 
      {:name "rubySide"
       :get #(shape-cjk-value % :ruby-side)

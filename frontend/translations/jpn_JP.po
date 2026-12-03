@@ -7712,6 +7712,10 @@ msgstr "配置"
 msgid "workspace.options.text-options.ruby-align-center"
 msgstr "中央"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-align-end"
+msgstr "末尾"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs
 msgid "workspace.options.text-options.ruby-align-space-around"
 msgstr "均等割り"
@@ -7727,6 +7731,14 @@ msgstr "先頭"
 #: src/app/main/ui/workspace/sidebar/options/menus/text_japanese_layout.cljs
 msgid "workspace.options.text-options.ruby-hidden"
 msgstr "非表示"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-letter-spacing"
+msgstr "字間"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-offset"
+msgstr "親文字との距離"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs
 msgid "workspace.options.text-options.ruby-overhang"
@@ -7752,9 +7764,17 @@ msgstr "位置"
 msgid "workspace.options.text-options.ruby-size"
 msgstr "大きさ"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-size-custom"
+msgstr "任意"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs
 msgid "workspace.options.text-options.ruby-size-half"
 msgstr "二分"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-size-percent"
+msgstr "任意の大きさ (%)"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs
 msgid "workspace.options.text-options.ruby-size-quarter"

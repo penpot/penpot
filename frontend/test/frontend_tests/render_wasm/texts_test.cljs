@@ -78,6 +78,9 @@
               :ruby-hidden false
               :ruby-zhuyin false
               :ruby-size "half"
+              :ruby-size-percent 50
+              :ruby-letter-spacing 0
+              :ruby-offset 0
               :ruby-align "space-around"
               :ruby-overhang "auto"
               :ruby-side "over"
@@ -95,6 +98,9 @@
               :ruby-hidden false
               :ruby-zhuyin false
               :ruby-size "half"
+              :ruby-size-percent 50
+              :ruby-letter-spacing 0
+              :ruby-offset 0
               :ruby-align "space-around"
               :ruby-overhang "auto"
               :ruby-side "over"
@@ -159,6 +165,9 @@
               :ruby-hidden :multiple
               :ruby-zhuyin false
               :ruby-size :multiple
+              :ruby-size-percent 50
+              :ruby-letter-spacing 0
+              :ruby-offset 0
               :ruby-align :multiple
               :ruby-overhang :multiple
               :ruby-side :multiple

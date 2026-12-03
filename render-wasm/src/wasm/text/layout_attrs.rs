@@ -242,9 +242,10 @@ pub enum RawRubySize {
     Half = 0,
     Third = 1,
     Quarter = 2,
+    Custom = 3,
 }
 
-raw_enum_from_byte!(RawRubySize, Half, [Half, Third, Quarter]);
+raw_enum_from_byte!(RawRubySize, Half, [Half, Third, Quarter, Custom]);
 
 impl From<RawRubySize> for RubySize {
     fn from(value: RawRubySize) -> Self {
@@ -252,6 +253,7 @@ impl From<RawRubySize> for RubySize {
             RawRubySize::Half => RubySize::Half,
             RawRubySize::Third => RubySize::Third,
             RawRubySize::Quarter => RubySize::Quarter,
+            RawRubySize::Custom => RubySize::Custom,
         }
     }
 }
@@ -263,12 +265,13 @@ pub enum RawRubyAlign {
     Center = 1,
     Start = 2,
     SpaceBetween = 3,
+    End = 4,
 }
 
 raw_enum_from_byte!(
     RawRubyAlign,
     SpaceAround,
-    [SpaceAround, Center, Start, SpaceBetween]
+    [SpaceAround, Center, Start, SpaceBetween, End]
 );
 
 impl From<RawRubyAlign> for RubyAlign {
@@ -278,6 +281,7 @@ impl From<RawRubyAlign> for RubyAlign {
             RawRubyAlign::Center => RubyAlign::Center,
             RawRubyAlign::Start => RubyAlign::Start,
             RawRubyAlign::SpaceBetween => RubyAlign::SpaceBetween,
+            RawRubyAlign::End => RubyAlign::End,
         }
     }
 }
