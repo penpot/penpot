@@ -58,11 +58,17 @@ jobs:
           git clone --quiet \
             "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" state
 
-          # Accepts what people have in front of them: the name in the URL, or
-          # the branch they deployed.
+          # Accepts whichever of its names people have in front of them: the
+          # one in the URL, the namespace they read off the cluster, or the
+          # branch they deployed. The exact match comes first, so a branch
+          # genuinely called preview-something still finds its own directory.
           name="$ENVIRONMENT"
           if [ ! -d "state/cluster/previews/${name}" ]; then
-            name=$(.github/scripts/preview-env-name.sh "$ENVIRONMENT")
+            if [ -d "state/cluster/previews/${name#preview-}" ]; then
+              name="${name#preview-}"
+            else
+              name=$(.github/scripts/preview-env-name.sh "$ENVIRONMENT")
+            fi
           fi
 
           # Published before the checks below, so a failure can say what the
@@ -83,7 +89,7 @@ jobs:
 
           if [ ! -d "$target" ]; then
             echo "::error::no environment named '${name}'; these exist:"
-            ls cluster/previews
+            find cluster/previews -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
             exit 1
           fi
 
