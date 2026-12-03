@@ -533,6 +533,16 @@ impl TextContent {
         self.bounds
     }
 
+    /// Box that fill and stroke shaders cover for a text in `rect`. Text on
+    /// a curve is laid out flat at the curve's length, so its shaders span
+    /// that length and bend with the glyphs.
+    pub fn paint_rect(&self, rect: Rect) -> Rect {
+        match self.warp.as_ref().and_then(TextWarp::layout_width) {
+            Some(width) => Rect::from_xywh(rect.left(), rect.top(), width, rect.height()),
+            None => rect,
+        }
+    }
+
     /// Anchor used when painting from the layout cache. Absolute image/gradient
     /// shaders were built in this coordinate space; paint glyphs here and apply
     /// [`cached_layout_paint_offset`] on the canvas so both move together.
@@ -1289,6 +1299,7 @@ impl TextContent {
         let fonts = get_font_collection();
         let fallback_fonts = get_fallback_fonts();
         let anchors = self.trailing_space_anchors();
+        let paint_rect = self.paint_rect(self.bounds());
         let mut paragraph_group = Vec::new();
 
         for (index, paragraph) in self.paragraphs().iter().enumerate() {
@@ -1311,7 +1322,7 @@ impl TextContent {
                     || {
                         if let Some((layer, image_fill)) = opaque_image_layer {
                             let mut style = span.to_style(
-                                &self.bounds(),
+                                &paint_rect,
                                 fallback_fonts,
                                 false,
                                 paragraph.line_height(),
@@ -1335,7 +1346,7 @@ impl TextContent {
                             );
                             if skip_span {
                                 let mut style = span.to_style(
-                                    &self.bounds(),
+                                    &paint_rect,
                                     fallback_fonts,
                                     false,
                                     paragraph.line_height(),
@@ -1348,7 +1359,7 @@ impl TextContent {
                                 let remove_alpha = opaque
                                     || (use_shadow.unwrap_or(false) && !span.is_transparent());
                                 span.to_style_with_paint(
-                                    &self.bounds(),
+                                    &paint_rect,
                                     fallback_fonts,
                                     remove_alpha,
                                     paragraph.line_height(),
@@ -1359,7 +1370,7 @@ impl TextContent {
                             let remove_alpha =
                                 opaque || (use_shadow.unwrap_or(false) && !span.is_transparent());
                             span.to_style_with_paint(
-                                &self.bounds(),
+                                &paint_rect,
                                 fallback_fonts,
                                 remove_alpha,
                                 paragraph.line_height(),

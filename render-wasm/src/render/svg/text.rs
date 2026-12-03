@@ -37,7 +37,13 @@ pub(super) fn render_text_fill(
     }
 
     for layer in 0..max_layers {
-        let linked = linked_image_fills_at_layer(&text_content, layer, shared);
+        // A linked `<image>` cannot bend with the glyphs of a text on a
+        // curve: Skia paints its shader glyph by glyph instead.
+        let linked = if text_content.warp().is_some() {
+            Vec::new()
+        } else {
+            linked_image_fills_at_layer(&text_content, layer, shared)
+        };
         let skip_ids: HashSet<Uuid> = linked.iter().map(|img| img.id()).collect();
 
         for image_fill in &linked {
