@@ -19,9 +19,12 @@ inputs:
     required: false
     default: read
   members:
-    description: Permission requested for organization members.
+    description: >-
+      Permission requested for organization members. Empty by default: only
+      callers that check membership need it, and asking for a permission the
+      app does not have fails the whole token request with 422.
     required: false
-    default: read
+    default: ''
   organization-projects:
     description: Permission requested for organization projects.
     required: false
