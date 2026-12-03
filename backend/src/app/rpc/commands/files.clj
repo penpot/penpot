@@ -1452,14 +1452,31 @@
 
 ;; --- MUTATION COMMAND: restore-files-immediatelly
 
-(def ^:private sql:resolve-editable-files
-  "SELECT f.id, f.project_id
+(def ^:private sql:lock-restore-projects
+  "SELECT p.id
+     FROM project AS p
+     JOIN team AS t ON (t.id = p.team_id)
+    WHERE t.id = ?
+      AND t.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM file AS f
+                   WHERE f.project_id = p.id
+                     AND f.id = ANY(?::uuid[])
+                     AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
+    ORDER BY p.id
+      FOR NO KEY UPDATE OF p")
+
+(def ^:private sql:lock-restore-files
+  "SELECT f.id, f.project_id, f.deleted_at, p.deleted_at AS project_deleted_at
      FROM file AS f
      JOIN project AS p ON (p.id = f.project_id)
      JOIN team AS t ON (t.id = p.team_id)
     WHERE t.deleted_at IS NULL
       AND t.id = ?
-      AND f.id = ANY(?::uuid[])")
+      AND f.id = ANY(?::uuid[])
+      AND p.id = ANY(?::uuid[])
+      AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL)
+    ORDER BY f.id
+      FOR UPDATE OF f")
 
 (def ^:private sql:restore-files
   "UPDATE file SET deleted_at = null, has_media_trimmed = false
@@ -1562,25 +1579,61 @@
     (->> (db/exec-one! conn [sql:restore-projects project-ids])
          (db/get-update-count))))
 
+(defn- get-locked-restore-files
+  [conn team-id ids]
+  (let [ids         (db/create-array conn "uuid" ids)
+        project-ids (map :id (db/exec! conn [sql:lock-restore-projects team-id ids]))]
+    ;; The delete cascade takes project before file. Keep the same order
+    ;; across the whole batch, including when two restores overlap.
+    (if (seq project-ids)
+      (db/exec! conn [sql:lock-restore-files team-id ids (db/create-array conn "uuid" project-ids)])
+      [])))
+
+(defn- restore-recoverable-file
+  [{:keys [::db/conn] :as cfg} file-id]
+  (let [sp        (db/savepoint conn "restore_deleted_file")
+        restored? (try
+                    ;; Take the existing write locks and reactivate storage
+                    ;; before reading. Nothing is visible before commit.
+                    ;; A purge that won before an update can leave a hole.
+                    (restore-files conn [file-id])
+                    (let [{:keys [data]} (bfc/get-file cfg file-id :migrate? false)]
+                      (when (map? data)
+                        (feat.fdata/validate-restore-fragments cfg file-id data)
+                        true))
+                    (catch clojure.lang.ExceptionInfo cause
+                      (when-not (contains? #{:fragment-not-found :invalid-fragment-payload
+                                             :pointer-without-file-id :foreign-snapshot-fragment
+                                             :missing-storage-object :filesystem-object-does-not-exists}
+                                           (:code (ex-data cause)))
+                        (throw cause))))]
+    (when-not restored?
+      (db/rollback! conn sp))
+    (db/release! conn sp)
+    restored?))
+
 (defn- restore-deleted-team-files
-  [{:keys [::db/conn]} {:keys [::rpc/profile-id team-id ids]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id team-id ids]}]
   (teams/check-edition-permissions! conn profile-id team-id)
   (let [total-files
         (count ids)
 
-        {:keys [files projects]}
-        (reduce (fn [result {:keys [id project-id]}]
-                  (let [index (-> result :files count)]
-                    (events/tap :progress {:file-id id :index (inc index) :total total-files})
-                    (-> result
-                        (update :files conj id)
-                        (update :projects conj project-id))))
-                {:files #{} :projects #{}}
-                (db/plan conn [sql:resolve-editable-files team-id
-                               (db/create-array conn "uuid" ids)]))]
+        candidates
+        (get-locked-restore-files conn team-id ids)
 
-    (when (seq files)
-      (restore-files conn files))
+        {:keys [files projects]}
+        (reduce-kv (fn [result index {:keys [id project-id deleted-at project-deleted-at]}]
+                     (events/tap :progress {:file-id id :index (inc index) :total total-files})
+                     (let [deadline (or deleted-at project-deleted-at)]
+                       (if (and deadline
+                                (ct/is-after? deadline (ct/now))
+                                (restore-recoverable-file cfg id))
+                         (-> result
+                             (update :files conj id)
+                             (update :projects conj project-id))
+                         result)))
+                   {:files #{} :projects #{}}
+                   candidates)]
 
     (when (seq projects)
       (restore-projects conn projects))
@@ -1593,8 +1646,8 @@
    [:ids [::sm/set ::sm/uuid]]])
 
 (sv/defmethod ::restore-deleted-team-files
-  "Removes the deletion mark from the specified files (and respective
-  projects) on the specified team."
+  "Restore the requested team files whose recovery deadline has not passed
+  and whose main data and fragments are present. Return only restored IDs."
   {::doc/added "2.13"
    ::sse/stream? true
    ::sm/params schema:restore-deleted-team-files}
