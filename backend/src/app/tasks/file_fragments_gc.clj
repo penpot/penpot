@@ -19,13 +19,12 @@
    [app.jobs :as jobs]
    [app.metrics :as mtx]
    [app.storage :as sto]
-   [app.worker :as wrk]
    [integrant.core :as ig]))
 
 (def ^:private max-fragments-per-marking-transaction 100)
 (def ^:private max-fragment-candidates-per-run 1000)
 (def ^:private busy-or-stale-retry-delay (ct/duration {:seconds 30}))
-(def ^:private incomplete-index-retry-delay (ct/duration "1m"))
+(def ^:private index-wait-delay (ct/duration "1m"))
 
 (def ^:private sql:get-live-file-gc-state
   "Read the live file's revision and inactivity timestamp. Compare xmin
@@ -135,7 +134,7 @@
 
         ;; Missing index rows may hide references. Do not select candidates yet.
         (seq (refs/get-missing-change-ids cfg file-id 1))
-        {:status :incomplete :file-id file-id}
+        {:status :waiting-for-index :file-id file-id :marked 0}
 
         ;; With full history coverage, check the main before selecting candidates.
         :else
@@ -257,17 +256,14 @@
         (= :prepared status)
         (recur (mark-prepared cfg result))
 
-        (= :incomplete status)
+        (= :waiting-for-index status)
         (do
           (jobs/submit cfg {::jobs/name :index-file-change-refs-scheduler
                             ::jobs/params {:file-id file-id}
                             ::jobs/label (str file-id)
                             ::jobs/dedupe true})
-          (ex/raise :type ::wrk/retry
-                    :code :incomplete-file-change-refs
-                    :hint "file change references are not fully indexed"
-                    :file-id file-id
-                    :delay incomplete-index-retry-delay))
+          (schedule cfg file-id index-wait-delay)
+          result)
 
         (= :recent status)
         (let [now   (ct/now)
@@ -305,7 +301,7 @@
 
 (def ^:private schema:result
   [:map {:closed true}
-   [:status [::sm/one-of #{:complete :recent :stale :busy :gone :disabled}]]
+   [:status [::sm/one-of #{:complete :recent :stale :busy :gone :disabled :waiting-for-index}]]
    [:file-id ::sm/uuid]
    [:marked [:int {:min 0}]]])
 

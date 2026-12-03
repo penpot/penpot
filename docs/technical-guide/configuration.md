@@ -1032,6 +1032,12 @@ Once enabled, the offload job handles one file per run in a single transaction. 
 
 When upgrading from a version that does not coordinate file data writes with `storage-gc-touched`, stop and drain old runs of that job, including manual runs. Keep the job paused until every backend that can write file data to object storage and every worker that can run the job has been updated, and all old writes have finished. Turning off tiered offload alone does not stop direct writes when `PENPOT_FILE_DATA_BACKEND=storage`.
 
+#### Fragment cleanup
+
+If `file-fragments-gc` finds file history that has not been indexed, it marks no fragments and completes with `waiting-for-index`. It requests indexing and schedules another pass in one minute unless a pass is already queued in `new` state. That pass keeps its scheduled time. Waiting does not use the worker's retry budget; actual failures still do.
+
+During a mixed-version rollout, older workers still consume retries when they find missing history coverage. Older result validators do not accept `waiting-for-index`. A history row without a `kind` (for example, from an older writer) can keep cleanup waiting: rescheduling does not repair the index or bypass the coverage check.
+
 ### Autosave
 
 By default, Penpot stores manually saved versions indefinitely; these can be found in the History tab and can be renamed, restored, deleted, etc. Additionally, the default behavior of on-premise instances is to not keep automatic version history. This automatic behavior can be modified and adapted to each on-premise installation with the corresponding configuration.

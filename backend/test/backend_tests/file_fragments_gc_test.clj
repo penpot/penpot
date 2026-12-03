@@ -18,6 +18,7 @@
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [app.worker :as wrk]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -72,6 +73,31 @@
 (defn- run-gc
   [file-id]
   (th/run-task! :file-fragments-gc {:file-id file-id}))
+
+(defn- execute-queued-job
+  [job]
+  (#'runner/execute-job (assoc th/*system*
+                               ::runner/id "fragment-gc-test"
+                               ::runner/queue (:queue job)
+                               ::wrk/tenant (:tenant job))
+                        job))
+
+(defn- finish-queued-job
+  [job]
+  (let [{:keys [status result error]} (execute-queued-job job)]
+    (when-not (= "completed" status)
+      (throw (ex-info "queued job did not complete" {:status status} error)))
+    (t/is (= 1 (jobs/complete th/*system* :job-id (:id job) :result result)))
+    (let [completed (jobs/get-job th/*system* (:id job))]
+      (t/is (= "completed" (:status completed)))
+      (t/is (= result (:result completed)))
+      completed)))
+
+(defn- get-pending-fragment-gc
+  []
+  (let [jobs (th/db-query :job {:name "file-fragments-gc" :status "new"})]
+    (t/is (= 1 (count jobs)))
+    (first jobs)))
 
 (t/deftest fragment-gc-result-is-validated-and-decoded
   (let [{file-id :id} (fixture-file)
@@ -147,34 +173,91 @@
     (t/is (= 2 (count (filter #(marked? id %) fragments))))
     (t/is (= [(str id)] (mapv :label (get-jobs "file-fragments-gc"))))))
 
-(t/deftest missing-refs-queue-the-index-scheduler-and-retry-until-covered
-  (let [{:keys [id] :as file} (fixture-file)
-        orphan      (fragment id)
-        history-ref (fragment id)
-        snapshot-id (uuid/next)]
-    (db/tx-run! th/*system* insert-snapshot file snapshot-id history-ref)
-    (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
-      (dotimes [_ 2]
-        (let [failure (ex/try! (run-gc id))]
-          (t/is (= ::wrk/retry (:type (ex-data failure))))
-          (t/is (= :incomplete-file-change-refs (:code (ex-data failure))))
-          (t/is (= (ct/duration "1m") (:delay (ex-data failure))))))
-      (t/is (not (marked? id orphan)))
-      (t/is (= 1 (count (get-jobs "index-file-change-refs-scheduler"))))
-      (t/is (empty? (get-jobs "index-file-change-refs")))
-      (t/is (= {:file-id id :scheduled 1}
-               (th/run-task! :index-file-change-refs-scheduler {:file-id id})))
-      (let [failure (ex/try! (run-gc id))]
-        (t/is (= ::wrk/retry (:type (ex-data failure))))
-        (t/is (= :incomplete-file-change-refs (:code (ex-data failure)))))
-      (t/is (not (marked? id orphan)))
-      (t/is (= 1 (count (get-jobs "index-file-change-refs"))))
-      (th/run-task! :index-file-change-refs {:file-id id :change-id snapshot-id})
-      (t/is (empty? (refs/get-missing-change-ids th/*system* id 1)))
-      (t/is (empty? (get-jobs "file-fragments-gc")))
-      (run-gc id))
-    (t/is (marked? id orphan))
-    (t/is (not (marked? id history-ref)))))
+(t/deftest missing-refs-reschedule-fragment-gc-until-coverage-is-complete
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)
+            ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T12:00:00Z"))]
+    (let [{:keys [id] :as file} (fixture-file)
+          main-refs   (mapv :id (th/db-query :file-data {:file-id id :type "fragment"}))
+          orphan      (fragment id)
+          history-ref (fragment id)
+          snapshot-id (uuid/next)
+          submit      {::jobs/name :file-fragments-gc
+                       ::jobs/params {:file-id id}
+                       ::jobs/label (str id)
+                       ::jobs/dedupe true}]
+      (t/is (seq main-refs))
+      (db/tx-run! th/*system* insert-snapshot file snapshot-id history-ref)
+      (jobs/submit th/*system* submit)
+
+      (let [initial   (get-pending-fragment-gc)
+            ;; Stay uncovered past the initial job's entire retry budget.
+            successor (reduce (fn [job _]
+                                (binding [ct/*clock* (ct/fixed-clock (:scheduled-at job))]
+                                  (let [completed (finish-queued-job job)
+                                        next      (get-pending-fragment-gc)]
+                                    (t/is (= {:status :waiting-for-index :file-id id :marked 0}
+                                             (:result completed)))
+                                    (t/is (zero? (:retry-num completed)))
+                                    (t/is (nil? (:error completed)))
+                                    (t/is (not (marked? id orphan)))
+                                    (t/is (not (marked? id history-ref)))
+                                    (t/is (not= (:id job) (:id next)))
+                                    (t/is (= (select-keys initial [:tenant :queue :name :label])
+                                             (select-keys next [:tenant :queue :name :label])))
+                                    (t/is (= {:file-id (str id)}
+                                             (db/decode-json-pgobject (:params next))))
+                                    (t/is (= (ct/in-future "1m") (:scheduled-at next)))
+                                    next)))
+                              initial
+                              (range (+ 2 (:max-retries initial))))]
+        (binding [ct/*clock* (ct/fixed-clock (ct/minus (:scheduled-at successor) (ct/duration "30s")))]
+          (t/is (= 1 (count (get-jobs "index-file-change-refs-scheduler"))))
+          (t/is (empty? (get-jobs "index-file-change-refs")))
+          (t/is (= {:file-id id :scheduled 1}
+                   (-> (get-jobs "index-file-change-refs-scheduler") first finish-queued-job :result)))
+          (let [[index-job] (get-jobs "index-file-change-refs")]
+            (t/is (= {:file-id id :change-id snapshot-id :indexed true}
+                     (:result (finish-queued-job index-job)))))
+          (t/is (empty? (refs/get-missing-change-ids th/*system* id 1)))
+          (t/is (= (:id successor) (:id (get-pending-fragment-gc)))))
+        (binding [ct/*clock* (ct/fixed-clock (:scheduled-at successor))]
+          (t/is (= {:status :complete :file-id id :marked 1}
+                   (:result (finish-queued-job successor)))))
+        (t/is (empty? (th/db-query :job {:name "file-fragments-gc" :status "new"}))))
+
+      (t/is (marked? id orphan))
+      (t/is (not-any? #(marked? id %) main-refs))
+      (t/is (not (marked? id history-ref))))))
+
+(t/deftest waiting-for-index-keeps-the-deadline-of-pending-fragment-gc
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)
+            ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T12:00:00Z"))]
+    (let [{:keys [id] :as file} (fixture-file)
+          submit    {::jobs/name :file-fragments-gc
+                     ::jobs/params {:file-id id}
+                     ::jobs/label (str id)}
+          active-id (jobs/submit th/*system* (assoc submit ::jobs/dedupe true))]
+      (db/tx-run! th/*system* insert-snapshot file (uuid/next) (fragment id))
+      (th/db-update! :job {:status "scheduled"} {:id active-id})
+      (let [pending-id (jobs/submit th/*system* (assoc submit ::jobs/debounce true ::jobs/delay (ct/duration "6h")))
+            result     (:result (finish-queued-job (th/db-get :job {:id active-id})))
+            pending    (get-pending-fragment-gc)]
+        (t/is (= {:status :waiting-for-index :file-id id :marked 0} result))
+        (t/is (= pending-id (:id pending)))
+        (t/is (= (ct/in-future "6h") (:scheduled-at pending)))))))
+
+(t/deftest a-fragment-gc-failure-still-uses-the-worker-retry-policy
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+    (let [{:keys [id]} (fixture-file)
+          orphan (fragment id)
+          job-id (jobs/submit th/*system* {::jobs/name :file-fragments-gc
+                                           ::jobs/params {:file-id id}})]
+      (th/db-update! :file-data {:data nil} {:file-id id :id id})
+      (let [{:keys [status error]} (execute-queued-job (th/db-get :job {:id job-id}))]
+        (t/is (= "retry" status))
+        (t/is (= :invalid-main-payload (:code (ex-data error)))))
+      (t/is (= 1 (count (get-jobs "file-fragments-gc"))))
+      (t/is (not (marked? id orphan))))))
 
 (t/deftest a-snapshot-committed-between-preparation-and-file-lock-invalidates-the-lot
   (let [{:keys [id] :as file} (fixture-file)
