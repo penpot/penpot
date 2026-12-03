@@ -315,6 +315,21 @@
     (t/is (close? 0.01 (get-in result [:selrect :height])))
     (t/is (close? (get-in result [:selrect :height]) (gpt/distance p0 p3)))))
 
+(t/deftest rotated-collapsed-rect-keeps-points-with-area
+  ;; Squashing a rotated shape along a global axis leaves its four points
+  ;; on one line with no side of length 0. They are rebuilt from the
+  ;; selrect and the transform, which are what the shape is drawn from.
+  (let [rect    (create-test-shape :rect {:x 0 :y 0 :width 100 :height 100})
+        rotated (gsh/transform-shape rect (ctm/rotation-modifiers rect (gpt/point 50 50) 45))
+        result  (gsh/transform-shape rotated (ctm/resize-modifiers (gpt/point 1 0) (gpt/point 50 50)))
+        drawn   (gsh/transform-points (grc/rect->points (:selrect result))
+                                      (grc/rect->center (:selrect result))
+                                      (:transform result))]
+    (t/is (= 4 (count (:points result))))
+    (doseq [[point expected] (map vector (:points result) drawn)]
+      (t/is (close? (:x expected) (:x point)))
+      (t/is (close? (:y expected) (:y point))))))
+
 (t/deftest flat-board-flipped-vertically-gets-flip-y
   (let [result (gsh/transform-shape (flat-board)
                                     (ctm/resize-modifiers (gpt/point 1 -3000) (gpt/point 0 0)))]
