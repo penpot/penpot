@@ -98,6 +98,9 @@ pub(crate) struct HorizontalRubySpacing {
     pub leading_gaps: Vec<f32>,
     /// Overhang room (before, after) of each ruby span over its neighbours.
     pub rooms: Vec<(f32, f32)>,
+    /// Spacing on the last character of each ruby base that belongs to the
+    /// next base: its leading gap. The base's reading leaves it out.
+    pub trailing_loans: Vec<f32>,
 }
 
 /// The span that owns a character of the layout `texts`, its char index and
@@ -167,6 +170,7 @@ impl HorizontalRubySpacing {
             base_gaps: vec![0.0; spans],
             leading_gaps: vec![0.0; spans],
             rooms: vec![(0.0, 0.0); spans],
+            trailing_loans: vec![0.0; spans],
         }
     }
 }
@@ -198,6 +202,8 @@ pub(super) fn horizontal_ruby_spacing_with(
         .collect()
     };
     let mut claims = OverhangClaims::new();
+    // Last base character of each base laid out so far, and its base.
+    let mut last_base_chars: Vec<((usize, usize), usize)> = Vec::new();
     // UTF-16 start of each span in the layout text.
     let span_starts: Vec<usize> = texts
         .iter()
@@ -231,6 +237,7 @@ pub(super) fn horizontal_ruby_spacing_with(
         let Some(&last) = base.last() else {
             continue;
         };
+        last_base_chars.push((last, index));
         if span.is_zhuyin() {
             // Inter-character annotations consume inline space, not ruby's
             // above/below leading. Reserve the strip even at a line end.
@@ -317,6 +324,12 @@ pub(super) fn horizontal_ruby_spacing_with(
             Some((owner, char_index, _)) => {
                 spacing.adjustments[owner].push((char_index, gap / 2.0));
                 spacing.leading_gaps[index] = gap / 2.0;
+                if let Some(&(_, lender)) = last_base_chars
+                    .iter()
+                    .find(|(char, _)| *char == (owner, char_index))
+                {
+                    spacing.trailing_loans[lender] += gap / 2.0;
+                }
             }
             None => spacing.adjustments[last.0].push((last.1, gap / 2.0)),
         }
@@ -640,32 +653,32 @@ fn visit_horizontal_ruby_glyphs(
         let extents: Vec<f32> = rects.iter().map(|rect| rect.rect.width()).collect();
         let counts = split_counts_by_extent(&extents, glyphs.len());
         let mut assigned = 0usize;
-        for (rect_box, count) in rects.iter().zip(counts) {
+        let last_rect = rects.len().saturating_sub(1);
+        for (rect_index, (rect_box, count)) in rects.iter().zip(counts).enumerate() {
             let slice = &glyphs[assigned..assigned + count];
             assigned += count;
             if slice.is_empty() {
                 continue;
             }
             let leading_gap = plan.ruby_spacing.leading_gaps[span_index];
+            // The gap lent to the next base sits on this base's last character.
+            let mut base = rect_box.rect;
+            if rect_index == last_rect {
+                base.right -= plan.ruby_spacing.trailing_loans[span_index].min(base.width());
+            }
             let room = room_inside_line(
                 &lines,
-                rect_box.rect,
-                rect_box.rect.left() - leading_gap,
-                rect_box.rect.width() + leading_gap,
+                base,
+                base.left() - leading_gap,
+                base.width() + leading_gap,
                 plan.ruby_spacing.rooms[span_index],
             );
             let ruby_line = RubyLine {
                 span,
                 shaped: &shaped,
                 glyphs: slice,
-                base: rect_box.rect,
-                em_top: horizontal_base_em_top(
-                    laid_out,
-                    &lines,
-                    base_start,
-                    span.font_size,
-                    rect_box.rect,
-                ),
+                base,
+                em_top: horizontal_base_em_top(laid_out, &lines, base_start, span.font_size, base),
                 leading_gap,
                 room,
             };
