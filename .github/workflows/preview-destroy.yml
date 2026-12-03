@@ -115,7 +115,7 @@ jobs:
         uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0
         with:
           MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK }}
-          MATTERMOST_CHANNEL: bot-alerts-cicd
+          MATTERMOST_CHANNEL: bot-deploy-temp
           TEXT: |
             👀 *[PENPOT] Preview environment destroyed: `${{ needs.destroy.outputs.name }}`*
             🔗 https://${{ needs.destroy.outputs.name }}.${{ vars.PREVIEW_BASE_DOMAIN }} no longer answers
@@ -125,7 +125,7 @@ jobs:
         uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0
         with:
           MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK }}
-          MATTERMOST_CHANNEL: bot-alerts-cicd
+          MATTERMOST_CHANNEL: bot-deploy-temp
           TEXT: |
             ❌ 👀 *[PENPOT] Error destroying preview environment.*
             📄 Requested: `${{ inputs.environment }}`
