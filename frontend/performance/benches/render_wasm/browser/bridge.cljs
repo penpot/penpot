@@ -237,17 +237,13 @@
   [context]
   (graphics-string context "UNMASKED_RENDERER_WEBGL"))
 
-(defn- software-renderer?
-  "Recognizes common software graphics implementations from their renderer text.
-
-  Args:
-    s: renderer text to inspect; nil is treated as empty.
-
-  Returns:
-    `true` when the text names SwiftShader, llvmpipe, generic software or a
-    basic render, ignoring case; `false` otherwise."
-  [s]
-  (boolean (re-find #"(?i)swiftshader|llvmpipe|software|basic render" (or s ""))))
+(defn- get-software-status
+  "Returns the rendering class as a Boolean, or nil when the name is ambiguous."
+  [renderer]
+  (cond
+    (re-find #"(?i)swiftshader|llvmpipe|softpipe|lavapipe|software|basic render|swrast" renderer) true
+    (re-find #"(?i)\b(nvidia|geforce|intel|amd|radeon|apple|adreno|mali|powervr)\b" renderer) false
+    :else nil))
 
 (defn- teardown-canvas!
   "Releases the context after successful initialization, then removes its
@@ -334,7 +330,7 @@
     observed `:drawing-buffer-width` and `:drawing-buffer-height`; `:webgl2`
     set to `true`; the granted `:antialias`, `:depth`, `:stencil`, `:alpha`
     and `:preserve-drawing-buffer` attributes; and the `:renderer`, `:vendor`
-    and `:software` identity fields."
+    and `:software` identity fields. An ambiguous renderer gives `:software nil`."
   [ctx width height dpr renderer]
   (let [attrs (ex/ignoring (.getContextAttributes ^js ctx))
         attr  #(when (some? attrs)
@@ -353,7 +349,7 @@
      :preserve-drawing-buffer (attr "preserveDrawingBuffer")
      :renderer renderer
      :vendor vendor
-     :software (software-renderer? renderer)}))
+     :software (get-software-status renderer)}))
 
 (defn- install-listeners!
   "Wires context lost/restored handling for `canvas`, guarded by the epoch.
@@ -620,6 +616,14 @@
                (guard-current! epoch "module-init")
                installed))))
 
+(def ^:private browser-engine
+  (if (re-find #"Firefox/" (or (some-> js/globalThis .-navigator .-userAgent) ""))
+    :firefox
+    :chromium))
+
+(def ^:private renderer-browser
+  (sr/translate-browser (if (= :firefox browser-engine) :firefox :chrome)))
+
 (defn- initialize-graphics!
   "Creates the canvas and WebGL context and binds them to the renderer.
 
@@ -654,7 +658,7 @@
                   :css-height height
                   :dpr dpr
                   :flags 0
-                  :browser (sr/translate-browser :chrome)
+                  :browser renderer-browser
                   :params {}})
                 (catch :default cause
                   (throw (phase-error "graphics-init" "graphics init failed" cause))))]
@@ -1244,7 +1248,7 @@
   Transit text, report text, or, for `ping` and `dispose`, a JavaScript status
   object."
   #js {"ping" ping
-       "buildIdentity" #(t/encode-str (identity/data))
+       "buildIdentity" #(t/encode-str (assoc (identity/data) :browser-engine browser-engine))
        "loadScene" load-scene
        "prepareScene" prepare-scene-request
        "runPrepared" run-prepared

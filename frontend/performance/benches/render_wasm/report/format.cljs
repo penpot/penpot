@@ -236,11 +236,19 @@
          (str "\n  failed attempts "
               (pr-str (mapv #(select-keys % [:attempt-id :preparation-id :warmup? :outcome]) failed-attempts))))))
 
+(defn- browser-text
+  [metadata]
+  (let [{:keys [browser-engine browser]} (:environment metadata)]
+    (when (keyword? browser-engine)
+      (str "\nBrowser " (name browser-engine)
+           (when browser (str " " (quoted-detail browser)))))))
+
 (defn format-run
   "Formats run statistics, recorded failures and screenshot diagnostics."
   [{:keys [run-id metadata analysis termination source-coverage interpretation cases]}]
   (let [failures (run-failures cases metadata termination)]
     (str "Run " (pr-str run-id) " " (pr-str (dissoc termination :failure))
+         (browser-text metadata)
          "\nGit " (pr-str (:git metadata))
          "\nAnalysis " (pr-str analysis)
          "\n" source-coverage "\n" interpretation
@@ -329,8 +337,10 @@
                                                 (get-in pair [:candidate :preparations]))) pairs))
            "SOFTWARE RENDERER recorded\n")
          "Baseline " (pr-str (:run-id baseline)) " Git " (pr-str (get-in baseline [:metadata :git]))
+         (browser-text (:metadata baseline))
          "\nBaseline termination " (pr-str (dissoc (:termination baseline) :failure))
          "\nCandidate " (pr-str (:run-id candidate)) " Git " (pr-str (get-in candidate [:metadata :git]))
+         (browser-text (:metadata candidate))
          "\nCandidate termination " (pr-str (dissoc (:termination candidate) :failure))
          "\nAnalysis " (pr-str analysis) "\n" source-coverage "\n" interpretation
          (failures->text "Baseline failures" baseline-failures)

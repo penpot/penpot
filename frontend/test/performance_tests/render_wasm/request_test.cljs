@@ -17,7 +17,7 @@
 (def ^:private measurement-defaults
   {:seed 42 :filter nil :warmups 3 :repetitions 10
    :timeout-ms 30000 :startup-timeout-ms 30000 :output-dir nil
-   :screenshots false :require-gpu false})
+   :screenshots false :require-gpu false :browsers [:chromium]})
 
 (def ^:private comparison-defaults
   {:allow-build-differences false :allow-scene-differences false
@@ -51,7 +51,7 @@
     {:command "compare" :console console-defaults
      :options (assoc comparison-defaults
                      :baseline-path "base.transit"
-                     :candidate-path "candidate.transit" :case-pair nil)}]
+                     :candidate-path "candidate.transit" :case-pair nil :allow-browser-differences false)}]
    [{:command "merge"
      :options {:base-path "base.transit" :additional-path "extra.transit"}}
     {:command "merge" :console console-defaults
@@ -83,7 +83,7 @@
                  :options {:baseline-path " ./base " :candidate-path " ./candidate "
                            :case-pair [" rects/load " "other/load"]}}]
     (t/is (= (assoc partial :console console-defaults
-                    :options (merge comparison-defaults (:options partial)))
+                    :options (merge comparison-defaults {:allow-browser-differences false} (:options partial)))
              (request/check (request/apply-defaults partial)))))
   (t/is (= existing-run
            (request/check
