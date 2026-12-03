@@ -14,6 +14,7 @@
    [app.common.pprint :as pp]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
+   [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
@@ -30,6 +31,7 @@
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.storage :as sto]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -3265,6 +3267,103 @@
                               :id slink-id})]
         (t/is (nil? (:error out)))))))
 
+(t/deftest get-file-keeps-the-stored-pointer-without-objects-map-feature
+  ;; `fdata/objects-map` is not negotiated. A client that declares
+  ;; pointer-map but not objects-map makes the server skip both
+  ;; realizations: the page arrives as its stored pointer, with the very
+  ;; id persisted in the main blob. Converting the objects of a page that
+  ;; is still a pointer would give it a fresh id with no row behind it.
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))]
+
+    ;; The save unions the client features into the file, so it ends up
+    ;; with both pointer-map and objects-map and every page wrapped.
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :revn 0
+                  :changes [{:type :add-page :name "extra" :id (uuid/random)}])
+
+    (let [before (-> (bfc/get-file th/*system* file-id)
+                     (get-in [:data :pages-index page-id])
+                     (pmap/get-id))
+          out    (th/command! {::th/type :get-file
+                               ::rpc/profile-id (:id profile)
+                               :id file-id
+                               :features (disj cfeat/supported-features
+                                               "fdata/objects-map")})]
+
+      (t/is (nil? (:error out)))
+      (let [page (get-in out [:result :data :pages-index page-id])]
+        (t/is (= before (pmap/get-id page)))))))
+
+(t/deftest get-file-keeps-objects-map-for-a-client-without-the-features
+  ;; A client that declares neither feature gets the pages materialized,
+  ;; but their objects stay as an `ObjectsMap`: the server never converts
+  ;; that structure any more.
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))]
+
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :revn 0
+                  :changes [{:type :add-page :name "extra" :id (uuid/random)}])
+
+    (let [out (th/command! {::th/type :get-file
+                            ::rpc/profile-id (:id profile)
+                            :id file-id
+                            :features (disj cfeat/supported-features
+                                            "fdata/pointer-map"
+                                            "fdata/objects-map")})]
+
+      (t/is (nil? (:error out)))
+      (let [page (get-in out [:result :data :pages-index page-id])]
+        (t/is (not (pmap/pointer-map? page)))
+        (t/is (omap/objects-map? (:objects page)))))))
+
+(t/deftest get-file-fragment-rejects-a-marked-fragment
+  ;; Public contract: the RPC serves unmarked rows only. The internal
+  ;; loader still reads a row that a `file-gc` pass marked, because the
+  ;; mark is a liveness hypothesis that maintenance operations refute and
+  ;; only `objects-gc` purges the row.
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        fragment (first (th/db-query :file-data {:file-id (:id file)
+                                                 :type "fragment"}))]
+    (t/is (uuid? (:id fragment)))
+
+    ;; Mark it the way a file-gc pass does.
+    (th/db-update! :file-data
+                   {:deleted-at (ct/now)}
+                   {:file-id (:id file)
+                    :id (:id fragment)
+                    :type "fragment"})
+
+    (t/testing "the internal loader still reads the marked row"
+      (let [data (db/tx-run! th/*system*
+                             (fn [cfg]
+                               (fdata/load-pointer cfg (:id file) (:id fragment))))]
+        (t/is (map? data))
+        (t/is (contains? data :objects))))
+
+    (t/testing "the public RPC rejects it"
+      (let [out (th/command! {::th/type :get-file-fragment
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :fragment-id (:id fragment)})
+            err (:error out)]
+        (t/is (th/ex-info? err))
+        (t/is (= :not-found (:type (ex-data err))))
+        (t/is (= :object-not-found (:code (ex-data err))))))))
+
 (t/deftest get-file-fragment-returns-only-public-fields
   (let [profile  (th/create-profile* 1 {:is-active true})
         file     (th/create-file* 1 {:profile-id (:id profile)
@@ -3632,85 +3731,6 @@
     (t/is (= [] (get-in (bfc/get-file th/*system* (:id file) :realize? true) root))
           "the repaired data is stored")))
 
-(t/deftest get-file-changes-returns-the-changes-after-a-revn
-  (let [prof    (th/create-profile* 1 {:is-active true})
-        file    (th/create-file* 1 {:profile-id (:id prof)
-                                    :project-id (:default-project-id prof)})
-        page-id (get-in file [:data :pages 0])
-        session (uuid/next)
-        add     (fn [revn]
-                  (let [id (uuid/next)]
-                    (th/update-file* {:file-id (:id file)
-                                      :profile-id (:id prof)
-                                      :session-id session
-                                      :revn revn
-                                      :changes [{:type :add-obj
-                                                 :page-id page-id
-                                                 :id id
-                                                 :parent-id uuid/zero
-                                                 :frame-id uuid/zero
-                                                 :obj (cts/setup-shape {:id id :name "rect" :type :rect})}]})
-                    id))
-        first-id  (add 0)
-        second-id (add 1)
-        changes   (fn [revn]
-                    (th/command! {::th/type :get-file-changes
-                                  ::rpc/profile-id (:id prof)
-                                  :file-id (:id file)
-                                  :revn revn}))]
-
-    (t/testing "every change after the revn, in order"
-      (let [{:keys [result error]} (changes 0)]
-        (t/is (nil? error))
-        (t/is (true? (:complete result)))
-        (t/is (= 2 (:revn result)))
-        (t/is (= [1 2] (mapv :revn (:changes result))))
-        (t/is (= [first-id second-id] (mapv #(-> % :changes first :id) (:changes result))))
-        (t/is (every? #(= session (:session-id %)) (:changes result)))))
-
-    (t/testing "nothing when the session is up to date"
-      (let [{:keys [result]} (changes 2)]
-        (t/is (true? (:complete result)))
-        (t/is (empty? (:changes result)))))
-
-    (t/testing "only for those who can read the file"
-      (let [other (th/create-profile* 2 {:is-active true})
-            {:keys [error]} (th/command! {::th/type :get-file-changes
-                                          ::rpc/profile-id (:id other)
-                                          :file-id (:id file)
-                                          :revn 0})]
-        (t/is (= :not-found (th/ex-type error)))))))
-
-(t/deftest clients-without-token-values-cant-save
-  (let [prof     (th/create-profile* 1 {:is-active true})
-        file     (th/create-file* 1 {:profile-id (:id prof)
-                                     :project-id (:default-project-id prof)})
-        page-id  (get-in file [:data :pages 0])
-        save     (fn [features revn]
-                   (let [id (uuid/next)]
-                     (th/command! {::th/type :update-file
-                                   ::rpc/profile-id (:id prof)
-                                   :id (:id file)
-                                   :session-id (uuid/next)
-                                   :revn revn
-                                   :vern 0
-                                   :features features
-                                   :changes [{:type :add-obj
-                                              :page-id page-id
-                                              :id id
-                                              :parent-id uuid/zero
-                                              :frame-id uuid/zero
-                                              :obj (cts/setup-shape {:id id :name "rect" :type :rect})}]})))
-        current  (cfeat/get-enabled-features cf/flags)]
-
-    (t/testing "a client that records token values saves"
-      (t/is (contains? current "token-values/v1"))
-      (t/is (nil? (:error (save current 0)))))
-
-    (t/testing "a client from before the token values is refused"
-      (let [{:keys [error]} (save (disj current "token-values/v1") 1)]
-        (t/is (th/ex-info? error))
-        (t/is (= :feature-not-supported (th/ex-code error)))))))
 (t/deftest get-team-shared-files-does-not-expose-the-storage-pointer
   (let [profile (th/create-profile* 1 {:is-active true})
         file    (th/create-file* 1 {:profile-id (:id profile)

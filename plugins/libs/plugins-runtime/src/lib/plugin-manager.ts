@@ -1,6 +1,10 @@
 import type { Context, Theme } from '@penpot/plugin-types';
 
-import { prepareUrl, loadManifestCode } from './parse-manifest.js';
+import {
+  prepareUrl,
+  loadManifestCode,
+  withResourceCacheBust,
+} from './parse-manifest.js';
 import { Manifest } from './models/manifest.model.js';
 import { PluginModalElement } from './modal/plugin-modal.js';
 import { openUIApi } from './api/openUI.api.js';
@@ -21,6 +25,7 @@ export async function createPluginManager(
   let loaded = false;
   let destroyed = false;
   let modal: PluginModalElement | null = null;
+  let stableModalUrl: string | null = null;
   let uiMessagesCallbacks: ((message: unknown) => void)[] = [];
   const timeouts = new Set<ReturnType<typeof setTimeout>>();
   const intervals = new Set<ReturnType<typeof setInterval>>();
@@ -77,6 +82,7 @@ export async function createPluginManager(
       modal.removeEventListener('close', closePlugin);
       modal.remove();
       modal = null;
+      stableModalUrl = null;
     }
 
     onCloseCallback();
@@ -100,19 +106,20 @@ export async function createPluginManager(
     const modalUrl = prepareUrl(manifest, url, { theme });
     validateUIUrl(modalUrl, manifest.host);
 
-    if (modal?.getAttribute('iframe-src') === modalUrl) {
+    if (modal && stableModalUrl === modalUrl) {
       return;
     }
 
     modal = openUIApi(
       name,
-      modalUrl,
+      withResourceCacheBust(modalUrl),
       theme,
       options,
       allowDownloads,
       allowClipboardRead,
       allowClipboardWrite,
     );
+    stableModalUrl = modalUrl;
 
     modal.setTheme(theme);
 

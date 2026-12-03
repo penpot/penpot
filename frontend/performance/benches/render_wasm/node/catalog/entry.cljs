@@ -5,47 +5,53 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns benches.render-wasm.node.catalog.entry
-  "Node entry points of a compiled renderer benchmark build.
+  "Exports the scene and case catalogue compiled for Node.
 
   The `:bench-render-wasm-catalog` build in `frontend/shadow-cljs.edn` names
-  this namespace as its compilation entry through `:exports`, which exposes
-  `collect-cases` to Node as `collectCases` and `build-identity` as
-  `buildIdentity`. Both functions use Transit-encoded strings at the Node
-  boundary.
+  this namespace as its compilation entry. The exports use Transit-encoded
+  strings at the Node boundary.
 
   Requiring this namespace loads the benchmark scene declarations. Each build's
-  `cases.cjs` artifact has its own scene registry and compiled identity; load
+  `cases.js` artifact has its own scene registry and compiled identity; load
   the artifact of the build being queried."
   (:require
+   [app.common.schema :as sm]
    [app.common.transit :as transit]
    [benches.render-wasm.cases :as cases]
    [benches.render-wasm.codec :as codec]
+   [benches.render-wasm.errors :as errors]
    [benches.render-wasm.identity :as identity]))
+
+
+(defn- encode-response
+  [result-key get-result]
+  (let [response (try
+                   {result-key (get-result)}
+                   (catch :default cause
+                     (let [data       (ex-data cause)
+                           validation (some-> (::sm/explain data) sm/simplify pr-str)]
+                       {:error (cond-> (assoc (select-keys data [:type :locations])
+                                              :message (errors/message-of cause))
+                                 validation (assoc :validation validation))})))]
+    (codec/encode-str (assoc response :build-id identity/build-id))))
 
 (defn collect-cases
   "Collects the benchmark cases selected from this build.
 
   Args:
-    encoded-selection: A Transit-encoded map. The required :master-seed is an
-      integer from 0 through 4294967295 used to derive the seed of each case.
-      The optional :filter is a substring; a blank value selects all cases,
-      otherwise only case ids that contain it are collected.
+    encoded-selection: A Transit-encoded map with a uint32 :master-seed and
+      an optional case id substring under :filter.
 
   Returns:
-    A Transit-encoded map with :build-id, the identity compiled into this build,
-    and :cases, a non-empty vector of validated case descriptors.
-    Each descriptor has the case's :id and :scene, a :scene-description, its
-    :params and :scene-seed, and the execution settings used by the runner.
-
-  Throws:
-    When the selection cannot be decoded, :master-seed is missing or not in
-    0 through 4294967295, no cases are selected, or a registered scene or case
-    fails validation. Case collection failures carry a :type in their
-    exception data."
+    A Transit-encoded response with :build-id and either :cases, a
+    nonempty vector of validated descriptors, or :error with a diagnostic."
   [encoded-selection]
-  (codec/encode-str
-   {:build-id identity/build-id
-    :cases (cases/collect-cases (transit/decode-str encoded-selection))}))
+  (encode-response :cases #(cases/collect-cases (transit/decode-str encoded-selection))))
+
+(defn list-scenes
+  "Returns a Transit response with the validated catalogue or its error."
+  []
+  (encode-response :scenes #(cases/collect-catalog {:master-seed 42})))
 
 (defn build-identity
   "Returns the identity compiled into this build.

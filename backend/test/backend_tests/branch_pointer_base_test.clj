@@ -7,9 +7,9 @@
 (ns backend-tests.branch-pointer-base-test
   "A branch base is a snapshot of the source file that shares the source
   file's fragments (fdata/pointer-map). Fragment rows are keyed by
-  `(file_id, id)`, so the base readers must realize it with the source
-  file id, and the source file's file-gc must keep every fragment a live
-  base names."
+  `(file_id, id)`, so the base readers must resolve each pointer with
+  the source file id its metadata carries, and the source file's
+  file-gc must keep every fragment a live base names."
   (:require
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]

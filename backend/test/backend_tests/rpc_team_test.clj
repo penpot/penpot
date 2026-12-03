@@ -146,6 +146,9 @@
               :get-organization-members
               [(:id invitee)]
 
+              :get-team-organization-viewers
+              []
+
               nil))
           invite!     (fn [team email]
                         (th/command! {::th/type :create-team-invitations
@@ -217,6 +220,9 @@
 
                 :get-organization-members
                 [(:id invitee)]
+
+                :get-team-organization-viewers
+                []
 
                 nil)))
           invite!
@@ -921,6 +927,7 @@
                                                               :is-member false}
                         :get-organization-members (into [(:id inviter)]
                                                         (repeatedly 4 uuid/random))
+                        :get-team-organization-viewers []
                         nil))
                     teams/add-profile-to-team! (fn [& _] nil)]
         (let [out (verify! team-token)]
@@ -974,6 +981,7 @@
                         :get-organization-membership-by-team {:organization-id organization-id
                                                               :is-member true}
                         :get-organization-members (throw (ex-info "unexpected member count" {}))
+                        :get-team-organization-viewers []
                         nil))
                     teams/add-profile-to-team! (fn [& _] nil)]
         (let [out (verify! team-token)]

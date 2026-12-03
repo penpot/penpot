@@ -84,8 +84,9 @@
               :fill "none"}}]))
 
 (defn- calculate-handlers
-  "Calculates resize and rotation handles for the selection."
-  [selection shape zoom only-rotation?]
+  "Calculates resize and rotation handles for the selection.
+   The rotation handles are omitted when `disable-rotation?`."
+  [selection shape zoom only-rotation? disable-rotation?]
   (let [x                (dm/get-prop selection :x)
         y                (dm/get-prop selection :y)
         width            (dm/get-prop selection :width)
@@ -108,7 +109,7 @@
                            :outside
                            :inside)
 
-        result           #js [#js {:type :rotation
+        rotations        #js [#js {:type :rotation
                                    :position :top-left
                                    :props #js {:cx x :cy y}}
 
@@ -122,7 +123,11 @@
 
                               #js {:type :rotation
                                    :position :bottom-left
-                                   :props #js {:cx x :cy (+ y height)}}]]
+                                   :props #js {:cx x :cy (+ y height)}}]
+
+        result           (if ^boolean disable-rotation?
+                           #js []
+                           rotations)]
 
 
     (if ^boolean only-rotation?
@@ -397,7 +402,7 @@
                         (= transform-type :rotate))))
 
       [:g.controls {:pointer-events (if ^boolean disabled "none" "visible")}
-       (for [handler (calculate-handlers selrect shape zoom only-rotation?)]
+       (for [handler (calculate-handlers selrect shape zoom only-rotation? scale-text?)]
          (let [type     (obj/get handler "type")
                position (obj/get handler "position")
                props    (obj/get handler "props")

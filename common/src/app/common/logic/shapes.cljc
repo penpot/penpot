@@ -11,10 +11,8 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
-   [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.logic.variant-properties :as clvp]
-   [app.common.math :as mth]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.pages-list :as ctpl]
@@ -27,14 +25,6 @@
    [clojure.set :as set]))
 
 (def text-typography-style-attrs (set ctt/text-typography-attrs))
-
-(defn- relative-position
-  "Position of `shape` on `axis` (`:x` or `:y`) relative to its parent board,
-  the one the position tokens give."
-  [objects shape axis]
-  (let [bbox  (-> shape :points grc/points->rect)
-        frame (cfh/get-parent-frame objects shape)]
-    (- (get bbox axis) (get frame axis 0))))
 
 (defn- generate-unapply-tokens
   "When updating attributes that have a token applied, we must unapply it, because the value
@@ -72,12 +62,7 @@
                                    (not (zero? changed-item-index))
                                    (= (first (get shape attr))
                                       (first (get (get new-objects shape-id) attr)))))
-                ;; Position tokens are relative to the parent board
-                same-place? (and (contains? #{:x :y} attr)
-                                 (when-let [new-shape (get new-objects shape-id)]
-                                   (mth/close? (relative-position objects shape attr)
-                                               (relative-position new-objects new-shape attr))))
-                token-attrs (when-not (or later-item? same-place?)
+                token-attrs (when-not later-item?
                               (if (and (cfh/text-shape? shape) (= attr :content))
                                 (text-changed-attrs shape)
                                 (cto/shape-attr->token-attrs attr changed-sub-attr)))]
@@ -100,14 +85,13 @@
     (reduce check-shape changes mod-obj-changes)))
 
 (defn generate-update-shapes
-  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? derived?]}]
+  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment?]}]
   (let [changes   (reduce
                    (fn [changes id]
                      (let [opts {:attrs attrs
                                  :ignore-geometry? (get ignore-tree id)
                                  :ignore-touched ignore-touched
-                                 :with-objects? with-objects?
-                                 :derived? derived?}]
+                                 :with-objects? with-objects?}]
                        (pcb/update-shapes changes [id] update-fn (d/without-nils opts))))
                    (cond-> changes
                      (some? objects) (pcb/with-objects objects))
@@ -487,6 +471,9 @@
         parent      (get objects parent-id)
         all-parents (into #{parent-id} (map #(cfh/get-parent-id objects %)) ids)
         parents     (if ignore-parents? #{parent-id} all-parents)
+        old-parents (disj parents parent-id)
+
+        arriving-ids (remove #(= parent-id (cfh/get-parent-id objects %)) ids)
 
         children-ids (mapcat #(cfh/get-children-ids-with-self objects %) ids)
 
@@ -661,17 +648,22 @@
                                         :constraints-v (gsh/default-constraints-v moved-shape))))
                              {:ignore-touched true})
 
-          ;; Fix the sizing when moving a shape
-          (pcb/update-shapes parents
-                             (fn [parent]
-                               (if (ctl/flex-layout? parent)
-                                 (cond-> parent
-                                   (ctl/change-h-sizing? (:id parent) objects (:shapes parent))
-                                   (assoc :layout-item-h-sizing :fix)
+          ;; A hug parent cannot give room to a fill shape that arrives, so
+          ;; the shape is fixed and the parent keeps hugging
+          (pcb/update-shapes arriving-ids
+                             (fn [shape objects]
+                               (ctl/fix-child-sizing objects {} shape))
+                             {:with-objects? true})
 
-                                   (ctl/change-v-sizing? (:id parent) objects (:shapes parent))
-                                   (assoc :layout-item-v-sizing :fix))
-                                 parent)))
+          ;; A hug parent that loses the children that sized it stops hugging
+          (pcb/update-shapes old-parents
+                             (fn [parent]
+                               (cond-> parent
+                                 (ctl/change-h-sizing? (:id parent) objects (:shapes parent))
+                                 (assoc :layout-item-h-sizing :fix)
+
+                                 (ctl/change-v-sizing? (:id parent) objects (:shapes parent))
+                                 (assoc :layout-item-v-sizing :fix))))
 
           ;; Change the grid cell in a grid layout
           (cond-> (ctl/grid-layout? objects parent-id)

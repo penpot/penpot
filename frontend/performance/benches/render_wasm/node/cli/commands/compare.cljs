@@ -19,6 +19,7 @@
    [:map {:closed true}
     [:baseline-path ::sm/text]
     [:candidate-path ::sm/text]
+    [:allow-browser-differences {:default false} :boolean]
     [:case-pair {:default nil} [:maybe schema:case-pair]]]])
 
 (def ^:const usage "runner compare BASELINE CANDIDATE [options]")
@@ -40,7 +41,8 @@
 
 (def cli-options
   (into [[nil "--cases A,B" "Select one baseline,candidate pair" :id :case-pair
-          :parse-fn parse-case-pair]]
+          :parse-fn parse-case-pair]
+         [nil "--allow-browser-differences" "Compare different browsers using the same class of graphics (hardware or software)"]]
         shared/comparison-options))
 
 (defn resolve-options

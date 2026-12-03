@@ -18,7 +18,6 @@
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.shape-tree :as ctst]
-   [app.common.types.token-values :as cttv]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
    [cuerdas.core :as str]))
@@ -62,12 +61,14 @@
     :not-component-not-allowed
     :component-nil-objects-not-allowed
     :non-deleted-component-cannot-have-objects
+    :component-main-not-found
     :instance-head-not-frame
     :invalid-text-touched
     :misplaced-slot
     :missing-slot
     :shape-ref-cycle
     :main-instance-not-a-variant
+    :variant-container-child-not-main
     :main-instance-invalid-variant-id
     :invalid-variant-properties
     :variant-not-main
@@ -78,8 +79,7 @@
     :variant-component-bad-name
     :variant-component-bad-id
     :variant-main-outside-board
-    :missing-tokens-status
-    :token-values-mismatch})
+    :missing-tokens-status})
 
 (def ^:private schema:error
   [:map {:title "ValidationError"}
@@ -491,14 +491,6 @@
                     "This thape has text type touched but not content touched"
                     shape file page))))
 
-(defn- check-token-values
-  "Validate that the token values of the shape are for applied tokens."
-  [shape file page]
-  (when (seq (cttv/orphan-attrs shape))
-    (report-error :token-values-mismatch
-                  "This shape has token values for attributes without a token"
-                  shape file page)))
-
 (defn- check-shape-main-root-top
   "Root shape of a top main instance:
 
@@ -633,6 +625,16 @@
                         (str/ffmt "Variant container % has invalid properties" (:id shape))
                         shape file page))))))
 
+(defn- variant-board-main?
+  "True when `shape` is a main, or is still the main of its live
+   component in this file even though it lost its :main-instance flag."
+  [shape file]
+  (or (ctk/main-instance? shape)
+      (let [component (ctkl/get-component (:data file) (:component-id shape))]
+        (and (some? component)
+             (= (:component-file shape) (:id file))
+             (= (:main-instance-id component) (:id shape))))))
+
 (defn- check-variant-container
   "Shape is a variant container, so:
      -all its children should be variants with variant-id equals to the shape-id
@@ -655,16 +657,25 @@
                     :clean-name clean-path))
     (run! (fn [child-id]
             (when-let [child (get objects child-id)]
-              (if (not (ctk/is-variant? child))
-                (report-error :main-instance-not-a-variant
-                              (str/ffmt "Main instance shape % should be a variant" (:id child))
-                              child file page
-                              :variant-id shape-id)
+              (cond
+                (ctk/is-variant? child)
                 (when (not= (:variant-id child) shape-id)
                   (report-error :main-instance-invalid-variant-id
                                 (str/ffmt "Main instance in variant % should have the variant-id of the container but has %" (:id child) (:variant-id child))
                                 child file page
-                                :variant-id shape-id)))))
+                                :variant-id shape-id))
+
+                (variant-board-main? child file)
+                (report-error :main-instance-not-a-variant
+                              (str/ffmt "Main instance shape % should be a variant" (:id child))
+                              child file page
+                              :variant-id shape-id)
+
+                :else
+                (report-error :variant-container-child-not-main
+                              (str/ffmt "Shape % inside variant container % is not a variant main" (:id child) shape-id)
+                              child file page
+                              :variant-id shape-id))))
           shapes)
     (check-variant-property-set shape file page objects file-data
                                 :compare-label false)))
@@ -804,7 +815,6 @@
       (check-geometry shape file page)
       (check-parent-children shape file page)
       (check-frame shape file page)
-      (check-token-values shape file page)
 
       (when (ctk/is-variant-container? shape)
         (check-variant-container shape file page))
@@ -934,6 +944,13 @@
                   "A non-deleted component cannot have shapes inside"
                   component file nil)))
 
+(defn- check-component-main
+  [component file]
+  (when (nil? (ctf/get-component-root (:data file) component))
+    (report-error :component-main-not-found
+                  "A non-deleted component must have its main instance"
+                  component file nil)))
+
 (defn- board-on-members-page?
   "True when the board `shape`, found in `objects`, is also a shape on the
    page of one of its qualifying members' mains. The page walk checks
@@ -1002,7 +1019,8 @@
                   component file nil))
   (when-not (:deleted component)
     (check-main-inside-main component file)
-    (check-not-objects component file))
+    (check-not-objects component file)
+    (check-component-main component file))
   (when (:deleted component)
     (check-component-duplicate-swap-slot component file)
     (check-ref-cycles component file))
@@ -1233,7 +1251,7 @@
     :add-typography :mod-typography :del-typography
     :set-tokens-lib :set-token :set-token-set :set-token-theme :set-tokens-status
     :rename-token-set-group :move-token-set :move-token-set-group
-    :set-base-font-size :set-tokens-source :set-tokens-resolved})
+    :set-base-font-size :set-tokens-source})
 
 (defn- touched-page-ids
   "Ids of the pages `changes` modify, or nil if a change has a type not

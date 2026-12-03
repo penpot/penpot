@@ -38,7 +38,6 @@
    [app.common.types.shape.layout :as ctsl]
    [app.common.types.text :as txt]
    [app.common.types.token :as cto]
-   [app.common.types.token-values :as cttv]
    [app.common.types.typography :as cty]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
@@ -1847,8 +1846,7 @@
 
 (defn- update-tokens
   "Token synchronization algorithm. Copy the applied tokens that have changed
-   in the origin shape to the dest shape (applying or removing as necessary),
-   with the values the origin shape was set to.
+   in the origin shape to the dest shape (applying or removing as necessary).
 
    Only the given token attributes are synced."
   [changes container dest-shape orig-shape token-attrs]
@@ -1863,52 +1861,26 @@
                                      (dissoc dest-tokens' token-attr)
                                      (assoc dest-tokens' token-attr orig-token)))))
                              dest-tokens
-                             token-attrs)
-
-        ;; The values travel with the tokens: the copy gets the origin's
-        values       (when (or (cttv/assigned? orig-shape) (cttv/assigned? dest-shape))
-                       (into {}
-                             (keep (fn [token-attr]
-                                     (when (contains? dest-tokens' token-attr)
-                                       (let [value (get-in orig-shape [:token-values token-attr])]
-                                         (when (not= value (get-in dest-shape [:token-values token-attr]))
-                                           [token-attr value])))))
-                             token-attrs))
-        old-values   (into {}
-                           (map (fn [attr] [attr (get-in dest-shape [:token-values attr])]))
-                           (keys values))
-
-        redo-ops     (cond-> []
-                       (not= dest-tokens dest-tokens')
-                       (conj {:type :set
-                              :attr :applied-tokens
-                              :val dest-tokens'
-                              :ignore-touched true})
-                       (seq values)
-                       (conj {:type :set-token-values
-                              :values values}))
-        undo-ops     (cond-> []
-                       (not= dest-tokens dest-tokens')
-                       (conj {:type :set
-                              :attr :applied-tokens
-                              :val dest-tokens
-                              :ignore-touched true})
-                       (seq values)
-                       (conj {:type :set-token-values
-                              :values old-values}))]
-    (if (empty? redo-ops)
+                             token-attrs)]
+    (if (= dest-tokens dest-tokens')
       changes
       (-> changes
           (update :redo-changes conj (make-change
                                       container
                                       {:type :mod-obj
                                        :id (:id dest-shape)
-                                       :operations redo-ops}))
+                                       :operations [{:type :set
+                                                     :attr :applied-tokens
+                                                     :val dest-tokens'
+                                                     :ignore-touched true}]}))
           (update :undo-changes conj (make-change
                                       container
                                       {:type :mod-obj
                                        :id (:id dest-shape)
-                                       :operations undo-ops}))
+                                       :operations [{:type :set
+                                                     :attr :applied-tokens
+                                                     :val dest-tokens
+                                                     :ignore-touched true}]}))
           (pcb/apply-changes-local)))))
 
 (defn- generate-update-tokens
@@ -2089,7 +2061,16 @@
         ;; In case of subinstances, the comparison is always done with the
         ;; near component, because this is that we are syncing with.
         origin-shape (reposition-shape origin-shape origin-root dest-root)
-        touched      (get dest-shape :touched #{})]
+        touched      (get dest-shape :touched #{})
+
+        ;; :type and :bool-type sync with different groups. The copy keeps
+        ;; its own :type when that group is touched, so :bool-type must
+        ;; follow the type the copy ends with, not the main: a bool always
+        ;; keeps one, any other type has none.
+        type-group   (ctk/resolve-sync-group (:type origin-shape) :type)
+        synced-type  (if (and omit-touched? (touched type-group))
+                       (:type dest-shape)
+                       (:type origin-shape))]
 
     (loop [attrs updatable-attrs
            roperations []
@@ -2157,6 +2138,20 @@
 
                     :else
                     (get origin-shape attr)))
+
+                [skip-operations? attr-val]
+                (cond
+                  (not= attr :bool-type)
+                  [skip-operations? attr-val]
+
+                  (not= synced-type :bool)
+                  [false nil]
+
+                  (nil? attr-val)
+                  [true nil]
+
+                  :else
+                  [skip-operations? attr-val])
 
                 ;; If the final attr-value is the actual value, skip
                 skip-operations?

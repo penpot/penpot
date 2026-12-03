@@ -170,7 +170,8 @@
   [:map {:closed true}
    [:allow-build-differences boolean?]
    [:allow-scene-differences boolean?]
-   [:allow-all-differences boolean?]])
+   [:allow-all-differences boolean?]
+   [:allow-browser-differences {:optional true} boolean?]])
 
 (def schema:feature-comparison
   "Saved feature comparison progress. Case data and options remain ordinary
@@ -237,7 +238,7 @@
                            [:and
                             [:map {:closed true}
                              [:field :any] [:baseline :any] [:candidate :any] [:waived? boolean?]
-                             [:rule {:optional true} [:enum :feature-toggle :build :scene :all]]]
+                             [:rule {:optional true} [:enum :feature-toggle :build :scene :browser :all]]]
                             [:fn #(= (:waived? %) (contains? % :rule))]]]]
              [:baseline schema:comparison-side] [:candidate schema:comparison-side]
              [:metrics [:map-of :any [:map {:closed true}

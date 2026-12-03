@@ -1,4 +1,4 @@
-FROM dhi.io/debian-base:trixie-debian13-dev@sha256:36cada6ceac36fc775a1ce0597dc7a02b4f97d48163d955a0b382f2a0ae6add0 AS base
+FROM dhi.io/debian-base:trixie-debian13-dev@sha256:c0157ccf600227f3f7dd2e58136f4b924f32292773284d13496913ca43fd3258 AS base
 
 ENV LANG='C.UTF-8' \
     LC_ALL='C.UTF-8' \
@@ -452,10 +452,13 @@ RUN set -ex; \
       libatk-bridge2.0-0 \
       libatk1.0-0 \
       libatspi2.0-0 \
+      libavcodec61 \
       libcairo2 \
       libcups2 \
       libdbus-1-3 \
+      libdbus-glib-1-2 \
       libdrm2 \
+      libegl1 \
       libgbm1 \
       libglib2.0-0 \
       libnspr4 \
@@ -469,6 +472,7 @@ RUN set -ex; \
       libxfixes3 \
       libxkbcommon0 \
       libxrandr2 \
+      libxtst6 \
       \
       libpng16-16 \
       libjpeg62-turbo \

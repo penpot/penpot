@@ -11,8 +11,11 @@
   canvases and a fake Emscripten factory. Progressive frames use an optional
   clock at the browser boundary."
   (:require
+   [app.common.geom.matrix :as gmt]
+   [app.common.math :as mth]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.transit :as transit]
+   [app.common.uuid :as uuid]
    [benches.render-wasm.browser.bridge :as browser]
    [benches.render-wasm.cases :as cases]
    [benches.render-wasm.declarations :as decl]
@@ -22,6 +25,8 @@
    [benches.render-wasm.report.summarize :as summary]
    [benches.render-wasm.result :as result]
    [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.modifiers :as mod]
+   [benches.render-wasm.runtime.scene :as scene]
    [cljs.test :as t :include-macros true]))
 
 ;; Forward declaration: entry-test helpers below build args against the
@@ -34,9 +39,11 @@
 
 (defn- register-phase-case
   [options run]
+  (decl/unregister-case! :rects/lifecycle)
   (let [params (:params (decl/registered-case :rects/load))]
     (decl/defcase :rects/lifecycle
-      (-> (merge {:params params
+      (-> (merge {:description "Exercises renderer context lifecycle."
+                  :params params
                   :view {:scale 1 :x 0 :y 0}
                   :context :fresh}
                  options)
@@ -118,6 +125,7 @@
   (let [id :rects/wrong-scene
         descriptor (load-case)]
     (decl/register-case! {:id id :scene :other :ns "lifecycle-test"
+                          :description "Declares a case for the wrong scene."
                           :run! (fn [_] nil)})
     (try
       (let [request (transit/encode-str {:case (assoc descriptor :id id)})
@@ -455,7 +463,9 @@
   (doseq [[identity software] [[{:vendor "NVIDIA" :renderer "ANGLE (NVIDIA, Vulkan)"} false]
                                [{:vendor "Google" :renderer "ANGLE (SwiftShader)"} true]
                                [{:vendor "Mesa" :renderer "llvmpipe (LLVM)"} true]
-                               [nil false]]]
+                               [{:vendor "Mesa" :renderer "softpipe"} true]
+                               [{:vendor "Mozilla" :renderer "WebGL renderer"} nil]
+                               [nil nil]]]
     (await
      (with-entry-env
        (^:async fn [cleanup]
@@ -626,6 +636,46 @@
              (t/is (= 6 (effect-count (read-calls) "render"))
                    "the callback, initial Full, and four main/reset gestures render")
              (t/is (= 1 (count (filter #(= ["call" "_init_shapes_pool"] %) (read-calls)))))))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async scene-reset-restores-geometry-and-view-between-attempts
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (let [starts   (volatile! [])
+               moved-xs (volatile! [])
+               view     {:scale 1 :x 12 :y 8}]
+           (register-phase-case
+            {:context :reuse
+             :params {:count 3}
+             :view view
+             :reset scene/reset}
+            (^:async fn [{:keys [scene] :as rtx}]
+              (let [tile (first (get-in scene [:objects uuid/zero :shapes]))
+                    pose {:transforms [[tile (gmt/translate-matrix 40 0)]]}
+                    rtx  (assoc-in rtx [:hooks :propagate-modifiers]
+                                   (fn [_ _ _] (:transforms pose)))]
+                (vswap! starts conj (select-keys rtx [:scene :view]))
+                (let [moved (await (mod/sequence rtx
+                                     (mod/propagate pose)
+                                     mod/apply-preview
+                                     mod/commit))]
+                  (vswap! moved-xs conj (get-in moved [:scene :objects tile :x]))
+                  (await (camera/pan* moved {:dx 64 :dy 0 :steps 1 :settle-ms 0}))))))
+           (let [prepared   (transit/decode-str (await (browser/prepare-scene-request (scene-args 7 {}))))
+                 request    (transit/encode-str {:preparation-id (get-in prepared [:preparation :preparation-id])})
+                 attempt-1  (transit/decode-str (await (browser/run-prepared request)))
+                 attempt-2  (transit/decode-str (await (browser/run-prepared request)))
+                 [start-1 start-2] @starts
+                 objects    (get-in start-1 [:scene :objects])
+                 tile       (first (get-in objects [uuid/zero :shapes]))
+                 expected-x (+ (get-in objects [tile :x]) 40)]
+             (t/is (= ["ok" "ok" "ok"] (mapv :status [prepared attempt-1 attempt-2])))
+             (t/is (= [view view] (mapv :view @starts)))
+             (t/is (= (:scene start-1) (:scene start-2)))
+             (t/is (= [true true] (mapv #(mth/close? expected-x %) @moved-xs)))))
          (finally
            (cleanup)))))))
 

@@ -410,7 +410,8 @@
              (st/emit!
               (dwta/apply-token {:shape-ids         ids
                                  :attributes        #{:typography}
-                                 :token             token})))))
+                                 :token             token
+                                 :on-update-shape   dwta/update-typography})))))
         label
         (mf/with-memo [type]
           (case type

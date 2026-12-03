@@ -7,7 +7,7 @@
 - Consumers run on worker instances in threads, not jobs. A session advisory lock allows one pass per consumer per database. The pass holds a pool connection and fixes its frontier so continuous inserts cannot extend it forever.
 - The cursor orders by `(xid, seq)`, not insertion order or commit order. The snapshot frontier prevents a pass from moving past an earlier open transaction that still hides rows. An unrelated long write can delay progress; this is not necessarily a cursor lock conflict.
 - A chunk sends and advances its cursor in one local transaction. Refusal leaves that chunk's cursor unchanged and earlier committed chunks intact. A destination can accept a send before the cursor commit fails; consumers must tolerate repeats. Filtered rows advance the cursor even when nothing is sent.
-- Nexus and admin-console archives consume full rows; the latter filters and enriches at delivery, not at the producer. Nexus's `received-at` is Penpot's server capture time, not its own archive creation time. Telemetry drains only shadows; the legacy aggregate telemetry job does not drain them and cannot count shadows already removed from the buffer.
+- Nexus and admin-console archives consume full rows. The admin console sends only allowlisted rows with `source` `"backend"` and enriches them at delivery, including filling in a missing `:member-name` for org role changes. Browser rows and telemetry shadows still advance its cursor but never reach that archive. Nexus's `received-at` is Penpot's server capture time, not its own archive creation time. Telemetry drains only shadows; the legacy aggregate telemetry job does not drain them and cannot count shadows already removed from the buffer.
 
 ## Retention and replay
 

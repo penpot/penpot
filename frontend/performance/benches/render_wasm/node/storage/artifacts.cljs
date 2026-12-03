@@ -33,40 +33,50 @@
    [:functional :map]
    [:provenance :map]])
 
-(def ^:private executable-dir
-  ;; CJS boots use __dirname. Node's ESM test boots have an absolute argv[1]
-  ;; instead; capture it before a caller changes cwd. Neither uses a cwd root.
+(defn executable-dir
+  "Returns the directory of the Node entry point.
+
+  ESM boots expose the absolute script path in process.argv[1]; CommonJS
+  boots can use __dirname. Neither uses the caller's cwd."
+  []
   (if (exists? js/__dirname)
     js/__dirname
     (let [script (aget js/process.argv 1)]
       (when (and (string? script) (path/isAbsolute script))
-        (path/dirname script)))))
+        (try
+          (path/dirname (fs/realpathSync script))
+          (catch :default _
+            (path/dirname script)))))))
 
 (defn frontend-root
-  "Finds the frontend checkout by walking up from the Node executable.
+  "Finds the frontend checkout by walking up from the Node entry point.
 
-  Supports target/performance/render-wasm/runner.cjs and the ESM
+  Supports target/performance/render-wasm/runner.js and the ESM
   target/{performance-tests,tests}/test.js boots, independent of caller cwd."
   []
-  (when-not executable-dir
-    (throw (ex-info "cannot locate the Node executable directory"
-                    {:type ::missing-executable-dir})))
-  (loop [dir (path/resolve executable-dir)]
-    (let [deps   (path/join dir "deps.edn")
-          scenes (path/join dir "performance" "benches" "render_wasm")
-          parent (path/dirname dir)]
-      (cond
-        (and (fs/existsSync deps) (.isFile ^js (fs/statSync deps))
-             (fs/existsSync scenes) (.isDirectory ^js (fs/statSync scenes)))
-        dir
+  (let [directory (executable-dir)]
+    (when-not directory
+      (throw (ex-info "cannot locate the Node executable directory"
+                      {:type ::missing-executable-dir
+                       :argv (aget js/process.argv 1)
+                       :path (aget js/process.argv 1)})))
+    (loop [dir (path/resolve directory)]
+      (let [deps   (path/join dir "deps.edn")
+            scenes (path/join dir "performance" "benches" "render_wasm")
+            parent (path/dirname dir)]
+        (cond
+          (and (fs/existsSync deps) (.isFile ^js (fs/statSync deps))
+               (fs/existsSync scenes) (.isDirectory ^js (fs/statSync scenes)))
+          dir
 
-        (= parent dir)
-        (throw (ex-info "cannot locate the frontend checkout"
-                        {:type ::missing-frontend-root
-                         :executable-dir executable-dir}))
+          (= parent dir)
+          (throw (ex-info "cannot locate the frontend checkout"
+                          {:type ::missing-frontend-root
+                           :executable-dir directory
+                           :path directory}))
 
-        :else
-        (recur parent)))))
+          :else
+          (recur parent))))))
 
 (defn valid-id?
   "True for IDs of up to 128 letters, digits, underscores or hyphens,
@@ -179,7 +189,7 @@
      :dir dir
      :manifest-path (path/join dir "build.transit")
      :log-path (path/join dir "build.log")
-     :cases-path (path/join dir "cases.cjs")
+     :cases-path (path/join dir "cases.js")
      :browser-dir (path/join dir "browser")
      :renderer-dir (path/join dir "renderer")
      :index-path (path/join dir "index.html")
@@ -291,7 +301,7 @@
     (check-files (assoc build :manifest manifest))))
 
 (def ^:private build-outputs
-  ["build.transit" "build.log" "cases.cjs" "index.html"
+  ["build.transit" "build.log" "cases.js" "index.html"
    "browser/browser.js" "renderer/render-wasm.js" "renderer/render-wasm.wasm"
    "renderer/render-wasm.wasm.map" "renderer/shared.js" "renderer/cargo-build.json"
    "renderer/worker/render.js"])
@@ -356,7 +366,7 @@
           (let [parent (path/basename (path/dirname dir))
                 base   (path/basename dir)
                 names  (array-seq (fs/readdirSync dir))]
-            (when (= "feature-comparisons" parent)
+            (when (or (= "feature-comparisons" parent) (contains? #{"chromium" "firefox"} base))
               (unlink-if-present (path/join dir "feature-comparison.log"))
               (unlink-if-present (path/join dir "feature-comparison.transit")))
             (when (= "configs" parent)

@@ -24,13 +24,13 @@
 
   Options:
    - `:case-pair` contains the baseline and candidate selectors, or nil.
-   - The three `:allow-*-differences` options select build, scene or all
-     compatibility permissions.
+   - The `:allow-*-differences` options acknowledge categories of differences.
 
   Returns the validated `comparison` with its selected permissions, retained
   differences and formatted text."
   [baseline-path candidate-path {:keys [case-pair allow-build-differences
-                                        allow-scene-differences allow-all-differences]}]
+                                        allow-scene-differences allow-browser-differences
+                                        allow-all-differences]}]
   (let [baseline   (runs/get-record baseline-path {:role :baseline})
         candidate  (runs/get-record candidate-path {:role :candidate})
         comparison (result/check-record
@@ -39,6 +39,7 @@
                      (cond-> {:allow-build-differences (boolean allow-build-differences)
                               :allow-scene-differences (boolean allow-scene-differences)
                               :allow-all-differences (boolean allow-all-differences)}
+                       allow-browser-differences (assoc :allow-browser-differences true)
                        case-pair
                        (assoc :pairs (compare/selector-pair baseline candidate
                                                             case-pair)))))]

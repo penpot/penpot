@@ -17,6 +17,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
+   [app.common.types.shape.layout :as ctl]
    [app.main.data.changes :as dch]
    [app.main.data.comments :as dc]
    [app.main.data.event :as ev]
@@ -48,17 +49,11 @@
     (cond-> changes add-undo-group? (assoc :undo-group undo-group))))
 
 (defn update-shapes-buffer-start
-  "Start accumulating `update-shapes` into one commit per page. `tags`
-  are added to those commits."
-  ([]
-   (update-shapes-buffer-start nil))
-  ([{:keys [tags]}]
-   (ptk/reify ::update-shapes-buffer-start
-     ptk/UpdateEvent
-     (update [_ state]
-       (assoc state
-              ::update-shapes-buffer true
-              ::update-shapes-buffer-tags tags)))))
+  []
+  (ptk/reify ::update-shapes-buffer-start
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc state ::update-shapes-buffer true))))
 
 (defn update-shapes-buffer-stop
   []
@@ -89,16 +84,10 @@
                  (keep (fn [[page-id ids]]
                          (get-buffered-text-reflow-event state page-id ids))))
 
-            tags
-            (get state ::update-shapes-buffer-tags)
-
             commits
             (->> (get state ::update-shapes-buffer-changes)
                  (vals)
-                 (map (fn [changes]
-                        (dch/commit-changes
-                         (cond-> changes
-                           (seq tags) (update :tags (fnil into #{}) tags))))))]
+                 (map dch/commit-changes))]
         ;; Open bridges before commits start rendering.
         (rx/concat (rx/from text-reflow-events)
                    (rx/from commits))))))
@@ -123,7 +112,7 @@
   ([ids update-fn
     {:keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index
-            translation? skip-grid-reassignment? skip-component-sync? moved-bool-ids derived? resize-ids]
+            translation? skip-grid-reassignment? skip-component-sync? resize-ids]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -165,9 +154,8 @@
                           :ignore-tree ignore-tree
                           :ignore-touched ignore-touched
                           :with-objects? with-objects?
-                          :skip-grid-reassignment? skip-grid-reassignment?
-                          :derived? derived?})
-                        (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids) moved-bool-ids))
+                          :skip-grid-reassignment? skip-grid-reassignment?})
+                        (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids)))
                         (pcb/set-translation? translation?)
                         (pcb/set-skip-component-sync? skip-component-sync?))))]
              ;; Check buffered text candidates when the buffer is committed.
@@ -195,8 +183,7 @@
               (rx/of #(dissoc %
                               ::update-shapes-buffer-changes
                               ::update-shapes-buffer-text-candidates
-                              ::update-shapes-buffer-event
-                              ::update-shapes-buffer-tags))))
+                              ::update-shapes-buffer-event))))
            (rx/empty)))))))
 
 (defn- any-group-like?
@@ -226,8 +213,7 @@
     {:as props
      :keys [reg-objects? save-undo? stack-undo? attrs ignore-tree page-id
             ignore-touched undo-group with-objects? changed-sub-attr changed-item-index translation?
-            skip-grid-reassignment? skip-component-sync? moved-bool-ids derived? resize-ids
-            ignore-save-lock]
+            skip-grid-reassignment? skip-component-sync? resize-ids]
      :or {reg-objects? false
           save-undo? true
           stack-undo? false
@@ -267,15 +253,17 @@
                                                 :ignore-touched ignore-touched
                                                 :with-objects? with-objects?
                                                 :translation? translation?
-                                                :skip-grid-reassignment? skip-grid-reassignment?
-                                                :derived? derived?})
+                                                :skip-grid-reassignment? skip-grid-reassignment?})
                    (cond-> undo-group
                      (pcb/set-undo-group undo-group))
                    (pcb/set-translation? translation?)
                    (pcb/set-skip-component-sync? skip-component-sync?))
 
+               changed-objects
+               (pcb/lookup-objects changes)
+
                {:keys [layout-ids text-ids]}
-               (wrfs/reflow-ids-of-changes state page-id objects changes ids props)
+               (wrfs/reflow-ids state page-id objects changed-objects ids props)
 
                changes
                (add-undo-group changes state)]
@@ -289,9 +277,7 @@
               (rx/empty))
 
             (if (seq (:redo-changes changes))
-              (let [changes (cond-> changes
-                              reg-objects?     (pcb/resize-parents (or resize-ids ids) moved-bool-ids)
-                              ignore-save-lock (assoc :ignore-save-lock true))]
+              (let [changes (cond-> changes reg-objects? (pcb/resize-parents (or resize-ids ids)))]
                 (rx/of (dch/commit-changes changes)))
               (rx/empty))
 
@@ -387,6 +373,27 @@
           (rx/of (dch/commit-changes changes))
           (rx/empty))))))
 
+(defn fix-hug-parents-sizing
+  "Turns each flex parent in `parent-ids` to fix on the axes where its
+  remaining children would collapse because of the hug, so it stops hugging
+  at its current size. `page-id` nil means the open page."
+  [parent-ids page-id]
+  (ptk/reify ::fix-hug-parents-sizing
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [page-id (or page-id (:current-page-id state))
+            objects (dsh/lookup-page-objects state page-id)
+            fix     (fn [{:keys [id shapes] :as parent}]
+                      (if (seq (remove (partial ctl/position-absolute? objects) shapes))
+                        (cond-> parent
+                          (ctl/change-h-sizing? id objects shapes)
+                          (assoc :layout-item-h-sizing :fix)
+
+                          (ctl/change-v-sizing? id objects shapes)
+                          (assoc :layout-item-v-sizing :fix))
+                        parent))]
+        (rx/of (update-shapes (filter objects parent-ids) fix {:page-id page-id}))))))
+
 (declare update-shape-flags)
 
 (defn delete-shapes
@@ -420,6 +427,7 @@
                 ;; the open tasks of the deleted layers move to their board
                 (dwtk/handle-deleted-shapes objects ids)
                 (dch/commit-changes changes)
+                (fix-hug-parents-sizing all-parents page-id)
                 (ptk/data-event :layout/update {:ids all-parents :undo-group (:undo-group options)})
                 (dwu/commit-undo-transaction undo-id)))))))
 
@@ -554,15 +562,28 @@
               ids     (if (boolean? blocked)
                         (into ids (->> ids (mapcat #(cfh/get-children-ids objects %))))
                         ids)]
-          (rx/of (update-shapes ids update-fn {:attrs #{:blocked :hidden} :undo-group undo-group})))))))
+          (if (boolean? hidden)
+            (let [undo-id    (js/Symbol)
+                  parent-ids (into #{} (keep #(cfh/get-parent-id objects %)) ids)]
+              (rx/of (dwu/start-undo-transaction undo-id)
+                     (update-shapes ids update-fn {:attrs #{:blocked :hidden} :undo-group undo-group})
+                     (fix-hug-parents-sizing parent-ids nil)
+                     (dwu/commit-undo-transaction undo-id)))
+            (rx/of (update-shapes ids update-fn {:attrs #{:blocked :hidden} :undo-group undo-group}))))))))
 
 (defn toggle-visibility-selected
   []
   (ptk/reify ::toggle-visibility-selected
     ptk/WatchEvent
     (watch [_ state _]
-      (let [selected (dsh/lookup-selected state)]
-        (rx/of (update-shapes selected #(update % :hidden not)))))))
+      (let [selected   (dsh/lookup-selected state)
+            objects    (dsh/lookup-page-objects state)
+            parent-ids (into #{} (keep #(cfh/get-parent-id objects %)) selected)
+            undo-id    (js/Symbol)]
+        (rx/of (dwu/start-undo-transaction undo-id)
+               (update-shapes selected #(update % :hidden not))
+               (fix-hug-parents-sizing parent-ids nil)
+               (dwu/commit-undo-transaction undo-id))))))
 
 (defn toggle-lock-selected
   []

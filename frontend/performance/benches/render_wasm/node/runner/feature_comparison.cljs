@@ -29,6 +29,7 @@
    [benches.render-wasm.node.log :as log]
    [benches.render-wasm.node.outcome :as outcome]
    [benches.render-wasm.node.process :as process]
+   [benches.render-wasm.node.runner.browsers :as browsers]
    [benches.render-wasm.node.runner.build :as build]
    [benches.render-wasm.node.runner.run :as run]
    [benches.render-wasm.node.settings :as settings]
@@ -279,7 +280,7 @@
 (defn- fail-configuration
   [state slug phase reason cause]
   (fail-config state slug phase cause)
-  (stop-outcome slug reason cause))
+  (assoc (stop-outcome slug reason cause) :stop true))
 
 (defn- interrupt-configuration
   [state slug signal phase cause]
@@ -317,8 +318,11 @@
     (if (and (= selection saved-selection) valid-features?)
       (do
         (persist state #(change-config % slug (fn [entry]
-                                                (assoc entry :status :ready :effective-features effective))))
-        (log/info (str "Configuration " slug " built"))
+                                                (assoc entry :status :ready
+                                                       :build (select-keys selected [:id :manifest-path :log-path])
+                                                       :effective-features effective))))
+        (log/info (str "Configuration " slug (if (contains? @(:builds state) selection) " reused" " built")))
+        (swap! (:builds state) assoc selection selected)
         (assoc flow :build selected))
       (let [cause (ex-info "renderer build manifest disagrees with the planned selection"
                            {:type ::invalid-build :log-path (:log-path selected)
@@ -331,12 +335,13 @@
     flow
     (let [{:keys [slug selection]} (:configuration flow)
           built                    (attempt :catch-fatal
-                                            (await ((:prepare-build (:services state))
-                                                    {:root (:root state)
-                                                     :selection selection
-                                                     :build-timeout-ms (get-in state [:options :build-timeout-ms])
-                                                     :signal (:signal state)
-                                                     :on-created (partial record-created-build state slug)})))
+                                            (or (get @(:builds state) selection)
+                                                (await ((:prepare-build (:services state))
+                                                        {:root (:root state)
+                                                         :selection selection
+                                                         :build-timeout-ms (get-in state [:options :build-timeout-ms])
+                                                         :signal (:signal state)
+                                                         :on-created (partial record-created-build state slug)}))))
           signal                   (process/signal-name (:signal state))]
       (cond
         (and (failure? built) (errors/fatal? built) (not (process/unresolved? built)))
@@ -350,17 +355,17 @@
 
         :else (accept-build state flow built)))))
 
-(defn- check-catalog
+(defn- ^:async check-catalog
   [state flow]
   (if (:outcome flow)
     flow
     (let [slug      (get-in flow [:configuration :slug])
           selected  (:build flow)
           mismatch? (-> (attempt
-                         (not= ((:collect-catalog (:services state))
-                                selected
-                                {:master-seed (get-in state [:options :seed])
-                                 :filter (get-in state [:options :filter])})
+                         (not= (await ((:collect-catalog (:services state))
+                                       selected
+                                       {:master-seed (get-in state [:options :seed])
+                                        :filter (get-in state [:options :filter])}))
                                (:cases state)))
                         (errors/with-data {:log-path (:log-path selected)}))
           signal    (process/signal-name (:signal state))
@@ -414,6 +419,7 @@
     {:run run
      :home home
      :evidence-error evidence-error
+     :cleanup-failure (:stop response)
      :error error
      :gpu-failure (some #(when (= :gpu (:stage %)) %) (get-in run [:metadata :diagnostics :failures]))
      :run-ref {:run-id (:run-id run) :record-path (:record-path home)
@@ -456,7 +462,7 @@
                          {:type ::zero-attempts :log-path (:log-path home) :configuration slug})))
 
 (defn- config-run-outcome
-  [slug {:keys [run home completed signal reason error evidence-error gpu-failure]}]
+  [slug {:keys [run home completed signal reason error evidence-error cleanup-failure gpu-failure]}]
   (cond
     completed
     (if (empty? (:attempts run))
@@ -464,7 +470,8 @@
       (do (log/info (str "Configuration " slug " completed")) {:stop? false}))
 
     signal {:interrupted? true :signal reason :error error}
-    evidence-error (stop-outcome slug "run evidence failure" error)
+    evidence-error (assoc (stop-outcome slug "run evidence failure" error) :stop true)
+    cleanup-failure (assoc (stop-outcome slug "run cleanup failure" error) :stop true)
     gpu-failure (stop-outcome slug "GPU failure"
                               (ex-info (:message gpu-failure)
                                        {:type ::gpu-required :log-path (:log-path home) :configuration slug}))
@@ -513,7 +520,7 @@
   [state configuration]
   (let [started    (begin-configuration state configuration)
         built      (await (build-configuration state started))
-        catalogued (check-catalog state built)
+        catalogued (await (check-catalog state built))
         allocated  (allocate-run state catalogued)
         executed   (await (run-configuration state allocated))]
     (:outcome executed)))
@@ -693,19 +700,22 @@
               (mark-configs-unattempted state pending (:reason step))
               (catch :default cause
                 (throw (storage-failure :stop-configurations [(:error step)] cause))))
-            (run-edges state (:error step)))
+            (let [result (await (run-edges state (:error step)))]
+              (cond-> result
+                (:stop step) (assoc :stop true))))
 
           :else (run-comparisons state pending)))
       (run-edges state nil))))
 
 (defn- create-comparison-state
-  [root prepared signal services home comparison-id]
+  [root prepared signal services builds home comparison-id]
   {:root root
    :home home
    :options (:options prepared)
    :cases (:cases prepared)
    :signal signal
    :services services
+   :builds builds
    :record-ref (atom (initial-record prepared comparison-id (time/now)))
    :saved-ref (atom nil)})
 
@@ -728,61 +738,38 @@
           (failure-outcome state (process/signal-name (:signal state)) result)
           result)))))
 
-(defn ^:async execute
-  "Build and benchmark every prepared feature configuration, then compare runs.
-
-  The caller must handle `:dry-run` by calling `format-plan` instead; this function
-  always executes.
-
-  Create a fresh comparison directory and save its initial record before the
-  first build. Build and run configurations serially, checking each compiled
-  catalog against the prepared cases. Runs live in `configs/<slug>` under the
-  comparison directory; edge reports live in `comparisons/<from>__<to>.transit`.
-  Build artifacts remain in the managed builds directory.
-
-  Timing differences alone do not cause failure. Unacknowledged differences
-  in build, scene or other comparison metadata do cause an edge to fail.
-  The prepared options `:allow-build-differences` and `:allow-scene-differences`
-  acknowledge their respective categories; `:allow-all-differences` acknowledges
-  every compatibility mismatch. Reports retain acknowledged differences.
-
-  Build or catalog failures stop later configurations. A failed run may allow
-  later configurations when it retains attempts and usable evidence; missing
-  evidence, GPU failure or zero attempts stop them. Cancellation skips remaining
-  work. Files already written remain for diagnosis.
-
-  Args:
-    root: The frontend directory.
-    prepared: The result of `prepare`.
-    signal: An optional AbortSignal that cancels execution.
-    settings: May contain `:services` overrides with the same contracts as the
-      defaults: `:prepare-build` uses `node.runner.build/prepare`, `:collect-catalog`
-      uses `node.catalog.loader/collect`, `:create-run-home` uses `node.storage.runs/create-home`,
-      and `:execute-run` uses `node.runner.run/execute`. Omitted services use
-      `default-services`.
-
-  Returns:
-    Await the returned promise for a map with `:comparison`, the last
-    successfully saved progress record; `:home`, the comparison ID and paths;
-    `:log-path`; `:errors`, retained error objects; and `:exit-code`. The exit
-    code is 0 only when all configurations and edges complete, 1 on failure,
-    or 130/143 on interruption.
-
-    If storage fails, the returned `:comparison` reflects the last successful
-    atomic write, or nil if no record was saved; `:home` is nil if directory
-    creation failed. Inspect the saved statuses and `:errors` together, since
-    `:errors` is not an exhaustive list of failed configurations or edges."
-  [root prepared signal settings]
-  (let [services      (merge default-services (:services settings))
-        comparison-id (str (random-uuid))
+(defn- ^:async execute-browser
+  [root prepared signal services builds]
+  (let [comparison-id (str (random-uuid))
         home          (attempt (create-home root comparison-id (:output-dir prepared)))]
     (if (failure? home)
-      (outcome/failed home {:comparison nil :home nil})
-      (await
-       (execute-comparison
-        (create-comparison-state root prepared signal services home comparison-id))))))
+      (outcome/failed home {:stop true :comparison nil :home nil})
+      (await (execute-comparison
+              (create-comparison-state root prepared signal services builds home comparison-id))))))
 
+(defn ^:async execute
+  "Benchmarks and compares feature configurations for each selected browser.
 
+  Shares prepared builds across browsers. Each browser writes a feature
+  comparison with runs in configs/<slug>/ and edges in comparisons/.
+  An isolated run failure retains its evidence. A failed build, failed
+  evidence write, unsafe shutdown or interruption ends the browser batch.
+
+  Accepts the prepared plan and an optional AbortSignal. Settings can
+  supply local build, catalog, run-home and execution services. Returns
+  the saved results, retained errors and the command exit code."
+  [root prepared signal settings]
+  (let [services (merge default-services (:services settings))
+        builds   (atom {})
+        options  (assoc (:options prepared) :output-dir (:output-dir prepared))]
+    (await (browsers/execute
+            options signal
+            (fn [{:keys [browser-engine output-dir]}]
+              (let [prepared (-> prepared
+                                 (assoc :output-dir output-dir)
+                                 (update :options assoc :browser-engine browser-engine :output-dir output-dir))]
+                (log/info (str "Browser " (name browser-engine)))
+                (execute-browser root prepared signal services builds)))))))
 
 (defn- get-root-features
   "Read feature definitions for cwd/Cargo.toml from Cargo metadata JSON."
@@ -865,16 +852,20 @@
     Feature names, configurations, comparison edges, case count, sampling
     counts and configured timeouts."
   [{:keys [plan cases options]}]
-  (str "Feature comparison plan\n"
-       "Features: " (str/join ", " (:features plan)) "\n"
-       "Configurations (Cargo defaults disabled):\n"
-       (str/join "\n" (map #(str "  " (:slug %) ": "
-                                 (str/join ", " (get-in % [:selection :features])))
-                           (:configurations plan))) "\n"
-       "Edges:\n"
-       (str/join "\n" (map #(str "  " (:from %) " -> " (:to %) ": " (:feature %))
-                           (:edges plan))) "\n"
-       "Cases: " (count cases) "\n"
-       "Attempts per case: " (:warmups options) " warmups, " (:repetitions options) " measured\n"
-       "Timeouts (ms): case " (:timeout-ms options)
-       ", build " (:build-timeout-ms options) ", startup " (:startup-timeout-ms options) "\n"))
+  (let [engines (or (:browsers options) [settings/default-browser])
+        builds  (count (:configurations plan))]
+    (str "Feature comparison plan\n"
+         "Browsers: " (str/join ", " (map name engines)) "\n"
+         "Builds: " builds "; browser runs: " (* builds (count engines)) "\n"
+         "Features: " (str/join ", " (:features plan)) "\n"
+         "Configurations (Cargo defaults disabled):\n"
+         (str/join "\n" (map #(str "  " (:slug %) ": "
+                                   (str/join ", " (get-in % [:selection :features])))
+                             (:configurations plan))) "\n"
+         "Edges:\n"
+         (str/join "\n" (map #(str "  " (:from %) " -> " (:to %) ": " (:feature %))
+                             (:edges plan))) "\n"
+         "Cases: " (count cases) "\n"
+         "Attempts per case: " (:warmups options) " warmups, " (:repetitions options) " measured\n"
+         "Timeouts (ms): case " (:timeout-ms options)
+         ", build " (:build-timeout-ms options) ", startup " (:startup-timeout-ms options) "\n")))

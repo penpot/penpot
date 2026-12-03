@@ -1,4 +1,4 @@
-FROM dhi.io/node:24.22.3-debian13-dev@sha256:814292ce93474f3f95274f5b444cbc49af8c8d6b241340047749c1b3930083ed AS build
+FROM dhi.io/node:24.22.3-debian13-dev@sha256:9c9d2565d86bd16e4c0d41d0579dd1f8ac21c315dd643b756d57ed434bf4112c AS build
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -42,7 +42,7 @@ RUN set -eux; \
 RUN ./setup
 
 
-FROM dhi.io/node:24.22.3-debian13@sha256:ec4735f913e91c733bee00cf5274f5db4e7c6736cfd6ec704d105a6fbf39a918 AS image
+FROM dhi.io/node:24.22.3-debian13@sha256:73eb652b17236626a4707e4377871645e7891ea67c8886f5a7cc5efa09e605f8 AS image
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ENV LANG=en_US.UTF-8 \

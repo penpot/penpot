@@ -10,7 +10,8 @@
   app.common.data.macros/with-open clojure.core/with-open
   app.common.data.macros/select-keys clojure.core/select-keys
   app.common.logging/with-context clojure.core/do
-  benches.render-wasm.errors/attempt clojure.core/do}
+  benches.render-wasm.errors/attempt clojure.core/do
+  benches.render-wasm.runtime.modifiers/sequence clojure.core/->}
 
  :hooks
  {:analyze-call

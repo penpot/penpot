@@ -37,7 +37,7 @@
 
 (defn- complete-files
   [build]
-  (write-file (:cases-path build) "module.exports = {};")
+  (write-file (:cases-path build) "export default {};")
   (write-file (path/join (:browser-dir build) "browser.js") "export default {};")
   (write-file (path/join (:renderer-dir build) "render-wasm.js") "export default {};")
   (fs/writeFileSync (path/join (:renderer-dir build) "render-wasm.wasm")
@@ -58,6 +58,13 @@
     nil
     (catch :default error error)))
 
+(defn- ^:async async-failure
+  [f]
+  (try
+    (await (f))
+    nil
+    (catch :default error error)))
+
 (t/deftest frontend-root-is-independent-of-caller-cwd
   (let [expected (artifacts/frontend-root)
         previous (.cwd js/process)]
@@ -69,6 +76,21 @@
                            (path/join expected "performance" "benches" "render_wasm"))))
       (finally
         (.chdir js/process previous)))))
+
+(t/deftest frontend-root-reports-a-missing-checkout
+  (let [original (aget js/process.argv 1)]
+    (try
+      (aset js/process.argv 1 "relative-runner.js")
+      (let [cause (failure artifacts/frontend-root)]
+        (t/is (= ::artifacts/missing-executable-dir (:type (ex-data cause))))
+        (t/is (= "relative-runner.js" (:path (ex-data cause)))))
+      (aset js/process.argv 1 (path/join @temporary-root "missing" "runner.js"))
+      (let [cause (failure artifacts/frontend-root)
+            dir   (path/join @temporary-root "missing")]
+        (t/is (= ::artifacts/missing-frontend-root (:type (ex-data cause))))
+        (t/is (= dir (:path (ex-data cause)))))
+      (finally
+        (aset js/process.argv 1 original)))))
 
 (t/deftest create-build-retains-its-initial-release-evidence
   (let [selected {:default-features? false :features ["feature-one" "feature-two"]}
@@ -92,7 +114,7 @@
     (t/is (= (:created-at manifest) (.toISOString (js/Date. (:created-at manifest)))))
     (t/is (= (:created-at manifest) (:updated-at manifest)))
     (t/is (= "" (fs/readFileSync (:log-path build) "utf8")))
-    (t/is (= (path/join (:dir build) "cases.cjs") (:cases-path build)))
+    (t/is (= (path/join (:dir build) "cases.js") (:cases-path build)))
     (t/is (.isDirectory (fs/statSync (:browser-dir build))))
     (t/is (.isDirectory (fs/statSync (:renderer-dir build))))))
 
@@ -111,7 +133,7 @@
              (:type (ex-data (failure #(artifacts/load-build @temporary-root (:id build)))))))))
 
 (t/deftest incomplete-building-files-are-rejected-before-publishing-ready
-  (doseq [relative ["cases.cjs" "browser/browser.js" "renderer/render-wasm.js"
+  (doseq [relative ["cases.js" "browser/browser.js" "renderer/render-wasm.js"
                     "renderer/render-wasm.wasm" "renderer/shared.js" "index.html"]]
     (let [build (complete-files (create-build))]
       (fs/unlinkSync (path/join (:dir build) relative))
@@ -224,7 +246,7 @@
                         "utf8")
       (t/is (= ::artifacts/unsupported-manifest
                (:type (ex-data (failure #(artifacts/load-build @temporary-root (:id build)))))))))
-  (doseq [relative ["cases.cjs" "browser/browser.js" "renderer/render-wasm.js"
+  (doseq [relative ["cases.js" "browser/browser.js" "renderer/render-wasm.js"
                     "renderer/render-wasm.wasm" "renderer/shared.js" "index.html"]]
     (let [build (ready-build)]
       (fs/unlinkSync (path/join (:dir build) relative))
@@ -308,12 +330,12 @@
           failed   (artifacts/create-build root selection provenance)
           managed  (artifacts/managed-root root)
           run-dir  (path/join managed "runs" "group" "saved-run")
-          outputs  ["build.transit" "build.log" "cases.cjs" "index.html"
+          outputs  ["build.transit" "build.log" "cases.js" "index.html"
                     "browser/browser.js" "renderer/render-wasm.js"
                     "renderer/render-wasm.wasm" "renderer/render-wasm.wasm.map"
                     "renderer/shared.js" "renderer/cargo-build.json"
                     "renderer/worker/render.js"]
-          boot     (path/join managed "runner.cjs")
+          boot     (path/join managed "runner.js")
           outside  (path/join root "explicit-output" "run.transit")]
       (artifacts/write-manifest failed (assoc (:manifest failed) :status :failed))
       (doseq [file outputs]
@@ -352,12 +374,15 @@
           managed    (artifacts/managed-root root)
           build-file (path/join managed "builds" "saved" "build.transit")
           ab-dir     (path/join managed "feature-comparisons" "ab-1")
+          grouped    (path/join managed "feature-comparisons" "archive" "paired" "firefox")
           config-dir (path/join ab-dir "configs" "00")
           edge-dir   (path/join ab-dir "comparisons")
           run-dir    (path/join managed "runs" "saved")
           outside    (path/join root "unmanaged" "feature-comparison.transit")
           outputs   [["feature-comparison.log" ab-dir]
                      ["feature-comparison.transit" ab-dir]
+                     ["feature-comparison.log" grouped]
+                     ["feature-comparison.transit" grouped]
                      ["run.log" config-dir]
                      ["run.transit" config-dir]
                      ["shot.PNG" config-dir]
@@ -533,10 +558,10 @@
    (:cases-path build)
    (str "const identity = " (js/JSON.stringify (codec/encode-str {:build-id loaded-id})) ";"
         "const response = " (js/JSON.stringify (codec/encode-str response)) ";"
-        "module.exports = {buildIdentity() {return identity;},"
-        "collectCases(encodedSelection) {return response;}};")))
+        "export function buildIdentity() {return identity;}"
+        "export function collectCases(encodedSelection) {return response;}")))
 
-(t/deftest catalogs-use-the-selected-commonjs-module-with-isolated-scope
+(t/deftest ^:async catalogs-use-the-selected-module-with-isolated-scope
   (let [first-build  (ready-build)
         second-build (ready-build)
         first-case   (descriptor :artifact-only/first)
@@ -546,21 +571,23 @@
                    {:build-id (:id first-build) :cases [first-case]})
     (write-catalog second-build (:id second-build)
                    {:build-id (:id second-build) :cases [second-case]})
-    (t/is (= [first-case] (catalog/collect first-build selection)))
-    (t/is (= [second-case] (catalog/collect second-build selection)))
-    (t/is (= [first-case] (catalog/collect first-build selection)))))
+    (t/is (= [first-case] (await (catalog/collect first-build selection))))
+    (t/is (= [second-case] (await (catalog/collect second-build selection))))
+    (t/is (= [first-case] (await (catalog/collect first-build selection))))))
 
-(t/deftest catalog-rejects-both-loaded-and-response-identity-mismatches
+(t/deftest ^:async catalog-rejects-both-loaded-and-response-identity-mismatches
   (doseq [boundary [:loaded :response]]
     (let [build (ready-build)]
       (write-catalog build (if (= boundary :loaded) "wrong-build" (:id build))
                      {:build-id (if (= boundary :response) "wrong-build" (:id build))
                       :cases [(descriptor :artifact-only/load)]})
       (t/is (= ::identity/mismatch
-               (:type (ex-data (failure #(catalog/collect build {:master-seed 42})))))))))
+               (:type (ex-data (await (async-failure
+                                       #(catalog/collect build {:master-seed 42}))))))))))
 
-(t/deftest catalog-rejects-malformed-descriptors-and-empty-responses
+(t/deftest ^:async catalog-rejects-malformed-descriptors-and-empty-responses
   (doseq [cases [[(assoc (descriptor :artifact-only/load) :scene-seed -1)] [] nil]]
     (let [build (ready-build)]
       (write-catalog build (:id build) {:build-id (:id build) :cases cases})
-      (t/is (some? (failure #(catalog/collect build {:master-seed 42})))))))
+      (t/is (some? (await (async-failure
+                           #(catalog/collect build {:master-seed 42}))))))))

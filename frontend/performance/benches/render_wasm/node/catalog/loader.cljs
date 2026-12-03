@@ -5,43 +5,51 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns benches.render-wasm.node.catalog.loader
-  "Loads case descriptors from a selected build, without the runner's registry."
+  "Reads scene listings and case descriptors from compiled catalogues."
   (:require
-   ["module" :as node-module]
    [app.common.transit :as transit]
    [benches.render-wasm.codec :as codec]
    [benches.render-wasm.declarations :as declarations]
-   [benches.render-wasm.identity :as identity]))
+   [benches.render-wasm.identity :as identity]
+   [benches.render-wasm.node.esm :as esm]))
 
-(defn- load-catalog
-  [build]
-  (let [cases-path (:cases-path build)]
-    (if (exists? js/require)
-      (js/require cases-path)
-      ((node-module/createRequire cases-path) cases-path))))
-
-(defn build-identity
+(defn ^:async build-identity
   "Reads and validates the selected catalog's compiled build facts."
   [build]
-  (let [loaded (transit/decode-str (.buildIdentity ^js (load-catalog build)))]
+  (let [^js catalog (await (esm/import-module (:cases-path build)))
+        loaded      (transit/decode-str (.buildIdentity catalog))]
     (identity/check (:id build) loaded)
     loaded))
 
-(defn collect
-  "Requires the selected cases.cjs and checks both identity responses.
+(defn- get-response-data
+  [response result-key]
+  (if-let [{:keys [message] :as data} (:error response)]
+    (throw (ex-info message (dissoc data :message)))
+    (get response result-key)))
 
-  build comes from artifacts/load-build or a newly completed build. The
-  createRequire branch also supports the Node ESM test entry points."
+(defn ^:async collect
+  "Collects validated cases from a build and checks both identity responses."
   [build selection]
-  (let [catalog    (load-catalog build)
-        loaded     (transit/decode-str (.buildIdentity ^js catalog))]
+  (let [^js catalog (await (esm/import-module (:cases-path build)))
+        loaded      (transit/decode-str (.buildIdentity catalog))]
     (identity/check (:id build) loaded)
     (let [response (transit/decode-str
-                    (.collectCases ^js catalog (codec/encode-str selection)))
-          cases    (:cases response)]
+                    (.collectCases catalog (codec/encode-str selection)))]
       (identity/check (:id build) response)
-      (when-not (and (vector? cases) (seq cases))
-        (throw (ex-info "renderer build returned an invalid case catalog"
-                        {:type ::invalid-catalog
-                         :build-id (:id build)})))
-      (mapv declarations/check-collected-case cases))))
+      (let [cases (get-response-data response :cases)]
+        (when-not (and (vector? cases) (seq cases))
+          (throw (ex-info "renderer build returned an invalid case catalog"
+                          {:type ::invalid-catalog
+                           :build-id (:id build)})))
+        (mapv declarations/check-collected-case cases)))))
+
+(defn ^:async get-listing
+  "Reads the scene and case listing from a compiled catalogue."
+  [cases-path]
+  (let [^js catalog (await (esm/import-module cases-path))
+        response    (transit/decode-str (.listScenes catalog))
+        scenes      (get-response-data response :scenes)]
+    (when-not (vector? scenes)
+      (throw (ex-info "invalid scene listing"
+                      {:type ::invalid-catalog :path cases-path})))
+    scenes))

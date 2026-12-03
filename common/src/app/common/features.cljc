@@ -38,9 +38,6 @@
 (def ^:dynamic *current* #{})
 (def ^:dynamic *new* nil)
 
-(def ^:dynamic *wrap-with-objects-map-fn* identity)
-(def ^:dynamic *wrap-with-pointer-map-fn* identity)
-
 ;; A set of supported features
 (def supported-features
   #{"fdata/objects-map"
@@ -58,8 +55,7 @@
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
-    "variants/v1"
-    "token-values/v1"})
+    "variants/v1"})
 
 ;; A set of features enabled by default
 (def default-features
@@ -71,8 +67,7 @@
     "plugins/runtime"
     "design-tokens/v1"
     "tokens/numeric-input"
-    "variants/v1"
-    "token-values/v1"})
+    "variants/v1"})
 
 ;; A set of features which only affects on frontend and can be enabled
 ;; and disabled freely by the user any time. This features does not
@@ -110,8 +105,7 @@
         "fdata/shape-data-type"
         "fdata/path-data"
         "tokens/numeric-input"
-        "variants/v1"
-        "token-values/v1"}
+        "variants/v1"}
       (into frontend-only-features)
       (into backend-only-features)))
 

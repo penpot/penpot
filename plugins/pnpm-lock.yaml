@@ -382,10 +382,10 @@ importers:
   apps/composable-test-suite:
     dependencies:
       '@penpot/plugin-styles':
-        specifier: 1.6.0
+        specifier: 1.7.0
         version: link:../../libs/plugins-styles
       '@penpot/plugin-types':
-        specifier: 1.6.0
+        specifier: 1.7.0
         version: link:../../libs/plugin-types
     devDependencies:
       playwright:
@@ -435,7 +435,7 @@ importers:
   libs/plugins-runtime:
     dependencies:
       '@penpot/plugin-types':
-        specifier: ^1.6.0
+        specifier: ^1.7.0
         version: link:../plugin-types
       ses:
         specifier: ^2.3.0

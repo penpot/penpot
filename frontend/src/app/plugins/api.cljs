@@ -26,8 +26,8 @@
    [app.main.data.workspace.colors :as dwc]
    [app.main.data.workspace.groups :as dwg]
    [app.main.data.workspace.media :as dwm]
+   [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.selection :as dws]
-   [app.main.data.workspace.tokens.correction :as-alias dwtc]
    [app.main.data.workspace.variants :as dwv]
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
@@ -377,6 +377,9 @@
               (some #(not (u/page-active? (obj/get % "$page"))) rest))
           (u/not-valid plugin-id :ungroup "Cannot modify a page that is not currently active")
 
+          (contains? ids uuid/zero)
+          (u/not-valid plugin-id :ungroup "Cannot ungroup the root shape of a page")
+
           (some #(u/inside-component-copy? objects %) shape-objs)
           (u/not-valid plugin-id :ungroup "Cannot change the structure of a component copy")
 
@@ -651,9 +654,8 @@
           (js/Promise.
            (fn [resolve _]
              (->> st/stream
-                  ;; Resolve once the page holds the values of its tokens
-                  (rx/filter (ptk/type? ::dwtc/tokens-ready))
-                  (rx/filter #(= (:page-id (deref %)) id))
+                  (rx/filter (ptk/type? ::dwpg/initialized))
+                  (rx/filter #(= (deref %) id))
                   (rx/take 1)
                   (rx/subs! #(resolve nil)))
              (st/emit! (dcm/go-to-workspace :page-id id)))))))

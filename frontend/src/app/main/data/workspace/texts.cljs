@@ -327,7 +327,7 @@
           (if (ted/content-has-text? content)
             (if (features/active-feature? state "render-wasm/v1")
               (let [content  (editor-shape-content (ted/export-content content) shape)
-                    new-size (dwwt/get-wasm-text-new-size shape content)]
+                    new-size (dwwt/get-wasm-text-new-size objects shape content)]
                 (rx/merge
                  (rx/of (update-editor-state shape nil))
                  (when (and (not= content (:content shape))
@@ -720,7 +720,22 @@
                   updated-shape))]
           (rx/of (dwsh/update-shapes shape-ids merge-shape)))))))
 
-(def migrate-node txt/migrate-node)
+(defn migrate-node
+  [node]
+  (let [color-attrs (not-empty (select-keys node types.fills/fill-attrs))]
+    (cond-> node
+      (nil? (:fills node))
+      (assoc :fills (types.fills/create))
+
+      ;; Migrate old colors and remove the old fromat
+      color-attrs
+      (-> (dissoc :fill-color :fill-opacity :fill-color-ref-id :fill-color-ref-file :fill-color-gradient)
+          (update :fills types.fills/update conj color-attrs))
+
+      ;; We don't have the fills attribute. It's an old text without color
+      ;; so need to be black
+      (and (nil? (:fills node)) (empty? color-attrs))
+      (assoc :fills (txt/get-default-text-fills)))))
 
 (defn migrate-content
   [content]
@@ -756,7 +771,9 @@
 
                update-content
                (fn [content]
-                 (txt/transform-nodes update-node? (comp update-node-fn migrate-node) content))
+                 (->> content
+                      (migrate-content)
+                      (txt/transform-nodes update-node? update-node-fn)))
 
                update-shape
                (fn [shape]
@@ -967,14 +984,23 @@
   - `:auto-width` → live width and height
   - `:auto-height` → selrect width, live height
   - `:fixed` → selrect for both
+  An axis that fills its layout parent keeps the selrect size.
 
   Nil or non-positive live axes fall back to the committed selrect so a missing
   WASM measure never flashes `0`."
-  [grow-type {:keys [width height]} live]
+  [{:keys [grow-type] :as shape} {:keys [width height]} live]
   (let [lw (when (map? live) (:width live))
         lh (when (map? live) (:height live))]
-    {:width  (if (and (= grow-type :auto-width) (number? lw) (pos? lw)) lw width)
-     :height (if (and (not= grow-type :fixed) (number? lh) (pos? lh)) lh height)}))
+    {:width  (if (and (= grow-type :auto-width)
+                      (not (ctl/fill-width? shape))
+                      (number? lw) (pos? lw))
+               lw
+               width)
+     :height (if (and (not= grow-type :fixed)
+                      (not (ctl/fill-height? shape))
+                      (number? lh) (pos? lh))
+               lh
+               height)}))
 
 (defn shape-with-live-text-dimensions
   "Display-only patch of shape selrect (and :width/:height) from live WASM text
@@ -984,7 +1010,7 @@
   (let [selrect (:selrect shape)
         live    (when (wasm.api/initialized?)
                   (wasm.api/get-text-dimensions (:id shape)))
-        {:keys [width height]} (merge-live-text-dimensions (:grow-type shape) selrect live)]
+        {:keys [width height]} (merge-live-text-dimensions shape selrect live)]
     (if (and (mth/close? width (:width selrect))
              (mth/close? height (:height selrect)))
       shape
@@ -1053,8 +1079,7 @@
 
     ptk/WatchEvent
     (watch [_ _ _]
-      ;; The size of the text follows from its content
-      (rx/of (dwm/apply-modifiers {:stack-undo? true :derived? true})))))
+      (rx/of (dwm/apply-modifiers {:stack-undo? true})))))
 
 (defn commit-position-data
   []
@@ -1318,10 +1343,10 @@
             shape   (get objects id)]
         (if-not (and (some? shape) (cfh/text-shape? shape))
           (rx/empty)
-          (let [new-size  (dwwt/get-wasm-text-new-size shape content)
+          (let [new-size  (dwwt/get-wasm-text-new-size objects shape content)
                 modifiers (when (and (some? new-size)
                                      (not= :fixed (:grow-type shape)))
-                            (dwwt/resize-wasm-text-modifiers shape content))]
+                            (dwwt/resize-wasm-text-modifiers objects shape content))]
             ;; `get-wasm-text-new-size` has the side effect of syncing WASM's internal text
             ;; content/layout. Only non-fixed grow-types need geometry modifiers updates.
             (if (some? modifiers)
@@ -1432,11 +1457,11 @@
                 ;; resize is redundant and, going through the interactive-transform
                 ;; modifier machinery, made auto-width typing very laggy.
                 new-size (when (and finalize? (not= :fixed (:grow-type shape)))
-                           (dwwt/get-wasm-text-new-size shape content))
+                           (dwwt/get-wasm-text-new-size objects shape content))
                 ;; Also compute the resized geometry for the finalize commit; the
                 ;; async `apply-wasm-modifiers` below never updates this `state`.
                 resize-modifiers (when (some? new-size)
-                                   (dwwt/resize-wasm-text-modifiers shape content))
+                                   (dwwt/resize-wasm-text-modifiers objects shape content))
                 resize-geom (when resize-modifiers
                               (-> (gsh/transform-shape shape (get-in resize-modifiers [id :modifiers]))
                                   (select-keys [:selrect :points :width :height])))
@@ -1587,7 +1612,7 @@
                           (ctl/any-layout-descent? objects shape)
                           (not (ctl/position-absolute? (layout-item objects shape))))
             size     (when preview?
-                       (dwwt/get-wasm-text-new-size shape))
+                       (dwwt/get-wasm-text-new-size objects shape))
             previous (or (get-in state [::layout-preview id])
                          (select-keys (:selrect shape) [:width :height]))]
         ;; Modifiers are costly, so skip keystrokes that keep the size.
@@ -1595,7 +1620,7 @@
                  (not (and (mth/close? (:width size) (:width previous))
                            (mth/close? (:height size) (:height previous)))))
           (rx/of #(assoc-in % [::layout-preview id] size)
-                 (dwm/set-wasm-modifiers (dwwt/resize-wasm-text-modifiers shape)
+                 (dwm/set-wasm-modifiers (dwwt/resize-wasm-text-modifiers objects shape)
                                          :interactive? false))
           (rx/empty))))))
 

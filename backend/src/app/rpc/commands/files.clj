@@ -16,7 +16,6 @@
    [app.common.files.stats :as cfs]
    [app.common.files.tokens :as cfo]
    [app.common.logging :as l]
-   [app.common.logic.tokens-propagation :as cltp]
    [app.common.schema :as sm]
    [app.common.schema.desc-js-like :as-alias smdj]
    [app.common.time :as ct]
@@ -45,7 +44,6 @@
    [app.rpc.helpers :as rph]
    [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
-   [app.util.blob :as blob]
    [app.util.events :as events]
    [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
@@ -217,13 +215,12 @@
           (feat.fdata/realize-pointers cfg file)
           file)
 
-        ;; This operation is needed for backward comapatibility with
-        ;; frontends that does not support objects-map mechanism; this
-        ;; just converts all objects map instaces to plain maps
-        (if (and (contains? (:features file) "fdata/objects-map")
-                 (not (contains? (:features params) "fdata/objects-map")))
-          (feat.fdata/realize-objects cfg file)
-          file)
+        ;; `fdata/objects-map` is not negotiated: the feature is
+        ;; consolidated and every client decodes `ObjectsMap` through its
+        ;; transit handler. Converting it here rewrites the page map, and
+        ;; doing that on a page that is still a pointer produces a fresh
+        ;; fragment id with no row behind it (a read never persists), so
+        ;; the client would get a 404 for every page.
 
         ;; The storage pointer is internal bookkeeping: it never leaves the
         ;; backend in a response.
@@ -245,6 +242,17 @@
    [:share-id {:optional true} ::sm/uuid]])
 
 (defn- get-file-fragment
+  "Read one fragment of a file for the client that holds its pointer.
+
+  This is the public contract for fragments and it serves unmarked rows
+  only: a row that `file-gc` marked as deleted is rejected with
+  `:not-found`, even though the internal loader (`fdata/load-pointer`)
+  still reads it until `objects-gc` purges it. The asymmetry is
+  deliberate. Marking is computed from the current main data and every
+  unpurged snapshot, so a client that read the current revision never
+  holds a pointer to a marked row; the internal loader tolerates them
+  because maintenance operations (delete, absorb, restore) need pointers
+  that are marked but not purged yet."
   [cfg file-id fragment-id]
   ;; Resolve through the file data backend: a fragment can live on cold
   ;; storage, and reading its row directly would hand `nil` to `blob/decode`.
@@ -287,46 +295,6 @@
                      (check-fragment-scope cfg file-id fragment-id (:pages perms)))
                    (-> (get-file-fragment cfg file-id fragment-id)
                        (rph/with-http-cache long-cache-duration))))))
-
-;; --- COMMAND QUERY: get-file-changes
-
-(def ^:private max-file-changes
-  "Changes a session gets back at most; with more it loads the file again."
-  200)
-
-(def ^:private sql:get-file-changes
-  "select revn, session_id, profile_id, changes
-     from file_change
-    where file_id = ?
-      and revn > ?
-      and changes is not null
-    order by revn asc")
-
-(def ^:private schema:get-file-changes
-  [:map {:title "get-file-changes"}
-   [:file-id ::sm/uuid]
-   [:revn {:min 0} ::sm/int]])
-
-(sv/defmethod ::get-file-changes
-  "The changes saved in the file after `revn`, for a session that missed
-  their notifications (a lost connection, a frozen tab). `:complete` is
-  false when they are too many or some aren't kept any more: the session
-  has to load the file again."
-  {::doc/added "2.14"
-   ::sm/params schema:get-file-changes}
-  [cfg {:keys [::rpc/profile-id file-id revn]}]
-  (db/run! cfg (fn [{:keys [::db/conn]}]
-                 (check-read-permissions! conn profile-id file-id)
-                 (let [file   (db/get conn :file {:id file-id} {::db/columns [:revn :vern]})
-                       missed (- (:revn file) revn)
-                       rows   (when (<= 0 missed max-file-changes)
-                                (db/exec! conn [sql:get-file-changes file-id revn]))]
-                   {:revn (:revn file)
-                    :vern (:vern file)
-                    ;; Every revision up to the last one of the file
-                    :complete (= (range (inc revn) (inc (:revn file)))
-                                 (distinct (map :revn rows)))
-                    :changes (mapv #(update % :changes blob/decode) rows)}))))
 
 ;; --- COMMAND QUERY: get-project-files
 
@@ -496,7 +464,7 @@
                   (cfeat/check-client-features! (:features params))
                   (cfeat/check-file-features! (:features file)))
 
-        page  (feat.fdata/with-pointers cfg file-id
+        page  (feat.fdata/with-pointers cfg
                 (let [page (dm/get-in file [:data :pages-index resolved-page-id])]
                   (if (pmap/pointer-map? page)
                     (deref page)
@@ -507,22 +475,9 @@
                 :code :object-not-found
                 :hint "object not found"))
 
-    (let [page       (bfc/assoc-page-tokens cfg (:data file) page)
-          resolved   (:tokens-resolved page)
-          object-ids (cond (uuid? object-id) [object-id]
-                           (some? object-id) (vec object-id))
-          out-of-date (and (some? resolved)
-                           (cltp/page-out-of-date? page
-                                                   (cltp/values->resolved-tokens resolved)
-                                                   :ids object-ids))]
-      (cond-> (prune-thumbnails page)
-        ;; An out of date page goes whole: the readers set it and then
-        ;; keep the objects
-        (and (some? object-id) (not out-of-date))
-        (prune-objects object-id)
-
-        out-of-date
-        (assoc :tokens-out-of-date true)))))
+    (cond-> (prune-thumbnails page)
+      (some? object-id)
+      (prune-objects object-id))))
 
 (def schema:get-page
   [:map {:title "get-page"}
@@ -640,7 +595,7 @@
         calculate-from-db
         (fn []
           (let [file   (bfc/get-file cfg id)
-                result (feat.fdata/with-pointers cfg id
+                result (feat.fdata/with-pointers cfg
                          (calculate-library-summary file))]
             ;; The storage pointer is internal bookkeeping: this summary is an
             ;; RPC response and must not expose it. The applied migrations go
@@ -772,7 +727,7 @@
 (defn- get-file-stats
   [{:keys [::db/conn] :as cfg} file-id]
   (let [file    (bfc/get-file cfg file-id)
-        base    (feat.fdata/with-pointers cfg file-id
+        base    (feat.fdata/with-pointers cfg
                   (cfs/calc-file-stats (:data file)))
         lib-cnt (get-file-stats-library-counts conn file-id)]
     (-> base
@@ -861,7 +816,7 @@
   (bfc/check-file-exists cfg file-id)
   (check-read-permissions! cfg profile-id file-id)
   (let [{:keys [data]} (bfc/get-file cfg file-id)]
-    (feat.fdata/with-pointers cfg file-id
+    (feat.fdata/with-pointers cfg
       (when-let [tokens-lib (cfo/get-tokens-lib data)]
         (ctob/export-dtcg-json tokens-lib (cfo/get-tokens-status data))))))
 
@@ -1109,7 +1064,7 @@
   (assert (db/connection-map? cfg)
           "expected cfg with valid connection")
 
-  (feat.fdata/with-tracked-pointers cfg file-id
+  (feat.fdata/with-tracked-pointers cfg
     (let [file (-> (bfc/get-file cfg file-id
                                  :include-deleted? true
                                  :lock-for-update? true)

@@ -12,7 +12,6 @@
    #?(:cljs [clojure.string :as str])
    #?(:cljs [clojure.tools.cli :refer [parse-opts]])
    #?(:cljs [common-tests.fonts-test])
-   #?(:cljs [common-tests.geom-modifiers-layout-test])
    #?(:cljs [common-tests.render-wasm.modifiers-test])
    #?(:cljs [goog.object :as gobj])
    [clojure.test :as t]
@@ -34,6 +33,7 @@
    [common-tests.files-migrations-0037-test]
    [common-tests.files-migrations-0038-test]
    [common-tests.files-migrations-0039-test]
+   [common-tests.files-migrations-0040-test]
    [common-tests.files-migrations-test]
    [common-tests.files-ref-paths-test]
    [common-tests.files.changes-builder-test]
@@ -50,6 +50,7 @@
    [common-tests.geom-align-test]
    [common-tests.geom-bounds-layout-nil-test]
    [common-tests.geom-bounds-map-test]
+   [common-tests.geom-flex-layout-reflow-test]
    [common-tests.geom-flex-layout-test]
    [common-tests.geom-grid-layout-test]
    [common-tests.geom-grid-test]
@@ -75,6 +76,7 @@
    [common-tests.helpers-test]
    [common-tests.logging-test]
    [common-tests.logic.chained-propagation-test]
+   [common-tests.logic.collapsed-layout-test]
    [common-tests.logic.comp-creation-test]
    [common-tests.logic.comp-detach-with-nested-test]
    [common-tests.logic.comp-flex-interactions-test]
@@ -96,8 +98,6 @@
    [common-tests.logic.text-touched-test]
    [common-tests.logic.token-apply-test]
    [common-tests.logic.token-test]
-   [common-tests.logic.token-values-test]
-   [common-tests.logic.tokens-propagation-test]
    [common-tests.logic.variants-paste-test]
    [common-tests.logic.variants-reparent-test]
    [common-tests.logic.variants-switch-test]
@@ -141,6 +141,7 @@
    [common-tests.types.tokens-status-test]
    [common-tests.types.variant-test]
    [common-tests.undo-stack-test]
+   [common-tests.uri-test]
    [common-tests.uuid-test]
    [common-tests.variant-test]))
 
@@ -157,7 +158,6 @@
    'common-tests.files-builder-test
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
-   #?(:cljs 'common-tests.geom-modifiers-layout-test)
    'common-tests.files-changes-test
    'common-tests.files-migrations-0025-test
    'common-tests.files-migrations-0026-test
@@ -168,6 +168,7 @@
    'common-tests.files-migrations-0037-test
    'common-tests.files-migrations-0038-test
    'common-tests.files-migrations-0039-test
+   'common-tests.files-migrations-0040-test
    'common-tests.files-migrations-test
    'common-tests.files-ref-paths-test
    'common-tests.files.changes-builder-test
@@ -185,6 +186,7 @@
    'common-tests.geom-bounds-layout-nil-test
    'common-tests.geom-bounds-map-test
    'common-tests.geom-flex-layout-test
+   'common-tests.geom-flex-layout-reflow-test
    'common-tests.geom-grid-layout-test
    'common-tests.geom-grid-test
    'common-tests.geom-image-bounds-resize-test
@@ -209,6 +211,7 @@
    'common-tests.helpers-test
    'common-tests.logging-test
    'common-tests.logic.chained-propagation-test
+   'common-tests.logic.collapsed-layout-test
    'common-tests.logic.comp-creation-test
    'common-tests.logic.comp-detach-with-nested-test
    'common-tests.logic.comp-flex-interactions-test
@@ -230,8 +233,6 @@
    'common-tests.logic.text-touched-test
    'common-tests.logic.token-apply-test
    'common-tests.logic.token-test
-   'common-tests.logic.token-values-test
-   'common-tests.logic.tokens-propagation-test
    'common-tests.logic.variants-paste-test
    'common-tests.logic.variants-reparent-test
    'common-tests.logic.variants-switch-test
@@ -275,6 +276,7 @@
    'common-tests.types.tokens-status-test
    'common-tests.types.variant-test
    'common-tests.undo-stack-test
+   'common-tests.uri-test
    'common-tests.uuid-test
    'common-tests.variant-test])
 

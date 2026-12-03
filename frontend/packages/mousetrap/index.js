@@ -679,11 +679,11 @@ class Mousetrap {
     // if the element has the data attribute "mousetrap-dont-stop" then no need
     // to stop. It should be used like <div data-mousetrap-dont-stop>...</div>
     // or :div {:data-mousetrap-dont-stop true}
-    if ("mousetrapDontStop" in element.dataset) {
+    if (element?.dataset && "mousetrapDontStop" in element.dataset) {
       return false;
     }
 
-    if ((" " + element.className + " ").indexOf(" mousetrap ") > -1) {
+    if ((" " + element?.className + " ").indexOf(" mousetrap ") > -1) {
       return false;
     }
 
@@ -695,20 +695,20 @@ class Mousetrap {
     if ("composedPath" in e && typeof e.composedPath === "function") {
       // For open shadow trees, update `element` so that the following check works.
       const initialEventTarget = e.composedPath()[0];
-      if (initialEventTarget !== e.target) {
+      if (initialEventTarget && initialEventTarget !== e.target) {
         element = initialEventTarget;
       }
     }
 
     // stop for input, select, textarea and button
     const shouldStop =
-      element.tagName == "INPUT" ||
-      element.tagName == "SELECT" ||
-      element.tagName == "TEXTAREA" ||
-      (element.tagName == "BUTTON" &&
+      element?.tagName == "INPUT" ||
+      element?.tagName == "SELECT" ||
+      element?.tagName == "TEXTAREA" ||
+      (element?.tagName == "BUTTON" &&
         typeof combo === "string" &&
         combo.includes("tab")) ||
-      (element.contentEditable &&
+      (element?.contentEditable &&
         (element.contentEditable == "true" ||
           element.contentEditable === "plaintext-only"));
 

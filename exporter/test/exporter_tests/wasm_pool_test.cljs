@@ -43,4 +43,5 @@
                        (t/is (= 1 (:acquired @calls)))
                        (t/is (= 1 (+ (:released @calls) (:destroyed @calls))))
                        (reset! pool/pool nil)
-                       (done))))))))
+                       (done)
+                       nil)))))))

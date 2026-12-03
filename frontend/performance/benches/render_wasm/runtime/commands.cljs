@@ -35,6 +35,10 @@
    [:case [:map [:id qualified-keyword?]]]
    [:scene [:map [:objects map?] [:refs map?]]]
    [:view decl/schema:view]
+   [:snap-pixel {:optional true} boolean?]
+   [:snap-ignore-axis {:optional true} [:maybe [:enum :x :y]]]
+   [:modifier-update {:optional true}
+    [:map [:transforms vector?] [:preview vector?] [:applied boolean?]]]
    [:hooks [:and
             [:map-of :keyword fn?]
             [:map

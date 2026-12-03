@@ -20,6 +20,7 @@
    [app.main.data.media :as di]
    [app.main.data.modal :as modal]
    [app.main.data.nitrate-audit :as nitrate-audit]
+   [app.main.data.notifications :as ntf]
    [app.main.data.profile :as dp]
    [app.main.features :as features]
    [app.main.repo :as rp]
@@ -276,22 +277,11 @@
               (rx/map (partial members-fetched team-id))
               (rx/catch (fn [cause]
                           (let [{:keys [type]} (ex-data cause)]
-                            (cond
-                              (= :not-found type)
+                            (if (= :not-found type)
                               (do
                                 (log/warn :hint "fetch-members: team not found, skipping"
                                           :team-id (str team-id))
                                 (rx/empty))
-
-                              ;; The members stay as they were while the
-                              ;; backend can't be reached
-                              (rp/retryable-error? cause)
-                              (do
-                                (log/warn :hint "fetch-members: backend not reachable, skipping"
-                                          :team-id (str team-id))
-                                (rx/empty))
-
-                              :else
                               (rx/throw cause)))))))))))
 
 (defn- invitations-fetched
@@ -386,6 +376,19 @@
 
 ;; --- ROLES
 
+(defn handle-organization-viewer-error
+  "Handles a role change rejected because the person is a Viewer of the
+  organization: the list on screen was out of date, so it tells why and
+  reads the members and invitations again. Rethrows any other error."
+  [cause]
+  (let [{:keys [type code]} (ex-data cause)]
+    (if (and (= :validation type)
+             (= :member-is-organization-viewer code))
+      (rx/of (ntf/error (tr "dashboard.organization-viewer-role"))
+             (fetch-members)
+             (fetch-invitations))
+      (rx/throw cause))))
+
 (defn update-member-role
   [{:keys [role member-id] :as params}]
 
@@ -405,7 +408,8 @@
                                  (ev/event {::ev/name "update-team-member-role"
                                             :team-id team-id
                                             :role role
-                                            :member-id member-id})))))))))
+                                            :member-id member-id}))))
+             (rx/catch handle-organization-viewer-error))))))
 
 (defn delete-member
   [{:keys [member-id] :as params}]

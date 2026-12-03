@@ -89,7 +89,7 @@
 (defn- check-file-size-limits!
   "Refuse an operation on a file whose realized state is beyond what the
   feature was measured to survive. A `file` that still holds fragment
-  pointers needs the loader of its own id bound (`fdata/with-pointers`)."
+  pointers needs a fragment loader bound (`fdata/with-pointers`)."
   [{:keys [data] :as file} operation]
   (let [max-shapes (branching-limit :branching-max-shapes 50000)
         max-pages  (branching-limit :branching-max-pages 500)
@@ -315,8 +315,8 @@
   source shares those fragments instead of writing copies, and an
   unchanged page keeps its fragment id. `stored` is the first value
   `read-source-for-write` returns."
-  [cfg source-id stored file]
-  (fdata/with-pointers cfg source-id
+  [cfg stored file]
+  (fdata/with-pointers cfg
     (fdata/reattach-unchanged (fdata/original-pointers (:data stored)) file)))
 
 (defn- get-base-data
@@ -708,7 +708,7 @@
                   ;; UPDATE as well, and a pass that ran between this read
                   ;; and the commit could mark a fragment the base names.
                   (let [file (bfc/get-file cfg file-id :lock-for-update? true)
-                        _    (fdata/with-pointers cfg file-id
+                        _    (fdata/with-pointers cfg
                                (check-file-size-limits! file :create-branch))
                         base (fsnap/create! cfg file
                                             {:label (str "branch-base/" name)
@@ -1253,7 +1253,7 @@
   [{:keys [::db/conn] :as cfg}
    {:keys [source-id source-stored source-file changes fresh-map new-media
            label deleted-at profile-id session-id ts]}]
-  (fdata/with-tracked-pointers cfg source-id
+  (fdata/with-tracked-pointers cfg
     (binding [cfeat/*current*  (:features source-file)
               cfeat/*previous* (:features source-file)]
 
@@ -1309,7 +1309,7 @@
             ;; a page the write left as it was keeps its fragment instead
             ;; of being written again
             (fupd/persist-file! (assoc cfg ::fupd/timestamp ts)
-                                (reattach-source-pointers cfg source-id source-stored merged))))
+                                (reattach-source-pointers cfg source-stored merged))))
 
         (when (contains? cf/flags :redis-cache)
           (fupd/invalidate-caches! cfg merged))
@@ -1691,8 +1691,7 @@
   [{:keys [::db/conn] :as cfg}
    {:keys [branch source-stored source-file base-data branch-revn diverged
            profile-id deleted-at ts]}]
-  (let [source-id     (:source-file-id branch)
-        new-base    (fsnap/create! cfg (reattach-source-pointers cfg source-id source-stored
+  (let [new-base    (fsnap/create! cfg (reattach-source-pointers cfg source-stored
                                                                  (assoc source-file :data base-data))
                                    {:label (str "branch-base/" (:name branch))
                                     :created-by "system"
@@ -1921,7 +1920,7 @@
 
                    :else
                    (let [ts (ct/now)]
-                     (fdata/with-tracked-pointers cfg branch-file-id
+                     (fdata/with-tracked-pointers cfg
                        (binding [cfeat/*current*  (:features branch-file)
                                  cfeat/*previous* (:features branch-file)]
 
@@ -2373,7 +2372,7 @@
                  delay (ldel/get-deletion-delay team)
                  ts    (ct/now)]
 
-             (fdata/with-tracked-pointers cfg branch-file-id
+             (fdata/with-tracked-pointers cfg
                (binding [cfeat/*current*  (:features file)
                          cfeat/*previous* (:features file)]
 

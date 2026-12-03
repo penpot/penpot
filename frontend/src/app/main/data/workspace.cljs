@@ -66,8 +66,6 @@
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.texts :as dwtxt]
    [app.main.data.workspace.thumbnails :as dwth]
-   [app.main.data.workspace.tokens.correction :as dwtc]
-   [app.main.data.workspace.tokens.progress :as dwtpr]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.variants :as dwva]
@@ -219,11 +217,6 @@
              (rx/take-until stopper-s))))))
 
 
-(defn page-shapes-loaded
-  "Event emitted when the renderer holds the shapes of `page-id`."
-  [page-id]
-  (ptk/data-event ::page-shapes-loaded {:page-id page-id}))
-
 (defn update-page-position-data
   ([]
    (update-page-position-data nil nil))
@@ -261,6 +254,21 @@
                     ;; Derived from the text, so it follows it while saves fail
                     :ignore-save-lock true}))
            (rx/empty)))))))
+
+(defn get-text-position-data
+  "Pairs of `[id position-data]` for the texts added or modified by `commits`.
+  Nil while shapes load; `update-page-position-data` fills nil data when the
+  page is next loaded."
+  [commits objects]
+  (let [loading? @wasm.api/shapes-loading?]
+    (->> commits
+         (mapcat :redo-changes)
+         (filter #(contains? #{:mod-obj :add-obj} (:type %)))
+         (filter #(cfh/text-shape? objects (:id %)))
+         (map #(vector
+                (:id %)
+                (when-not loading?
+                  (wasm.api/calculate-position-data (get objects (:id %)))))))))
 
 (defn- workspace-initialized
   [file-id]
@@ -489,8 +497,6 @@
                        (rx/of (dpj/initialize-project (:project-id file))
                               (dwn/initialize team-id file-id)
                               (dwsl/initialize-shape-layout)
-                              (dwtc/initialize file-id)
-                              (dwtpr/initialize)
                               (dwtxt/initialize-text-reflow)
                               (fetch-libraries file-id features)
                               (-> (workspace-initialized file-id)
@@ -565,8 +571,7 @@
                      notifier-s
                      (rx/merge
                       (->> local-commits-s (rx/debounce 1000))
-                      (->> stream (rx/filter #(or (dps/force-persist? %)
-                                                  (= % ::layout-texts)))))
+                      (->> stream (rx/filter dps/force-persist?)))
 
                      objects-s
                      (rx/from-atom refs/workspace-page-objects {:emit-current-value? true})
@@ -579,13 +584,7 @@
                       (rx/with-latest-from objects-s)
                       (rx/map
                        (fn [[commits objects]]
-                         (->> commits
-                              (mapcat :redo-changes)
-                              (filter #(contains? #{:mod-obj :add-obj} (:type %)))
-                              (filter #(cfh/text-shape? objects (:id %)))
-                              (map #(vector
-                                     (:id %)
-                                     (wasm.api/calculate-position-data (get objects (:id %))))))))
+                         (get-text-position-data commits objects)))
 
                       (rx/with-latest-from current-page-id-s)
                       (rx/map
@@ -665,8 +664,6 @@
         (rx/of (dwn/finalize file-id)
                (dpj/finalize-project project-id)
                (dwsl/finalize-shape-layout)
-               (dwtc/finalize)
-               (dwtpr/finalize)
                (dwtxt/finalize-text-reflow)
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)

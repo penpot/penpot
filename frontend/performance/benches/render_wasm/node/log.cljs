@@ -83,6 +83,14 @@
   [enabled code text]
   (if enabled (str "\u001b[" code "m" text "\u001b[0m") text))
 
+(defn result-label
+  "Colors a heading or item label according to the stdout policy."
+  [kind text]
+  (let [{:keys [stdout color]} @config]
+    (paint (color? stdout color)
+           (case kind :heading "1;36" :item "36")
+           text)))
+
 (defn- render
   [level text color]
   (str/join "\n"

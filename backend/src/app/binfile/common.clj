@@ -242,8 +242,8 @@
   persists again touches the current object. Without `persist-after-migration?`
   the realized map is returned, which is what a read-only context can do.
   `get-file*` realizes the result when the caller asks for it."
-  [cfg {:keys [id] :as file} {:keys [persist-after-migration?]}]
-  (fdata/with-tracked-pointers cfg id
+  [cfg file {:keys [persist-after-migration?]}]
+  (fdata/with-tracked-pointers cfg
     (let [libs                (delay (get-resolved-file-libraries cfg file))
           ;; Capture the pointer layout before realizing: the migration
           ;; runs on plain data, and unchanged positions must keep their
@@ -431,20 +431,20 @@
   Persists nothing: the branch derive migrates documents it builds
   itself, the replayed branch and its merge base, and neither has a
   row to write back to."
-  [cfg {:keys [id] :as file} migrate-fn]
-  (fdata/with-tracked-pointers cfg id
+  [cfg file migrate-fn]
+  (fdata/with-tracked-pointers cfg
     (migrate-fn file (delay (get-resolved-file-libraries cfg file)))))
 
 (defn realize-branch-base
   "Realize the `:data` of a branch's merge-base snapshot to plain maps.
   The base is a snapshot of the source file and shares the source
-  file's fragments, and a fragment row is keyed by `(file_id, id)`, so
-  the pointers load with the snapshot's `:file-id`, the source file:
-  the loader of the branch file finds none of them.
+  file's fragments. Each pointer carries the source's `:file-id` in its
+  metadata, so it loads the source's fragment row and not a row of the
+  branch file.
 
   `snapshot` is a snapshot row with its data decoded."
-  [cfg {:keys [file-id] :as snapshot}]
-  (update snapshot :data #(:data (fdata/realize cfg {:id file-id :data %}))))
+  [cfg snapshot]
+  (update snapshot :data #(:data (fdata/realize cfg {:data %}))))
 
 (defn migrate-branch-base
   "The `:data` of a branch's merge-base snapshot at the current data
@@ -1227,34 +1227,6 @@
         (cfo/detach-tokens-source data))
       data)))
 
-(defn get-tokens-source-lib
-  "The tokens lib of the tokens source of the file of `data`: its own, or the
-  one of the library it takes the tokens from. Nil when that library no
-  longer exists."
-  [cfg data]
-  (let [source-id (cfo/get-tokens-source data)]
-    (if (or (nil? source-id) (= source-id (:id data)))
-      (cfo/get-tokens-lib data)
-      (some-> (get-file cfg source-id :read-only? true :throw-if-not-exists? false)
-              :data
-              cfo/get-tokens-lib))))
-
-(defn assoc-page-tokens
-  "`page` of the file of `data` with what a reader needs to set its out of
-  date shapes: the tokens they apply (`:tokens`), the rem base they resolve
-  with (`:base-font-size`) and their values saved by the editors
-  (`:tokens-resolved`)."
-  [cfg data page]
-  (let [tokens   (cfo/get-pages-tokens data (get-tokens-source-lib cfg data) [page])
-        resolved (cfo/get-pages-resolved data [page])]
-    (cond-> page
-      (some? tokens)
-      (assoc :tokens tokens
-             :base-font-size (ctf/get-base-font-size data))
-
-      (some? resolved)
-      (assoc :tokens-resolved resolved))))
-
 (defn embed-assets
   [cfg data file-id]
   (let [library-ids (get-libraries cfg [file-id])
@@ -1262,9 +1234,9 @@
                               (if-let [library (get-file cfg library-id :include-deleted? true)]
                                 ;; The library is read without `:realize?`, so its
                                 ;; `:components` may be a pointer map. Bind the
-                                ;; library's own loader: the absorb walks the
-                                ;; components and would raise without one.
-                                (cond-> (fdata/with-pointers cfg library-id
+                                ;; fragment loader: the absorb walks the components
+                                ;; and would raise without one.
+                                (cond-> (fdata/with-pointers cfg
                                           (ctf/absorb-assets data (:data library)))
                                   (= library-id (cfo/get-tokens-source data))
                                   (cfo/absorb-tokens-lib (:data library)))
@@ -1299,48 +1271,57 @@
 
 (defn process-file
   [cfg {:keys [id] :as file}]
-  (let [libs (delay (get-resolved-file-libraries cfg file))]
-    (-> file
-        (update :data (fn [fdata]
-                        (-> fdata
-                            (assoc :id id)
-                            (dissoc :recent-colors))))
-        ;; relink before migrating: migrations resolve `:component-file`
-        ;; against this file's libraries, so the data may still hold
-        ;; legacy refs (`cfh/legacy-shape-ref-paths`)
-        (update :data (fn [fdata]
-                        (-> fdata
-                            (cfh/relink-containers lookup-index)
-                            (update :media relink-media)
-                            (update :colors relink-colors)
-                            (d/without-nils))))
-        (fmg/migrate-file libs)
+  ;; The libraries are lazy now; a migration that walks them needs a
+  ;; fragment loader bound, and the pointers resolve with their own file id.
+  (fdata/with-pointers cfg
+    (let [libs (delay (get-resolved-file-libraries cfg file))]
+      (-> file
+          (update :data (fn [fdata]
+                          (-> fdata
+                              (assoc :id id)
+                              (dissoc :recent-colors))))
+          ;; relink before migrating: migrations resolve `:component-file`
+          ;; against this file's libraries, so the data may still hold
+          ;; legacy refs (`cfh/legacy-shape-ref-paths`)
+          (update :data (fn [fdata]
+                          (-> fdata
+                              (cfh/relink-containers lookup-index)
+                              (update :media relink-media)
+                              (update :colors relink-colors)
+                              (d/without-nils))))
+          (fmg/migrate-file libs)
 
-        ;; NOTE: this is necessary because when we just creating a new
-        ;; file from imported artifact or cloned file there are no
-        ;; migrations registered on the database, so we need to persist
-        ;; all of them, not only the applied
-        (vary-meta dissoc ::fmg/migrated))))
+          ;; NOTE: this is necessary because when we just creating a new
+          ;; file from imported artifact or cloned file there are no
+          ;; migrations registered on the database, so we need to persist
+          ;; all of them, not only the applied
+          (vary-meta dissoc ::fmg/migrated)))))
 
 (defn- encode-file
   [cfg {:keys [id features] :as file}]
-  (let [file (if (and (contains? features "fdata/objects-map")
-                      (:data file))
-               (fdata/enable-objects-map file)
-               file)
+  ;; One tracked set for both steps. Wrapping objects can produce a pointer
+  ;; (a loaded page whose fragment holds plain objects, i.e. a fragment
+  ;; written before the feature was enabled) and it must be persisted in the
+  ;; same pass that wraps the pages, not rely on `enable-pointer-map`
+  ;; tracking it afterwards.
+  (binding [pmap/*tracked* (pmap/create-tracked :inherit true)]
+    (let [file (if (and (contains? features "fdata/objects-map")
+                        (:data file))
+                 (fdata/enable-objects-map file)
+                 file)
 
-        file (if (and (contains? features "fdata/pointer-map")
-                      (:data file))
+          file (if (and (contains? features "fdata/pointer-map")
+                        (:data file))
+                 (fdata/enable-pointer-map file)
+                 file)]
 
-               (binding [pmap/*tracked* (pmap/create-tracked :inherit true)]
-                 (let [file (fdata/enable-pointer-map file)]
-                   (fdata/persist-pointers! cfg id)
-                   file))
-               file)]
+      (when (and (contains? features "fdata/pointer-map")
+                 (:data file))
+        (fdata/persist-pointers! cfg id))
 
-    (-> file
-        (d/update-when :features into-array)
-        (d/update-when :data blob/encode))))
+      (-> file
+          (d/update-when :features into-array)
+          (d/update-when :data blob/encode)))))
 
 (defn- file->params
   [file]
@@ -1590,19 +1571,17 @@
   all this libraries at the same time on processing file validation
   or file migration.
 
-  This still requires at least one library at time to be loaded while
-  access to it is performed, but it improves considerable not having
-  the need of loading all the libraries at the same time."
+  A library is read lazy: its pages stay as pointers until something
+  walks them. The pointer carries the file id of its own fragments in
+  the metadata, so it resolves itself; the consumer must have a
+  fragment loader bound (`fdata/with-pointers`) while it walks the
+  data."
   [{:keys [::db/conn] :as cfg} {:keys [id] :as file}]
   (let [library-ids (->> (get-file-libraries conn (:id file))
                          (map :id)
                          (cons (:id file)))
-        ;; Fragment rows are file-local and callers bind the loader of
-        ;; the file they work on, so each library realizes its pointers
-        ;; here, with its own id, before anything walks its data.
         load-fn     (fn [library-id]
-                      (->> (get-file cfg library-id :migrate? false)
-                           (fdata/realize-pointers cfg)))]
+                      (get-file cfg library-id :migrate? false))]
     (weak/loadable-weak-value-map library-ids load-fn {id file})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

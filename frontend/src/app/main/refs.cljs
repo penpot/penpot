@@ -530,6 +530,11 @@
     (rx/sub! ms/wasm-modifiers #(reset! a %))
     a))
 
+(def workspace-wasm-props
+  "Property changes carried by the WASM modifier previews, like the
+  image fill updates of the crop resize."
+  (l/derived :wasm-props st/state))
+
 (def ^:private workspace-modifiers-with-objects
   (l/derived
    (fn [state]

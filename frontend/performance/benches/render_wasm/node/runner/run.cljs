@@ -32,6 +32,7 @@
    [benches.render-wasm.node.outcome :as outcome]
    [benches.render-wasm.node.process :as process]
    [benches.render-wasm.node.runner.browser :as browser]
+   [benches.render-wasm.node.runner.browsers :as browsers]
    [benches.render-wasm.node.runner.build :as build]
    [benches.render-wasm.node.runner.server :as server]
    [benches.render-wasm.node.settings :as settings]
@@ -47,7 +48,7 @@
   "Returns resolved settings for executing a prepared run."
   [options]
   (select-keys options [:seed :filter :warmups :repetitions :timeout-ms
-                        :startup-timeout-ms :screenshots :require-gpu :remove]))
+                        :startup-timeout-ms :screenshots :require-gpu :remove :browser-engine]))
 
 (defn- cause-evidence
   "Plain failure evidence for a rejected browser, server or persistence action."
@@ -297,7 +298,8 @@
   [state deadline]
   (or @(:owner-ref state)
       (let [opts    (:opts state)
-            options {:startup-timeout-ms (:startup-timeout-ms opts)
+            options {:engine (:browser-engine opts settings/default-browser)
+                     :startup-timeout-ms (:startup-timeout-ms opts)
                      :signal (:signal state) :deadline deadline}
             owner   (await ((get-in state [:services :launch]) options))]
         (reset! (:owner-ref state) owner)
@@ -354,7 +356,9 @@
             outcome (failure-outcome state deadline evidence)]
         (record-failure state (:id case) :browser-page evidence)
         (await (recycle-browser state))
-        {:outcome outcome}))))
+        {:outcome (if (= ::browser/incompatible-build (:type (ex-data opened)))
+                    :abort
+                    outcome)}))))
 
 (defn- ^:async open-page
   [state case deadline]
@@ -701,17 +705,18 @@
      (.-version (require-package "playwright/package.json")))))
 
 (defn- environment
-  [root _selected-build]
+  [root engine]
   (let [cpus (array-seq (os/cpus))]
     {:node (.-version js/process)
      :playwright (playwright-version root)
      :browser nil
+     :browser-engine engine
      :platform (os/platform)
      :release (os/release)
      :arch (os/arch)
      :cpu {:models (vec (distinct (map #(.-model %) cpus)))
            :logical-count (count cpus)}
-     :launch (browser/launch-settings)}))
+     :launch (browser/launch-settings engine)}))
 
 (defn- metadata
   [root selected-build opts]
@@ -721,7 +726,7 @@
                                       :build-id (:id selected-build))}
             (contains? (:manifest selected-build) :environment)
             (assoc :environment (get-in selected-build [:manifest :environment])))
-   :environment (environment root selected-build)
+   :environment (environment root (:browser-engine opts settings/default-browser))
    :scored? true
    :diagnostics (cond-> {:seed (:seed opts)
                          :filter (:filter opts)
@@ -827,7 +832,7 @@
   [state session-error cleanup-error]
   (let [saved   (attempt :catch-fatal (finish-run state))
         run     (if (failure? saved) @(:run-ref state) saved)
-        removal (remove-run-build state (not (failure? saved))
+        removal (remove-run-build state (and (not (failure? saved)) (nil? cleanup-error))
                                   (filter failure? [session-error cleanup-error saved @(:sink-failure-ref state)]))
         report  (format-run-report state run)
         logged  (log-run-completion state run)
@@ -842,6 +847,7 @@
      :log-path (:log-path home)
      :report (when-not (failure? report) report)
      :errors causes
+     :stop (some? cleanup-error)
      :exit-code (get-exit-code run causes @(:harness-failed? state))}))
 
 (defn ^:async execute
@@ -878,10 +884,10 @@
                         :selection {:default-features? default-features :features features}
                         :build-timeout-ms build-timeout-ms :signal signal})))))
 
-(defn- get-cases
+(defn- ^:async get-cases
   [selected-build opts]
   (try
-    (catalog/collect selected-build {:master-seed (:seed opts) :filter (:filter opts)})
+    (await (catalog/collect selected-build {:master-seed (:seed opts) :filter (:filter opts)}))
     (catch :default cause
       (throw (ex-info (errors/message-of cause)
                       (assoc (ex-data cause) :build-id (:id selected-build)
@@ -889,28 +895,35 @@
                       cause)))))
 
 (defn ^:async run
-  "Prepares or loads a build, collects matching cases and executes one run.
-
-  - `root`: the frontend checkout root.
-  - `options`: resolved run options with a tagged :build source.
-  - `signal`: an optional abort signal.
-  - `services`: local service overrides, with browser functions under :browser.
-
-  Returns an outcome with the reserved home, available evidence and failures."
+  "Prepares or loads a build and executes the selected browsers against it.
+  Accepts the frontend root, resolved options, an optional AbortSignal and
+  local service overrides under :browser. Returns each browser's saved
+  evidence and the command outcome."
   [root options signal services]
-  (let [home (runs/create-home {:root root :run-id (str (random-uuid))
-                                :output-dir (:output-dir options) :remove (:remove options)})
-        opts (cond-> (assoc (get-execution-options options) :browser (:browser services))
-               (= :prepare (get-in options [:build :kind]))
-               (assoc :build-timeout-ms (get-in options [:build :build-timeout-ms])))]
-    (binding [log/*log-path* (:log-path home)]
-      (try
-        (let [selected-build (await (get-selected-build root options signal))
-              cases          (get-cases selected-build opts)]
-          (log/info (str "  build " (:id selected-build)))
-          (log/info (str "  selected " (count cases) " cases"))
-          (await (execute root home selected-build cases opts signal)))
-        (catch :default cause
-          (outcome/failed (-> cause errors/as-failure
-                              (errors/with-data {:log-path (:log-path home)}))
-                          {:home home :run nil :report nil}))))))
+  (let [prepared (atom nil)]
+    (await
+     (browsers/execute
+      options signal
+      (^:async fn [{:keys [output-dir last-browser] :as execution}]
+        (let [home (runs/create-home {:root root :run-id (str (random-uuid))
+                                      :output-dir output-dir :remove (:remove options)})
+              opts (cond-> (assoc (get-execution-options execution)
+                                  :browser (:browser services)
+                                  :remove (and (:remove options) last-browser))
+                     (= :prepare (get-in options [:build :kind]))
+                     (assoc :build-timeout-ms (get-in options [:build :build-timeout-ms])))]
+          (binding [log/*log-path* (:log-path home)]
+            (try
+              (let [{:keys [build cases]}
+                    (or @prepared
+                        (let [build (await (get-selected-build root options signal))
+                              cases (await (get-cases build opts))]
+                          (reset! prepared {:build build :cases cases})))]
+                (log/info (str "Browser " (name (:browser-engine opts))))
+                (log/info (str "  build " (:id build)))
+                (log/info (str "  selected " (count cases) " cases"))
+                (await (execute root home build cases opts signal)))
+              (catch :default cause
+                (outcome/failed (-> cause errors/as-failure
+                                    (errors/with-data {:log-path (:log-path home)}))
+                                {:home home :run nil :report nil :stop true}))))))))))

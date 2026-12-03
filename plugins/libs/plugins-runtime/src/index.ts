@@ -13,6 +13,7 @@ import {
 export { isPluginError } from './lib/create-sandbox.js';
 
 import type { Context } from '@penpot/plugin-types';
+import { setResourceCacheTag } from './lib/parse-manifest.js';
 
 console.log('%c[PLUGINS] Loading plugin system', 'color: #008d7c');
 
@@ -31,7 +32,10 @@ export const getPluginsRuntimeError = (): Error | null => sesError;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const globalThisAny$ = globalThis as any;
 
-export const initPluginsRuntime = (contextBuilder: (id: string) => Context) => {
+export const initPluginsRuntime = (
+  contextBuilder: (id: string) => Context,
+  config?: { resourceCacheTag?: string },
+) => {
   if (sesError) {
     console.error('[PLUGINS] Skipping plugin runtime initialization.');
     return;
@@ -39,6 +43,7 @@ export const initPluginsRuntime = (contextBuilder: (id: string) => Context) => {
 
   try {
     console.log('%c[PLUGINS] Initialize runtime', 'color: #008d7c');
+    setResourceCacheTag(config?.resourceCacheTag);
     setContextBuilder(contextBuilder);
     globalThisAny$.ɵcontext = contextBuilder(
       '00000000-0000-0000-0000-000000000000',

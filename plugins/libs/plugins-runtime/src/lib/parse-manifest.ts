@@ -1,6 +1,35 @@
 import { Manifest } from './models/manifest.model.js';
 import { manifestSchema } from './models/manifest.schema.js';
 
+let resourceCacheTag: string | undefined;
+
+export function setResourceCacheTag(tag: string | undefined) {
+  resourceCacheTag = tag;
+}
+
+export function withResourceCacheBust(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url, globalThis.location.href);
+  } catch {
+    return url;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return url;
+  }
+
+  const token =
+    resourceCacheTag ??
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+  const hashIndex = url.indexOf('#');
+  const beforeHash = hashIndex < 0 ? url : url.slice(0, hashIndex);
+  const hash = hashIndex < 0 ? '' : url.slice(hashIndex);
+  const separator = beforeHash.includes('?') ? '&' : '?';
+  return `${beforeHash}${separator}__penpot_plugin_resource_cache_bust=${encodeURIComponent(token)}${hash}`;
+}
+
 export function getValidUrl(host: string, path: string): URL {
   return new URL(path, host);
 }
@@ -29,22 +58,26 @@ export function prepareUrl(
   }
 }
 
-export function loadManifest(url: string): Promise<Manifest> {
-  return fetch(url)
-    .then((response) => response.json())
-    .then((manifest: Manifest): Manifest => {
-      const parseResult = manifestSchema.safeParse(manifest);
+export async function loadManifest(url: string): Promise<Manifest> {
+  try {
+    const parsed = new URL(url, globalThis.location.href);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Plugin manifest URL must use HTTP or HTTPS');
+    }
 
-      if (!parseResult.success) {
-        throw new Error('Invalid plugin manifest');
-      }
+    const response = await fetch(withResourceCacheBust(url));
+    const manifest: Manifest = await response.json();
+    const parseResult = manifestSchema.safeParse(manifest);
 
-      return manifest;
-    })
-    .catch((error) => {
-      console.error(error);
-      throw error;
-    });
+    if (!parseResult.success) {
+      throw new Error('Invalid plugin manifest');
+    }
+
+    return manifest;
+  } catch (error) {
+    console.error(error);
+    throw error;
+  }
 }
 
 export function loadManifestCode(manifest: Manifest): Promise<string> {

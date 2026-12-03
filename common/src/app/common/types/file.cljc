@@ -91,13 +91,7 @@
    [:tokens-source {:optional true} ::sm/uuid]                ;; The tokens-lib may be in this file or in an external library
    [:tokens-lib {:optional true} ctob/schema:tokens-lib]
    [:tokens-status {:optional true} ctos/schema:tokens-status]
-   [:own-tokens-status {:optional true} ctos/schema:tokens-status]  ;; Kept aside while the tokens source is an external library
-   ;; The resolved values of the active tokens, saved by the editors so
-   ;; the readers can set the shapes without resolving them
-   [:tokens-resolved {:optional true}
-    [:map-of {:gen/max 2}
-     [:string {:gen/elements ["color.primary" "radius"]}]
-     [:any {:gen/elements [1 "#ff0000"]}]]]])
+   [:own-tokens-status {:optional true} ctos/schema:tokens-status]])  ;; Kept aside while the tokens source is an external library
 
 (def schema:file-metadata
   [:map {:title "Metadata"}
@@ -377,7 +371,9 @@
   (if (not (:deleted component))
     (-> file-data
         (get-component-page component)
-        (ctn/get-shape (:main-instance-id component)))
+        ;; A live component may carry a missing :main-instance-id, so read the
+        ;; shape without the assert that `ctn/get-shape` has.
+        (ctst/get-shape (:main-instance-id component)))
     (ctk/get-deleted-component-root component)))
 
 (defn get-component-shape

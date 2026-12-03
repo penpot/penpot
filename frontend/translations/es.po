@@ -1058,6 +1058,10 @@ msgstr "Ordenar por estado"
 msgid "dashboard.organization-deleted"
 msgstr "La organización %s se ha borrado."
 
+#: src/app/main/data/team.cljs:387, src/app/main/ui/dashboard/team.cljs:400
+msgid "dashboard.organization-viewer-role"
+msgstr "Las personas con el rol Lector en la organización solo pueden ser lectoras en los equipos."
+
 #: src/app/main/ui/dashboard/organization_team_switch.cljs:236, src/app/main/ui/dashboard/organization_team_switch.cljs:237
 msgid "dashboard.other-teams"
 msgstr "Otros equipos"
@@ -4443,6 +4447,10 @@ msgid "modals.leave-and-reassign.hint1"
 msgstr ""
 "Tienes la propiedad de este equipo. Por favor selecciona otra persona "
 "integrante para promover al rol Propiedad."
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "Persona propietaria de la organización"
 
 #: src/app/main/ui/dashboard/change_owner.cljs:79, src/app/main/ui/dashboard/change_owner.cljs:186
 msgid "modals.leave-and-reassign.promote-and-leave"

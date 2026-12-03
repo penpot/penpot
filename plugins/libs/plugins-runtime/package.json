@@ -1,8 +1,8 @@
 {
   "name": "@penpot/plugins-runtime",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "dependencies": {
-    "@penpot/plugin-types": "^1.6.0",
+    "@penpot/plugin-types": "^1.7.0",
     "ses": "^2.3.0",
     "zod": "^4.6.7"
   },

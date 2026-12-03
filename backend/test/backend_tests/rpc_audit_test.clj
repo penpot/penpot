@@ -12,8 +12,11 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.http.client :as http]
    [app.jobs :as-alias jobs]
    [app.loggers.audit :as audit]
+   [app.loggers.database :as logdb]
+   [app.loggers.mattermost :as logmm]
    [app.loggers.webhooks :as-alias webhooks]
    [app.main :as main]
    [app.metrics :as mtx]
@@ -21,12 +24,14 @@
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as climit]
    [app.rpc.commands.audit :as cmd-audit]
+   [app.util.json :as json]
    [app.util.services :as sv]
    [backend-tests.helpers :as th]
    [clojure.string :as str]
    [clojure.test :as t]
    [integrant.core :as ig]
    [mockery.core :refer [with-mocks]]
+   [promesa.exec.csp :as sp]
    [yetti.request])
   (:import
    io.prometheus.client.Collector$MetricFamilySamples
@@ -177,9 +182,8 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest push-events-telemetry-mode-stores-anonymized-row
-  ;; When telemetry is enabled and no consumer persists rows, frontend events
-  ;; must be stored with source="telemetry", empty props, zeroed ip,
-  ;; and context filtered to safe keys only.
+  ;; Without external archives, telemetry still adds a reduced shadow row
+  ;; alongside the full row used by the local audit buffer.
   (th/with-audit-config #{:telemetry}
     (let [prof    (th/create-profile* 1 {:is-active true})
           team-id (:default-team-id prof)
@@ -238,8 +242,7 @@
           (t/is (not (contains? ctx :external-session-id))))))))
 
 (t/deftest push-events-both-flags-creates-two-rows
-  ;; When a consumer persists rows and :telemetry is active, two rows
-  ;; should be stored: one full audit entry and one telemetry entry.
+  ;; External archives do not change the number of rows written by ingest.
   ;; The profile is created before enabling :admin-console: team
   ;; bootstrap calls the real nitrate client, which is unconfigured
   ;; in tests.
@@ -477,6 +480,114 @@
         (t/is (= 1 (:call-count @db-emit)))
         (t/is (= 1 (:call-count @mm-emit)))
         (t/is (= 0 (count (th/db-exec! ["select * from audit_log"]))))))))
+
+(defn- check-frontend-error-reports
+  [flags]
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        requests (atom [])
+        real-get @#'cf/get]
+    (th/with-audit-config flags
+      [logdb/enabled (atom true)
+       logmm/enabled (atom true)
+       cf/get (fn
+                ([k] (if (= k :error-report-webhook) "https://example.invalid/hook" (real-get k)))
+                ([k default] (if (= k :error-report-webhook) "https://example.invalid/hook" (real-get k default))))
+       http/req (fn [_ request _]
+                  (swap! requests conj (json/decode (:body request)))
+                  {:status 200})]
+      (let [db-input  (sp/chan)
+            mm-input  (sp/chan)
+            db-report (with-redefs [sp/chan (constantly db-input)]
+                        (ig/init-key :app.loggers.database/reporter {::db/pool th/*pool*}))
+            mm-report (with-redefs [sp/chan (constantly mm-input)]
+                        (ig/init-key :app.loggers.mattermost/reporter {::http/client :dummy}))
+            db-thread ^Thread (::logdb/thread db-report)
+            mm-thread ^Thread (::logmm/thread mm-report)
+            sentinel  (with-meta {:id (uuid/next) :type "action" :name "sentinel"
+                                  :context {} :props {:hint "sentinel"}}
+                        {::audit/event true})]
+        (try
+          (let [cfg       (assoc th/*system*
+                                 ::logdb/reporter db-report
+                                 ::logmm/reporter mm-report
+                                 ::rpc/module "main"
+                                 ::rpc/type "command"
+                                 ::rpc/metrics-id :rpc-main-timing)
+                method    (ns-resolve 'app.rpc.commands.audit 'sm$push-audit-events)
+                process   (ns-resolve 'app.rpc 'process-method)
+                wrap      (ns-resolve 'app.rpc 'wrap)
+                [key rpc] (process cfg wrap [@method (meta method)])
+                system    (assoc-in th/*system* [:app.rpc/methods key] rpc)
+                event     (fn [name type hint]
+                            {:name name :type type :props {:hint hint}
+                             :context {:version "test"} :timestamp (ct/now)})
+                result    (binding [th/*system* system]
+                            (th/command! {::th/type :push-audit-events
+                                          ::rpc/profile-id (:id profile)
+                                          :events [(event "unhandled-exception" "action" "first crash")
+                                                   (event "exception-page" "action" "second crash")
+                                                   (event "navigate" "action" "ordinary")
+                                                   (event "unhandled-exception" "trigger" "wrong type")]}))]
+            (t/is (nil? (:error result)))
+            ;; A second unbuffered put completes after the preceding item has
+            ;; been processed, so the sentinel bounds both asynchronous loops.
+            (t/is (true? (sp/put! db-input (assoc sentinel :id (uuid/next)) 5000 ::timeout)))
+            (t/is (true? (sp/put! db-input sentinel 5000 ::timeout)))
+            (t/is (true? (sp/put! mm-input sentinel 5000 ::timeout)))
+            (t/is (true? (sp/put! mm-input sentinel 5000 ::timeout)))
+            (let [stored     (->> (th/db-exec! ["select * from server_error_report"])
+                                  (map #(update % :content db/decode-transit-pgobject))
+                                  (remove #(= "sentinel" (get-in % [:content :hint]))))
+                  reports    (into {} (map (juxt #(get-in % [:content :hint]) identity)) stored)
+                  bodies     (map :text @requests)
+                  rows       (mapv decode-row (th/db-exec! ["select * from audit_log"]))
+                  sources    (group-by :source rows)
+                  telemetry? (contains? flags :telemetry)]
+              (t/is (= 2 (count stored)))
+              (t/is (= #{"first crash" "second crash"} (set (keys reports))))
+              (t/is (every? uuid? (map :id (vals reports))))
+              (t/is (= 2 (count (set (map :id (vals reports))))))
+              (doseq [[hint kind] [["first crash" "unhandled-exception"]
+                                   ["second crash" "exception-page"]]]
+                (let [report (get reports hint)
+                      body   (first (filter #(str/includes? % hint) bodies))]
+                  (t/is (= kind (get-in report [:content :kind])))
+                  (t/is (= 4 (:source report)))
+                  (t/is (and body (:id report)
+                             (str/includes? body (str "dbg/error/" (:id report)))))))
+              (t/is (= 2 (count (remove #(str/includes? % "sentinel") bodies))))
+              (t/is (= (cond-> {"frontend" 4}
+                         telemetry? (assoc "telemetry:frontend" 4))
+                       (frequencies (map :source rows))))
+              (doseq [[hint kind] [["first crash" "unhandled-exception"]
+                                   ["second crash" "exception-page"]]]
+                (let [report              (get reports hint)
+                      matches?            #(and (= kind (:name %)) (= "action" (:type %)))
+                      [full :as full-rows] (filter matches? (get sources "frontend"))
+                      [shadow :as shadows] (filter matches? (get sources "telemetry:frontend"))]
+                  (t/is (= 1 (count full-rows)))
+                  (t/is (= hint (get-in full [:props :hint])))
+                  (t/is (uuid? (:id full)))
+                  (t/is (not= (:id report) (:id full)))
+                  (when telemetry?
+                    (t/is (= 1 (count shadows)))
+                    (t/is (uuid? (:id shadow)))
+                    (t/is (= 3 (count (set [(:id report) (:id full) (:id shadow)])))))))))
+          (finally
+            (sp/close db-input)
+            (sp/close mm-input)
+            (.join db-thread 5000)
+            (.join mm-thread 5000)
+            (ig/halt-key! :app.loggers.database/reporter db-report)
+            (ig/halt-key! :app.loggers.mattermost/reporter mm-report)
+            (t/is (not (.isAlive db-thread)))
+            (t/is (not (.isAlive mm-thread)))))))))
+
+(t/deftest frontend-error-reports-store-full-rows-without-external-archives
+  (check-frontend-error-reports #{:error-reporting}))
+
+(t/deftest frontend-error-reports-store-full-rows-and-telemetry-shadows
+  (check-frontend-error-reports #{:error-reporting :telemetry}))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; GET-ENVIRONMENT-DATA

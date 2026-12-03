@@ -5,17 +5,41 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns benches.render-wasm.node.cli.deferred
-  "Deferred execution entry for build, run and feature comparison commands."
+  "Executes commands that compile benchmark catalogues or builds."
   (:require
    [app.common.transit :as transit]
-   [benches.render-wasm.errors :refer [attempt failure?]]
+   [benches.render-wasm.errors :as errors :refer [attempt failure?]]
+   [benches.render-wasm.node.catalog.checkout :as checkout]
    [benches.render-wasm.node.cli.execution :as execution]
+   [benches.render-wasm.node.log :as log]
    [benches.render-wasm.node.outcome :as outcome]
    [benches.render-wasm.node.runner.build :as build]
    [benches.render-wasm.node.runner.feature-comparison :as feature-comparison]
    [benches.render-wasm.node.runner.run :as run]
    [benches.render-wasm.node.storage.artifacts :as artifacts]
-   [benches.render-wasm.report.format :as format]))
+   [benches.render-wasm.report.format :as format]
+   [benches.render-wasm.result :as result]
+   [clojure.string :as str]))
+
+(defn- format-list-line
+  [kind indent {:keys [id description]}]
+  (str indent
+       (log/result-label kind (errors/terminal-text (result/case-name id) 1024))
+       "  "
+       (errors/terminal-text (str/replace description #"\s+" " ") 1024)))
+
+(defn- format-listing
+  [scenes]
+  (str/join "\n\n"
+            (map (fn [{:keys [cases] :as scene}]
+                   (str/join "\n" (cons (format-list-line :heading "" scene)
+                                        (map #(format-list-line :item "  " %) cases))))
+                 scenes)))
+
+(defn- ^:async list-command
+  [{:keys [get-root signal]} _]
+  (let [scenes (await (checkout/get-listing (get-root) signal))]
+    (outcome/succeeded {:report (format-listing scenes)})))
 
 (defn- ^:async build-command
   [{:keys [get-root signal]} options]
@@ -33,11 +57,43 @@
     (cond-> result
       @created (assoc :report (str "Build " (:id @created) "\nOutput " (:dir @created))))))
 
+(defn- get-status
+  [exit-code]
+  (case exit-code
+    0 "completed"
+    (130 143) "interrupted"
+    "failed"))
+
+(defn- get-command-report
+  [{:keys [browser-engine home exit-code]} kind id batch]
+  (when (or batch home)
+    (str (when batch (str "Browser " (name browser-engine) "\n"))
+         (when home (str kind " " id "\nOutput " (:dir home)))
+         (when (or batch (= kind "Comparison"))
+           (str (when home "\n") "Status " (get-status exit-code))))))
+
+(defn- with-reports
+  [result format]
+  (let [batch   (:browser-results result)
+        reports (keep #(format % (some? batch)) (or batch [result]))]
+    (cond-> result
+      (seq reports) (assoc :report (str/join "\n\n" reports)))))
+
 (defn- ^:async run-command
   [{:keys [get-root signal services]} options]
-  (let [{:keys [home report] :as result} (await (run/run (get-root) options signal services))]
-    (assoc result :report (str "Run " (:run-id home) "\nOutput " (:dir home)
-                               (when report (str "\nReport\n" report))))))
+  (let [result (await (run/run (get-root) options signal services))]
+    (with-reports result
+      (fn [{:keys [home report] :as response} batch]
+        (when-let [header (get-command-report response "Run" (:run-id home) batch)]
+          (str header
+               (when report (str "\nReport\n" report))))))))
+
+(defn- get-ab-report
+  [{:keys [home exit-code comparison errors] :as response} batch]
+  (when-let [header (get-command-report response "Comparison" (:comparison-id home) batch)]
+    (let [failures (when (and home (= 1 exit-code) (= :failed (:status comparison)) (empty? errors))
+                     (format/format-feature-comparison-failures comparison home))]
+      (str header (when failures (str "\n" failures))))))
 
 (defn- ^:async ab-command
   [{:keys [get-root signal services]} options]
@@ -45,24 +101,14 @@
         prepared (await (feature-comparison/prepare root options signal))]
     (if (:dry-run options)
       (outcome/succeeded {:report (feature-comparison/format-plan prepared)})
-      (let [{:keys [home exit-code] :as result}
-            (await (feature-comparison/execute root prepared signal {:services services}))
-            interrupted (.-aborted signal)
-            failures    (when (and home (= 1 exit-code) (not interrupted)
-                                   (= :failed (get-in result [:comparison :status]))
-                                   (empty? (:errors result)))
-                          (format/format-feature-comparison-failures (:comparison result) home))]
-        (cond-> result
-          home (assoc :report (str "Comparison " (:comparison-id home)
-                                   "\nOutput " (:dir home)
-                                   "\nStatus " (cond
-                                                 interrupted "interrupted"
-                                                 (zero? exit-code) "completed"
-                                                 :else "failed")
-                                   (when failures (str "\n" failures)))))))))
+      (with-reports (await (feature-comparison/execute root prepared signal {:services services}))
+        get-ab-report))))
 
 (def ^:private handlers
-  {"build" build-command "run" run-command "ab" ab-command})
+  {"list" list-command
+   "build" build-command
+   "run" run-command
+   "ab" ab-command})
 
 (defn ^:async execute
   "Accepts a Transit string containing a complete request and returns its

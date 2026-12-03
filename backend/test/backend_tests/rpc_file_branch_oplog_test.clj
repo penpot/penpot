@@ -57,6 +57,11 @@
   (->> (th/db-query :file-data {:file-id file-id})
        (filterv #(= "main" (:type %)))))
 
+;; `get-file` hands the source's objects back as an ObjectsMap and a
+;; branch's derived objects as a plain map, and the two are never `=`
+(defn- plain-pages [pages-index]
+  (update-vals pages-index #(d/update-when % :objects (partial into {}))))
+
 (t/deftest branch-stores-no-data-and-derives-state
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
@@ -81,8 +86,8 @@
           (let [mf (th/command! {::th/type :get-file
                                  ::rpc/profile-id (:id profile)
                                  :id (:id file)})]
-            (t/is (= (-> mf :result :data :pages-index)
-                     (-> out :result :data :pages-index)))))))))
+            (t/is (= (plain-pages (-> mf :result :data :pages-index))
+                     (plain-pages (-> out :result :data :pages-index))))))))))
 
 (t/deftest branch-save-appends-ops-and-never-persists-data
   (with-redefs [cf/flags (conj cf/flags :branching)]
@@ -619,7 +624,7 @@
                              (-> (th/command! {::th/type :get-file
                                                ::rpc/profile-id (:id profile)
                                                :id file-id})
-                                 :result :data :pages-index))]
+                                 :result :data :pages-index plain-pages))]
 
         ;; the source moves on in revision terms, and the branch still holds no
         ;; work of its own

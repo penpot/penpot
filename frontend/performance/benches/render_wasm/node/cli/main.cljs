@@ -12,6 +12,7 @@
    [benches.render-wasm.errors :refer [attempt failure?]]
    [benches.render-wasm.node.cli.execution :as execution]
    [benches.render-wasm.node.cli.resolve :as cli]
+   [benches.render-wasm.node.esm :as esm]
    [benches.render-wasm.node.outcome :as outcome]
    [benches.render-wasm.node.report.compare :as compare]
    [benches.render-wasm.node.report.merge :as merge]
@@ -48,7 +49,8 @@
       (if (contains? handlers (:command request))
         (await (execution/execute request handlers {:get-root artifacts/frontend-root}))
         (let [status (attempt :catch-fatal
-                              (let [commands (js/require (path/join js/__dirname "commands.cjs"))]
+                              (let [^js commands (await (esm/import-module
+                                                         (path/join (artifacts/executable-dir) "commands.js")))]
                                 (await (.execute commands (transit/encode-str request)))))]
           (if (failure? status)
             (execution/fail status (:console request) {})
@@ -58,3 +60,8 @@
   "Runs argv and sets the process exit status after publication and cleanup."
   [& argv]
   (set! (.-exitCode js/process) (await (run-cli argv))))
+
+(defn init
+  "Runs the CLI from process.argv for the ESM entry point."
+  []
+  (apply -main (vec (.slice (.-argv js/process) 2))))

@@ -167,7 +167,7 @@
 
                 objects)))]
 
-    (fdata/with-pointers cfg id
+    (fdata/with-pointers cfg
       (let [frame     (get-thumbnail-frame data)
             frame-id  (:id frame)
             page-id   (or (:page-id frame)
@@ -180,9 +180,7 @@
             obj-ids   (map #(thc/fmt-object-id (:id file) page-id % "frame") frame-ids)
             thumbs    (get-object-thumbnails conn id obj-ids)]
 
-        ;; The tokens of the page and their values saved by the editors,
-        ;; so the thumbnail sets the shapes that are out of date
-        (cond-> (bfc/assoc-page-tokens cfg data (update page :objects filter-objects frame-id))
+        (cond-> (update page :objects filter-objects frame-id)
           ;; If we have frame, we need to specify it on the page level
           (some? frame-id)
           (assoc :thumbnail-frame-id frame-id)
