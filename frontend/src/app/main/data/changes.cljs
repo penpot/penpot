@@ -294,38 +294,32 @@
   [changes]
   (into #{} (keep #(when (= :mod-obj (:type %)) (:id %))) changes))
 
-(defn- applied-action-item
-  "The history entry of the pending undo action `undo-group`, when it is
-   applied (not undone)."
-  [{:keys [items index]} undo-group]
-  (let [items (or items [])
-        index (or index (dec (count items)))]
-    (->> (subvec items 0 (max 0 (inc index)))
-         (filter #(contains? (:undo-groups %) undo-group))
-         (last))))
-
 (defn action-undo-group
   "The undo group of the pending undo action (see
    `app.main.data.workspace.undo/start-action`) a commit derived from
    earlier ones belongs to, given the ids of the shapes it changes: the
-   action whose history entry changed one of them, unless the edit being
-   made (the open transaction or the last history entry) did too. Lets a
-   late commit (a text resized once its font loads, a layout reflown)
-   join the action that caused it rather than an edit made since."
+   action of the newest applied history entry that changed one of them,
+   unless the edit being made (the open transaction) did too. An edit
+   made since that changed one of them is newer, so the commit follows
+   it rather than the action. Lets a late commit (a text resized once its
+   font loads, a layout reflown) join the action that caused it rather
+   than an edit made since."
   [state ids]
-  (let [{:keys [transaction items index actions] :as undo} (:workspace-undo state)]
-    (when (and (seq actions) (seq ids))
-      (let [touches? #(some ids (changed-ids (:redo-changes %)))
-            index    (or index (dec (count items)))
-            last-item (when (>= index 0) (get items index))]
-        (when-not (or (touches? transaction)
-                      (and (some? last-item)
-                           (not-any? (:undo-groups last-item) actions)
-                           (touches? last-item)))
-          (some (fn [undo-group]
-                  (when (some-> (applied-action-item undo undo-group) touches?)
-                    undo-group))
-                actions))))))
+  (let [{:keys [transaction items index actions]} (:workspace-undo state)
+        groups (or actions #{})]
+    (when (and (seq groups) (seq ids))
+      (let [touches? #(some ids (changed-ids (:redo-changes %)))]
+        (when-not (touches? transaction)
+          (let [items (or items [])
+                index (or index (dec (count items)))
+                item  (->> (subvec items 0 (max 0 (inc index)))
+                           (rseq)
+                           (filter touches?)
+                           (first))]
+            (when (some? item)
+              (if (contains? groups (:undo-group item))
+                (:undo-group item)
+                (some groups (:undo-groups item))))))))))
 
 (defn commit-changes
   "Schedules a list of changes to execute now, and add the corresponding undo changes to
