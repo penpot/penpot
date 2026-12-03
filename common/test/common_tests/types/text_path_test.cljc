@@ -1,0 +1,93 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS INC
+
+(ns common-tests.types.text-path-test
+  (:require
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes :as gsh]
+   [app.common.types.component :as ctk]
+   [app.common.types.modifiers :as ctm]
+   [app.common.types.path :as path]
+   [app.common.types.shape :as cts]
+   [app.common.types.text-path :as ctxp]
+   [clojure.test :as t]))
+
+(def ^:private arc-content
+  [{:command :move-to :params {:x 10.0 :y 100.0}}
+   {:command :curve-to :params {:c1x 40.0 :c1y 20.0 :c2x 160.0 :c2y 20.0 :x 190.0 :y 100.0}}])
+
+(defn- text-shape
+  []
+  (cts/setup-shape {:type :text :x 0 :y 0 :width 50 :height 20}))
+
+(defn- path-shape
+  []
+  (cts/setup-shape {:type :path :content (path/content arc-content)}))
+
+(defn- text-on-arc
+  []
+  (ctxp/attach (text-shape) arc-content))
+
+(defn- valid-attrs?
+  [shape]
+  (try
+    (cts/check-shape-attrs shape)
+    true
+    (catch #?(:clj Exception :cljs :default) _ false)))
+
+(t/deftest attach-sets-text-path-and-curve-box
+  (let [shape   (text-on-arc)
+        selrect (path/calc-selrect arc-content)]
+    (t/is (ctxp/has-text-path? shape))
+    (t/is (= 0 (get-in shape [:text-path :start-offset])))
+    (t/is (false? (get-in shape [:text-path :flip])))
+    (t/is (= :fixed (:grow-type shape)))
+    (t/is (= (:x selrect) (:x shape)))
+    (t/is (= (:y selrect) (:y shape)))
+    (t/is (= (:width selrect) (:width shape)))
+    (t/is (= (:height selrect) (:height shape)))))
+
+(t/deftest attach-to-straight-line-keeps-a-non-empty-box
+  (let [shape (ctxp/attach (text-shape) [{:command :move-to :params {:x 0.0 :y 10.0}}
+                                         {:command :line-to :params {:x 100.0 :y 10.0}}])]
+    (t/is (pos? (:height shape)))))
+
+(t/deftest detach-removes-text-path
+  (let [shape (ctxp/detach (text-on-arc))]
+    (t/is (not (ctxp/has-text-path? shape)))
+    (t/is (= :fixed (:grow-type shape)))))
+
+(t/deftest schema-accepts-text-path
+  (t/is (valid-attrs? (text-on-arc))))
+
+(t/deftest schema-rejects-start-offset-out-of-range
+  (t/is (not (valid-attrs? (assoc-in (text-on-arc) [:text-path :start-offset] 2)))))
+
+(t/deftest move-moves-the-curve
+  (let [delta (gpt/point 15 -5)
+        moved (gsh/move (text-on-arc) delta)]
+    (t/is (= (path/move-content (path/content arc-content) delta)
+             (get-in moved [:text-path :content])))))
+
+(t/deftest resize-transforms-the-curve-like-a-path
+  (let [text    (text-on-arc)
+        path    (path-shape)
+        origin  (gpt/point (:x text) (:y text))
+        resize  #(gsh/transform-shape % (ctm/resize nil (gpt/point 2 0.5) origin))
+        text'   (resize text)
+        path'   (resize path)]
+    (t/is (= (:content path') (get-in text' [:text-path :content])))))
+
+(t/deftest rotate-transforms-the-curve-like-a-path
+  (let [text   (text-on-arc)
+        path   (path-shape)
+        center (gsh/shape->center text)
+        rotate #(gsh/transform-shape % (ctm/rotation-modifiers % center 90))]
+    (t/is (= (:content (rotate path))
+             (get-in (rotate text) [:text-path :content])))))
+
+(t/deftest text-path-syncs-in-geometry-group
+  (t/is (= :geometry-group (ctk/resolve-sync-group :text :text-path))))
