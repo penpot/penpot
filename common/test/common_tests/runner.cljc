@@ -131,6 +131,7 @@
    [common-tests.types.shape-layout-test]
    [common-tests.types.shape-test]
    [common-tests.types.stroke-test]
+   [common-tests.types.text-path-test]
    [common-tests.types.text-test]
    [common-tests.types.token-test]
    [common-tests.types.tokens-lib-test]
@@ -263,6 +264,7 @@
    'common-tests.types.shape-layout-test
    'common-tests.types.shape-test
    'common-tests.types.stroke-test
+   'common-tests.types.text-path-test
    'common-tests.types.text-test
    'common-tests.types.token-test
    'common-tests.types.tokens-lib-test

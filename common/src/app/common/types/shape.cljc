@@ -446,10 +446,17 @@
   [:map {:title "PathAttrs"}
    [:content path/schema:content]])
 
+(def schema:text-path
+  [:map {:title "TextPath"}
+   [:content path/schema:content]
+   [:start-offset {:optional true} [::sm/number {:min 0 :max 1}]]
+   [:flip {:optional true} :boolean]])
+
 (def ^:private schema:text-attrs
   [:map {:title "TextAttrs"}
    [:position-data {:optional true} [:maybe ctsx/schema:position-data]]
-   [:content {:optional true} [:maybe ctsx/schema:content]]])
+   [:content {:optional true} [:maybe ctsx/schema:content]]
+   [:text-path {:optional true} schema:text-path]])
 
 (defn- decode-shape
   [o]
@@ -611,7 +618,7 @@
 (def ^:private allowed-image-attrs #{:metadata})
 (def ^:private allowed-svg-attrs #{:content})
 (def ^:private allowed-path-attrs #{:content})
-(def ^:private allowed-text-attrs #{:content})
+(def ^:private allowed-text-attrs #{:content :text-path})
 (def ^:private allowed-generic-attrs (set/union allowed-shape-attrs allowed-shape-geom-attrs allowed-shape-base-attrs))
 
 (defn is-allowed-switch-keep-attr?

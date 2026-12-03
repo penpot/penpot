@@ -1,0 +1,54 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS INC
+
+(ns app.common.types.text-path
+  "Text whose glyphs follow a curve. The curve lives in the `:text-path`
+  attr of the text shape, in the same coordinates as a path `:content`,
+  and the text box is the curve's bounding box."
+  (:require
+   [app.common.geom.matrix :as gmt]
+   [app.common.geom.rect :as grc]
+   [app.common.types.path :as path]))
+
+(def ^:private min-box-size 1)
+
+(defn- box-attrs
+  [content]
+  (let [{:keys [x y width height]} (path/calc-selrect content)
+        selrect (grc/make-rect x y (max width min-box-size) (max height min-box-size))]
+    {:x (:x selrect)
+     :y (:y selrect)
+     :width (:width selrect)
+     :height (:height selrect)
+     :selrect selrect
+     :points (grc/rect->points selrect)
+     :rotation 0
+     :transform (gmt/matrix)
+     :transform-inverse (gmt/matrix)}))
+
+(defn attach
+  "Lay the text of `text-shape` on the curve `content` (path content in
+  shape coordinates). The text box becomes the curve's bounding box."
+  [text-shape content]
+  (let [content (path/content content)]
+    (-> text-shape
+        (merge (box-attrs content))
+        (assoc :grow-type :fixed)
+        (assoc :text-path {:content content
+                           :start-offset 0
+                           :flip false}))))
+
+(defn detach
+  "Return `text-shape` as flat text in a fixed box at the curve's
+  bounding box."
+  [text-shape]
+  (-> text-shape
+      (dissoc :text-path)
+      (assoc :grow-type :fixed)))
+
+(defn has-text-path?
+  [shape]
+  (some? (:text-path shape)))
