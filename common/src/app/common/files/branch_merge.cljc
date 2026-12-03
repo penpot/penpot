@@ -2431,8 +2431,9 @@
   restores the source's shapes under a container the target deleted; and
   `:dropped` lifts the target's shapes out of a container the source
   deleted before it goes. The order is reorders, relocations,
-  add/mod/del, moves: a relocation may depend on a new container and a
-  move on a new parent.
+  evacuations, add/mod/del, moves: a relocation may depend on a new
+  container and a move on a new parent, and a shape moved out of a
+  container the merge deletes must leave it before the delete.
   Returns `{:changes [...] :unsupported #{entries..}}`: the `:refuse`
   alternatives report `:shape-orphan` entries naming the container
   instead of a placement the merge cannot honour.
@@ -2668,6 +2669,29 @@
                                               (not (contains? all-adds parent-id))))))
                            (page-move-changes to oo sbo sto resolutions page-id))
 
+        ;; `:del-obj` takes the container's whole subtree as the target
+        ;; has it, so a shape a move takes out of a deleted container
+        ;; would go with it: it leaves for the page root before the
+        ;; deletes, and its own move then places it. `:expand` and
+        ;; `:page-root` already lifted it with the relocations
+        evacuate-changes
+        (when-not (contains? #{:expand :page-root} dropped-mode)
+          (let [gone    (into #{} (keep (fn [{:keys [type id]}] (when (= :del-obj type) id))) mod-del)
+                inside? (fn [id]
+                          (loop [cur (:parent-id (get to id)) n (count to)]
+                            (cond
+                              (root-id? cur)       false
+                              (contains? gone cur) true
+                              (neg? n)             false
+                              :else                (recur (:parent-id (get to cur)) (dec n)))))]
+            (into []
+                  (comp (mapcat :shapes)
+                        (filter inside?)
+                        (map (fn [id]
+                               {:type :mov-objects :page-id page-id :parent-id root-id
+                                :shapes [id] :ignore-touched true})))
+                  move-changes)))
+
         ;; `:refuse`: the merge cannot place these shapes where they
         ;; belong, so it refuses instead, naming the container
         refused
@@ -2690,7 +2714,7 @@
                    :policy :addition-under-deleted-parent
                    :shapes (into [] (remove #(contains? bo %)) (rest (preorder-ids to f)))})
                 dropped-roots)))]
-    {:changes (into (vec (concat reorder-changes expand-changes mod-del))
+    {:changes (into (vec (concat reorder-changes expand-changes evacuate-changes mod-del))
                     (concat add-changes move-changes))
      :unsupported (into #{} refused)}))
 
