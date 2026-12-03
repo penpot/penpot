@@ -2719,6 +2719,31 @@
           (let [row (th/db-exec-one! ["select * from file where id = ?" file-id])]
             (t/is (= (:deleted-at row) now))))))))
 
+(t/deftest permanently-delete-a-trashed-project-with-its-files
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        other   (th/create-profile* 2 {:is-active true})
+        team-id (:default-team-id prof)
+        project (th/create-project* 1 {:profile-id (:id prof) :team-id team-id})
+        file    (th/create-file* 1 {:profile-id (:id prof) :project-id (:id project)})
+        foreign (th/create-project* 2 {:profile-id (:id other)
+                                       :team-id (:default-team-id other)})
+        now     (ct/inst "2025-10-31T00:00:00Z")
+        trashed (ct/inst "2025-11-07T00:00:00Z")]
+    (th/db-update! :project {:deleted-at trashed} {:id (:id project)})
+    (th/db-update! :project {:deleted-at trashed} {:id (:id foreign)})
+    (th/db-update! :file {:deleted-at trashed} {:id (:id file)})
+    (binding [ct/*clock* (ct/fixed-clock now)]
+      (let [out (th/command! {::th/type :permanently-delete-team-files
+                              ::rpc/profile-id (:id prof)
+                              :team-id team-id
+                              :ids #{(:id file)}
+                              :project-ids #{(:id project) (:id foreign)}})]
+        (t/is (nil? (:error out)))
+        (th/consume-sse (:result out))))
+    (t/is (= now (:deleted-at (th/db-exec-one! ["select deleted_at from project where id = ?" (:id project)]))))
+    (t/is (= now (:deleted-at (th/db-exec-one! ["select deleted_at from file where id = ?" (:id file)]))))
+    (t/is (= trashed (:deleted-at (th/db-exec-one! ["select deleted_at from project where id = ?" (:id foreign)]))))))
+
 (t/deftest restore-deleted-files
   (let [prof    (th/create-profile* 1 {:is-active true})
         team-id (:default-team-id prof)

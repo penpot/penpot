@@ -282,12 +282,13 @@
 
         on-delete-all
         (mf/use-fn
-         (mf/deps team-id deleted-map)
+         (mf/deps team-id deleted-map projects)
          (fn []
            (when-let [ids (not-empty (into #{} (map key) deleted-map))]
              (let [on-accept #(st/emit! (dd/delete-files-immediately
                                          {:team-id team-id
-                                          :ids ids}))]
+                                          :ids ids
+                                          :project-ids (into #{} (map :id) projects)}))]
                (st/emit! (modal/show {:type :confirm
                                       :title (tr "dashboard.delete-forever-confirmation.title")
                                       :message (tr "dashboard.delete-all-forever-confirmation.description" (count ids))

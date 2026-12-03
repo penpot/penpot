@@ -10,6 +10,7 @@
   except that projects and files can still be deleted."
   (:require
    [app.binfile.common :as bfc]
+   [app.common.time :as ct]
    [app.common.types.team :as ctt]
    [app.db :as db]
    [app.rpc :as-alias rpc]
@@ -126,6 +127,25 @@
     (t/is (not= trashed (:deleted-at (th/db-get :file {:id (:id file)}
                                                 {::db/remove-deleted false}))))))
 
+(t/deftest read-only-owner-can-permanently-delete-a-trashed-project
+  (let [{:keys [profile team project file]} (create-read-only-owner-team)
+        now     (ct/inst "2025-10-31T00:00:00Z")
+        trashed (ct/inst "2025-11-07T00:00:00Z")]
+    (th/db-update! :project {:deleted-at trashed} {:id (:id project)})
+    (th/db-update! :file {:deleted-at trashed} {:id (:id file)})
+    (binding [ct/*clock* (ct/fixed-clock now)]
+      (let [out (th/command! {::th/type :permanently-delete-team-files
+                              ::rpc/profile-id (:id profile)
+                              :team-id (:id team)
+                              :ids #{(:id file)}
+                              :project-ids #{(:id project)}})]
+        (t/is (th/success? out))
+        (th/consume-sse (:result out))))
+    (t/is (= now (:deleted-at (th/db-get :project {:id (:id project)}
+                                         {::db/remove-deleted false}))))
+    (t/is (= now (:deleted-at (th/db-get :file {:id (:id file)}
+                                         {::db/remove-deleted false}))))))
+
 (t/deftest viewer-cannot-delete-projects-or-files
   (let [owner   (th/create-profile* 1 {:is-active true})
         viewer  (th/create-profile* 2 {:is-active true})
@@ -218,3 +238,13 @@
     (t/is (= {:is-owner false :is-admin false :can-edit true}
              (select-keys (th/db-get :team-profile-rel {:team-id (:id team) :profile-id (:id member)})
                           [:is-owner :is-admin :can-edit])))))
+
+(t/deftest read-only-owner-cannot-delete-the-team
+  (let [{:keys [profile team]} (create-read-only-owner-team)
+        out (th/command! {::th/type :delete-team
+                          ::rpc/profile-id (:id profile)
+                          :id (:id team)})]
+    (t/is (not (th/success? out)))
+    (t/is (= :insufficient-permissions (th/ex-code (:error out))))
+    (t/is (nil? (:deleted-at (th/db-get :team {:id (:id team)}
+                                        {::db/remove-deleted false}))))))

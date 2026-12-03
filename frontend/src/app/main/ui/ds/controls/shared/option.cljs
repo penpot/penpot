@@ -50,10 +50,13 @@
 
         has-aside        (or (some? hint) (some? info))
 
+        info-id          (when (some? info) (str id "-info"))
+
         class (stl/css-case :option true
                             :option-with-icon (some? icon)
                             :option-with-avatar (fn? render-avatar-fn)
                             :option-with-aside has-aside
+                            :option-with-info (some? info)
                             :option-disabled disabled
                             :option-selected selected
                             :option-current focused)]
@@ -65,6 +68,7 @@
           :ref ref
           :role "option"
           :id id
+          :aria-describedby info-id
           :title title
           :on-click (when-not disabled on-click)
           :data-id id
@@ -94,7 +98,13 @@
                         :class (stl/css :option-info)}
            [:> icon* {:icon-id i/info
                       :size "s"
-                      :aria-label info}]])])
+                      :aria-hidden true}]])])
+
+     (when (some? info)
+       [:span {:id info-id
+               :class (stl/css-case :option-info-text true
+                                    :option-info-text-visible focused)}
+        info])
 
      (when ^boolean selected
        [:> icon*

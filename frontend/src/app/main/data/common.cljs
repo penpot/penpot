@@ -205,6 +205,9 @@
   (dm/assert! (contains? ctt/valid-roles role))
 
   (ptk/reify ::change-team-role
+    IDeref
+    (-deref [_] {:team-id team-id})
+
     ptk/WatchEvent
     (watch [_ state _]
       (let [current-team-id (:current-team-id state)]
@@ -237,6 +240,9 @@
   (dm/assert! (map? permissions))
 
   (ptk/reify ::change-team-permissions
+    IDeref
+    (-deref [_] {:team-id team-id})
+
     ptk/UpdateEvent
     (update [_ state]
       (let [permissions (select-keys permissions [:is-owner :is-admin :can-edit])]

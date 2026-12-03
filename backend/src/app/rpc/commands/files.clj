@@ -1375,17 +1375,50 @@
      AND t.id = ?
      AND f.id = ANY(?::uuid[])")
 
+(def ^:private sql:get-delete-team-projects-candidates
+  "SELECT p.id
+    FROM project AS p
+    JOIN team AS t ON (t.id = p.team_id)
+   WHERE t.deleted_at IS NULL
+     AND t.id = ?
+     AND p.deleted_at IS NOT NULL
+     AND p.id = ANY(?::uuid[])")
+
 (def ^:private schema:permanently-delete-team-files
   [:map {:title "permanently-delete-team-files"}
    [:team-id ::sm/uuid]
-   [:ids [::sm/set ::sm/uuid]]])
+   [:ids [::sm/set ::sm/uuid]]
+   [:project-ids {:optional true} [::sm/set ::sm/uuid]]])
+
+(defn- permanently-delete-team-projects
+  "Brings the deletion of the given projects of the trash forward to
+  `request-at`. Projects of another team or not in the trash are left
+  alone."
+  [{:keys [::db/conn] :as cfg} request-at team-id project-ids]
+  (let [ids (into #{}
+                  d/xf:map-id
+                  (db/exec! conn [sql:get-delete-team-projects-candidates team-id
+                                  (db/create-array conn "uuid" project-ids)]))]
+    (doseq [id ids]
+      (db/update! conn :project
+                  {:deleted-at request-at}
+                  {:id id}
+                  {::db/return-keys false})
+      (jobs/submit cfg
+                   {::jobs/name :delete-object
+                    ::jobs/params {:object :project
+                                   :deleted-at request-at
+                                   :id id}}))))
 
 (defn- permanently-delete-team-files
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids project-ids]}]
   (let [ids (into #{}
                   d/xf:map-id
                   (db/exec! conn [sql:get-delete-team-files-candidates team-id
                                   (db/create-array conn "uuid" ids)]))]
+
+    (when (seq project-ids)
+      (permanently-delete-team-projects cfg request-at team-id project-ids))
 
     (reduce (fn [acc id]
               (events/tap :progress {:file-id id :index (inc (count acc)) :total (count ids)})
@@ -1403,9 +1436,11 @@
             ids)))
 
 (sv/defmethod ::permanently-delete-team-files
-  "Mark the specified files to be deleted immediatelly on the
-  specified team. The team-id on params will be used to filter and
-  check writable permissons on team."
+  "Mark the specified files, and the given trashed projects
+  (`project-ids`), to be deleted immediatelly on the specified team.
+  The team-id on params will be used to filter and check delete
+  permissions on team: edition, or a read-only owner (see
+  `app.rpc.permissions/make-deletion-predicate-fn`)."
 
   {::doc/added "2.13"
    ::sm/params schema:permanently-delete-team-files}

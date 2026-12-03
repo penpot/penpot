@@ -1396,6 +1396,31 @@
      (rx/from-event js/window "blur"))
     (rx/empty)))
 
+(defn team-permissions-change?
+  "True when `event` changes what the session can do in a team: a role
+  change or a permissions change pushed by the backend."
+  [event]
+  (or (ptk/type? ::dc/change-team-role event)
+      (ptk/type? ::dc/change-team-permissions event)))
+
+(defn open-file-team-change?
+  "True when `event`, a team permissions change, is about the team of the
+  open file. A change to any other team leaves the open file's saves as
+  they are."
+  [state event]
+  (and (team-permissions-change? event)
+       (= (:team-id (deref event)) (:current-team-id state))))
+
+(defn- on-open-file-team-change
+  "Emits `event` when `change` is about the team of the open file."
+  [change event]
+  (ptk/reify ::on-open-file-team-change
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if (open-file-team-change? state change)
+        (rx/of event)
+        (rx/empty)))))
+
 (defn initialize-persistence
   []
   (ptk/reify ::initialize-persistence
@@ -1429,10 +1454,13 @@
               (rx/take-until stoper-s))
 
          (->> stream
-              (rx/filter #(or (ptk/type? ::dc/change-team-role %)
-                              (ptk/type? ::dc/change-team-permissions %)
-                              (ptk/type? ::dw/workspace-initialized %)))
-              (rx/map #(recover-persistence (ptk/type? ::dw/workspace-initialized %)))
+              (rx/filter (ptk/type? ::dw/workspace-initialized))
+              (rx/map (fn [_] (recover-persistence true)))
+              (rx/take-until stoper-s))
+
+         (->> stream
+              (rx/filter team-permissions-change?)
+              (rx/map #(on-open-file-team-change % (recover-persistence false)))
               (rx/take-until stoper-s))
 
          (->> (rx/interval saving-check-interval-ms)
@@ -1476,9 +1504,10 @@
                               (ptk/type? ::persistence-failed %)
                               (ptk/type? ::resume-persistence %)
                               (ptk/type? ::discard-commit %)
-                              (ptk/type? ::dc/change-team-role %)
-                              (ptk/type? ::dc/change-team-permissions %)))
-              (rx/map (fn [_] (plk/sync-failure-lock)))
+                              (team-permissions-change? %)))
+              (rx/map #(if (team-permissions-change? %)
+                         (on-open-file-team-change % (plk/sync-failure-lock))
+                         (plk/sync-failure-lock)))
               (rx/take-until stoper-s))
 
          (->> local-commits-s

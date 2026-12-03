@@ -366,10 +366,7 @@
     ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
     (when default-team-id
       (if keep-default-team?
-        (do
-          (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
-          ;; Out of the organization the member is no longer a Viewer there.
-          (teams/restore-read-only-owners conn [default-team-id]))
+        (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
         (teams/delete-team cfg {:profile-id profile-id
                                 :team-id default-team-id})))
 
@@ -379,12 +376,20 @@
       (nitrate/call cfg :remove-team-from-organization {:team-id team-id
                                                         :organization-id id}))
 
-    ;; Api call to nitrate
+    ;; Api call to nitrate. A rejection raises, so the whole leave rolls
+    ;; back and the member keeps the role Nitrate still gives them.
     (nitrate/call cfg :remove-profile-from-organization
                   {:profile-id profile-id
                    :organization-id id
                    :user-who-delete-member user-who-delete-member
-                   :deleted-by-role deleted-by-role})
+                   :deleted-by-role deleted-by-role
+                   :throw-on-error? true})
+
+    ;; Out of the organization the member is no longer a Viewer there, so
+    ;; a kept Personal Projects is fully theirs again. Only once Nitrate
+    ;; has confirmed it; repeating it does nothing.
+    (when (and default-team-id keep-default-team?)
+      (teams/restore-read-only-owners conn [default-team-id]))
 
     nil))
 

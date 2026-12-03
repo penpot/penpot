@@ -1054,11 +1054,16 @@
    [:id ::sm/uuid]])
 
 (sv/defmethod ::delete-team
+  "Marks a team for deletion. A read-only owner can delete the projects
+  and files of their Personal Projects, but not the team itself."
   {::doc/added "1.17"
    ::rpc/id-type :team
    ::sm/params schema:delete-team
    ::db/transaction true}
-  [cfg {:keys [::rpc/profile-id id] :as params}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
+  (when (types.team/read-only-owner? (get-permissions conn profile-id id))
+    (ex/raise :type :validation
+              :code :insufficient-permissions))
   (let [result (delete-team cfg {:team-id id :profile-id profile-id})
         team   (rph/unwrap result)]
     ;; The client keeps receiving nil; the audit event carries the deleted row.

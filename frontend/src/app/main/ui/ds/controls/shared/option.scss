@@ -108,3 +108,34 @@
   display: flex;
   color: var(--color-foreground-secondary);
 }
+
+.option-with-info {
+  position: relative;
+}
+
+.option-with-info.option-current {
+  height: auto;
+  min-height: $sz-32;
+}
+
+.option-info-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.option-info-text-visible {
+  @include use-typography("body-small");
+
+  position: static;
+  grid-column: 1 / -1;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  white-space: normal;
+  color: var(--color-foreground-secondary);
+}

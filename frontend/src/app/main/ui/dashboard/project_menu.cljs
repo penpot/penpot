@@ -40,7 +40,8 @@
 
         current-team-id  (mf/use-ctx ctx/current-team-id)
         teams            (mf/deref refs/teams)
-        other-teams      (-> teams (dissoc current-team-id) vals)
+        other-teams      (->> (-> teams (dissoc current-team-id) vals)
+                              (filterv #(true? (-> % :permissions :can-edit))))
 
         on-duplicate-success
         (fn [new-project]
@@ -65,14 +66,14 @@
 
         on-move-success
         (fn [team-id]
-          (st/emit! (dcm/go-to-dashboard-recent :team-id team-id)))
+          (st/emit! (ntf/success (tr "dashboard.success-move-project"))
+                    (dcm/go-to-dashboard-recent :team-id team-id)))
 
         on-move
         (fn [team-id]
           (let [data  {:id (:id project) :team-id team-id}
                 mdata {:on-success #(on-move-success team-id)}]
-            #(st/emit! (ntf/success (tr "dashboard.success-move-project"))
-                       (dd/move-project (with-meta data mdata)))))
+            #(st/emit! (dd/move-project (with-meta data mdata)))))
 
         delete-fn
         (fn [_]
