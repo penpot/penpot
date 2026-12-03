@@ -256,7 +256,7 @@ Choose a session for your agent:
 For integrated remote MCP connection controls and session behavior, see the
 [Help Center guide](../docs/mcp/index.md#working-with-multiple-files).
 
-The integrated plugin adds the frontend build tag to the `plugin.js` request to keep cached plugin code from another build separate. Plugin UI navigations also use the frontend build tag in a query parameter for the iframe document; its `index.js` remains a separate request and is not versioned by this mechanism. A CDN must include the query string in its cache key. Neither parameter selects an origin build: during a mixed-version rollout an instance can still serve its own assets for another build's URL. Open tabs keep their existing code until reloaded.
+The integrated plugin uses the frontend build tag in query parameters for `plugin.js` and the iframe document. The HTML loads the UI script separately from `assets/index-<hash>.js`; the script's URL changes when its content changes. A CDN must include the query string in its cache key for `plugin.js` and the iframe document. Those query parameters do not select an origin build: during a mixed-version rollout an instance can still serve its own assets for another build's URL, and the instance serving a hashed asset must have that file. Open tabs keep their existing code until reloaded.
 
 ## Repository Structure
 
