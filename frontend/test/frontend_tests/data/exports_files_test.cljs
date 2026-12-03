@@ -12,21 +12,15 @@
   (:require
    [app.common.uuid :as uuid]
    [app.main.data.exports.files :as fexp]
-   [app.main.data.jobs :as dj]
    [app.main.data.modal :as modal]
    [app.main.data.persistence :as dps]
    [app.main.repo :as rp]
    [app.main.store :as st]
-   [app.main.ui.exports.files :as export-ui]
-   [app.util.dom :as dom]
-   [app.util.globals :as globals]
-   [app.util.i18n :as i18n]
    [app.util.websocket :as ws]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as hva]
    [frontend-tests.helpers.mock :as mock]
-   [frontend-tests.helpers.transfer-dialog :as fixture]
    [potok.v2.core :as ptk]))
 
 (defn- file
@@ -328,127 +322,6 @@
          (await done)
          (t/is (= [[:start (:id target)] [:error (:id target)]] @phases))
          (t/is (:error (last @seen))))))))
-
-(defn- get-button
-  [container label]
-  (some #(when (= label (.-textContent %)) %)
-        (array-seq (.querySelectorAll container "button"))))
-
-(defn- press-escape
-  [window]
-  (.dispatchEvent (.-document window)
-                  (new (.-KeyboardEvent window) "keydown"
-                       #js {:key "Escape" :bubbles true :cancelable true})))
-
-(defn- ^:async with-export-dialog
-  [files create watch calls f]
-  (await
-   (fixture/with-dom
-     {::fexp/export-files export-ui/export-dialog}
-     (^:async fn [{:keys [document app] :as context}]
-       (await
-        (mock/with-mocks*
-          {globals/document document
-           dom/get-root (fn [] app)
-           i18n/tr (fn ([key] key) ([key & _] key))
-           st/emit! (fn
-                      ([] nil)
-                      ([event] (swap! calls conj (ptk/type event)))
-                      ([event & events] (swap! calls into (map ptk/type (cons event events)))))
-           rp/cmd! (mock/stub (fn [cmd params]
-                                (swap! calls conj [cmd params])
-                                (case cmd
-                                  :create-export-binfile-job create
-                                  :cancel-job (rx/of nil))))
-           dj/watch-job (fn [_ _] watch)}
-          (await
-           (fixture/with-mounted-dialog
-             context ::fexp/export-files #js {:files files}
-             (^:async fn [{:keys [container window]}]
-               (await (f container window)))))))))))
-
-(t/deftest ^:async watch-failure-keeps-the-known-job-for-close
-  (let [create (rx/subject) watch (rx/subject) calls (atom []) job-id (uuid/next)]
-    (await
-     (with-export-dialog
-       [(file "Watch failure")] create watch calls
-       (^:async fn [container window]
-         (rx/push! create {:id job-id})
-         (rx/error! watch (ex-info "Disconnected" {}))
-         (await (hva/wait-for #(some? (get-button container "files-export-modal.done")) "failed row"))
-         (press-escape window)
-         (await (hva/settle))
-         (t/is (some #{[:cancel-job {:id job-id}]} @calls)))))))
-
-(t/deftest ^:async warning-must-render-before-close
-  (let [create (rx/subject) calls (atom [])]
-    (await
-     (with-export-dialog
-       [(file "Lost response")] create (rx/subject) calls
-       (^:async fn [container window]
-         (rx/error! create (ex-info "Lost response" {}))
-         (press-escape window)
-         (t/is (not-any? #{::modal/hide-modal} @calls))
-         (await (hva/wait-for #(.includes (.-textContent container) "jobs.creation-ambiguous-warning")
-                              "warning is rendered"))
-         (press-escape window)
-         (await (hva/settle))
-         (t/is (some #{::modal/hide-modal} @calls)))))))
-
-(t/deftest ^:async unresolved-creation-warns-before-allowing-close
-  (let [create (rx/subject) calls (atom [])]
-    (await
-     (with-export-dialog
-       [(file "Pending")] create (rx/subject) calls
-       (^:async fn [container window]
-         (press-escape window)
-         (press-escape window)
-         (t/is (not-any? #{::modal/hide-modal} @calls))
-         (await (hva/wait-for #(.includes (.-textContent container) "jobs.creation-ambiguous-warning")
-                              "warning is rendered"))
-         (press-escape window)
-         (await (hva/settle))
-         (t/is (= 1 (count (filter #{::modal/hide-modal} @calls)))))))))
-
-(t/deftest ^:async definitive-creation-rejection-does-not-show-a-warning
-  (let [create (rx/subject) calls (atom [])]
-    (await
-     (with-export-dialog
-       [(file "Rejected")] create (rx/subject) calls
-       (^:async fn [container window]
-         (rx/error! create (ex-info "Invalid" {:type :validation :code :params-validation}))
-         (await (hva/wait-for #(some? (get-button container "files-export-modal.done")) "rejection settles"))
-         (t/is (not (.includes (.-textContent container) "jobs.creation-ambiguous-warning")))
-         (press-escape window)
-         (await (hva/settle))
-         (t/is (some #{::modal/hide-modal} @calls)))))))
-
-(t/deftest ^:async unmount-cancels-a-known-job-and-ignores-late-outcomes
-  (let [create (rx/subject) watch (rx/subject) calls (atom []) job-id (uuid/next)]
-    (await
-     (with-export-dialog
-       [(file "Unmount")] create watch calls
-       (^:async fn [container _]
-         (rx/push! create {:id job-id})
-         (await (hva/settle))
-         (.unmountDialog ^js container)
-         (rx/push! watch {:status "completed" :result {:resource-uri "late"}})
-         (await (hva/settle))
-         (t/is (= 1 (count (filter #{[:cancel-job {:id job-id}]} @calls))))
-         (t/is (not-any? #{::modal/hide-modal} @calls)))))))
-
-(t/deftest ^:async continue-cannot-start-the-same-export-twice
-  (let [create (rx/subject) calls (atom [])]
-    (await
-     (with-export-dialog
-       [(assoc (file "Libraries") :has-libraries true)] create (rx/subject) calls
-       (^:async fn [container _]
-         (let [button (get-button container "labels.continue")]
-           (.click button)
-           (.click button)
-           (await (hva/settle))
-           (t/is (= 1 (count (filter #(and (vector? %) (= :create-export-binfile-job (first %)))
-                                     @calls))))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; DOWNLOAD DIALOG

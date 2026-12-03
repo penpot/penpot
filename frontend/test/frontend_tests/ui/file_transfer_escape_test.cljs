@@ -16,11 +16,14 @@
    [app.main.store :as st]
    [app.main.ui.dashboard.import :as import-ui]
    [app.main.ui.exports.files :as export-ui]
+   [app.main.ui.hooks :as hooks]
    [app.util.dom :as dom]
+   [app.util.globals :as globals]
    [app.util.i18n :as i18n]
    [app.util.webapi :as webapi]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [clojure.string :as str]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.transfer-dialog :as fixture]
@@ -94,6 +97,120 @@
      :analyze (fn [entries] (rx/from (map #(assoc % :status :success) entries)))
      :upload (fn [& _] (rx/of {:session-id (random-uuid)}))
      :download (fn [filename _ uri] (swap! downloads conj [filename uri]))}))
+
+(defn- get-export-file
+  [name]
+  {:id (random-uuid) :name name :project-id (random-uuid) :is-shared false})
+
+(defn- ^:async with-export-dialog
+  [files create watch calls f]
+  (await
+   (fixture/with-dom
+     {::exports/export-files export-ui/export-dialog}
+     (^:async fn [{:keys [document app] :as context}]
+       (await
+        (mock/with-mocks*
+          {globals/document document
+           dom/get-root (fn [] app)
+           i18n/tr (fn ([key] key) ([key & _] key))
+           st/emit! (fn
+                      ([] nil)
+                      ([event] (swap! calls conj (ptk/type event)))
+                      ([event & events] (swap! calls into (map ptk/type (cons event events)))))
+           repo/cmd! (mock/stub (fn [cmd params]
+                                  (swap! calls conj [cmd params])
+                                  (case cmd
+                                    :create-export-binfile-job create
+                                    :cancel-job (rx/of nil))))
+           jobs/watch-job (fn [_ _] watch)}
+          (await
+           (fixture/with-mounted-dialog
+             context ::exports/export-files #js {:files files}
+             (^:async fn [{:keys [container window]}]
+               (await (f container window)))))))))))
+
+(t/deftest ^:async watch-failure-keeps-the-known-job-for-close
+  (let [create (rx/subject) watch (rx/subject) calls (atom []) job-id (random-uuid)]
+    (await
+     (with-export-dialog
+       [(get-export-file "Watch failure")] create watch calls
+       (^:async fn [container window]
+         (rx/push! create {:id job-id})
+         (rx/error! watch (ex-info "Disconnected" {}))
+         (await (async/wait-for #(some? (get-button container "files-export-modal.done")) "failed row"))
+         (press-escape window)
+         (await (async/settle))
+         (t/is (some #{[:cancel-job {:id job-id}]} @calls)))))))
+
+(t/deftest ^:async warning-must-render-before-close
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(get-export-file "Lost response")] create (rx/subject) calls
+       (^:async fn [container window]
+         (rx/error! create (ex-info "Lost response" {}))
+         (press-escape window)
+         (t/is (not-any? #{::modal/hide-modal} @calls))
+         (await (async/wait-for #(.includes (.-textContent container) "jobs.creation-ambiguous-warning")
+                                "warning is rendered"))
+         (press-escape window)
+         (await (async/settle))
+         (t/is (some #{::modal/hide-modal} @calls)))))))
+
+(t/deftest ^:async unresolved-creation-warns-before-allowing-close
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(get-export-file "Pending")] create (rx/subject) calls
+       (^:async fn [container window]
+         (press-escape window)
+         (press-escape window)
+         (t/is (not-any? #{::modal/hide-modal} @calls))
+         (await (async/wait-for #(.includes (.-textContent container) "jobs.creation-ambiguous-warning")
+                                "warning is rendered"))
+         (press-escape window)
+         (await (async/settle))
+         (t/is (= 1 (count (filter #{::modal/hide-modal} @calls)))))))))
+
+(t/deftest ^:async definitive-creation-rejection-does-not-show-a-warning
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(get-export-file "Rejected")] create (rx/subject) calls
+       (^:async fn [container window]
+         (rx/error! create (ex-info "Invalid" {:type :validation :code :params-validation}))
+         (await (async/wait-for #(some? (get-button container "files-export-modal.done")) "rejection settles"))
+         (t/is (not (.includes (.-textContent container) "jobs.creation-ambiguous-warning")))
+         (press-escape window)
+         (await (async/settle))
+         (t/is (some #{::modal/hide-modal} @calls)))))))
+
+(t/deftest ^:async unmount-cancels-a-known-job-and-ignores-late-outcomes
+  (let [create (rx/subject) watch (rx/subject) calls (atom []) job-id (random-uuid)]
+    (await
+     (with-export-dialog
+       [(get-export-file "Unmount")] create watch calls
+       (^:async fn [container _]
+         (rx/push! create {:id job-id})
+         (await (async/settle))
+         (.unmountDialog ^js container)
+         (rx/push! watch {:status "completed" :result {:resource-uri "late"}})
+         (await (async/settle))
+         (t/is (= 1 (count (filter #{[:cancel-job {:id job-id}]} @calls))))
+         (t/is (not-any? #{::modal/hide-modal} @calls)))))))
+
+(t/deftest ^:async continue-cannot-start-the-same-export-twice
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(assoc (get-export-file "Libraries") :has-libraries true)] create (rx/subject) calls
+       (^:async fn [container _]
+         (let [button (get-button container "labels.continue")]
+           (.click button)
+           (.click button)
+           (await (async/settle))
+           (t/is (= 1 (count (filter #(and (vector? %) (= :create-export-binfile-job (first %)))
+                                     @calls))))))))))
 
 (t/deftest ^:async export-escape-waits-for-job-then-cancels-and-closes
   (let [create    (rx/subject)
@@ -710,3 +827,119 @@
 
 (t/deftest ^:async import-close-control-cancels-all-jobs
   (await (check-import-multiple-jobs-control :close)))
+
+(defn- ^:async with-import-dialog
+  [f & [activations]]
+  (let [file-id   (random-uuid)
+        entry     {:file-id file-id :name "file" :uri "blob:test" :type :binfile-v3}
+        stream    (rx/subject)
+        options   (atom nil)
+        starts    (atom 0)
+        disposed  (atom false)
+        hidden    (atom [])
+        cancelled (atom [])
+        finished  (atom 0)]
+    (await
+     (fixture/with-dom
+       {:import import-ui/import-dialog}
+       (^:async fn [{:keys [app] :as context}]
+         (await
+          (mock/with-mocks*
+            {dom/get-root (fn [] app)
+             hooks/use-portal-container (mock/stub (fn [& _] app))
+             imports/analyze (fn [_] (rx/of (assoc entry :status :success)))
+             imports/import-files (fn [params]
+                                    (swap! starts inc)
+                                    (reset! options params)
+                                    ((:on-package params) :pending)
+                                    (->> stream (rx/finalize #(reset! disposed true))))
+             jobs/cancel-job (fn [id] (swap! cancelled conj id))
+             st/emit! (mock/stub (fn [& events] (swap! hidden into events)))}
+            (await
+             (fixture/with-mounted-dialog
+               context :import #js {:entries [entry]
+                                    :project-id (random-uuid)
+                                    :on-finish-import (fn [] (swap! finished inc))}
+               (^:async fn [{:keys [container document window]}]
+                 (await (async/wait-for #(get-button container (i18n/tr "labels.continue"))
+                                        "import ready" {:max-ticks 500}))
+                 (let [button (get-button container (i18n/tr "labels.continue"))]
+                   (rd/flushSync
+                    #(dotimes [index (or activations 1)]
+                       (when (pos? index)
+                         (t/is (identical? button (get-button container (i18n/tr "labels.continue")))))
+                       (.click ^js button))))
+                 (await (async/wait-for #(some? @options) "import started"))
+                 (reset! hidden [])
+                 (await (f {:container container :document document :window window
+                            :options options :stream stream :file-id file-id
+                            :hidden hidden :cancelled cancelled :finished finished :disposed disposed
+                            :starts starts}))))))))))))
+
+(t/deftest ^:async repeated-continue-before-render-starts-only-one-import
+  (await
+   (with-import-dialog
+     (^:async fn [{:keys [options starts cancelled document window]}]
+       (let [job-id (random-uuid)]
+         (t/is (= 1 @starts))
+         ((:on-job @options) job-id)
+         ((:on-package @options) :settled)
+         (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+         (await (async/settle))
+         (t/is (= [job-id] @cancelled))))
+     2)))
+
+(t/deftest ^:async accepting-a-watch-failure-cancels-the-known-job
+  (await
+   (with-import-dialog
+     (^:async fn [{:keys [container options stream file-id hidden cancelled finished disposed]}]
+       (let [job-id (random-uuid)]
+         ((:on-job @options) job-id)
+         ((:on-package @options) :settled)
+         (rx/push! stream {:file-id file-id :status :error :error "watch failed"})
+         (await (async/wait-for #(when-let [button (get-button container (i18n/tr "labels.accept"))]
+                                   (not (.-disabled ^js button)))
+                                "import error"))
+         (rd/flushSync #(.click ^js (get-button container (i18n/tr "labels.accept"))))
+         (await (async/settle))
+         (t/is (= [job-id] @cancelled))
+         (t/is @disposed)
+         (t/is (= 1 @finished))
+         (t/is (seq @hidden)))))))
+
+(t/deftest ^:async unmount-stops-the-import-and-ignores-late-callbacks
+  (await
+   (with-import-dialog
+     (^:async fn [{:keys [container options stream file-id cancelled disposed]}]
+       (let [job-id (random-uuid)
+             late-id (random-uuid)]
+         ((:on-job @options) job-id)
+         ((:on-package @options) :settled)
+         (.unmountDialog ^js container)
+         ((:on-job @options) late-id)
+         (rx/push! stream {:file-id file-id :status :finish})
+         (await (async/settle))
+         (t/is @disposed)
+         (t/is (= [job-id] @cancelled)))))))
+
+(t/deftest ^:async ambiguous-creation-blocks-dismissal-until-the-warning-renders
+  (await
+   (with-import-dialog
+     (^:async fn [{:keys [container document window options hidden cancelled]}]
+       ((:on-package @options) :pending)
+       ((:on-package @options) :ambiguous)
+       (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+       (t/is (empty? @hidden))
+       (await (async/wait-for #(str/includes? (.-textContent container)
+                                              (i18n/tr "jobs.creation-ambiguous-warning"))
+                              "ambiguous warning"))
+       (t/is (not (.-disabled ^js (get-button container (i18n/tr "labels.cancel")))))
+       (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+       (t/is (seq @hidden))
+       (let [job-id (random-uuid)]
+         ((:on-job @options) job-id)
+         ((:on-package @options) :settled)
+         (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+         (t/is (empty? @cancelled)))
+       (await (async/settle))
+       (t/is (seq @hidden))))))
