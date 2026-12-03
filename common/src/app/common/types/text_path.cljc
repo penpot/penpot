@@ -36,15 +36,23 @@
 
 (defn attach
   "Lay the text of `text-shape` on the curve `content` (path content in
-  shape coordinates). The text box becomes the curve's bounding box."
-  [text-shape content]
-  (let [content (path/content content)]
-    (-> text-shape
-        (merge (box-attrs (curve-rect content)))
-        (assoc :grow-type :fixed)
-        (assoc :text-path {:content content
-                           :start-offset 0
-                           :flip false}))))
+  shape coordinates). The text box becomes the curve's bounding box. In
+  `:envelope` mode the text fills the area between the curve's edges
+  instead of following it."
+  ([text-shape content]
+   (attach text-shape content :follow))
+  ([text-shape content mode]
+   (let [content (path/content content)]
+     (-> text-shape
+         (merge (box-attrs (curve-rect content)))
+         (assoc :grow-type :fixed)
+         (assoc :text-path (if (= mode :envelope)
+                             {:content content :mode :envelope}
+                             {:content content :start-offset 0 :flip false}))))))
+
+(defn envelope?
+  [shape]
+  (= :envelope (dm/get-in shape [:text-path :mode])))
 
 (defn set-content
   "Replace the curve of `text-shape`, keeping its offset and side. The

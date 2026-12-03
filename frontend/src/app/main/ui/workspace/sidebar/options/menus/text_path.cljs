@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.math :as mth]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.workspace.text-path :as dwtp]
    [app.main.refs :as refs]
    [app.main.store :as st]
@@ -75,14 +76,20 @@
 (mf/defc text-path-menu*
   "Options of a text laid on a curve, or the button to lay it on one."
   [{:keys [shape]}]
-  (let [id   (:id shape)
-        flip (boolean (get-in shape [:text-path :flip]))
-        shown (contains? (mf/deref visible-text-paths-ref) id)
+  (let [id        (:id shape)
+        flip      (boolean (get-in shape [:text-path :flip]))
+        shown     (contains? (mf/deref visible-text-paths-ref) id)
+        envelope? (ctxp/envelope? shape)
 
         on-put
         (mf/use-fn
          (mf/deps id)
          #(st/emit! (dwtp/put-text-on-line id)))
+
+        on-distort
+        (mf/use-fn
+         (mf/deps id)
+         #(st/emit! (dwtp/distort-text id)))
 
         on-flip-change
         (mf/use-fn
@@ -112,11 +119,13 @@
                      :class (stl/css :title)}]
      (if (some? (:text-path shape))
        [:div {:class (stl/css :content)}
-        [:> offset-slider* {:shape shape}]
-        [:> switch* {:key (str id flip)
-                     :label (tr "workspace.options.text-path.flip")
-                     :default-checked flip
-                     :on-change on-flip-change}]
+        (when-not envelope?
+          [:*
+           [:> offset-slider* {:shape shape}]
+           [:> switch* {:key (str id flip)
+                        :label (tr "workspace.options.text-path.flip")
+                        :default-checked flip
+                        :on-change on-flip-change}]])
         [:> switch* {:key (str id "-show-" shown)
                      :label (tr "workspace.options.text-path.show")
                      :default-checked shown
@@ -130,8 +139,12 @@
                       :class (stl/css :action)
                       :on-click on-detach}
           (tr "workspace.options.text-path.detach")]]]
-       [:div {:class (stl/css :content)}
+       [:div {:class (stl/css :actions)}
         [:> button* {:variant "secondary"
                      :class (stl/css :action)
                      :on-click on-put}
-         (tr "workspace.options.text-path.put")]])]))
+         (tr "workspace.options.text-path.put")]
+        [:> button* {:variant "secondary"
+                     :class (stl/css :action)
+                     :on-click on-distort}
+         (tr "workspace.options.text-path.distort")]])]))

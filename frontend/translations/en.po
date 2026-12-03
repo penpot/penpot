@@ -8557,6 +8557,10 @@ msgid "workspace.options.text-path.detach"
 msgstr "Detach from path"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.distort"
+msgstr "Distort"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.edit"
 msgstr "Edit path"
 
@@ -8981,6 +8985,10 @@ msgstr "Detach instance"
 #: src/app/main/ui/workspace/sidebar/assets/common.cljs:565
 msgid "workspace.shape.menu.detach-instances-in-bulk"
 msgstr "Detach instances"
+
+#: src/app/main/ui/workspace/context_menu.cljs
+msgid "workspace.shape.menu.fill-shape-with-text"
+msgstr "Fill shape with text"
 
 #: src/app/main/ui/workspace/context_menu.cljs
 msgid "workspace.shape.menu.detach-text-from-path"

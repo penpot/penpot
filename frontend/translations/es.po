@@ -8640,6 +8640,10 @@ msgid "workspace.options.text-path.detach"
 msgstr "Separar de la ruta"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.distort"
+msgstr "Distorsionar"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.edit"
 msgstr "Editar ruta"
 
@@ -9068,6 +9072,10 @@ msgstr "Desvincular instancia"
 #: src/app/main/ui/workspace/sidebar/assets/common.cljs:565
 msgid "workspace.shape.menu.detach-instances-in-bulk"
 msgstr "Desvincular instancias"
+
+#: src/app/main/ui/workspace/context_menu.cljs
+msgid "workspace.shape.menu.fill-shape-with-text"
+msgstr "Rellenar forma con texto"
 
 #: src/app/main/ui/workspace/context_menu.cljs
 msgid "workspace.shape.menu.detach-text-from-path"

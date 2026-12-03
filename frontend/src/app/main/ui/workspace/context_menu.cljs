@@ -550,6 +550,7 @@
         text-on-curve        (when (and text-on-path? single?)
                                (d/seek :text-path shapes))
         do-attach-to-path    #(st/emit! (dwtp/attach-text-to-path))
+        do-fill-with-text    #(st/emit! (dwtp/attach-text-to-path :envelope))
         do-detach-from-path  #(st/emit! (dwtp/detach-text-from-path (:id text-on-curve)))
 
         make-do-bool
@@ -578,8 +579,11 @@
                         :on-click do-transform-to-path}])
 
      (when can-attach?
-       [:> menu-entry* {:title (tr "workspace.shape.menu.attach-text-to-path")
-                        :on-click do-attach-to-path}])
+       [:*
+        [:> menu-entry* {:title (tr "workspace.shape.menu.attach-text-to-path")
+                         :on-click do-attach-to-path}]
+        [:> menu-entry* {:title (tr "workspace.shape.menu.fill-shape-with-text")
+                         :on-click do-fill-with-text}]])
 
      (when (some? text-on-curve)
        [:> menu-entry* {:title (tr "workspace.shape.menu.detach-text-from-path")

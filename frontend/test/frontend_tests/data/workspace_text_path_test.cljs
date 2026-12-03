@@ -6,6 +6,7 @@
 
 (ns frontend-tests.data.workspace-text-path-test
   (:require
+   [app.common.data :as d]
    [app.common.files.changes-builder :as pcb]
    [app.common.geom.point :as gpt]
    [app.common.test-helpers.files :as cthf]
@@ -14,6 +15,7 @@
    [app.common.types.shape :as cts]
    [app.common.types.text-path :as ctxp]
    [app.common.uuid :as uuid]
+   [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.text-path :as dwtp]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.state :as ths]
@@ -158,3 +160,40 @@
         hidden (toggle shown)]
     (t/is (= #{id} (get-in shown [:workspace-local :visible-text-paths])))
     (t/is (empty? (get-in hidden [:workspace-local :visible-text-paths])))))
+
+(t/deftest fill-shape-with-text-makes-an-envelope-of-the-shape
+  (t/async
+    done
+    (let [file   (-> (cthf/sample-file :file1)
+                     (cths/add-sample-shape :text1 :type :text :x 10 :y 20 :width 80 :height 30)
+                     (cths/add-sample-shape :shape1 :type :path :content (path/content arc)))
+          text   (cths/get-shape file :text1)
+          target (cths/get-shape file :shape1)
+          store  (ths/setup-store file)]
+      (ths/run-store
+       store done [(dws/select-shapes (d/ordered-set (:id text) (:id target)))
+                   (dwtp/attach-text-to-path :envelope)]
+       (fn [state]
+         (let [file' (ths/get-file-from-state state)
+               text' (cths/get-shape file' :text1)]
+           (t/is (ctxp/envelope? text'))
+           (t/is (= (:content target) (get-in text' [:text-path :content])))
+           (t/is (nil? (cths/get-shape file' :shape1)))))))))
+
+(t/deftest distort-stretches-the-text-between-its-box-edges
+  (t/async
+    done
+    (let [file  (cths/add-sample-shape (cthf/sample-file :file1) :text1
+                                       :type :text :x 10 :y 20 :width 80 :height 30)
+          text  (cths/get-shape file :text1)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done [(dwtp/distort-text (:id text))]
+       (fn [state]
+         (let [text'   (cths/get-shape (ths/get-file-from-state state) :text1)
+               content (vec (get-in text' [:text-path :content]))]
+           (t/is (ctxp/envelope? text'))
+           (t/is (= [:move-to :line-to :move-to :line-to] (mapv :command content)))
+           (t/is (= [[10 20] [90 20] [10 50] [90 50]]
+                    (mapv (fn [{:keys [params]}] [(:x params) (:y params)]) content)))
+           (t/is (= (:id text) (get-in state [:workspace-local :edition])))))))))
