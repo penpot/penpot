@@ -563,41 +563,98 @@
               (or tt {})
               slots)))
 
+(defn- attr-groups
+  "The sync groups of the attrs `attrs` of a shape of `type`, with the
+  groups a text `:content` change marks on top (see
+  `text-content-groups`)."
+  [type attrs]
+  (into #{}
+        (mapcat (fn [attr]
+                  (when-let [group (ctk/resolve-sync-group type attr)]
+                    (if (and (= :content attr) (= :text type))
+                      (conj text-content-groups group)
+                      [group]))))
+        attrs))
+
+(defn- merged-touched
+  "The `:touched` set of a copy the merge writes over the target `t`
+  from the source shape `o`, `b` the base one. A group whose values come
+  from the source (`taken`) takes the source's marker, and one whose
+  values stay the target's where the two differ (`kept`) the target's.
+  Every other group holds values both sides agree on, and its marker
+  merges three-way: the side that set or reset the override since the
+  base wins. Without this, a value one side synced from its component
+  and the other set by hand would lose the override, and the next sync
+  would overwrite it."
+  [b t o taken kept]
+  (let [bt (set (:touched b))
+        tt (set (:touched t))
+        ot (set (:touched o))]
+    (into #{}
+          (filter (fn [group]
+                    (cond
+                      (contains? taken group) (contains? ot group)
+                      (contains? kept group)  (contains? tt group)
+                      (= (contains? bt group) (contains? tt group)) (contains? ot group)
+                      :else (contains? tt group))))
+          (set/union bt tt ot))))
+
 (defn- copy-touched-ops
   "Operations that write the copy `t` from the source shape `o` without
   marking overrides the source does not have: every `:set` carries
-  `:ignore-touched`, and one `:set-touched` gives the copy the source's
-  sync groups for the attrs the operations take, and for the token
-  slots `slots` takes from the source (see `copy-resolution`), all of
-  them under `whole?`, when the source shape wins entirely, and its own
-  for the rest. A plain `:set` on a copy marks the attr's group touched,
-  which would freeze an attr the source merely synced from its
-  component."
-  [ops t o whole? slots]
-  (let [ops     (into []
-                      (comp (remove #(= :touched (:attr %)))
-                            (map #(assoc % :ignore-touched true)))
-                      ops)
-        taken   (into #{}
-                      (mapcat (fn [{:keys [attr]}]
-                                (when-let [group (ctk/resolve-sync-group (:type o) attr)]
-                                  (if (and (= :content attr) (= :text (:type o)))
-                                    (conj text-content-groups group)
-                                    [group]))))
-                      ops)
-        taken   (into taken
-                      (keep (fn [[slot side]]
-                              (when (= :branch side) (token-slot-group (:type o) slot))))
-                      slots)
-        own     (set (:touched t))
-        touched (if whole?
-                  (set (:touched o))
-                  (into (into #{} (remove taken) own)
-                        (filter taken)
-                        (:touched o)))]
+  `:ignore-touched`, and one `:set-touched` gives the copy the merged
+  sync groups (`merged-touched`, `b` the base shape). The groups taken
+  from the source are those of the attrs the operations write and of
+  the token slots `slots` takes from the source (see
+  `copy-resolution`), every differing slot under `whole?`, when the
+  source shape wins entirely. A plain `:set` on a copy marks the attr's
+  group touched, which would freeze an attr the source merely synced
+  from its component."
+  [ops b t o whole? slots]
+  (let [ops        (into []
+                         (comp (remove #(= :touched (:attr %)))
+                               (map #(assoc % :ignore-touched true)))
+                         ops)
+        type       (:type o)
+        written    (into #{} (map :attr) ops)
+        tt         (:applied-tokens t)
+        ot         (:applied-tokens o)
+        slot-side  (into {}
+                         (comp (filter #(not= (get tt %) (get ot %)))
+                               (map (fn [slot] [slot (if whole? :branch (get slots slot :source))])))
+                         (set/union (set (keys tt)) (set (keys ot))))
+        slot-groups (fn [side]
+                      (into #{}
+                            (keep (fn [[slot s]] (when (= side s) (token-slot-group type slot))))
+                            slot-side))
+        taken      (into (attr-groups type written) (slot-groups :branch))
+        kept       (-> (attr-groups type (remove written (keys (shallow-attr-diff (strip-nil-attrs t)
+                                                                                  (strip-nil-attrs o)))))
+                       (into (slot-groups :source))
+                       (set/difference taken))
+        own        (set (:touched t))
+        touched    (merged-touched b t o taken kept)]
     (cond-> ops
-      (and (seq ops) (not= touched own))
+      (not= touched own)
       (conj {:type :set-touched :touched (not-empty touched)}))))
+
+(defn- copy-touched-changes
+  "`:mod-obj` changes that only set `:touched`, for the copies among
+  `ids` the shape pass writes nothing on although `oo`'s shape set or
+  reset an override since the base: one side synced from its component
+  the value the other set by hand, so the values agree and no `:set`
+  carries the marker. The copy takes the merged `:touched`
+  (`copy-touched-ops`)."
+  [bo to oo ids page-id]
+  (into []
+        (keep (fn [id]
+                (let [b (get bo id) t (get to id) o (get oo id)]
+                  (when (and (some? b) (some? t) (some? o)
+                             (ctk/in-component-copy? t)
+                             (not= (set (:touched b)) (set (:touched o))))
+                    (when-let [ops (not-empty (copy-touched-ops [] b t o false nil))]
+                      {:type :mod-obj :page-id page-id :id id :operations ops})))))
+        ids))
 
 (defn- presence-only
   "Keep only the existence-level results of a CONTENT-valued presence diff:
@@ -2708,13 +2765,23 @@
                                    ;; a copy keeps the overrides of the side
                                    ;; each attr comes from, never new ones
                                    ops    (if (or (ctk/in-component-copy? t) (ctk/in-component-copy? o))
-                                            (copy-touched-ops ops t o whole? slots)
+                                            (copy-touched-ops ops (get bo id) t o whole? slots)
                                             ops)]
                                (when (seq ops)
                                  {:type :mod-obj :page-id page-id :id id :operations ops})))
                            (fn [id]
                              {:type :del-obj :page-id page-id :id id :ignore-touched true}))
              (filterv some?))
+
+        ;; a copy whose values both sides agree on gets no change above,
+        ;; but a side may have set or reset an override on it
+        mod-del (into mod-del
+                      (copy-touched-changes bo to oo
+                                            (remove (into #{} (keep (fn [{:keys [type id]}]
+                                                                      (when (= :mod-obj type) id)))
+                                                          mod-del)
+                                                    (filter keep? (keys sbo)))
+                                            page-id))
 
         ;; the ids the merge deletes. `:dropped :conflict` resolved to
         ;; `:source` keeps the container's whole subtree as the target has
