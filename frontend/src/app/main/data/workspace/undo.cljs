@@ -44,6 +44,10 @@
       even when other edits were made since, and never join an open
       transaction. See also `app.main.data.changes/action-undo-group`.
     - Undo and redo wait until no action is pending.
+    - An action that waits too long is ended as late (`finish-action`
+      with `:late?`): undo and redo no longer wait for it. Its late
+      commits are added to its history entry while it is the current one
+      (nothing was done since), and make an entry of their own otherwise.
    "
   (:require
    [app.common.data :as d]
@@ -181,12 +185,17 @@
       (assoc-in [:workspace-undo :transaction :selected-after] selected-after)
       (assoc-in [:workspace-undo :transaction :tags] tags)))
 
+(defn- late-action?
+  [state undo-group]
+  (contains? (get-in state [:workspace-undo :late-actions]) undo-group))
+
 (defn- action-entry-index
-  "Index of the applied history entry of the pending undo action
+  "Index of the applied history entry of the pending or late undo action
    `undo-group`, if any."
   [state undo-group]
-  (let [{:keys [items index actions]} (:workspace-undo state)]
-    (when (contains? actions undo-group)
+  (let [{:keys [items index actions late-actions]} (:workspace-undo state)]
+    (when (or (contains? actions undo-group)
+              (contains? late-actions undo-group))
       (let [items (or items [])
             index (or index (dec (count items)))]
         (d/index-of-pred (subvec items 0 (max 0 (inc index)))
@@ -213,12 +222,23 @@
       (update-in state [:workspace-undo :actions] (fnil conj #{}) undo-group))))
 
 (defn finish-action
-  "Ends the undo action `undo-group`: later commits are recorded as usual."
-  [undo-group]
-  (ptk/reify ::finish-action
-    ptk/UpdateEvent
-    (update [_ state]
-      (update-in state [:workspace-undo :actions] disj undo-group))))
+  "Ends the undo action `undo-group`: later commits are recorded as usual.
+   With `:late?`, ends a pending action whose commits may still come:
+   undo and redo stop waiting for it, but its commits still go to its
+   history entry while it is the current one."
+  ([undo-group]
+   (finish-action undo-group nil))
+  ([undo-group {:keys [late?]}]
+   (ptk/reify ::finish-action
+     ptk/UpdateEvent
+     (update [_ state]
+       (let [pending? (contains? (get-in state [:workspace-undo :actions]) undo-group)]
+         (-> state
+             (update-in [:workspace-undo :actions] disj undo-group)
+             (update-in [:workspace-undo :late-actions]
+                        (if (and late? pending?)
+                          #((fnil conj #{}) % undo-group)
+                          #(disj % undo-group)))))))))
 
 (defn- pending-action?
   [state]
@@ -259,6 +279,25 @@
           (if-let [entry-index (action-entry-index state (:undo-group entry))]
             (add-to-action-entry state entry-index entry)
             (add-undo-entry state entry))
+
+          ;; A late commit joins its action only if nothing was done since,
+          ;; else it is undone alone, apart from the edits made meanwhile.
+          ;; The action is then over: what derives from that commit stacks
+          ;; onto its entry as usual
+          (late-action? state (:undo-group entry))
+          (let [entry-index (action-entry-index state (:undo-group entry))
+                {:keys [items index transaction]} (:workspace-undo state)]
+            (if (and (some? entry-index)
+                     (= entry-index (or index (dec (count items))))
+                     (empty? (:undo-changes transaction))
+                     (empty? (:redo-changes transaction)))
+              (add-to-action-entry state entry-index entry)
+              (let [undo-group (uuid/next)]
+                (-> state
+                    (update-in [:workspace-undo :late-actions] disj (:undo-group entry))
+                    (add-undo-entry (assoc entry
+                                           :undo-group undo-group
+                                           :undo-groups #{undo-group}))))))
 
           (and (get-in state [:workspace-undo :transaction])
                (or (not stack?)

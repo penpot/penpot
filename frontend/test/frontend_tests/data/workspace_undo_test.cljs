@@ -507,3 +507,11 @@
                               :index 0
                               :actions #{action}})]
     (t/is (nil? (dch/action-undo-group state #{shape-id})))))
+
+(t/deftest a-late-action-is-picked-like-a-pending-one
+  (let [shape-id (uuid/next)
+        action   (uuid/next)
+        state    (undo-state {:items [(history-entry [action] [shape-id])]
+                              :index 0
+                              :late-actions #{action}})]
+    (t/is (= action (dch/action-undo-group state #{shape-id})))))

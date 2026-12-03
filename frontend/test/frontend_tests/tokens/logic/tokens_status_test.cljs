@@ -454,6 +454,100 @@
        (t/is (not (contains? (active-themes store) (thi/id :desktop))))))
     (rx/dispose! store)))
 
+;; ---- Actions ended before their texts are resized
+
+(defn- ^:async switch-while-the-font-loads
+  "Switches to the Desktop theme while the font of `text-1` does not load,
+  until the action is ended as late."
+  [store font-ready]
+  (st/emit! (tohs/watch-undo-stack)
+            (dwtp/propagate-workspace-tokens))
+  (await (async/wait-for-store store #(= [70 14] (text-size store)) "file propagated"))
+  (await (wait-action-done store "nothing pending"))
+  (st/emit! dwu/reinitialize-undo)
+
+  (reset! font-ready false)
+  (st/emit! (dwtl/set-token-theme-active (thi/id :desktop) true))
+  (await (async/wait-for-store store #(= "24" (font-size-of store)) "font size propagated"))
+  (await (wait-action-done store "action ended as late"))
+  (t/is (= [70 14] (text-size store)) "the text still waits for its font"))
+
+(defn- undo-items
+  [store]
+  (get-in @store [:workspace-undo :items]))
+
+(defn- late-actions
+  [store]
+  (get-in @store [:workspace-undo :late-actions]))
+
+(def ^:private late-scenarios
+  {"undo does not wait for a font that does not load"
+   (fn [store _]
+     (st/emit! dwu/undo)
+     (-> (async/wait-for-store store #(= "14" (font-size-of store)) "undone")
+         (.then (fn [_]
+                  (t/is (contains? (active-themes store) (thi/id :mobile)))
+                  (t/is (= [70 14] (text-size store)))))))
+
+   "a late resize with nothing done since joins the action"
+   (fn [store font-ready]
+     (reset! font-ready true)
+     (-> (async/wait-for-store store #(= [120 24] (text-size store)) "text resized")
+         (.then (fn [_]
+                  (t/is (= 1 (count (undo-items store))) "one undo step")
+                  (st/emit! dwu/undo)
+                  (async/wait-for-store store #(= [70 14] (text-size store)) "undone")))
+         (.then (fn [_]
+                  (t/is (= "14" (font-size-of store)))
+                  (t/is (contains? (active-themes store) (thi/id :mobile)))
+                  (t/is (not (contains? (active-themes store) (thi/id :desktop))))))))
+
+   "a late resize after an edit is its own entry"
+   (fn [store font-ready]
+     (st/emit! (rename :rect-2 "during"))
+     (-> (async/wait-for-store store #(= "during" (:name (shape-of store :rect-2))) "edited")
+         (.then (fn [_]
+                  (reset! font-ready true)
+                  (async/wait-for-store store #(= [120 24] (text-size store)) "text resized")))
+         (.then (fn [_]
+                  (t/is (= 3 (count (undo-items store)))
+                        "the change, the edit and the late resize")
+                  (t/is (empty? (late-actions store)) "the action is over")
+                  (st/emit! dwu/undo)
+                  (async/wait-for-store store #(= [70 14] (text-size store)) "resize undone")))
+         (.then (fn [_]
+                  (t/is (= "during" (:name (shape-of store :rect-2)))
+                        "the first undo only reverts the late resize")
+                  (t/is (= "24" (font-size-of store)))
+                  (st/emit! dwu/undo)
+                  (async/wait-for-store store #(not= "during" (:name (shape-of store :rect-2)))
+                                        "edit undone")))
+         (.then (fn [_]
+                  (t/is (= "24" (font-size-of store)) "the second undo only reverts the edit")
+                  (st/emit! dwu/undo)
+                  (async/wait-for-store store #(= "14" (font-size-of store)) "change undone")))
+         (.then (fn [_]
+                  (t/is (contains? (active-themes store) (thi/id :mobile)))))))})
+
+(t/deftest ^:async test-undo-action-ends-after-a-max-wait
+  (doseq [[what scenario] late-scenarios]
+    (t/testing what
+      (let [store      (ths/setup-store (ctho/add-rect (setup-file-with-text) :rect-2))
+            font-ready (atom true)
+            measure    (fn [& _]
+                         (let [size (js/parseFloat (or (font-size-of store) "14"))]
+                           {:x 0 :y 0 :width (* 5 size) :height size :max-width (* 5 size)}))]
+        (await
+         (mock/with-mocks* {st/state store
+                            st/stream (ptk/input-stream store)
+                            dwtp/action-max-wait 300
+                            wasm.api/get-text-dimensions (mock/stub measure)
+                            wasm.fonts/get-content-fonts (mock/stub (fn [_] [{:font-id "sourcesanspro"}]))
+                            wasm.fonts/font-ready? (mock/stub (fn [_] @font-ready))}
+           (await (switch-while-the-font-loads store font-ready))
+           (await (scenario store font-ready))))
+        (rx/dispose! store)))))
+
 ;; ---- Boards laid out again
 
 (defn- setup-file-with-padding

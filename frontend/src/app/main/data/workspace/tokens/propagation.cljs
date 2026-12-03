@@ -317,21 +317,35 @@
                 (mapcat #(cons % (cfh/get-parent-ids objects %))))
           (:redo-changes item))))
 
+(def action-max-wait
+  "Milliseconds an undo action of the tokens waits for the texts and
+  layouts it changed to settle before it is ended as late, so undo and
+  redo never wait for a font that does not load."
+  5000)
+
 (defn- finish-action-when-settled
   "Ends the undo action `undo-group` once the shapes it changed have no
   layout or text work left (see `app.main.data.workspace.reflow`), so the
-  texts it resized are in its history entry."
+  texts it resized are in its history entry. After `action-max-wait`, it
+  is ended as late: the work still to come joins its entry only if
+  nothing was done since (see `app.main.data.workspace.undo`)."
   [undo-group]
   (ptk/reify ::finish-action-when-settled
     ptk/WatchEvent
     (watch [_ state stream]
-      (->> (rx/merge (wrf/settled (action-shape-ids state undo-group))
-                     (rx/filter (ptk/type? ::dw/finalize-workspace) stream))
-           (rx/take 1)
-           ;; Work is often marked done from inside a state update, which
-           ;; would overwrite an update made meanwhile
-           (rx/observe-on :async)
-           (rx/map (fn [_] (dwu/finish-action undo-group)))))))
+      (let [stopper (rx/filter (ptk/type? ::dw/finalize-workspace) stream)]
+        (rx/merge
+         (->> (rx/merge (wrf/settled (action-shape-ids state undo-group))
+                        stopper)
+              (rx/take 1)
+              ;; Work is often marked done from inside a state update, which
+              ;; would overwrite an update made meanwhile
+              (rx/observe-on :async)
+              (rx/map (fn [_] (dwu/finish-action undo-group))))
+         ;; Without effect once the action is ended
+         (->> (rx/timer action-max-wait)
+              (rx/take-until stopper)
+              (rx/map (fn [_] (dwu/finish-action undo-group {:late? true})))))))))
 
 (defn- propagate-action
   "Propagates the active tokens as part of the undo action `undo-group`,

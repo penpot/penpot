@@ -295,7 +295,7 @@
   (into #{} (keep #(when (= :mod-obj (:type %)) (:id %))) changes))
 
 (defn action-undo-group
-  "The undo group of the pending undo action (see
+  "The undo group of the pending or late undo action (see
    `app.main.data.workspace.undo/start-action`) a commit derived from
    earlier ones belongs to, given the ids of the shapes it changes: the
    action of the newest applied history entry that changed one of them,
@@ -305,8 +305,8 @@
    font loads, a layout reflown) join the action that caused it rather
    than an edit made since."
   [state ids]
-  (let [{:keys [transaction items index actions]} (:workspace-undo state)
-        groups (or actions #{})]
+  (let [{:keys [transaction items index actions late-actions]} (:workspace-undo state)
+        groups (into (or actions #{}) late-actions)]
     (when (and (seq groups) (seq ids))
       (let [touches? #(some ids (changed-ids (:redo-changes %)))]
         (when-not (touches? transaction)
