@@ -877,24 +877,27 @@
 (defn- store-svg-image
   "Sends raw SVG bytes to WASM so Skia parses and rasterizes them there.
    Browsers reject SVG blobs in `createImageBitmap`, so SVGs skip the
-   shared-texture path."
+   shared-texture path. Bytes that arrive after the renderer is torn down
+   are dropped, as in `store-image-texture`."
   [shape-id image-id thumbnail? ^js blob]
   (-> (.arrayBuffer blob)
       (p/then
        (fn [buffer]
-         (let [image-bytes (js/Uint8Array. buffer)
-               ;; Header: 16 bytes shape uuid + 16 bytes image uuid
-               ;; + 4 bytes thumbnail flag, then the raw SVG payload.
-               offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
-               heap   (mem/get-heap-u8)
-               dview  (mem/get-data-view)]
-           (-> offset
-               (mem/write-uuid dview shape-id)
-               (mem/write-uuid dview image-id)
-               (mem/write-u32 dview (if thumbnail? 1 0))
-               (mem/write-buffer heap image-bytes))
-           (h/call wasm/internal-module "_store_image")
-           true)))))
+         ;; The renderer may have been torn down while the bytes loaded.
+         (when (wasm/live?)
+           (let [image-bytes (js/Uint8Array. buffer)
+                 ;; Header: 16 bytes shape uuid + 16 bytes image uuid
+                 ;; + 4 bytes thumbnail flag, then the raw SVG payload.
+                 offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
+                 heap   (mem/get-heap-u8)
+                 dview  (mem/get-data-view)]
+             (-> offset
+                 (mem/write-uuid dview shape-id)
+                 (mem/write-uuid dview image-id)
+                 (mem/write-u32 dview (if thumbnail? 1 0))
+                 (mem/write-buffer heap image-bytes))
+             (h/call wasm/internal-module "_store_image")
+             true))))))
 
 (defn- store-image-url!
   "Registers the public URL an image was loaded from so SVG export can emit a
