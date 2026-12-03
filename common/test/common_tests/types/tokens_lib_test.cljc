@@ -1328,8 +1328,7 @@
                                   "activeSets" #{},  "activeThemes" #{}}
                      "core"
                      {"colors" {"red" {"600" {"$value" "#e53e3e"
-                                              "$type" "color"
-                                              "$description" ""}}}
+                                              "$type" "color"}}}
                       "spacing"
                       {"multi-value"
                        {"$value" "{dimension.sm} {dimension.xl}"
@@ -1337,8 +1336,7 @@
                         "$description" "You can have multiple values in a single spacing token"}}
                       "button"
                       {"primary" {"background" {"$value" "{accent.default}"
-                                                "$type" "color"
-                                                "$description" ""}}}}}]
+                                                "$type" "color"}}}}}]
        (t/is (= expected result)))))
 
 #?(:clj
@@ -1396,8 +1394,7 @@
                                   "activeSets" #{},  "activeThemes" #{}}
                      "core"
                      {"colors" {"red" {"600" {"$value" "#e53e3e"
-                                              "$type" "color"
-                                              "$description" ""}}}
+                                              "$type" "color"}}}
                       "spacing"
                       {"multi-value"
                        {"$value" "{dimension.sm} {dimension.xl}"
@@ -1405,8 +1402,7 @@
                         "$description" "You can have multiple values in a single spacing token"}}
                       "button"
                       {"primary" {"background" {"$value" "{accent.default}"
-                                                "$type" "color"
-                                                "$description" ""}}}}}]
+                                                "$type" "color"}}}}}]
 
        (t/is (= expected result)))))
 
@@ -1450,8 +1446,7 @@
                                   "activeThemes" #{"group-1/theme-1"}}
                      "core"
                      {"colors" {"red" {"600" {"$value" "#e53e3e"
-                                              "$type" "color"
-                                              "$description" ""}}}
+                                              "$type" "color"}}}
                       "spacing"
                       {"multi-value"
                        {"$value" "{dimension.sm} {dimension.xl}"
@@ -1459,8 +1454,7 @@
                         "$description" "You can have multiple values in a single spacing token"}}
                       "button"
                       {"primary" {"background" {"$value" "{accent.default}"
-                                                "$type" "color"
-                                                "$description" ""}}}}}]
+                                                "$type" "color"}}}}}]
        (t/is (= expected result)))))
 
 #?(:clj
@@ -1503,8 +1497,7 @@
                                        "activeSets" #{"some/set"}}
                      "some/set.json"
                      {"colors" {"red" {"600" {"$value" "#e53e3e"
-                                              "$type" "color"
-                                              "$description" ""}}}
+                                              "$type" "color"}}}
                       "spacing"
                       {"multi-value"
                        {"$value" "{dimension.sm} {dimension.xl}"
@@ -1512,8 +1505,7 @@
                         "$description" "You can have multiple values in a single spacing token"}}
                       "button"
                       {"primary" {"background" {"$value" "{accent.default}"
-                                                "$type" "color"
-                                                "$description" ""}}}}}]
+                                                "$type" "color"}}}}}]
        (t/is (= expected result)))))
 
 #?(:clj
@@ -1622,13 +1614,13 @@
          (let [reference-token (get-in typography-set ["typo" "reference"])]
            (t/is (= (get reference-token "$type") "typography"))
            (t/is (= (get reference-token "$value") "{other-token}"))
-           (t/is (= (get reference-token "$description") ""))))
+           (t/is (nil? (get reference-token "$description")))))
 
        (t/testing "empty typography token export"
          (let [empty-token (get-in typography-set ["typo" "empty"])]
            (t/is (= (get empty-token "$type") "typography"))
            (t/is (= (get empty-token "$value") {}))
-           (t/is (= (get empty-token "$description") "")))))))
+           (t/is (nil? (get empty-token "$description"))))))))
 
 #?(:clj
    (t/deftest typography-token-round-trip
@@ -1730,7 +1722,7 @@
          (let [single-token (get-in font-family-set ["fonts" "single-family"])]
            (t/is (= (get single-token "$type") "fontFamilies"))
            (t/is (= (get single-token "$value") ["Georgia"]))
-           (t/is (= (get single-token "$description") "")))))))
+           (t/is (nil? (get single-token "$description"))))))))
 
 #?(:clj
    (t/deftest font-family-token-round-trip
@@ -1924,7 +1916,7 @@
                       "motion" {"fast" {"$type" "duration" "$value" {"value" 100 "unit" "ms"}}}
                       "broken" {"$extends" "{missing}"}}
               "$metadata" {"tokenSetOrder" ["core"]}}
-        {:keys [tokens-lib unknown-types unsupported]} (ctob/import-decoded-json json "")]
+        {:keys [tokens-lib unknown-types unsupported invalid]} (ctob/import-decoded-json json {})]
     (t/testing "the tokens are imported without the dropped data"
       (t/is (= "#000" (:value (ctob/get-token-by-name tokens-lib "core" "color.old")))))
     (t/testing "colors keep their color space"
@@ -1933,9 +1925,10 @@
     (t/is (= {"core.motion.fast" "duration"} unknown-types))
     (t/is (= #{{:property "$deprecated" :path "core.color.old"}
                {:property "$extensions" :path "core.color.old"}
-               {:property "$description" :path "core.color"}
-               {:property "$extends" :path "core.broken"}}
-             (set unsupported)))))
+               {:property "$description" :path "core.color"}}
+             (set unsupported)))
+    (t/testing "an `$extends` that names no group is invalid, not unsupported"
+      (t/is (= [{:property "$extends" :path "core.broken"}] invalid)))))
 
 (t/deftest import-warnings-for-dropped-tokens
   (let [json {"core" {"$root" {"$value" "1" "$type" "number"}
@@ -1947,16 +1940,58 @@
                       "a" {"$extends" "{b}"}
                       "b" {"$extends" "{a}"}}
               "$metadata" {"tokenSetOrder" ["core"]}}
-        {:keys [tokens-lib unsupported]} (ctob/import-decoded-json json "")]
+        {:keys [tokens-lib unsupported invalid]} (ctob/import-decoded-json json {})]
     (t/testing "the tokens that can be read are imported"
       (t/is (= #{"color.ok"} (set (keys (ctob/get-all-tokens-map tokens-lib))))))
     (t/is (= #{{:property "$root" :path "core.$root"}
                {:property "$value" :path "core.color.odd"}
                {:property "$value" :path "core.color.stray"}
-               {:property "$type" :path "core.untyped"}
-               {:property "$extends" :path "core.a"}
+               {:property "$type" :path "core.untyped"}}
+             (set unsupported)))
+    (t/is (= #{{:property "$extends" :path "core.a"}
                {:property "$extends" :path "core.b"}}
-             (set unsupported)))))
+             (set invalid)))))
+
+(t/deftest import-root-token-next-to-group-tokens
+  (let [json {"color" {"$type" "color"
+                       "accent" {"$root" {"$value" "#3366ff"}
+                                 "light" {"$value" "#99bbff"}
+                                 "dark" {"$value" "#1a3380"}}
+                       "brand" {"$root" {"$value" "#ff3333"}}}}
+        {:keys [tokens-lib unsupported]} (ctob/import-decoded-json json {:set-name "core"})]
+    (t/testing "a `$root` next to tokens of its group is skipped, as penpot can't name a token like a group"
+      (t/is (= #{"color.accent.light" "color.accent.dark" "color.brand"}
+               (set (keys (ctob/get-tokens- (ctob/get-set-by-name tokens-lib "core"))))))
+      (t/is (= [{:property "$root" :path "color.accent"}] unsupported)))
+    (t/testing "a `$root` alone in its group is the group's token"
+      (t/is (= "#ff3333" (:value (ctob/get-token-by-name tokens-lib "core" "color.brand")))))))
+
+(t/deftest import-numbers-as-text
+  (let [json {"font" {"weight" {"$type" "fontWeight" "$value" 700}}
+              "opacity" {"half" {"$type" "opacity" "$value" 0.5}}
+              "typo" {"body" {"$type" "typography"
+                              "$value" {"fontWeight" "{font.weight}"
+                                        "fontSize" {"value" 16 "unit" "px"}
+                                        "lineHeight" 1.5}}}}
+        lib (ctob/parse-decoded-json json "core")
+        token-value #(:value (ctob/get-token-by-name lib "core" %))]
+    (t/testing "numbers are kept as text, as penpot's forms write them"
+      (t/is (= "700" (token-value "font.weight")))
+      (t/is (= "0.5" (token-value "opacity.half")))
+      (t/is (= {:font-weight "{font.weight}" :font-size "16px" :line-height "1.5"}
+               (token-value "typo.body"))))
+    (t/testing "the export writes them as text"
+      (t/is (= {"fontWeights" "{font.weight}" "fontSizes" "16px" "lineHeights" "1.5"}
+               (get-in (ctob/export-dtcg-json lib (ctos/make-tokens-status))
+                       ["core" "typo" "body" "$value"]))))))
+
+(t/deftest import-files-as-sets
+  (let [json {"brand" {"accent" {"$type" "color" "$value" "#ff3333"}}
+              "core" {"color" {"$type" "color" "blue" {"$value" "#3366ff"}}}}
+        lib (:tokens-lib (ctob/import-decoded-json json {:multi-set? true}))]
+    (t/testing "each key is a set, also without `$themes` and `$metadata`"
+      (t/is (= #{"brand" "core"} (set (ctob/get-set-names lib))))
+      (t/is (= "#3366ff" (:value (ctob/get-token-by-name lib "core" "color.blue")))))))
 
 (t/deftest import-warnings-for-group-extensions
   (let [json {"core" {"color" {"$type" "color"
@@ -1966,7 +2001,7 @@
                               "$extensions" {}
                               "sm" {"$value" "4"}}}
               "$metadata" {"tokenSetOrder" ["core"]}}
-        {:keys [tokens-lib unsupported]} (ctob/import-decoded-json json "")]
+        {:keys [tokens-lib unsupported]} (ctob/import-decoded-json json {})]
     (t/is (= "#fff" (:value (ctob/get-token-by-name tokens-lib "core" "color.primary"))))
     (t/testing "a malformed group `$extensions` is reported, an empty one is not"
       (t/is (= [{:property "$extensions" :path "core.color"}] unsupported)))
@@ -2020,13 +2055,12 @@
       (t/is (= (ctob/export-dtcg-multi-file tokens-lib tokens-status)
                (ctob/export-dtcg-multi-file tokens-lib tokens-status {:profile :default}))))
     (t/testing "values stay strings and types keep their names"
-      (t/is (= {"radius" {"sm" {"$value" "4" "$type" "borderRadius" "$description" ""}}
-                "size" {"rem" {"$value" "1.5rem" "$type" "sizing" "$description" ""}}
-                "weight" {"bold" {"$value" "700" "$type" "fontWeights" "$description" ""}}
-                "color" {"brand" {"$value" "oklch(0.628, 0.2577, 29.23)" "$type" "color" "$description" ""}}
+      (t/is (= {"radius" {"sm" {"$value" "4" "$type" "borderRadius"}}
+                "size" {"rem" {"$value" "1.5rem" "$type" "sizing"}}
+                "weight" {"bold" {"$value" "700" "$type" "fontWeights"}}
+                "color" {"brand" {"$value" "oklch(0.628, 0.2577, 29.23)" "$type" "color"}}
                 "typo" {"body" {"$value" {"fontWeights" "700" "fontSizes" "16px" "lineHeights" "1.5"}
-                                "$type" "typography"
-                                "$description" ""}}}
+                                "$type" "typography"}}}
                (get result "core"))))))
 
 (t/deftest export-dtcg-2025-values
@@ -2044,30 +2078,24 @@
         result (ctob/export-dtcg-json tokens-lib tokens-status {:profile :dtcg})]
     (t/testing "literals become DTCG values and types"
       (t/is (= {"radius" {"sm" {"$value" {"value" 4 "unit" "px"}
-                                "$type" "dimension"
-                                "$description" ""}}
+                                "$type" "dimension"}}
                 "size" {"rem" {"$value" {"value" 1.5 "unit" "rem"}
-                               "$type" "dimension"
-                               "$description" ""}}
+                               "$type" "dimension"}}
                 "space" {"md" {"$value" "{radius.sm} * 2"
-                               "$type" "dimension"
-                               "$description" ""}}
+                               "$type" "dimension"}}
                 "weight" {"bold" {"$value" 700
-                                  "$type" "fontWeight"
-                                  "$description" ""}}
+                                  "$type" "fontWeight"}}
                 "color" {"brand" {"$value" {"colorSpace" "oklch"
                                             "components" [0.628 0.2577 29.23]
                                             "hex" "#ff0000"}
-                                  "$type" "color"
-                                  "$description" ""}}
+                                  "$type" "color"}}
                 "shadow" {"sm" {"$value" [{"offsetX" {"value" 0 "unit" "px"}
                                            "offsetY" {"value" 2 "unit" "px"}
                                            "blur" {"value" 4 "unit" "px"}
                                            "spread" {"value" 0 "unit" "px"}
                                            "color" {"colorSpace" "srgb" "components" [0 0 0] "hex" "#000000"}
                                            "inset" false}]
-                                "$type" "shadow"
-                                "$description" ""}}}
+                                "$type" "shadow"}}}
                (get result "core"))))
     (t/testing "a multi-file export writes the same set"
       (t/is (= (get result "core")

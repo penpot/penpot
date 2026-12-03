@@ -65,29 +65,38 @@
               "</ul>"))
        (str/join "")))
 
+(defn- paths-by-property
+  [skipped]
+  (update-vals (group-by :property skipped) #(mapv :path %)))
+
 (defn- import-warnings-notification
   "One toast for what the import skipped: tokens of types penpot does not
-  have, and token data it does not store (`$extensions`, `$deprecated`,
-  group descriptions, values it cannot read). Its details list both,
-  grouped by type and by property."
-  [unknown-types unsupported]
-  {:content (if (seq unsupported)
-              (tr "workspace.tokens.unsupported-token-data-message")
-              (tr "workspace.tokens.unknown-token-type-message"))
+  have, token data it does not store (`$extensions`, `$deprecated`,
+  group descriptions, values it cannot read), and `$extends` that names
+  no group or a loop of groups. Its details list them grouped by type
+  and by property."
+  [{:keys [unknown-types unsupported invalid]}]
+  {:content (cond
+              (seq unsupported) (tr "workspace.tokens.unsupported-token-data-message")
+              (seq invalid) (tr "workspace.tokens.invalid-token-data-message")
+              :else (tr "workspace.tokens.unknown-token-type-message"))
    :is-html true
    :detail (str (skipped-detail #(tr "workspace.tokens.unknown-token-type-section" %1 %2)
                                 (group-by-value unknown-types))
                 (skipped-detail #(tr "workspace.tokens.unsupported-token-data-section" %1 %2)
-                                (update-vals (group-by :property unsupported) #(mapv :path %))))
+                                (paths-by-property unsupported))
+                (skipped-detail #(tr "workspace.tokens.invalid-token-data-section" %1 %2)
+                                (paths-by-property invalid)))
    :type :toast
    :level :info})
 
 (defn- show-import-warnings
-  [unknown-types unsupported]
+  [{:keys [unknown-types unsupported invalid] :as warnings}]
   (l/wrn :hint "token data skipped during import"
          :types (str/join ", " (map (fn [[path type]] (str path " (" type ")")) unknown-types))
-         :data (str/join ", " (map (fn [{:keys [path property]}] (str path " (" property ")")) unsupported)))
-  (ntf/show (import-warnings-notification unknown-types unsupported)))
+         :data (str/join ", " (map (fn [{:keys [path property]}] (str path " (" property ")"))
+                                   (concat unsupported invalid))))
+  (ntf/show (import-warnings-notification warnings)))
 
 (defn- decode-json
   [json-string]
@@ -97,9 +106,9 @@
       (throw (wte/error-ex-info :error.import/json-parse-error json-string e)))))
 
 (defn- parse-decoded-json
-  [decoded-json file-name]
+  [decoded-json opts]
   (try
-    (ctob/import-decoded-json decoded-json file-name)
+    (ctob/import-decoded-json decoded-json opts)
     (catch js/Error e
       (let [err (or (extract-error-with-code e)
                     (extract-name-error e)
@@ -109,9 +118,9 @@
 (defn- validate-library
   "Resolve tokens in the library and search for errors. Reference errors are ignored, since
    it can be resolved by the user in the UI. All the other errors are thrown as exceptions."
-  [{:keys [tokens-lib unknown-types unsupported]}]
-  (when (or unknown-types unsupported)
-    (st/emit! (show-import-warnings unknown-types unsupported)))
+  [{:keys [tokens-lib unknown-types unsupported invalid] :as imported}]
+  (when (or unknown-types unsupported invalid)
+    (st/emit! (show-import-warnings imported)))
   (try
     (let [tokens-tree     (ctob/get-all-tokens-map tokens-lib)
           resolved-tokens (if (contains? cf/flags :tokenscript)
@@ -151,8 +160,18 @@
   (let [file-name (remove-path-extension file-path)]
     (->> file-text
          (rx/map decode-json)
-         (rx/map #(parse-decoded-json % file-name))
+         (rx/map #(parse-decoded-json % {:set-name file-name}))
          (rx/mapcat validate-library))))
+
+(defn- parse-directory-json
+  "A folder with one file imports as that file. With several, each file
+  is a set named after its path, also without `$themes.json` and
+  `$metadata.json`."
+  [files-json]
+  (if (= 1 (count files-json))
+    (let [[set-name decoded-json] (first files-json)]
+      (parse-decoded-json decoded-json {:set-name set-name}))
+    (parse-decoded-json files-json {:multi-set? true})))
 
 (defn import-directory-stream
   [file-stream]
@@ -169,9 +188,5 @@
                       merged-json
                       (conj merged-json decoded-json)))
                   {})
-       (rx/map (fn [merged-json]
-                 (parse-decoded-json (if (= 1 (count merged-json))
-                                       (val (first merged-json))
-                                       merged-json)
-                                     (ffirst merged-json))))
+       (rx/map parse-directory-json)
        (rx/mapcat validate-library)))

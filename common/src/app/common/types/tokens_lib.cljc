@@ -28,7 +28,8 @@
    [cuerdas.core :as str]
    [tokenscript.document.dtcg :as tsd]
    [tokenscript.document.read :as tsr]
-   [tokenscript.document.write :as tsw]))
+   [tokenscript.document.write :as tsw]
+   [tokenscript.util :as tsu]))
 
 ;; === Common
 
@@ -1551,15 +1552,23 @@
                       (mapv shadow-with-dtcg-keys value)
                       (shadow-with-dtcg-keys value)))))
 
+(defn- numbers->strings
+  "Penpot keeps token values as text, as its forms write them, so the
+  numbers of a file (`\"lineHeight\": 1.5`, `\"$value\": 700`) become
+  text too."
+  [value]
+  (walk/postwalk #(if (number? %) (tsu/num->str %) %) value))
+
 (defn- file-value->token-value
   "The token value of a value read from a file. The reader has already
   read shadows with `read-shadow`, so only their keys change."
   [token-type value]
-  (case token-type
-    :font-family (convert-dtcg-font-family value)
-    :typography  (convert-dtcg-typography-composite value)
-    :shadow      (shadows-with-penpot-keys value)
-    value))
+  (numbers->strings
+   (case token-type
+     :font-family (convert-dtcg-font-family value)
+     :typography  (convert-dtcg-typography-composite value)
+     :shadow      (shadows-with-penpot-keys value)
+     value)))
 
 (defn- document-token
   "A penpot token from the token data of a document, or nil when penpot
@@ -1588,11 +1597,45 @@
     (some? deprecated) (conj "$deprecated")
     (d/not-empty? extensions) (conj "$extensions")))
 
+(defn- group-names
+  "The groups the tokens are in: `color.accent.light` is in `color` and
+  `color.accent`."
+  [token-names]
+  (into #{}
+        (mapcat (fn [token-name]
+                  (let [segments (str/split token-name ".")]
+                    (map #(str/join "." (take % segments))
+                         (range 1 (count segments))))))
+        token-names))
+
+(defn- without-tokens-named-as-groups
+  "A token named like a group of its set, as a DTCG `$root` makes it
+  (`color.accent` next to `color.accent.light`), collides with that
+  group in penpot. An import leaves it out, as a `$root` it skipped."
+  [{:keys [sets] :as document}]
+  (reduce (fn [document [index {set-name :name :keys [tokens]}]]
+            (let [groups (group-names (keys tokens))
+                  named-as-groups (filter #(contains? groups %) (keys tokens))]
+              (-> document
+                  (update-in [:sets index :tokens] #(apply dissoc % named-as-groups))
+                  (update :issues into (map (fn [token-name]
+                                              {:code :import/token-named-as-group
+                                               :data {:token-name token-name}
+                                               :set set-name}))
+                          named-as-groups))))
+          document
+          (map-indexed vector sets)))
+
+(defn- extends-issue?
+  [{:keys [code]}]
+  (contains? #{:dtcg/invalid-extends :dtcg/circular-extends} code))
+
 (defn- import-warnings
   "What penpot drops from a document: `:unknown-types` maps the tokens of
   types penpot does not have to their type, `:unsupported` lists the
   properties penpot does not store (`$extensions`, `$deprecated`, group
-  descriptions, ...) and the tokens the reader dropped, as
+  descriptions, ...) and the tokens the reader dropped, and `:invalid`
+  the groups whose `$extends` names no group or a loop of groups, as
   `{:property :path}`."
   [{:keys [sets issues] :as document}]
   (let [path (partial document-token-path document)]
@@ -1617,11 +1660,16 @@
                         (case code
                           (:dtcg/invalid-value :dtcg/invalid-node) ["$value" (:token-name data)]
                           :dtcg/missing-type ["$type" (:token-name data)]
-                          :dtcg/invalid-name ["$root" (:token-name data)]
-                          (:dtcg/invalid-extends :dtcg/circular-extends) ["$extends" (:group data)]
+                          (:dtcg/invalid-name :import/token-named-as-group) ["$root" (:token-name data)]
                           nil)]
                   :when property]
-              {:property property :path (path (:set issue) node-name)}))))}))
+              {:property property :path (path (:set issue) node-name)}))))
+
+     :invalid
+     (not-empty
+      (vec (for [{:keys [data] :as issue} issues
+                 :when (extends-issue? issue)]
+             {:property "$extends" :path (path (:set issue) (:group data))})))}))
 
 (defn- activate-theme-path
   "Activates the theme at `theme-path` in `library`, deactivating the
@@ -1701,12 +1749,13 @@
       (reduce activate-theme-path library active-theme-names))))
 
 (defn import-decoded-json
-  "Reads a decoded token file into a TokensLib, guessing its format. The
-  `file-name` is the set name when the file contains a single set.
-  Returns `{:tokens-lib lib :unknown-types .. :unsupported ..}`, see
-  `import-warnings`."
-  [decoded-json file-name]
-  (let [document (tsr/read decoded-json {:set-name file-name})]
+  "Reads a decoded token file into a TokensLib, guessing its format, with
+  what it skipped (see `import-warnings`). Options: `:set-name` names
+  the set of a file with a single set; `:multi-set?` reads every key as
+  a set also without `$themes` and `$metadata`, as for a folder of
+  files keyed by their set names."
+  [decoded-json opts]
+  (let [document (without-tokens-named-as-groups (tsr/read decoded-json opts))]
     (assoc (import-warnings document)
            :tokens-lib (document->tokens-lib document))))
 
@@ -1714,7 +1763,7 @@
 (defn parse-decoded-json
   "Like `import-decoded-json`, the TokensLib only."
   [decoded-json file-name]
-  (:tokens-lib (import-decoded-json decoded-json file-name)))
+  (:tokens-lib (import-decoded-json decoded-json {:set-name file-name})))
 
 ;; FIXME: remove `-json` suffix
 (defn parse-multi-set-dtcg-json
@@ -1769,7 +1818,7 @@
             (= :typography (:type token)) typography-token->dtcg-token
             (= :shadow (:type token)) shadow-token->dtcg-token)
    :type (cto/token-type->dtcg-token-type (:type token))
-   :description (:description token)})
+   :description (not-empty (:description token))})
 
 (defn- token-theme->document-theme
   [token-theme]

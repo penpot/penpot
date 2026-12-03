@@ -9923,6 +9923,16 @@ msgstr ""
 msgid "workspace.tokens.unsupported-token-data-section"
 msgstr "'%s' is not supported (%s):"
 
+#: src/app/main/data/workspace/tokens/import_export.cljs
+msgid "workspace.tokens.invalid-token-data-message"
+msgstr ""
+"Import was successful, but some token data was skipped because it is "
+"invalid. Expand details to see what was skipped."
+
+#: src/app/main/data/workspace/tokens/import_export.cljs
+msgid "workspace.tokens.invalid-token-data-section"
+msgstr "'%s' names a missing group or a loop (%s):"
+
 #: src/app/main/ui/workspace/tokens/management/forms/shadow.cljs:316, src/app/main/ui/workspace/tokens/management/forms/typography.cljs:270
 msgid "workspace.tokens.use-reference"
 msgstr "Use a reference"

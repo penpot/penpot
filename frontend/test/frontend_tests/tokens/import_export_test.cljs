@@ -24,10 +24,12 @@
                          "core.odd<1>" "x<y>"}
           unsupported [{:property "$extensions" :path "core.color.old"}
                        {:property "$extensions" :path "core.color"}
-                       {:property "$value" :path "core.color.<odd>"}]]
+                       {:property "$value" :path "core.color.<odd>"}]
+          invalid [{:property "$extends" :path "core.group-a"}
+                   {:property "$extends" :path "core.group-b"}]]
 
       (t/testing "only unknown types"
-        (let [{:keys [content detail]} (import-warnings-notification unknown-types nil)]
+        (let [{:keys [content detail]} (import-warnings-notification {:unknown-types unknown-types})]
           (t/is (= "workspace.tokens.unknown-token-type-message" content))
           (t/is (str/includes? detail "workspace.tokens.unknown-token-type-section(duration, labels.warning-count(2))"))
           (t/is (str/includes? detail "core.motion.fast"))
@@ -35,7 +37,7 @@
           (t/is (not (str/includes? detail "workspace.tokens.unsupported-token-data-section")))))
 
       (t/testing "only unsupported data"
-        (let [{:keys [content detail]} (import-warnings-notification nil unsupported)]
+        (let [{:keys [content detail]} (import-warnings-notification {:unsupported unsupported})]
           (t/is (= "workspace.tokens.unsupported-token-data-message" content))
           (t/is (str/includes? detail "workspace.tokens.unsupported-token-data-section($extensions, labels.warning-count(2))"))
           (t/is (str/includes? detail "workspace.tokens.unsupported-token-data-section($value, labels.warning-count(1))"))
@@ -43,13 +45,20 @@
           (t/is (not (str/includes? detail "workspace.tokens.unknown-token-type-section")))))
 
       (t/testing "both list their sections, and the unsupported data picks the message"
-        (let [{:keys [content detail]} (import-warnings-notification unknown-types unsupported)]
+        (let [{:keys [content detail]} (import-warnings-notification {:unknown-types unknown-types :unsupported unsupported})]
           (t/is (= "workspace.tokens.unsupported-token-data-message" content))
           (t/is (str/includes? detail "workspace.tokens.unknown-token-type-section(duration, labels.warning-count(2))"))
           (t/is (str/includes? detail "workspace.tokens.unsupported-token-data-section($extensions, labels.warning-count(2))"))))
 
+      (t/testing "an `$extends` that names no group gets its own section and message"
+        (let [{:keys [content detail]} (import-warnings-notification {:invalid invalid})]
+          (t/is (= "workspace.tokens.invalid-token-data-message" content))
+          (t/is (str/includes? detail "workspace.tokens.invalid-token-data-section($extends, labels.warning-count(2))"))
+          (t/is (str/includes? detail "core.group-a"))
+          (t/is (not (str/includes? detail "workspace.tokens.unsupported-token-data-section")))))
+
       (t/testing "types and paths from the file are escaped"
-        (let [{:keys [detail]} (import-warnings-notification unknown-types unsupported)]
+        (let [{:keys [detail]} (import-warnings-notification {:unknown-types unknown-types :unsupported unsupported})]
           (t/is (str/includes? detail "workspace.tokens.unknown-token-type-section(x&lt;y&gt;, labels.warning-count(1))"))
           (t/is (str/includes? detail "core.odd&lt;1&gt;"))
           (t/is (str/includes? detail "core.color.&lt;odd&gt;"))
@@ -165,6 +174,22 @@ color.value tries to reference missing, which is not defined.")))
              (rx/subs! (fn [tokens-lib]
                          (t/is (= "4px" (:value (ctob/get-token-by-name tokens-lib "core" "space.sm"))))
                          (t/is (= "srgb(1, 0, 0)" (:value (ctob/get-token-by-name tokens-lib "core" "color.brand"))))
+                         (done))
+                       (fn [err]
+                         (t/do-report {:type :error :message "Stream error" :actual err})
+                         (done))))))))
+
+(t/deftest import-directory-without-themes-test
+  (t/async
+    done
+    (t/testing "each file of a folder is a set, also without $themes.json and $metadata.json"
+      (let [file (fn [path tokens] [path (json/encode tokens {:type :json-verbose})])]
+        (->> (rx/of (file "tokens/brand.json" {"accent" {"$type" "color" "$value" "#ff3333"}})
+                    (file "tokens/core.json" {"color" {"$type" "color" "blue" {"$value" "#3366ff"}}}))
+             (dwti/import-directory-stream)
+             (rx/subs! (fn [tokens-lib]
+                         (t/is (= #{"brand" "core"} (set (ctob/get-set-names tokens-lib))))
+                         (t/is (= "#3366ff" (:value (ctob/get-token-by-name tokens-lib "core" "color.blue"))))
                          (done))
                        (fn [err]
                          (t/do-report {:type :error :message "Stream error" :actual err})
