@@ -38,6 +38,11 @@
          (fn [value]
            (st/emit! (dwtp/update-text-path [id] {:flip value}))))
 
+        on-edit
+        (mf/use-fn
+         (mf/deps id)
+         #(st/emit! (dwtp/edit-text-path id)))
+
         on-detach
         (mf/use-fn
          (mf/deps id)
@@ -60,7 +65,12 @@
                    :label (tr "workspace.options.text-path.flip")
                    :default-checked flip
                    :on-change on-flip-change}]
-      [:> button* {:variant "secondary"
-                   :class (stl/css :detach)
-                   :on-click on-detach}
-       (tr "workspace.options.text-path.detach")]]]))
+      [:div {:class (stl/css :actions)}
+       [:> button* {:variant "secondary"
+                    :class (stl/css :action)
+                    :on-click on-edit}
+        (tr "workspace.options.text-path.edit")]
+       [:> button* {:variant "secondary"
+                    :class (stl/css :action)
+                    :on-click on-detach}
+        (tr "workspace.options.text-path.detach")]]]]))

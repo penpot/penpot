@@ -8,6 +8,7 @@
   (:require
    [app.common.files.changes-builder :as pcb]
    [app.common.types.path :as path]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.shapes :as dwsh]
@@ -42,6 +43,13 @@
               (= old-content edit-content)
               (= (path/close-loops old-content) new-content))
           (rx/empty)
+
+          ;; The curve of a text on path: an empty curve keeps the old one.
+          (ctxp/has-text-path? shape)
+          (if (empty? new-content)
+            (rx/empty)
+            (rx/of (dwsh/update-shapes [id] #(ctxp/set-content % new-content)
+                                       {:reg-objects? true})))
 
           (empty? new-content)
           (let [changes (-> (pcb/empty-changes it page-id)
