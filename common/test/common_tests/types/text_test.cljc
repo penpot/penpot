@@ -435,7 +435,8 @@
                  {:ruby-hidden "yes"}
                  {:ruby-zhuyin "yes"}
                  {:ruby-size "full"}
-                 {:ruby-align "end"}
+                 {:ruby-align "justify"}
+                 {:ruby-size-percent "40"}
                  {:ruby-overhang "always"}
                  {:ruby-side "left"}
                  {:warichu "yes"}
@@ -678,6 +679,13 @@
 (t/deftest the-ruby-group-is-text-content-not-style
   (t/is (some #{:ruby-group} cjk/text-content-attrs))
   (t/is (= "" (:ruby-group cjk/span-attr-defaults))))
+
+(t/deftest a-custom-reading-size-is-a-percent-of-the-font-size
+  (t/is (= 0.4 (cjk/ruby-font-scale "custom" 40)))
+  (t/is (= 0.5 (cjk/ruby-font-scale "custom" nil)) "unset, it is half")
+  (t/is (= 0.25 (cjk/ruby-font-scale "quarter" 40)) "presets ignore the percent")
+  (t/is (= {:ruby-size-percent 50 :ruby-letter-spacing 0 :ruby-offset 0}
+           (select-keys cjk/span-attr-defaults [:ruby-size-percent :ruby-letter-spacing :ruby-offset]))))
 
 (t/deftest han-readings-are-told-apart-from-kana
   (t/is (true? (cjk/han-reading? "東京")) "kanji converted by the input method")

@@ -27,7 +27,7 @@
    [cuerdas.core :as str]))
 
 (def ^:const PARAGRAPH-ATTR-U8-SIZE 20)
-(def ^:const SPAN-ATTR-U8-SIZE 80)
+(def ^:const SPAN-ATTR-U8-SIZE 92)
 (def ^:const MAX-TEXT-FILLS types.fills.impl/MAX-FILLS)
 
 (def ^:private default-font-size 14)
@@ -76,6 +76,14 @@
     :else default-letter-spacing))
 
 ;; --- binary writers --------------------------------------------------------
+
+(defn- ruby-number
+  "Number attr `attr` of a reading, or its default when the span holds none."
+  [span attr]
+  (let [value (get span attr)]
+    (if (and (number? value) (js/isFinite value))
+      value
+      (get cjk/ruby-number-defaults attr))))
 
 (defn- span-ruby
   "Ruby annotation text sent to WASM; hidden ruby is omitted."
@@ -225,6 +233,9 @@
              (mem/write-i32 dview text-length)
              (mem/write-i32 dview ruby-length)
              (mem/write-i32 dview (count fills))
+             (mem/write-f32 dview (ruby-number span :ruby-size-percent))
+             (mem/write-f32 dview (ruby-number span :ruby-letter-spacing))
+             (mem/write-f32 dview (ruby-number span :ruby-offset))
              (mem/assert-written offset SPAN-ATTR-U8-SIZE)
              (write-span-fills dview fills))))
      offset

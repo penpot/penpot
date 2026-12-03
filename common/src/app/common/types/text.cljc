@@ -252,12 +252,12 @@
    legacy numeric values as strings."
   [span]
   (reduce (fn [style attr]
-            (let [value (get span attr)
-                  value (if (number? value) (str value) value)]
+            (let [raw   (get span attr)
+                  value (if (number? raw) (str raw) raw)]
               (if (or (nil? value)
                       (and (or (string? value) (coll? value)) (empty? value))
                       (= value (get default-text-attrs attr))
-                      (= value (get cjk/span-attr-defaults attr)))
+                      (= raw (get cjk/span-attr-defaults attr)))
                 style
                 (assoc style attr value))))
           {}

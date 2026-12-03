@@ -211,7 +211,7 @@ two-line inline notes (割注 / warichu), and the line-breaking and punctuation-
     `lang` belongs to paragraphs: on a `Text` it sets all of them; on a `TextRange`, every paragraph the range touches.
   * Which languages draw what:
       - Japanese, Chinese and Korean: `writingMode` (`"vertical-rl"` for vertical columns, right to left), `textOrientation`
-      - Japanese and Chinese: `ruby` and `rubySize`, `rubySide`, `rubyAlign`, `rubyOverhang`, `rubyHidden`; `textEmphasis`; `annotationClearance`
+      - Japanese and Chinese: `ruby` and `rubySize`, `rubySizePercent`, `rubySide`, `rubyAlign`, `rubyOverhang`, `rubyLetterSpacing`, `rubyOffset`, `rubyHidden`; `textEmphasis`; `annotationClearance`
       - Japanese only: `textCombineUpright` (upright digits/letters in vertical text), `warichu`, `fontFeatures` (`palt`/`vpal`
         proportional punctuation spacing), `lineAdjustment`
       - Chinese only: `rubyZhuyin`, `textEmphasisPosition`, `textUnderlinePosition`

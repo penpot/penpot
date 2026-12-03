@@ -278,7 +278,9 @@ pub(super) fn horizontal_ruby_spacing_with(
             .flatten()
             .any(|(owner, _, _)| spans[owner].has_ruby());
         let end_space = reading_end_space(span.ruby_text(), ruby_font_size, beside_reading);
-        let ruby_length: f32 = pieces.iter().sum::<f32>() + 2.0 * end_space;
+        let ruby_length: f32 = pieces.iter().sum::<f32>()
+            + reading_spacing(pieces.len(), span.ruby_spacing())
+            + 2.0 * end_space;
         let room = |neighbour: Option<(usize, usize, char)>| {
             neighbour.map_or(0.0, |(owner, _, ch)| {
                 ruby_overhang_room(
@@ -713,6 +715,7 @@ impl RubyLine<'_> {
             self.base.left() - self.leading_gap,
             self.base.width() + self.leading_gap,
             &pieces,
+            self.span.ruby_spacing(),
             self.span.ruby_align,
             self.room,
         );
@@ -736,9 +739,9 @@ impl RubyLine<'_> {
         let over = self.span.ruby_side == AnnotationSide::Over;
         let edge = ruby_line_ink_edge(self.shaped, self.glyphs, over);
         if over {
-            y + self.em_top - edge - self.span.ruby_decoration_offset(false)
+            y + self.em_top - edge - self.span.ruby_outside_offset(false)
         } else {
-            y + self.base.bottom() - edge + self.span.ruby_decoration_offset(false)
+            y + self.base.bottom() - edge + self.span.ruby_outside_offset(false)
         }
     }
 }

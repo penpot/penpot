@@ -192,14 +192,19 @@ pub enum RubySize {
     Half,
     Third,
     Quarter,
+    /// A set fraction of the base font size.
+    Custom,
 }
 
 impl RubySize {
-    pub fn scale(self) -> f32 {
+    /// Reading font size over the base font size; `custom` is the fraction
+    /// a custom size sets.
+    pub fn scale(self, custom: f32) -> f32 {
         match self {
             Self::Half => 0.5,
             Self::Third => 1.0 / 3.0,
             Self::Quarter => 0.25,
+            Self::Custom => custom,
         }
     }
 }
@@ -211,6 +216,8 @@ pub enum RubyAlign {
     Center,
     Start,
     SpaceBetween,
+    /// Packed against the end of the base.
+    End,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy, Default)]

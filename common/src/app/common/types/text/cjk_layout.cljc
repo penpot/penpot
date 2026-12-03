@@ -28,8 +28,9 @@
    ;; "auto" adds the ruby (at its size) and emphasis marks to the line
    ;; height; "none" keeps it, so annotations sit in the line gap.
    :annotation-clearance ["none" "auto"]
-   :ruby-size            ["half" "third" "quarter"]
-   :ruby-align           ["space-around" "center" "start" "space-between"]
+   ;; "custom" takes its size from `:ruby-size-percent`.
+   :ruby-size            ["half" "third" "quarter" "custom"]
+   :ruby-align           ["space-around" "center" "start" "space-between" "end"]
    :ruby-overhang        ["auto" "none"]
    :ruby-side            ["over" "under"]
    ;; Root attr: how lines slightly too long are fitted (Adobe's Kinsoku
@@ -69,7 +70,13 @@
 
 ;; Ruby attrs that change how a reading looks, not the reading itself.
 (def ruby-presentation-attrs
-  [:ruby-hidden :ruby-zhuyin :ruby-size :ruby-align :ruby-overhang :ruby-side])
+  [:ruby-hidden :ruby-zhuyin :ruby-size :ruby-size-percent :ruby-align :ruby-letter-spacing
+   :ruby-offset :ruby-overhang :ruby-side])
+
+;; Number attrs of a reading: the custom size, in percent of the font size,
+;; the space between its characters and its distance from the base, in px.
+(def ruby-number-defaults
+  {:ruby-size-percent 50 :ruby-letter-spacing 0 :ruby-offset 0})
 
 ;; Span attrs; `:ruby` holds the reading (furigana) of the span and
 ;; `:ruby-group` joins it to the spans of the same reading (`ruby-groups`).
@@ -86,7 +93,8 @@
 
 ;; Values of the span attrs above when a span does not store them.
 (def span-attr-defaults
-  (into {:ruby "" :ruby-group "" :ruby-hidden false :ruby-zhuyin false}
+  (into (merge {:ruby "" :ruby-group "" :ruby-hidden false :ruby-zhuyin false}
+               ruby-number-defaults)
         (comp (filter #(contains? enum-values %))
               (map (juxt identity enum-default)))
         span-attrs))
@@ -116,11 +124,16 @@
 (def warichu-font-scale 0.5)
 
 (defn ruby-font-scale
-  [ruby-size]
-  (case ruby-size
-    "third"   (/ 1 3)
-    "quarter" 0.25
-    0.5))
+  "Reading font size over the base font size. A custom size takes
+   `size-percent`."
+  ([ruby-size]
+   (ruby-font-scale ruby-size nil))
+  ([ruby-size size-percent]
+   (case ruby-size
+     "third"   (/ 1 3)
+     "quarter" 0.25
+     "custom"  (/ (max 1 (or size-percent (:ruby-size-percent ruby-number-defaults))) 100.0)
+     0.5)))
 
 (defn visible-ruby
   "Ruby annotation text of a text node, or nil when absent, hidden or on a

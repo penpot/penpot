@@ -15,6 +15,10 @@
 
 - **plugin-types:** Add `rubyZhuyin` to text shapes and ranges for typed Mandarin annotations.
 
+- **plugin-types:** Added `rubySizePercent` (the size of a `custom`
+  `rubySize`), `rubyLetterSpacing` and `rubyOffset` (the distance from a
+  reading to its base) to text shapes and ranges. `rubyAlign` accepts `end`.
+
 - **plugin-types, plugins-runtime:** A text or text range `ruby` split by
   spaces (U+0020 or U+3000) into one part per character sets one reading per
   character: `'に ほん ご'` over `日本語`.

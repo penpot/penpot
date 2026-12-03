@@ -150,11 +150,18 @@ pub(crate) fn ruby_pieces(glyphs: &[(bool, f32)], slot: f32) -> (Vec<f32>, Vec<(
     (extents, placement)
 }
 
+/// Flow length `spacing` adds between `pieces` pieces of a reading.
+pub(crate) fn reading_spacing(pieces: usize, spacing: f32) -> f32 {
+    spacing * pieces.saturating_sub(1) as f32
+}
+
 /// Flow-axis start of each reading piece of `extents` along the base segment
-/// `[seg_top, seg_top + seg_extent)`. Per jlreq:
+/// `[seg_top, seg_top + seg_extent)`, with `spacing` between pieces. Per
+/// jlreq:
 ///
 /// - A reading that fits the base is placed by `align`; `SpaceAround` is even
-///   distribution (均等割り付け): an equal gap around each piece.
+///   distribution (均等割り付け): an equal gap around each piece. Alignment
+///   spreads the pieces on top of their spacing.
 /// - A longer reading packs solid and overhangs the base, centred where the
 ///   `room` (before, after) of its neighbours allows. Layout grows the base so
 ///   the overflow fits that room.
@@ -162,6 +169,7 @@ pub(crate) fn distribute_ruby_pieces(
     seg_top: f32,
     seg_extent: f32,
     extents: &[f32],
+    spacing: f32,
     align: RubyAlign,
     room: (f32, f32),
 ) -> Vec<f32> {
@@ -169,14 +177,14 @@ pub(crate) fn distribute_ruby_pieces(
     if count == 0 {
         return Vec::new();
     }
-    let line: f32 = extents.iter().sum();
+    let line: f32 = extents.iter().sum::<f32>() + reading_spacing(count, spacing);
     let packed = |start: f32, gap: f32| -> Vec<f32> {
         let mut cursor = start;
         extents
             .iter()
             .map(|extent| {
                 let top = cursor;
-                cursor += extent + gap;
+                cursor += extent + spacing + gap;
                 top
             })
             .collect()
@@ -190,6 +198,7 @@ pub(crate) fn distribute_ruby_pieces(
             }
             RubyAlign::Center => packed(seg_top + free / 2.0, 0.0),
             RubyAlign::Start => packed(seg_top, 0.0),
+            RubyAlign::End => packed(seg_top + free, 0.0),
             RubyAlign::SpaceBetween if count > 1 => packed(seg_top, free / (count - 1) as f32),
             RubyAlign::SpaceBetween => packed(seg_top + free / 2.0, 0.0),
         }
@@ -211,8 +220,14 @@ mod tests {
     fn ruby_shorter_than_base_distributes_evenly() {
         // A ruby line of 2 x 50 equals the base extent (100): one glyph per
         // slot, with no offset.
-        let tops =
-            distribute_ruby_pieces(0.0, 100.0, &[50.0; 2], RubyAlign::SpaceAround, (50.0, 50.0));
+        let tops = distribute_ruby_pieces(
+            0.0,
+            100.0,
+            &[50.0; 2],
+            0.0,
+            RubyAlign::SpaceAround,
+            (50.0, 50.0),
+        );
         assert_eq!(tops.len(), 2);
         assert!(
             (tops[0] - 0.0).abs() < 0.001,
@@ -225,8 +240,14 @@ mod tests {
 
         // A wide base (extent 200) spreads 2 glyphs of advance 50 into slots
         // of 100.
-        let spread =
-            distribute_ruby_pieces(0.0, 200.0, &[50.0; 2], RubyAlign::SpaceAround, (50.0, 50.0));
+        let spread = distribute_ruby_pieces(
+            0.0,
+            200.0,
+            &[50.0; 2],
+            0.0,
+            RubyAlign::SpaceAround,
+            (50.0, 50.0),
+        );
         assert!(
             (spread[0] - 25.0).abs() < 0.001,
             "ruby glyph centred in its slot"
@@ -241,8 +262,14 @@ mod tests {
     fn ruby_longer_than_base_overhangs_symmetrically() {
         // A ruby line of 80 over a 40 base centres on the base, overhanging
         // each end by 20 (the one-em cap).
-        let tops =
-            distribute_ruby_pieces(0.0, 40.0, &[20.0; 4], RubyAlign::SpaceAround, (50.0, 50.0));
+        let tops = distribute_ruby_pieces(
+            0.0,
+            40.0,
+            &[20.0; 4],
+            0.0,
+            RubyAlign::SpaceAround,
+            (50.0, 50.0),
+        );
         assert_eq!(tops.len(), 4);
         assert!(tops[0] < 0.0, "long ruby overhangs above the base top");
         let block_center = (tops[0] + tops[3] + 20.0) / 2.0;
@@ -253,30 +280,76 @@ mod tests {
     }
 
     #[test]
+    fn end_alignment_packs_a_short_reading_against_the_base_end() {
+        assert_eq!(
+            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], 0.0, RubyAlign::End, (4.0, 4.0)),
+            vec![12.0, 16.0]
+        );
+    }
+
+    #[test]
+    fn reading_spacing_comes_before_alignment() {
+        // Two 4px pieces 2px apart make a 10px reading, centred in 20px.
+        assert_eq!(
+            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], 2.0, RubyAlign::Center, (0.0, 0.0)),
+            vec![5.0, 11.0]
+        );
+        // Even distribution spreads the 10px left on top of the spacing.
+        assert_eq!(
+            distribute_ruby_pieces(
+                0.0,
+                20.0,
+                &[4.0; 2],
+                2.0,
+                RubyAlign::SpaceAround,
+                (0.0, 0.0)
+            ),
+            vec![2.5, 13.5]
+        );
+        assert_eq!(reading_spacing(3, 2.0), 4.0);
+        assert_eq!(reading_spacing(0, 2.0), 0.0);
+    }
+
+    #[test]
     fn ruby_alignment_modes_control_short_annotation_distribution() {
         assert_eq!(
-            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], RubyAlign::SpaceAround, (4.0, 4.0),),
+            distribute_ruby_pieces(
+                0.0,
+                20.0,
+                &[4.0; 2],
+                0.0,
+                RubyAlign::SpaceAround,
+                (4.0, 4.0),
+            ),
             vec![3.0, 13.0]
         );
         assert_eq!(
-            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], RubyAlign::Center, (4.0, 4.0)),
+            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], 0.0, RubyAlign::Center, (4.0, 4.0)),
             vec![6.0, 10.0]
         );
         assert_eq!(
-            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], RubyAlign::Start, (4.0, 4.0)),
+            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], 0.0, RubyAlign::Start, (4.0, 4.0)),
             vec![0.0, 4.0]
         );
         assert_eq!(
-            distribute_ruby_pieces(0.0, 20.0, &[4.0; 2], RubyAlign::SpaceBetween, (4.0, 4.0),),
+            distribute_ruby_pieces(
+                0.0,
+                20.0,
+                &[4.0; 2],
+                0.0,
+                RubyAlign::SpaceBetween,
+                (4.0, 4.0),
+            ),
             vec![0.0, 16.0]
         );
     }
 
     #[test]
     fn ruby_overhang_none_keeps_long_annotation_at_base_start() {
-        let automatic = distribute_ruby_pieces(0.0, 10.0, &[4.0; 4], RubyAlign::Center, (4.0, 4.0));
+        let automatic =
+            distribute_ruby_pieces(0.0, 10.0, &[4.0; 4], 0.0, RubyAlign::Center, (4.0, 4.0));
         let constrained =
-            distribute_ruby_pieces(0.0, 10.0, &[4.0; 4], RubyAlign::Center, (0.0, 0.0));
+            distribute_ruby_pieces(0.0, 10.0, &[4.0; 4], 0.0, RubyAlign::Center, (0.0, 0.0));
 
         assert_eq!(automatic, vec![-3.0, 1.0, 5.0, 9.0]);
         assert_eq!(constrained, vec![0.0, 4.0, 8.0, 12.0]);
@@ -321,10 +394,17 @@ mod tests {
     #[test]
     fn distributing_a_word_never_spreads_its_letters() {
         // JLREQ Fig 112: "editor" over 編集者 is one piece centred on the base.
-        let tops = distribute_ruby_pieces(0.0, 60.0, &[30.0], RubyAlign::SpaceAround, (0.0, 0.0));
-        assert_eq!(tops, vec![15.0]);
         let tops =
-            distribute_ruby_pieces(0.0, 60.0, &[10.0, 30.0], RubyAlign::SpaceAround, (0.0, 0.0));
+            distribute_ruby_pieces(0.0, 60.0, &[30.0], 0.0, RubyAlign::SpaceAround, (0.0, 0.0));
+        assert_eq!(tops, vec![15.0]);
+        let tops = distribute_ruby_pieces(
+            0.0,
+            60.0,
+            &[10.0, 30.0],
+            0.0,
+            RubyAlign::SpaceAround,
+            (0.0, 0.0),
+        );
         assert_eq!(tops, vec![5.0, 25.0]);
     }
 

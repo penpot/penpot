@@ -8545,6 +8545,10 @@ msgstr "Alignment"
 msgid "workspace.options.text-options.ruby-align-center"
 msgstr "Center"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-align-end"
+msgstr "End"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs
 msgid "workspace.options.text-options.ruby-align-space-around"
 msgstr "Space around"
@@ -8564,6 +8568,14 @@ msgstr "Hide furigana"
 #: src/app/main/ui/workspace/sidebar/options/menus/text_language_layout.cljs
 msgid "workspace.options.text-options.ruby-kana-hint"
 msgstr "Readings are usually written in kana"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-letter-spacing"
+msgstr "Letter spacing"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-offset"
+msgstr "Distance"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_language_layout.cljs
 msgid "workspace.options.text-options.ruby-shown"
@@ -8617,9 +8629,17 @@ msgstr "Under / left"
 msgid "workspace.options.text-options.ruby-size"
 msgstr "Size"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-size-custom"
+msgstr "Custom"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs
 msgid "workspace.options.text-options.ruby-size-half"
 msgstr "Half"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-size-percent"
+msgstr "Custom size (%)"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs
 msgid "workspace.options.text-options.ruby-size-quarter"

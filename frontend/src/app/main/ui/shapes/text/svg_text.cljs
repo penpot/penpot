@@ -153,23 +153,31 @@
                               :x (:ruby-x data (:x data))
                               :width (:ruby-width data (:width data)))
             ruby-align (if word? "center" (:ruby-align data (cjk/enum-default :ruby-align)))
+            ;; The end of the base: its right edge, or its left one in RTL.
+            end?       (= "end" ruby-align)
+            right?     (not= rtl? end?)
+            offset     (or (:ruby-offset data) 0)
+            spacing    (:ruby-letter-spacing data)
             fit?       (and (not word?)
                             (or (= "none" (:ruby-overhang data (cjk/enum-default :ruby-overhang)))
                                 (= "space-around" ruby-align)))]
         (cond-> #js {:key key
                      :x (if (= "center" ruby-align)
                           (+ (:x data) (/ (:width data) 2))
-                          (if rtl? (+ (:x data) (:width data)) (:x data)))
+                          (if right? (+ (:x data) (:width data)) (:x data)))
                      :y (if (= "under" ruby-side)
-                          (:y data)
-                          (- (:y data) (:height data)))
+                          (+ (:y data) offset)
+                          (- (:y data) (:height data) offset))
                      :dominantBaseline (if (= "under" ruby-side) "hanging" "text-after-edge")
                      :style style}
+          (number? spacing)
+          (obj/set! "style" (obj/set! style "letterSpacing" (px spacing)))
+
           (= "center" ruby-align)
           (obj/set! "textAnchor" "middle")
 
-          (= "start" ruby-align)
-          (obj/set! "textAnchor" (if rtl? "end" "start"))
+          (or (= "start" ruby-align) end?)
+          (obj/set! "textAnchor" (if right? "end" "start"))
 
           fit?
           (-> (obj/set! "textLength" (:width data))
@@ -246,7 +254,8 @@
               font-size        (js/parseFloat (:font-size data))
               ruby-font-size   (if (js/isNaN font-size)
                                  0
-                                 (* font-size (cjk/ruby-font-scale (:ruby-size data))))
+                                 (* font-size (cjk/ruby-font-scale (:ruby-size data)
+                                                                   (:ruby-size-percent data))))
               ;; Annotations take the fills of this strip's own render id.
               annotation-fill  (str "url(#fill-" index "-" render-id "-" index ")")
 

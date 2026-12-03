@@ -4974,21 +4974,23 @@ export interface Text extends ShapeBase {
   rubyHidden: boolean | 'mixed';
 
   /**
-   * Ruby size relative to the base text: `half` (default), `third` or
-   * `quarter`.
+   * Ruby size relative to the base text: `half` (default), `third`,
+   * `quarter`, or `custom`, which takes `rubySizePercent`.
    *
    * Only Japanese and Chinese text render it (see `lang`); other languages
    * keep the value without effect.
    */
-  rubySize: 'half' | 'third' | 'quarter' | 'mixed';
+  rubySize: 'half' | 'third' | 'quarter' | 'custom' | 'mixed';
 
   /**
    * How ruby glyphs spread over the base text; defaults to `space-around`.
+   * `end` packs them against the end of the base.
    *
    * Only Japanese and Chinese text render it (see `lang`); other languages
    * keep the value without effect.
    */
-  rubyAlign: 'space-around' | 'center' | 'start' | 'space-between' | 'mixed';
+  rubyAlign:
+    'space-around' | 'center' | 'start' | 'space-between' | 'end' | 'mixed';
 
   /**
    * Whether ruby may extend past its base text: `auto` (default) or `none`.
@@ -4997,6 +4999,34 @@ export interface Text extends ShapeBase {
    * keep the value without effect.
    */
   rubyOverhang: 'auto' | 'none' | 'mixed';
+
+  /**
+   * Size of a `custom` ruby (`rubySize`), in percent of the font size, from
+   * 1 to 100; defaults to 50.
+   *
+   * Only Japanese and Chinese text render it (see `lang`); other languages
+   * keep the value without effect.
+   */
+  rubySizePercent: number | 'mixed';
+
+  /**
+   * Space, in px, between the characters of the reading, added before
+   * `rubyAlign` spreads them; defaults to 0. It can be negative.
+   *
+   * Only Japanese and Chinese text render it (see `lang`); other languages
+   * keep the value without effect.
+   */
+  rubyLetterSpacing: number | 'mixed';
+
+  /**
+   * Distance, in px, from the reading to its base text; defaults to 0. A
+   * negative distance moves the reading closer. With `annotationClearance`
+   * `auto`, the line gap grows to fit it.
+   *
+   * Only Japanese and Chinese text render it (see `lang`); other languages
+   * keep the value without effect.
+   */
+  rubyOffset: number | 'mixed';
 
   /**
    * Set one Han base and one typed Mandarin syllable as upright right-side
@@ -5246,22 +5276,29 @@ export interface TextRange {
   rubyHidden: boolean | 'mixed' | null;
 
   /**
-   * Ruby size relative to the base text: `half` (default), `third` or
-   * `quarter`.
+   * Ruby size relative to the base text: `half` (default), `third`,
+   * `quarter`, or `custom`, which takes `rubySizePercent`.
    *
    * Only Japanese and Chinese text render it (see `lang`); other languages
    * keep the value without effect.
    */
-  rubySize: 'half' | 'third' | 'quarter' | 'mixed' | null;
+  rubySize: 'half' | 'third' | 'quarter' | 'custom' | 'mixed' | null;
 
   /**
    * How ruby glyphs spread over the base text; defaults to `space-around`.
+   * `end` packs them against the end of the base.
    *
    * Only Japanese and Chinese text render it (see `lang`); other languages
    * keep the value without effect.
    */
   rubyAlign:
-    'space-around' | 'center' | 'start' | 'space-between' | 'mixed' | null;
+    | 'space-around'
+    | 'center'
+    | 'start'
+    | 'space-between'
+    | 'end'
+    | 'mixed'
+    | null;
 
   /**
    * Whether ruby may extend past its base text: `auto` (default) or `none`.
@@ -5270,6 +5307,34 @@ export interface TextRange {
    * keep the value without effect.
    */
   rubyOverhang: 'auto' | 'none' | 'mixed' | null;
+
+  /**
+   * Size of a `custom` ruby (`rubySize`), in percent of the font size, from
+   * 1 to 100; defaults to 50.
+   *
+   * Only Japanese and Chinese text render it (see `lang`); other languages
+   * keep the value without effect.
+   */
+  rubySizePercent: number | 'mixed' | null;
+
+  /**
+   * Space, in px, between the characters of the reading, added before
+   * `rubyAlign` spreads them; defaults to 0. It can be negative.
+   *
+   * Only Japanese and Chinese text render it (see `lang`); other languages
+   * keep the value without effect.
+   */
+  rubyLetterSpacing: number | 'mixed' | null;
+
+  /**
+   * Distance, in px, from the reading to its base text; defaults to 0. A
+   * negative distance moves the reading closer. With `annotationClearance`
+   * `auto`, the line gap grows to fit it.
+   *
+   * Only Japanese and Chinese text render it (see `lang`); other languages
+   * keep the value without effect.
+   */
+  rubyOffset: number | 'mixed' | null;
 
   /**
    * Set one Han base and one typed Mandarin syllable as upright right-side
