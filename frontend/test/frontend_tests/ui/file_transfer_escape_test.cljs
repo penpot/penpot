@@ -41,6 +41,13 @@
           (when (= label (.-textContent button)) button))
         (array-seq (.querySelectorAll container "button"))))
 
+(defn- get-export-row
+  [container name]
+  (some (fn [element]
+          (when (= name (.-textContent element))
+            (some-> element .-parentElement .-parentElement .-parentElement)))
+        (array-seq (.querySelectorAll container "span"))))
+
 (defn- ^:async with-dialog
   [type props mocks f]
   (let [window    (.-window (JSDOM. "<!doctype html><div id=\"app\"><div id=\"root\"></div></div>"))
@@ -256,6 +263,187 @@
   (await (async/wait-for #(some? (get-button container "labels.accept"))
                          "import starts")))
 
+(defn- ^:async check-controls
+  [type control]
+  (let [create    (rx/subject)
+        watch     (rx/subject)
+        cancelled (atom [])
+        downloads (atom [])
+        job-id    (random-uuid)
+        export?   (= type ::exports/export-files)
+        files     [{:id (random-uuid) :name "First" :project-id (random-uuid) :is-shared false}]
+        props     (if export?
+                    #js {:files files}
+                    #js {:project-id (random-uuid) :entries [(get-import-entry "first")]})
+        label     (if export? "files-export-modal.cancel-export" "labels.cancel")
+        mocks     (get-mocks create watch cancelled downloads)]
+    (await
+     (with-dialog
+       type props mocks
+       (^:async fn [container window hidden]
+         (when-not export? (await (start-import container)))
+         (await (async/wait-for #(and (some? (get-button container label))
+                                      (= 1 (count @(:requests mocks))))
+                                "creation starts"))
+         (let [cancel (get-button container label)
+               close  (.querySelector container "button[aria-labelledby]")]
+           (t/is (.-disabled cancel))
+           (t/is (.-disabled close))
+           (.click cancel)
+           (.click close)
+           (press-escape window)
+           (await (async/settle))
+           (t/is (zero? @hidden))
+           (t/is (empty? @cancelled))
+           (t/is (= 1 (count @(:requests mocks)))))
+         (rx/push! create {:id job-id})
+         (await (async/wait-for #(not (.-disabled (get-button container label)))
+                                "creation settles"))
+         (let [button (if (= control :cancel)
+                        (get-button container label)
+                        (.querySelector container "button[aria-labelledby]"))]
+           (t/is (not (.-disabled button)))
+           (.click button))
+         (await (async/wait-for #(= [job-id] @cancelled) "cancellation reaches server"))
+         (if export?
+           (do
+             (await (async/wait-for #(some? (get-button container "files-export-modal.done"))
+                                    "cancelled export remains open"))
+             (t/is (zero? @hidden))
+             (.click (.querySelector container "button[aria-labelledby]")))
+           (t/is (= 1 @hidden)))
+         (rx/push! watch {:status "completed" :result {:resource-uri "late" :size 10}})
+         (await (async/settle))
+         (t/is (= 1 @hidden))
+         (t/is (= [job-id] @cancelled))
+         (t/is (empty? @downloads))
+         (t/is (= 1 (count @(:requests mocks)))))))))
+
+(t/deftest ^:async export-cancel-control (await (check-controls ::exports/export-files :cancel)))
+(t/deftest ^:async export-close-control (await (check-controls ::exports/export-files :close)))
+(t/deftest ^:async import-cancel-control (await (check-controls :import :cancel)))
+(t/deftest ^:async import-close-control (await (check-controls :import :close)))
+
+(defn- ^:async check-pre-render-escape
+  [type]
+  (let [create    (rx/subject)
+        watch     (rx/subject)
+        cancelled (atom [])
+        downloads (atom [])
+        boundary  (atom [])
+        job-id    (random-uuid)
+        export?   (= type ::exports/export-files)
+        props     (if export?
+                    #js {:files [{:id (random-uuid) :name "First"
+                                  :project-id (random-uuid) :is-shared false}]}
+                    #js {:project-id (random-uuid) :entries [(get-import-entry "first")]})
+        mocks     (get-mocks create watch cancelled downloads)
+        window*   (atom nil)
+        container* (atom nil)
+        label     (if export? "files-export-modal.cancel-export" "labels.cancel")
+        mocks     (assoc mocks :watch
+                         (fn [_ id]
+                           (swap! boundary conj [id (.-disabled (get-button @container* label))])
+                           (press-escape @window*)
+                           (rx/observe-on :async watch)))]
+    (await
+     (with-dialog
+       type props mocks
+       (^:async fn [container window hidden]
+         (reset! window* window)
+         (reset! container* container)
+         (when-not export? (await (start-import container)))
+         (await (async/wait-for #(and (= 1 (count @(:requests mocks)))
+                                      (some? (get-button container label))
+                                      (.-disabled (get-button container label)))
+                                "creation pending"))
+         (rx/push! create {:id job-id})
+         (await (async/wait-for #(= [job-id] @cancelled) "pre-render cancellation"))
+         (t/is (= [[job-id true]] @boundary))
+         (if export?
+           (do
+             (await (async/wait-for #(some? (get-button container "files-export-modal.done"))
+                                    "export terminal state"))
+             (t/is (zero? @hidden))
+             (.click (get-button container "files-export-modal.done")))
+           (t/is (= 1 @hidden)))
+         (rx/push! watch {:status "completed" :result {:resource-uri "late"}})
+         (await (async/settle))
+         (t/is (= 1 @hidden))
+         (t/is (= [job-id] @cancelled))
+         (t/is (empty? @downloads)))))))
+
+(t/deftest ^:async export-escape-before-render (await (check-pre-render-escape ::exports/export-files)))
+(t/deftest ^:async import-escape-before-render (await (check-pre-render-escape :import)))
+
+(t/deftest ^:async export-cancellation-preserves-completed-download
+  (let [create-a  (rx/subject)
+        create-b  (rx/subject)
+        watch-a   (rx/subject)
+        watch-b   (rx/subject)
+        job-a     (random-uuid)
+        job-b     (random-uuid)
+        requests  (atom [])
+        watches   (atom [])
+        cancelled (atom [])
+        downloads (atom [])
+        files     (mapv (fn [name] {:id (random-uuid) :name name
+                                    :project-id (random-uuid) :is-shared false})
+                        ["First" "Second" "Third"])
+        mocks     (assoc (get-mocks create-a watch-a cancelled downloads)
+                         :cmd (mock/stub
+                               (fn [command params]
+                                 (case command
+                                   :create-export-binfile-job
+                                   (do
+                                     (swap! requests conj (get-in params [:params :file-ids]))
+                                     (rx/observe-on :async
+                                                    (if (= 1 (count @requests)) create-a create-b)))
+                                   :cancel-job
+                                   (do (swap! cancelled conj (:id params)) (rx/of nil))
+                                   (throw (ex-info "Unexpected RPC" {:command command})))))
+                         :watch (fn [_ id]
+                                  (swap! watches conj id)
+                                  (rx/observe-on :async (if (= id job-a) watch-a watch-b))))]
+    (await
+     (with-dialog
+       ::exports/export-files #js {:files files} mocks
+       (^:async fn [container window hidden]
+         (await (async/wait-for #(= 1 (count @requests)) "first creation"))
+         (rx/push! create-a {:id job-a})
+         (rx/end! create-a)
+         (await (async/wait-for #(= [job-a] @watches) "first watch"))
+         (rx/push! watch-a {:status "completed" :result {:resource-uri "first-uri" :size 10}})
+         (rx/end! watch-a)
+         (await (async/wait-for #(= [["First" "first-uri"]] @downloads) "first download"))
+         (await (async/wait-for #(= 2 (count @requests)) "second creation"))
+         (rx/push! create-b {:id job-b})
+         (rx/end! create-b)
+         (await (async/wait-for #(= [job-a job-b] @watches) "second watch"))
+         (await (async/wait-for #(not (.-disabled (get-button container "files-export-modal.cancel-export")))
+                                "second creation settles"))
+         (press-escape window)
+         (await (async/wait-for #(some? (get-button container "files-export-modal.done"))
+                                "export cancelled"))
+         (t/is (= [job-b] @cancelled))
+         (t/is (zero? @hidden))
+         (t/is (.includes (.-textContent (get-export-row container "First"))
+                          "files-export-modal.status.exported"))
+         (t/is (.includes (.-textContent (get-export-row container "Second"))
+                          "jobs.export-cancelled"))
+         (t/is (.includes (.-textContent (get-export-row container "Third"))
+                          "jobs.export-cancelled"))
+         (rx/push! watch-b {:status "completed" :result {:resource-uri "late" :size 10}})
+         (rx/end! watch-b)
+         (await (async/settle))
+         (t/is (= (mapv (comp hash-set :id) (take 2 files)) @requests))
+         (t/is (= [["First" "first-uri"]] @downloads))
+         (.click (get-button container "files-export-modal.done"))
+         (await (async/settle))
+         (t/is (= 1 @hidden))
+         (t/is (= [job-b] @cancelled))
+         (t/is (= [["First" "first-uri"]] @downloads)))))))
+
 (t/deftest ^:async import-keeps-cancellation-blocked-while-another-package-uploads
   (let [upload-a (rx/subject)
         upload-b (rx/subject)
@@ -287,10 +475,13 @@
                                 "first job is tracked"))
          (t/is (.-disabled (get-button container "labels.cancel")))
          (t/is (.-disabled (.querySelector container "button[aria-labelledby]")))
+         (.click (get-button container "labels.cancel"))
+         (.click (.querySelector container "button[aria-labelledby]"))
          (press-escape window)
          (await (async/settle))
          (t/is (zero? @hidden))
          (t/is (empty? @cancelled))
+         (t/is (= #{id-a} @(:creates-started mocks)))
          (rx/push! upload-b {:session-id id-b})
          (await (async/wait-for #(contains? @(:creates-started mocks) id-b)
                                 "second creation starts"))
@@ -350,3 +541,51 @@
          (await (async/wait-for #(= [job-b] @cancelled)
                                 "known job receives cancellation"))
          (t/is (= 1 @hidden)))))))
+
+(defn- ^:async check-import-multiple-jobs-control
+  [control]
+  (let [upload-a  (rx/subject)
+        upload-b  (rx/subject)
+        create-a  (rx/subject)
+        create-b  (rx/subject)
+        watch     (rx/subject)
+        id-a      (random-uuid)
+        id-b      (random-uuid)
+        job-a     (random-uuid)
+        job-b     (random-uuid)
+        cancelled (atom [])
+        mocks     (get-import-package-mocks {"a" upload-a "b" upload-b}
+                                            {id-a create-a id-b create-b}
+                                            watch cancelled)]
+    (await
+     (with-dialog
+       :import #js {:project-id (random-uuid)
+                    :entries [(get-import-entry "a") (get-import-entry "b")]}
+       mocks
+       (^:async fn [container _ hidden]
+         (await (start-import container))
+         (await (async/wait-for #(= #{"a" "b"} @(:uploads-started mocks)) "uploads start"))
+         (rx/push! upload-a {:session-id id-a})
+         (rx/push! upload-b {:session-id id-b})
+         (await (async/wait-for #(= #{id-a id-b} @(:creates-started mocks)) "creations start"))
+         (rx/push! create-a {:id job-a})
+         (rx/push! create-b {:id job-b})
+         (await (async/wait-for #(and (= #{job-a job-b} @(:watches-started mocks))
+                                      (not (.-disabled (get-button container "labels.cancel"))))
+                                "jobs are cancellable"))
+         (.click (if (= control :cancel)
+                   (get-button container "labels.cancel")
+                   (.querySelector container "button[aria-labelledby]")))
+         (await (async/wait-for #(= 2 (count @cancelled)) "both jobs cancelled"))
+         (t/is (= #{job-a job-b} (set @cancelled)))
+         (t/is (= 1 @hidden))
+         (rx/push! watch {:status "completed" :result {}})
+         (await (async/settle))
+         (t/is (= 2 (count @cancelled)))
+         (t/is (= 1 @hidden)))))))
+
+(t/deftest ^:async import-cancel-control-cancels-all-jobs
+  (await (check-import-multiple-jobs-control :cancel)))
+
+(t/deftest ^:async import-close-control-cancels-all-jobs
+  (await (check-import-multiple-jobs-control :close)))
