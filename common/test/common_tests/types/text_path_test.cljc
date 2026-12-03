@@ -150,3 +150,11 @@
 (t/deftest schema-accepts-envelope-mode
   (t/is (valid-attrs? (assoc-in (text-on-arc) [:text-path :mode] :envelope)))
   (t/is (not (valid-attrs? (assoc-in (text-on-arc) [:text-path :mode] :bulge)))))
+
+(t/deftest attach-as-envelope-keeps-only-the-curve-and-mode
+  (let [shape (ctxp/attach (text-shape) arc-content :envelope)]
+    (t/is (ctxp/envelope? shape))
+    (t/is (= {:content (path/content arc-content) :mode :envelope}
+             (:text-path shape)))
+    (t/is (valid-attrs? shape))
+    (t/is (not (ctxp/envelope? (text-on-arc))))))

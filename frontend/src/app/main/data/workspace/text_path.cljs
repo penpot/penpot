@@ -61,24 +61,27 @@
     (wasm.api/shape-to-path (:id target))))
 
 (defn attach-text-to-path
-  "Lay the selected text on the curve of the other selected shape. The
-  shape is removed: its curve now lives in the text."
-  []
-  (ptk/reify ::attach-text-to-path
-    ptk/WatchEvent
-    (watch [it state _]
-      (let [page-id (:current-page-id state)
-            objects (dsh/lookup-page-objects state)
-            shapes  (->> (dsh/lookup-selected state) (map objects))]
-        (when-let [[text target] (get-attach-pair objects shapes)]
-          (let [curve   (get-curve target)
-                changes (-> (pcb/empty-changes it page-id)
-                            (pcb/with-objects objects)
-                            (pcb/update-shapes [(:id text)] #(ctxp/attach % curve))
-                            (pcb/remove-objects #{(:id target)}))]
-            (rx/concat
-             (with-fit [(:id text)] (dch/commit-changes changes))
-             (rx/of (dws/select-shapes (d/ordered-set (:id text)))))))))))
+  "Lay the selected text on the curve of the other selected shape, or with
+  `:envelope` fill that shape with it. The shape is removed: its outline
+  now lives in the text."
+  ([]
+   (attach-text-to-path :follow))
+  ([mode]
+   (ptk/reify ::attach-text-to-path
+     ptk/WatchEvent
+     (watch [it state _]
+       (let [page-id (:current-page-id state)
+             objects (dsh/lookup-page-objects state)
+             shapes  (->> (dsh/lookup-selected state) (map objects))]
+         (when-let [[text target] (get-attach-pair objects shapes)]
+           (let [curve   (get-curve target)
+                 changes (-> (pcb/empty-changes it page-id)
+                             (pcb/with-objects objects)
+                             (pcb/update-shapes [(:id text)] #(ctxp/attach % curve mode))
+                             (pcb/remove-objects #{(:id target)}))]
+             (rx/concat
+              (with-fit [(:id text)] (dch/commit-changes changes))
+              (rx/of (dws/select-shapes (d/ordered-set (:id text))))))))))))
 
 (defn generate-detach-changes
   "Changes that lay text `id` flat again and give its curve back as a
@@ -187,6 +190,41 @@
           (let [changes (-> (pcb/empty-changes it page-id)
                             (pcb/with-objects objects)
                             (pcb/update-shapes [id] #(ctxp/attach % (first-line-arc shape))))]
+            (rx/concat
+             (with-fit [id] (dch/commit-changes changes))
+             (rx/of (edit-text-path id)))))))))
+
+(defn- box-edges
+  "The top and the bottom edge of the box of text `shape`, both from left
+  to right, as one curve."
+  [{:keys [selrect transform] :as shape}]
+  (let [{:keys [x y width height]} selrect
+        right   (+ x width)
+        bottom  (+ y height)
+        content (path/content
+                 [{:command :move-to :params {:x x :y y}}
+                  {:command :line-to :params {:x right :y y}}
+                  {:command :move-to :params {:x x :y bottom}}
+                  {:command :line-to :params {:x right :y bottom}}])]
+    (if (or (nil? transform) (gmt/unit? transform))
+      content
+      (path/transform-content content (gmt/transform-in (gsh/shape->center shape) transform)))))
+
+(defn distort-text
+  "Stretch text `id` between the top and bottom edges of its box and open
+  them in the path editor: moving their ends distorts the text in
+  perspective."
+  [id]
+  (ptk/reify ::distort-text
+    ptk/WatchEvent
+    (watch [it state _]
+      (let [page-id (:current-page-id state)
+            objects (dsh/lookup-page-objects state)
+            shape   (get objects id)]
+        (when (can-put-on-line? objects shape)
+          (let [changes (-> (pcb/empty-changes it page-id)
+                            (pcb/with-objects objects)
+                            (pcb/update-shapes [id] #(ctxp/attach % (box-edges shape) :envelope)))]
             (rx/concat
              (with-fit [id] (dch/commit-changes changes))
              (rx/of (edit-text-path id)))))))))
