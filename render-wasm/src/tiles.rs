@@ -327,6 +327,11 @@ impl TileHashMap {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.grid.clear();
+        self.index.clear();
+    }
+
     pub fn is_empty_at(&self, tile: Tile) -> bool {
         if let Some(uuids) = self.grid.get(&tile) {
             return uuids.is_empty();

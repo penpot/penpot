@@ -925,70 +925,95 @@
               (aget buffer 3))
       true)))
 
+(defn- close-image-bitmap
+  "Releases a browser `ImageBitmap` when present. No-op for strings/data URLs."
+  [img]
+  (when (and (some? img)
+             (exists? (.-close img))
+             (fn? (.-close img)))
+    (try
+      (.close ^js img)
+      (catch :default _
+        nil))))
+
 (defn- store-image-texture
   "Creates a WebGL texture from a decoded image and passes the texture ID to
-   WASM. This avoids decoding the image twice (once in browser, once in WASM)."
+   WASM. This avoids decoding the image twice (once in browser, once in WASM).
+
+   Closes `img` when it is an `ImageBitmap`: keeping it after `texImage2D`
+   retains a full decoded copy in the JS heap across page switches."
   [shape-id image-id thumbnail? img]
-  (when-let [gl (webgl/get-webgl-context)]
-    (let [texture (webgl/create-webgl-texture-from-image gl img)
-          texture-id (get-texture-id-for-gl-object texture)
-          width  (.-width ^js img)
-          height (.-height ^js img)
-          ;; Header: 32 bytes (2 UUIDs) + 4 bytes (thumbnail)
-          ;;     + 4 bytes (texture ID) + 8 bytes (dimensions)
-          total-bytes 48
-          offset (mem/alloc->offset-32 total-bytes)
-          heap32 (mem/get-heap-u32)]
+  (try
+    (when-let [gl (webgl/get-webgl-context)]
+      (let [texture (webgl/create-webgl-texture-from-image gl img)
+            texture-id (get-texture-id-for-gl-object texture)
+            width  (.-width ^js img)
+            height (.-height ^js img)
+            ;; Header: 32 bytes (2 UUIDs) + 4 bytes (thumbnail)
+            ;;     + 4 bytes (texture ID) + 8 bytes (dimensions)
+            total-bytes 48
+            offset (mem/alloc->offset-32 total-bytes)
+            heap32 (mem/get-heap-u32)]
 
-      ;; 1. Set shape id (offset + 0 to offset + 3)
-      (mem.h32/write-uuid offset heap32 shape-id)
+        ;; 1. Set shape id (offset + 0 to offset + 3)
+        (mem.h32/write-uuid offset heap32 shape-id)
 
-      ;; 2. Set image id (offset + 4 to offset + 7)
-      (mem.h32/write-uuid (+ offset 4) heap32 image-id)
+        ;; 2. Set image id (offset + 4 to offset + 7)
+        (mem.h32/write-uuid (+ offset 4) heap32 image-id)
 
-      ;; 3. Set thumbnail flag as u32 (offset + 8)
-      (aset heap32 (+ offset 8) (if thumbnail? 1 0))
+        ;; 3. Set thumbnail flag as u32 (offset + 8)
+        (aset heap32 (+ offset 8) (if thumbnail? 1 0))
 
-      ;; 4. Set texture ID (offset + 9)
-      (aset heap32 (+ offset 9) texture-id)
+        ;; 4. Set texture ID (offset + 9)
+        (aset heap32 (+ offset 9) texture-id)
 
-      ;; 5. Set width (offset + 10)
-      (aset heap32 (+ offset 10) width)
+        ;; 5. Set width (offset + 10)
+        (aset heap32 (+ offset 10) width)
 
-      ;; 6. Set height (offset + 11)
-      (aset heap32 (+ offset 11) height)
+        ;; 6. Set height (offset + 11)
+        (aset heap32 (+ offset 11) height)
 
-      (h/call wasm/internal-module "_store_image_from_texture")
-      true)))
+        (h/call wasm/internal-module "_store_image_from_texture")
+        true))
+    (finally
+      (close-image-bitmap img))))
 
 (defn- fetch-image
   "Loads an image and hands it to WASM. Raster images are decoded by the
    browser and shared as a WebGL texture; SVG images are sent as raw bytes
    so Skia rasterizes them."
   [shape-id image-id thumbnail?]
-  (let [url (cf/resolve-file-media {:id image-id} thumbnail?)]
+  (let [url (cf/resolve-file-media {:id image-id} thumbnail?)
+        generation @load-generation]
     (store-image-url! image-id url)
     {:key url
      :thumbnail? thumbnail?
      :callback
      (fn []
-       (->> (rx/from (-> (js/fetch url)
-                         (p/then (fn [^js response] (.blob response)))))
-            (rx/mapcat
-             (fn [^js blob]
-               (rx/from
-                (if (svg-blob? blob)
-                  (store-svg-image shape-id image-id thumbnail? blob)
-                  (p/then (js/createImageBitmap blob)
-                          (partial store-image-texture shape-id image-id thumbnail?))))))
-            (rx/catch
-             (fn [cause]
-               (log/error :hint "Could not fetch image"
-                          :image-id image-id
-                          :thumbnail? thumbnail?
-                          :url url
-                          :cause cause)
-               (rx/empty)))))}))
+       (if (not= generation @load-generation)
+         (rx/empty)
+         (->> (rx/from (-> (js/fetch url)
+                           (p/then (fn [^js response] (.blob response)))))
+              (rx/mapcat
+               (fn [^js blob]
+                 (if (not= generation @load-generation)
+                   (rx/empty)
+                   (rx/from
+                    (if (svg-blob? blob)
+                      (store-svg-image shape-id image-id thumbnail? blob)
+                      (p/then (js/createImageBitmap blob)
+                              (fn [bitmap]
+                                (if (= generation @load-generation)
+                                  (store-image-texture shape-id image-id thumbnail? bitmap)
+                                  (close-image-bitmap bitmap)))))))))
+              (rx/catch
+               (fn [cause]
+                 (log/error :hint "Could not fetch image"
+                            :image-id image-id
+                            :thumbnail? thumbnail?
+                            :url url
+                            :cause cause)
+                 (rx/empty))))))}))
 
 (defn- get-fill-images
   [leaf]
@@ -2218,6 +2243,12 @@
     (let [rgba (when background (sr-clr/hex->u32argb background background-opacity))
           total-shapes (count (vals base-objects))]
 
+      ;; Cancel in-flight set-objects / image uploads from the previous page.
+      ;; Without this, page switches that keep WebGL alive keep stacking loads.
+      (swap! load-generation inc)
+      ;; Drop previous page GPU image textures and tile caches; keep the
+      ;; context (unlike `clear-canvas` / `_clean_up`).
+      (h/call wasm/internal-module "_reset_page_resources")
       ;; Stop Partial/ViewportReady follow-ups before we clear the shapes pool.
       (stop-progressive-render!)
       (when rgba (h/call wasm/internal-module "_set_canvas_background" rgba))

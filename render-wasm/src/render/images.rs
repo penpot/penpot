@@ -272,6 +272,14 @@ impl ImageStore {
         );
     }
 
+    /// Drops every stored image and source URL. Used when the WebGL context
+    /// survives a page switch but the previous page's textures must not.
+    pub fn clear(&mut self) {
+        self.images.clear();
+        self.source_urls.clear();
+        self.total_bytes = 0;
+    }
+
     /// Evicts least-recently-used images until the store retains at most
     /// `max_bytes`. Meant to be called by the headless exporter *between*
     /// requests, so an image can never disappear under a running render;
@@ -299,6 +307,7 @@ impl ImageStore {
             }
             if let Some(entry) = self.images.remove(&key) {
                 self.total_bytes -= entry.bytes;
+                self.source_urls.remove(&key.0);
                 evicted += 1;
             }
         }
@@ -495,5 +504,29 @@ impl ImageStore {
 
     pub(crate) fn source_url(&self, id: &Uuid) -> Option<&str> {
         self.source_urls.get(id).map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_drops_images_and_source_urls() {
+        let mut store = ImageStore::new_without_gpu();
+        let id = Uuid::new_v4();
+        store
+            .add(id, false, &[0x89, 0x50, 0x4e, 0x47])
+            .expect("store raw bytes");
+        store.set_source_url(id, "https://example.test/img.png".into());
+
+        assert!(store.contains(&id, false));
+        assert!(store.source_url(&id).is_some());
+
+        store.clear();
+
+        assert!(!store.contains(&id, false));
+        assert!(store.source_url(&id).is_none());
+        assert_eq!(store.evict_to_budget(0), 0);
     }
 }

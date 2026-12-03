@@ -85,9 +85,21 @@ impl ShapesPoolImpl {
         performance::begin_measure!("shapes_pool_initialize");
         self.counter = 0;
         self.uuid_to_idx = HashMap::with_capacity(capacity);
+        // Page switches reuse the pool without `_clean_up`. Drop modifier /
+        // structure maps and heavy shape payloads from the previous page so
+        // unused slots cannot retain text layouts, fills or path data.
+        self.modified_shape_cache.clear();
+        self.modifiers.clear();
+        self.modifier_uuids.clear();
+        self.structure.clear();
+        self.scale_content.clear();
+        for shape in self.shapes.iter_mut() {
+            *shape = Shape::new(Uuid::nil());
+        }
 
         let additional = capacity as i32 - self.shapes.len() as i32;
         if additional <= 0 {
+            performance::end_measure!("shapes_pool_initialize");
             return;
         }
 
@@ -617,6 +629,23 @@ mod tests {
 
         pool.get_mut(&id).expect("shape").set_opacity(0.5);
         assert_eq!(pool.get(&id).expect("shape").opacity, 0.5);
+    }
+
+    #[test]
+    fn initialize_drops_previous_page_payloads() {
+        let mut pool = ShapesPool::new();
+        pool.initialize(2);
+        let id = Uuid::new_v4();
+        pool.add_shape(id).set_opacity(0.25);
+        pool.set_modifiers(HashMap::from([(id, skia::Matrix::translate((4.0, 0.0)))]));
+
+        pool.initialize(1);
+
+        assert!(pool.get(&id).is_none());
+        assert!(pool.get_modifier(&id).is_none());
+        // Reused slots start empty: a new shape must not inherit the old opacity.
+        let next = Uuid::new_v4();
+        assert_eq!(pool.add_shape(next).opacity, 1.0);
     }
 
     fn pool_with_parent_and_child() -> (ShapesPool, Uuid, Uuid) {

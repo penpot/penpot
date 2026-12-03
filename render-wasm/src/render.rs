@@ -1147,6 +1147,15 @@ impl RenderState {
         }
     }
 
+    /// Drop tile indexes and atlas textures while keeping the WebGL context.
+    /// Used on page switches that reuse the canvas instead of `_clean_up`.
+    pub fn reset_page_caches(&mut self) {
+        self.tiles.clear();
+        self.pending_tiles = PendingTiles::new();
+        self.surfaces.clear_tile_atlas();
+        self.surfaces.invalidate_tile_cache();
+    }
+
     /// NOTE:
     /// This is currently not being used, but it's set there for testing purposes on
     /// upcoming tasks

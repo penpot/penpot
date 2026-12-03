@@ -412,6 +412,19 @@ pub extern "C" fn init_shapes_pool(capacity: usize) -> Result<()> {
     Ok(())
 }
 
+/// Releases page-scoped render resources without destroying the WebGL context.
+/// Clears image textures, tile indexes and atlas caches so page switches that
+/// keep the canvas alive cannot accumulate the previous page's GPU/JS payload.
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn reset_page_resources() -> Result<()> {
+    get_resources().images.clear();
+    if has_render_state() {
+        get_render_state().reset_page_caches();
+    }
+    Ok(())
+}
+
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn use_shape(a: u32, b: u32, c: u32, d: u32) -> Result<()> {
