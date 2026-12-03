@@ -44,6 +44,13 @@
     (gpt/lerp (nth points 0) (nth points 1) (block-anchor content))
     (nth points 0)))
 
+(defn writing-mode-switch-origin
+  "Point that stays put when a text switches writing mode: its top-left
+  corner, whatever its alignment, so switching there and back lands where
+  it started."
+  [{:keys [points]}]
+  (nth points 0))
+
 (defn live-rect
   "Bounds of live editor content, before its geometry is committed."
   [selrect grow-type content dimension]

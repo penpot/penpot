@@ -1357,13 +1357,14 @@
                                   :update-name? true))))))))
               ;; Resize (with delay for font-id changes). Only auto-height and
               ;; auto-width shapes have geometry to recompute.
-              (let [auto-ids (into [] (remove #(= :fixed (:grow-type (get objects %)))) text-ids)]
+              (let [auto-ids    (into [] (remove #(= :fixed (:grow-type (get objects %)))) text-ids)
+                    resize-opts (when (contains? attrs :writing-mode) {:writing-mode-switch true})]
                 (if (contains? attrs :font-id)
                   ;; The geometry depends on the font, so wait until wasm has it.
                   (await-font-resize stream auto-ids)
                   ;; No font change: measurable right away.
                   (->> (rx/from auto-ids)
-                       (rx/map dwwt/resize-wasm-text)))))
+                       (rx/map #(dwwt/resize-wasm-text % resize-opts))))))
 
              ;; The legacy renderer re-measures these in the DOM on its own,
              ;; but font loading starts before that render commits.

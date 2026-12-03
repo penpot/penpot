@@ -75,30 +75,40 @@
                 (keep-layout-fill-size objects shape))))))
 
 (defn text-resize-modifiers
-  "Modifiers that resize `shape` with `content` to `new-size`, keeping the
-  point `text.geom/resize-origin` sets."
-  [{:keys [selrect] :as shape} content new-size]
-  (let [width-scale  (/ (:width new-size) (:width selrect))
-        height-scale (/ (:height new-size) (:height selrect))
-        resize-v     (gpt/point width-scale height-scale)
-        origin       (text.geom/resize-origin (assoc shape :content content))]
-    (ctm/resize-modifiers
-     resize-v
-     origin
-     (:transform shape (gmt/matrix))
-     (:transform-inverse shape (gmt/matrix)))))
+  "Modifiers that resize `shape` with `content` to `new-size`, keeping
+  `origin`: by default the point `text.geom/resize-origin` sets."
+  ([shape content new-size]
+   (text-resize-modifiers shape content new-size nil))
+
+  ([{:keys [selrect] :as shape} content new-size origin]
+   (let [width-scale  (/ (:width new-size) (:width selrect))
+         height-scale (/ (:height new-size) (:height selrect))
+         resize-v     (gpt/point width-scale height-scale)
+         origin       (or origin (text.geom/resize-origin (assoc shape :content content)))]
+     (ctm/resize-modifiers
+      resize-v
+      origin
+      (:transform shape (gmt/matrix))
+      (:transform-inverse shape (gmt/matrix))))))
 
 (defn resize-wasm-text-modifiers
+  "Modifiers that resize `shape` to its measured `content`, keeping `origin`
+  (see `text-resize-modifiers`)."
   ([objects shape]
-   (resize-wasm-text-modifiers objects shape (:content shape)))
+   (resize-wasm-text-modifiers objects shape (:content shape) nil))
 
-  ([objects {:keys [id] :as shape} content]
+  ([objects shape content]
+   (resize-wasm-text-modifiers objects shape content nil))
+
+  ([objects {:keys [id] :as shape} content origin]
    (when-let [new-size (get-wasm-text-new-size objects shape content)]
-     {id {:modifiers (text-resize-modifiers shape content new-size)}})))
+     {id {:modifiers (text-resize-modifiers shape content new-size origin)}})))
 
 (defn resize-wasm-text
   "Resize a single text shape (auto-width/auto-height) by id.
   No-op if the id is not a text shape or is :fixed.
+  With `:writing-mode-switch` in `opts`, the size changes because the
+  writing mode switched, and the text keeps its top-left corner. The other
   `opts` are forwarded to `apply-wasm-modifiers`, so a caller whose undo
   transaction is already closed when the resize lands can still get the
   geometry into the right undo entry."
@@ -111,12 +121,16 @@
        (let [objects (dsh/lookup-page-objects state)
              shape   (get objects id)
              ;; Auto-grow size is derived from content; never mark geometry overrides.
-             apply-opts (assoc (or opts {}) :ignore-touched true)
+             apply-opts (-> opts (dissoc :writing-mode-switch) (assoc :ignore-touched true))
              resize-stream
              (if (and (some? shape)
                       (cfh/text-shape? shape)
                       (not= :fixed (:grow-type shape)))
-               (rx/of (dwm/apply-wasm-modifiers (resize-wasm-text-modifiers objects shape) apply-opts))
+               (let [origin (when (:writing-mode-switch opts)
+                              (text.geom/writing-mode-switch-origin shape))]
+                 (rx/of (dwm/apply-wasm-modifiers
+                         (resize-wasm-text-modifiers objects shape (:content shape) origin)
+                         apply-opts)))
                (rx/empty))]
          (wrf/with-pending :text-resize [id] resize-stream))))))
 

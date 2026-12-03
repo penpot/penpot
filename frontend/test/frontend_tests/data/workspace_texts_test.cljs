@@ -160,6 +160,30 @@
                                     content {:width 100 :height 360}))
             align))))
 
+(t/deftest switching-writing-mode-keeps-the-top-left-corner
+  (with-redefs [cts/wasm-enabled? true]
+    (doseq [align ["top" "center" "bottom"]]
+      (let [switch   (fn [shape writing-mode new-size]
+                       (let [shape (assoc shape :content
+                                          (assoc (writing-mode-content writing-mode)
+                                                 :vertical-align align))]
+                         (with-redefs [dwwt/get-wasm-text-new-size
+                                       (fn ([_ _] new-size) ([_ _ _] new-size))]
+                           (let [origin    (text.geom/writing-mode-switch-origin shape)
+                                 modifiers (dwwt/resize-wasm-text-modifiers
+                                            {} shape (:content shape) origin)]
+                             (gsh/transform-shape shape (get-in modifiers [(:id shape) :modifiers]))))))
+            start   (cts/setup-shape
+                     {:type :text :x 140 :y 120 :width 448 :height 77
+                      :grow-type :auto-width
+                      :content (writing-mode-content "horizontal-tb")})
+            vertical (switch start "vertical-rl" {:width 77 :height 448})
+            back     (switch vertical "horizontal-tb" {:width 448 :height 77})
+            ;; Scaling there and back leaves float noise in the size.
+            box      (fn [shape] (mapv js/Math.round ((juxt :x :y :width :height) shape)))]
+        (t/is (= [140 120 77 448] (box vertical)) align)
+        (t/is (= [140 120 448 77] (box back)) align)))))
+
 (t/deftest vertical-grow-type-resize-axes-are-remapped
   (t/is (= :auto-height
            (dwm/next-grow-type :auto-width (gpt/point 1 2) true)))
