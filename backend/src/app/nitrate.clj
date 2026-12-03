@@ -494,6 +494,36 @@
                       schema:nitrate-sso
                       params))
 
+(defn- get-export-sso-by-team-api
+  [cfg {:keys [team-id ::rpc/profile-id]}]
+  (let [uri        (generate-nitrate-uri "api/teams/" (str team-id "/") "sso")
+        shared-key (-> cfg ::setup/shared-keys :admin-console)
+        response   (try
+                     ((request-builder cfg :get uri shared-key profile-id nil))
+                     (catch Exception _
+                       (ex/raise :type :nitrate-unavailable
+                                 :hint "nitrate SSO request failed")))
+        status     (:status response)]
+    (case status
+      404 {:status 404}
+      200 (let [sso (try
+                      (let [raw (json/decode (:body response)
+                                             :key-fn json/read-kebab-key
+                                             :extra-data-fn
+                                             (fn [value reader]
+                                               (if (re-matches #"[ \t\r\n]*" (slurp reader))
+                                                 value
+                                                 (throw (ex-info "extra JSON data" {})))))]
+                        (when-not (boolean? (:active raw))
+                          (throw (ex-info "invalid active" {})))
+                        ((sm/coercer schema:nitrate-sso :type :validation) raw))
+                      (catch Exception _
+                        (ex/raise :type :nitrate-unavailable
+                                  :hint "invalid nitrate SSO response")))]
+            {:status 200 :sso (select-keys sso [:active :issuer :organization-id])})
+      (ex/raise :type :nitrate-unavailable
+                :hint "unexpected nitrate SSO response"))))
+
 (defn- get-organization-members-api
   [cfg {:keys [organization-id] :as params}]
   (request-to-nitrate cfg :get
@@ -565,6 +595,7 @@
      :remove-profile-from-organization    (partial remove-profile-from-organization-api cfg)
      :get-organization-permissions        (partial get-organization-permissions-api cfg)
      :get-organization-sso-by-team        (partial get-organization-sso-by-team-api cfg)
+     :get-export-sso-by-team              (partial get-export-sso-by-team-api cfg)
      :get-organization-sso                (partial get-organization-sso-api cfg)
      :delete-team                         (partial delete-team-api cfg)
      :remove-team-from-organization       (partial remove-team-from-organization-api cfg)
@@ -621,15 +652,9 @@
               (some? profile-id))
      (= profile-id (get-team-organization-owner-id cfg team-id)))))
 
-(defn sso-session-authorized?
-  "Fetches the organization-SSO config for the given organization or team and checks
-  whether the HTTP request has a valid session entry for it. Returns a map
-  with :authorized and :sso keys."
-  [cfg organization-id team-id request]
-  (let [session (session/get-session request)
-        sso     (if organization-id
-                  (call cfg :get-organization-sso {:organization-id organization-id})
-                  (call cfg :get-organization-sso-by-team {:team-id team-id}))]
+(defn- check-sso-session
+  [sso request]
+  (let [session (session/get-session request)]
     (if-not (:active sso)
       {:authorized true :sso sso}
       (if-not (str/blank? (:issuer sso))
@@ -642,6 +667,26 @@
                                    (ct/is-after? exp now))]
           {:authorized authorized :sso sso})
         {:authorized false :sso sso}))))
+
+(defn sso-session-authorized?
+  "Checks the request session against the legacy Nitrate SSO lookup."
+  [cfg organization-id team-id request]
+  (let [sso (if organization-id
+              (call cfg :get-organization-sso {:organization-id organization-id})
+              (call cfg :get-organization-sso-by-team {:team-id team-id}))]
+    (check-sso-session sso request)))
+
+(defn export-sso-session-authorized?
+  "Checks the original request against the strict export SSO lookup."
+  [cfg team-id request]
+  (if-not (contains? cf/flags :admin-console)
+    (check-sso-session nil request)
+    (let [result (call cfg :get-export-sso-by-team {:team-id team-id})]
+      (case (:status result)
+        404 (check-sso-session nil request)
+        200 (check-sso-session (:sso result) request)
+        (ex/raise :type :nitrate-unavailable
+                  :hint "invalid nitrate SSO response")))))
 
 (defn add-nitrate-licence-to-profile
   "Enriches a profile map with subscription information from Nitrate.

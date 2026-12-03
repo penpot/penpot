@@ -20,6 +20,7 @@
    [app.email :as email]
    [app.http :as-alias http]
    [app.http.access-token :as-alias actoken]
+   [app.http.session :as-alias session]
    [app.jobs :as jobs]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
@@ -272,15 +273,19 @@
         session-id          (get-external-session-id request)
         key-id              (::http/auth-key-id request)
         token-id            (::actoken/id request)
-        token-type          (::actoken/type request)]
-    {:external-session-id session-id
-     :initiator (or (d/name key-id) "app")
-     :access-token-id (some-> token-id str)
-     :access-token-type (some-> token-type str)
-     :client-event-origin client-event-origin
-     :client-user-agent client-user-agent
-     :client-version client-version
-     :version (:full cf/version)}))
+        token-type          (::actoken/type request)
+        service             (::session/service request)]
+    (cond-> {:external-session-id session-id
+             :initiator (or (d/name key-id) "app")
+             :access-token-id (some-> token-id str)
+             :access-token-type (some-> token-type str)
+             :client-event-origin client-event-origin
+             :client-user-agent client-user-agent
+             :client-version client-version
+             :version (:full cf/version)}
+      (= :exporter (:type service))
+      (-> (dissoc :external-session-id :client-event-origin :client-user-agent :client-version)
+          (assoc :initiator "exporter" :job-id (:job-id service))))))
 
 (defn- append-audit-entry
   [cfg params]
@@ -579,13 +584,16 @@
   [cfg mdata params result]
   (let [resultm      (meta result)
         request      (-> params meta ::http/request)
+        service      (::session/service request)
         ;; SECURITY: the event belongs to whoever made the request. The only
         ;; sanctioned override is the `::audit/profile-id` metadata, set
         ;; explicitly by the command. Never derive it from the response:
         ;; results can carry a `:profile-id` that belongs to somebody else
         ;; (the owner of an error report, the inviter of an invitation, ...)
         ;; and that silently misattributes the action.
-        profile-id   (or (coerce-profile-id (::profile-id resultm))
+        profile-id   (or (when (= :exporter (:type service))
+                           (:profile-id service))
+                         (coerce-profile-id (::profile-id resultm))
                          (::rpc/profile-id params)
                          uuid/zero)
 
@@ -598,7 +606,12 @@
 
         props        (-> (or (::replace-props resultm)
                              (merge params (::props resultm)))
-                         (clean-props))
+                         (clean-props)
+                         (cond-> (= :exporter (:type service))
+                           (select-keys (case (::sv/name mdata)
+                                          "get-page" [:file-id :page-id :object-id]
+                                          "get-font-variants" [:file-id]
+                                          []))))
 
         ;; Resolve the team locally when the event carries a project or file
         ;; id, so the consumers do not need to join production tables.
@@ -608,6 +621,8 @@
         context      (-> (::context resultm)
                          (merge (prepare-context-from-request request))
                          (assoc :request-id (::rpc/request-id params))
+                         (cond-> (= :exporter (:type service))
+                           (select-keys [:initiator :job-id :version :request-id]))
                          (d/without-nils))
 
         ip-addr      (inet/parse-request request)]

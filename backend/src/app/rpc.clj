@@ -102,8 +102,9 @@
             session-id   (yreq/get-header request "x-session-id")
 
             key-id       (get request ::http/auth-key-id)
-            session-pid  (::session/profile-id request)
-            token-pid    (::actoken/profile-id request)
+            service      (::session/service request)
+            session-pid  (when-not service (::session/profile-id request))
+            token-pid    (when-not service (::actoken/profile-id request))
             profile-id   (or session-pid
                              token-pid
                              (if key-id uuid/zero nil))
@@ -169,18 +170,27 @@
                       :labels labels)))))))
 
 (defn- wrap-authentication
-  [_ f mdata]
+  [cfg f mdata]
   (let [required-auth?      (::auth mdata true)
         required-auth-type  (::auth-type mdata)
         required-token-type (::token-type mdata)
         required-perms      (into #{} (::perms mdata))]
     (fn [cfg params]
-      (let [profile-id  (::profile-id params)
+      (let [service     (-> params meta ::http/request ::session/service)
+            exporter?   (and (= :exporter (:type service))
+                             (not= "management" (::module cfg))
+                             (contains? #{"get-page" "get-font-variants"} (::sv/name mdata)))
+            profile-id  (::profile-id params)
             auth-type   (::auth-type params)
             token-type  (::token-type params)
             token-perms (set (::token-perms params #{}))]
         (cond
-          (and required-auth? (not (uuid? profile-id)))
+          (and service (not exporter?))
+          (ex/raise :type :authorization
+                    :code :service-access-denied
+                    :hint "service access denied")
+
+          (and required-auth? (not exporter?) (not (uuid? profile-id)))
           (ex/raise :type :authentication
                     :code :authentication-required
                     :hint "authentication required for this endpoint")
@@ -322,7 +332,8 @@
                                 (when (= id-type :project) id))
             file-id         (or (uuid/coerce (:file-id params))
                                 (when (= id-type :file) id))]
-        (if (and profile-id
+        (if (and (not (-> params meta ::http/request ::session/service))
+                 profile-id
                  (or organization-id team-id project-id file-id))
           (let [cache-ref  (or organization-id team-id project-id file-id)
 
@@ -377,14 +388,19 @@
   "Authorizes a shared-key caller against the method's `::allowed-shared-keys`.
 
   A management method declares the shared-key ids allowed to call it with
-  `::allowed-shared-keys`. When the metadata is absent any configured shared key is
-  accepted, preserving the previous behavior. When it is present and empty no
-  key is accepted."
+  `::allowed-shared-keys`: a set of ids, or a predicate over the calling
+  key id (e.g. the exporter family with per-tenant ids). When the metadata
+  is absent any configured shared key is accepted, preserving the previous
+  behavior. When it is present and empty no key is accepted."
   [_ f mdata]
   (if (contains? mdata ::allowed-shared-keys)
-    (let [allowed-keys (::allowed-shared-keys mdata)]
+    (let [allowed (::allowed-shared-keys mdata)]
       (fn [cfg params]
-        (if (contains? allowed-keys (::auth-key-id params))
+        (if (if (set? allowed)
+              (contains? allowed (::auth-key-id params))
+              ;; A predicate (e.g. the exporter family with per-tenant
+              ;; ids): the set form stays for every other method.
+              (allowed (::auth-key-id params)))
           (f cfg params)
           (do
             (l/wrn :hint "shared key is not allowed for this method"

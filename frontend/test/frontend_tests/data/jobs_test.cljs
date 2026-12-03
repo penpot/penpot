@@ -126,6 +126,121 @@
                       :error {:type :internal :code :boom :hint "boom"}}]
                     @seen))))))))
 
+(t/deftest ^:async aborted-end-event-waits-for-the-terminal-row
+  (let [ws-stream (rx/subject)
+        terminal  (rx/subject)
+        calls     (atom [])
+        seen      (atom [])
+        completed (atom false)
+        error     {:type :internal :code :orphan :hint "job execution lease expired"}]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [cmd params]
+                   (swap! calls conj [cmd params])
+                   (if (= 1 (count @calls))
+                     (rx/of (job "running"))
+                     terminal)))
+        ws/get-rcv-stream (mock/stub (fn [_] ws-stream))}
+       (let [done (hva/observe (dj/watch-job nil job-id)
+                               :on-next #(swap! seen conj %)
+                               :on-complete #(reset! completed true))]
+         (await (hva/wait-for #(= 1 (count @calls)) "the initial get-job"))
+         (rx/push! ws-stream (message (event :end {:outcome "aborted"})))
+         (await (hva/wait-for #(= 2 (count @calls)) "the terminal get-job starts"))
+         (await (hva/settle))
+         (t/is (= [[:get-job {:id job-id}] [:get-job {:id job-id}]] @calls))
+         (t/is (empty? @seen) "the event itself is not the terminal row")
+         (t/is (false? @completed) "the subscription waits for get-job")
+         (rx/push! terminal (job "failed" :error error))
+         (await done)
+         (t/is @completed)
+         (t/is (= [{:status "failed" :error error}] @seen)))))))
+
+(t/deftest ^:async aborted-job-is-read-on-subscription
+  (let [ws-stream (rx/subject)
+        terminal  (rx/subject)
+        calls     (atom [])
+        seen      (atom [])
+        error     {:type :internal :code :lost :hint "job was not claimed after being scheduled"}]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             terminal))
+        ws/get-rcv-stream (mock/stub (fn [_] ws-stream))}
+       (let [done (hva/observe (dj/watch-job nil job-id)
+                               :on-next #(swap! seen conj %))]
+         (await (hva/wait-for #(= 1 (count @calls)) "the initial get-job"))
+         (rx/push! terminal (job "failed" :error error))
+         (await done)
+         (t/is (= [[:get-job {:id job-id}]] @calls))
+         (t/is (= [{:status "failed" :error error}] @seen)))))))
+
+(t/deftest ^:async reconnect-waits-for-the-aborted-terminal-row
+  (let [ws-stream (rx/subject)
+        terminal  (rx/subject)
+        calls     (atom [])
+        seen      (atom [])
+        completed (atom false)
+        error     {:type :internal :code :orphan :hint "job execution lease expired"}]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [cmd params]
+                   (swap! calls conj [cmd params])
+                   (if (= 1 (count @calls))
+                     (rx/of (job "running"))
+                     terminal)))
+        ws/get-rcv-stream (mock/stub (fn [_] ws-stream))}
+       (let [done (hva/observe (dj/watch-job nil job-id)
+                               :on-next #(swap! seen conj %)
+                               :on-complete #(reset! completed true))]
+         (await (hva/wait-for #(= 1 (count @calls)) "the initial get-job"))
+         (rx/push! ws-stream {:type :opened})
+         (await (hva/wait-for #(= 2 (count @calls)) "the reconnect get-job starts"))
+         (await (hva/settle))
+         (t/is (= [[:get-job {:id job-id}] [:get-job {:id job-id}]] @calls))
+         (t/is (empty? @seen))
+         (t/is (false? @completed))
+         (rx/push! terminal (job "failed" :error error))
+         (await done)
+         (t/is @completed)
+         (t/is (= [{:status "failed" :error error}] @seen)))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; TERMINAL OUTCOMES AS VALUES
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(t/deftest outcome-result-returns-the-artifact-on-completed
+  (t/is (= {:resource-uri "uri"}
+           (dj/outcome-result {:status "completed"
+                               :result {:resource-uri "uri"}}))))
+
+(t/deftest outcome-result-throws-on-failed-instead-of-hanging
+  (try
+    (dj/outcome-result {:status "failed"
+                        :error {:type :internal :code :boom :hint "boom"}})
+    (t/is false "a failed outcome must throw, never resolve empty")
+    (catch :default cause
+      (t/is (= :boom (:code (ex-data cause)))))))
+
+(t/deftest outcome-result-throws-a-generic-error-on-failed-without-error
+  ;; A cancelled export arrives as "failed" with no error (shared
+  ;; user-status); one-shot readers still settle, with a generic error.
+  (try
+    (dj/outcome-result {:status "failed"})
+    (t/is false "a failed outcome without error must still throw")
+    (catch :default cause
+      (t/is (= :export-failed (:code (ex-data cause)))))))
+
+(t/deftest outcome-result-throws-on-cancelled
+  (try
+    (dj/outcome-result {:status "cancelled"})
+    (t/is false "a cancelled outcome must throw, never resolve empty")
+    (catch :default cause
+      (t/is (= :export-failed (:code (ex-data cause)))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; THE COMMANDS THAT FEED IT
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -152,9 +267,10 @@
                                       {:file-ids #{job-id} :export-type :detach-libraries})))
        (await (hva/->promise (rp/cmd! :create-import-binfile-job {:project-id (str job-id)})))
        (await (hva/->promise (rp/cmd! :get-job {:id (str job-id)})))
-       (await (hva/->promise (rp/cmd! :create-export-job {})))
+       (await (hva/->promise (rp/cmd! :create-export-assets-job
+                                      {:params {:exports []}})))
 
-       (let [[export import read exporter] @requests]
+       (let [[export import read assets] @requests]
          (t/testing "the binfile export asks the backend, not the exporter service"
            (t/is (= :post (:method export)))
            (t/is (str/ends-with? (:path (:uri export))
@@ -171,6 +287,7 @@
                                  "/api/main/methods/get-job"))
            (t/is (= (str job-id) (:id (:query read)))))
 
-         (t/testing "and the exporter keeps its own name"
-           (t/is (= :post (:method exporter)))
-           (t/is (str/ends-with? (:path (:uri exporter)) "/api/export/jobs"))))))))
+         (t/testing "and the assets export joins the same door"
+           (t/is (= :post (:method assets)))
+           (t/is (str/ends-with? (:path (:uri assets))
+                                 "/api/main/methods/create-export-assets-job"))))))))

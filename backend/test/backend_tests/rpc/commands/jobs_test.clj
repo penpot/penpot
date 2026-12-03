@@ -16,10 +16,14 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
+   [app.http :as http]
+   [app.http.session :as session]
    [app.jobs :as jobs]
    [app.jobs.storage :as js]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as webhooks]
+   [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.jobs :as cmd-jobs]
@@ -28,14 +32,17 @@
    [app.rpc.quotes :as-alias quotes]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.java.io :as jio]
    [clojure.test :as t]
    [cuerdas.core :as str]
    [datoteka.fs :as fs]
    [datoteka.io :as io]
-   [mockery.core :refer [with-mocks]])
+   [mockery.core :refer [with-mocks]]
+   [yetti.response :as yres])
   (:import
+   java.io.ByteArrayOutputStream
    java.util.zip.ZipEntry
    java.util.zip.ZipFile
    java.util.zip.ZipOutputStream))
@@ -248,6 +255,693 @@
     (t/is (nil? (:team-id props)))
     (t/is (= #{:job-id :files :export-type} (set (keys props))))
     (t/is (not (contains? (:result out) :team-id)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; ASSETS EXPORT
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn- export-item
+  [file-id & {:keys [page-id object-id type name scale suffix share-id]}]
+  (let [file    (when (th/db-get :file {:id file-id})
+                  (bfc/get-file th/*system* file-id :read-only? true))
+        page-id (or page-id (first (get-in file [:data :pages])) (uuid/next))
+        page    (fdata/with-pointers th/*system*
+                  (let [page (get-in file [:data :pages-index page-id])]
+                    (if (pmap/pointer-map? page) @page page)))]
+    (cond-> {:file-id   file-id
+             :page-id   page-id
+             :object-id (or object-id (first (keys (:objects page))) (uuid/next))
+             :type      (or type :png)
+             :name      (or name "shape")
+             :suffix    (or suffix "")
+             :scale     (or scale 1)}
+      share-id (assoc :share-id share-id))))
+
+(defn- create-export-assets-job
+  [profile-id exports & {:as extra}]
+  (th/command! (merge {::th/type       :create-export-assets-job
+                       ::rpc/profile-id profile-id
+                       :params         {:exports exports}}
+                      extra)))
+
+(defn- with-active-export-sso
+  [f]
+  (let [org-id  (uuid/next)
+        request (assoc (th/make-dummy-request)
+                       :app.http.session/session
+                       {:props {:sso {org-id (ct/plus (ct/now) (ct/duration {:hours 1}))}}})]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (with-redefs [nitrate/call (fn [_ method _]
+                                   (when (= method :get-export-sso-by-team)
+                                     {:status 200
+                                      :sso {:active true :issuer "https://idp.example.com"
+                                            :organization-id org-id}}))]
+        (f (fn [profile-id exports]
+             (th/command! (with-meta {::th/type :create-export-assets-job
+                                      ::rpc/profile-id profile-id
+                                      :params {:exports exports}}
+                            {:app.http/request request}))))))))
+
+(defn- get-export-assets-params
+  [out]
+  (let [job-def (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)
+        job     (jobs/get-job th/*system* (get-in out [:result :id]))]
+    (jobs/decode-params job-def (:params job))))
+
+(defn- export-assets-http-request
+  [token params origin]
+  (let [handler (#'http/router-handler (::http/router th/*system*))]
+    (handler
+     (th/make-dummy-request
+      {:path "/api/main/methods/create-export-assets-job"
+       :method :post
+       :headers (cond-> {"content-type" "application/transit+json"
+                         "accept" "application/transit+json"
+                         "x-client" "penpot"}
+                  origin (assoc "x-penpot-origin" origin))
+       :cookies {(cf/get :auth-token-cookie-name) token}
+       :body-bytes (transit/encode-str params)
+       :query ""}))))
+
+(defn- get-http-response-body
+  [response]
+  (let [output (ByteArrayOutputStream.)]
+    (yres/write-body-to-stream (::yres/body response) response output)
+    (transit/decode-str (.toString output "UTF-8"))))
+
+(defn- get-export-session-token
+  [profile]
+  (let [manager (::session/manager th/*system*)
+        session (session/create-session manager {:profile-id (:id profile)})]
+    (session/generate-token th/*system* session)))
+
+(defn- get-http-export-params
+  [response]
+  (let [job-def (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)
+        job     (jobs/get-job th/*system* (:id (get-http-response-body response)))]
+    (jobs/decode-params job-def (:params job))))
+
+(t/deftest create-export-assets-http-captures-trusted-origin-with-subpath
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (first (:file-ids (import-fixture! profile)))
+        token   (get-export-session-token profile)
+        params  {:params {:exports [(export-item file-id)]}}]
+    (binding [cf/config (assoc cf/config
+                               :public-uri "https://canonical.example.com/penpot"
+                               :trusted-origins #{"https://trusted.example.com"})]
+      (let [response (export-assets-http-request token params "https://trusted.example.com")]
+        (t/is (= 200 (::yres/status response)))
+        (t/is (= "https://trusted.example.com/penpot"
+                 (:public-uri (get-http-export-params response))))
+        (t/is (= 1 (count-jobs)))))))
+
+(t/deftest create-export-assets-http-uses-canonical-fallback-for-untrusted-origin
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (first (:file-ids (import-fixture! profile)))
+        token   (get-export-session-token profile)
+        params  {:params {:exports [(export-item file-id)]}}]
+    (binding [cf/config (assoc cf/config
+                               :public-uri "https://canonical.example.com/penpot"
+                               :trusted-origins #{"https://trusted.example.com"})]
+      (let [response (export-assets-http-request token params "https://attacker.example.com")]
+        (t/is (= 200 (::yres/status response)))
+        (t/is (not (contains? (get-http-export-params response) :public-uri)))
+        (t/is (= 1 (count-jobs)))))))
+
+(t/deftest create-export-assets-http-rejects-public-uri-injection
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (first (:file-ids (import-fixture! profile)))
+        token   (get-export-session-token profile)
+        params  {:params {:exports [(export-item file-id)]
+                          :public-uri "https://attacker.example.com"}}]
+    (binding [cf/config (assoc cf/config
+                               :public-uri "https://canonical.example.com/penpot"
+                               :trusted-origins #{"https://trusted.example.com"})]
+      (let [response (export-assets-http-request token params "https://trusted.example.com")]
+        (t/is (= 400 (::yres/status response)))
+        (t/is (= :params-validation (:code (get-http-response-body response))))
+        (t/is (zero? (count-jobs)))))))
+
+(t/deftest create-export-assets-job-freezes-distinct-trusted-public-uris
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        data    {::th/type :create-export-assets-job
+                 ::rpc/profile-id (:id profile)
+                 :params {:exports [item]}}]
+    (binding [cf/config (assoc cf/config
+                               :public-uri "https://canonical.example.com/penpot"
+                               :trusted-origins #{"https://one.example.com"
+                                                  "https://two.example.com"})]
+      (let [first-out  (th/command-through-middleware data {:headers {"x-penpot-origin" "https://one.example.com"}})
+            second-out (th/command-through-middleware data {:headers {"x-penpot-origin" "https://two.example.com"}})]
+        (t/is (th/success? first-out))
+        (t/is (th/success? second-out))
+        (t/is (not= (get-in first-out [:result :id]) (get-in second-out [:result :id])))
+        (t/is (= "https://one.example.com/penpot" (:public-uri (get-export-assets-params first-out))))
+        (t/is (= "https://two.example.com/penpot" (:public-uri (get-export-assets-params second-out))))
+        (t/is (= 2 (count-jobs)))))))
+
+(t/deftest create-export-assets-job-omits-public-uri-without-origin
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        data    {::th/type :create-export-assets-job
+                 ::rpc/profile-id (:id profile)
+                 :params {:exports [(export-item file-id)]}}]
+    (binding [cf/config (assoc cf/config
+                               :public-uri "https://canonical.example.com/penpot"
+                               :trusted-origins #{"https://trusted.example.com"})]
+      (let [out (th/command-through-middleware data)]
+        (t/is (th/success? out))
+        (t/is (not (contains? (get-export-assets-params out) :public-uri)))))))
+
+(t/deftest create-export-assets-job-ignores-untrusted-origin
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        data    {::th/type :create-export-assets-job
+                 ::rpc/profile-id (:id profile)
+                 :params {:exports [(export-item file-id)]}}]
+    (binding [cf/config (assoc cf/config
+                               :public-uri "https://canonical.example.com/penpot"
+                               :trusted-origins #{"https://trusted.example.com"})]
+      (let [out (th/command-through-middleware data {:headers {"x-penpot-origin" "https://attacker.example.com"}})]
+        (t/is (th/success? out))
+        (t/is (not (contains? (get-export-assets-params out) :public-uri)))))))
+
+(t/deftest create-export-assets-job-rejects-client-public-uri
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        out     (th/command-through-middleware
+                 {::th/type :create-export-assets-job
+                  ::rpc/profile-id (:id profile)
+                  :params {:exports [item] :public-uri "https://attacker.example.com"}}
+                 {:headers {"x-penpot-origin" "https://trusted.example.com"}})]
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/is (zero? (count-jobs)))))
+
+(t/deftest create-export-assets-job-preserves-sso-with-trusted-origin
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        org-id  (uuid/next)
+        data    {::th/type :create-export-assets-job
+                 ::rpc/profile-id (:id profile)
+                 :params {:exports [(export-item file-id)]}}
+        call    (fn [expiry]
+                  (th/command-through-middleware
+                   data {:headers {"x-penpot-origin" "https://trusted.example.com"}
+                         :request-attrs {:app.http.session/session {:props {:sso {org-id expiry}}}}}))]
+    (binding [cf/flags (conj cf/flags :admin-console)
+              cf/config (assoc cf/config
+                               :public-uri "https://canonical.example.com/penpot"
+                               :trusted-origins #{"https://trusted.example.com"})]
+      (with-redefs [nitrate/call (fn [_ method _]
+                                   (when (= method :get-export-sso-by-team)
+                                     {:status 200
+                                      :sso {:active true :issuer "https://idp.example.com"
+                                            :organization-id org-id}}))]
+        (let [denied (call (ct/minus (ct/now) (ct/duration {:hours 1})))]
+          (t/is (= :nitrate-sso-required (th/ex-code (:error denied))))
+          (t/is (zero? (count-jobs))))
+        (let [allowed (call (ct/plus (ct/now) (ct/duration {:hours 1})))]
+          (t/is (th/success? allowed))
+          (t/is (= "https://trusted.example.com/penpot" (:public-uri (get-export-assets-params allowed))))
+          (t/is (= 1 (count-jobs))))))))
+
+(t/deftest create-export-assets-job-rejects-a-missing-page
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        out     (create-export-assets-job (:id profile) [(export-item file-id :page-id (uuid/next))])]
+    (t/is (not (th/success? out)))
+    (t/is (= :not-found (th/ex-type (:error out))))
+    (t/is (zero? (count-jobs)))))
+
+(t/deftest create-export-assets-job-rejects-any-missing-object
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        out     (create-export-assets-job (:id profile)
+                                          [item (assoc item :object-id (uuid/next))])]
+    (t/is (not (th/success? out)))
+    (t/is (= :not-found (th/ex-type (:error out))))
+    (t/is (zero? (count-jobs)))))
+
+(t/deftest create-export-assets-job-freezes-every-valid-root
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        file    (bfc/get-file th/*system* file-id :read-only? true)
+        ids     (fdata/with-pointers th/*system*
+                  (let [page (get-in file [:data :pages-index (:page-id item)])
+                        page (if (pmap/pointer-map? page) @page page)]
+                    (vec (take 2 (keys (:objects page))))))
+        items   (mapv #(assoc item :object-id %) ids)
+        out     (create-export-assets-job (:id profile) items)
+        job-def (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)]
+    (t/is (= 2 (count ids)))
+    (t/is (th/success? out))
+    (let [job (jobs/get-job th/*system* (get-in out [:result :id]))]
+      (t/is (= ids (mapv :object-id (:exports (jobs/decode-params job-def (:params job))))))
+      (t/is (not (contains? (:params job) :scope))))))
+
+(t/deftest create-export-assets-job-rejects-injected-scope
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        out     (create-export-assets-job (:id profile) [(export-item file-id)]
+                                          :params {:exports [(export-item file-id)]
+                                                   :scope {:file-id file-id}})]
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/is (zero? (count-jobs)))))
+
+(t/deftest create-export-assets-job-rejects-injected-service-identity
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        out     (create-export-assets-job (:id profile) [(export-item file-id)]
+                                          :params {:exports [(export-item file-id)]
+                                                   :service :exporter})]
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/is (zero? (count-jobs)))))
+
+(t/deftest create-export-assets-job-share-page-and-membership-precedence
+  (let [owner   (th/create-profile* 1)
+        viewer  (th/create-profile* 2)
+        file-id (first (:file-ids (import-fixture! owner)))
+        item    (export-item file-id)
+        share   (th/command! {::th/type :create-share-link
+                              ::rpc/profile-id (:id owner)
+                              :file-id file-id
+                              :pages #{(uuid/next)}
+                              :who-comment "team"
+                              :who-inspect "all"})
+        item    (assoc item :share-id (get-in share [:result :id]))
+        denied  (create-export-assets-job (:id viewer) [item])
+        allowed (create-export-assets-job (:id owner) [item])]
+    (t/is (= :not-found (th/ex-type (:error denied))))
+    (t/is (th/success? allowed))
+    (t/is (= 1 (count-jobs)))))
+
+(t/deftest create-export-assets-job-keeps-params-after-share-revocation
+  (let [owner   (th/create-profile* 1)
+        viewer  (th/create-profile* 2)
+        file-id (first (:file-ids (import-fixture! owner)))
+        item    (export-item file-id)
+        share   (th/command! {::th/type :create-share-link
+                              ::rpc/profile-id (:id owner)
+                              :file-id file-id
+                              :pages #{(:page-id item)}
+                              :who-comment "team"
+                              :who-inspect "all"})
+        share-id (get-in share [:result :id])
+        out      (create-export-assets-job (:id viewer) [(assoc item :share-id share-id)])
+        job-id   (get-in out [:result :id])
+        job-def  (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)]
+    (t/is (th/success? out))
+    (th/db-delete! :share-link {:id share-id})
+    (let [params (jobs/decode-params job-def (:params (jobs/get-job th/*system* job-id)))]
+      (t/is (= [(assoc item :share-id share-id)] (:exports params)))
+      (t/is (not (contains? (:params (jobs/get-job th/*system* job-id)) :scope))))))
+
+(t/deftest create-export-assets-job-checks-original-session-without-cache
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        org-id  (uuid/next)
+        call    (fn [expiry]
+                  (th/command!
+                   (with-meta {::th/type :create-export-assets-job
+                               ::rpc/profile-id (:id profile)
+                               :params {:exports [item]}}
+                     {:app.http/request
+                      (assoc (th/make-dummy-request)
+                             :app.http.session/session
+                             {:props {:sso {org-id expiry}}})})))]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (with-redefs [nitrate/call (fn [_ method _]
+                                   (when (= method :get-export-sso-by-team)
+                                     {:status 200
+                                      :sso {:active true :issuer "https://idp.example.com"
+                                            :organization-id org-id}}))]
+        (let [out     (call (ct/plus (ct/now) (ct/duration {:hours 1})))
+              job     (jobs/get-job th/*system* (get-in out [:result :id]))
+              job-def (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)
+              params  (jobs/decode-params job-def (:params job))]
+          (t/is (th/success? out))
+          (t/is (= #{:exports} (set (keys params))))
+          (t/is (= :nitrate-sso-required (th/ex-code (:error (call nil)))))
+          (t/is (= :nitrate-sso-required
+                   (th/ex-code (:error (call (ct/minus (ct/now) (ct/duration {:hours 1})))))))
+          (t/is (= 1 (count-jobs))))))))
+
+(t/deftest create-export-assets-job-rejects-invalid-nitrate-response
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (with-redefs [nitrate/call (fn [_ method _]
+                                   (when (= method :get-export-sso-by-team)
+                                     nil))]
+        (let [out (create-export-assets-job (:id profile) [item])]
+          (t/is (= :nitrate-unavailable (th/ex-type (:error out))))
+          (t/is (not= :nitrate-sso-required (th/ex-code (:error out))))
+          (t/is (zero? (count-jobs))))))))
+
+(t/deftest create-export-assets-job-checks-page-and-object-after-valid-sso
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        org-id  (uuid/next)
+        request (assoc (th/make-dummy-request)
+                       :app.http.session/session
+                       {:props {:sso {org-id (ct/plus (ct/now) (ct/duration {:hours 1}))}}})
+        create  (fn [item]
+                  (th/command! (with-meta {::th/type :create-export-assets-job
+                                           ::rpc/profile-id (:id profile)
+                                           :params {:exports [item]}}
+                                 {:app.http/request request})))]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (with-redefs [nitrate/call (fn [_ method _]
+                                   (when (= method :get-export-sso-by-team)
+                                     {:status 200
+                                      :sso {:active true :issuer "https://idp.example.com"
+                                            :organization-id org-id}}))]
+        (t/is (= :not-found (th/ex-type (:error (create (assoc item :page-id (uuid/next)))))))
+        (t/is (= :not-found (th/ex-type (:error (create (assoc item :object-id (uuid/next)))))))
+        (t/is (zero? (count-jobs)))))))
+
+(t/deftest create-export-assets-job-denies-inaccessible-file-with-active-sso
+  (let [owner   (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        file-id (first (:file-ids (import-fixture! owner)))
+        item    (export-item file-id)]
+    (with-active-export-sso
+      (fn [create]
+        (let [out (create (:id other) [item])]
+          (t/is (= :not-found (th/ex-type (:error out))))
+          (t/is (zero? (count-jobs))))))))
+
+(t/deftest create-export-assets-job-denies-excluded-share-page-with-active-sso
+  (let [owner    (th/create-profile* 1)
+        viewer   (th/create-profile* 2)
+        file-id  (first (:file-ids (import-fixture! owner)))
+        item     (export-item file-id)
+        share    (th/command! {::th/type :create-share-link
+                               ::rpc/profile-id (:id owner)
+                               :file-id file-id
+                               :pages #{(uuid/next)}
+                               :who-comment "team"
+                               :who-inspect "all"})
+        share-id (get-in share [:result :id])]
+    (t/is (some? share-id))
+    (with-active-export-sso
+      (fn [create]
+        (let [out (create (:id viewer) [(assoc item :share-id share-id)])]
+          (t/is (= :not-found (th/ex-type (:error out))))
+          (t/is (zero? (count-jobs))))))))
+
+(t/deftest create-export-assets-job-membership-precedes-share-with-active-sso
+  (let [owner    (th/create-profile* 1)
+        file-id  (first (:file-ids (import-fixture! owner)))
+        item     (export-item file-id)
+        share    (th/command! {::th/type :create-share-link
+                               ::rpc/profile-id (:id owner)
+                               :file-id file-id
+                               :pages #{(uuid/next)}
+                               :who-comment "team"
+                               :who-inspect "all"})
+        share-id (get-in share [:result :id])]
+    (t/is (some? share-id))
+    (with-active-export-sso
+      (fn [create]
+        (t/is (th/success? (create (:id owner) [(assoc item :share-id share-id)])))
+        (t/is (= 1 (count-jobs)))))))
+
+(t/deftest create-export-assets-job-allows-included-share-page-with-active-sso
+  (let [owner    (th/create-profile* 1)
+        viewer   (th/create-profile* 2)
+        file-id  (first (:file-ids (import-fixture! owner)))
+        item     (export-item file-id)
+        share    (th/command! {::th/type :create-share-link
+                               ::rpc/profile-id (:id owner)
+                               :file-id file-id
+                               :pages #{(:page-id item)}
+                               :who-comment "team"
+                               :who-inspect "all"})
+        share-id (get-in share [:result :id])]
+    (t/is (some? share-id))
+    (with-active-export-sso
+      (fn [create]
+        (t/is (th/success? (create (:id viewer) [(assoc item :share-id share-id)])))
+        (t/is (= 1 (count-jobs)))))))
+
+(defn- assert-mixed-export-scope-denied
+  [change-item]
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)]
+    (with-active-export-sso
+      (fn [create]
+        (let [out (create (:id profile) [item (change-item item)])]
+          (t/is (= :mixed-export-scope (th/ex-code (:error out))))
+          (t/is (zero? (count-jobs))))))))
+
+(t/deftest create-export-assets-job-rejects-mixed-files-with-active-sso
+  (assert-mixed-export-scope-denied #(assoc % :file-id (uuid/next))))
+
+(t/deftest create-export-assets-job-rejects-mixed-pages-with-active-sso
+  (assert-mixed-export-scope-denied #(assoc % :page-id (uuid/next))))
+
+(t/deftest create-export-assets-job-rejects-mixed-shares-with-active-sso
+  (assert-mixed-export-scope-denied #(assoc % :share-id (uuid/next))))
+
+(t/deftest create-export-assets-job-answers-with-a-pending-job
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        before  (count-storage-objects)
+        out     (create-export-assets-job (:id profile) [item])]
+
+    (t/is (th/success? out))
+
+    (let [result (:result out)
+          job    (jobs/get-job th/*system* (:id result))]
+
+      (t/testing "the answer is enough to follow the job"
+        (t/is (uuid? (:id result)))
+        (t/is (= "pending" (:status result)))
+        (t/is (= "export-assets" (:name result)))
+        (t/is (ct/inst? (:created-at result))))
+
+      (t/testing "and the row routes to the external worker queue"
+        (let [job-def (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)
+              params  (jobs/decode-params job-def (:params job))]
+          (t/is (= "exporter" (:queue job)))
+          (t/is (= 0 (:max-retries job)))
+          (t/is (= (:id profile) (:profile-id job)))
+          (t/is (= 1 (count (:exports params))))
+          (t/is (= :png (:type (first (:exports params)))))
+          (t/is (= #{:exports} (set (keys params))))
+          (t/is (not (contains? (:params job) :scope)))))
+
+      (t/testing "creating the job stores no artifact"
+        (t/is (= before (count-storage-objects)))))))
+
+(t/deftest create-export-assets-job-checks-the-read-permission
+  (let [owner   (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        file-id (first (:file-ids (import-fixture! owner)))
+        out     (create-export-assets-job (:id other) [(export-item file-id)])]
+
+    (t/testing "a file the caller cannot read is not exported"
+      (t/is (not (th/success? out)))
+      (t/is (= :not-found (th/ex-type (:error out)))))
+
+    (t/testing "and no job was created for it"
+      (t/is (zero? (count-jobs))))))
+
+(t/deftest create-export-assets-job-rejects-an-unknown-type
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        out     (create-export-assets-job (:id profile)
+                                          [(export-item file-id :type :psd)])]
+
+    (t/is (not (th/success? out)))
+    ;; refused by the RPC wrapper before the command runs (the same
+    ;; `:params-validation` a real caller sees over HTTP)
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/testing "and nothing was created"
+      (t/is (zero? (count-jobs))))))
+
+(t/deftest create-export-assets-job-transient-expires-in-minutes
+  ;; A single-use export (clipboard image, plugin shape export) is
+  ;; consumed in the same flow: minutes, not the user ledger's days.
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (export-item file-id)
+        life    (fn [out]
+                  (let [row (th/db-get :job {:id (:id (:result out))}
+                                       :expires-at :created-at)]
+                    (- (inst-ms (:expires-at row))
+                       (inst-ms (:created-at row)))))
+        plain   (create-export-assets-job (:id profile) [item])
+        quick   (create-export-assets-job (:id profile) [item] :transient true)]
+    (t/is (th/success? plain))
+    (t/is (th/success? quick))
+    (t/testing "a plain export keeps the user ledger"
+      ;; the expiry is computed before the row is written, so the life is
+      ;; at most the ttl and at least it minus the insert
+      (t/is (<= (- (inst-ms (cf/get-jobs-user-ttl)) 1000)
+                (life plain)
+                (inst-ms (cf/get-jobs-user-ttl)))))
+    (t/testing "a transient export lives minutes"
+      (t/is (<= (- (inst-ms (ct/duration {:minutes 10})) 1000)
+                (life quick)
+                (inst-ms (ct/duration {:minutes 10})))))))
+
+(t/deftest create-export-assets-job-rejects-a-mixed-scope
+  ;; One job renders one batch: the worker groups by scale and type and
+  ;; renders each group against the page of its first item, so items
+  ;; from two files, pages or shares would render against the wrong
+  ;; page. Refused here, synchronously, before any permission check.
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        page-id (uuid/next)
+        one     (export-item file-id :page-id page-id)
+        other   (export-item (uuid/next) :page-id page-id)]
+    (t/testing "items from two files are refused"
+      (let [out (create-export-assets-job (:id profile) [one other])]
+        (t/is (not (th/success? out)))
+        (t/is (= :mixed-export-scope (th/ex-code (:error out))))))
+    (t/testing "items from two pages are refused"
+      (let [out (create-export-assets-job (:id profile) [one (export-item file-id :page-id (uuid/next))])]
+        (t/is (not (th/success? out)))
+        (t/is (= :mixed-export-scope (th/ex-code (:error out))))))
+    (t/testing "and nothing was created"
+      (t/is (zero? (count-jobs))))))
+
+(t/deftest create-export-assets-job-accepts-an-empty-suffix
+  ;; the export form sends `""` when the user types no suffix (it is the
+  ;; normal case, not an edge): the legacy `/api/export` surface took a
+  ;; plain string, so the job must take it too
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (assoc (export-item file-id) :suffix "")
+        out     (create-export-assets-job (:id profile) [item])]
+
+    (t/is (th/success? out))
+
+    (t/testing "and the empty suffix is frozen as-is for the worker"
+      (let [job     (jobs/get-job th/*system* (:id (:result out)))
+            job-def (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)
+            params  (jobs/decode-params job-def (:params job))]
+        (t/is (= "" (:suffix (first (:exports params)))))))))
+
+(t/deftest create-export-assets-job-accepts-a-frames-kind
+  ;; the frames dialog freezes fully typed pages plus an explicit kind,
+  ;; so the worker joins them into one pdf instead of inferring it
+  ;; from missing keys
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        item    (assoc (export-item file-id) :type :pdf :scale 1 :suffix "")
+        out     (th/command! {::th/type       :create-export-assets-job
+                              ::rpc/profile-id (:id profile)
+                              :params         {:exports [item]
+                                               :kind    :frames}})]
+
+    (t/is (th/success? out))
+
+    (t/testing "and the kind is frozen as-is for the worker"
+      (let [job     (jobs/get-job th/*system* (:id (:result out)))
+            job-def (jobs/get-job-def (::jobs/defs th/*system*) :export-assets)
+            params  (jobs/decode-params job-def (:params job))]
+        (t/is (= :frames (:kind params)))))))
+
+(t/deftest create-export-assets-job-accepts-a-file-nameable-through-a-share
+  ;; the viewer that renders a file through a public share exports the
+  ;; same way every share fetch goes: the share id names the file, the
+  ;; share-link permissions answer (a logged viewer is enough), and the
+  ;; workspace membership is never touched
+  (let [owner     (th/create-profile* 1 {:is-active true})
+        viewer    (th/create-profile* 2 {:is-active true})
+        file-id   (first (:file-ids (import-fixture! owner)))
+        item      (export-item file-id)
+        share     (th/command! {::th/type       :create-share-link
+                                ::rpc/profile-id (:id owner)
+                                :file-id         file-id
+                                :pages           #{(:page-id item)}
+                                :who-comment     "team"
+                                :who-inspect     "all"})
+        share-id  (:id (:result share))
+
+        out       (create-export-assets-job (:id viewer)
+                                            [(assoc item :share-id share-id)])]
+
+    (t/testing "a logged viewer of the share can have the job"
+      (t/is (th/success? out))
+      (t/is (= 1 (count-jobs)))))
+
+  (t/testing "a share id that names another file is not a pass"
+    (let [owner    (th/create-profile* 3 {:is-active true})
+          viewer   (th/create-profile* 4 {:is-active true})
+          file-a   (first (:file-ids (import-fixture! owner)))
+          file-b   (first (:file-ids (import-fixture! viewer)))
+          share    (th/command! {::th/type       :create-share-link
+                                 ::rpc/profile-id (:id viewer)
+                                 :file-id         file-b
+                                 :pages           #{(uuid/next)}
+                                 :who-comment     "team"
+                                 :who-inspect     "all"})
+          share-id (:id (:result share))
+          out      (create-export-assets-job (:id viewer)
+                                             [(export-item file-a
+                                                           :share-id share-id)])]
+      (t/is (not (th/success? out)))
+      (t/is (= :not-found (th/ex-type (:error out))))
+      (t/testing "and nothing was created for it"
+        ;; only the accepted share job of the first case exists
+        (t/is (= 1 (count-jobs)))))))
+
+(t/deftest create-export-assets-job-adds-the-job-id-to-the-audit-props
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        given   {:exports [(export-item file-id :share-id (uuid/next))]}
+        out     (create-export-assets-job (:id profile) (:exports given))
+        props   (::audit/replace-props (meta (:result out)))
+        [mdata _] (get (::rpc/methods th/*system*) :create-export-assets-job)
+        params  (with-meta {::rpc/profile-id (:id profile)
+                            ::rpc/request-id (uuid/next)
+                            ::rpc/request-at (ct/now)
+                            :params given}
+                  {:app.http/request (th/make-dummy-request)})
+        event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main"
+                                                ::rpc/type "command")
+                                         mdata params (:result out))]
+    (t/is (th/success? out))
+    (t/testing "the audit of the call points at the job and its items"
+      (t/is (= (:id (:result out)) (:job-id props)))
+      (t/is (= 1 (:files props)))
+      (t/is (= #{:job-id :files} (set (keys props))))
+      (t/is (= props (:props event)))
+      (t/is (= (:id profile) (:profile-id event)))
+      (t/is (= "create-export-assets-job" (:name event))))))
+
+(t/deftest create-export-assets-job-counts-in-the-export-quote
+  ;; the quote of the family counts every job of it, so a mixed backlog
+  ;; of binfile and assets jobs fills the same quote
+  (with-mocks [mock {:target 'app.config/get
+                     :return (th/config-get-mock
+                              {:quotes-export-jobs-per-profile 1})}]
+    (let [profile (th/create-profile* 1)
+          file-id (first (:file-ids (import-fixture! profile)))]
+
+      (t/is (th/success? (create-export-assets-job (:id profile)
+                                                   [(export-item file-id)])))
+
+      (t/testing "the next export job of the family is refused, whatever its type"
+        (let [out (create-export-binfile-job (:id profile) #{file-id})]
+          (t/is (not (th/success? out)))
+          (t/is (= :max-quote-reached (th/ex-code (:error out))))))
+
+      (t/is (= 1 (count-jobs))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; IMPORT

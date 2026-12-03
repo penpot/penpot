@@ -8,6 +8,7 @@
   "Keys derivation service."
   (:refer-clojure :exclude [derive])
   (:require
+   [buddy.core.codecs :as bc]
    [buddy.core.kdf :as bk]))
 
 (defn derive
@@ -20,3 +21,9 @@
                            :alg :hkdf
                            :digest :blake2b-512})]
     (bk/get-bytes engine size)))
+
+(defn derive-exporter-key
+  "Derive the exporter service key with the exporter salt."
+  [secret-key]
+  (-> (derive secret-key :salt "exporter")
+      (bc/bytes->b64-str true)))

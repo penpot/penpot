@@ -577,6 +577,30 @@
 ;; Tests: file-objects-handler — authz required (T2-N1-01)
 ;; ----------------------------------------------------------------
 
+(t/deftest exporter-can-read-file-media-but-not-thumbnail
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        cfg     (make-handler-cfg storage)
+        owner   (th/create-profile* 1)
+        team    (th/create-team* 1 {:profile-id (:id owner)})
+        project (th/create-project* 1 {:profile-id (:id owner) :team-id (:id team)})
+        file    (th/create-file* 1 {:profile-id (:id owner) :project-id (:id project)})
+        object  (create-storage-object! storage "file-media-object" "image data")
+        media   (th/create-file-media-object* {:file-id (:id file) :media-id (:id object)})
+        request {:path-params {:id (str (:id media))}
+                 ::session/service {:type :exporter :profile-id (:id owner)}}]
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-thumbnails-handler cfg request))))))
+
+(t/deftest exporter-cannot-read-private-assets-as-requester
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        cfg     (make-handler-cfg storage)
+        owner   (th/create-profile* 1)
+        object  (create-storage-object! storage "tempfile" "private" {:profile-id (:id owner)})
+        request {:path-params {:id (str (:id object))}
+                 ::session/profile-id (:id owner)
+                 ::session/service {:type :exporter :profile-id (:id owner)}}]
+    (t/is (= 404 (::yres/status (assets/objects-handler cfg request))))))
+
 (t/deftest file-objects-handler-unauthenticated-returns-404
   ;; Unauthenticated requests to file-media assets must return 404
   (let [storage  (-> (:app.storage/storage th/*system*)

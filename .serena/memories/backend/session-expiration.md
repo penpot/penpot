@@ -18,12 +18,14 @@
 - `middleware/wrap-auth` attaches `::http/auth-data` only for `kid=1`/`ver=1` tokens with a configured decoder; anything else stays unauthenticated.
 - Cookie authentication renews a valid session when `modified-at` is older than 6h (`default-renewal-max-age`, not configurable): it updates the session and issues a new token with the original `:exp`. The bearer authentication branch does not renew the session or issue a renewal cookie.
 - `read-session` does not check age. Idle expiration is enforced on every request by `wrap-authz` (sessions past the idle window authenticate like missing ones and are never renewed); the GC only deletes the rows afterwards.
+- `create-exporter-session` stores a server-owned `:service` principal in Transit `:props` without a session `profile-id`; its nested requester `:profile-id` is for audit, not user authorization. `get-service` reads that principal, and verified requests receive it as `::session/service`, separately from `::session/profile-id`. Consumers must enforce their own service allowlist, including RPC methods with optional authentication and private HTTP assets.
+- Exporter sessions require an absolute `:expires-at` on both the stored principal and the signed token. Resolution rejects missing or later token expiry and expired stored principals; issuing a token cannot extend the stored expiry. Cookie requests do not renew exporter sessions. The ordinary session GC thresholds still collect their rows later, and the memory manager loses them on restart.
 
 ## Revocation paths
 
-- Profile deletion → `session/invalidate-all` (all sessions of the profile die).
-- Authenticated password change → `session/invalidate-others` (every session except the caller's dies).
-- Password recovery (`recover-profile`, GHSA-3j2p-qr45-q365) → `session/invalidate-all` inside the same transaction as the password `UPDATE`; there is no current session to preserve, and a captured session must not survive recovery. Sibling of GHSA-mj9f-5cwq-7p3q (logout deletes the current session row).
+- Profile deletion → `session/invalidate-all` (sessions stored against the profile die). Exporter service sessions have no session `profile-id`; they are instead bounded by their expiry and job settlement.
+- Authenticated password change → `session/invalidate-others` (every user session of that profile except the caller's dies; exporter service sessions are not selected).
+- Password recovery (`recover-profile`, GHSA-3j2p-qr45-q365) → `session/invalidate-all` inside the same transaction as the password `UPDATE`; there is no current user session to preserve, and a captured user session must not survive recovery. Exporter service sessions are not selected. Sibling of GHSA-mj9f-5cwq-7p3q (logout deletes the current session row).
 
 ## GC (`::job-def`, job `:session-gc`, daily)
 

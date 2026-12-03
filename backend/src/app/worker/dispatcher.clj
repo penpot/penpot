@@ -11,11 +11,13 @@
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.job :as ctj]
    [app.config :as cf]
    [app.db :as db]
    [app.jobs :as jobs]
    [app.jobs.metrics :as metrics]
    [app.metrics :as mtx]
+   [app.msgbus :as mbus]
    [app.redis :as rds]
    [app.worker :as wrk]
    [integrant.core :as ig]
@@ -30,6 +32,7 @@
    [::wrk/tenant ::sm/text]
    [::lease {:optional true} ::ct/duration]
    ::mtx/metrics
+   ::mbus/msgbus
    ::db/pool
    ::rds/client])
 
@@ -108,7 +111,7 @@
       AND status = 'scheduled'
       AND tenant = ?
       AND modified_at < ?::timestamptz
-RETURNING job.id, job.queue, job.name, job.created_at")
+ RETURNING job.id, job.queue, job.name, job.created_at, job.profile_id")
 
 (def ^:private sql:mark-orphan
   "Abort the running rows past the lease. The predicate is repeated in the
@@ -124,7 +127,7 @@ RETURNING job.id, job.queue, job.name, job.created_at")
     WHERE job.id=subquery.id
       AND job.status = 'running'
       AND job.modified_at < ?::timestamptz
-RETURNING job.id, job.queue, job.name, job.created_at")
+ RETURNING job.id, job.queue, job.name, job.created_at, job.profile_id")
 
 (def ^:private lost-grace
   "How long a `scheduled` row may wait before its queue is inspected. It
@@ -155,27 +158,52 @@ RETURNING job.id, job.queue, job.name, job.created_at")
 
 (def ^:private sql:insert-aborted-events
   "INSERT INTO job_event (job_id, kind, payload)
-   SELECT unnest(?::uuid[]), 'end', ?::jsonb")
+   SELECT unnest(?::uuid[]), 'end', ?::jsonb
+   RETURNING id, job_id, created_at")
 
 (defn- encode-payload
+  "The payload the queue carries: the job id and its `scheduled-at`, in
+  the shape the consumer decodes (`app.common.types.job`). A drift
+  fails here, on the producer, instead of at the claim."
   [{:keys [id scheduled-at]}]
-  (json/encode [(str id) (ct/format-inst scheduled-at)]))
+  (let [payload [(str id) (ct/format-inst scheduled-at)]]
+    (when-not (ctj/valid-queue-payload? payload)
+      (throw (ex-info "invalid queue payload"
+                      {:type :assertion
+                       :code :invalid-queue-payload
+                       :payload payload})))
+    (json/encode payload)))
 
 (defn- record-aborted
-  "The durable side of one abort sweep: the `end` events in the same
-  transaction (one bulk insert, never one per row) and the terminal metric
-  after the commit. No msgbus notification: an aborted job alerts through
-  the error log and `penpot_jobs_total_ms{outcome=\"aborted\"}`."
-  [{:keys [::db/conn ::timestamp] :as cfg} rows]
-  (when (seq rows)
-    (db/exec-one! conn [sql:insert-aborted-events
-                        (db/create-array conn "uuid" (map :id rows))
-                        aborted-outcome-json]))
-  (db/after-commit
-   (fn []
-     (doseq [{:keys [name created-at]} rows]
-       (metrics/record-total cfg name :aborted
-                             (- (inst-ms timestamp) (inst-ms created-at)))))))
+  "Insert terminal events in the sweep transaction and publish after commit."
+  [{:keys [::db/conn ::timestamp ::mbus/msgbus] :as cfg} rows]
+  (let [owners (into {} (keep (fn [{:keys [id profile-id]}]
+                                (when profile-id [id profile-id]))) rows)
+        _      (when (and (seq owners) (not (mbus/msgbus? msgbus)))
+                 (throw (ex-info "profile job events require a message bus"
+                                 {:type :assertion :code :missing-msgbus})))
+        events (when (seq rows)
+                 (db/exec! conn [sql:insert-aborted-events
+                                 (db/create-array conn "uuid" (map :id rows))
+                                 aborted-outcome-json]
+                           {:return-keys true}))]
+    (doseq [{:keys [id job-id created-at]} events
+            :let [profile-id (get owners job-id)]
+            :when profile-id]
+      (db/after-commit
+       #(mbus/pub! msgbus :topic profile-id
+                   :message {:type :job-event
+                             :profile-id profile-id
+                             :job-id job-id
+                             :event-id id
+                             :kind :end
+                             :payload {:outcome "aborted"}
+                             :created-at created-at})))
+    (db/after-commit
+     (fn []
+       (doseq [{:keys [name created-at]} rows]
+         (metrics/record-total cfg name :aborted
+                               (- (inst-ms timestamp) (inst-ms created-at))))))))
 
 (defn- get-waiting
   "Messages waiting in each of the given queues, one LLEN per queue."

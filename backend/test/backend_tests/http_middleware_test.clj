@@ -100,6 +100,32 @@
     (let [response (handler (th/make-dummy-request {:headers {"x-shared-key" "test1 secret-key"}}))]
       (t/is (= 200 (::yres/status response))))))
 
+(defn- shared-key-response
+  [key-id key tenant]
+  (let [handler (#'mw/wrap-shared-key-auth identity {:exporter "secret" :nexus "other"})
+        headers (cond-> {"x-shared-key" (str key-id " " key)}
+                  (some? tenant) (assoc "x-penpot-tenant" tenant))]
+    (binding [cf/config (assoc cf/config :tenant "acme")]
+      (handler (th/make-dummy-request {:headers headers})))))
+
+(t/deftest exporter-key-accepts-matching-tenant
+  (t/is (= :exporter (::http/auth-key-id (shared-key-response "exporter" "secret" "ACME")))))
+
+(t/deftest exporter-key-rejects-mismatched-tenant
+  (t/is (= 403 (::yres/status (shared-key-response "exporter" "secret" "other")))))
+
+(t/deftest exporter-key-allows-missing-tenant-for-existing-callers
+  (t/is (= :exporter (::http/auth-key-id (shared-key-response "exporter" "secret" nil)))))
+
+(t/deftest exporter-key-rejects-wrong-secret-even-with-matching-tenant
+  (t/is (= 403 (::yres/status (shared-key-response "exporter" "wrong" "acme")))))
+
+(t/deftest other-service-keys-ignore-tenant-header
+  (t/is (= :nexus (::http/auth-key-id (shared-key-response "nexus" "other" "other")))))
+
+(t/deftest suffixed-exporter-identity-is-not-derived
+  (t/is (= 403 (::yres/status (shared-key-response "exporter:acme" "secret" "acme")))))
+
 (t/deftest access-token-authz
   (let [profile (th/create-profile* 1)
         token   (db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token (:id profile) "test" nil nil)
@@ -233,6 +259,135 @@
     (t/is (= 200 (::yres/status resp)))
     (t/is (nil? (get headers "access-control-allow-origin")))
     (t/is (nil? (get headers "access-control-allow-credentials")))))
+
+(t/deftest exporter-session-roundtrip-memory
+  (let [manager   (session/inmemory-manager)
+        job-id    (uuid/random)
+        requester (uuid/random)
+        expires   (ct/plus (ct/now) (ct/duration {:hours 1}))
+        created   (session/create-exporter-session manager job-id requester expires)
+        stored    (session/read-session manager (:id created))]
+    (t/is (= {:type :exporter :job-id job-id :profile-id requester}
+             (dissoc (session/get-service stored) :expires-at)))
+    (t/is (= (inst-ms expires) (inst-ms (:expires-at (session/get-service stored)))))
+    (t/is (nil? (:profile-id stored)))))
+
+(t/deftest exporter-session-roundtrip-database
+  (let [manager   (::session/manager th/*system*)
+        job-id    (uuid/random)
+        requester (uuid/random)
+        expires   (ct/plus (ct/now) (ct/duration {:hours 1}))
+        created   (session/create-exporter-session manager job-id requester expires)
+        stored    (session/read-session manager (:id created))]
+    (t/is (= {:type :exporter :job-id job-id :profile-id requester}
+             (dissoc (session/get-service stored) :expires-at)))
+    (t/is (= (inst-ms expires) (inst-ms (:expires-at (session/get-service stored)))))
+    (t/is (nil? (:profile-id stored)))))
+
+(t/deftest exporter-session-authentication
+  (let [cfg       th/*system*
+        manager   (session/inmemory-manager)
+        expires   (ct/plus (ct/now) (ct/duration {:hours 1}))
+        created   (session/create-exporter-session manager (uuid/random) (uuid/random) expires)
+        token     (session/generate-token cfg created)
+        handler   (-> identity
+                      (#'session/wrap-authz {::session/manager manager})
+                      (#'mw/wrap-auth {:bearer (partial session/decode-token cfg)
+                                       :cookie (partial session/decode-token cfg)}))
+        response  (handler (th/make-dummy-request {:cookies {"auth-token" token}}))
+        claims    (tokens/decode cfg token)
+        no-exp    (tokens/generate cfg (dissoc claims :exp) {:kid 1 :ver 1})
+        rejected  (handler (th/make-dummy-request {:cookies {"auth-token" no-exp}}))]
+    (t/is (= (session/get-service created) (::session/service response)))
+    (t/is (nil? (::session/profile-id response)))
+    (t/is (= (inst-ms expires) (inst-ms (:exp claims))))
+    (t/is (nil? (::session/service rejected)))
+    (session/delete-session manager (:id created))
+    (t/is (nil? (::session/service (handler (th/make-dummy-request {:cookies {"auth-token" token}})))))))
+
+(t/deftest exporter-session-bearer-and-cookie-precedence
+  (let [cfg        th/*system*
+        manager    (session/inmemory-manager)
+        expires    (ct/plus (ct/now) (ct/duration {:hours 1}))
+        service    (session/create-exporter-session manager (uuid/random) (uuid/random) expires)
+        user       (session/create-session manager {:profile-id (uuid/random)})
+        token      (session/generate-token cfg service)
+        user-token (session/generate-token cfg user)
+        handler    (-> identity
+                       (#'session/wrap-authz {::session/manager manager})
+                       (#'mw/wrap-auth {:bearer (partial session/decode-token cfg)
+                                        :cookie (partial session/decode-token cfg)}))
+        bearer     (handler (th/make-dummy-request {:headers {"authorization" (str "Bearer " token)}}))
+        both       (handler (th/make-dummy-request {:headers {"authorization" (str "Bearer " token)}
+                                                    :cookies {"auth-token" user-token}}))]
+    (t/is (= (session/get-service service) (::session/service bearer)))
+    (t/is (nil? (::session/profile-id bearer)))
+    (t/is (= (:profile-id user) (::session/profile-id both)))
+    (t/is (nil? (::session/service both)))))
+
+(t/deftest exporter-session-rejects-extended-token
+  (let [cfg     th/*system*
+        manager (session/inmemory-manager)
+        expires (ct/plus (ct/now) (ct/duration {:hours 1}))
+        service (session/create-exporter-session manager (uuid/random) (uuid/random) expires)
+        claims  (tokens/decode cfg (session/generate-token cfg service))
+        token   (tokens/generate cfg (assoc claims :exp (ct/plus expires (ct/duration {:hours 1})))
+                                 {:kid 1 :ver 1})
+        handler (-> identity
+                    (#'session/wrap-authz {::session/manager manager})
+                    (#'mw/wrap-auth {:cookie (partial session/decode-token cfg)}))
+        result  (handler (th/make-dummy-request {:cookies {"auth-token" token}}))]
+    (t/is (nil? (::session/service result)))))
+
+(t/deftest exporter-session-ignores-claimed-user
+  (let [cfg     th/*system*
+        manager (session/inmemory-manager)
+        expires (ct/plus (ct/now) (ct/duration {:hours 1}))
+        service (session/create-exporter-session manager (uuid/random) (uuid/random) expires)
+        claims  (tokens/decode cfg (session/generate-token cfg service))
+        token   (tokens/generate cfg (assoc claims :uid (uuid/random)) {:kid 1 :ver 1})
+        handler (-> identity
+                    (#'session/wrap-authz {::session/manager manager})
+                    (#'mw/wrap-auth {:cookie (partial session/decode-token cfg)}))
+        result  (handler (th/make-dummy-request {:cookies {"auth-token" token}}))]
+    (t/is (= (session/get-service service) (::session/service result)))
+    (t/is (nil? (::session/profile-id result)))))
+
+(t/deftest exporter-session-never-renews-cookie
+  (let [cfg     th/*system*
+        manager (session/inmemory-manager)
+        expires (ct/plus (ct/now) (ct/duration {:hours 12}))
+        created (session/create-exporter-session manager (uuid/random) (uuid/random) expires)
+        stale   (assoc created :modified-at (ct/minus (ct/now) (ct/duration {:hours 7})))
+        _       (session/update-session manager stale)
+        manager (reify session/ISessionManager
+                  (read-session [_ _] stale)
+                  (create-session [_ _] nil)
+                  (update-session [_ _] (throw (Exception. "service must not renew")))
+                  (delete-session [_ _] nil))
+        handler (-> identity
+                    (#'session/wrap-authz {::session/manager manager})
+                    (#'mw/wrap-auth {:cookie (partial session/decode-token cfg)}))
+        token   (session/generate-token cfg stale :exp (ct/plus expires (ct/duration {:hours 1})))
+        result  (handler (th/make-dummy-request {:cookies {"auth-token" token}}))]
+    (t/is (= (session/get-service stale) (::session/service result)))
+    (t/is (nil? (::yres/cookies result)))
+    (t/is (= (inst-ms expires) (inst-ms (:exp (tokens/decode cfg token)))))))
+
+(t/deftest exporter-session-expired-row-rejected
+  (let [cfg     th/*system*
+        manager (session/inmemory-manager)
+        expires (ct/plus (ct/now) (ct/duration {:hours 1}))
+        created (session/create-exporter-session manager (uuid/random) (uuid/random) expires)
+        token   (session/generate-token cfg created)
+        _       (session/update-session manager
+                                        (assoc-in created [:props :service :expires-at]
+                                                  (ct/minus (ct/now) (ct/duration {:hours 1}))))
+        handler (-> identity
+                    (#'session/wrap-authz {::session/manager manager})
+                    (#'mw/wrap-auth {:cookie (partial session/decode-token cfg)}))
+        result  (handler (th/make-dummy-request {:cookies {"auth-token" token}}))]
+    (t/is (nil? (::session/service result)))))
 
 (t/deftest session-authz
   (let [cfg      th/*system*

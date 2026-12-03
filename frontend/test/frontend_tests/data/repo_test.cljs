@@ -6,6 +6,7 @@
 
 (ns frontend-tests.data.repo-test
   (:require
+   [app.common.transit :as transit]
    [app.common.uri :as u]
    [app.config :as cf]
    [app.main.data.event :as-alias ev]
@@ -60,19 +61,52 @@
                    (t/is (instance? js/FormData (.-body options)))
                    (t/is (not (.has headers "content-type"))))))))))
 
-(t/deftest ^:async exporter-requests-do-not-send-the-page-origin
+(defn- ^:async assert-job-request
+  [command params method]
   (await (mock/with-mocks*
            {(.-origin ^js globals/location) "https://alias.example"
-            cf/public-uri (u/uri "https://alias.example/penpot/")}
-           (doseq [[command params path]
-                   [[:export {} "/penpot/api/export"]
-                    [:create-export-job {} "/penpot/api/export/jobs"]
-                    [:cancel-export-job {:job-id "job-id"} "/penpot/api/export/jobs/job-id"]]]
-             (t/testing (name command)
-               (let [[url ^js options] (await (capture-request command params))
-                     headers           (js/Headers. (.-headers options))]
-                 (t/is (= path (.-pathname (js/URL. url))))
-                 (t/is (not (.has headers "x-penpot-origin")))))))))
+            cf/public-uri (u/uri "https://canonical.example/penpot/")
+            cf/external-session-id (fn [] "external-session")}
+           (let [[url ^js options] (await (capture-request command (with-meta params {::ev/origin "test"})))
+                 uri               (js/URL. url)
+                 headers           (js/Headers. (.-headers options))]
+             (t/is (= "https://canonical.example" (.-origin uri)))
+             (t/is (= (str "/penpot/api/main/methods/" (name command)) (.-pathname uri)))
+             (t/is (= method (.-method options)))
+             (t/is (= "include" (.-credentials options)))
+             (t/is (= "cors" (.-mode options)))
+             (t/is (= "https://alias.example" (.get headers "x-penpot-origin")))
+             (t/is (= "external-session" (.get headers "x-external-session-id")))
+             (t/is (= "test" (.get headers "x-event-origin")))
+             (t/is (= (str cf/session-id) (.get headers "x-session-id")))
+             (t/is (= "application/transit+json,text/event-stream,*/*" (.get headers "accept")))
+             (if (= "GET" method)
+               (do
+                 (t/is (= (str (:id params)) (.get (.-searchParams uri) "id")))
+                 (t/is (= 1 (.-size (.-searchParams uri))))
+                 (t/is (nil? (.-body options)))
+                 (t/is (not (.has headers "content-type"))))
+               (do
+                 (t/is (= "" (.-search uri)))
+                 (t/is (= "application/transit+json" (.get headers "content-type")))
+                 (t/is (= params (transit/decode-str (.-body options))))))))))
+
+(t/deftest ^:async create-export-assets-job-transport
+  (await (assert-job-request :create-export-assets-job
+                             {:params {:exports [{:name "shape" :type :png :scale 2}]
+                                       :is-wasm false
+                                       :name "assets"}}
+                             "POST")))
+
+(t/deftest ^:async get-job-transport
+  (await (assert-job-request :get-job
+                             {:id #uuid "11111111-1111-4111-8111-111111111111"}
+                             "GET")))
+
+(t/deftest ^:async cancel-job-transport
+  (await (assert-job-request :cancel-job
+                             {:id #uuid "11111111-1111-4111-8111-111111111111"}
+                             "POST")))
 
 ;; ---------------------------------------------------------------------------
 ;; retryable-error? tests (synchronous)

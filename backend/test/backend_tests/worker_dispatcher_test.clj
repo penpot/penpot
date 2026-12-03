@@ -15,6 +15,7 @@
    [app.main :as main]
    [app.metrics :as-alias mtx]
    [app.metrics.definition :as-alias mdef]
+   [app.msgbus :as mbus]
    [app.redis :as rds]
    [app.worker :as wrk]
    [app.worker.dispatcher :as wdisp]
@@ -39,6 +40,7 @@
   {::db/pool     th/*pool*
    ::rds/client  (get th/*system* :app.redis/client)
    ::mtx/metrics (get th/*system* :app.metrics/metrics)
+   ::mbus/msgbus (get th/*system* :app.msgbus/msgbus)
    ::wrk/tenant  (cf/get :tenant)
    ::batch-size  100
    ::lease       (cf/get-jobs-lease)
@@ -74,7 +76,7 @@
        (reduce + 0)))
 
 (defn- mk-job
-  [{:keys [name queue status scheduled-at modified-at tenant dedupe label]
+  [{:keys [name queue status scheduled-at modified-at tenant dedupe label profile-id]
     :or   {name "test-job"
            queue "test"
            tenant (cf/get :tenant)
@@ -87,6 +89,7 @@
                          :tenant        tenant
                          :queue         queue
                          :label         label
+                         :profile-id    profile-id
                          :dedupe        (boolean dedupe)
                          :params        (db/json {})
                          :priority      100
@@ -426,6 +429,72 @@
     (t/is (= "aborted" (:status (get-row orphan))))
     (t/is (= [] @calls))))
 
+(t/deftest dispatcher-notifies-owned-aborts-after-commit
+  (let [profile-id (:id (th/create-profile* 1))
+        old        (ct/minus (ct/now) (ct/duration "48h"))
+        lost       (mk-job {:status "scheduled" :modified-at old :profile-id profile-id})
+        orphan     (mk-job {:status "running" :modified-at old :profile-id profile-id})
+        internal   (mk-job {:status "running" :modified-at old})
+        messages   (atom [])]
+    (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                              (swap! messages conj [topic message
+                                                    (:status (get-row (:job-id message)))]))]
+      (wdisp/run-batch (mk-cfg)))
+    (t/is (= #{lost orphan} (set (map (comp :job-id second) @messages))))
+    (t/is (= "aborted" (:status (get-row internal))))
+    (doseq [[topic message status] @messages]
+      (t/is (= profile-id topic (:profile-id message)))
+      (t/is (= "aborted" status))
+      (t/is (= :job-event (:type message)))
+      (t/is (= :end (:kind message)))
+      (t/is (= {:outcome "aborted"} (:payload message)))
+      (t/is (some? (:event-id message)))
+      (t/is (some? (:created-at message))))))
+
+(t/deftest dispatcher-rollback-does-not-publish-aborts
+  (let [profile-id (:id (th/create-profile* 1))
+        id         (mk-job {:status "running"
+                            :profile-id profile-id
+                            :modified-at (ct/minus (ct/now) (ct/duration "48h"))})
+        messages   (atom [])]
+    (with-redefs [mbus/pub! (fn [& args] (swap! messages conj args))]
+      (t/is (thrown? Exception
+                     (db/tx-run! (assoc (mk-cfg) ::wdisp/timestamp (ct/now))
+                                 (fn [cfg]
+                                   (#'wdisp/mark-orphan-jobs cfg)
+                                   (throw (ex-info "rollback" {})))))))
+    (t/is (empty? @messages))
+    (t/is (= "running" (:status (get-row id))))
+    (t/is (empty? (:events (get-row id))))))
+
+(t/deftest dispatcher-does-not-notify-a-claim-that-wins-the-race
+  (let [profile-id (:id (th/create-profile* 1))
+        id         (mk-job {:status "scheduled" :profile-id profile-id
+                            :modified-at (ct/minus (ct/now) (ct/duration "6m"))})
+        messages   (atom [])]
+    (with-redefs [mbus/pub! (fn [& args] (swap! messages conj args))
+                  rds/llen (fn [_ _]
+                             (th/db-update! :job {:status "running"
+                                                  :modified-at (ct/now)}
+                                            {:id id})
+                             0)]
+      (wdisp/run-batch (mk-cfg)))
+    (t/is (= "running" (:status (get-row id))))
+    (t/is (empty? @messages))))
+
+(t/deftest dispatcher-aborts-an-accepted-claim-whose-response-was-lost
+  (let [cfg          (mk-cfg)
+        scheduled-at (ct/now)
+        id           (mk-job {:status "scheduled" :scheduled-at scheduled-at})
+        scheduled-at (:scheduled-at (get-row id))]
+    (t/is (= 1 (jobs/claim cfg id scheduled-at)))
+    (th/db-update! :job {:modified-at (ct/minus (ct/now) (ct/duration "48h"))}
+                   {:id id})
+    (wdisp/run-batch cfg)
+    (t/is (= "aborted" (:status (get-row id))))
+    (t/is (zero? (jobs/claim cfg id scheduled-at)))
+    (t/is (empty? (drain-queue "test")))))
+
 (t/deftest dispatcher-orphan-sweep-records-the-terminal-counter
   (let [metrics (make-orphan-metrics)
         cfg     (assoc (mk-cfg) ::mtx/metrics metrics)
@@ -532,3 +601,15 @@
         (t/is (= "running" (:status row)))
         (t/is (nil? (:error row)))
         (t/is (= [] (:events row)))))))
+
+(t/deftest dispatcher-payload-bytes-are-the-exporter-contract
+  ;; The only bytes the exporter parses: a JSON array of exactly two
+  ;; items, [job-id scheduled-at], the instant in ct/format-inst shape.
+  ;; The worker echoes scheduled-at back byte-identical on claim, so any
+  ;; drift here breaks the claim-back rule (and the exporter test pins
+  ;; the same literal from its side).
+  (let [payload (#'wdisp/encode-payload
+                 {:id           (uuid/parse "03b7300f-11e6-8131-8008-e4b09b780a0e")
+                  :scheduled-at (ct/inst "2026-10-07T09:00:00Z")})]
+    (t/is (= "[\"03b7300f-11e6-8131-8008-e4b09b780a0e\",\"2026-10-07T09:00:00Z\"]"
+             payload))))

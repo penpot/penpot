@@ -7704,6 +7704,14 @@ msgstr "Export failed"
 msgid "workspace.options.exporting-object-slow"
 msgstr "Export unexpectedly slow"
 
+#: src/app/main/ui/exports/assets.cljs:236
+msgid "workspace.options.exporting-packaging"
+msgstr "Packing files…"
+
+#: src/app/main/ui/exports/assets.cljs:235
+msgid "workspace.options.exporting-preparing"
+msgstr "Preparing…"
+
 #: src/app/main/ui/exports/assets.cljs:264
 msgid "workspace.options.exporting-queued"
 msgstr "Waiting..."

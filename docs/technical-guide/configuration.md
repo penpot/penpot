@@ -502,13 +502,7 @@ to start a new login on the canonical domain. Changing the configured path
 during a login can also require a new login. MCP OAuth always uses the
 canonical base.
 
-Server-sent events (SSE) keep the full base of the request that opened the stream.
-An export requested through a trusted alias saves the full base in the job's
-parameters for the download link. Without an alias, the export worker uses its
-canonical base. Templated emails save the request's base in the template data
-and the worker uses it when it renders the email. Workers that build new links
-without a saved request base use the canonical `PENPOT_PUBLIC_URI`, as do
-server-to-server calls with no matching origin.
+Server-sent events (SSE) keep the full base of the request that opened the stream. Binfile and asset exports requested through a trusted alias save the full base as server-owned job data for the download link; asset exports also use it for public render links. Older jobs and requests without a trusted alias use the canonical base. Templated emails save the request's base in the template data and the worker uses it when it renders the email. Workers that build new links without a saved request base use the canonical `PENPOT_PUBLIC_URI`, as do server-to-server calls with no matching origin.
 
 #### Upgrade or roll back the `binfile` workers
 
@@ -826,6 +820,8 @@ If a service key is not set, the backend derives it from the master key. An expl
 
 Exporter and media processor accept their respective direct and `_FILE` service variables shown above. When neither is present, they can derive their service key from `PENPOT_SECRET_KEY` or `PENPOT_SECRET_KEY_FILE`. They need access to the master key only when derivation is required. A present direct service variable takes priority over its file and the master, even if empty or whitespace-only. A blank explicit service key disables it on the backend; exporter fails to start with a blank explicit key, while media processor starts without a shared key and rejects protected requests. Media processor also rejects protected requests if no key source is configured.
 
+The exporter and backend must use the same `PENPOT_TENANT`. The exporter sends its tenant separately from its service key to detect configuration mismatches; this check is not a security boundary.
+
 For each key, a present direct variable takes priority over its `_FILE` variable, even when blank. When used, key files must be readable regular files of at most 4096 bytes. An empty master file path, a missing or invalid file, or a file whose content becomes empty causes a startup error when that source is selected. Exporter and media processor treat an empty service key file path as unset; the backend rejects it if selected. A consumer ignores the master file when it has a higher-priority service key or direct master key. File paths must exist and be readable inside each process or container that uses them; configure the backend and consumer separately.
 
 The backend, exporter, and media processor remove Unicode whitespace and the byte order mark `U+FEFF` from key file contents. This covers `U+0009–U+000D`, `U+0020`, `U+0085`, `U+00A0`, `U+1680`, `U+2000–U+200A`, `U+2028`, `U+2029`, `U+202F`, `U+205F`, and `U+3000`. They apply this rule to file contents, not direct environment variables. For Admin Console and Nexus, configure the same key without whitespace on both sides; do not assume the consumer normalizes files in the same way.
@@ -1080,15 +1076,14 @@ them.
 In case you have a custom setup, you probably need to configure the following environment
 variables on the frontend container:
 
-To connect the frontend to the exporter and backend, you need to fill out these environment variables.
+To connect the frontend to the backend, you need to fill out this environment variable.
 
 ```bash
 # Frontend
 PENPOT_BACKEND_URI: http://your-penpot-backend:6060
-PENPOT_EXPORTER_URI: http://your-penpot-exporter:6061
 ```
 
-These variables are used for generate correct nginx.conf file on container startup.
+This variable is used to generate a correct nginx.conf file on container startup.
 
 ### Exporter
 
@@ -1099,20 +1094,30 @@ The exporter uses this variable:
 PENPOT_INTERNAL_URI: http://penpot-frontend:8080
 ```
 
-- `PENPOT_INTERNAL_URI`: The URI used by the exporter's headless browser to
-  communicate with the frontend (internal Docker network). Defaults to
-  `PENPOT_PUBLIC_URI` if not set. The default value
+- `PENPOT_INTERNAL_URI`: The URI the exporter uses to reach the backend
+  management API, where it claims, reports and settles its export jobs, and
+  the frontend that serves the assets it renders (internal Docker network).
+  Defaults to `PENPOT_PUBLIC_URI` if not set. The default value
   `http://penpot-frontend:8080` used in the docker-compose is a good default and
   it is recommended to keep it unchanged.
 
-**Beta, new render engine (WebGL):** when you run more than one exporter, give
-each one its own name and keep it across restarts and upgrades. An exporter
-uses it to cancel only its own unfinished exports when it restarts:
+`PENPOT_PUBLIC_URI` is the public base used for generated render links; the exporter's default is `http://localhost:3449`. An export requested through a trusted alias can carry that public base in its job data. The internal URI is for reachable service requests and can differ from the public base.
 
-```bash
-# Exporter
-PENPOT_EXPORTER_REPLICA_ID: exporter-1
-```
+#### Export artifact upload limits
+
+The backend setting `PENPOT_EXPORTER_MAX_RESULT_SIZE` limits the artifact itself and defaults to 350 MiB (367001600 bytes). The backend validates its path, type and size after the multipart parser writes it to a temporary file. `PENPOT_HTTP_SERVER_MAX_BODY_SIZE` separately limits the entire request body and also defaults to 350 MiB in the backend. Multipart boundaries, headers and fields add variable overhead, so an artifact of 350 MiB cannot fit with both defaults.
+
+Set the body limit high enough for the artifact and that overhead at the backend and at each proxy the exporter upload actually traverses. The image nginx uses `PENPOT_HTTP_SERVER_MAX_BODY_SIZE` with a default of 350 MiB; devenv nginx instead fixes its limit at `300M`. A proxy that the upload bypasses does not limit it.
+
+Each exporter process must use an exclusive temporary directory. Set `PENPOT_TEMPDIR` separately for each process; sharing it between running exporters is not supported because startup cleanup does not coordinate across processes. The default is `/tmp/penpot`.
+
+At startup, the exporter removes managed temporary entries older than `PENPOT_EXPORTER_JOB_TTL`, which defaults to 3600 seconds. The sweep does not run periodically: a leftover that is still recent at startup can remain until another startup. Jobs normally release their own temporary files after settlement.
+
+The startup sweep skips paths still tracked by live jobs in the same process, including after hot reload. It cannot protect files owned by another process sharing the directory.
+
+The backend aborts jobs whose queue delivery is lost or whose running lease expires; it does not requeue them. A lost claim response does not start an export.
+
+On SIGTERM or SIGINT, the exporter uses a single 30-second shutdown budget for draining and closing its services. At the deadline it requests forced cleanup. Closing Chromium and other external processes is best effort and does not guarantee that every descendant has exited; a blocked Node event loop can delay the deadline.
 
 ### MCP
 

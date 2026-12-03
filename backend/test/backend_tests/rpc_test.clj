@@ -18,6 +18,7 @@
    [app.rpc.cond :as cond]
    [app.rpc.helpers :as rph]
    [app.util.inet :as inet]
+   [app.util.services :as-alias sv]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [yetti.response :as yres]))
@@ -72,6 +73,35 @@
 
 (def fixed-time (ct/now))
 (def fixed-uuid (uuid/custom 11111111 22222222))
+
+(t/deftest exporter-cannot-call-public-rpc
+  (let [wrap-auth (deref #'rpc/wrap-authentication)
+        handler   (wrap-auth nil (fn [_ _] :allowed)
+                             {::rpc/auth false ::sv/name "get-profile"})
+        params    (with-meta {} {::http/request {::session/service {:type :exporter}}})]
+    (t/is (thrown? Exception (handler nil params)))))
+
+(t/deftest exporter-can-call-render-rpc
+  (let [wrap-auth (deref #'rpc/wrap-authentication)
+        handler   (wrap-auth nil (fn [_ _] :allowed)
+                             {::sv/name "get-page"})
+        params    (with-meta {} {::http/request {::session/service {:type :exporter}}})]
+    (t/is (= :allowed (handler nil params)))))
+
+(t/deftest unknown-service-cannot-call-render-rpc
+  (let [wrap-auth (deref #'rpc/wrap-authentication)
+        handler   (wrap-auth nil (fn [_ _] :allowed)
+                             {::sv/name "get-page"})
+        params    (with-meta {} {::http/request {::session/service {:type :unknown}}})]
+    (t/is (thrown? Exception (handler nil params)))))
+
+(t/deftest exporter-cannot-call-management-rpc
+  (let [wrap-auth (deref #'rpc/wrap-authentication)
+        cfg       {::rpc/module "management"}
+        handler   (wrap-auth cfg (fn [_ _] :allowed)
+                             {::rpc/auth false ::sv/name "get-page"})
+        params    (with-meta {} {::http/request {::session/service {:type :exporter}}})]
+    (t/is (thrown? Exception (handler cfg params)))))
 
 ;; --- BASIC HANDLER DISPATCH
 

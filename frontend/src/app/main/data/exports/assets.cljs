@@ -5,12 +5,28 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.main.data.exports.assets
+  "The shapes and frames exportation.
+
+  A server export is one `:export-assets` job: the backend creates it
+  (`create-export-assets-job`) and freezes the items, the external
+  exporter worker renders them, and the client follows its life on the
+  websocket with `dj/watch-job`, the same channel the file exports of
+  `data.exports.files` ride since they became jobs. The milestones of
+  the job (`:preparing`, `:rendering`, `:packaging`, with the `objects`
+  and `pages` counters) become the figures the progress widget shows;
+  the completed row carries the artifact under its `result`, for the
+  download; and the X of the widget cancels the job by its id.
+
+  With render-wasm active the export never leaves the browser: the
+  shared worker WASM module renders it (one file, a ZIP of shapes or a
+  multi-page PDF) and the client downloads it locally, with no job."
   (:require
    [app.common.files.helpers :as cfh]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
+   [app.main.data.jobs :as dj]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dwp]
@@ -23,7 +39,6 @@
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [app.util.webapi :as wapi]
-   [app.util.websocket :as ws]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
@@ -31,6 +46,47 @@
 (def raster-export-types #{:png :jpeg :webp})
 
 (def default-timeout 5000)
+
+(def ^:private active-export-run* (atom nil))
+
+(defn- begin-export
+  []
+  (let [run-id (uuid/next)]
+    (reset! active-export-run* run-id)
+    (swap! st/ongoing-tasks conj :export)
+    run-id))
+
+(defn- finish-export
+  [run-id]
+  (when (= run-id @active-export-run*)
+    (swap! st/ongoing-tasks disj :export)))
+
+(defn- guard-export-event
+  [valid? accept? event]
+  (let [accepted? (volatile! false)]
+    (ptk/reify ::guard-export-event
+      ptk/UpdateEvent
+      (update [_ state]
+        (vreset! accepted? (boolean (and (valid? state) (accept? state))))
+        (if (and @accepted? (satisfies? ptk/UpdateEvent event))
+          (ptk/update event state)
+          state))
+      ptk/WatchEvent
+      (watch [_ state stream]
+        (when (and @accepted? (valid? state) (satisfies? ptk/WatchEvent event))
+          (ptk/watch event state stream)))
+      ptk/EffectEvent
+      (effect [_ state stream]
+        (when (and @accepted? (valid? state) (satisfies? ptk/EffectEvent event))
+          (ptk/effect event state stream))))))
+
+(defn- job-event
+  [run-id job-id event]
+  (guard-export-event #(and (= run-id @active-export-run*)
+                            (= job-id (get-in % [:export :job-id])))
+                      #(or (get-in % [:export :in-progress])
+                           (= "cancelling" (get-in % [:export :status])))
+                      event))
 
 ;; Longest wait for the pending changes of the exported files to be saved.
 (def save-wait-timeout-ms 10000)
@@ -50,20 +106,6 @@
                           :type :toast
                           :level :warning
                           :timeout 8000}))))))
-
-(defn- export-failed
-  "Shows an export failure as a toast, keeping the workspace open: the
-  failure is never raised to the global error handler, which would
-  replace the workspace with an error page."
-  [cause]
-  (ptk/reify ::export-failed
-    ptk/EffectEvent
-    (effect [_ _ _]
-      (errors/flash :cause cause
-                    :type (if (#{:server-error :internal} (:type (ex-data cause)))
-                            :unhandled
-                            :handled)
-                    :hint (tr "errors.export-failed")))))
 
 (defn- export-widget-failed
   "Reports a failure that happened before the export ever started: the
@@ -95,20 +137,19 @@
                     :hint (tr "errors.export-failed")))))
 
 (defn normalize-export
-  [{:keys [object-id name] :as export}]
-  (assoc export :name (if (str/blank? name)
-                        (str object-id)
-                        name)))
+  "The export item of the shared contract: the name filled from the
+  object id when blank, and the suffix defaulted to empty for items
+  created before the contract required it."
+  [{:keys [object-id name suffix] :as export}]
+  (assoc export
+         :name (if (str/blank? name)
+                 (str object-id)
+                 name)
+         :suffix (or suffix "")))
 
 (defn- normalize-exports
   [exports]
   (mapv normalize-export exports))
-
-(defn- normalize-export-shapes-params
-  [{:keys [exports] :as params}]
-  (cond-> params
-    (seq exports)
-    (assoc :exports (normalize-exports exports))))
 
 (defn toggle-detail-visibililty
   []
@@ -125,17 +166,16 @@
       (update-in state [:export :widget-visible] not))))
 
 (defn clear-export-state
-  [id]
+  [job-id]
   (ptk/reify ::clear-export-state
     ptk/UpdateEvent
     (update [_ state]
-      ;; only clear if the existing export is the same
-      (let [existing-id (-> state :export :id)]
-        (if (and (some? existing-id)
-                 (not= id existing-id))
+      ;; only clear if the export in the slot is the one that asked:
+      ;; a delayed clear of a finished run must not wipe the next one.
+      (let [existing-id (-> state :export :job-id)]
+        (if (not= job-id existing-id)
           state
           (dissoc state :export))))))
-
 
 (defn show-workspace-export-dialog
   [{:keys [selected origin]}]
@@ -185,7 +225,7 @@
                           (cond-> share-id (assoc :share-id share-id))))]
         (rx/of (modal/show :export-shapes {:exports (vec exports)
                                            :origin "viewer"
-                                           :name name})))))) #_TODO
+                                           :name name}))))))
 
 (defn show-workspace-export-frames-dialog
   [frames]
@@ -202,7 +242,12 @@
                                :file-id file-id
                                :object-id (:id frame)
                                :shape frame
-                               :name (:name frame)})
+                               :name (:name frame)
+                               ;; pages render as one pdf: the kind
+                               ;; travels declared, the items fully typed
+                               :type :pdf
+                               :scale 1
+                               :suffix ""})
                             frames)]
 
         (rx/of (modal/show :export-frames
@@ -210,28 +255,37 @@
                             :origin "workspace:menu"
                             :name page-name}))))))
 
+;; ---- THE PROGRESS WIDGET STATE ------------------------------------
+;; The events this namespace emits for the export progress widget. The
+;; job's channel (`dj/watch-job`) turns into them on its way up.
+
 (defn- initialize-export-status
-  "`job` is only present on the job API path; without it the widget counts the
-  exports the client submitted, exactly as it always has."
-  [exports cmd resource {:keys [job-id total status backend] :as job}]
+  "The state an export begins at, keyed by `id`: the job id of a backend
+  export, or the client id of a local WASM one. A backend job starts
+  queued until its first milestone lands — the creation answers the row
+  status `pending`, and nobody works on it yet; a local run already
+  carries its `:backend`, its resource and the figures it knows up front."
+  [exports cmd {:keys [id status resource-id total backend]}]
   (ptk/reify ::initialize-export-status
     ptk/UpdateEvent
     (update [_ state]
-      (assoc state :export (cond-> {:in-progress true
-                                    :resource-id (:id resource)
-                                    :healthy? true
-                                    :error false
-                                    :progress 0
-                                    :widget-visible true
-                                    :detail-visible true
-                                    :exports exports
-                                    :last-update (ct/now)
-                                    :cmd cmd}
-                             (some? job)
-                             (assoc :job-id job-id
-                                    :total total
-                                    :status status
-                                    :backend backend))))))
+      (assoc state :export
+             (cond-> {:in-progress true
+                      :healthy? true
+                      :error false
+                      :progress 0
+                      :widget-visible true
+                      :detail-visible true
+                      :exports exports
+                      :last-update (ct/now)
+                      :cmd cmd
+                      :job-id id}
+               (some? status)      (assoc :status (if (= "pending" status)
+                                                    "queued"
+                                                    status))
+               (some? resource-id) (assoc :resource-id resource-id)
+               (some? total)       (assoc :total total)
+               (some? backend)     (assoc :backend backend))))))
 
 (defn- update-export-status
   [{:keys [done total status resource-uri filename mtype] :as data}]
@@ -274,47 +328,240 @@
     (watch [_ _ _]
       (when (= status "ended")
         (dom/trigger-download-uri filename mtype resource-uri)))))
+(defn- counter-of
+  "The figures of one milestone: `objects` counts the shapes and
+  `pages` counts the frames, both as `current` exported and `total`
+  planned. A job publishes one kind or the other; this takes whatever
+  it carries."
+  [counters]
+  (or (:objects counters) (:pages counters)))
+
+(defn- add-milestone
+  "One beat of the job into the widget: what has landed and what is
+  coming, named by the stage the run is in. The status moves to running
+  on the first beat, figures or not. A milestone without figures (the
+  first breath of the worker) names the stage but keeps the figures the
+  widget already holds. A milestone that arrives once the widget
+  settled from a cancel or an error is ignored."
+  [payload]
+  (let [figures (counter-of (:counters payload))]
+    (ptk/reify ::add-milestone
+      ptk/UpdateEvent
+      (update [_ state]
+        ;; A milestone that arrives while the widget settles a cancel
+        ;; never flips it back to running (cancelling -> running flicker).
+        (if (or (not (get-in state [:export :in-progress]))
+                (= "cancelling" (get-in state [:export :status])))
+          state
+          (-> (update state :export assoc
+                      :status "running"
+                      :stage (:stage payload)
+                      :last-update (ct/now))
+              (cond-> (some? figures)
+                (update :export assoc
+                        :progress (:current figures)
+                        :total (or (:total figures)
+                                   (get-in state [:export :total]))))))))))
+
+(defn- add-outcome
+  "The last row of the job as the end of the widget. A completed job
+  downloads its artifact right away and the widget goes away after a
+  moment; a failed one stays, naming the error; a cancelled one just
+  settles; and a cancelling step keeps the widget alive while the
+  cancel flies."
+  [{:keys [status result error]}]
+  (let [downloadable? (or (= "completed" status) (= "ended" status))]
+    (ptk/reify ::add-outcome
+      ptk/UpdateEvent
+      (update [_ state]
+        (update state :export (fn [export]
+                                (if-not (and (map? export)
+                                             (or (:in-progress export)
+                                                 (= "cancelling" (:status export))))
+                                  export
+                                  (cond
+                                    (= "cancelling" status)
+                                    (assoc export :status "cancelling"
+                                           :last-update (ct/now))
+
+                                    downloadable?
+                                    (assoc export :status "ended"
+                                           :in-progress false
+                                           :last-update (ct/now))
+
+                                    (= "failed" status)
+                                    ;; The backend reports a cancelled job as
+                                    ;; "failed" with no error (shared
+                                    ;; user-status, also read by binfile
+                                    ;; flows): a failure with no error while
+                                    ;; the widget settles a cancel is that
+                                    ;; cancel landing, not an error.
+                                    (if (and (nil? error)
+                                             (= "cancelling" (:status export)))
+                                      (assoc export :status "cancelled"
+                                             :in-progress false
+                                             :last-update (ct/now))
+                                      (assoc export :status "error"
+                                             :in-progress false
+                                             :error (:hint error)
+                                             :error-code (:code error)
+                                             :last-update (ct/now)))
+
+                                    (= "cancelled" status)
+                                    (assoc export :status "cancelled"
+                                           :in-progress false
+                                           :last-update (ct/now))
+
+                                    :else export)))))
+
+      ptk/WatchEvent
+      (watch [_ state _]
+        (when downloadable?
+          (dom/trigger-download-uri (:filename result)
+                                    (:mtype result)
+                                    (:resource-uri result)))
+        (when (or downloadable? (= "cancelled" status))
+          ;; the widget has its moment naming what happened, and goes
+          ;; away; the id it carries is the run that ended, so a clear
+          ;; that lands late cannot wipe a newer one
+          (let [job-id (get-in state [:export :job-id])]
+            (->> (rx/of (clear-export-state job-id))
+                 (rx/delay default-timeout))))))))
 
 (def ^:private local-export-job-id*
   "Job id of the in-flight worker multi-export, if any."
   (atom nil))
 
 (defn cancel-export
-  "Stops the running export. On the job API path the exporter aborts; on the
-  local WASM path the worker is told to stop and the widget settles here.
-
-  Local cancel settles on the client: if the worker is stuck before the first
-  cancel check, waiting for a `:cancelled` reply would leave the UI hung."
+  "Stops the running export: the X of the widget asks the backend to
+  cancel the job — fire and forget, the job may have just ended on its
+  own — and settles the widget itself, because the outcome is known once
+  the cancel is dispatched; waiting on the row and the websocket would
+  leave it stuck whenever that message is missed. The local WASM path
+  tells the worker to stop and settles on the client, because a worker
+  stuck before its first cancel check would leave the UI hung."
   []
   (ptk/reify ::cancel-export
     ptk/WatchEvent
     (watch [_ state _]
-      (let [backend     (get-in state [:export :backend])
-            job-id      (get-in state [:export :job-id])
-            resource-id (get-in state [:export :resource-id])
-            settle      (rx/concat
-                         (rx/of (update-export-status {:status "cancelled"}))
-                         (->> (rx/of (clear-export-state resource-id))
-                              (rx/delay default-timeout)))]
+      (let [backend  (get-in state [:export :backend])
+            job-id   (get-in state [:export :job-id])
+            run-id   @active-export-run*
+            settle   (rx/concat
+                      (rx/of (job-event run-id job-id (update-export-status {:status "cancelled"})))
+                      (->> (rx/of (clear-export-state job-id))
+                           (rx/delay default-timeout)))]
         (cond
           (= "local" backend)
           (do
-            (when-let [local-job-id @local-export-job-id*]
-              (mw/emit! {:cmd :exports/cancel :job-id local-job-id}))
+            (when (= job-id @local-export-job-id*)
+              (mw/emit! {:cmd :exports/cancel :job-id job-id})
+              (reset! local-export-job-id* nil))
             ;; Mark cancelled so a late `:done` from the worker is ignored.
-            (reset! local-export-job-id* nil)
             settle)
 
           (some? job-id)
-          (rx/concat
-           ;; Stopping is not instantaneous: the request has to reach the
-           ;; exporter and the work has to unwind.
-           (rx/of (update-export-status {:status "cancelling"}))
-           (->> (rp/cmd! :cancel-export-job {:job-id job-id})
-                (rx/mapcat (fn [_] settle))
-                ;; Already finished, or the exporter is gone; either way
-                ;; there is nothing left to stop.
-                (rx/catch (fn [_] settle)))))))))
+          (do
+            ;; The row is marked and the worker stops at its next beat,
+            ;; but the widget settles now: waiting on the row and the
+            ;; websocket would leave it stuck whenever that message is
+            ;; missed, and the cancel button is already gone by then.
+            (dj/cancel-job job-id)
+            settle))))))
+
+;; ---- THE JOB FLOW -------------------------------------------------
+
+(defn- ->widget-event
+  "One emission of the job taken from `dj/watch-job` is the event the
+  widget consumes: the payload of a progress event carries the
+  milestone, and the row at the end answers with the outcome."
+  [emission]
+  (cond
+    (and (= :progress (:kind emission))
+         (map? (:payload emission)))
+    (add-milestone (:payload emission))
+
+    (contains? emission :status)
+    (add-outcome emission)))
+
+(defn- export-watch-failed
+  [cause]
+  (ptk/reify ::export-watch-failed
+    ptk/UpdateEvent
+    (update [_ state]
+      (ptk/update (add-outcome {:status "failed"
+                                :error {:hint (or (ex-message cause) true)
+                                        :code (:code (ex-data cause))}})
+                  state))
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (errors/flash :cause cause
+                    :type (if (#{:server-error :internal} (:type (ex-data cause)))
+                            :unhandled
+                            :handled)
+                    :hint (tr "errors.export-failed")))))
+
+(defn- export-sso-required
+  [cause]
+  (ptk/reify ::export-sso-required
+    ptk/UpdateEvent
+    (update [_ state]
+      (dissoc state :export))
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (errors/on-error cause))))
+
+(defn- export-stream
+  "The whole life of one export job as a stream of widget events: the
+  creation of the job, then its channel (`dj/watch-job`) mapped into
+  the vocabulary of the widget, and the stream over once the outcome
+  lands. The start and retry events of the channel are dropped by the
+  mapper.
+
+  A creation that could not even happen (the export queue saturated,
+  mostly) settles the widget and shows the failure as a toast; nothing
+  is raised to the global error handler, which would replace the
+  workspace with an error page."
+  [ws-conn exports cmd {:keys [force-multiple name is-wasm kind workspace? run-id]}]
+  (let [params (cond-> {:exports exports
+                        :is-wasm is-wasm}
+                 (some? name)
+                 (assoc :name name)
+
+                 (some? kind)
+                 (assoc :kind kind)
+
+                 (some? force-multiple)
+                 (assoc :force-multiple force-multiple))]
+
+    (->> (rp/cmd! :create-export-assets-job {:params params})
+         (rx/map (fn [job] {:job job}))
+         (rx/catch (fn [cause] (rx/of {:creation-error cause})))
+         (rx/mapcat
+          (fn [{:keys [job creation-error]}]
+            (if creation-error
+              (rx/of (guard-export-event
+                      (fn [_] (= run-id @active-export-run*))
+                      (constantly true)
+                      (if (and workspace?
+                               (= :nitrate-sso-required (:code (ex-data creation-error))))
+                        (export-sso-required creation-error)
+                        (export-widget-failed exports cmd creation-error))))
+              (rx/concat
+               (rx/of (guard-export-event
+                       (fn [_] (= run-id @active-export-run*))
+                       (constantly true)
+                       (initialize-export-status exports cmd
+                                                 {:id (:id job)
+                                                  :status (:status job)})))
+               (->> (dj/watch-job ws-conn (:id job))
+                    (rx/map ->widget-event)
+                    (rx/filter some?)
+                    (rx/map #(job-event run-id (:id job) %))
+                    (rx/catch (fn [cause]
+                                (rx/of (job-event run-id (:id job) (export-watch-failed cause))))))))))
+         (rx/finalize (fn []
+                        (finish-export run-id))))))
 
 (def ^:private wasm-export-types #{:jpeg :webp :png :pdf :svg})
 
@@ -359,7 +606,7 @@
         (vreset! target (export-target state export))
         (cond-> state
           (= :exporter @target)
-          (update :export assoc :in-progress true :id uuid/zero)))
+          (update :export assoc :in-progress true :id uuid/zero :job-id nil)))
 
       ptk/WatchEvent
       (watch [_ state _]
@@ -378,24 +625,18 @@
           :too-large
           (rx/of (ntf/error (tr "errors.export-too-large")))
 
-          (let [profile-id (:profile-id state)
-                params     (normalize-export-shapes-params {:exports [export]
-                                                            :profile-id profile-id
-                                                            :cmd :export-shapes
-                                                            :wait true
-                                                            :is-wasm (wasm-export-enabled? state)})]
-            (rx/concat
-             (dwp/force-persist-files-and-wait (export-file-ids [export]) save-wait-timeout-ms)
-             (rx/of (warn-unsaved-changes (export-file-ids [export])
-                                          (tr "workspace.export.unsaved-changes")))
-
-             (->> (rp/cmd! :export params)
-                  (rx/map (fn [{:keys [filename mtype uri]}]
-                            (dom/trigger-download-uri filename mtype uri)
-                            (clear-export-state uuid/zero)))
-                  (rx/catch (fn [cause]
-                              (rx/of (clear-export-state uuid/zero)
-                                     (export-failed cause))))))))))))
+          (let [ws-conn  (:ws-conn state)
+                file-ids (export-file-ids [export])
+                run-id   (begin-export)]
+            (->> (rx/concat
+                  (dwp/force-persist-files-and-wait file-ids save-wait-timeout-ms)
+                  (rx/of (warn-unsaved-changes file-ids (tr "workspace.export.unsaved-changes")))
+                  (export-stream ws-conn [export] :export-shapes
+                                 {:run-id run-id
+                                  :is-wasm (wasm-export-enabled? state)
+                                  :workspace? (= :workspace (get-in state [:route :data :name]))}))
+                 (rx/finalize (fn []
+                                (finish-export run-id))))))))))
 
 (defn- export-file-page-ids
   [state exports]
@@ -432,7 +673,7 @@
            :type type
            :scale (or scale 1)
            :name name
-           :suffix suffix})
+           :suffix (or suffix "")})
         exports))
 
 (defn- request-local-export-wasm
@@ -445,24 +686,27 @@
     (watch [_ state _]
       (let [resource-id (uuid/next)
             job-id      (uuid/next)
+            run-id      (begin-export)
             total       (count exports)
             kind        (or kind
                             (if (= cmd :export-frames) :pdf-frames :zip))
             objects     (collect-export-objects state exports)
             background  (export-page-background state exports)
             entries     (worker-export-entries exports)
-            clear-later (->> (rx/of (clear-export-state resource-id))
+            clear-later (->> (rx/of (clear-export-state job-id))
                              (rx/delay default-timeout))]
         (reset! local-export-job-id* job-id)
-        (swap! st/ongoing-tasks conj :export)
 
         (rx/concat
-         (rx/of (initialize-export-status exports cmd
-                                          {:id resource-id}
-                                          {:job-id job-id
-                                           :total total
-                                           :status "running"
-                                           :backend "local"}))
+         (rx/of (guard-export-event
+                 (fn [_] (= run-id @active-export-run*))
+                 (constantly true)
+                 (initialize-export-status exports cmd
+                                           {:id job-id
+                                            :resource-id resource-id
+                                            :total total
+                                            :status "running"
+                                            :backend "local"})))
          (->> (mw/ask-many!
                {:cmd :exports/run-local
                 :job-id job-id
@@ -476,50 +720,55 @@
                  ;; Cancel clears `local-export-job-id*` and settles the
                  ;; widget locally. Ignore every later worker message so a
                  ;; stray `:progress` cannot flip the UI back to "running".
-                 (if (nil? @local-export-job-id*)
+                 (if (or (not= job-id @local-export-job-id*)
+                         (not= run-id @active-export-run*))
                    (rx/empty)
                    (case type
                      :progress
-                     (rx/of (update-export-status {:status "running"
-                                                   :done (:done message)
-                                                   :total (:total message)}))
+                     (rx/of (job-event run-id job-id
+                                       (update-export-status {:status "running"
+                                                              :done (:done message)
+                                                              :total (:total message)})))
 
                      :done
                      (let [uri (wapi/create-uri (:blob message))]
                        (rx/concat
-                        (rx/of (update-export-status
-                                {:status "ended"
-                                 :done total
-                                 :filename (:filename message)
-                                 :mtype (:mtype message)
-                                 :resource-uri uri}))
+                        (rx/of (job-event run-id job-id
+                                          (update-export-status
+                                           {:status "ended"
+                                            :done total
+                                            :filename (:filename message)
+                                            :mtype (:mtype message)
+                                            :resource-uri uri})))
                         clear-later))
 
                      :cancelled
                      (rx/concat
-                      (rx/of (update-export-status {:status "cancelled"}))
+                      (rx/of (job-event run-id job-id (update-export-status {:status "cancelled"})))
                       clear-later)
 
                      :error
-                     (rx/of (export-widget-failed
-                             exports cmd
-                             (ex-info (or (:hint message) "worker export failed")
-                                      (or (:data message)
-                                          {:type :internal
-                                           :code :worker-export-error}))))
+                     (rx/of (job-event
+                             run-id job-id
+                             (export-watch-failed
+                              (ex-info (or (:hint message) "worker export failed")
+                                       (or (:data message)
+                                           {:type :internal
+                                            :code :worker-export-error})))))
 
                      (rx/empty)))))
               (rx/catch
                (fn [cause]
                  (if (= :export-cancelled (:type (ex-data cause)))
                    (rx/concat
-                    (rx/of (update-export-status {:status "cancelled"}))
+                    (rx/of (job-event run-id job-id (update-export-status {:status "cancelled"})))
                     clear-later)
-                   (rx/of (export-widget-failed exports cmd cause)))))
+                   (rx/of (job-event run-id job-id (export-watch-failed cause))))))
               (rx/finalize
                (fn []
-                 (reset! local-export-job-id* nil)
-                 (swap! st/ongoing-tasks disj :export)))))))))
+                 (when (= job-id @local-export-job-id*)
+                   (reset! local-export-job-id* nil))
+                 (finish-export run-id)))))))))
 
 (defn- request-multiple-export-server
   [{:keys [exports cmd name]
@@ -527,75 +776,24 @@
   (ptk/reify ::request-multiple-export-server
     ptk/WatchEvent
     (watch [_ state _]
-      (let [resource-id (volatile! nil)
-            ;; Emits when the export request fails.
-            failed-s    (rx/subject)
-            profile-id  (:profile-id state)
-            ws-conn     (:ws-conn state)
-            params      (cond->
-                         {:exports exports
-                          :cmd cmd
-                          :profile-id profile-id
-                          :force-multiple true
-                          :is-wasm (wasm-export-enabled? state)}
-                          (some? name)
-                          (assoc :name name))
-
-            progress-stream
-            (->> (ws/get-rcv-stream ws-conn)
-                 (rx/filter ws/message-event?)
-                 (rx/map :payload)
-                 (rx/filter #(= :export-update (:type %)))
-                 (rx/filter #(= @resource-id (:resource-id %)))
-                 (rx/take-until failed-s)
-                 (rx/share))
-
-            stopper
-            (rx/filter #(or (= "ended" (:status %))
-                            (= "error" (:status %))
-                            (= "cancelled" (:status %)))
-                       progress-stream)
-
-            file-ids
-            (export-file-ids exports)]
-
-        (swap! st/ongoing-tasks conj :export)
-
-        (rx/concat
-         (dwp/force-persist-files-and-wait file-ids save-wait-timeout-ms)
-         (rx/of (warn-unsaved-changes file-ids (tr "workspace.export.unsaved-changes")))
-         (rx/merge
-          ;; Updates the export state with each progress message, until
-          ;; shortly after the export ends or fails.
-          (->> progress-stream
-               (rx/map update-export-status)
-               (rx/take-until (rx/delay 500 stopper))
-               (rx/finalize (fn []
-                              (swap! st/ongoing-tasks disj :export))))
-
-          ;; Clears the export state a while after the export ends or is
-          ;; cancelled.
-          (->> progress-stream
-               (rx/filter #(or (= "ended" (:status %))
-                               (= "cancelled" (:status %))))
-               (rx/take 1)
-               (rx/delay default-timeout)
-               (rx/map #(clear-export-state @resource-id))
-               (rx/take-until (rx/delay 6000 stopper)))
-
-          ;; Launches the exportation process and stores the resource id
-          ;; locally. Goes last so a failure reaches the progress listeners
-          ;; above: the push to `failed-s` releases the leave-page warning
-          ;; even though no progress message will ever arrive, and nothing
-          ;; is raised to the global error handler, which would replace the
-          ;; workspace with an error page.
-          (->> (rp/cmd! :export params)
-               (rx/map (fn [{:keys [id] :as resource}]
-                         (vreset! resource-id id)
-                         (initialize-export-status exports cmd resource nil)))
-               (rx/catch (fn [cause]
-                           (rx/push! failed-s cause)
-                           (rx/of (export-widget-failed exports cmd cause)))))))))))
+      (let [ws-conn  (:ws-conn state)
+            file-ids (export-file-ids exports)
+            ;; the frames dialog declares its run; every other multiple
+            ;; export is a shapes one
+            kind     (if (= :export-frames cmd) :frames :shapes)
+            run-id   (begin-export)]
+        (->> (rx/concat
+              (dwp/force-persist-files-and-wait file-ids save-wait-timeout-ms)
+              (rx/of (warn-unsaved-changes file-ids (tr "workspace.export.unsaved-changes")))
+              (export-stream ws-conn exports cmd
+                             {:force-multiple true
+                              :run-id run-id
+                              :name name
+                              :kind kind
+                              :workspace? (= :workspace (get-in state [:route :data :name]))
+                              :is-wasm (wasm-export-enabled? state)}))
+             (rx/finalize (fn []
+                            (finish-export run-id))))))))
 
 (defn request-multiple-export
   [{:keys [exports cmd]

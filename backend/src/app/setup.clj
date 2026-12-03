@@ -101,8 +101,10 @@
   (let [secret (get props :secret-key)]
     (reduce (fn [keys id]
               (let [key (or (get cfg id)
-                            (-> (keys/derive secret :salt (name id))
-                                (bc/bytes->b64-str true)))]
+                            (if (= id :exporter)
+                              (keys/derive-exporter-key secret)
+                              (-> (keys/derive secret :salt (name id))
+                                  (bc/bytes->b64-str true))))]
                 (if (or (str/empty? key)
                         (str/blank? key))
                   (do
@@ -119,4 +121,3 @@
 
 (sm/register! ::props [:map-of :keyword ::sm/any])
 (sm/register! ::shared-keys [:map-of :keyword ::sm/text])
-

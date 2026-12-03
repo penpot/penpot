@@ -424,10 +424,16 @@
     (fn [request]
       (if-let [[key-id key] (some-> (yreq/get-header request "x-shared-key")
                                     (str/split #"\s+" 2))]
-        (let [key-id (-> key-id str/lower keyword)]
+        (let [key-id (-> key-id str/lower keyword)
+              tenant (yreq/get-header request "x-penpot-tenant")]
           (if (and (string? key)
                    (contains? keys key-id)
-                   (constant-time-eq? key (get keys key-id)))
+                   (constant-time-eq? key (get keys key-id))
+                   ;; Optional compatibility guard, not a security boundary:
+                   ;; the backend always chooses its own tenant for jobs.
+                   (or (not= key-id :exporter)
+                       (nil? tenant)
+                       (= (str/lower tenant) (cf/get :tenant))))
             (-> request
                 (assoc ::http/auth-key-id key-id)
                 (handler))

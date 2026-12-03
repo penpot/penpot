@@ -63,11 +63,19 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (def ^:private schema:params
-  [:map {:title "SessionParams" :closed true}
-   [:profile-id ::sm/uuid]
-   [:user-agent {:optional true} ::sm/text]
-   [:sso-provider-id {:optional true} ::sm/uuid]
-   [:sso-session-id {:optional true} :string]])
+  [:or
+   [:map {:title "UserSessionParams" :closed true}
+    [:profile-id ::sm/uuid]
+    [:user-agent {:optional true} ::sm/text]
+    [:sso-provider-id {:optional true} ::sm/uuid]
+    [:sso-session-id {:optional true} :string]]
+   [:map {:title "ExporterSessionParams" :closed true}
+    [:props [:map {:closed true}
+             [:service [:map {:closed true}
+                        [:type [:= :exporter]]
+                        [:job-id ::sm/uuid]
+                        [:profile-id ::sm/uuid]
+                        [:expires-at [:fn ct/inst?]]]]]]]])
 
 (def ^:private valid-params?
   (sm/validator schema:params))
@@ -92,9 +100,11 @@
             params (-> params
                        (assoc :id (uuid/next))
                        (assoc :created-at now)
-                       (assoc :modified-at now))]
-        (db/insert! pool :http-session-v2 params
-                    {::db/return-keys true})))
+                       (assoc :modified-at now)
+                       (cond-> (:props params) (update :props db/tjson)))]
+        (decode-session
+         (db/insert! pool :http-session-v2 params
+                     {::db/return-keys true}))))
 
     (update-session [_ session]
       (let [modified-at (ct/now)]
@@ -150,6 +160,22 @@
 (defmethod ig/halt-key! ::manager
   [_ _])
 
+(defn create-exporter-session
+  "Create a server-owned exporter session with an absolute expiry."
+  [manager job-id requester-id expires-at]
+  (when-not (and (uuid? job-id) (uuid? requester-id) (ct/inst? expires-at)
+                 (neg? (compare (ct/now) expires-at)))
+    (throw (IllegalArgumentException. "invalid exporter session parameters")))
+  (create-session manager {:props {:service {:type :exporter
+                                             :job-id job-id
+                                             :profile-id requester-id
+                                             :expires-at expires-at}}}))
+
+(defn get-service
+  "Return the server-owned service principal of a session, if present."
+  [session]
+  (get-in session [:props :service]))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; MANAGER IMPL
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -157,22 +183,35 @@
 (declare ^:private assign-session-cookie)
 (declare ^:private clear-session-cookie)
 
+(defn generate-token
+  "Generate a session token. User sessions default to the absolute max-age
+  from creation; exporter sessions always use their stored absolute expiry."
+  [cfg session & {:keys [exp]}]
+  (let [service          (get-service session)
+        _                (when (and service (not (ct/inst? (:expires-at service))))
+                           (throw (IllegalArgumentException. "invalid service session expiry")))
+        exp              (if service (:expires-at service) exp)
+        absolute-max-age (cf/get :auth-token-cookie-max-age-absolute
+                                 default-cookie-max-age-absolute)
+        claims           (cond-> {:iss             "authentication"
+                                  :aud             "penpot"
+                                  :sid             (:id session)
+                                  :iat             (:modified-at session)
+                                  :uid             (:profile-id session)
+                                  :sso-provider-id (:sso-provider-id session)
+                                  :sso-session-id  (:sso-session-id session)}
+                           exp
+                           (assoc :exp exp)
+
+                           (and (nil? exp) (ct/inst? (:created-at session)))
+                           (assoc :exp (ct/plus (:created-at session)
+                                                absolute-max-age)))
+        header           {:kid 1 :ver 1}]
+    (tokens/generate cfg claims header)))
+
 (defn- assign-token
   [cfg session]
-  (let [absolute-max-age (cf/get :auth-token-cookie-max-age-absolute default-cookie-max-age-absolute)
-        claims            {:iss "authentication"
-                           :aud "penpot"
-                           :sid (:id session)
-                           :iat (:modified-at session)
-                           :uid (:profile-id session)
-                           :sso-provider-id (:sso-provider-id session)
-                           :sso-session-id (:sso-session-id session)}
-        claims            (if (:created-at session)
-                            (assoc claims :exp (ct/plus (:created-at session) absolute-max-age))
-                            claims)
-        header            {:kid 1 :ver 1}
-        token             (tokens/generate cfg claims header)]
-    (assoc session :token token)))
+  (assoc session :token (generate-token cfg session)))
 
 (defn create-fn
   [{:keys [::manager] :as cfg} {profile-id :id :as profile}
@@ -205,10 +244,8 @@
   [cfg token]
   (try
     (tokens/verify cfg {:token token :iss "authentication"})
-    (catch Throwable cause
-      (l/trc :hint "exception on decoding token"
-             :token token
-             :cause cause))))
+    (catch Throwable _
+      (l/trc :hint "exception on decoding token"))))
 
 (defn get-session
   [request]
@@ -255,6 +292,22 @@
        (let [max-age (cf/get :auth-token-cookie-max-age default-cookie-max-age)]
          (pos? (compare (ct/now) (ct/plus modified-at max-age))))))
 
+(defn- resolve-session
+  [manager claims]
+  (let [session (some->> (:sid claims) (read-session manager))
+        service (get-service session)
+        expires (:expires-at service)
+        exp     (:exp claims)]
+    (when (and session
+               (not (session-expired? session))
+               (or (nil? service)
+                   (and (= :exporter (:type service))
+                        (ct/inst? expires)
+                        (ct/inst? exp)
+                        (neg? (compare (ct/now) expires))
+                        (not (pos? (compare exp expires))))))
+      session)))
+
 (defn- wrap-authz
   [handler {:keys [::manager] :as cfg}]
   (assert (manager? manager) "expected valid session manager")
@@ -262,22 +315,22 @@
     (let [{:keys [type claims]} (get request ::http/auth-data)]
       (cond
         (= type :cookie)
-        (let [session (some->> (:sid claims) (read-session manager))
-              ;; Idle-expired sessions authenticate like missing ones:
-              ;; no profile, no renewal. The GC deletes the row later.
-              session (when-not (session-expired? session) session)
+        (let [session (resolve-session manager claims)
+              service (get-service session)
 
               request
               (cond-> request
-                (some? session)
+                (and session (nil? service))
                 (-> (assoc ::profile-id (:profile-id session))
-                    (assoc ::session session)))
+                    (assoc ::session session))
+                service
+                (assoc ::session session ::service service))
 
               response
               (binding [ct/*clock* (clock/get-clock (:profile-id session))]
                 (handler request))]
 
-          (if (and session (renew-session? session))
+          (if (and session (nil? service) (renew-session? session))
             (let [session (->> session
                                (update-session manager)
                                (assign-token cfg))]
@@ -285,12 +338,14 @@
             response))
 
         (= type :bearer)
-        (let [session (some->> (:sid claims) (read-session manager))
-              session (when-not (session-expired? session) session)
+        (let [session (resolve-session manager claims)
+              service (get-service session)
               request (cond-> request
-                        (some? session)
+                        (and session (nil? service))
                         (-> (assoc ::profile-id (:profile-id session))
-                            (assoc ::session session)))]
+                            (assoc ::session session))
+                        service
+                        (assoc ::session session ::service service))]
           (handler request))
 
         :else

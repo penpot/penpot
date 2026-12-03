@@ -11,10 +11,15 @@
    [app.common.time :as ct]
    [app.common.uri :as u]
    [app.config :as cf]
+   [app.http.middleware :as mw]
+   [app.setup :as setup]
    [app.setup.keys :as keys]
+   [backend-tests.helpers :as th]
    [buddy.core.codecs :as bc]
    [clojure.core :as c]
-   [clojure.test :as t]))
+   [clojure.test :as t]
+   [integrant.core :as ig]
+   [yetti.response :as yres]))
 
 (t/deftest tenant-is-normalized-to-lowercase
   (t/testing "an uppercase tenant names the same tenant"
@@ -390,3 +395,42 @@
 (t/deftest read-config-keeps-a-blank-direct-key
   (let [cfg (read-config {:exporter-shared-key ""})]
     (t/is (= "" (:exporter-shared-key cfg)))))
+
+(defn- exporter-auth-response
+  [env key]
+  (let [cfg     (read-config (assoc env :secret-key "master"))
+        keys    (ig/init-key ::setup/shared-keys
+                             {::setup/props {:secret-key (:secret-key cfg)}
+                              :exporter (:exporter-shared-key cfg)})
+        handler (#'mw/wrap-shared-key-auth identity keys)]
+    (binding [cf/config (assoc cf/config :tenant "default")]
+      (handler (th/make-dummy-request
+                {:headers {"x-shared-key" (str "exporter " key)
+                           "x-penpot-tenant" "default"}})))))
+
+(t/deftest exporter-derived-key-authenticates
+  (let [key "GIFntVZnqcaOnDmD-Ii09n8wkajiOfVXI-RTJGyjKxg"]
+    (t/is (= key (keys/derive-exporter-key "master")))
+    (t/is (= :exporter (:app.http/auth-key-id (exporter-auth-response {} key))))))
+
+(t/deftest exporter-direct-key-overrides-file-and-derivation
+  (with-key-file "file-key"
+    (fn [path]
+      (let [env {:exporter-shared-key "direct-key" :exporter-shared-key-file path}]
+        (t/is (= :exporter (:app.http/auth-key-id (exporter-auth-response env "direct-key"))))
+        (t/is (= 403 (::yres/status (exporter-auth-response env "file-key"))))
+        (t/is (= 403 (::yres/status (exporter-auth-response env (keys/derive-exporter-key "master")))))))))
+
+(t/deftest exporter-file-key-overrides-derivation
+  (with-key-file "file-key\n"
+    (fn [path]
+      (let [env {:exporter-shared-key-file path}]
+        (t/is (= :exporter (:app.http/auth-key-id (exporter-auth-response env "file-key"))))
+        (t/is (= 403 (::yres/status (exporter-auth-response env (keys/derive-exporter-key "master")))))))))
+
+(t/deftest blank-direct-exporter-key-disables-authentication
+  (with-key-file "file-key"
+    (fn [path]
+      (let [env {:exporter-shared-key "" :exporter-shared-key-file path}]
+        (t/is (= 403 (::yres/status (exporter-auth-response env "file-key"))))
+        (t/is (= 403 (::yres/status (exporter-auth-response env (keys/derive-exporter-key "master")))))))))

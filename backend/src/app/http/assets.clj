@@ -141,8 +141,9 @@
 (defn- request-profile-id
   "Extract the authenticated profile-id from the request."
   [request]
-  (or (::session/profile-id request)
-      (::actoken/profile-id request)))
+  (when-not (::session/service request)
+    (or (::session/profile-id request)
+        (::actoken/profile-id request))))
 
 (defn- authenticated?
   "Check if the request has an authenticated profile, either via session
@@ -195,6 +196,11 @@
         (emit-asset! cfg "by-id" nil 404)
         {::yres/status 404})
 
+      (and (::session/service request) (requires-auth? obj))
+      (do
+        (emit-asset! cfg "by-id" obj 401)
+        {::yres/status 404})
+
       (and (requires-auth? obj)
            (not (authenticated? request)))
       (do
@@ -223,11 +229,14 @@
         (emit-asset! cfg route nil 404)
         {::yres/status 404})
       (let [file-id    (:file-id mobj)
-            profile-id (or (::session/profile-id request)
-                           (::actoken/profile-id request))
+            service    (::session/service request)
+            profile-id (request-profile-id request)
             share-id   (get-share-id request)
-            perms      (perms/get-file-read-permissions pool profile-id file-id share-id)]
-        (if-not (:can-read perms)
+            allowed?   (if service
+                         (and (= :exporter (:type service))
+                              (= "by-file-media-id" route))
+                         (:can-read (perms/get-file-read-permissions pool profile-id file-id share-id)))]
+        (if-not allowed?
           ;; The response stays 404 to avoid leaking existence, but the
           ;; metric records the internal 403 outcome.
           (do

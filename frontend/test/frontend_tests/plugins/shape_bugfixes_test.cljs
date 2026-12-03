@@ -13,12 +13,17 @@
    [app.common.test-helpers.shapes :as cths]
    [app.common.types.component :as ctk]
    [app.common.uuid :as uuid]
+   [app.main.data.exports.wasm :as wasm-exports]
+   [app.main.data.jobs :as jobs]
+   [app.main.data.persistence :as persistence]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.interactions :as dwi]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.texts :as dwt]
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.variants :as dwv]
+   [app.main.features :as features]
+   [app.main.repo :as repo]
    [app.main.store :as st]
    [app.plugins.api :as api]
    [app.plugins.flex :as flex]
@@ -27,6 +32,8 @@
    [app.plugins.register :as r]
    [app.plugins.shape :as shape]
    [app.plugins.utils :as u]
+   [app.util.http :as http]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]
@@ -360,6 +367,93 @@
         (t/is (= 1 (count @errors)))
         (t/is (= [plugin-id :export "Plugin doesn't have 'content:read' permission"]
                  (first @errors)))))))
+
+(defn- ^:async check-export-response
+  [local? response expected-success?]
+  (let [file-id (uuid/next)
+        page-id (uuid/next)
+        shape-id (uuid/next)
+        job-id (uuid/next)
+        failure (ex-info "Job request failed" {:code response})
+        calls (atom [])
+        bytes (js/Uint8Array. #js [1 2 3])
+        blob #js {:arrayBuffer (fn [] (js/Promise.resolve (.-buffer bytes)))}
+        proxy (shape/shape-proxy plugin-id file-id page-id shape-id)]
+    (await
+     (mock/with-mocks*
+       {st/state (atom {:ws-conn :socket})
+        st/emit! mock/noop
+        r/check-permission (fn [_ _] true)
+        features/active-feature? (fn [_ _] local?)
+        u/locate-shape (fn [_ _ _] {:id shape-id :name "Shape"})
+        wasm-exports/export-image-uri (fn [_] "/local")
+        persistence/wait-persisted (mock/stub (fn [_] (rx/empty)))
+        repo/cmd! (mock/stub (fn [cmd params]
+                               (swap! calls conj [:create cmd params])
+                               (if (= response :create-failed)
+                                 (rx/throw failure)
+                                 (rx/of {:id job-id}))))
+        jobs/watch-job (fn [socket id]
+                         (swap! calls conj [:watch socket id])
+                         (case response
+                           :watch-failed (rx/throw failure)
+                           :job-failed (rx/of {:status "failed" :error {:code :job-failed}})
+                           (rx/of {:status "completed" :result {:resource-uri "/artifact"}})))
+        http/send! (fn [request]
+                     (swap! calls conj [:fetch request])
+                     (if (= response :network)
+                       (rx/throw (js/Error. "network"))
+                       (rx/of {:status response :body blob})))}
+       (let [result (try
+                      {:value (await (.export proxy #js {:type "png" :scale 1}))}
+                      (catch :default error {:error error}))]
+         (if expected-success?
+           (t/is (= [1 2 3] (vec (:value result))))
+           (do
+             (t/is (some? (:error result)))
+             (when (number? response)
+               (t/is (= response (:status (ex-data (:error result))))))
+             (when (contains? #{:create-failed :watch-failed :job-failed} response)
+               (t/is (= response (:code (ex-data (:error result))))))))
+         (t/is (= (cond
+                    local? [:fetch]
+                    (= response :create-failed) [:create]
+                    (contains? #{:watch-failed :job-failed} response) [:create :watch]
+                    :else [:create :watch :fetch])
+                  (mapv first @calls)))
+         (when-not local?
+           (t/is (= :create-export-assets-job (second (first @calls))))
+           (when-not (= response :create-failed)
+             (t/is (= [:watch :socket job-id] (second @calls)))))
+         (when (= :fetch (first (last @calls)))
+           (t/is (= (if local? "/local" "/artifact") (:uri (second (last @calls)))))))))))
+
+(t/deftest ^:async export-server-success
+  (await (check-export-response false 200 true)))
+
+(t/deftest ^:async export-server-client-error
+  (await (check-export-response false 404 false)))
+
+(t/deftest ^:async export-server-server-error
+  (await (check-export-response false 500 false)))
+
+(t/deftest ^:async export-server-network-error
+  (await (check-export-response false :network false)))
+
+(t/deftest ^:async export-server-creation-error
+  (await (check-export-response false :create-failed false)))
+
+(t/deftest ^:async export-server-watch-error
+  (await (check-export-response false :watch-failed false)))
+
+(t/deftest ^:async export-server-failed-job
+  (await (check-export-response false :job-failed false)))
+
+(t/deftest ^:async export-local-success
+  (await (check-export-response true 200 true)))
+
+(t/deftest ^:async export-local-http-error
+  (await (check-export-response true 500 false)))
 
 (t/deftest apply-token-checks-permission
   (let [plugin-id "test-plugin"

@@ -33,8 +33,56 @@ JVM Clojure backend. Start in `app.main` for Integrant wiring, `app.rpc.commands
 - A table with `deletion_protection__tgr` must be deleted through the owning GC or an explicit transaction-local opt-out; it protects cross-table cleanup that a bare `DELETE` bypasses. Tests use `th/db-force-delete`.
 - Stream large reads with `db/plan` inside `db/tx-run!`: without a transaction PostgreSQL JDBC ignores fetch size. A row is a view over the result set: copy the needed values inside the reducer before buffering. Use `reduce`/`transduce`, not `sequence`; use separate transactions for chunks that must commit while the scan holds its connection.
 
-## Local verification
+## The exporter queue (external consumer)
 
-- From the repo root, use `./scripts/ci backend` for lint, tests and format. Prefer it over direct tests: `mem:backend/testing` explains the backend assert flag, workspace-specific test services, and focused runs.
-- For the running backend use `mem:scripts/nrepl-eval`; starting a second backend can collide with the existing process. For test design and output discipline see `mem:testing`.
-- For fixture data and the interactive backend REPL, see `docs/technical-guide/developer/backend.md`.
+- The `:exporter` queue is consumed by the separate Node worker, not a backend runner; see `mem:exporter/core`. `app.rpc.management.jobs` authenticates it with `X-Shared-Key: exporter <key>`; an explicit exporter key takes precedence over the master-derived key, which uses the `exporter` salt. The worker also sends `X-Penpot-Tenant`: middleware rejects a mismatch with the backend's configured tenant, while a missing header remains compatible with existing callers. This header detects configuration errors, not a security boundary; job operations use the backend's tenant.
+- Management supports claim, progress, an exporter service session, completion and failure. Claim requires the exact `scheduled-at` from the queue and returns decoded job params. Progress includes the configured tenant in its heartbeat write. Only a running `export-assets` job on the exporter queue can obtain a service session; the requester must still be active and unblocked. Multipart completion validates the upload path, media type and size after the parser writes a temporary file, before using or storing the artifact. Session cleanup after settlement is best effort and can close only the exporter session linked to that job. See `app.rpc.management.jobs` for terminal and missing-row responses.
+- `create-export-assets-job` checks file access, page and object existence, and the requesting session's SSO before submission. Membership takes precedence over a supplied share; when access relies on a share, the page must be included in it. Its closed public params cannot supply the optional server-owned `:public-uri` stored for a trusted origin. The export-assets decoder discards legacy `:scope` before decoding, including on claim, runner and terminal-hook paths; old rows are not rewritten.
+- The authenticated exporter service session can read only render page and file-scoped font RPCs and file-media assets without rechecking the requester's membership, share or SSO. It reads current content, including when those grants later change; old jobs may predate the initial SSO check. The browser uses its session cookie and WASM uses Bearer for RPC and the cookie for assets. Design content can trigger the allowed reads; do not treat the job ID as a resource authorization scope.
+
+## The wake-up contract of a worker queue (public surface)
+
+What an out-of-JVM process needs to learn about work WITHOUT reading the
+dispatcher's guts. Verified against `app.worker/queue-key`,
+`encode-payload` (`app.worker.dispatcher`) and the runner's local
+`decode-payload`; a change there is a change of this contract.
+
+- The key: `penpot.worker.queue:<tenant>:<queue>` (`app.worker/queue-key`).
+  `job.queue` stores the bare name, so the prefix is composed at use. The
+  tenant prefix keeps instances sharing one Redis from handing each other
+  jobs.
+- The payload: a JSON array of exactly two items, `["<job-id>",
+  "<scheduled-at>"]`, the instant formatted by `ct/format-inst`. Fewer
+  than two is not a payload; the runner's decoder reads exactly those
+  two and drops and logs anything it cannot parse as uuid + instant.
+- Dispatcher order: the rows are marked `scheduled` FIRST, pushed LAST
+  (RPUSH). A crash between the two leaves `scheduled` rows that the abort
+  sweep terminates (grace 5 min, cap 24 h, `LLEN` only inside the grace).
+  The reverse order could leave a duplicate payload. A consumer must never
+  rely on a lost payload being re-dispatched.
+- The `scheduled-at` in the payload must be handed back AS-IS on `claim-job`:
+  the claim demands an exact match and answers `{:action :skip :status ...}`
+  for a stale payload. That is what makes a claim idempotent and what turns
+  the queue into a mere notification: a pop that is not confirmed by a claim
+  is not work.
+- The queue is not the truth: the management API is (`claim-job`,
+  `report-job-progress`, `complete-job`, `fail-job` in
+  `app/rpc/management/jobs.clj`), shared-key authenticated by the route
+  resolver. Everything a consumer decides about a job goes through it.
+- The queue has NO owner: anyone with Redis access can BLPOP it. Operational
+  rule that follows: do NOT wire a JVM runner for a queue an external
+  process consumes — the dispatcher hands each payload to whoever pops, so
+  both would start taking the same jobs.
+- Cancellation travels the beats: `report-job-progress` answers
+  `{:action :skip}` once the row stopped being active — the only signal that
+  distinguishes "cancelled" from "network down". Same mechanism as the
+  internal `heartbeat` `:interrupt` (see `mem:backend/jobs`); do not
+  build a second channel.
+- Not part of this contract: `app.jobs/request`/`reply` (the ephemeral lane;
+  in retirement, `P1/F5/T16`). A comment in `app/jobs.clj` (2026-09-17) saying
+  that lane "waits for a producer" predates that decision and must not guide
+  anything here.
+
+For worker dispatch, cron, retry semantics (`ex/raise :type ::wrk/retry` with `:delay`/`:strategy`), deduplication, job events, and queue internals: `mem:backend/jobs` and `mem:prod-infra/core`.
+
+## Local verification

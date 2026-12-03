@@ -65,6 +65,11 @@
   {::doc/added "1.18"
    ::sm/params schema:get-font-variants}
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id file-id project-id share-id] :as params}]
+  (when (and (-> params meta :app.http/request :app.http.session/service)
+             (or (not (uuid? file-id)) (some? team-id) (some? project-id)))
+    (ex/raise :type :authorization
+              :code :service-access-denied
+              :hint "service access denied"))
   (dm/with-open [conn (db/open pool)]
     (cond
       (uuid? team-id)
@@ -84,8 +89,10 @@
       (uuid? file-id)
       (let [file    (db/get-by-id conn :file file-id {:columns [:id :project-id]})
             project (db/get-by-id conn :project (:project-id file) {:columns [:id :team-id]})
-            perms   (perms/get-file-read-permissions cfg profile-id file-id share-id)]
-        (files/check-read-permissions! perms)
+            service? (= :exporter (-> params meta :app.http/request :app.http.session/service :type))]
+        (when-not service?
+          (files/check-read-permissions!
+           (perms/get-file-read-permissions cfg profile-id file-id share-id)))
         (db/query conn :team-font-variant
                   {:team-id (:team-id project)
                    :deleted-at nil})))))

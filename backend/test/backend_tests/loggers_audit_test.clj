@@ -8,10 +8,74 @@
   "Tests for the anonymisation filter applied to the telemetry shadow rows."
   (:require
    [app.common.uuid :as uuid]
+   [app.http :as-alias http]
+   [app.http.session :as-alias session]
    [app.loggers.audit :as audit]
+   [app.rpc :as-alias rpc]
+   [app.util.services :as-alias sv]
    [clojure.test :as t]))
 
 (def ^:private profile-id (uuid/next))
+
+(t/deftest exporter-session-attribution
+  (let [job-id  (uuid/next)
+        request {::session/service {:type :exporter
+                                    :job-id job-id
+                                    :profile-id profile-id}
+                 :headers {"x-client" "app"
+                           "x-external-session-id" "untrusted-session"
+                           "x-event-origin" "secret"
+                           "user-agent" "secret"
+                           "x-frontend-version" "secret"}}
+        file-id (uuid/next)
+        params  (with-meta {:file-id file-id
+                            :share-id (uuid/next)
+                            :extra {:token "secret" :share-id (uuid/next)}}
+                  {::http/request request})
+        event   (audit/prepare-rpc-event {::rpc/module "main"}
+                                         {::sv/name "get-page"}
+                                         params
+                                         (with-meta {} {::audit/profile-id (uuid/next)
+                                                        ::audit/context {:external-session-id "forged"
+                                                                         :job-id (uuid/next)}}))]
+    (t/is (= profile-id (:profile-id event)))
+    (t/is (= "exporter" (get-in event [:context :initiator])))
+    (t/is (= job-id (get-in event [:context :job-id])))
+    (t/is (not (contains? (:context event) :external-session-id)))
+    (t/is (not (contains? (:context event) :client-event-origin)))
+    (t/is (not (contains? (:context event) :client-user-agent)))
+    (t/is (not (contains? (:context event) :client-version)))
+    (t/is (not (contains? (:props event) :share-id)))
+    (t/is (= {:file-id file-id} (:props event)))
+    (let [shadow (audit/filter-telemetry-context (assoc event :source "backend"))]
+      (t/is (= "exporter" (get-in shadow [:context :initiator])))
+      (t/is (not (contains? (:context shadow) :job-id))))))
+
+(t/deftest client-headers-do-not-assert-exporter-identity
+  (let [request {:headers {"x-client" "exporter"}}
+        params  (with-meta {::rpc/profile-id profile-id} {::http/request request})
+        event   (audit/prepare-rpc-event {::rpc/module "main"}
+                                         {::sv/name "get-page"}
+                                         params
+                                         {})]
+    (t/is (= profile-id (:profile-id event)))
+    (t/is (= "app" (get-in event [:context :initiator])))
+    (t/is (not (contains? (:context event) :job-id)))))
+
+(t/deftest exporter-font-audit-ignores-unvalidated-page-params
+  (let [file-id (uuid/next)
+        request {::session/service {:type :exporter
+                                    :job-id (uuid/next)
+                                    :profile-id profile-id}}
+        params  (with-meta {:file-id file-id
+                            :page-id {:token "secret"}
+                            :object-id {:share-id (uuid/next)}}
+                  {::http/request request})
+        event   (audit/prepare-rpc-event {::rpc/module "main"}
+                                         {::sv/name "get-font-variants"}
+                                         params
+                                         {})]
+    (t/is (= {:file-id file-id} (:props event)))))
 
 (defn- shadow-props
   [event]

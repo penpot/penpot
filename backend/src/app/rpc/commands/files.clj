@@ -437,7 +437,8 @@
               :code :params-validation
               :hint "page-id is required when object-id is provided"))
 
-  (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)
+  (let [service? (= :exporter (-> params meta :app.http/request :app.http.session/service :type))
+        perms (when-not service? (perms/get-file-read-permissions cfg profile-id file-id share-id))
         file  (bfc/get-file cfg file-id :read-only? true)
 
         resolved-page-id (or page-id (-> file :data :pages first))
@@ -463,7 +464,7 @@
                     (deref page)
                     page)))]
 
-    (when-not perms
+    (when-not (or service? perms)
       (ex/raise :type :not-found
                 :code :object-not-found
                 :hint "object not found"))
@@ -489,14 +490,15 @@
   If you specify the object-id, the page-id parameter becomes
   mandatory.
 
-  Mainly used for rendering purposes on the exporter. It does not
-  accepts client features."
+  Mainly used for rendering purposes on the exporter. Client features
+  are checked against the team and file."
   {::doc/added "1.17"
    ::sm/params schema:get-page}
   [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
   (db/tx-run! cfg
               (fn [cfg]
-                (check-read-permissions! cfg profile-id file-id share-id)
+                (when-not (= :exporter (-> params meta :app.http/request :app.http.session/service :type))
+                  (check-read-permissions! cfg profile-id file-id share-id))
                 (get-page cfg (assoc params :profile-id profile-id)))))
 
 ;; --- COMMAND QUERY: get-team-shared-files
