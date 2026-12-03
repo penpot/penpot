@@ -132,21 +132,25 @@
                                 (ctxp/has-text-path? shape)
                                 (update :text-path merge attrs))))))))
 
-(def ^:private line-slack
-  "Extra length of a new line, so a text that fits its box exactly does
-  not wrap."
-  1)
+(def ^:private arc-rise
+  "Height of a new arc, as a share of its width."
+  0.2)
 
-(defn- first-line
-  "A straight curve under the first line of text `shape`."
+(defn- first-line-arc
+  "An arc over the first line of text `shape`: it starts and ends at the
+  bottom of that line and rises in the middle."
   [{:keys [selrect position-data transform] :as shape}]
   (let [{:keys [x y width height]} selrect
-        line-y  (if-let [line (first position-data)]
+        bottom  (if-let [line (first position-data)]
                   (:y line)
                   (+ y height))
+        ;; The middle of a cubic sits at 3/4 of its control points' height.
+        lift    (/ (* width arc-rise) 0.75)
         content (path/content
-                 [{:command :move-to :params {:x x :y line-y}}
-                  {:command :line-to :params {:x (+ x width line-slack) :y line-y}}])]
+                 [{:command :move-to :params {:x x :y bottom}}
+                  {:command :curve-to :params {:c1x x :c1y (- bottom lift)
+                                               :c2x (+ x width) :c2y (- bottom lift)
+                                               :x (+ x width) :y bottom}}])]
     (if (or (nil? transform) (gmt/unit? transform))
       content
       (path/transform-content content (gmt/transform-in (gsh/shape->center shape) transform)))))
@@ -158,8 +162,8 @@
        (not (ctn/has-any-copy-parent? objects shape))))
 
 (defn put-text-on-line
-  "Lay text `id` on a straight curve under its first line and open the
-  curve in the path editor."
+  "Lay text `id` on an arc over its first line and open the curve in the
+  path editor."
   [id]
   (ptk/reify ::put-text-on-line
     ptk/WatchEvent
@@ -170,7 +174,7 @@
         (when (can-put-on-line? objects shape)
           (let [changes (-> (pcb/empty-changes it page-id)
                             (pcb/with-objects objects)
-                            (pcb/update-shapes [id] #(ctxp/attach % (first-line shape))))]
+                            (pcb/update-shapes [id] #(ctxp/attach % (first-line-arc shape))))]
             (rx/concat
              (with-fit [id] (dch/commit-changes changes))
              (rx/of (edit-text-path id)))))))))
