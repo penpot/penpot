@@ -1564,10 +1564,18 @@ impl Shape {
         }
     }
 
+    pub fn set_text_warp(&mut self, warp: Option<TextWarp>) {
+        if let Type::Text(text) = &mut self.shape_type {
+            text.set_warp(warp);
+            self.invalidate_extrect();
+        }
+    }
+
     pub fn clear_text(&mut self) {
         self.invalidate_extrect();
         if let Type::Text(old_text_content) = &self.shape_type {
-            let new_text_content = TextContent::new(self.selrect, old_text_content.grow_type());
+            let mut new_text_content = TextContent::new(self.selrect, old_text_content.grow_type());
+            new_text_content.set_warp(old_text_content.warp().cloned());
             self.shape_type = Type::Text(new_text_content);
             self.sync_text_fill_width();
         }

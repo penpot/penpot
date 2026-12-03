@@ -179,9 +179,8 @@ pub extern "C" fn set_shape_path_chunk_buffer() -> Result<()> {
     Ok(())
 }
 
-#[no_mangle]
-#[wasm_error]
-pub extern "C" fn set_shape_path_buffer() -> Result<()> {
+/// Decodes and empties the segments uploaded with `set_shape_path_chunk_buffer`.
+pub(crate) fn take_path_upload_segments() -> Result<Vec<Segment>> {
     let buffer = get_path_upload_buffer();
     let mut buffer = buffer
         .lock()
@@ -198,12 +197,17 @@ pub extern "C" fn set_shape_path_buffer() -> Result<()> {
             Err(e) => println!("Error at segment {}: {}", i, e),
         }
     }
+    buffer.clear();
+    Ok(segments)
+}
 
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn set_shape_path_buffer() -> Result<()> {
+    let segments = take_path_upload_segments()?;
     with_current_shape_mut!(state, |shape: &mut Shape| {
         shape.set_path_segments(segments);
     });
-    buffer.clear();
-
     Ok(())
 }
 

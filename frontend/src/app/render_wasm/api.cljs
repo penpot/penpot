@@ -33,6 +33,7 @@
    [app.common.types.path.impl :as path.impl]
    [app.common.types.shape.layout :as ctl]
    [app.common.types.text :as txt]
+   [app.common.types.text-path :as ctxp]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.event :as-alias ev]
@@ -1073,6 +1074,12 @@
   "Upload path content in chunks to WASM."
   [content]
   (props/set-shape-path-content content))
+
+(defn set-shape-text-path
+  [shape]
+  (props/set-shape-text-path
+   (some-> (:text-path shape)
+           (assoc :content (ctxp/get-local-content shape)))))
 
 (defn set-shape-svg-raw-content
   [content]

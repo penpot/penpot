@@ -1007,6 +1007,7 @@ impl TextContent {
 
     pub fn set_warp(&mut self, warp: Option<TextWarp>) {
         self.warp = warp;
+        self.content_version = self.content_version.wrapping_add(1);
     }
 
     pub fn get_caret_position_from_shape_coords(

@@ -9,8 +9,10 @@
   attr of the text shape, in the same coordinates as a path `:content`,
   and the text box is the curve's bounding box."
   (:require
+   [app.common.data.macros :as dm]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.rect :as grc]
+   [app.common.geom.shapes :as gsh]
    [app.common.types.path :as path]))
 
 (def ^:private min-box-size 1)
@@ -52,3 +54,14 @@
 (defn has-text-path?
   [shape]
   (some? (:text-path shape)))
+
+(defn get-local-content
+  "The curve of `shape` in its unrotated selrect space, where the text
+  is laid out."
+  [shape]
+  (let [content           (dm/get-in shape [:text-path :content])
+        transform-inverse (:transform-inverse shape)]
+    (if (or (nil? transform-inverse) (gmt/unit? transform-inverse))
+      content
+      (path/transform-content content (gmt/transform-in (gsh/shape->center shape)
+                                                        transform-inverse)))))

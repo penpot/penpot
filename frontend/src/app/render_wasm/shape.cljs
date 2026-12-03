@@ -277,6 +277,9 @@
         :grow-type
         (api/set-shape-grow-type v)
 
+        :text-path
+        (api/set-shape-text-path shape)
+
         (:layout-item-align-self
          :layout-item-margin
          :layout-item-margin-type

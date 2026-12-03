@@ -194,8 +194,8 @@
     (h/call wasm/internal-module "stringToUTF8" content offset size)
     (h/call wasm/internal-module "_set_shape_svg_raw_content")))
 
-(defn set-shape-path-content
-  "Upload path content in chunks to WASM."
+(defn- upload-path-buffer
+  "Upload path content in chunks to the WASM path buffer."
   [content]
   (let [chunk-size (quot MAX_BUFFER_CHUNK_SIZE 4)
         buffer-size (path/get-byte-size content)
@@ -212,5 +212,22 @@
               heap-offset (mem/alloc->offset-32 (* 4 offset-size))]
           (.set (mem/get-heap-u32) chunk-u32 heap-offset)
           (h/call wasm/internal-module "_set_shape_path_chunk_buffer")
-          (recur end))))
-    (h/call wasm/internal-module "_set_shape_path_buffer")))
+          (recur end))))))
+
+(defn set-shape-path-content
+  "Upload path content in chunks to WASM."
+  [content]
+  (upload-path-buffer content)
+  (h/call wasm/internal-module "_set_shape_path_buffer"))
+
+(defn set-shape-text-path
+  "Lay the current text shape on `text-path`, whose `:content` is in the
+  text's unrotated selrect space. `nil` lays it flat again."
+  [text-path]
+  (if (some? text-path)
+    (do
+      (upload-path-buffer (:content text-path))
+      (h/call wasm/internal-module "_set_shape_text_path"
+              (or (:start-offset text-path) 0)
+              (boolean (:flip text-path))))
+    (h/call wasm/internal-module "_clear_shape_text_path")))
