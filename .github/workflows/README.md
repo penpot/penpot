@@ -35,7 +35,3 @@ Use `/oc` for a general review or include it in a question, such as `/oc Which t
 | Submitted review body or external PR | Plain `opencode run` reads the diff and discussion. The workflow publishes a review with the summary and any inline findings. |
 
 Both paths use the Go provider and a checksum-pinned V1 CLI because V2 lacks `github run`. The plain CLI handles text and diff context where the native agent posts inline answers at the top level, rejects review-body events, or would check out an external contributor’s branch.
-
-Both OpenCode paths apply `.agents/skills/code-review-criteria/SKILL.md` and use `mem:common/feature-flags` from the trusted workflow base, including for mixed-version and feature-flag compatibility checks even when the reviewed revision predates the memory. Workflow rules for permissions, checks and publishing take precedence; the reviewed PR cannot change these instructions for its own review.
-
-Run `python3 scripts/test_review_opencode.py` to check the trusted instructions setup locally without downloading the CLI or calling GitHub.
