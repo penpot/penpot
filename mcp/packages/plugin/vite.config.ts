@@ -31,7 +31,7 @@ export default defineConfig({
                 index: "./index.html",
             },
             output: {
-                entryFileNames: "[name].js",
+                entryFileNames: (chunk) => (chunk.name === "plugin" ? "plugin.js" : "assets/[name]-[hash].js"),
             },
         },
     },

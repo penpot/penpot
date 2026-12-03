@@ -1,4 +1,10 @@
-## 1.7.0 (Unreleased)
+## 1.8.0 (Unreleased)
+
+### 🚀 Features
+
+### 🩹 Fixes
+
+## 1.7.0 (2026-12-03)
 
 ### 🚀 Features
 
