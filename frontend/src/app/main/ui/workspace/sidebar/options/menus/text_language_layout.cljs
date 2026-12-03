@@ -171,6 +171,8 @@
 (defn- japanese-reading-labels
   []
   {:placeholder (tr "workspace.options.text-options.ruby-placeholder")
+   :warn        cjk/han-reading?
+   :warning     (tr "workspace.options.text-options.ruby-kana-hint")
    :advanced    (tr "workspace.options.text-options.ruby-advanced-options")
    :hidden      (tr "workspace.options.text-options.ruby-hidden")
    :shown       (tr "workspace.options.text-options.ruby-shown")})

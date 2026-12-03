@@ -142,6 +142,16 @@
        (not (str/blank? ruby))
        (not (re-find #"[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]" ruby))))
 
+(def ^:private han-pattern
+  #?(:clj (re-pattern "[\\u3400-\\u9FFF\\uF900-\\uFAFF\\x{20000}-\\x{323AF}]")
+     :cljs (js/RegExp. "[\\u3400-\\u9FFF\\uF900-\\uFAFF\\u{20000}-\\u{323AF}]" "u")))
+
+(defn han-reading?
+  "True when a reading holds a Han character (a kanji), as when an input
+  method converts the kana typed for it."
+  [reading]
+  (boolean (and (string? reading) (re-find han-pattern reading))))
+
 (def ^:private zhuyin-base-pattern
   #?(:clj (re-pattern "[\\u3400-\\u9FFF\\uF900-\\uFAFF\\x{20000}-\\x{323AF}][\\uFE00-\\uFE0F\\x{E0100}-\\x{E01EF}]?")
      :cljs (js/RegExp. "[\\u3400-\\u9FFF\\uF900-\\uFAFF\\u{20000}-\\u{323AF}][\\uFE00-\\uFE0F\\u{E0100}-\\u{E01EF}]?" "u")))

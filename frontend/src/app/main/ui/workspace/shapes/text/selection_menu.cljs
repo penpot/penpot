@@ -275,13 +275,17 @@
   "Input for the ruby reading of the selected text, named `label`, starting
   from its current `reading`. Enter applies it, Remove drops the current
   one, and Escape and the back button return to the toolbar. A `validate`
-  fn rejects the readings it returns false for. The `more-label` button
-  shows only with `on-more`."
+  fn rejects the readings it returns false for. A `warn` fn shows
+  `warning-hint` below the readings it returns true for, without rejecting
+  them. The `more-label` button shows only with `on-more`, and `children`
+  show below the input, after the warning."
   {::mf/private true}
-  [{:keys [label reading validate invalid-hint on-apply on-back more-label more-open on-more]}]
+  [{:keys [label reading validate invalid-hint warn warning-hint
+           on-apply on-back more-label more-open on-more children]}]
   (let [reading* (mf/use-state (or reading ""))
         value    (deref reading*)
         valid?   (or (str/blank? value) (nil? validate) (validate (str/trim value)))
+        warn?    (and (not (str/blank? value)) (some? warn) (warn value))
 
         ;; True when the pending Escape key-up ends a real Escape press, not
         ;; an IME composition.
@@ -354,7 +358,12 @@
                  :on-click on-more}
         [:> icon* {:icon-id i/menu
                    :class (stl/css :more-icon)
-                   :aria-hidden true}]])]))
+                   :aria-hidden true}]])
+     (when (or ^boolean warn? (some? children))
+       [:div {:class (stl/css :ruby-below)}
+        (when ^boolean warn?
+          [:p {:class (stl/css :reading-warning) :role "status"} warning-hint])
+        children])]))
 
 (mf/defc ruby-options*
   "Size, alignment, overhang and side of the reading of the selection."
@@ -479,16 +488,19 @@
                                   :reading (:ruby annotations)
                                   :validate (when zhuyin cjk/zhuyin-reading?)
                                   :invalid-hint (tr "workspace.options.text-options.zhuyin-invalid")
+                                  ;; Furigana is usually kana.
+                                  :warn (when (= :japanese family) cjk/han-reading?)
+                                  :warning-hint (tr "workspace.options.text-options.ruby-kana-hint")
                                   :more-label (reading-options-label family)
                                   :more-open more-open
                                   ;; Zhuyin has a fixed size and position.
                                   :on-more (when-not zhuyin toggle-more)
                                   :on-apply apply-ruby
-                                  :on-back close-ruby}]
-                 (when (and ^boolean more-open (not zhuyin))
-                   [:> ruby-options* {:shape-id shape-id
-                                      :values ruby-values
-                                      :vertical vertical}])]
+                                  :on-back close-ruby}
+                  (when (and ^boolean more-open (not zhuyin))
+                    [:> ruby-options* {:shape-id shape-id
+                                       :values ruby-values
+                                       :vertical vertical}])]]
           [:> toolbar* {:shape-id shape-id
                         :family family
                         :zhuyin zhuyin

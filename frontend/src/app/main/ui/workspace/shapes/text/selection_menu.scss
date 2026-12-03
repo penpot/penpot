@@ -270,13 +270,29 @@
   }
 }
 
-// The presentation options of the reading, below the input.
-.ruby-options {
-  @extend %surface;
-
+// The warning on the reading and its presentation options, below the input.
+.ruby-below {
   position: absolute;
   inset-block-start: calc(100% + var(--sp-xs));
   inset-inline-start: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-xs);
+}
+
+.reading-warning {
+  @extend %surface;
+  @include use-typography("body-small");
+
+  margin: 0;
+  padding: var(--sp-xs) var(--sp-s);
+  color: var(--color-accent-warning);
+}
+
+.ruby-options {
+  @extend %surface;
+
   display: flex;
   flex-direction: column;
   gap: var(--sp-xs);
