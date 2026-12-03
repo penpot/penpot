@@ -5536,16 +5536,6 @@ msgstr "Jouw Enterprise-abonnement vervalt over %s dagen (%s)"
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Jouw Enterprise-abonnement is verlopen. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Enterprise-functies ontgrendelen"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Stel fijnmazige rechten in en behoud de controle, zonder afbreuk te doen "
-"aan de open-sourcevrijheid van je team."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Aan de slag met Enterprise"

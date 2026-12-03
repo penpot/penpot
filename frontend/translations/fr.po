@@ -5568,16 +5568,6 @@ msgstr "Votre abonnement Entreprise expire dans %s jours (%s)"
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Votre abonnement Entreprise a expiré. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Débloquez les fonctionnalités Entreprise"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Définissez des permissions fines et gardez le contrôle, sans compromettre "
-"la liberté open source que votre équipe apprécie."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Commencer avec Entreprise"

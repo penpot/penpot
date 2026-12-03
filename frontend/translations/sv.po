@@ -5488,16 +5488,6 @@ msgstr "Din Enterprise-prenumeration löper ut om %s dagar (%s)"
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Din Enterprise-prenumeration har löpt ut. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Lås upp Enterprise-funktioner"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Ställ in detaljerade behörigheter och behåll kontrollen, utan att "
-"kompromissa med den frihet som öppen källkod ger ditt team."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Kom igång med Enterprise"

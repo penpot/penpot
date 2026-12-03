@@ -5457,16 +5457,6 @@ msgstr "Корпоративная подписка истекает через 
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Корпоративная подписка истекла. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Откройте возможности Корпоративного"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Точечные права и полный контроль — без потери свободы опенсорса, которую "
-"любит команда."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Начать с Корпоративным"

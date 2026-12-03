@@ -5447,16 +5447,6 @@ msgstr "Ton abonnement Enterprise expire dans %s jours (%s)"
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Ton abonnement Enterprise a expiré. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Débloquer les fonctionnalités Enterprise"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Assigne des permissions détaillées et maintens le contrôle, sans "
-"compromettre le code source libre tant prisé par les équipes."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Démarrer avec Enterprise"

@@ -5232,14 +5232,6 @@ msgstr "Enterpriseサブスクリプションの有効期限はあと%s日です
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Enterpriseサブスクリプションの有効期限が切れました。（%s）"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Enterpriseの機能を利用する"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr "チームが大切にしているオープンソースの自由はそのままに、きめ細かな権限を設定して管理を保てます。"
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Enterpriseを始める"

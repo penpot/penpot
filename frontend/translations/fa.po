@@ -5429,16 +5429,6 @@ msgstr "اشتراک سازمانی شما تا %s روز دیگر منقضی م
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "اشتراک سازمانی شما منقضی شده است. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "فعال‌سازی ویژگی‌های سازمانی"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"مجوزهای دقیق تنظیم کنید و کنترل را در دست داشته باشید، بدون اینکه آزادی "
-"متن‌بازی را که تیمتان دوست دارد به خطر بیندازید."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "شروع با طرح سازمانی"

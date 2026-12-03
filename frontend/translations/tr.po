@@ -5484,16 +5484,6 @@ msgstr "Kurumsal aboneliğinizin süresi %s gün sonra dolacak (%s)"
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Kurumsal aboneliğinizin süresi doldu. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Kurumsal plan özelliklerinin kilidini açın"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Takımınızın sevdiği açık kaynak özgürlüğünden ödün vermeden, ayrıntılı "
-"izinler belirleyin ve denetimi elinizde tutun."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Kurumsal planı kullanmaya başlayın"

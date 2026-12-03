@@ -5489,16 +5489,6 @@ msgstr "La vostra subscripció a l'Enterprise caduca en %s dies (%s)"
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "La vostra subscripció a l'Enterprise ha caducat. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Desbloquegeu les funcions Enterprise"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Definiu permisos granulars i manteniu el control, sense renunciar a la "
-"llibertat del codi obert que tant agrada al vostre equip."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "Comenceu amb l'Enterprise"

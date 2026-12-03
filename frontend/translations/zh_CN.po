@@ -4562,10 +4562,6 @@ msgstr "你的 Enterprise 订阅将在 %s 天后到期（%s）"
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "你的 Enterprise 订阅已到期。（%s）"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "解锁 Enterprise 功能"
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "开始使用 Enterprise"
