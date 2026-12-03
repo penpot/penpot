@@ -163,3 +163,32 @@
     (t/is (= [{:text "日本" :ruby "にほん" :text-emphasis "filled-dot"} {:text "語"}]
              (:children result))
           "splitting it would repeat the reading")))
+
+(defn- gap-range
+  "`letter-spacing-gap-range` of a one-paragraph text `text` with the
+   selection `[from to)`, as `[start end]` offsets."
+  [text from to]
+  (let [content {:children [{:children [{:children [{:text text}]}]}]}]
+    (some-> (text-editor/letter-spacing-gap-range
+             content {:anchor-para 0 :anchor-offset from :focus-para 0 :focus-offset to})
+            ((juxt :start-offset :end-offset)))))
+
+(t/deftest letter-spacing-takes-the-gaps-a-caret-or-a-character-touches
+  (t/testing "a caret takes the gap at it, on the character before it"
+    (t/is (= [1 2] (gap-range "あいうえお" 2 2))))
+
+  (t/testing "one character takes the gap before it too"
+    (t/is (= [1 2] (gap-range "あいうえお" 2 3)))
+    (t/is (= [1 2] (gap-range "あいうえお" 3 2)) "a backward selection"))
+
+  (t/testing "a character beyond the basic plane counts as one"
+    (t/is (= [1 3] (gap-range "あ𠮷う" 3 3)))
+    (t/is (= [1 3] (gap-range "あ𠮷う" 3 4)))
+    (t/is (= [0 1] (gap-range "あ𠮷う" 1 3))))
+
+  (t/testing "the start of a paragraph has no gap before it"
+    (t/is (nil? (gap-range "あいうえお" 0 0)))
+    (t/is (nil? (gap-range "あいうえお" 0 1))))
+
+  (t/testing "two or more characters keep their own range"
+    (t/is (nil? (gap-range "あいうえお" 1 3)))))
