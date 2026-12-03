@@ -8569,6 +8569,10 @@ msgid "workspace.options.text-path.put"
 msgstr "Put on path"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.show"
+msgstr "Show path"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.start-offset"
 msgstr "Start offset"
 

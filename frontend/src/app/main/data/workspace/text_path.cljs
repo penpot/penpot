@@ -119,6 +119,18 @@
         (rx/of (dwe/start-edition-mode id)
                (dwdp/start-path-edit id))))))
 
+(defn toggle-text-path-guide
+  "Show or hide the curve of text `id` on the canvas. A view aid: it is
+  not saved."
+  [id]
+  (ptk/reify ::toggle-text-path-guide
+    ptk/UpdateEvent
+    (update [_ state]
+      (update-in state [:workspace-local :visible-text-paths]
+                 (fn [ids]
+                   (let [ids (or ids #{})]
+                     (if (contains? ids id) (disj ids id) (conj ids id))))))))
+
 (defn update-text-path
   "Merge `attrs` (`:start-offset`, `:flip`) into the curve of `ids`."
   [ids attrs]
