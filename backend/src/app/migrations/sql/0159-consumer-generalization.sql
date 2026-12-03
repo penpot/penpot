@@ -26,7 +26,7 @@
 -- lock-free ones (an ALTER still takes ACCESS EXCLUSIVE and the backfill
 -- still scans `audit_log`), so the operator registers the step in
 -- `migrations` once the schema is pre-applied (step 0 of the runbook,
--- `operations/2.20.0-consumer-generalization.md`).
+-- `operations/2.20.0-unified.md`).
 --
 -- The statements take the locks in the same order the audit-log producer
 -- uses (audit_log, then audit_log_pending, then job), so a deploy that
@@ -207,7 +207,7 @@ CREATE INDEX IF NOT EXISTS job__scheduled__idx
 -- The complete procedure (lock timeouts, the `CHECK NOT VALID` dance, the
 -- `indisvalid` gate, registering the step and the optional post-rollout
 -- drop for a pre-release database) lives in
--- `operations/2.20.0-consumer-generalization.md`. Pre-applying does not make
+-- `operations/2.20.0-unified.md`. Pre-applying does not make
 -- the migration free by itself: the guards skip the work, not the locks, so
 -- registering the step is what makes the runner skip the group.
 --
