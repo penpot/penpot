@@ -324,4 +324,67 @@ mod tests {
             assert!(data.height > data.width, "{data:?}");
         }
     }
+
+    fn laid_out(mut shape: Shape) -> Shape {
+        let selrect = shape.selrect;
+        if let Type::Text(content) = &mut shape.shape_type {
+            content.update_layout(selrect);
+        }
+        shape
+    }
+
+    #[test]
+    fn click_on_a_bent_glyph_finds_the_flat_caret() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = laid_out(text_shape_on(vertical_line()));
+        let content = shape.get_text_content();
+        let flat = Point::new(45.0, 10.0);
+
+        let bent = content.bend_local_point(&shape, flat);
+        let expected = content.get_caret_position_from_shape_coords(&flat).unwrap();
+        let found = content
+            .get_caret_position_from_editor_coords(&shape, &bent)
+            .unwrap();
+
+        // Inversion is sampled, so a point on a glyph edge may land next door.
+        assert_eq!(found.paragraph, expected.paragraph);
+        assert!(
+            found.offset.abs_diff(expected.offset) <= 1,
+            "{found:?} vs {expected:?}"
+        );
+        assert!(expected.offset > 0);
+    }
+
+    #[test]
+    fn selection_rect_bends_along_the_curve() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = laid_out(text_shape_on(vertical_line()));
+        let content = shape.get_text_content();
+
+        let bent = content
+            .bend_local_rect(&shape, Rect::from_xywh(0.0, 0.0, 100.0, 20.0))
+            .unwrap();
+        let bounds = bent.bounds();
+        assert!(bounds.height() > bounds.width() * 2.0, "{bounds:?}");
+    }
+
+    #[test]
+    fn flat_text_has_no_bent_selection() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let selrect = Rect::from_xywh(20.0, 20.0, 200.0, 40.0);
+        let mut content = TextContent::new(selrect, GrowType::Fixed);
+        content.add_paragraph(black_text("hello"));
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(Type::Text(content));
+        shape.set_selrect(20.0, 20.0, 220.0, 60.0);
+        let shape = laid_out(shape);
+
+        assert!(shape
+            .get_text_content()
+            .bend_local_rect(&shape, Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+            .is_none());
+    }
 }

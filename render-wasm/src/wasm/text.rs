@@ -373,6 +373,31 @@ pub extern "C" fn clear_shape_text_path() {
     });
 }
 
+/// Bounds of the bent glyphs of the current text, relative to its selrect
+/// origin and unrotated: `[x, y, width, height]` as f32. NULL when the text
+/// is not warped.
+#[no_mangle]
+pub extern "C" fn get_text_warp_bounds() -> *mut u8 {
+    let mut ptr = std::ptr::null_mut();
+
+    with_current_shape!(state, |shape: &Shape| {
+        if let Type::Text(content) = &shape.shape_type {
+            if content.warp().is_some() {
+                let selrect = shape.selrect();
+                let rect = content.calculate_bounds(shape, false).to_rect();
+                let mut bytes = Vec::with_capacity(16);
+                bytes.extend_from_slice(&(rect.x() - selrect.x()).to_le_bytes());
+                bytes.extend_from_slice(&(rect.y() - selrect.y()).to_le_bytes());
+                bytes.extend_from_slice(&rect.width().to_le_bytes());
+                bytes.extend_from_slice(&rect.height().to_le_bytes());
+                ptr = mem::write_bytes(bytes);
+            }
+        }
+    });
+
+    ptr
+}
+
 #[no_mangle]
 pub extern "C" fn get_text_dimensions() -> *mut u8 {
     let mut ptr = std::ptr::null_mut();

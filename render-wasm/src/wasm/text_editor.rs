@@ -4,7 +4,7 @@ use crate::globals::{get_render_state, get_text_editor_state};
 use crate::math::{Matrix, Point};
 use crate::mem;
 use crate::render::text_editor::range_origin;
-use crate::shapes::{TextAlign, TextContent, TextPositionWithAffinity, Type, VerticalAlign};
+use crate::shapes::{Shape, TextAlign, TextContent, TextPositionWithAffinity, Type, VerticalAlign};
 use crate::state::{State, TextEditorEvent, TextEditorState};
 use crate::utils::uuid_from_u32_quartet;
 use crate::utils::uuid_to_u32_quartet;
@@ -155,7 +155,7 @@ where
         };
 
         let point = Point::new(x, y);
-        if let Some(position) = text_content.get_caret_position_from_shape_coords(&point) {
+        if let Some(position) = text_content.get_caret_position_from_editor_coords(shape, &point) {
             apply(get_text_editor_state(), text_content, &position);
         }
     })
@@ -209,7 +209,7 @@ pub extern "C" fn text_editor_pointer_down(x: f32, y: f32) {
         };
         let point = Point::new(x, y);
         get_text_editor_state().start_pointer_selection();
-        if let Some(position) = text_content.get_caret_position_from_shape_coords(&point) {
+        if let Some(position) = text_content.get_caret_position_from_editor_coords(shape, &point) {
             get_text_editor_state().place_caret_from_position(text_content, &position);
         }
     });
@@ -234,7 +234,7 @@ pub extern "C" fn text_editor_pointer_down_extend(x: f32, y: f32) {
         };
         let point = Point::new(x, y);
         get_text_editor_state().start_pointer_selection();
-        if let Some(position) = text_content.get_caret_position_from_shape_coords(&point) {
+        if let Some(position) = text_content.get_caret_position_from_editor_coords(shape, &point) {
             get_text_editor_state().extend_selection_from_position(&position);
             // The click after pointerup would collapse the caret and drop the
             // selection we just extended.
@@ -268,7 +268,7 @@ pub extern "C" fn text_editor_pointer_move(x: f32, y: f32) {
             return;
         };
 
-        if let Some(position) = text_content.get_caret_position_from_shape_coords(&point) {
+        if let Some(position) = text_content.get_caret_position_from_editor_coords(shape, &point) {
             get_text_editor_state().extend_selection_from_position(&position);
             // We need this flag to prevent handling the click behavior
             // just after a pointerup event.
@@ -297,7 +297,7 @@ pub extern "C" fn text_editor_pointer_up(x: f32, y: f32) {
         let Type::Text(text_content) = &shape.shape_type else {
             return;
         };
-        if let Some(position) = text_content.get_caret_position_from_shape_coords(&point) {
+        if let Some(position) = text_content.get_caret_position_from_editor_coords(shape, &point) {
             get_text_editor_state().extend_selection_from_position(&position);
             get_text_editor_state().update_styles(text_content);
         }
@@ -332,7 +332,7 @@ pub extern "C" fn text_editor_set_cursor_from_offset(x: f32, y: f32) {
             return;
         };
 
-        if let Some(position) = text_content.get_caret_position_from_shape_coords(&point) {
+        if let Some(position) = text_content.get_caret_position_from_editor_coords(shape, &point) {
             get_text_editor_state().place_caret_from_position(text_content, &position);
         }
     });
@@ -357,9 +357,10 @@ pub extern "C" fn text_editor_set_cursor_from_point(x: f32, y: f32) {
         let Type::Text(text_content) = &shape.shape_type else {
             return;
         };
-        if let Some(position) =
-            text_content.get_caret_position_from_screen_coords(&point, &view_matrix, &shape_matrix)
-        {
+        let Some(local) = Shape::get_relative_point(&point, &view_matrix, &shape_matrix) else {
+            return;
+        };
+        if let Some(position) = text_content.get_caret_position_from_editor_coords(shape, &local) {
             get_text_editor_state().place_caret_from_position(text_content, &position);
         }
     });
