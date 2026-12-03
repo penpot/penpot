@@ -145,11 +145,14 @@ fn layout_neighbour(texts: &[String], span: usize, forward: bool) -> Option<(usi
 /// what an earlier reading already hangs over the same character (JLREQ
 /// Fig 138); the rest spreads the base (JLREQ §3.3.8): an equal gap between base
 /// characters and half a gap at each end, the leading half on the previous
-/// character.
+/// character. Before the paragraph's first character and after its last, a
+/// reading may hang over the free room `edges` (before, after) up to the box
+/// edge, unless its overhang is `RubyOverhang::None`.
 pub(crate) fn horizontal_ruby_spacing(
     paragraph: &Paragraph,
     texts: &[String],
     offset_map: &line_breaks::OffsetMap,
+    edges: (f32, f32),
 ) -> HorizontalRubySpacing {
     if !paragraph.children().iter().any(TextSpan::has_ruby) {
         return HorizontalRubySpacing::empty(texts.len());
@@ -158,6 +161,7 @@ pub(crate) fn horizontal_ruby_spacing(
         paragraph,
         texts,
         offset_map,
+        edges,
         get_resources().fonts.font_provider(),
         get_fallback_fonts(),
     )
@@ -180,6 +184,7 @@ pub(super) fn horizontal_ruby_spacing_with(
     paragraph: &Paragraph,
     texts: &[String],
     offset_map: &line_breaks::OffsetMap,
+    edges: (f32, f32),
     font_provider: &skia::textlayout::TypefaceFontProvider,
     fallback_families: &FallbackFonts,
 ) -> HorizontalRubySpacing {
@@ -288,8 +293,15 @@ pub(super) fn horizontal_ruby_spacing_with(
         let ruby_length: f32 = pieces.iter().sum::<f32>()
             + reading_spacing(pieces.len(), span.ruby_spacing())
             + 2.0 * end_space;
-        let room = |neighbour: Option<(usize, usize, char)>| {
-            neighbour.map_or(0.0, |(owner, _, ch)| {
+        let edge_room = |edge: f32| {
+            if span.ruby_overhang == RubyOverhang::None {
+                0.0
+            } else {
+                edge.max(0.0)
+            }
+        };
+        let room = |neighbour: Option<(usize, usize, char)>, edge: f32| {
+            neighbour.map_or(edge_room(edge), |(owner, _, ch)| {
                 ruby_overhang_room(
                     span.ruby_overhang,
                     Some(ch),
@@ -303,7 +315,7 @@ pub(super) fn horizontal_ruby_spacing_with(
         let rooms = claims.room(
             previous.map(key),
             next.map(key),
-            (room(previous), room(next)),
+            (room(previous, edges.0), room(next, edges.1)),
             ruby_length - base_width,
         );
         spacing.rooms[index] = rooms;
@@ -668,6 +680,7 @@ fn visit_horizontal_ruby_glyphs(
             }
             let room = room_inside_line(
                 &lines,
+                laid_out.max_width(),
                 base,
                 base.left() - leading_gap,
                 base.width() + leading_gap,
@@ -759,10 +772,12 @@ impl RubyLine<'_> {
     }
 }
 
-/// Overhang room of a horizontal ruby base, without the sides at its line's
-/// edges: ruby never sticks out past the first or last character.
+/// Overhang room of a horizontal ruby base. At its line's edges the room is
+/// the free space up to the box edge (`box_width` wide from 0): ruby never
+/// sticks out of the box (JLREQ §3.3.8).
 fn room_inside_line(
     lines: &[skia::textlayout::LineMetrics],
+    box_width: f32,
     rect: skia::Rect,
     left: f32,
     width: f32,
@@ -777,10 +792,19 @@ fn room_inside_line(
     };
     let line_left = line.left as f32;
     let line_right = line_left + line.width as f32;
+    let free_after = if box_width.is_finite() {
+        (box_width - line_right).max(0.0)
+    } else {
+        0.0
+    };
     (
-        if left <= line_left + 0.5 { 0.0 } else { room.0 },
+        if left <= line_left + 0.5 {
+            room.0.min(line_left.max(0.0))
+        } else {
+            room.0
+        },
         if left + width >= line_right - 0.5 {
-            0.0
+            room.1.min(free_after)
         } else {
             room.1
         },
