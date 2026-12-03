@@ -28,8 +28,8 @@ The consuming commands accept a snapshot for the same milestone, but `cross-ref`
 ### Review
 
 - Reconcile the current version before adding entries. Remove duplicates already listed in an earlier version (earlier wins for backports), stale milestone entries, deleted or transferred issues, and issues now open or excluded. Move retyped issues to the proper section, or remove them if now `Task`. Fix stale PR references, but don't silently drop cross-milestone discrepancies; use **Anomaly report** below. Reconcile the labels for breaking changes and highlights, then add eligible missing issues.
-- Review `dev_only_bugs`: `auto` is a Bug under a Feature or Enhancement of the same milestone. An epic parent, `regression` label or unreleased-only environment is a clue, not proof. Show candidates to the user for confirmation; `--apply` must never apply to candidates. Also review eligible non-bug `release blocker` entries with the user: only confirmed internal work should receive `no changelog`.
-- Keep review read-only with respect to GitHub. A separate authorized `dev-only-bugs "<VERSION>" --snapshot "$snapshot" --apply` labels only the `auto` set. A partial failure does not undo earlier edits: inspect the printed successes and refresh the snapshot before continuing.
+- `dev_only_bugs.auto` is the only deterministic rule: a closed Bug whose parent is a `Feature` or `Enhancement` of the same milestone. `collect` infers nothing from environment or version text, `regression`, `release blocker` or PR/tag chronology. Show each candidate with links to the Bug and its parent, and ask before applying the label; never label another issue for this reason. `release blocker` alone excludes nothing, so its issues keep the ordinary eligibility rules.
+- Keep review read-only with respect to GitHub. A separate authorized `dev-only-bugs "<VERSION>" --snapshot "$snapshot" --apply` labels exactly the `auto` set and prints each success. A partial failure does not undo earlier edits: inspect the printed successes and refresh the snapshot before continuing.
 
 ### Write
 
@@ -53,7 +53,7 @@ python3 scripts/changelog.py report "<VERSION>" --snapshot "$snapshot"
 
 - Resolve issue/PR milestone mismatches by checking both sides. A known closing issue in another milestone is a mismatch; a closing issue with no milestone is not the same case. Do not silently remove a mismatched PR link to make the report pass.
 - A breaking entry without the label needs a source correction or classification as a regular entry; a missing breaking entry needs regeneration or label correction. Highlight entries must match the eligible labels; resolve the underlying decision instead of silently selecting different highlights.
-- Treat missing major/minor highlights and highlights lacking issue or PR references as warnings, not the same as counted mismatches. A patch release should not require a highlights section. Treat unconfirmed dev-only bug candidates as warnings as well; see `scripts/changelog.py` for the report codes.
+- Treat missing major/minor highlights and highlights lacking issue or PR references as warnings, not the same as counted mismatches. A patch release should not require a highlights section. Treat the deterministic dev-only bugs (`dev_only_bugs.auto`, still unlabelled) as warnings too; see `scripts/changelog.py` for the report codes.
 - A deleted or transferred issue can lose its normal entry while a related advisory stays in `:lock:`. For historical Taiga references, resolve the actual GitHub issue from its text or fix PR; matching bare numbers are not enough.
 
 ## Maintaining the helper

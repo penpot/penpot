@@ -55,7 +55,8 @@
                               (assoc :frame-id frame-id)
                               (assoc :parent-id parent-id)
                               (assoc :id id)))
-                (update parent-id update-parent))))
+                (cond-> (not= id parent-id)
+                  (d/update-when parent-id update-parent)))))
 
         parent-id (or parent-id frame-id)]
 

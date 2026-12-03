@@ -56,3 +56,24 @@
           position (gpt/point 300 300)
           result   (ctt/top-nested-frame objects position)]
       (t/is (= b-id result)))))
+
+(t/deftest add-shape-without-root-test
+  (t/testing "a missing parent does not create a root entry"
+    (let [id        (uuid/next)
+          container {:objects {}}
+          result    (ctt/add-shape id {:type :rect} container nil nil nil false)]
+      (t/is (= #{id} (set (keys (:objects result)))))
+      (t/is (= uuid/zero (get-in result [:objects id :parent-id])))
+      (t/is (not (contains? (:objects result) uuid/zero)))))
+
+  (t/testing "a root shape does not list itself"
+    (let [result (ctt/add-shape uuid/zero {:type :frame :shapes []} {:objects {}}
+                                uuid/zero uuid/zero nil false)]
+      (t/is (= [] (get-in result [:objects uuid/zero :shapes])))))
+
+  (t/testing "a shape replaces a stub root without the root listing itself"
+    (let [child  (uuid/next)
+          result (ctt/add-shape uuid/zero {:type :frame :shapes [child]}
+                                {:objects {uuid/zero {:shapes [child]}}}
+                                uuid/zero uuid/zero nil false)]
+      (t/is (= [child] (get-in result [:objects uuid/zero :shapes]))))))

@@ -9,6 +9,8 @@
    [app.common.fressian :as fres]
    [app.common.transit :as transit]
    [app.common.uuid :as uuid]
+   [app.features.fdata :as fdata]
+   [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [clojure.test :as t]))
 
@@ -188,3 +190,29 @@
         (t/is (= uuid/zero (:file-id (meta ptr))))
         (t/is (some? (:created-at (meta ptr))))))))
 
+(t/deftest legacy-pointer-file-context-220
+  (let [file-id (uuid/next)
+        pointer-id (uuid/next)
+        encoded (blob/encode {:page (pmap/create pointer-id {})})
+        decoded (fdata/decode-file-data {} {:id file-id :data encoded})
+        pointer (get-in decoded [:data :page])]
+    (t/is (= pointer-id (pmap/get-id pointer)))
+    (t/is (= file-id (:file-id (meta pointer))))
+    (t/is (not (pmap/modified? pointer)))
+    (t/is (not (pmap/loaded? pointer)))
+    (binding [pmap/*load-fn* (fn [owner id] {:owner owner :id id})]
+      (t/is (= {:owner file-id :id pointer-id} @pointer)))))
+
+(t/deftest legacy-snapshot-pointer-file-context-220
+  (let [file-id (uuid/next)
+        snapshot-id (uuid/next)
+        encoded (blob/encode {:page (pmap/create (uuid/next) {})})
+        decoded (fdata/decode-file-data {} {:id snapshot-id :file-id file-id :data encoded})]
+    (t/is (= file-id (-> decoded :data :page meta :file-id)))))
+
+(t/deftest pointer-explicit-file-id-wins-over-legacy-context-220
+  (let [file-id (uuid/next)
+        owner-id (uuid/next)
+        encoded (blob/encode {:page (pmap/create (uuid/next) {:file-id owner-id})})
+        decoded (fdata/decode-file-data {} {:id file-id :data encoded})]
+    (t/is (= owner-id (-> decoded :data :page meta :file-id)))))

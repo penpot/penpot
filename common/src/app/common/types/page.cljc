@@ -103,13 +103,30 @@
 
 (def root uuid/zero)
 
+(defn make-root-shape
+  "Return a root frame for `objects`, listing every shape whose parent is
+  the root that the current root does not list, then the ones it lists."
+  [objects]
+  (let [listed     (into []
+                         (comp (distinct)
+                               (filter #(and (not= root %)
+                                             (= root (:parent-id (get objects %))))))
+                         (:shapes (get objects root)))
+        listed-set (set listed)
+        unlisted   (into []
+                         (comp (filter #(= root (:parent-id %)))
+                               (map :id)
+                               (remove #(or (= root %) (contains? listed-set %))))
+                         (vals objects))]
+    (cts/setup-shape {:id root
+                      :type :frame
+                      :parent-id root
+                      :frame-id root
+                      :name "Root Frame"
+                      :shapes (into unlisted listed)})))
+
 (def empty-page-data
-  {:objects {root
-             (cts/setup-shape {:id root
-                               :type :frame
-                               :parent-id root
-                               :frame-id root
-                               :name "Root Frame"})}})
+  {:objects {root (make-root-shape {})}})
 
 (defn make-empty-page
   [{:keys [id name background]}]

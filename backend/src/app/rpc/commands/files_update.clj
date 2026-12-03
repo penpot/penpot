@@ -521,10 +521,9 @@
   same transaction); nothing is written to `file_data` here."
 
   [cfg {:keys [id] :as file} update-fn & args]
-  (let [file (update file :data (fn [data]
-                                  (-> data
-                                      (blob/decode)
-                                      (assoc :id id))))
+  ;; 2.20 only: decode legacy pointers with their owning file id on saves.
+  (let [file (-> (fdata/decode-file-data cfg file)
+                 (update :data assoc :id id))
         libs (delay (bfc/get-resolved-file-libraries cfg file))
 
         need-migration?
