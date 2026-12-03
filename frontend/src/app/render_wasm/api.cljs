@@ -1399,6 +1399,23 @@
   (when (initialized?)
     (props/set-shape-grow-type grow-type)))
 
+(defn get-text-warp-bounds
+  "Bounds of the bent glyphs of text `id`, relative to its selrect origin
+  and unrotated. `nil` when the text is not warped."
+  [id]
+  (when (initialized?)
+    (wselect/use-shape id)
+    (let [ptr (h/call wasm/internal-module "_get_text_warp_bounds")]
+      (when-not (zero? ptr)
+        (let [offset  (mem/->offset-32 ptr)
+              heapf32 (mem/get-heap-f32)
+              result  {:x (aget heapf32 offset)
+                       :y (aget heapf32 (+ offset 1))
+                       :width (aget heapf32 (+ offset 2))
+                       :height (aget heapf32 (+ offset 3))}]
+          (mem/free)
+          result)))))
+
 (defn get-text-dimensions
   ([id]
    (wselect/use-shape id)

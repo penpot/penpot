@@ -845,6 +845,80 @@ impl TextContent {
         Some(rect)
     }
 
+    /// Top of the first laid-out paragraph, vertical alignment included.
+    fn paragraphs_top(&self, selrect: &Rect, valign: VerticalAlign) -> f32 {
+        let total_height: f32 = self
+            .layout
+            .paragraphs
+            .iter()
+            .filter_map(|group| group.first())
+            .map(|p| p.height())
+            .sum();
+        selrect.y() + vertical_align_offset(selrect.height(), total_height, valign)
+    }
+
+    /// Flat point the warp origin stands for: the text's left edge on the
+    /// first line's baseline, from the cached layout.
+    fn warp_anchor(&self, selrect: &Rect, valign: VerticalAlign) -> Option<Point> {
+        let first = self
+            .layout
+            .paragraphs
+            .iter()
+            .find_map(|group| group.first())?;
+        let baseline = first
+            .get_line_metrics()
+            .first()
+            .map(|line| line.baseline as f32)
+            .unwrap_or_else(|| first.alphabetic_baseline());
+        Some(Point::new(
+            selrect.x(),
+            self.paragraphs_top(selrect, valign) + baseline,
+        ))
+    }
+
+    /// Warp, anchor and selrect origin of a warped text laid out for `shape`.
+    fn warp_frame(&self, shape: &Shape) -> Option<(&TextWarp, Point, Point)> {
+        let warp = self.warp.as_ref()?;
+        let selrect = shape.selrect();
+        let anchor = self.warp_anchor(&selrect, shape.vertical_align())?;
+        Some((warp, anchor, Point::new(selrect.x(), selrect.y())))
+    }
+
+    /// Outline of a flat shape-local `rect` (vertical alignment included)
+    /// once bent, shape-local. `None` when the text is not warped.
+    pub fn bend_local_rect(&self, shape: &Shape, rect: Rect) -> Option<skia::Path> {
+        let (warp, anchor, origin) = self.warp_frame(shape)?;
+        let flat = skia::Path::rect(
+            rect.with_offset((origin.x - anchor.x, origin.y - anchor.y)),
+            None,
+        );
+        Some(warp.warp_path(&flat).with_offset((-origin.x, -origin.y)))
+    }
+
+    /// A flat shape-local point once bent, shape-local.
+    pub fn bend_local_point(&self, shape: &Shape, point: Point) -> Point {
+        match self.warp_frame(shape) {
+            Some((warp, anchor, origin)) => warp.map_point(point + origin - anchor) - origin,
+            None => point,
+        }
+    }
+
+    /// Caret position under an editor point. Warped text takes selrect-local
+    /// points on the bent glyphs; flat text takes the editor's own convention
+    /// (see [`Self::get_caret_position_from_shape_coords`]).
+    pub fn get_caret_position_from_editor_coords(
+        &self,
+        shape: &Shape,
+        point: &Point,
+    ) -> Option<TextPositionWithAffinity> {
+        let Some((warp, anchor, origin)) = self.warp_frame(shape) else {
+            return self.get_caret_position_from_shape_coords(point);
+        };
+        let flat = warp.invert_point(*point + origin)? + anchor;
+        let top = self.paragraphs_top(&shape.selrect(), shape.vertical_align());
+        self.get_caret_position_from_shape_coords(&Point::new(flat.x - origin.x, flat.y - top))
+    }
+
     /// Bounds of the bent lines: each laid-out line box goes through the warp.
     fn warped_rect_from_paragraphs(
         &self,
@@ -852,21 +926,13 @@ impl TextContent {
         valign: VerticalAlign,
         warp: &TextWarp,
     ) -> Option<Rect> {
-        let paragraphs: Vec<_> = self
+        let anchor = self.warp_anchor(selrect, valign)?;
+        let top = self.paragraphs_top(selrect, valign);
+        let paragraphs = self
             .layout
             .paragraphs
             .iter()
-            .filter_map(|group| group.first())
-            .collect();
-        let total_height: f32 = paragraphs.iter().map(|p| p.height()).sum();
-        let top = selrect.y() + vertical_align_offset(selrect.height(), total_height, valign);
-        let first = paragraphs.first()?;
-        let first_baseline = first
-            .get_line_metrics()
-            .first()
-            .map(|line| line.baseline as f32)
-            .unwrap_or_else(|| first.alphabetic_baseline());
-        let anchor = Point::new(selrect.x(), top + first_baseline);
+            .filter_map(|group| group.first());
 
         let mut result: Option<Rect> = None;
         let mut y_accum = top;
@@ -1140,16 +1206,6 @@ impl TextContent {
         }
 
         None
-    }
-
-    pub fn get_caret_position_from_screen_coords(
-        &self,
-        point: &Point,
-        view_matrix: &Matrix,
-        shape_matrix: &Matrix,
-    ) -> Option<TextPositionWithAffinity> {
-        let shape_rel_point = Shape::get_relative_point(point, view_matrix, shape_matrix)?;
-        self.get_caret_position_from_shape_coords(&shape_rel_point)
     }
 
     /// Builds the ParagraphBuilders necessary to render

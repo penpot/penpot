@@ -81,7 +81,10 @@ fn render_cursor(
     let shape_matrix = shape.get_matrix();
     canvas.save();
     canvas.concat(&shape_matrix);
-    canvas.draw_rect(cursor_rect, &paint);
+    match text_content.bend_local_rect(shape, cursor_rect) {
+        Some(bent) => canvas.draw_path(&bent, &paint),
+        None => canvas.draw_rect(cursor_rect, &paint),
+    };
     canvas.restore();
 }
 
@@ -107,7 +110,10 @@ fn render_selection(
     canvas.save();
     canvas.concat(&shape_matrix);
     for rect in rects {
-        canvas.draw_rect(rect, &paint);
+        match text_content.bend_local_rect(shape, rect) {
+            Some(bent) => canvas.draw_path(&bent, &paint),
+            None => canvas.draw_rect(rect, &paint),
+        };
     }
     canvas.restore();
 }
@@ -248,7 +254,7 @@ pub(crate) fn range_origin(
 ) -> Option<Point> {
     range_rects(start, end, text_content, shape)
         .first()
-        .map(|rect| Point::new(rect.left(), rect.top()))
+        .map(|rect| text_content.bend_local_point(shape, Point::new(rect.left(), rect.top())))
 }
 
 /// Line boxes, shape-local, of the text between `start` and `end` (paragraph,

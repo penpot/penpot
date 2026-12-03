@@ -9,6 +9,9 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
+   [app.common.types.text-path :as ctxp]
    [app.config :as cf]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as dw]
@@ -204,12 +207,26 @@
 
         deferred-press-ref (mf/use-ref nil)
 
+        ;; Text on a curve: the overlay covers the bent glyphs, so pointer
+        ;; offsets are shifted back to the selrect origin WASM expects.
+        offset-shift-ref (mf/use-ref nil)
+
+        get-editor-point
+        (mf/use-fn
+         (fn [native-event]
+           (let [point (dom/get-offset-position native-event)]
+             (if-let [shift (mf/ref-val offset-shift-ref)]
+               (gpt/add point shift)
+               point))))
+
         fallback-fonts    (wasm.api/fonts-from-text-content (:content shape) false)
         fallback-families (map (fn [font]
                                  (font-family-from-font-id (:font-id font))) fallback-fonts)
 
-        [{:keys [x y width height]} transform]
+        [{:keys [x y width height]} transform offset-shift]
         (let [{:keys [width height]} (wasm.api/get-text-dimensions shape-id)
+              warp-bounds (when (ctxp/has-text-path? shape)
+                            (wasm.api/get-text-warp-bounds shape-id))
               selrect-transform (mf/deref refs/workspace-selrect)
               vbox (mf/deref refs/vbox)
               [selrect transform] (dsh/get-selrect selrect-transform shape)
@@ -232,7 +249,15 @@
                   "bottom" (+ y (- selrect-height height))
                   "center" (+ y (/ (- selrect-height height) 2))
                   y)]
-          [(assoc selrect :y y :width overlay-width :height max-height) transform])
+          (if (some? warp-bounds)
+            (let [bent (grc/make-rect (+ (:x selrect) (:x warp-bounds))
+                                      (+ (:y selrect) (:y warp-bounds))
+                                      (:width warp-bounds)
+                                      (:height warp-bounds))
+                  area (grc/join-rects [selrect bent])]
+              [area transform (gpt/point (- (:x area) (:x selrect))
+                                         (- (:y area) (:y selrect)))])
+            [(assoc selrect :y y :width overlay-width :height max-height) transform nil]))
 
         on-composition-start
         (mf/use-fn
@@ -456,7 +481,7 @@
          (fn [^js event]
            (when-not (secondary-button? event)
              (let [native-event (dom/event->native-event event)
-                   off-pt       (dom/get-offset-position native-event)]
+                   off-pt       (get-editor-point native-event)]
                ;; Repositioning the caret abandons the pending caret style (also
                ;; covers click and double-click, which fire pointer-down first).
                (text-editor/clear-pending-caret-styles!)
@@ -473,7 +498,7 @@
         (mf/use-fn
          (fn [^js event]
            (let [native-event (dom/event->native-event event)
-                 off-pt       (dom/get-offset-position native-event)]
+                 off-pt       (get-editor-point native-event)]
              (when-let [pressed-pt (and (primary-button-pressed? native-event)
                                         (mf/ref-val deferred-press-ref))]
                (mf/set-ref-val! deferred-press-ref nil)
@@ -490,7 +515,7 @@
          (fn [^js event]
            (when-not (secondary-button? event)
              (let [native-event (dom/event->native-event event)
-                   off-pt       (dom/get-offset-position native-event)
+                   off-pt       (get-editor-point native-event)
                    dragging?    (mf/ref-val dragging-ref)]
                (mf/set-ref-val! dragging-ref false)
                (mf/set-ref-val! deferred-press-ref nil)
@@ -505,7 +530,7 @@
          (fn [^js event]
            (when-not (secondary-button? event)
              (let [native-event (dom/event->native-event event)
-                   off-pt       (dom/get-offset-position native-event)]
+                   off-pt       (get-editor-point native-event)]
                (cond
                  (triple-click? native-event)
                  (do
@@ -528,7 +553,7 @@
         (mf/use-fn
          (fn [^js event]
            (let [native-event (dom/event->native-event event)
-                 off-pt (dom/get-offset-position native-event)]
+                 off-pt (get-editor-point native-event)]
              (wasm.api/text-editor-select-word-boundary off-pt)
              (ensure-input-caret (mf/ref-val contenteditable-ref))
              (wasm.api/render-text-editor-overlay!))))
@@ -545,7 +570,7 @@
              ;; With nothing selected the caret goes where the user pointed, so a
              ;; paste from the menu lands there.
              (when-not has-selection?
-               (let [off-pt (dom/get-offset-position (dom/event->native-event event))]
+               (let [off-pt (get-editor-point (dom/event->native-event event))]
                  ;; Moving the caret abandons the pending caret style, as it does
                  ;; on every other path that moves it.
                  (text-editor/clear-pending-caret-styles!)
@@ -609,6 +634,9 @@
            (.removeEventListener node "beforeinput" on-before-input)))))
 
     ;; Focus contenteditable on mount
+    (mf/with-effect [offset-shift]
+      (mf/set-ref-val! offset-shift-ref offset-shift))
+
     (with-wasm-effect [contenteditable-ref]
       ;; Group the whole editing session (edits, reflow resizes, finalize) into a single
       ;; undo entry. Nested transactions (e.g. style shortcuts) are ref-counted and fold in.
