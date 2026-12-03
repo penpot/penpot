@@ -1,7 +1,7 @@
-name: Preview/create
+name: "Preview: Create"
 
 run-name: >-
-  Preview/create (${{ inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
+  Preview: Create (${{ inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
 
 # Builds a branch and writes its environment into the state repository.
 #

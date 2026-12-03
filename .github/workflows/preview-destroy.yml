@@ -1,7 +1,7 @@
-name: Preview/destroy
+name: "Preview: Destroy"
 
 run-name: >-
-  Preview/destroy (${{ inputs.environment }})
+  Preview: Destroy (${{ inputs.environment }})
 
 # Removes an environment's directory from the state repository. Argo CD
 # prunes the namespace from there; nothing here talks to the cluster.
