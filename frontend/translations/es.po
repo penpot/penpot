@@ -8648,6 +8648,10 @@ msgid "workspace.options.text-path.flip"
 msgstr "Invertir lado"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.put"
+msgstr "Colocar en ruta"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.start-offset"
 msgstr "Desplazamiento inicial"
 

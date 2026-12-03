@@ -5,12 +5,15 @@
 ;; Copyright (c) KALEIDOS INC
 
 (ns app.main.data.workspace.text-path
-  "Attach a text to a curve and detach it again."
+  "Lay a text on a curve, edit the curve and take the text off again."
   (:require
    [app.common.data :as d]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
+   [app.common.geom.matrix :as gmt]
+   [app.common.geom.shapes :as gsh]
    [app.common.types.container :as ctn]
+   [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.text-path :as ctxp]
    [app.main.data.changes :as dch]
@@ -19,9 +22,22 @@
    [app.main.data.workspace.path :as dwdp]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
+   [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.wasm-text :as dwwt]
    [app.render-wasm.api :as wasm.api]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
+
+(defn- with-fit
+  "Stream of `event` and the box fit of the texts `ids`, as one undo
+  step."
+  [ids event]
+  (let [undo-id (js/Symbol)]
+    (rx/concat
+     (rx/of (dwu/start-undo-transaction undo-id)
+            event)
+     (rx/from (map dwwt/fit-text-path-box ids))
+     (rx/of (dwu/commit-undo-transaction undo-id)))))
 
 (defn get-attach-pair
   "The text and the shape giving the curve when `shapes` are exactly one
@@ -60,8 +76,9 @@
                             (pcb/with-objects objects)
                             (pcb/update-shapes [(:id text)] #(ctxp/attach % curve))
                             (pcb/remove-objects #{(:id target)}))]
-            (rx/of (dch/commit-changes changes)
-                   (dws/select-shapes (d/ordered-set (:id text))))))))))
+            (rx/concat
+             (with-fit [(:id text)] (dch/commit-changes changes))
+             (rx/of (dws/select-shapes (d/ordered-set (:id text)))))))))))
 
 (defn generate-detach-changes
   "Changes that lay text `id` flat again and give its curve back as a
@@ -105,8 +122,55 @@
 (defn update-text-path
   "Merge `attrs` (`:start-offset`, `:flip`) into the curve of `ids`."
   [ids attrs]
-  (dwsh/update-shapes ids
-                      (fn [shape]
-                        (cond-> shape
-                          (ctxp/has-text-path? shape)
-                          (update :text-path merge attrs)))))
+  (ptk/reify ::update-text-path
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (with-fit ids
+        (dwsh/update-shapes ids
+                            (fn [shape]
+                              (cond-> shape
+                                (ctxp/has-text-path? shape)
+                                (update :text-path merge attrs))))))))
+
+(def ^:private line-slack
+  "Extra length of a new line, so a text that fits its box exactly does
+  not wrap."
+  1)
+
+(defn- first-line
+  "A straight curve under the first line of text `shape`."
+  [{:keys [selrect position-data transform] :as shape}]
+  (let [{:keys [x y width height]} selrect
+        line-y  (if-let [line (first position-data)]
+                  (:y line)
+                  (+ y height))
+        content (path/content
+                 [{:command :move-to :params {:x x :y line-y}}
+                  {:command :line-to :params {:x (+ x width line-slack) :y line-y}}])]
+    (if (or (nil? transform) (gmt/unit? transform))
+      content
+      (path/transform-content content (gmt/transform-in (gsh/shape->center shape) transform)))))
+
+(defn can-put-on-line?
+  [objects shape]
+  (and (cfh/text-shape? shape)
+       (not (ctxp/has-text-path? shape))
+       (not (ctn/has-any-copy-parent? objects shape))))
+
+(defn put-text-on-line
+  "Lay text `id` on a straight curve under its first line and open the
+  curve in the path editor."
+  [id]
+  (ptk/reify ::put-text-on-line
+    ptk/WatchEvent
+    (watch [it state _]
+      (let [page-id (:current-page-id state)
+            objects (dsh/lookup-page-objects state)
+            shape   (get objects id)]
+        (when (can-put-on-line? objects shape)
+          (let [changes (-> (pcb/empty-changes it page-id)
+                            (pcb/with-objects objects)
+                            (pcb/update-shapes [id] #(ctxp/attach % (first-line shape))))]
+            (rx/concat
+             (with-fit [id] (dch/commit-changes changes))
+             (rx/of (edit-text-path id)))))))))

@@ -7,6 +7,7 @@
 (ns common-tests.types.text-path-test
   (:require
    [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.math :as mth]
    [app.common.types.component :as ctk]
@@ -135,3 +136,13 @@
     (t/is (= (get-in text [:text-path :content]) (:content curve)))
     (t/is (empty? (:fills curve)))
     (t/is (close-rects? (:selrect text) (:selrect curve)))))
+
+(t/deftest fit-box-holds-the-curve-and-the-text
+  (let [shape (ctxp/fit-box (text-on-arc) (grc/make-rect 0 30 250 20))]
+    (t/is (close-rects? (grc/make-rect 0 30 250 70) (:selrect shape)))
+    (t/is (= (get-in (text-on-arc) [:text-path :content])
+             (get-in shape [:text-path :content])))))
+
+(t/deftest fit-box-without-text-bounds-is-the-curve-box
+  (t/is (close-rects? (path/calc-selrect arc-content)
+                      (:selrect (ctxp/fit-box (text-on-arc) nil)))))

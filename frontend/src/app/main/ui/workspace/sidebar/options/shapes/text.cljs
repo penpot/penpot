@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.types.shape.layout :as ctl]
    [app.common.types.text :as txt]
+   [app.config :as cf]
    [app.main.data.workspace.texts :as dwt]
    [app.main.features :as features]
    [app.main.refs :as refs]
@@ -207,7 +208,7 @@
        :file-id file-id
        :typographies typographies}]
 
-     (when (and (some? (:text-path shape))
+     (when (and (or (some? (:text-path shape)) (contains? cf/flags :text-on-path))
                 (features/active-feature? @st/state "render-wasm/v1"))
        [:> text-path-menu* {:shape shape}])
 

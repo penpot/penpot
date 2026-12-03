@@ -689,7 +689,8 @@
                         (some? content-modifiers)
                         (path/apply-content-modifiers content-modifiers))]
           (when (seq content)
-            (wasm.api/preview-text-path edited-text-path content)))))
+            (wasm.api/preview-text-path
+             (assoc-in edited-text-path [:text-path :content] content))))))
 
     [:div {:class (dm/str @cursor " " (stl/css :viewport)) :style #js {"--zoom" zoom} :data-testid "viewport"}
 
