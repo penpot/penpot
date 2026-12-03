@@ -30,6 +30,14 @@
              :menu {:left 100 :right 400 :bottom 616}
              :window {:width 800 :height 600}}))))
 
+(t/deftest context-menu-does-not-go-past-the-left-margin
+  (t/is (= {:top 8 :left 8}
+           (ctx-menu/context-menu-position
+            {:top 8
+             :left 100
+             :menu {:left 100 :right 400 :bottom 400}
+             :window {:width 480 :height 600}}))))
+
 (t/deftest context-menu-leaves-room-for-a-submenu
   (t/is (= {:top 8 :left 390}
            (ctx-menu/context-menu-position

@@ -89,7 +89,7 @@
         delta-x       (max (- submenu-right (:width window)) 0)
         delta-y       (max (- (:bottom menu) (:height window)) 0)]
     {:top (max submenu-margin (- top delta-y))
-     :left (- left delta-x)}))
+     :left (max submenu-margin (- left delta-x))}))
 
 (mf/defc menu-entry*
   {::mf/private true}
