@@ -1,5 +1,6 @@
 # Auth events and invitations
 
+- The frontend demo account flow calls `create-demo-profile` with `skip-onboarding` true, so the backend marks onboarding and release notes as viewed. Other RPC clients choose that option independently.
 - Start at `app.main.data.auth` and `frontend-tests.data.auth-test`. `logged-in` emits the `signin` identify event using `profile-origin`: `::ev/source` and `::ev/activation` come from profile metadata; `:auth-backend` and invitation presence come from the profile. Do not remove the metadata as unused.
 - `schema:auth-origin` defines the vocabulary. Login omits activation; registration uses `immediate` or `email-verification`. LDAP is always `login`, even when the directory provisions the account on first login. `login-from-token` maps `:auth` to login and `:verify-email` to registration with email verification; an unknown issuer produces no source.
 - `auth-origin` removes nil fields and validates with `assert`, which release builds elide. Invalid origin data can therefore reach production events; keep emitters and tests aligned with the schema. `signin` always supplies a boolean `from-invitation`.
