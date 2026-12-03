@@ -1249,6 +1249,19 @@
                         (into refused-orphans))
          :conflicts conflicts'}))))
 
+(defn- page-scoped
+  "`diff`, a `three-way-entities` result over one page's collection, with
+  every entry's id scoped to `page-id` as `[page-id id]`. A duplicated
+  page keeps the ids of the page it copies, and a grid type or a plugin
+  key repeats on every page, so a bare id names one entity per page and a
+  resolution keyed by it would answer for all of them (see
+  `page-resolutions`)."
+  [page-id diff]
+  (let [scope (partial mapv (fn [e] (update e :id (fn [id] [page-id id]))))]
+    (-> diff
+        (update :changes scope)
+        (update :conflicts scope))))
+
 (defn- diff-pages
   ([base theirs ours] (diff-pages base theirs ours nil :branch->source))
   ([base theirs ours only-pages dir]
@@ -1290,10 +1303,11 @@
          ;; guides / flows per common page (mergeable: :page-guide / :page-flow)
          sub-of (fn [data pid k] (get-in data [:pages-index pid k] {}))
          guides-diffs (map (fn [pid]
-                             (three-way-entities (sub-of base pid :guides)
-                                                 (sub-of theirs pid :guides)
-                                                 (sub-of ours pid :guides)
-                                                 {:kind :page-guide :page-id pid}))
+                             (page-scoped pid
+                                          (three-way-entities (sub-of base pid :guides)
+                                                              (sub-of theirs pid :guides)
+                                                              (sub-of ours pid :guides)
+                                                              {:kind :page-guide :page-id pid})))
                            common)
          ;; an added or deleted flow carries itself whole as `:flow`, as
          ;; for shapes: the compare panel names the board it starts on,
@@ -1301,31 +1315,34 @@
          flows-diffs (map (fn [pid]
                             (let [bf (sub-of base pid :flows)
                                   of (sub-of ours pid :flows)]
-                              (update (three-way-entities bf
-                                                          (sub-of theirs pid :flows)
-                                                          of
-                                                          {:kind :page-flow :page-id pid})
-                                      :changes
-                                      (partial mapv (fn [e]
-                                                      (case (:status e)
-                                                        :added   (assoc e :flow (get of (:id e)))
-                                                        :deleted (assoc e :flow (get bf (:id e)))
-                                                        e))))))
+                              (->> (update (three-way-entities bf
+                                                               (sub-of theirs pid :flows)
+                                                               of
+                                                               {:kind :page-flow :page-id pid})
+                                           :changes
+                                           (partial mapv (fn [e]
+                                                           (case (:status e)
+                                                             :added   (assoc e :flow (get of (:id e)))
+                                                             :deleted (assoc e :flow (get bf (:id e)))
+                                                             e))))
+                                   (page-scoped pid))))
                           common)
          ;; default-grids per common page (mergeable: :page-grid -> :set-default-grid)
          grids-diffs (map (fn [pid]
-                            (three-way-entities (sub-of base pid :default-grids)
-                                                (sub-of theirs pid :default-grids)
-                                                (sub-of ours pid :default-grids)
-                                                {:kind :page-grid :page-id pid}))
+                            (page-scoped pid
+                                         (three-way-entities (sub-of base pid :default-grids)
+                                                             (sub-of theirs pid :default-grids)
+                                                             (sub-of ours pid :default-grids)
+                                                             {:kind :page-grid :page-id pid})))
                           common)
          ;; page-level plugin-data per common page (mergeable: :page-plugin -> :set-plugin-data)
          plugin-of (fn [data pid] (flatten-plugin-data (get-in data [:pages-index pid :plugin-data] {})))
          plugins-diffs (map (fn [pid]
-                              (three-way-entities (plugin-of base pid)
-                                                  (plugin-of theirs pid)
-                                                  (plugin-of ours pid)
-                                                  {:kind :page-plugin :page-id pid}))
+                              (page-scoped pid
+                                           (three-way-entities (plugin-of base pid)
+                                                               (plugin-of theirs pid)
+                                                               (plugin-of ours pid)
+                                                               {:kind :page-plugin :page-id pid})))
                             common)
          ;; objects (shapes) on common pages (mergeable: :shape). The shapes
          ;; are diffed STRIPPED of derived attrs (`shape-ignored-attrs`) and
@@ -1804,12 +1821,17 @@
   design-branches PoC used (`change-key` in
   `common/src/app/common/files/merge.cljc@2feb570d3f`): `context` is the
   entry's page (`:page-id`) or token set (`:set-id`) when it has one and
-  empty otherwise, and a keyword id is spelled by name. `compute-merge`
-  annotates every entry with this key and the merge filter computes the
-  same key per entity, so a key the panel sends names exactly one entity
-  of the comparison."
+  empty otherwise, and a keyword id is spelled by name. A page-scoped id
+  (`[page-id id]`, see `page-scoped`) is spelled by its `id` alone, since
+  the context already names the page. `compute-merge` annotates every
+  entry with this key and the merge filter computes the same key per
+  entity, so a key the panel sends names exactly one entity of the
+  comparison."
   [{:keys [kind page-id set-id id]}]
-  (str (name kind) "/" (or page-id set-id "") "/" (if (keyword? id) (name id) id)))
+  (let [id (if (and (some? page-id) (vector? id) (= page-id (first id)))
+             (second id)
+             id)]
+    (str (name kind) "/" (or page-id set-id "") "/" (if (keyword? id) (name id) id))))
 
 (defn- shape-component-owner
   "The component a shape belongs to: `{:component-id .. :component-name
@@ -3166,6 +3188,28 @@
                     (concat add-changes move-changes))
      :unsupported (into #{} refused)}))
 
+(defn- page-resolutions
+  "Function from a page id to the resolutions the page-local flat passes
+  (guides, flows, default grids, plugin data) read, keyed by their id on
+  the page. A resolution keyed `[page-id id]` answers for `id` on that
+  page alone, as those entries of the summary are keyed (`page-scoped`).
+  A bare `id` key, the form before those ids carried their page, still
+  answers for `id` on every page, and a page's own resolution wins over
+  it. `page-ids` tells a scoped key from a bare `[namespace key]` plugin
+  id. The shape pass reads the bare ids only, as the summary keys shape
+  conflicts."
+  [resolutions page-ids]
+  (let [by-page (reduce-kv (fn [acc k v]
+                             (if (and (vector? k) (= 2 (count k)) (contains? page-ids (first k)))
+                               (assoc-in acc k v)
+                               acc))
+                           {}
+                           resolutions)]
+    (fn [page-id]
+      (if-let [own (get by-page page-id)]
+        (merge resolutions own)
+        resolutions))))
+
 (defn compute-changes
   "Translate the merge of `branch` into `source` into a vector of raw
   change maps applicable to `source` via
@@ -3249,7 +3293,8 @@
          ;; a conflicting entity lands on the target's value
          flat    (fn [kind ctx b t o add-fn mod-fn del-fn]
                    (flat-changes (drop-ex kind ctx b) (drop-ex kind ctx t) (drop-ex kind ctx o)
-                                 resolutions add-fn mod-fn del-fn))
+                                 (if-let [pid (:page-id ctx)] (page-res pid) resolutions)
+                                 add-fn mod-fn del-fn))
 
          ;; colors/typographies classified without :modified-at (the apply
          ;; regenerates it via `touch`, so the emitted values may omit it)

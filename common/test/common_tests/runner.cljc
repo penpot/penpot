@@ -21,7 +21,13 @@
    [common-tests.data-macros-test]
    [common-tests.data-test]
    [common-tests.exceptions-test]
+   [common-tests.files-branch-merge-copy-override-test]
+   [common-tests.files-branch-merge-crossed-moves-test]
+   [common-tests.files-branch-merge-cycles-test]
+   [common-tests.files-branch-merge-move-into-deleted-test]
+   [common-tests.files-branch-merge-page-ids-test]
    [common-tests.files-branch-merge-test]
+   [common-tests.files-branch-merge-translation-order-test]
    [common-tests.files-builder-test]
    [common-tests.files-changes-test]
    [common-tests.files-migrations-0025-test]
@@ -154,7 +160,13 @@
    'common-tests.data-macros-test
    'common-tests.data-test
    'common-tests.exceptions-test
+   'common-tests.files-branch-merge-copy-override-test
+   'common-tests.files-branch-merge-crossed-moves-test
+   'common-tests.files-branch-merge-cycles-test
+   'common-tests.files-branch-merge-move-into-deleted-test
+   'common-tests.files-branch-merge-page-ids-test
    'common-tests.files-branch-merge-test
+   'common-tests.files-branch-merge-translation-order-test
    'common-tests.files-builder-test
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
