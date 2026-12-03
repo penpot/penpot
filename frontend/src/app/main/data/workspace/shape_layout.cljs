@@ -35,6 +35,7 @@
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
+   [app.main.store :as st]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -131,6 +132,8 @@
                   ;; `reflow-tasks` finalize would run before transforms commit.
                   (dwm/layout-other-page state page-id modif-tree
                                          :stack-undo? true
+                                         :save-undo? save-undo?
+                                         :skip-component-sync? skip-component-sync?
                                          :undo-group undo-group
                                          :ignore-touched true)
 
@@ -183,7 +186,15 @@
                        (-> (deref event)
                            (update :ids without-root-board))))
              (rx/filter #(d/not-empty? (:ids %)))
-             (rx/map #(assoc % ::reflow-task (wrf/start! :layout (:ids %))))
+             (rx/map (fn [{:keys [page-id ids] :as payload}]
+                       (let [current (:current-page-id @st/state)
+                             page-id (or page-id current)
+                             kind    (if (= page-id current)
+                                       :layout
+                                       :layout-worker)]
+                         (assoc payload
+                                :page-id page-id
+                                ::reflow-task (wrf/start! kind ids)))))
              (rx/buffer-time 100)
              (rx/filter #(d/not-empty? %))
              (rx/mapcat

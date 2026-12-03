@@ -1342,14 +1342,14 @@
 (defn- flush-buffer
   "Queues the buffered commits, merged into one queue entry per file.
 
-  Skips while `:layout` reflow is in flight so a component sync is not
-  saved before other-page worker layout has committed geometry."
+  Skips while `:layout-worker` reflow is in flight so a component sync
+  is not saved before other-page worker layout has committed geometry."
   []
   (ptk/reify ::flush-buffer
     ptk/WatchEvent
     (watch [_ state _]
       (cond
-        (wrf/layout-pending?)
+        (wrf/layout-worker-pending?)
         (rx/empty)
 
         :else
@@ -1385,26 +1385,27 @@
         (swap! st/ongoing-tasks disj :persistence)))))
 
 (defn- sync-reflow-unload-guard
-  "Holds the leave-page warning while `:layout` reflow is open (including
-  other-page worker layout), even if the persistence buffer was emptied."
+  "Holds the leave-page warning while `:layout-worker` reflow is open,
+  even if the persistence buffer was emptied."
   []
   (ptk/reify ::sync-reflow-unload-guard
     ptk/EffectEvent
     (effect [_ _ _]
-      (if (wrf/layout-pending?)
+      (if (wrf/layout-worker-pending?)
         (swap! st/ongoing-tasks conj :reflow)
         (swap! st/ongoing-tasks disj :reflow)))))
 
 (defn- persist-buffered
   "Forces a save when local commits wait in the buffer.
 
-  No-ops while layout reflow is pending; a flush runs when layout settles."
+  No-ops while other-page worker layout is pending; a flush runs when
+  that layout settles."
   []
   (ptk/reify ::persist-buffered
     ptk/WatchEvent
     (watch [_ state _]
       (if (and (seq (dm/get-in state [:persistence :buffer]))
-               (not (wrf/layout-pending?)))
+               (not (wrf/layout-worker-pending?)))
         (rx/of ::force-persist)
         (rx/empty)))))
 
@@ -1492,9 +1493,9 @@
               (rx/map (fn [_] (sync-unload-guard)))
               (rx/take-until stoper-s))
 
-         ;; Hold unload while layout reflow is open; flush the buffer when it
+         ;; Hold unload while other-page worker layout is open; flush when it
          ;; drains so sync+other-page geometry save together.
-         (->> (wrf/layout-pending-s)
+         (->> (wrf/layout-worker-pending-s)
               (rx/merge-map (fn [pending?]
                               (rx/concat
                                (rx/of (sync-reflow-unload-guard))

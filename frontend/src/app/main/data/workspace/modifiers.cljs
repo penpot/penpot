@@ -1138,40 +1138,65 @@
             (rx/of (dwu/commit-undo-transaction undo-id))
             (rx/empty))))))))
 
+(def ^:private other-page-layout-max-retries 2)
+
+(declare layout-other-page)
+
+(defn- skip-layout
+  "Logs why other-page layout was skipped and completes with an empty stream
+  so reflow tasks can finish and persistence is not held open."
+  [page-id hint details]
+  (log/warn :hint hint
+            :page-id (str page-id)
+            :details details)
+  (rx/empty))
+
+
+(defn- commit-other-page-layout
+  "Commits worker transforms when page objects are still those the worker
+  saw; otherwise retries the layout a bounded number of times."
+  [page-id objects transforms modif-tree attempt params]
+  (ptk/reify ::commit-other-page-layout
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if (identical? objects (dsh/lookup-page-objects state page-id))
+        (commit-wasm-transforms
+         objects transforms modif-tree
+         (-> params
+             (dissoc :attempt :ignore-snap-pixel)
+             (assoc :page-id page-id
+                    :translation? false
+                    :clear-local? false)))
+        (if (< attempt other-page-layout-max-retries)
+          (apply layout-other-page state page-id modif-tree
+                 (mapcat identity (assoc params :attempt (inc attempt))))
+          (skip-layout page-id
+                       "other-page layout skipped: page changed during worker"
+                       {:code :stale-objects
+                        :attempt attempt}))))))
+
 (defn layout-other-page
   "Stream of events that lay out `modif-tree` for `page-id` via the worker
   WASM module and commit the transforms. WASM-only: no CLJS
   `apply-modifiers` fallback.
 
   Returned as a stream (not a nested event) so callers can wait for
-  completion before finishing reflow tasks."
+  completion before finishing reflow tasks. Skips on worker failure so
+  reflow tasks finish and persistence is not held open."
   [state page-id modif-tree
-   & {:keys [ignore-snap-pixel]
-      :or {ignore-snap-pixel false}
+   & {:keys [ignore-snap-pixel attempt]
+      :or {ignore-snap-pixel false attempt 0}
       :as params}]
   (let [modif-tree        (without-nil-ids modif-tree)
         objects           (dsh/lookup-page-objects state page-id)
         geometry-entries  (parse-geometry-modifiers modif-tree)
         structure-entries (parse-structure-modifiers modif-tree)
         snap-pixel?       (and (not ignore-snap-pixel)
-                               (contains? (:workspace-layout state) :snap-pixel-grid))
-        commit-transforms
-        (fn [transforms]
-          (commit-wasm-transforms
-           objects transforms modif-tree
-           (assoc params
-                  :page-id page-id
-                  :translation? false
-                  :clear-local? false)))
-        fail!
-        (fn [hint details]
-          (log/warn :hint hint
-                    :page-id (str page-id)
-                    :details details)
-          (rx/empty))]
+                               (contains? (:workspace-layout state) :snap-pixel-grid))]
     (if (nil? mw/instance)
-      (fail! "other-page layout skipped: worker missing"
-             {:code :worker-missing})
+      (skip-layout page-id
+                   "other-page layout skipped: worker missing"
+                   {:code :worker-missing})
       (->> (mw/ask! {:cmd :layout/propagate-modifiers
                      :objects objects
                      :geometry-entries geometry-entries
@@ -1181,28 +1206,26 @@
                         (let [transforms (or (:transforms result) {})]
                           (cond
                             (:error result)
-                            (fail! "other-page worker layout failed"
-                                   {:error (:error result)
-                                    :data (:data result)})
+                            (skip-layout page-id
+                                         "other-page worker layout failed"
+                                         {:error (:error result)
+                                          :data (:data result)})
 
                             (seq transforms)
-                            (commit-transforms transforms)
+                            (rx/of (commit-other-page-layout
+                                    page-id objects transforms modif-tree
+                                    attempt params))
 
                             :else
-                            (fail! "other-page worker returned no transforms"
-                                   {:code :empty-transforms})))))
+                            (skip-layout page-id
+                                         "other-page worker returned no transforms"
+                                         {:code :empty-transforms})))))
            (rx/catch
             (fn [cause]
-              (fail! "other-page worker layout failed"
-                     {:cause cause})))))))
-
-(defn apply-wasm-modifiers-other-page
-  "Event wrapper around `layout-other-page` for call sites that emit an event."
-  [page-id modif-tree & {:as params}]
-  (ptk/reify ::apply-wasm-modifiers-other-page
-    ptk/WatchEvent
-    (watch [_ state _]
-      (apply layout-other-page state page-id modif-tree (apply concat params)))))
+              (skip-layout page-id
+                           "other-page worker layout failed"
+                           {:cause cause
+                            :code :worker-error})))))))
 
 ;; Pure function to determine next grow-type for text layers
 (defn next-grow-type
