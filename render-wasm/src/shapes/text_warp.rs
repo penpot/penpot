@@ -106,8 +106,7 @@ impl TextWarp {
         point_at: impl Fn(f32) -> Point,
     ) {
         let chord = (to - from).length();
-        let samples =
-            ((chord / MAX_SAMPLE_STEP).ceil() as usize).clamp(1, MAX_SAMPLES_PER_SEGMENT);
+        let samples = ((chord / MAX_SAMPLE_STEP).ceil() as usize).clamp(1, MAX_SAMPLES_PER_SEGMENT);
         for i in 1..=samples {
             let t = i as f32 / samples as f32;
             builder.line_to(self.map_point(point_at(t)));

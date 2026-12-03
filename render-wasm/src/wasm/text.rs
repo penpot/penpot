@@ -5,8 +5,8 @@ use super::{fills::RawFillData, fonts::RawFontStyle};
 use crate::globals::{get_render_state, has_render_state};
 use crate::mem::{self, SerializableResult};
 use crate::shapes::{
-    self, GrowType, ListStyleType, Shape, TextAlign, TextDecoration, TextDirection, TextTransform,
-    Type,
+    self, GrowType, ListStyleType, Path, Shape, TextAlign, TextDecoration, TextDirection,
+    TextTransform, TextWarp, Type,
 };
 use crate::state::State;
 use crate::utils::{uuid_from_u32, uuid_from_u32_quartet};
@@ -349,6 +349,27 @@ pub extern "C" fn set_shape_grow_type(grow_type: u8) {
         }
         // Don't throw error if the object is not text.
         // On swap component opperations is convenient.
+    });
+}
+
+/// Lays the current text shape on the curve uploaded with
+/// `start_shape_path_buffer` / `set_shape_path_chunk_buffer`. The curve is in
+/// the text's unrotated selrect space.
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn set_shape_text_path(start_offset: f32, flip: bool) -> crate::error::Result<()> {
+    let segments = super::paths::take_path_upload_segments()?;
+    with_current_shape_mut!(state, |shape: &mut Shape| {
+        let warp = TextWarp::new_path(Path::new(segments), start_offset, flip);
+        shape.set_text_warp(Some(warp));
+    });
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn clear_shape_text_path() {
+    with_current_shape_mut!(state, |shape: &mut Shape| {
+        shape.set_text_warp(None);
     });
 }
 

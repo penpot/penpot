@@ -8,6 +8,7 @@
   (:require
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
+   [app.common.math :as mth]
    [app.common.types.component :as ctk]
    [app.common.types.modifiers :as ctm]
    [app.common.types.path :as path]
@@ -91,3 +92,21 @@
 
 (t/deftest text-path-syncs-in-geometry-group
   (t/is (= :geometry-group (ctk/resolve-sync-group :text :text-path))))
+
+(defn- close-rects?
+  [a b]
+  (and (mth/close? (:x a) (:x b) 0.01)
+       (mth/close? (:y a) (:y b) 0.01)
+       (mth/close? (:width a) (:width b) 0.01)
+       (mth/close? (:height a) (:height b) 0.01)))
+
+(t/deftest local-content-of-unrotated-text-is-the-curve
+  (let [shape (text-on-arc)]
+    (t/is (= (get-in shape [:text-path :content])
+             (ctxp/get-local-content shape)))))
+
+(t/deftest local-content-of-rotated-text-undoes-the-rotation
+  (let [shape   (text-on-arc)
+        rotated (gsh/transform-shape shape (ctm/rotation-modifiers shape (gsh/shape->center shape) 90))]
+    (t/is (close-rects? (path/calc-selrect arc-content)
+                        (path/calc-selrect (ctxp/get-local-content rotated))))))
