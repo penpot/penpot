@@ -1,8 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-16 07:44+0000\n"
-"Last-Translator: Danial Shirali "
-"<danialshirali16@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-03 23:08+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Persian <https://hosted.weblate.org/projects/penpot/frontend/"
 "fa/>\n"
 "Language: fa\n"
@@ -10,7 +9,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.12.dev0\n"
+"X-Generator: Weblate 2026.12.1.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -923,6 +922,7 @@ msgid "dashboard.num-of-members"
 msgstr "اعضای %s"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
+#, fuzzy
 msgid "dashboard.open-in-new-tab"
 msgstr "باز کردن فایل در تب جدید"
 
@@ -1580,6 +1580,7 @@ msgstr ""
 "«%s» اعمال شوند."
 
 #: src/app/main/ui/dashboard/fonts.cljs:358
+#, fuzzy
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "نام خانوادهٔ فونت فقط می‌تواند شامل حروف، اعداد، فاصله‌ها، خط تیره، زیرخط و "
