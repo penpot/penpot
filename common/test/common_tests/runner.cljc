@@ -21,6 +21,7 @@
    [common-tests.data-macros-test]
    [common-tests.data-test]
    [common-tests.exceptions-test]
+   [common-tests.export-test]
    [common-tests.files-builder-test]
    [common-tests.files-changes-test]
    [common-tests.files-migrations-0025-test]
@@ -121,6 +122,7 @@
    [common-tests.types.file-test]
    [common-tests.types.fill-test]
    [common-tests.types.font-test]
+   [common-tests.types.job-test]
    [common-tests.types.modifiers-test]
    [common-tests.types.objects-map-test]
    [common-tests.types.organization-test]
@@ -151,6 +153,7 @@
    'common-tests.data-macros-test
    'common-tests.data-test
    'common-tests.exceptions-test
+   'common-tests.export-test
    'common-tests.files-builder-test
    #?(:cljs 'common-tests.fonts-test)
    #?(:cljs 'common-tests.render-wasm.modifiers-test)
@@ -253,6 +256,7 @@
    'common-tests.types.file-test
    'common-tests.types.fill-test
    'common-tests.types.font-test
+   'common-tests.types.job-test
    'common-tests.types.modifiers-test
    'common-tests.types.objects-map-test
    'common-tests.types.organization-test

@@ -9,9 +9,9 @@
    ["node:fs" :as fs]
    ["node:os" :as os]
    ["node:path" :as path]
-   [app.config :as cf]
    [cljs.test :as t :include-macros true]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [exporter.config :as cf]))
 
 (defn- with-temp-dir
   [f]
@@ -75,6 +75,14 @@
         (t/is (some? err))
         (t/is (str/includes? (message err) "PENPOT_EXPORTER_SHARED_KEY_FILE"))
         (t/is (str/includes? (message err) "missing or empty"))))))
+
+(t/deftest invalid-service-key-file-never-falls-back-to-master
+  (with-temp-dir
+    (fn [dir]
+      (let [err (error-of #(cf/prepare-config {:exporter-shared-key-file (path/join dir "missing")
+                                               :secret-key "master"}))]
+        (t/is (some? err))
+        (t/is (str/includes? (message err) "PENPOT_EXPORTER_SHARED_KEY_FILE"))))))
 
 (t/deftest empty-key-file-is-rejected
   (with-temp-dir

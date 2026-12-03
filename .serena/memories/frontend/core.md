@@ -4,6 +4,7 @@ Start at `app.main.ui` for Rumext components, `app.main.data` for Potok events, 
 
 ## UI and integration
 
+- Exports live in `app.main.data.exports.*`: assets (shapes and frames) and files (binfile) both run as jobs of the jobs substrate (`create-export-*-job` + `dj/watch-job` on the websocket; the widget `ui.exports.assets/progress-widget` shows milestones `{stage counters}`, downloads on the completed row's `result` and cancels by job id). With render-wasm active the export never leaves the browser: the shared worker WASM module renders it (one file, a ZIP of shapes or a multi-page boards PDF) and the client downloads it locally, with no job.
 - CLJS app components, accessibility and Design System: `mem:frontend/ui-cljs`. SCSS modules and Design System tokens: `mem:frontend/ui-styles`.
 - Shared `frontend/packages/ui` React library and Storybook: `mem:frontend/ui-package`. JS text editor and render-wasm artifacts: `mem:frontend/text-editor`.
 - PO files and locale conventions: `mem:frontend/translations`.

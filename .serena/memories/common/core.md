@@ -23,6 +23,8 @@ Model, schema, and persistence shape:
 - File/page/shape/component attr changes, import/export surfaces, inspector/codegen, and cross-module checklist: `mem:common/data-model-change-checklist`.
 - Design token model, import/export and workspace application: `mem:common/tokens`.
 - Shared schema coercion, validators and build-mode resolution: `mem:common/schema`.
+- `app.common.export`: asset-export job item/params schemas, the single source of truth the backend job-def and the exporter worker validate and decode against. `:suffix` is required (the renderer builds the file name with it) and `schema:params` references `schema:export-items` instead of restating the vector.
+- `app.common.types.job`: the wire shape of a queue payload (`schema:queue-payload`, `[job-id scheduled-at]` as two strings), validated by the backend dispatcher before it encodes and by the exporter before it decodes.
 - For organization and team permission rules shared across runtimes, start at `app.common.types.organization`.
 
 Geometry and layout:

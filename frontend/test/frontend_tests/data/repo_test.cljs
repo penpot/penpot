@@ -60,19 +60,21 @@
                    (t/is (instance? js/FormData (.-body options)))
                    (t/is (not (.has headers "content-type"))))))))))
 
-(t/deftest ^:async exporter-requests-do-not-send-the-page-origin
+(t/deftest ^:async exporter-requests-go-through-the-rpc-endpoint
   (await (mock/with-mocks*
            {(.-origin ^js globals/location) "https://alias.example"
             cf/public-uri (u/uri "https://alias.example/penpot/")}
            (doseq [[command params path]
-                   [[:export {} "/penpot/api/export"]
-                    [:create-export-job {} "/penpot/api/export/jobs"]
-                    [:cancel-export-job {:job-id "job-id"} "/penpot/api/export/jobs/job-id"]]]
+                   [[:export {} "/penpot/api/main/methods/export"]
+                    [:create-export-job {} "/penpot/api/main/methods/create-export-job"]
+                    [:cancel-export-job {:job-id "job-id"} "/penpot/api/main/methods/cancel-export-job"]]]
              (t/testing (name command)
                (let [[url ^js options] (await (capture-request command params))
                      headers           (js/Headers. (.-headers options))]
                  (t/is (= path (.-pathname (js/URL. url))))
-                 (t/is (not (.has headers "x-penpot-origin")))))))))
+                 ;; RPC validation needs the page origin even for calls that
+                 ;; carry no Origin header of their own.
+                 (t/is (.has headers "x-penpot-origin"))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; retryable-error? tests (synchronous)
