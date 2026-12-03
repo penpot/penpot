@@ -251,12 +251,23 @@
                                :else              "auto")))
 
 (defn ruby-side-options
-  "Sides of a reading. Ruby takes the block side in both writing modes:
-  over the line in horizontal text is right of the column in vertical
-  text, so each choice names both."
-  [translate]
-  [{:id "over" :label (translate "workspace.options.text-options.ruby-side-over")}
-   {:id "under" :label (translate "workspace.options.text-options.ruby-side-under")}])
+  "Sides of a reading in text of `writing-mode`. Ruby takes the block side
+  in both writing modes: over the line in horizontal text is right of the
+  column in vertical text. Each choice names the side of the writing mode,
+  or both sides when `writing-mode` mixes them."
+  [translate writing-mode]
+  (cond
+    (= "vertical-rl" writing-mode)
+    [{:id "over" :label (translate "workspace.options.text-options.ruby-side-right")}
+     {:id "under" :label (translate "workspace.options.text-options.ruby-side-left")}]
+
+    (mixed-span-value? writing-mode)
+    [{:id "over" :label (translate "workspace.options.text-options.ruby-side-over")}
+     {:id "under" :label (translate "workspace.options.text-options.ruby-side-under")}]
+
+    :else
+    [{:id "over" :label (translate "workspace.options.text-options.ruby-side-above")}
+     {:id "under" :label (translate "workspace.options.text-options.ruby-side-below")}]))
 
 (defn position-options
   "Choices of the position `attr` for the writing mode."
@@ -267,7 +278,7 @@
         right  {:id "right" :label (tr "workspace.options.text-options.position-right")}
         left   {:id "left" :label (tr "workspace.options.text-options.position-left")}]
     (case attr
-      :ruby-side               (ruby-side-options tr)
+      :ruby-side               (ruby-side-options tr (if ^boolean vertical "vertical-rl" "horizontal-tb"))
       :text-emphasis-position  (if ^boolean vertical [auto right left] [auto over under])
       :text-underline-position (if ^boolean vertical [auto right left] [auto under]))))
 
@@ -546,13 +557,13 @@
 (mf/defc ruby-presentation-grid*
   "Size and side, then alignment and overhang of the readings, two to a
   row. `boxed` draws them in a light box, to set them apart from the rows
-  around them when a button opens them. Side names both writing modes, so
-  it reads the same in horizontal and vertical text."
-  [{:keys [values on-change on-blur class boxed]}]
+  around them when a button opens them. Side names the sides of
+  `writing-mode`, the writing mode of the texts."
+  [{:keys [values on-change on-blur class boxed writing-mode]}]
   (let [props   (mf/props {:values values :on-change on-change :on-blur on-blur})
-        options (mf/with-memo []
+        options (mf/with-memo [writing-mode]
                   {:ruby-size     (ruby-size-options tr)
-                   :ruby-side     (ruby-side-options tr)
+                   :ruby-side     (ruby-side-options tr writing-mode)
                    :ruby-align    (ruby-align-options tr)
                    :ruby-overhang (ruby-overhang-options tr)})]
     [:div {:class [class (stl/css-case :ruby-presentation-grid true
@@ -594,4 +605,5 @@
        [:> ruby-presentation-grid* {:values values
                                     :on-change on-change
                                     :on-blur on-blur
+                                    :writing-mode (:writing-mode values)
                                     :boxed true}])]))
