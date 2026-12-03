@@ -2325,13 +2325,65 @@ fn horizontal_emphasis_export_bounds_include_every_adjacent_ruby_mark() {
             &content.layout.paragraphs[0][0],
         );
         assert_eq!(marks.len(), 4);
+        let laid_out = &content.layout.paragraphs[0][0];
+        let top = crate::shapes::text::horizontal_block_offset(
+            shape.selrect().height(),
+            laid_out.height(),
+            content.horizontal_outer_strips_of(&content.layout.paragraphs),
+            shape.vertical_align(),
+        );
         for (_, mark) in marks {
             assert!(
-                export.bottom() >= mark.bottom(),
+                export.bottom() >= mark.bottom() + top,
                 "{grow:?}: export {export:?} crops mark {mark:?}"
             );
         }
     }
+}
+
+#[test]
+fn auto_height_hugs_the_base_lines_and_readings_hang_outside() {
+    init_state();
+    let mut resources =
+        crate::render::RenderResources::try_new_headless().expect("headless resources");
+    let _guard = crate::globals::TestRenderResourcesGuard::install(&mut resources);
+    let span = TextSpan {
+        font_size: 48.0,
+        ruby: "かんじ".to_string(),
+        annotation_clearance: AnnotationClearance::Auto,
+        ..make_span("漢字", 0.0)
+    };
+    let bounds = crate::math::Rect::from_xywh(0.0, 0.0, 360.0, 160.0);
+    let mut content = TextContent::new(bounds, crate::shapes::GrowType::AutoHeight);
+    content.add_paragraph(make_paragraph(vec![span.clone()], 0.0));
+    let size = content.update_layout(bounds);
+
+    let laid_out_height = content.layout.paragraphs[0][0].height();
+    let (top, bottom) = content.horizontal_outer_strips_of(&content.layout.paragraphs);
+    // Half leading splits the room the reading adds to the line.
+    let room = span.font_size * span.annotation_room_em() / 2.0;
+    assert!((top - room).abs() < 0.01 && (bottom - room).abs() < 0.01);
+    assert!((size.height - (laid_out_height - top - bottom).ceil()).abs() < 0.01);
+}
+
+#[test]
+fn vertical_alignment_places_the_base_lines_and_not_their_strips() {
+    use crate::shapes::text::horizontal_block_offset;
+    use crate::shapes::VerticalAlign;
+    let strips = (10.0, 4.0);
+    // 100px of content, 86px of base lines, in a 200px box.
+    assert_eq!(
+        horizontal_block_offset(200.0, 100.0, strips, VerticalAlign::Top),
+        -10.0
+    );
+    assert_eq!(
+        horizontal_block_offset(200.0, 100.0, strips, VerticalAlign::Center),
+        47.0
+    );
+    assert_eq!(
+        horizontal_block_offset(200.0, 100.0, strips, VerticalAlign::Bottom),
+        104.0
+    );
 }
 
 #[test]

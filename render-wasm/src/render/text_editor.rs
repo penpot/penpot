@@ -1,7 +1,7 @@
 use crate::render::options::RenderOptions;
 use crate::shapes::text_paragraph::LayoutParagraph;
 use crate::shapes::text_vertical;
-use crate::shapes::{vertical_align_offset, Shape, TextContent, Type};
+use crate::shapes::{horizontal_block_offset, Shape, TextContent, Type};
 use crate::state::{TextEditorState, TextSelection};
 use crate::view::Viewbox;
 use skia_safe::textlayout::{RectHeightStyle, RectWidthStyle};
@@ -130,11 +130,16 @@ fn render_selection(
     canvas.restore();
 }
 
-fn paragraphs_vertical_offset(shape: &Shape, layout_paragraphs: &[&LayoutParagraph]) -> f32 {
+fn paragraphs_vertical_offset(
+    text_content: &TextContent,
+    shape: &Shape,
+    layout_paragraphs: &[&LayoutParagraph],
+) -> f32 {
     let total_height: f32 = layout_paragraphs.iter().map(|p| p.height()).sum();
-    vertical_align_offset(
+    horizontal_block_offset(
         shape.selrect().height(),
         total_height,
+        text_content.horizontal_outer_strips_of(&text_content.layout.paragraphs),
         shape.vertical_align(),
     )
 }
@@ -145,8 +150,7 @@ fn vertical_layout_for_shape(
 ) -> (std::rc::Rc<text_vertical::VerticalLayout>, f32) {
     let selrect = shape.selrect();
     let layout = text_content.vertical_layout(&selrect);
-    let origin_x =
-        text_vertical::block_axis_offset(selrect.width(), layout.width, shape.vertical_align());
+    let origin_x = layout.block_left(selrect.width(), shape.vertical_align());
     (layout, origin_x)
 }
 
@@ -236,7 +240,7 @@ pub(crate) fn cursor_rect(
 
     let layout_paragraphs: Vec<_> = text_content.layout.paragraphs.iter().flatten().collect();
     let laid_out_para = layout_paragraphs.get(cursor.paragraph)?;
-    let y_offset = paragraphs_vertical_offset(shape, &layout_paragraphs)
+    let y_offset = paragraphs_vertical_offset(text_content, shape, &layout_paragraphs)
         + layout_paragraphs[..cursor.paragraph]
             .iter()
             .map(|paragraph| paragraph.height())
@@ -393,7 +397,7 @@ fn range_rects(
     let paragraphs = text_content.paragraphs();
     let layout_paragraphs: Vec<_> = text_content.layout.paragraphs.iter().flatten().collect();
 
-    let mut y_offset = paragraphs_vertical_offset(shape, &layout_paragraphs);
+    let mut y_offset = paragraphs_vertical_offset(text_content, shape, &layout_paragraphs);
 
     for (para_idx, laid_out_para) in layout_paragraphs.iter().enumerate() {
         let para_height = laid_out_para.height();

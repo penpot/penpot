@@ -4,8 +4,8 @@ use crate::{
     error::Result,
     math::Rect,
     shapes::{
-        add_horizontal_span, calculate_text_layout_data, set_paint_fill, text_vertical,
-        vertical_align_offset, HorizontalOffsets, HorizontalSpanRange, Paragraph as TextParagraph,
+        add_horizontal_span, calculate_text_layout_data, horizontal_block_offset, set_paint_fill,
+        text_vertical, HorizontalOffsets, HorizontalSpanRange, Paragraph as TextParagraph,
         ParagraphBuilderGroup, ParagraphLayout, Stroke, StrokeKind, TextContent,
         TextDecorationSegment,
     },
@@ -685,8 +685,12 @@ fn paint_from_cached_layout(canvas: &Canvas, shape: &Shape, text_content: &TextC
         .filter_map(|group| group.first())
         .map(|p| p.height())
         .sum();
-    let vertical_offset =
-        vertical_align_offset(selrect.height(), total_text_height, shape.vertical_align());
+    let vertical_offset = horizontal_block_offset(
+        selrect.height(),
+        total_text_height,
+        text_content.horizontal_outer_strips_of(paragraphs),
+        shape.vertical_align(),
+    );
 
     let plans = text_content.horizontal_plans();
     let top = base_y + vertical_offset;

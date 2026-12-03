@@ -208,9 +208,38 @@ impl VerticalLayout {
     /// space of `bounds`.
     pub fn origin(&self, bounds: &Rect, align: VerticalAlign) -> (f32, f32) {
         (
-            bounds.left + block_axis_offset(bounds.width(), self.width, align),
+            bounds.left + self.block_left(bounds.width(), align),
             bounds.top,
         )
+    }
+
+    /// Annotation strips outside the base text, (left, right): the room
+    /// left of the leftmost column's base band and right of the rightmost
+    /// one's. Alignment and auto widths leave them out, so readings and
+    /// emphasis marks at the edges hang outside the box.
+    pub fn outer_strips(&self) -> (f32, f32) {
+        let leftmost = self.columns.iter().min_by(|a, b| a.x.total_cmp(&b.x));
+        let rightmost = self
+            .columns
+            .iter()
+            .max_by(|a, b| (a.x + a.width).total_cmp(&(b.x + b.width)));
+        let left = leftmost.map_or(0.0, |column| column.x + column.base_offset);
+        let right = rightmost.map_or(0.0, |column| {
+            self.width - (column.x + column.base_offset + column.base_width)
+        });
+        (left.max(0.0), right.max(0.0))
+    }
+
+    /// Width of the base text: the block without its outer strips.
+    pub fn base_width(&self) -> f32 {
+        let (left, right) = self.outer_strips();
+        (self.width - left - right).max(0.0)
+    }
+
+    /// Left edge of the block in a box `container_width` wide. The base
+    /// text aligns; the outer strips hang outside.
+    pub fn block_left(&self, container_width: f32, align: VerticalAlign) -> f32 {
+        block_axis_offset(container_width, self.base_width(), align) - self.outer_strips().0
     }
 }
 

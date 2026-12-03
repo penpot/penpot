@@ -1279,6 +1279,43 @@ mod tests {
     }
 
     #[test]
+    fn alignment_and_auto_width_leave_the_outer_gutters_out() {
+        // Over-side readings take a gutter right of the base band, which
+        // hangs outside the box.
+        let mut content = ruby_content("AB", "ab", 400.0);
+        content.paragraphs_mut()[0].children_mut()[0].annotation_clearance =
+            AnnotationClearance::Auto;
+        let layout = layout_content(&content, 400.0);
+        let column = layout.columns[0];
+        let gutter = column.width - column.base_offset - column.base_width;
+        assert!(gutter > 0.0);
+        assert_eq!(layout.outer_strips(), (column.base_offset, gutter));
+        assert!((layout.base_width() - column.base_width).abs() < 0.001);
+
+        // Centred in a box: the base band's centre is the box's centre.
+        let left = layout.block_left(200.0, VerticalAlign::Center);
+        assert!((left + column_base_center(&column) - 100.0).abs() < 0.001);
+        // Start-aligned (right in vertical-rl): the base band ends at the
+        // box's right edge and the reading hangs past it.
+        let left = layout.block_left(200.0, VerticalAlign::Top);
+        assert!((left + column.x + column.base_offset + column.base_width - 200.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn under_side_ruby_hangs_left_of_the_box() {
+        let mut content = ruby_content("AB", "ab", 400.0);
+        let span = &mut content.paragraphs_mut()[0].children_mut()[0];
+        span.ruby_side = AnnotationSide::Under;
+        span.annotation_clearance = AnnotationClearance::Auto;
+        let layout = layout_content(&content, 400.0);
+        let (left, right) = layout.outer_strips();
+        assert!(left > 0.0 && right.abs() < 0.001);
+        assert!(
+            (layout.block_left(layout.base_width(), VerticalAlign::Bottom) + left).abs() < 0.001
+        );
+    }
+
+    #[test]
     fn ruby_size_and_side_control_gutter_geometry() {
         let mut content = ruby_content("AB", "ab", 400.0);
         let span = &mut content.paragraphs_mut()[0].children_mut()[0];
