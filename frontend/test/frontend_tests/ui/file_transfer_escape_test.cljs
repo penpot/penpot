@@ -534,6 +534,97 @@
          (t/is (= 1 @hidden))
          (t/is (empty? @cancelled)))))))
 
+(t/deftest ^:async import-error-keeps-controls-while-another-job-progresses
+  (let [upload-a (rx/subject) upload-b (rx/subject)
+        create-a (rx/subject) create-b (rx/subject)
+        watch-a (rx/subject) watch-b (rx/subject)
+        id-a (random-uuid) id-b (random-uuid)
+        job-a (random-uuid) job-b (random-uuid)
+        cancelled (atom [])
+        mocks (get-import-package-mocks {"a" upload-a "b" upload-b}
+                                        {id-a create-a id-b create-b}
+                                        (rx/subject) cancelled)
+        mocks (assoc mocks :watch
+                     (fn [_ id]
+                       (swap! (:watches-started mocks) conj id)
+                       (rx/observe-on :async (if (= id job-a) watch-a watch-b))))]
+    (await
+     (with-dialog
+       :import #js {:project-id (random-uuid)
+                    :entries [(get-import-entry "a") (get-import-entry "b")]} mocks
+       (^:async fn [container _ hidden]
+         (await (start-import container))
+         (await (async/wait-for #(= #{"a" "b"} @(:uploads-started mocks)) "uploads start"))
+         (rx/push! upload-a {:session-id id-a})
+         (rx/push! upload-b {:session-id id-b})
+         (await (async/wait-for #(= #{id-a id-b} @(:creates-started mocks)) "creations start"))
+         (rx/push! create-a {:id job-a})
+         (rx/push! create-b {:id job-b})
+         (await (async/wait-for #(= #{job-a job-b} @(:watches-started mocks)) "watches start"))
+         (rx/push! watch-b {:kind :progress
+                            :payload {:stage :files :counters {:files {:current 1 :total 3}}}})
+         (await (async/wait-for #(.includes (.-textContent container) "jobs.progress.stage.files 1/3")
+                                "second job progresses"))
+         (rx/push! watch-a {:status "failed" :error {:hint "Distinctive import failure"}})
+         (rx/end! watch-a)
+         (await (async/wait-for #(or (.includes (.-textContent container) "Distinctive import failure")
+                                     (.includes (.-textContent container) "dashboard.import.import-error.disclaimer"))
+                                "first failure renders"))
+         (await (async/settle))
+         (let [cancel (get-button container "labels.cancel")
+               accept (get-button container "labels.accept")]
+           (t/is (some? cancel))
+           (t/is (and (some? cancel) (not (.-disabled cancel))))
+           (t/is (some? accept))
+           (t/is (and (some? accept) (.-disabled accept))))
+         (t/is (zero? @hidden))
+         (t/is (empty? @cancelled))
+         (rx/push! watch-b {:status "completed" :result {}})
+         (rx/end! watch-b)
+         (await (async/wait-for #(not (.-disabled (get-button container "labels.accept"))) "both jobs finish"))
+         (.click (get-button container "labels.accept"))
+         (await (async/settle))
+         (t/is (= 1 @hidden))
+         (t/is (empty? @cancelled)))))))
+
+(t/deftest ^:async import-definitive-creation-rejection-closes-without-warning
+  (let [create (rx/subject)
+        cancelled (atom [])
+        mocks (get-mocks create (rx/subject) cancelled (atom []))]
+    (await
+     (with-dialog
+       :import #js {:project-id (random-uuid) :entries [(get-import-entry "rejected")]} mocks
+       (^:async fn [container window hidden]
+         (await (start-import container))
+         (await (async/wait-for #(= 1 (count @(:requests mocks))) "creation starts"))
+         (rx/error! create (ex-info "Rejected" {:type :validation :code :params-validation}))
+         (await (async/wait-for #(.includes (.-textContent container) "dashboard.import.import-error.disclaimer")
+                                "rejection settles"))
+         (await (async/settle))
+         (t/is (not (.includes (.-textContent container) "jobs.creation-ambiguous-warning")))
+         (press-escape window)
+         (await (async/settle))
+         (t/is (= 1 @hidden))
+         (t/is (empty? @cancelled)))))))
+
+(t/deftest ^:async import-network-creation-error-warns-before-close
+  (let [create (rx/subject)
+        cancelled (atom [])
+        mocks (get-mocks create (rx/subject) cancelled (atom []))]
+    (await
+     (with-dialog
+       :import #js {:project-id (random-uuid) :entries [(get-import-entry "network")]} mocks
+       (^:async fn [container window hidden]
+         (await (start-import container))
+         (await (async/wait-for #(= 1 (count @(:requests mocks))) "creation starts"))
+         (rx/error! create (ex-info "Network failure" {:type :network}))
+         (await (async/wait-for #(.includes (.-textContent container) "jobs.creation-ambiguous-warning")
+                                "ambiguous warning renders"))
+         (press-escape window)
+         (await (async/settle))
+         (t/is (= 1 @hidden))
+         (t/is (empty? @cancelled)))))))
+
 (t/deftest ^:async import-warns-but-stays-open-while-another-creation-is-pending
   (let [upload-a (rx/subject)
         upload-b (rx/subject)

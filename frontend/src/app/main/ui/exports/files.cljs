@@ -394,7 +394,7 @@
 
         on-cancel
         (mf/use-fn
-         (mf/deps status in-progress? on-cancel-export on-close)
+         (mf/deps on-cancel-export on-close)
          (fn [event]
            ;; the X cancels like Cancel Export while files are still in
            ;; flight, and dismisses like Done once everything reached a
