@@ -445,7 +445,7 @@ impl HorizontalParagraphPlan {
     ) -> Self {
         let (texts, offset_map) = layout_span_texts_with_breaks(paragraph, emergency, forced);
         let pair_spacing = horizontal_pair_spacing(paragraph, &texts);
-        let ruby_spacing = horizontal_ruby_spacing(paragraph, &texts, &offset_map);
+        let ruby_spacing = horizontal_ruby_spacing(paragraph, &texts, &offset_map, (0.0, 0.0));
         let offsets = HorizontalOffsets::from_layout_texts(paragraph, &texts, offset_map);
         Self {
             texts,

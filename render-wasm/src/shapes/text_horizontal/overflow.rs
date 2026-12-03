@@ -235,6 +235,47 @@ impl HorizontalParagraphPlan {
         self.overflow_width = Some(physical_width + 0.01);
     }
 
+    /// Let readings at the paragraph's ends hang over the free room up to
+    /// the box edge instead of spreading their base, so alignment places the
+    /// base text (JLREQ §3.3.8 keeps ruby inside the box, not inside the
+    /// line). Measures the paragraph with that room unbounded, then sets the
+    /// ruby spacing with the room its first and last lines leave on the side
+    /// their alignment leaves free. Right-to-left text keeps no edge room.
+    pub(crate) fn hang_edge_readings(
+        &mut self,
+        paragraph: &Paragraph,
+        width: f32,
+        measure: impl FnOnce(&Self, f32) -> LayoutParagraph,
+    ) {
+        use crate::shapes::{TextAlign, TextDirection};
+        if !is_wrap_width(width)
+            || paragraph.text_direction() == TextDirection::RTL
+            || !paragraph.children().iter().any(TextSpan::has_ruby)
+        {
+            return;
+        }
+        // Share of a line's free room before and after it.
+        let (lead, trail) = match paragraph.text_align() {
+            TextAlign::Center => (0.5, 0.5),
+            TextAlign::Right | TextAlign::End => (1.0, 0.0),
+            TextAlign::Distribute => (0.0, 0.0),
+            TextAlign::Left | TextAlign::Start | TextAlign::Justify => (0.0, 1.0),
+        };
+        let layout_width = self.layout_width(width);
+        let unbounded = (f32::MAX, f32::MAX);
+        self.ruby_spacing =
+            horizontal_ruby_spacing(paragraph, &self.texts, &self.offsets.offset_map, unbounded);
+        let measured = measure(self, layout_width);
+        let lines = measured.get_line_metrics();
+        let free = |width: f64| (layout_width - width as f32).max(0.0);
+        let edges = match (lines.first(), lines.last()) {
+            (Some(first), Some(last)) => (lead * free(first.width), trail * free(last.width)),
+            _ => (0.0, 0.0),
+        };
+        self.ruby_spacing =
+            horizontal_ruby_spacing(paragraph, &self.texts, &self.offsets.offset_map, edges);
+    }
+
     pub(crate) fn layout_width(&self, width: f32) -> f32 {
         self.overflow_width.unwrap_or(width)
     }

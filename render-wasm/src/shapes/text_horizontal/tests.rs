@@ -697,6 +697,10 @@ fn layout_span_texts_keeps_ruby_atomic_without_japanese_text() {
 }
 
 fn test_ruby_spacing(paragraph: &Paragraph) -> HorizontalRubySpacing {
+    test_ruby_spacing_with_edges(paragraph, (0.0, 0.0))
+}
+
+fn test_ruby_spacing_with_edges(paragraph: &Paragraph, edges: (f32, f32)) -> HorizontalRubySpacing {
     let (texts, offset_map) = paragraph.layout_span_texts();
     let provider = skia::textlayout::TypefaceFontProvider::new();
     let typeface = FontMgr::new()
@@ -711,6 +715,7 @@ fn test_ruby_spacing(paragraph: &Paragraph) -> HorizontalRubySpacing {
         paragraph,
         &texts,
         &offset_map,
+        edges,
         &provider,
         &crate::render::FallbackFonts::from_families(["sourcesanspro".to_string()]),
     )
@@ -772,6 +777,34 @@ fn a_base_reading_leaves_out_the_gap_it_lends_to_the_next_base() {
     assert!(spacing.leading_gaps[1] > 0.0, "the second base spreads");
     assert_eq!(spacing.trailing_loans[0], spacing.leading_gaps[1]);
     assert_eq!(spacing.trailing_loans[1], 0.0);
+}
+
+#[test]
+fn readings_at_the_paragraph_ends_hang_over_the_free_room() {
+    init_state();
+    let mut base = make_span("i", 0.0);
+    base.ruby = "MMMMMMMM".to_string();
+    let paragraph = make_paragraph(vec![base], 0.0);
+    assert!(
+        test_ruby_spacing(&paragraph).base_gaps[0] > 0.0,
+        "without room the base spreads"
+    );
+    let spacing = test_ruby_spacing_with_edges(&paragraph, (500.0, 500.0));
+    assert_eq!(spacing.base_gaps[0], 0.0, "the reading hangs instead");
+    assert!(spacing.adjustments[0].is_empty());
+    assert_eq!(spacing.rooms[0], (500.0, 500.0));
+}
+
+#[test]
+fn overhang_none_spreads_the_base_even_beside_free_room() {
+    init_state();
+    let mut base = make_span("i", 0.0);
+    base.ruby = "MMMMMMMM".to_string();
+    base.ruby_overhang = RubyOverhang::None;
+    let paragraph = make_paragraph(vec![base], 0.0);
+    let spacing = test_ruby_spacing_with_edges(&paragraph, (500.0, 500.0));
+    assert!(spacing.base_gaps[0] > 0.0);
+    assert_eq!(spacing.rooms[0], (0.0, 0.0));
 }
 
 #[test]
@@ -3149,4 +3182,62 @@ fn mainland_text_in_a_traditional_face_sheds_as_in_hong_kong() {
         vec![vec![(1, 4.0)]],
         "the centred 。 gives up a quarter of its 16px em to 」"
     );
+}
+
+#[test]
+fn readings_hang_over_the_free_side_of_an_aligned_line_inside_the_box() {
+    // A long reading beside free room keeps its base compact where the
+    // alignment puts it, and never leaves the box.
+    init_state();
+    let mut resources =
+        crate::render::RenderResources::try_new_headless().expect("headless resources");
+    let _guard = crate::globals::TestRenderResourcesGuard::install(&mut resources);
+    for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+        let mut paragraph = Paragraph::new(
+            align,
+            TextDirection::LTR,
+            None,
+            None,
+            1.0,
+            0.0,
+            vec![TextSpan {
+                font_size: 80.0,
+                ruby: "とうきょう".to_string(),
+                fills: vec![crate::shapes::Fill::Solid(crate::shapes::SolidColor(
+                    skia::Color::BLACK,
+                ))],
+                ..make_span("東京", 0.0)
+            }],
+        );
+        paragraph.set_language("ja".to_string());
+        let bounds = crate::math::Rect::from_xywh(0.0, 0.0, 300.0, 200.0);
+        let mut content = TextContent::new(bounds, crate::shapes::GrowType::Fixed);
+        content.add_paragraph(paragraph);
+        content.update_layout(bounds);
+        let plans = content.horizontal_plans();
+        assert_eq!(
+            plans[0].ruby_spacing.base_gaps[0], 0.0,
+            "{align:?}: base spread"
+        );
+        let layout = &content.layout.paragraphs[0][0];
+        let line = &layout.get_line_metrics()[0];
+        let (line_left, line_right) = (line.left as f32, (line.left + line.width) as f32);
+        let ink = horizontal_ruby_ink_bounds(&content, 0, layout, 0.0, 0.0).expect("reading ink");
+        assert!(
+            ink.left >= 0.0 && ink.right <= 300.0,
+            "{align:?}: reading {ink:?} leaves the box"
+        );
+        assert!(
+            ink.width() > line_right - line_left,
+            "{align:?}: the reading is longer than its base"
+        );
+        if align == TextAlign::Center {
+            let centre = (line_left + line_right) / 2.0;
+            assert!(
+                (ink.center_x() - centre).abs() < 2.0,
+                "centred reading at {} over a base centred at {centre}",
+                ink.center_x()
+            );
+        }
+    }
 }

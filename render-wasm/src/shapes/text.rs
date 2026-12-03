@@ -998,6 +998,18 @@ impl TextContent {
                         measured.layout(width);
                         measured
                     });
+                    plan.hang_edge_readings(paragraph, width, |plan, width| {
+                        let sheds = vec![Vec::new(); plan.texts.len()];
+                        let mut measured =
+                            LayoutParagraph::build(&mut self.horizontal_measure_builder(
+                                paragraph,
+                                plan,
+                                &sheds,
+                                FULL_WINDOW,
+                            ));
+                        measured.layout(width);
+                        measured
+                    });
                     plan
                 })
                 .collect(),
