@@ -852,27 +852,26 @@
 
 (defn- encode-file
   [cfg {:keys [id features] :as file}]
+  (let [pages (get-in file [:data :pages-index])]
+    (when (pmap/pointer-map? pages)
+      (pmap/reject-write pages)))
   ;; Keep the tracking scope around normalization, but persist from its
   ;; result. Wrapping objects can replace a loaded page's pointer before
   ;; pointer-map wraps entries, and the tracker can still hold discarded edits.
   (binding [pmap/*tracked* (pmap/create-tracked :inherit true)]
-    (let [file (if (and (contains? features "fdata/objects-map")
-                        (:data file))
-                 (fdata/enable-objects-map file)
-                 file)
+    (let [pointer-map? (contains? features "fdata/pointer-map")
+          file         (if (and (contains? features "fdata/objects-map") (:data file))
+                         (binding [pmap/*write-guard* pmap/reject-write]
+                           (fdata/enable-objects-map file))
+                         file)
 
-          file (if (and (contains? features "fdata/pointer-map")
-                        (:data file))
-                 (fdata/enable-pointer-map file)
-                 file)]
-
-      (when (and (contains? features "fdata/pointer-map")
-                 (:data file))
-        (fdata/persist-pointers! cfg id (:data file)))
+          file         (if (and pointer-map? (:data file))
+                         (fdata/enable-pointer-map file)
+                         file)]
 
       (-> file
           (d/update-when :features into-array)
-          (d/update-when :data blob/encode)))))
+          (d/update-when :data #(fdata/encode-file-data cfg id % :write-fragments pointer-map?))))))
 
 (defn- file->params
   [file]

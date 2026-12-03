@@ -22,7 +22,6 @@
    [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.storage :as sto]
-   [app.util.blob :as blob]
    [cuerdas.core :as str]))
 
 (def sql:snapshots
@@ -296,9 +295,8 @@
 (def ^:private check-create-params
   (sm/check-fn schema:create-params))
 
-(defn create!
-  "Create a file snapshot; expects a non-encoded file"
-  [cfg file & {:as params}]
+(defn- create-snapshot
+  [cfg file params]
   (let [{:keys [label created-by deleted-at profile-id session-id]}
         (check-create-params params)
 
@@ -339,7 +337,10 @@
           (assoc :deleted-at deleted-at)
 
           :always
-          (check-snapshot))]
+          (check-snapshot))
+
+        data
+        (fdata/encode-file-data cfg (:id file) (:data file))]
 
     (db/insert! cfg :file-change
                 (-> snapshot
@@ -357,11 +358,17 @@
                     :file-id (:id file)
                     :type "snapshot"
                     :storage-object-id nil
-                    :data (blob/encode (:data file))
+                    :data data
                     :created-at created-at
                     :deleted-at deleted-at})
 
     snapshot))
+
+(defn create!
+  "Create a snapshot from a decoded file. Join the caller's transaction
+  when present so the checks, metadata and payload commit together."
+  [cfg file & {:as params}]
+  (db/tx-run! cfg create-snapshot file params))
 
 (def ^:private schema:update-params
   [:map {:title "SnapshotUpdateParams"}

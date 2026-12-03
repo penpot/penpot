@@ -20,7 +20,9 @@
    [app.storage :as sto]
    [app.util.blob :as blob]
    [app.util.objects-map :as omap.legacy]
-   [app.util.pointer-map :as pmap]))
+   [app.util.pointer-map :as pmap])
+  (:import
+   java.util.IdentityHashMap))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; OBJECTS-MAP
@@ -50,6 +52,17 @@
   [_cfg file]
   (update file :data process-objects (partial into {})))
 
+(defn- get-fragment-write-content
+  [file-id pointer]
+  (let [data (pmap/get-write-content pointer)]
+    (when-not (map? data)
+      (ex/raise :type :internal
+                :code :invalid-fragment-payload
+                :hint "fragment content must be a map"
+                :file-id file-id
+                :fragment-id (pmap/get-id pointer)))
+    data))
+
 (defn enable-objects-map
   "Ensure every page holds an ObjectsMap. Unloaded pointers are left
   untouched: the fragment they point to was written by an `encode-file`
@@ -63,7 +76,12 @@
         (fn [page]
           (if (and (pmap/pointer-map? page) (not (pmap/loaded? page)))
             page
-            (update page :objects omap/wrap)))
+            (do
+              ;; `assoc` would turn nil content into a map before the
+              ;; writer could distinguish it from an actual page.
+              (when (and (pmap/pointer-map? page) (pmap/modified? page))
+                (get-fragment-write-content (:id file) page))
+              (update page :objects omap/wrap))))
 
         update-data
         (fn [fdata]
@@ -396,23 +414,83 @@
           (keep (fn [[page-id value]]
                   (when (pmap/pointer-map? value)
                     [[:pages-index page-id] value]))
-                (:pages-index data))))
+                (when-not (pmap/pointer-map? (:pages-index data))
+                  (:pages-index data)))))
 
-(defn persist-pointers!
-  "Persist modified pointers from the final file data, not the edit tracker."
-  [cfg file-id data]
-  (doseq [[_ pointer] (get-pointer-entries data)]
-    (when (pmap/modified? pointer)
-      (let [id      (pmap/get-id pointer)
-            content (-> pointer deref blob/encode)]
-        (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
-        ;; A modified pointer has a fresh id, so the fragment row is always a
-        ;; new insert: there is no previous storage object to touch.
-        (upsert! cfg {:id id
+(def ^:private sql:get-publishable-fragment-ids
+  "SELECT id FROM file_data
+    WHERE file_id = ? AND id = ANY(?::uuid[])
+      AND type = 'fragment' AND deleted_at IS NULL
+    ORDER BY id FOR SHARE")
+
+(defn- validate-existing-fragments
+  [cfg file-id ids]
+  (when (seq ids)
+    (let [conn (db/get-connection cfg)]
+      (doseq [batch (partition-all 64 ids)]
+        (let [valid (into #{} (map :id)
+                          (db/exec! conn [sql:get-publishable-fragment-ids file-id
+                                          (db/create-array conn "uuid" batch)]))]
+          (when-let [id (first (remove valid batch))]
+            (ex/raise :type :internal
+                      :code :fragment-not-found
+                      :hint "file fragment is missing or marked for deletion"
                       :file-id file-id
-                      :type "fragment"
-                      :storage-object-id nil
-                      :data content})))))
+                      :fragment-id id)))))))
+
+(defn- encode-root
+  [data entries]
+  ;; Use the serialization pass to catch pointers nested in an invalid
+  ;; position without walking shapes or loading any clean fragment. Count
+  ;; occurrences, since the same pointer instance can appear elsewhere too.
+  (let [remaining (IdentityHashMap.)]
+    (doseq [[_ pointer] entries]
+      (.put remaining pointer (inc (long (.getOrDefault remaining pointer 0)))))
+    (binding [pmap/*write-guard*
+              (fn [pointer]
+                (let [n (long (.getOrDefault remaining pointer 0))]
+                  (if (pos? n)
+                    (.put remaining pointer (dec n))
+                    (pmap/reject-write pointer))))]
+      (blob/encode data))))
+
+(defn encode-file-data
+  "Validate and encode a file or snapshot root inside its write transaction.
+  Only the main writer persists new fragments. Snapshots reuse existing
+  fragments, so every pointer they publish must already have a live row."
+  [cfg file-id data & {:keys [write-fragments]}]
+  (let [entries  (vec (get-pointer-entries data))
+        new?     #(and write-fragments (pmap/modified? %))]
+    (doseq [[[attr page-id] pointer] entries]
+      (when-not (or (= attr :components)
+                    (and (= attr :pages-index) (uuid? page-id)))
+        (pmap/reject-write pointer))
+      (let [owner (:file-id (meta pointer))]
+        (when (not= owner file-id)
+          (ex/raise :type :internal
+                    :code (if (nil? owner) :pointer-without-file-id :foreign-file-fragment)
+                    :hint "pointer does not belong to its file"
+                    :file-id file-id
+                    :fragment-id (pmap/get-id pointer))))
+      (when (pmap/modified? pointer)
+        (get-fragment-write-content file-id pointer)))
+    (let [encoded (encode-root data entries)
+          ids     (into (sorted-set) (comp (map second) (remove new?) (map pmap/get-id)) entries)]
+      ;; The file map alone does not attest that a clean pointer was read
+      ;; from a locked source. Check row identity and liveness, not bytes.
+      (validate-existing-fragments cfg file-id ids)
+      (doseq [[_ pointer] entries
+              :when (new? pointer)]
+        (let [id      (pmap/get-id pointer)
+              content (binding [pmap/*write-guard* pmap/reject-write]
+                        (blob/encode (pmap/get-write-content pointer)))]
+          (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
+          (upsert! cfg {:id id
+                        :file-id file-id
+                        :type "fragment"
+                        :storage-object-id nil
+                        :data content})))
+      encoded)))
 
 (defn get-used-pointer-ids
   "Given a file data map, return all pointer ids used in the data.

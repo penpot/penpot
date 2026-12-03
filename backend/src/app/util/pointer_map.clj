@@ -69,6 +69,8 @@
 (def ^:dynamic *load-fn* nil)
 (def ^:dynamic *tracked* nil)
 (def ^:dynamic *metadata* {})
+(def ^:dynamic *write-guard* nil)
+
 ;; 2.20 only: pre-2.20 pointers can lack their owning file id.
 (def ^:dynamic *legacy-file-id* nil)
 
@@ -85,6 +87,7 @@
   (load! [_])
   (modified? [_])
   (loaded? [_])
+  (get-write-content [_] "Return raw fragment content, without the reader's empty-map fallback.")
   (clone [_]))
 
 (deftype PointerMap [id mdata
@@ -121,6 +124,10 @@
   (modified? [_] modified?)
   (loaded? [_] loaded?)
   (get-id [_] id)
+
+  (get-write-content [this]
+    (when-not loaded? (load! this))
+    odata)
 
   (clone [this]
     (when-not loaded? (load! this))
@@ -282,10 +289,18 @@
       (some-> *tracked* (swap! assoc id pmap))
       pmap)))
 
+(defn reject-write
+  [pointer]
+  (ex/raise :type :internal
+            :code :invalid-fragment-position
+            :hint "pointer is outside a file fragment position"
+            :fragment-id (get-id pointer)))
+
 (fres/add-handlers!
  {:name "penpot/pointer-map/v1"
   :class PointerMap
   :wfn (fn [n w o]
+         (when *write-guard* (*write-guard* o))
          (fres/write-tag! w n 3)
          (let [id (get-id o)]
            (fres/write-int! w (uuid/get-word-high id))
@@ -310,5 +325,5 @@
  {:id "penpot/pointer"
   :class PointerMap
   :wfn (fn [val]
+         (when *write-guard* (*write-guard* val))
          [(get-id val) (meta val)])})
-

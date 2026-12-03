@@ -817,13 +817,17 @@
     (th/db-update! :file-data {:type "snapshot"} fragment)
     (check-rejected-restore fixture)))
 
-(t/deftest restore-rejects-a-snapshot-pointer-without-file-id
-  (let [{:keys [params snapshot fragment] :as fixture} (create-fragmented-restore-fixture)
-        page-id (first (get-in snapshot [:data :pages]))
-        data    (assoc-in (:data snapshot) [:pages-index page-id] (pmap/create (:id fragment) {}))]
+(t/deftest restore-resolves-a-legacy-snapshot-pointer-without-file-id
+  (let [{:keys [params snapshot fragment before]} (create-fragmented-restore-fixture)
+        page-id  (first (get-in snapshot [:data :pages]))
+        expected (:data (fdata/realize th/*system* snapshot))
+        data     (assoc-in (:data snapshot) [:pages-index page-id] (pmap/create (:id fragment) {}))]
     (th/db-update! :file-data {:data (blob/encode data)}
                    {:file-id (:file-id params) :id (:id params)})
-    (t/is (th/ex-of-code? (check-rejected-restore fixture) :pointer-without-file-id))))
+    (t/is (nil? (:error (th/command! params))))
+    (let [restored (get-live-content (:file-id params))]
+      (t/is (= expected (:data restored)))
+      (t/is (= (inc (:revn before)) (:revn restored))))))
 
 (t/deftest restore-rejects-a-snapshot-pointer-owned-by-another-file
   (let [{:keys [params snapshot fragment] :as fixture} (create-fragmented-restore-fixture)

@@ -17,6 +17,7 @@
    [app.features.file-snapshots :as fsnap]
    [app.rpc :as-alias rpc]
    [app.srepl.pointer-map-maintenance :as maintenance]
+   [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -112,20 +113,16 @@
       (t/is (seq (fdata/get-used-pointer-ids (:data file)))))))
 
 (t/deftest materializes-legacy-pointers-without-file-id
-  (let [id (create-pointer-file)]
-    (db/tx-run! th/*system*
-                (fn [cfg]
-                  (let [file   (bfc/get-file cfg id :migrate? false)
-                        legacy (fn [value]
-                                 (if (pmap/pointer-map? value)
-                                   (pmap/create (pmap/get-id value) {})
-                                   value))
-                        data   (fdata/process-pointers (:data file) legacy)]
-                    (bfc/update-file! cfg (-> file
-                                              (assoc :data data)
-                                              (update :features disj "fdata/objects-map"))))))
+  (let [id       (create-pointer-file)
+        file     (get-file id)
+        expected (:data (fdata/realize-pointers th/*system* file))
+        data     (fdata/process-pointers (:data file) #(pmap/create (pmap/get-id %) {}))]
+    ;; Simulate a stored legacy payload without going through the current writer.
+    (th/db-update! :file-data {:data (blob/encode data)} {:file-id id :id id :type "main"})
     (t/is (= :materialized (materialize-file id)))
-    (t/is (empty? (fdata/get-used-pointer-ids (:data (get-file id)))))))
+    (let [data (:data (get-file id))]
+      (t/is (empty? (fdata/get-used-pointer-ids data)))
+      (t/is (= expected data)))))
 
 (t/deftest skips-deleted-file-without-restoring-it
   (let [id      (create-pointer-file)

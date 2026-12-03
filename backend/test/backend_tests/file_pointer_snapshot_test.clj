@@ -123,6 +123,150 @@
                   :changes (add-rect-change page-id (uuid/random)))
     (t/is (= 1 (:revn (bfc/get-file th/*system* file-id))))))
 
+(defn- check-rejected-fragment-write
+  [mutate-data code]
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        rows    (fn []
+                  (into #{} (map (juxt :id :type))
+                        (th/db-query :file-data {:file-id file-id})))
+        read-main (fn []
+                    (seq (:data (bfc/get-file th/*system* file-id :migrate? false :decode? false))))
+        before    (rows)
+        main      (read-main)]
+    (t/testing "writing the main file"
+      (t/is (th/ex-of-code?
+             (try
+               (db/tx-run! th/*system*
+                           (fn [cfg]
+                             (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                               (bfc/update-file! cfg (mutate-data file)))))
+               (catch clojure.lang.ExceptionInfo cause cause))
+             code))
+      (t/is (= main (read-main)))
+      (t/is (= before (rows))))
+    (t/testing "writing a snapshot"
+      (t/is (th/ex-of-code?
+             (try
+               (db/tx-run! th/*system*
+                           (fn [cfg]
+                             (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                               (fsnap/create! cfg (mutate-data file) {:profile-id (:id profile)}))))
+               (catch clojure.lang.ExceptionInfo cause cause))
+             code))
+      (t/is (empty? (th/db-query :file-change {:file-id file-id})))
+      (t/is (= before (rows))))))
+
+(t/deftest writers-reject-a-pointer-owned-by-another-file
+  (check-rejected-fragment-write
+   (fn [file]
+     (assoc-in file [:data :components] (pmap/create (uuid/next) {:file-id (uuid/next)})))
+   :foreign-file-fragment))
+
+(t/deftest writers-reject-a-pointer-without-an-owner
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components] (pmap/create (uuid/next) {}))
+   :pointer-without-file-id))
+
+(t/deftest writers-reject-a-local-pointer-in-an-invalid-position
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :colors] (get-in file [:data :pages-index page-id]))))
+   :invalid-fragment-position))
+
+(t/deftest writers-reject-a-pointer-nested-outside-the-supported-positions
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :options :nested] (get-in file [:data :pages-index page-id]))))
+   :invalid-fragment-position))
+
+(t/deftest writers-reject-a-new-clean-pointer-with-no-fragment-row
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components] (pmap/create (uuid/next) {:file-id (:id %)}))
+   :fragment-not-found))
+
+(t/deftest writers-reject-a-clean-pointer-to-a-non-fragment-row
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components] (pmap/create (:id %) {:file-id (:id %)}))
+   :fragment-not-found))
+
+(t/deftest writers-reject-a-clean-pointer-to-a-marked-fragment
+  (let [profile  (th/create-profile* 1)
+        file-id  (:id (th/create-file* 1 {:profile-id (:id profile)
+                                          :project-id (:default-project-id profile)}))
+        fragment (uuid/next)]
+    (th/db-insert! :file-data {:file-id file-id :id fragment :type "fragment"
+                               :backend "db" :data (blob/encode {})
+                               :deleted-at (ct/in-future {:days 1})})
+    (let [attempt (fn [write]
+                    (try
+                      (db/tx-run! th/*system*
+                                  (fn [cfg]
+                                    (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                                      (write cfg (assoc-in file [:data :components]
+                                                           (pmap/create fragment {:file-id file-id}))))))
+                      (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (th/ex-of-code? (attempt bfc/update-file!) :fragment-not-found))
+      (t/is (th/ex-of-code?
+             (attempt #(fsnap/create! %1 %2 {:profile-id (:id profile)}))
+             :fragment-not-found))
+      (t/is (nil? (get-in (bfc/get-file th/*system* file-id :migrate? false) [:data :components])))
+      (t/is (empty? (th/db-query :file-change {:file-id file-id}))))))
+
+(t/deftest writers-reject-a-new-fragment-without-content
+  (check-rejected-fragment-write
+   (fn [file]
+     (binding [pmap/*metadata* {:file-id (:id file)}]
+       (assoc-in file [:data :components] (pmap/wrap nil))))
+   :invalid-fragment-payload))
+
+(t/deftest writers-reject-nil-page-content-before-wrapping-objects
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (binding [pmap/*metadata* {:file-id (:id file)}]
+         (assoc-in file [:data :pages-index page-id] (pmap/wrap nil)))))
+   :invalid-fragment-payload))
+
+(t/deftest writer-persists-an-empty-components-map-and-snapshot-reuses-it
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                    (bfc/update-file! cfg (assoc-in file [:data :components] {})))))
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [file     (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
+                        pointer  (get-in file [:data :components])
+                        snapshot (fsnap/create! cfg file {:profile-id (:id profile)})
+                        stored   (fsnap/get-snapshot cfg file-id (:id snapshot))]
+                    (t/is (pmap/pointer-map? pointer))
+                    (t/is (= (pmap/get-id pointer)
+                             (pmap/get-id (get-in stored [:data :components]))))
+                    (t/is (= {} (fdata/load-pointer cfg file-id (pmap/get-id pointer)))))))))
+
+(t/deftest duplicate-file-writes-own-fragments
+  (let [profile (th/create-profile* 1)
+        source  (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        out     (th/command! {::th/type :duplicate-file
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id source)})
+        file-id (get-in out [:result :id])
+        data    (:data (bfc/get-file th/*system* file-id :migrate? false))
+        pointer (get-in data [:pages-index (first (:pages data))])]
+    (t/is (nil? (:error out)))
+    (t/is (not= (:id source) file-id))
+    (t/is (pmap/pointer-map? pointer))
+    (t/is (= file-id (:file-id (meta pointer))))
+    (t/is (= #{(pmap/get-id pointer)} (live-fragment-ids file-id)))
+    (t/is (not (contains? (live-fragment-ids (:id source)) (pmap/get-id pointer))))))
+
 (t/deftest snapshot-shares-fragments-without-duplicates
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
