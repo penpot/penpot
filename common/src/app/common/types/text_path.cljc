@@ -17,19 +17,22 @@
 
 (def ^:private min-box-size 1)
 
-(defn- box-attrs
+(defn- curve-rect
   [content]
-  (let [{:keys [x y width height]} (path/calc-selrect content)
-        selrect (grc/make-rect x y (max width min-box-size) (max height min-box-size))]
-    {:x (:x selrect)
-     :y (:y selrect)
-     :width (:width selrect)
-     :height (:height selrect)
-     :selrect selrect
-     :points (grc/rect->points selrect)
-     :rotation 0
-     :transform (gmt/matrix)
-     :transform-inverse (gmt/matrix)}))
+  (let [{:keys [x y width height]} (path/calc-selrect content)]
+    (grc/make-rect x y (max width min-box-size) (max height min-box-size))))
+
+(defn- box-attrs
+  [selrect]
+  {:x (:x selrect)
+   :y (:y selrect)
+   :width (:width selrect)
+   :height (:height selrect)
+   :selrect selrect
+   :points (grc/rect->points selrect)
+   :rotation 0
+   :transform (gmt/matrix)
+   :transform-inverse (gmt/matrix)})
 
 (defn attach
   "Lay the text of `text-shape` on the curve `content` (path content in
@@ -37,7 +40,7 @@
   [text-shape content]
   (let [content (path/content content)]
     (-> text-shape
-        (merge (box-attrs content))
+        (merge (box-attrs (curve-rect content)))
         (assoc :grow-type :fixed)
         (assoc :text-path {:content content
                            :start-offset 0
@@ -49,8 +52,18 @@
   [text-shape content]
   (let [content (path/content content)]
     (-> text-shape
-        (merge (box-attrs content))
+        (merge (box-attrs (curve-rect content)))
         (assoc-in [:text-path :content] content))))
+
+(defn fit-box
+  "Make the box of `text-shape` hold its curve and `text-rect`, the
+  bounds of its bent glyphs in shape coordinates (nil when unknown)."
+  [text-shape text-rect]
+  (let [curve (curve-rect (dm/get-in text-shape [:text-path :content]))]
+    (merge text-shape
+           (box-attrs (if (some? text-rect)
+                        (grc/join-rects [curve text-rect])
+                        curve)))))
 
 (defn curve-shape
   "A path shape with the curve of `text-shape` and its id, for the path
@@ -62,7 +75,7 @@
                :content content
                :fills []
                :strokes [])
-        (merge (box-attrs content))
+        (merge (box-attrs (curve-rect content)))
         (path/update-geometry))))
 
 (defn detach

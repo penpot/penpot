@@ -130,3 +130,21 @@
        store done (conj (pth/start-path-edition-events (:id text)) :interrupt)
        (fn [state]
          (t/is (= text (cths/get-shape (ths/get-file-from-state state) :text1))))))))
+
+(t/deftest put-text-on-line-lays-it-on-a-line-and-edits-it
+  (t/async
+    done
+    (let [file  (cths/add-sample-shape (cthf/sample-file :file1) :text1
+                                       :type :text :x 10 :y 20 :width 80 :height 30)
+          text  (cths/get-shape file :text1)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done [(dwtp/put-text-on-line (:id text))]
+       (fn [state]
+         (let [text'   (cths/get-shape (ths/get-file-from-state state) :text1)
+               content (vec (get-in text' [:text-path :content]))]
+           (t/is (= 2 (count content)))
+           (t/is (= {:x 10 :y 50} (select-keys (:params (first content)) [:x :y])))
+           (t/is (= 50 (get-in content [1 :params :y])))
+           (t/is (= (:id text) (get-in state [:workspace-local :edition])))
+           (t/is (= :path (get-in state [:workspace-drawing :object :type])))))))))

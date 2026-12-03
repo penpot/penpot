@@ -14,9 +14,12 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
+   [app.common.geom.shapes :as gsh]
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as-alias dw]
@@ -93,6 +96,37 @@
           (:transform shape (gmt/matrix))
           (:transform-inverse shape (gmt/matrix)))}}))))
 
+(defn- text-path-bounds
+  "Bounds of the bent glyphs of text `shape` in shape coordinates, from
+  its wasm layout."
+  [{:keys [id selrect transform] :as shape}]
+  (when-let [{:keys [x y width height]} (wasm.api/get-text-warp-bounds id)]
+    (let [rect (grc/make-rect (+ (:x selrect) x) (+ (:y selrect) y) width height)]
+      (if (or (nil? transform) (gmt/unit? transform))
+        rect
+        (-> (grc/rect->points rect)
+            (gsh/transform-points (gsh/shape->center shape) transform)
+            (grc/points->rect))))))
+
+(defn fit-text-path-box
+  "Grow the box of text `id` on a curve to hold its bent glyphs.
+  `opts` are forwarded to `update-shapes`."
+  ([id]
+   (fit-text-path-box id nil))
+  ([id opts]
+   (ptk/reify ::fit-text-path-box
+     ptk/WatchEvent
+     (watch [_ state _]
+       (let [shape (get (dsh/lookup-page-objects state) id)]
+         (when (and (ctxp/has-text-path? shape) (wasm.api/initialized?))
+           (let [bounds (text-path-bounds shape)
+                 fitted (ctxp/fit-box shape bounds)]
+             (when-not (and (= 0 (:rotation shape))
+                            (grc/close-rect? (:selrect shape) (:selrect fitted)))
+               (rx/of (dwsh/update-shapes [id]
+                                          #(ctxp/fit-box % bounds)
+                                          (merge {:ignore-touched true} opts)))))))))))
+
 (defn resize-wasm-text
   "Resize a single text shape (auto-width/auto-height) by id.
   No-op if the id is not a text shape or is :fixed.
@@ -110,10 +144,16 @@
              ;; Auto-grow size is derived from content; never mark geometry overrides.
              apply-opts (assoc (or opts {}) :ignore-touched true)
              resize-stream
-             (if (and (some? shape)
-                      (cfh/text-shape? shape)
-                      (not= :fixed (:grow-type shape)))
+             (cond
+               (ctxp/has-text-path? shape)
+               (rx/of (fit-text-path-box id (select-keys opts [:undo-group])))
+
+               (and (some? shape)
+                    (cfh/text-shape? shape)
+                    (not= :fixed (:grow-type shape)))
                (rx/of (dwm/apply-wasm-modifiers (resize-wasm-text-modifiers objects shape) apply-opts))
+
+               :else
                (rx/empty))]
          (wrf/with-pending :text-resize [id] resize-stream))))))
 
@@ -180,22 +220,24 @@
                   action-ids)
 
             modifiers
-            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))]
+            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))
+
+            fit-opts   (select-keys apply-opts [:ignore-touched :undo-group :save-undo?])
+            fits       (into []
+                             (comp (distinct)
+                                   (filter #(ctxp/has-text-path? (get objects %)))
+                                   (map #(fit-text-path-box % fit-opts)))
+                             ids)]
+        ;; With an undo-id the transaction is committed even when nothing
+        ;; resizes (e.g. :fixed grow-type), to close the add.
         (rx/concat
          (rx/from action-resizes)
-         (cond
-           (not (empty? modifiers))
-           (if extend-tx?
-             (rx/concat
-              (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts))
-              (rx/of (dwu/commit-undo-transaction undo-id)))
-             (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts)))
-
-           extend-tx?
-           ;; No resize needed (e.g. :fixed grow-type) but we must commit the add
+         (if (seq modifiers)
+           (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts))
+           (rx/empty))
+         (rx/from fits)
+         (if extend-tx?
            (rx/of (dwu/commit-undo-transaction undo-id))
-
-           :else
            (rx/empty)))))))
 
 ;; This event will debounce the resize events so, if there are many, they

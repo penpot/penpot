@@ -4,6 +4,8 @@
 //
 // Copyright (c) KALEIDOS INC
 
+@use "ds/typography.scss" as t;
+
 .element-set {
   max-width: var(--options-width);
   margin-block-end: var(--sp-s);
@@ -27,4 +29,26 @@
 
 .action {
   flex: 1;
+}
+
+.offset {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-s);
+  color: var(--color-foreground-secondary);
+}
+
+.offset-label,
+.offset-value {
+  @include t.use-typography("body-small");
+}
+
+.offset-value {
+  min-inline-size: var(--sp-xxxl);
+  text-align: end;
+}
+
+.offset-slider {
+  flex: 1;
+  accent-color: var(--color-accent-primary);
 }
