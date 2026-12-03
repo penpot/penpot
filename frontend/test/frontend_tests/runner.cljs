@@ -17,6 +17,7 @@
    [frontend-tests.data.dashboard-test]
    [frontend-tests.data.event-test]
    [frontend-tests.data.exports-assets-test]
+   [frontend-tests.data.exports-contract-test]
    [frontend-tests.data.exports-files-test]
    [frontend-tests.data.fix-deleted-fonts-test]
    [frontend-tests.data.fonts-test]
@@ -190,6 +191,7 @@
    [frontend-tests.ui.editable-select-test]
    [frontend-tests.ui.error-boundary-test]
    [frontend-tests.ui.export-preview-test]
+   [frontend-tests.ui.exports-widget-test]
    [frontend-tests.ui.file-restored-modal-test]
    [frontend-tests.ui.gradient-handlers-test]
    [frontend-tests.ui.history-test]
@@ -281,6 +283,7 @@
    'frontend-tests.data.repo-test
    'frontend-tests.data.store-test
    'frontend-tests.data.exports-assets-test
+   'frontend-tests.data.exports-contract-test
    'frontend-tests.data.exports-files-test
    'frontend-tests.data.fonts-test
    'frontend-tests.data.imports-test
@@ -446,6 +449,7 @@
    'frontend-tests.ui.editable-select-test
    'frontend-tests.ui.error-boundary-test
    'frontend-tests.ui.export-preview-test
+   'frontend-tests.ui.exports-widget-test
    'frontend-tests.ui.file-restored-modal-test
    'frontend-tests.ui.gradient-handlers-test
    'frontend-tests.ui.history-test
