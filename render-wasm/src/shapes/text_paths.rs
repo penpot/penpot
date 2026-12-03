@@ -1,6 +1,7 @@
 use crate::render::text::{decoration_segments, list_markers};
+use crate::render::text_warp::{flat_box, ink_rect};
 use crate::shapes::text::{vertical_align_offset, Paragraph, TextContent};
-use crate::shapes::VerticalAlign;
+use crate::shapes::{TextWarp, VerticalAlign};
 use skia_safe::{
     self as skia,
     textlayout::{paragraph::VisitorInfo, Paragraph as SkiaParagraph},
@@ -54,6 +55,12 @@ impl TextPaths {
             offset_y += paragraph.height();
         }
 
+        let ink = if self.0.warp().is_some_and(TextWarp::bends_glyphs) {
+            ink_rect(paragraphs.iter_mut())
+        } else {
+            None
+        };
+
         match (self.0.warp(), paragraphs.first()) {
             (Some(warp), Some(first)) => {
                 let baseline = first
@@ -63,12 +70,14 @@ impl TextPaths {
                     .unwrap_or_else(|| first.alphabetic_baseline());
                 let anchor = Point::new(self.bounds.x(), top + baseline);
                 let height: f32 = paragraphs.iter().map(|p| p.height()).sum();
-                let warp = warp.framed(skia::Rect::from_xywh(
+                let layout_box = skia::Rect::from_xywh(
                     self.bounds.x() - anchor.x,
                     top - anchor.y,
                     first.max_width(),
                     height,
-                ));
+                );
+                let block_origin = Point::new(self.bounds.x(), top);
+                let warp = warp.framed(flat_box(layout_box, ink, block_origin, anchor));
                 paths
                     .iter()
                     .map(|path| warp.warp_path(&path.with_offset((-anchor.x, -anchor.y))))
