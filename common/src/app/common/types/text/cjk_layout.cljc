@@ -142,6 +142,24 @@
        (not (str/blank? ruby))
        (not (re-find #"[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]" ruby))))
 
+(defn text-chars
+  "Characters of `text`, a character beyond the basic plane as one."
+  [text]
+  #?(:clj (vec (re-seq #"(?s)." text))
+     :cljs (vec (js/Array.from text))))
+
+(defn split-reading
+  "Parts of `reading`, one per character of `base`, when spaces (U+0020 or
+  the ideographic U+3000 a Japanese keyboard types) cut it into exactly
+  that many: each character then takes its own reading (jukugo-ruby). Nil
+  otherwise, and for a western reading, whose spaces part words."
+  [reading base]
+  (when (and (string? reading) (string? base) (not (western-reading? reading)))
+    (let [parts (into [] (remove str/blank?) (str/split reading #"[ \u3000]+"))]
+      (when (and (< 1 (count parts))
+                 (= (count parts) (count (text-chars base))))
+        parts))))
+
 (def ^:private han-pattern
   #?(:clj (re-pattern "[\\u3400-\\u9FFF\\uF900-\\uFAFF\\x{20000}-\\x{323AF}]")
      :cljs (js/RegExp. "[\\u3400-\\u9FFF\\uF900-\\uFAFF\\u{20000}-\\u{323AF}]" "u")))

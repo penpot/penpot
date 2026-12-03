@@ -199,13 +199,16 @@
 
 (defn- annotation-setter
   "Wraps `setter` so a reading or note is only added over characters [start,
-   end) of one text span: copying it to several spans would repeat it."
+   end) of one text span: copying it to several spans would repeat it. A
+   reading split one per character may cover several spans."
   [plugin-id prop attr start end setter]
   (fn [self value]
-    (if (and (annotating? attr value)
-             (not (dwt/single-span-range? (-> self u/proxy->shape :content) start end)))
-      (u/not-valid plugin-id prop multi-span-annotation-message)
-      (setter self value))))
+    (let [content (-> self u/proxy->shape :content)]
+      (if (and (annotating? attr value)
+               (not (and (= attr :ruby) (dwt/reading-splits? content start end value)))
+               (not (dwt/single-span-range? content start end)))
+        (u/not-valid plugin-id prop multi-span-annotation-message)
+        (setter self value)))))
 
 (defn- range-annotation-setter
   [plugin-id page-id id start end prop attr valid?]
@@ -216,6 +219,19 @@
   [plugin-id page-id prop attr valid?]
   (annotation-setter plugin-id prop attr 0 ##Inf
                      (shape-attr-setter plugin-id page-id prop attr valid?)))
+
+(defn- shape-ruby-setter
+  "Setter of the reading of a whole text shape. A reading that
+   `cjk/split-reading` splits over the text gives each character its own."
+  [plugin-id page-id]
+  (let [whole (shape-annotation-setter plugin-id page-id :ruby :ruby optional-string?)]
+    (fn [self value]
+      (let [content (-> self u/proxy->shape :content)
+            end     (dwt/content-length content)]
+        (if (dwt/reading-splits? content 0 end value)
+          ((range-attr-setter plugin-id page-id (obj/get self "$id") 0 end :ruby :ruby optional-string?)
+           self value)
+          (whole self value))))))
 
 (defn text-range-proxy?
   [range]
@@ -1018,7 +1034,7 @@
 
      {:name "ruby"
       :get #(shape-cjk-value % :ruby)
-      :set (shape-annotation-setter plugin-id page-id :ruby :ruby optional-string?)}
+      :set (shape-ruby-setter plugin-id page-id)}
 
      {:name "rubyHidden"
       :get #(shape-cjk-value % :ruby-hidden)

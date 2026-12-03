@@ -687,3 +687,12 @@
   (t/is (false? (cjk/han-reading? "トウキョウ")))
   (t/is (false? (cjk/han-reading? "Tokyo")))
   (t/is (false? (cjk/han-reading? nil))))
+
+(t/deftest a-spaced-reading-splits-one-part-per-character
+  (t/is (= ["かん" "じ"] (cjk/split-reading "かん　じ" "漢字")) "an ideographic space")
+  (t/is (= ["に" "ほん" "ご"] (cjk/split-reading "に ほん  ご" "日本語")) "plain spaces, in runs")
+  (t/is (= ["よし" "の"] (cjk/split-reading "よし の" "𠮷野")) "a character beyond the basic plane")
+  (t/is (nil? (cjk/split-reading "にほん ご" "日本語")) "fewer parts than characters")
+  (t/is (nil? (cjk/split-reading "とうきょう" "東京")) "no space")
+  (t/is (nil? (cjk/split-reading "New York" "紐育")) "a western reading keeps its spaces")
+  (t/is (nil? (cjk/split-reading "　" "字")) "only spaces"))

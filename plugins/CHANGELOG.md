@@ -15,6 +15,10 @@
 
 - **plugin-types:** Add `rubyZhuyin` to text shapes and ranges for typed Mandarin annotations.
 
+- **plugin-types, plugins-runtime:** A text or text range `ruby` split by
+  spaces (U+0020 or U+3000) into one part per character sets one reading per
+  character: `'に ほん ご'` over `日本語`.
+
 - **plugin-types:** Added independent `textEmphasisPosition` and `textUnderlinePosition` properties to text shapes and ranges.
 
 - **plugin-types, plugins-runtime:** Added `penpot.waitForSave(timeout?)` to wait until pending file changes are saved (or there is nothing to save). Rejects on save failure, rollback during the wait, timeout (default 60000 ms), or an invalid timeout. The Error `code` property is `save-timeout`, `rolled-back`, `save-retrying` (an earlier failed save Penpot keeps retrying) or the save failure code.

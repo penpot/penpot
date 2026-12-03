@@ -1180,3 +1180,25 @@
           "spans are neither split nor given the language")
     (t/is (= [nil nil]
              (languages (dwt/update-text-range-attrs shape 0 5 {:text-language nil}))))))
+
+(t/deftest a-spaced-reading-sets-one-reading-per-character
+  (let [shape  (dwt/update-text-range-attrs {:content (one-span-text "漢字です")} 0 2 {:ruby "かん　じ"})
+        spans  (->> (:content shape) (txt/node-seq txt/is-text-node?))
+        groups (keep :ruby-group spans)]
+    (t/is (= [{:text "漢" :ruby "かん"} {:text "字" :ruby "じ"} {:text "です"}]
+             (spans-of shape)))
+    (t/is (= 2 (count (distinct groups))) "each reading has its own group"))
+
+  (t/testing "equal readings side by side stay apart"
+    (let [shape (dwt/update-text-range-attrs {:content (one-span-text "人々")} 0 2 {:ruby "ひと びと"})]
+      (t/is (= ["ひと" "びと"] (mapv :ruby (spans-of shape))))))
+
+  (t/testing "a reading over the word splits again"
+    (let [shape (-> {:content (one-span-text "漢字")}
+                    (dwt/update-text-range-attrs 0 2 {:ruby "かんじ"})
+                    (dwt/update-text-range-attrs 0 2 {:ruby "かん じ"}))]
+      (t/is (= [{:text "漢" :ruby "かん"} {:text "字" :ruby "じ"}] (spans-of shape)))))
+
+  (t/testing "parts that do not match the characters stay one reading"
+    (let [shape (dwt/update-text-range-attrs {:content (one-span-text "漢字")} 0 2 {:ruby "か ん じ"})]
+      (t/is (= [{:text "漢字" :ruby "か ん じ"}] (spans-of shape))))))
