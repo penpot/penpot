@@ -85,18 +85,53 @@
     {:value (if (coll? features) (set features) features)
      :valid (feature-names? features)}))
 
+(def ^:private browser-environment-keys [:browser-engine :browser :launch])
+
+(defn- cross-browser?
+  [baseline candidate]
+  (let [left  (get-in baseline [:metadata :environment :browser-engine])
+        right (get-in candidate [:metadata :environment :browser-engine])
+        known #{:chromium :firefox}]
+    (and (not= left right) (known left) (known right))))
+
+(defn- get-runtime
+  [run cross-browser]
+  (let [environment (get-in run [:metadata :environment])]
+    (if cross-browser
+      (apply dissoc environment browser-environment-keys)
+      environment)))
+
+(defn- graphics-differences
+  [baseline candidate b c cross-browser]
+  (let [left  (preparation-facts baseline b :effective-graphics)
+        right (preparation-facts candidate c :effective-graphics)]
+    (if cross-browser
+      (let [context #(when (boolean? (:software %)) (dissoc % :vendor :renderer))
+            stack   #(select-keys % [:vendor :renderer])]
+        (concat (evidence-differences :effective-graphics (into #{} (map context) left)
+                                      (into #{} (map context) right))
+                (when-let [d (difference :graphics-stack (into #{} (map stack) left)
+                                         (into #{} (map stack) right))]
+                  [d])))
+      (evidence-differences :effective-graphics left right))))
+
 (defn- pair-differences
   "Checks saved inputs, graphics, environment, build, sampling and metric definitions."
   [baseline candidate b c shared]
   (let [bdef (some #(when (= b (:id %)) %) (get-in baseline [:plan :cases]))
-        cdef (some #(when (= c (:id %)) %) (get-in candidate [:plan :cases]))]
+        cdef (some #(when (= c (:id %)) %) (get-in candidate [:plan :cases]))
+        cross-browser (cross-browser? baseline candidate)]
     (vec
      (concat
       (keep identity
             [(difference :scene (scene-settings bdef) (scene-settings cdef))
              (difference :execution (execution-settings bdef) (execution-settings cdef))
-             (difference :environment (get-in baseline [:metadata :environment])
-                         (get-in candidate [:metadata :environment]))
+             (difference :environment (get-runtime baseline cross-browser)
+                         (get-runtime candidate cross-browser))
+             (when cross-browser
+               (difference :browser
+                           (select-keys (get-in baseline [:metadata :environment]) browser-environment-keys)
+                           (select-keys (get-in candidate [:metadata :environment]) browser-environment-keys)))
              (difference :effective-features (:value (get-effective-feature-evidence baseline))
                          (:value (get-effective-feature-evidence candidate)))
              (difference :functional-build (dissoc (get-in baseline [:metadata :build :functional]) :features)
@@ -111,8 +146,7 @@
                          (get-in candidate [:metadata :scored?]))])
       (evidence-differences :fingerprint (preparation-facts baseline b :fingerprint)
                             (preparation-facts candidate c :fingerprint))
-      (evidence-differences :effective-graphics (preparation-facts baseline b :effective-graphics)
-                            (preparation-facts candidate c :effective-graphics))
+      (graphics-differences baseline candidate b c cross-browser)
       (mapcat (fn [metric-id]
                 (let [bdefs (map #(dissoc % :description) (summary/definitions baseline b metric-id))
                       cdefs (map #(dissoc % :description) (summary/definitions candidate c metric-id))]
@@ -162,6 +196,8 @@
                     (contains? #{:effective-features :functional-build :build-environment} field)) :build
                (and (:allow-scene-differences permissions)
                     (contains? #{:scene :fingerprint} field)) :scene
+               (and (:allow-browser-differences permissions)
+                    (contains? #{:browser :graphics-stack} field)) :browser
                (:allow-all-differences permissions) :all)]
     (cond-> mismatch
       rule (assoc :waived? true :rule rule))))
@@ -229,6 +265,8 @@
   - `:allow-build-differences` acknowledges build settings and effective features.
   - `:allow-scene-differences` acknowledges scene inputs and fingerprint content.
     It never acknowledges incomplete or varying evidence or execution settings.
+  - `:allow-browser-differences` acknowledges the engine, version, launch
+    settings and graphics identity of a Chromium and Firefox pair.
   - `:allow-all-differences` acknowledges any compatibility mismatch and permits
     mixed-definition statistics on valid raw observations, without conversions.
   Scoped permissions combine by union. Every mismatch retains its values,
@@ -246,7 +284,7 @@
   - `:analysis` resolves from method defaults, independent of each run's defaults."
   ([baseline candidate] (compare-runs baseline candidate {}))
   ([baseline candidate {:keys [pairs allow-build-differences allow-scene-differences
-                               allow-all-differences expected-feature-change edge
+                               allow-browser-differences allow-all-differences expected-feature-change edge
                                on-unallowed-difference analysis]}]
    (let [explicit?     (some? pairs)
          candidate-ids (set (map :id (get-in candidate [:plan :cases])))
@@ -255,9 +293,10 @@
                                       (filter #(contains? candidate-ids %))
                                       (mapv #(vector % %))))
          analysis      (analysis/resolve-settings analysis)
-         permissions   {:allow-build-differences (boolean allow-build-differences)
-                        :allow-scene-differences (boolean allow-scene-differences)
-                        :allow-all-differences (boolean allow-all-differences)}
+         permissions   (cond-> {:allow-build-differences (boolean allow-build-differences)
+                                :allow-scene-differences (boolean allow-scene-differences)
+                                :allow-all-differences (boolean allow-all-differences)}
+                         allow-browser-differences (assoc :allow-browser-differences true))
          expected?     (expected-feature-change? baseline candidate expected-feature-change)]
      (when (and (some? edge) (not (feature-change-evidence? baseline candidate edge)))
        (throw (ex-info "edge context disagrees with saved run feature evidence"

@@ -727,6 +727,26 @@
       (t/is (= :organization-change-sso (:type msg)))
       (t/is (= organization-id (:organization-id msg))))))
 
+(t/deftest notify-organization-member-role-change-publishes-event
+  (let [organization-id (uuid/random)
+        profile-id      (uuid/random)
+        calls           (atom [])
+        out             (with-redefs [mbus/pub! (fn [_cfg & {:keys [topic message]}]
+                                                  (swap! calls conj {:topic topic
+                                                                     :message message}))]
+                          (th/management-command! {::th/type :notify-organization-member-role-change
+                                                   ::rpc/profile-id (uuid/random)
+                                                   :organization-id organization-id
+                                                   :profile-id profile-id
+                                                   :role :editor}))]
+    (t/is (th/success? out))
+    (t/is (= [{:topic organization-id
+               :message {:type :organization-member-role-change
+                         :organization-id organization-id
+                         :profile-id profile-id
+                         :role :editor}}]
+             @calls))))
+
 (t/deftest notify-organization-sso-change-emits-token-revoked-when-updated-props
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
     (let [organization-id (uuid/random)
@@ -1589,6 +1609,7 @@
                                      :is-member true}
        :remove-profile-from-organization (when remove-profile-params
                                            (reset! remove-profile-params params))
+       :get-team-organization-viewers []
        nil))))
 
 (t/deftest remove-from-organization-happy-path-no-extra-teams
@@ -1793,6 +1814,54 @@
         (let [rel (th/db-get :team-profile-rel {:team-id (:id extra-team) :profile-id (:id candidate)})]
           (t/is (true? (:is-owner rel))))))))
 
+(t/deftest remove-from-organization-never-gives-the-team-to-an-organization-viewer
+  ;; The member who joined first is a Viewer of the organization: the team
+  ;; goes to the editor instead.
+  (let [organization-summary-ref (atom nil)
+        viewer-ids-ref           (atom #{})]
+    (with-mocks
+      [nitrate-mock {:target 'app.nitrate/call
+                     :return (fn [cfg method params]
+                               (if (= method :get-team-organization-viewers)
+                                 (vec @viewer-ids-ref)
+                                 ((nitrate-call-mock @organization-summary-ref) cfg method params)))}
+       mbus-mock   {:target 'app.msgbus/pub! :return nil}]
+
+      (let [organization-owner (th/create-profile* 1 {:is-active true})
+            user               (th/create-profile* 2 {:is-active true})
+            viewer             (th/create-profile* 3 {:is-active true})
+            editor             (th/create-profile* 4 {:is-active true})
+            extra-team         (th/create-team* 4 {:profile-id (:id user)})
+            _                  (th/create-team-role* {:team-id    (:id extra-team)
+                                                      :profile-id (:id viewer)
+                                                      :role       :viewer})
+            _                  (th/create-team-role* {:team-id    (:id extra-team)
+                                                      :profile-id (:id editor)
+                                                      :role       :editor})
+            organization-team  (th/create-team* 99 {:profile-id (:id user)})
+            organization-id    (uuid/random)
+            _                  (reset! viewer-ids-ref #{(:id viewer)})
+            _                  (reset! organization-summary-ref
+                                       (make-organization-summary
+                                        :organization-id   organization-id
+                                        :organization-name "Acme Org"
+                                        :owner-id          (:id organization-owner)
+                                        :your-penpot-teams [(:id organization-team)]
+                                        :organization-teams [(:id extra-team)]))
+            out                (th/management-command!
+                                {::th/type           :remove-from-organization
+                                 ::rpc/profile-id    (:id organization-owner)
+                                 :profile-id         (:id user)
+                                 :organization-id    organization-id
+                                 :organization-name  "Acme Org"
+                                 :default-team-id    (:id organization-team)})]
+
+        (t/is (th/success? out))
+        (t/is (true? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                              :profile-id (:id editor)}))))
+        (t/is (false? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                               :profile-id (:id viewer)}))))))))
+
 (t/deftest remove-from-organization-exits-non-owned-team
   ;; When the user is a non-owner member of an organization team, they simply leave.
   ;; --- Deferred organization-summary: depends on team IDs from setup ---
@@ -1841,53 +1910,52 @@
         (let [team (th/db-get :team {:id (:id extra-team)})]
           (t/is (some? team)))))))
 
-(t/deftest remove-from-organization-error-nobody-to-reassign
-  ;; When the user owns a multi-member team but every other member is
-  ;; also an owner, the auto-selection query finds nobody and raises.
-  ;; --- Deferred organization-summary: depends on team IDs from setup ---
-  (let [organization-summary-ref (atom nil)]
+(t/deftest remove-from-organization-gives-the-team-to-the-organization-owner
+  ;; Every other member of the team is a Viewer of the organization:
+  ;; nobody of them can own it, so the organization owner takes it over
+  ;; and joins it.
+  (let [organization-summary-ref (atom nil)
+        viewer-ids-ref           (atom #{})]
     (with-mocks
-      [;; --- Nitrate mock: nil during setup, serve organization-summary once available ---
-       nitrate-mock {:target 'app.nitrate/call
-                     :return (fn [& args]
-                               (apply (nitrate-call-mock @organization-summary-ref) args))}
-       ;; --- Message bus mock: swallow notifications ---
+      [nitrate-mock {:target 'app.nitrate/call
+                     :return (fn [cfg method params]
+                               (if (= method :get-team-organization-viewers)
+                                 (vec @viewer-ids-ref)
+                                 ((nitrate-call-mock @organization-summary-ref) cfg method params)))}
        mbus-mock   {:target 'app.msgbus/pub! :return nil}]
 
-      ;; --- Setup: create profiles, teams, organization-summary ---
-      (let [other-owner      (th/create-profile* 1 {:is-active true})
-            user             (th/create-profile* 2 {:is-active true})
-            extra-team       (th/create-team* 6 {:profile-id (:id user)})
-            _                (th/create-team-role* {:team-id    (:id extra-team)
-                                                    :profile-id (:id other-owner)
-                                                    :role       :editor})
-            _                (th/db-update! :team-profile-rel
-                                            {:is-owner true :is-admin false}
-                                            {:team-id (:id extra-team) :profile-id (:id other-owner)})
-            organization-team         (th/create-team* 99 {:profile-id (:id user)})
-            organization-id  (uuid/random)
-            organization-summary      (make-organization-summary
-                                       :organization-id   organization-id
-                                       :organization-name "Acme Org"
-                                       :owner-id          (:id other-owner)
-                                       :your-penpot-teams [(:id organization-team)]
-                                       :organization-teams         [(:id extra-team)])
-            ;; --- Publish organization-summary so the mock can serve it ---
-            _                (reset! organization-summary-ref organization-summary)
+      (let [organization-owner (th/create-profile* 1 {:is-active true})
+            user               (th/create-profile* 2 {:is-active true})
+            viewer             (th/create-profile* 3 {:is-active true})
+            extra-team         (th/create-team* 6 {:profile-id (:id user)})
+            _                  (th/create-team-role* {:team-id    (:id extra-team)
+                                                      :profile-id (:id viewer)
+                                                      :role       :viewer})
+            organization-team  (th/create-team* 99 {:profile-id (:id user)})
+            organization-id    (uuid/random)
+            _                  (reset! viewer-ids-ref #{(:id viewer)})
+            _                  (reset! organization-summary-ref
+                                       (make-organization-summary
+                                        :organization-id   organization-id
+                                        :organization-name "Acme Org"
+                                        :owner-id          (:id organization-owner)
+                                        :your-penpot-teams [(:id organization-team)]
+                                        :organization-teams [(:id extra-team)]))
+            out                (th/management-command!
+                                {::th/type           :remove-from-organization
+                                 ::rpc/profile-id    (:id organization-owner)
+                                 :profile-id         (:id user)
+                                 :organization-id    organization-id
+                                 :organization-name  "Acme Org"
+                                 :default-team-id    (:id organization-team)})]
 
-            ;; --- Exercise: remove the user from the organization ---
-            out              (th/management-command!
-                              {::th/type           :remove-from-organization
-                               ::rpc/profile-id    (:id other-owner)
-                               :profile-id         (:id user)
-                               :organization-id    organization-id
-                               :organization-name  "Acme Org"
-                               :default-team-id    (:id organization-team)})]
-
-        ;; --- Verify: RPC returns error ---
-        (t/is (not (th/success? out)))
-        (t/is (= :validation (th/ex-type (:error out))))
-        (t/is (= :nobody-to-reassign-team (th/ex-code (:error out))))))))
+        (t/is (th/success? out))
+        (t/is (true? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                              :profile-id (:id organization-owner)}))))
+        (t/is (false? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                               :profile-id (:id viewer)}))))
+        (t/is (nil? (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                  :profile-id (:id user)})))))))
 
 ;; Tests: get-remove-from-organization-summary
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

@@ -31,10 +31,10 @@
   main and optional reset blocks at the top level and keeps the preparation
   evidence captured for that attempt.
 
-  A command context has exactly four fields: `:case`, the collected case
-  descriptor; `:scene`, the snapshot; `:view`, the camera scale and offsets;
+  A command context contains `:case`, the collected case
+  descriptor; `:scene`, the current committed snapshot; `:view`, the camera scale and offsets;
   and `:hooks`, the functions for time, scheduling, checks and renderer
-  operations. Every command receives the full hook map with its context. The
+  operations. A pose in progress adds browser-local `:modifier-update` data. The
   context, module, graphics handles, canvas and snapshot stay in the browser.
   Only projected evidence, such as preparation data, phase blocks, identity
   data and summary or comparison data, crosses Transit.
@@ -61,6 +61,10 @@
   (:require-macros
    [app.common.exceptions :as ex])
   (:require
+   [app.common.geom.matrix :as gmt]
+   [app.common.render-wasm.api.modifiers :as modifiers]
+   [app.common.render-wasm.api.props :as props]
+   [app.common.render-wasm.api.select :as wselect]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.serialize-shape :as serialize-shape]
    [app.common.render-wasm.serializers :as sr]
@@ -84,6 +88,7 @@
    [benches.render-wasm.result :as result]
    [benches.render-wasm.runtime.commands :as commands]
    [benches.render-wasm.runtime.protocol :as protocol]
+   [benches.render-wasm.runtime.scene :as scene]
    [benches.render-wasm.snapshot :as snapshot]))
 
 ;; Forward decls
@@ -110,6 +115,20 @@
   covers blocked pages."
   30000)
 
+(defn- set-base-geometry
+  [shapes]
+  (when-not (wasm/live?)
+    (throw (ex-info "Renderer is unavailable for a geometry update"
+                    {:phase "modifiers"})))
+  (modifiers/clean-modifiers)
+  (doseq [{:keys [id type transform selrect rotation content]} shapes]
+    (wselect/use-shape id)
+    (props/set-shape-transform (or transform (gmt/matrix)))
+    (props/set-shape-selrect selrect)
+    (props/set-shape-rotation (or rotation 0))
+    (when (contains? #{:path :bool} type)
+      (props/set-shape-path-content content))))
+
 (defn- browser-hooks
   "Returns the command hooks for one owner epoch and deadline.
 
@@ -118,9 +137,8 @@
     deadline-ms: deadline in milliseconds on the `now` clock.
 
   Returns:
-    A map with `:now`, `:frame`, `:sleep`, `:check`, `:render`,
-    `:render-sync`, `:render-from-cache`, `:set-view`, `:set-view-start` and
-    `:set-view-end`. `:check` rejects work after the owner is superseded, the
+    Functions for clocks, frames, rendering, the camera and modifiers.
+    `:check` rejects work after the owner is superseded, the
     WebGL context is lost or the deadline passes."
   [epoch deadline-ms]
   {:now               now
@@ -146,7 +164,12 @@
    :set-view          #(h/call wasm/internal-module "_set_view"
                                (:scale %) (- (:x %)) (- (:y %)))
    :set-view-start    #(h/call wasm/internal-module "_set_view_start")
-   :set-view-end      #(h/call wasm/internal-module "_set_view_end")})
+   :set-view-end      #(h/call wasm/internal-module "_set_view_end")
+   :modifier-start   modifiers/set-modifiers-start
+   :modifier-end     modifiers/set-modifiers-end
+   :propagate-modifiers modifiers/propagate-modifiers
+   :apply-modifier-preview modifiers/set-modifiers
+   :set-base-geometry set-base-geometry})
 
 
 ;; Monotonic owner generation. Async continuations capture the current epoch
@@ -237,17 +260,13 @@
   [context]
   (graphics-string context "UNMASKED_RENDERER_WEBGL"))
 
-(defn- software-renderer?
-  "Recognizes common software graphics implementations from their renderer text.
-
-  Args:
-    s: renderer text to inspect; nil is treated as empty.
-
-  Returns:
-    `true` when the text names SwiftShader, llvmpipe, generic software or a
-    basic render, ignoring case; `false` otherwise."
-  [s]
-  (boolean (re-find #"(?i)swiftshader|llvmpipe|software|basic render" (or s ""))))
+(defn- get-software-status
+  "Returns the rendering class as a Boolean, or nil when the name is ambiguous."
+  [renderer]
+  (cond
+    (re-find #"(?i)swiftshader|llvmpipe|softpipe|lavapipe|software|basic render|swrast" renderer) true
+    (re-find #"(?i)\b(nvidia|geforce|intel|amd|radeon|apple|adreno|mali|powervr)\b" renderer) false
+    :else nil))
 
 (defn- teardown-canvas!
   "Releases the context after successful initialization, then removes its
@@ -334,7 +353,7 @@
     observed `:drawing-buffer-width` and `:drawing-buffer-height`; `:webgl2`
     set to `true`; the granted `:antialias`, `:depth`, `:stencil`, `:alpha`
     and `:preserve-drawing-buffer` attributes; and the `:renderer`, `:vendor`
-    and `:software` identity fields."
+    and `:software` identity fields. An ambiguous renderer gives `:software nil`."
   [ctx width height dpr renderer]
   (let [attrs (ex/ignoring (.getContextAttributes ^js ctx))
         attr  #(when (some? attrs)
@@ -353,7 +372,7 @@
      :preserve-drawing-buffer (attr "preserveDrawingBuffer")
      :renderer renderer
      :vendor vendor
-     :software (software-renderer? renderer)}))
+     :software (get-software-status renderer)}))
 
 (defn- install-listeners!
   "Wires context lost/restored handling for `canvas`, guarded by the epoch.
@@ -620,6 +639,14 @@
                (guard-current! epoch "module-init")
                installed))))
 
+(def ^:private browser-engine
+  (if (re-find #"Firefox/" (or (some-> js/globalThis .-navigator .-userAgent) ""))
+    :firefox
+    :chromium))
+
+(def ^:private renderer-browser
+  (sr/translate-browser (if (= :firefox browser-engine) :firefox :chrome)))
+
 (defn- initialize-graphics!
   "Creates the canvas and WebGL context and binds them to the renderer.
 
@@ -654,7 +681,7 @@
                   :css-height height
                   :dpr dpr
                   :flags 0
-                  :browser (sr/translate-browser :chrome)
+                  :browser renderer-browser
                   :params {}})
                 (catch :default cause
                   (throw (phase-error "graphics-init" "graphics init failed" cause))))]
@@ -685,7 +712,6 @@
     scene: registered scene declaration with a `:build` function.
     case-desc: collected case descriptor whose `:params` are passed to the
       builder.
-    seed: scene seed supplied as `:seed` to the builder.
     graphics: graphics map to extend.
 
   Returns:
@@ -694,10 +720,10 @@
   Throws:
     The stale marker when `epoch` is no longer current. Other scene
     preparation failures throw an exception with phase `scene-build`."
-  [epoch scene case-desc seed graphics]
+  [epoch scene case-desc graphics]
   (guard-current! epoch "scene-build")
   (try
-    (let [snapshot ((:build scene) (assoc (:params case-desc) :seed seed))]
+    (let [snapshot (scene/build scene case-desc)]
       (assoc graphics
              :snapshot snapshot
              :fingerprint (fingerprint/fingerprint snapshot)
@@ -739,7 +765,7 @@
       (let [uploaded (attempt :catch-fatal
                               (serialize-shape/serialize-shapes-batch
                                (:ordered graphics)
-                               {:include-layout? false
+                               {:include-layout? true
                                 :include-fills-strokes? true})
                               nil)
             ended    (attempt :catch-fatal (h/call wasm/internal-module "_end_loading") nil)]
@@ -781,7 +807,7 @@
                     setup-render (assoc :setup-render setup-render))}))
 
 (defn- command-context
-  "Returns the four-field command context for one preparation.
+  "Returns the initial command context for one preparation.
 
   Args:
     case-desc: collected case descriptor.
@@ -955,7 +981,7 @@
                           (initialize-graphics! epoch dims)
                           (record-setup available))
             graphics (->> graphics
-                          (prepare-scene epoch scene case-desc (:scene-seed case-desc))
+                          (prepare-scene epoch scene case-desc)
                           (record-setup available))
             graphics (->> graphics
                           (upload-scene! epoch case-desc)
@@ -1244,7 +1270,7 @@
   Transit text, report text, or, for `ping` and `dispose`, a JavaScript status
   object."
   #js {"ping" ping
-       "buildIdentity" #(t/encode-str (identity/data))
+       "buildIdentity" #(t/encode-str (assoc (identity/data) :browser-engine browser-engine))
        "loadScene" load-scene
        "prepareScene" prepare-scene-request
        "runPrepared" run-prepared

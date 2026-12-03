@@ -35,6 +35,8 @@
    [app.common.schema :as sm]
    [benches.render-wasm.declarations :as decl]
    [benches.render-wasm.random :as random]
+   benches.render-wasm.scenes.flex
+   benches.render-wasm.scenes.groups
    benches.render-wasm.scenes.masks
    benches.render-wasm.scenes.paths
    benches.render-wasm.scenes.plus
@@ -52,8 +54,8 @@
 (defn- as-invalid-case!
   "Runs `thunk`, translating core case-validation failures into this
   namespace's ::invalid-case so `collect-cases` has a single error
-  contract. Registry mechanics (::duplicate-*, ::unknown-scene) and scene
-  declarations (::invalid-scene) keep their own types."
+  contract. Duplicate declarations, unknown scenes and invalid scenes have
+  their own types."
   [thunk]
   (try
     (thunk)
@@ -105,24 +107,66 @@
                                                            (:params registered))))]
     (as-invalid-case! #(decl/check-collected-case projected))))
 
+(defn- format-location
+  [{:keys [ns] :as entry}]
+  (let [{:keys [file line column]} (:source (meta entry))]
+    (str (or file ns)
+         (when line (str ":" line))
+         (when column (str ":" column)))))
+
+(defn- check-duplicates
+  [entries kind error-type]
+  (let [groups (group-by :id entries)]
+    (when-let [duplicates (some (fn [{:keys [id]}]
+                                  (let [group (get groups id)]
+                                    (when (< 1 (count group)) group)))
+                                entries)]
+      (let [id        (:id (first duplicates))
+            locations (mapv format-location duplicates)]
+        (throw (ex-info (str "duplicate " kind " id: " id)
+                        {:type error-type :id id :locations locations}))))))
+
+(defn- collect
+  [{:keys [master-seed] pattern :filter}]
+  (check-master-seed! master-seed)
+  (let [scenes        (decl/scenes)
+        registrations (decl/cases)]
+    (check-duplicates scenes "scene" ::decl/duplicate-scene)
+    (check-duplicates registrations "case" ::decl/duplicate-case)
+    (doseq [scene scenes]
+      (decl/check-registered-scene! scene))
+    (let [scene-by-id (into {} (map (juxt :id identity)) scenes)]
+      {:scenes scenes
+       :cases  (into []
+                     (comp (map #(validate-case! % scene-by-id))
+                           (filter #(or (str/blank? pattern)
+                                        (str/includes? (str (:id %)) pattern)))
+                           (map (fn [{:keys [description scene] :as entry}]
+                                  {:descriptor (describe-case master-seed entry (get scene-by-id scene))
+                                   :description description})))
+                     registrations)})))
+
 (defn collect-cases
   "Selected benchmark cases as plain data.
-
   Validates scenes, cases and parameters before any browser work. `:filter`
   is a substring match on the case id; an empty selection throws ::no-cases."
-  [{:keys [master-seed] :as options}]
-  (check-master-seed! master-seed)
-  (let [pattern       (:filter options)
-        scene-by-id   (into {} (map (juxt :id identity)) (decl/scenes))]
-    (doseq [scene (decl/scenes)]
-      (decl/check-registered-scene! scene))
-    (let [selected (->> (decl/cases)
-                        (map #(validate-case! % scene-by-id))
-                        (filter #(or (str/blank? pattern)
-                                     (str/includes? (str (:id %)) pattern)))
-                        (mapv #(describe-case master-seed % (get scene-by-id (:scene %)))))]
-      (when (empty? selected)
-        (throw (ex-info "no benchmark cases match the selection"
-                        {:type ::no-cases
-                         :filter pattern})))
-      selected)))
+  [{:keys [filter] :as options}]
+  (let [cases (:cases (collect options))]
+    (when (empty? cases)
+      (throw (ex-info "no benchmark cases match the selection"
+                      {:type ::no-cases :filter filter})))
+    (mapv :descriptor cases)))
+
+(defn collect-catalog
+  "Returns all registered scenes and their cases with descriptions.
+  Validates declarations and their descriptors using the supplied master seed."
+  [options]
+  (let [{:keys [scenes cases]} (collect (select-keys options [:master-seed]))
+        by-scene (group-by #(get-in % [:descriptor :scene]) cases)]
+    (mapv (fn [{:keys [id description]}]
+            {:id id
+             :description description
+             :cases (mapv (fn [{:keys [descriptor description]}]
+                            {:id (:id descriptor) :description description})
+                          (get by-scene id))})
+          scenes)))

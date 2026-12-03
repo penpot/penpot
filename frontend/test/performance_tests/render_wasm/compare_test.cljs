@@ -42,7 +42,7 @@
    :preparation {}})
 
 (defn- make-run
-  [run-id case-id value & {:keys [environment functional fingerprint scene case-settings]
+  [run-id case-id value & {:keys [environment functional fingerprint scene case-settings graphics]
                            :or {environment {:node "v24" :browser "Fake"}
                                 functional {:mode :release}
                                 fingerprint (apply str (repeat 64 "a"))
@@ -65,7 +65,7 @@
               :case-id case-id :warmup? false
               :fingerprint {:algorithm :sha-256
                             :digest fingerprint}
-              :effective-graphics {:webgl2 true}
+              :effective-graphics (or graphics {:webgl2 true})
               :diagnostics {}
               :phases [{:phase :preparation :preparation-id preparation-id
                         :outcome :completed :events []}]})
@@ -226,6 +226,34 @@
         (t/is (= ::report-compare/incompatible (:type (ex-data cause))))
         (t/is (= [field] (mapv :field (:mismatches (ex-data cause)))))
         (t/is (every? (comp not :waived?) (:mismatches (ex-data cause))))))))
+
+(t/deftest cross-browser-comparison-requires-explicit-permission-and-matching-rendering-class
+  (let [base-graphics {:webgl2 true :software false :drawing-buffer-width 3840
+                       :vendor "GPU vendor" :renderer "ANGLE"}
+        make-side     (fn [id engine graphics]
+                        (make-run id :case/load 10
+                                  :graphics graphics
+                                  :environment {:node "v24" :browser-engine engine
+                                                :browser (if (= :chromium engine) "151" "153")
+                                                :launch {:headless true}}))
+        baseline      (write-run (path/join @temporary-root "baseline.transit")
+                                 (make-side "baseline" :chromium base-graphics))
+        candidate     (path/join @temporary-root "candidate.transit")
+        graphics      (assoc base-graphics :renderer "Firefox EGL")
+        firefox       (make-side "candidate" :firefox graphics)
+        permission    {:allow-browser-differences true}]
+    (write-run candidate firefox)
+    (t/is (some? (failure #(compare/execute baseline candidate {}))))
+    (let [{:keys [comparison]} (compare/execute baseline candidate permission)
+          mismatches (get-in comparison [:pairs 0 :mismatches])]
+      (t/is (= #{:browser :graphics-stack} (set (map :field mismatches))))
+      (t/is (every? #(= :browser (:rule %)) mismatches)))
+    (doseq [changed [(make-side "candidate" :firefox (assoc graphics :software true))
+                     (make-side "candidate" :firefox (assoc graphics :software nil))
+                     (make-side "candidate" :firefox (assoc graphics :drawing-buffer-width 1920))
+                     (assoc-in firefox [:metadata :environment :node] "v25")]]
+      (write-run candidate changed)
+      (t/is (some? (failure #(compare/execute baseline candidate permission)))))))
 
 (t/deftest all-permission-allows-runtime-differences-and-displays-them
   (let [baseline  (write-run (path/join @temporary-root "baseline.transit")

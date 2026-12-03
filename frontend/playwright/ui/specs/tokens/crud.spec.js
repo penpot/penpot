@@ -44,6 +44,7 @@ test.describe("Tokens - creation", () => {
       await openTokenCreationForm(page, tokensUpdateCreateModal, {
         tokenLabel,
         namePlaceholder,
+        title: `Create new ${placeholder} token`,
       });
 
       await assertTokenCreationLadder(tokensUpdateCreateModal, { name });
@@ -74,6 +75,7 @@ test.describe("Tokens - creation", () => {
         await createTokenWithValue(page, tokensUpdateCreateModal, {
           tokenLabel,
           namePlaceholder: `Enter ${placeholder} token name`,
+          title: `Create new ${placeholder} token`,
           name,
         });
       });

@@ -33,8 +33,18 @@
 (def schema:feature
   [:fn {:error/message "expected a Cargo feature name"} selection/feature-name?])
 
+(def schema:browser
+  [:enum :chromium :firefox])
+
+(def schema:browsers
+  [:and
+   [:vector {:min 1 :max 2} schema:browser]
+   [:fn {:error/message "pass each browser at most once"}
+    #(and (vector? %) (apply distinct? %))]])
+
 (def schema:measurement
   [:map {:closed true}
+   [:browsers {:default [settings/default-browser]} schema:browsers]
    [:seed {:default 42} schema:seed]
    [:filter {:default nil} [:maybe :string]]
    [:warmups {:default 3} schema:nonnegative-count]
@@ -73,7 +83,10 @@
    :validate [(sm/validator ::sm/text) "must be a nonblank path"]])
 
 (def measurement-options
-  [(number-option "--seed N" "Master scene seed" schema:seed
+  [[nil "--browser ENGINE" "Browser engine: chromium or firefox; repeat for both"
+    :id :browsers :parse-fn keyword :update-fn (fnil conj []) :multi true
+    :validate [(sm/validator schema:browser) "must be chromium or firefox"]]
+   (number-option "--seed N" "Master scene seed" schema:seed
                   "must be a uint32 integer")
    [nil "--filter SUBSTR" "Select cases whose id contains SUBSTR"]
    (number-option "--warmups N" "Warmup attempts per case" schema:nonnegative-count

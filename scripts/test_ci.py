@@ -143,7 +143,7 @@ class ModuleCommandTests(unittest.TestCase):
         code, out = run_ci("--fmt", "--dry-run", "library")
 
         self.assertEqual(code, 0, out)
-        self.assertIn("pnpm run check-fmt", out)
+        self.assertIn("fmt: would run 'pnpm run check-fmt' in library/", out)
 
     def test_library_format_fix_uses_its_declared_script(self):
         code, out = run_ci("--fmt", "--fix", "--dry-run", "library")

@@ -17,7 +17,7 @@ Create or edit issues only when authorized. Follow `AGENTS.md` and use authentic
 ## Metadata
 
 - Project: `Main` (project 8). Use the current or next planned milestone only when clear; issues from PRs inherit the PR milestone, or none. Assign a known milestone on the existing issue with `gh issue edit --milestone`; the creation helper has no milestone option.
-- Labels: `community contribution` for non-core contributions; `breaking change` when compatibility breaks. Don't copy workflow labels (e.g. `team-qa`, `backport candidate`) or use `bug`/`enhancement` labels to encode the Issue Type.
+- Labels: `community contribution` for non-core contributions; `breaking change` when compatibility breaks. Don't copy workflow labels (e.g. `team qa`, `backport candidate`) or use `bug`/`enhancement` labels to encode the Issue Type.
 - Issue Type: `Bug` for broken behavior, `Enhancement` for improvements and ordinary feature requests, `Feature` for feature-level work, and `EPIC` for an umbrella tracking issue. Use `Question` or `Docs` when appropriate and `Task` for other work. Parentage does not decide type: fixing a bug under an epic is still a Bug.
 
 ## Breaking changes

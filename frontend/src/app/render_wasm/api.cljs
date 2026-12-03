@@ -832,25 +832,15 @@
 
 (defn set-shape-selrect
   [selrect]
-  (h/call wasm/internal-module "_set_shape_selrect"
-          (dm/get-prop selrect :x1)
-          (dm/get-prop selrect :y1)
-          (dm/get-prop selrect :x2)
-          (dm/get-prop selrect :y2)))
+  (props/set-shape-selrect selrect))
 
 (defn set-shape-transform
   [transform]
-  (h/call wasm/internal-module "_set_shape_transform"
-          (dm/get-prop transform :a)
-          (dm/get-prop transform :b)
-          (dm/get-prop transform :c)
-          (dm/get-prop transform :d)
-          (dm/get-prop transform :e)
-          (dm/get-prop transform :f)))
+  (props/set-shape-transform transform))
 
 (defn set-shape-rotation
   [rotation]
-  (h/call wasm/internal-module "_set_shape_rotation" rotation))
+  (props/set-shape-rotation rotation))
 
 (defn set-shape-children
   [children]
@@ -887,24 +877,27 @@
 (defn- store-svg-image
   "Sends raw SVG bytes to WASM so Skia parses and rasterizes them there.
    Browsers reject SVG blobs in `createImageBitmap`, so SVGs skip the
-   shared-texture path."
+   shared-texture path. Bytes that arrive after the renderer is torn down
+   are dropped, as in `store-image-texture`."
   [shape-id image-id thumbnail? ^js blob]
   (-> (.arrayBuffer blob)
       (p/then
        (fn [buffer]
-         (let [image-bytes (js/Uint8Array. buffer)
-               ;; Header: 16 bytes shape uuid + 16 bytes image uuid
-               ;; + 4 bytes thumbnail flag, then the raw SVG payload.
-               offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
-               heap   (mem/get-heap-u8)
-               dview  (mem/get-data-view)]
-           (-> offset
-               (mem/write-uuid dview shape-id)
-               (mem/write-uuid dview image-id)
-               (mem/write-u32 dview (if thumbnail? 1 0))
-               (mem/write-buffer heap image-bytes))
-           (h/call wasm/internal-module "_store_image")
-           true)))))
+         ;; The renderer may have been torn down while the bytes loaded.
+         (when (wasm/live?)
+           (let [image-bytes (js/Uint8Array. buffer)
+                 ;; Header: 16 bytes shape uuid + 16 bytes image uuid
+                 ;; + 4 bytes thumbnail flag, then the raw SVG payload.
+                 offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
+                 heap   (mem/get-heap-u8)
+                 dview  (mem/get-data-view)]
+             (-> offset
+                 (mem/write-uuid dview shape-id)
+                 (mem/write-uuid dview image-id)
+                 (mem/write-u32 dview (if thumbnail? 1 0))
+                 (mem/write-buffer heap image-bytes))
+             (h/call wasm/internal-module "_store_image")
+             true))))))
 
 (defn- store-image-url!
   "Registers the public URL an image was loaded from so SVG export can emit a

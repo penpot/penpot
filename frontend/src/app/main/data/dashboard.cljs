@@ -734,6 +734,24 @@
        (when (= team-id (:current-team-id state))
          (rx/of (dtm/fetch-members team-id)))))))
 
+(defn- handle-organization-member-role-change
+  "Handle :organization-member-role-change websocket messages: the
+  organization owner changed a member between Editor and Viewer, so the
+  role selectors of the current team lock or unlock. The message comes on
+  the organization topic, which the dashboard only follows for a team of
+  that organization."
+  []
+  (ptk/reify ::handle-organization-member-role-change
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [team-id (:current-team-id state)
+            admin?  (dm/get-in state [:teams team-id :permissions :is-admin])]
+        (rx/concat
+         (rx/of (dtm/fetch-members team-id))
+         ;; The pending invitations are an admin only list
+         (when admin?
+           (rx/of (dtm/fetch-invitations))))))))
+
 (defn- handle-user-organization-change
   "Handle :user-organization-change websocket messages.
   `organization-id`, `organization-name` and `notification` come from the
@@ -797,6 +815,7 @@
     :user-organization-change         (handle-user-organization-change msg)
     :organization-deleted    (handle-organization-deleted msg)
     :organization-change-sso (dcm/handle-organization-change-sso msg)
+    :organization-member-role-change (handle-organization-member-role-change)
     nil))
 
 

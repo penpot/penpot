@@ -152,7 +152,7 @@ async function runCli(fixture, args) {
       {
         cwd: os.tmpdir(),
         encoding: "utf8",
-        timeout: 15000,
+        timeout: fixture.timeout ?? 15000,
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 1024,
         env: { ...process.env, ...fixture.env },
@@ -197,7 +197,10 @@ test("deferred transport carries a complete request and numeric status", testOpt
       return Promise.resolve(37);
     }
   `);
-  const result = await runCli(fixture, ["run", "--build", "ready", "--warmups", "0", "--quiet", "--no-color"]);
+  const result = await runCli(fixture, [
+    "run", "--build", "ready", "--warmups", "0", "--quiet", "--no-color",
+    "--browser", "firefox", "--browser", "chromium",
+  ]);
   assert.equal(result.exitCode, 37, result.stderr);
   const k = transit.keyword;
   const request = readManifest(capture);
@@ -210,6 +213,7 @@ test("deferred transport carries a complete request and numeric status", testOpt
   assert.equal(options.get(k("warmups")), 0);
   assert.equal(options.get(k("repetitions")), 10);
   assert.equal(options.get(k("startup-timeout-ms")), 30000);
+  assert.deepEqual(options.get(k("browsers")).map(String), [":firefox", ":chromium"]);
 });
 
 test("decoded requests reject incomplete, unsupported and policy-invalid commands before acquisition", testOptions, async (t) => {
@@ -222,13 +226,13 @@ test("decoded requests reject incomplete, unsupported and policy-invalid command
     process.exitCode = code;
   `);
   const before = tree(fixture.managed);
-  const measurement = { seed: 42, filter: null, warmups: 3, repetitions: 10,
+  const k = transit.keyword;
+  const measurement = { browsers: [k("chromium")], seed: 42, filter: null, warmups: 3, repetitions: 10,
     "timeout-ms": 30000, "startup-timeout-ms": 30000, "output-dir": null,
     screenshots: false, "require-gpu": false };
   const ab = { ...measurement, features: ["a"], "max-features": 3, confirm: false,
     "dry-run": false, "build-timeout-ms": 300000, "allow-build-differences": false,
     "allow-scene-differences": false, "allow-all-differences": false };
-  const k = transit.keyword;
   const build = { "default-features": true, features: [], "build-timeout-ms": 300000 };
   for (const [text, diagnostic] of [
     ["invalid Transit", /JSON/],
@@ -385,6 +389,14 @@ function installCargoMetadata(fixture, definitions) {
   return cargo;
 }
 
+function installClojure(fixture, script) {
+  const bin = path.join(fixture.rendererRoot, "fixture-bin");
+  const basePath = fixture.env.PATH ?? process.env.PATH;
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "clojure"), script, { mode: 0o755 });
+  fixture.env.PATH = `${bin}${path.delimiter}${basePath}`;
+}
+
 function installPreparedCompiler(fixture, breakLog, identityId = null) {
   const k = transit.keyword;
   const m = (pairs) => transit.map(pairs);
@@ -423,9 +435,7 @@ function installPreparedCompiler(fixture, breakLog, identityId = null) {
     "render_wasm",
     "browser",
   );
-  const bin = path.join(fixture.rendererRoot, "fixture-bin");
   fs.mkdirSync(host, { recursive: true });
-  fs.mkdirSync(bin);
   fs.writeFileSync(path.join(host, "index.html"), "<html></html>");
   fs.writeFileSync(
     fixture.compiler,
@@ -436,8 +446,8 @@ for (const file of ['render-wasm.js', 'render-wasm.wasm', 'shared.js']) fs.write
 `,
     { mode: 0o755 },
   );
-  fs.writeFileSync(
-    path.join(bin, "clojure"),
+  installClojure(
+    fixture,
     `#!/usr/bin/env node
 const fs = require('node:fs'); const path = require('node:path');
 const id = process.env.RENDER_BENCH_BUILD_ID;
@@ -448,9 +458,7 @@ const log = path.join(process.env.RENDER_BENCH_CASES_DIR, 'build.log');
 const sabotage = ${breakLog ? "'fs.unlinkSync(' + JSON.stringify(log) + '); fs.mkdirSync(' + JSON.stringify(log) + ');'" : "''"};
 fs.writeFileSync(path.join(process.env.RENDER_BENCH_BROWSER_DIR, 'browser.js'), 'import fs from "node:fs"; export default {buildIdentity() {' + sabotage + 'return ' + JSON.stringify(identity) + ';}};');
 `,
-    { mode: 0o755 },
   );
-  fixture.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
 }
 
 
@@ -1602,6 +1610,49 @@ test("offline guard rejects native ESM imports", testOptions, async (t) => {
     /Offline command imported execution dependency: node:http/,
   );
 });
+
+test(
+  "list shows the checkout's scenes and their described cases in color",
+  { ...testOptions, timeout: 125000 },
+  async () => {
+    const result = await runCli({ runner: bootstrap, timeout: 120000 }, [
+      "list",
+      "--color",
+      "--quiet",
+    ]);
+
+    assert.equal(result.exitCode, 0, result.stderr);
+    const scene = result.stdout
+      .split("\n\n")
+      .find((block) => /^\x1b\[[0-9;]+mrects\x1b\[0m {2}\S/.test(block));
+    assert.ok(
+      scene,
+      "The listing shows the rectangle scene with a description",
+    );
+    assert.match(scene, /^ {2}\x1b\[[0-9;]+mrects\/load\x1b\[0m {2}\S/m);
+  },
+);
+
+test(
+  "list reports the compiler diagnostic when progress fills stdout",
+  testOptions,
+  async (t) => {
+    const fixture = createFrontend(t);
+    installClojure(
+      fixture,
+      `#!/usr/bin/env node
+process.stdout.write("compiling".repeat(256));
+process.stderr.write("scenes/broken.cljs:12: Unmatched delimiter");
+process.exitCode = 1;
+`,
+    );
+
+    const result = await runCli(fixture, ["list", "--no-color"]);
+
+    assert.equal(result.exitCode, 1, result.stderr);
+    assert.match(result.stderr, /scenes\/broken\.cljs:12: Unmatched delimiter/);
+  },
+);
 
 test(
   "help lists run and compare without touching managed storage",

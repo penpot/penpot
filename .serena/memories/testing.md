@@ -7,7 +7,7 @@ Every behavior change needs a test. Read the affected modules' testing guidance 
 - Prefer RED → GREEN → REFACTOR: write a failing test, implement the smallest change that passes, then refactor and rerun tests. For a bug, first demonstrate the failure and confirm it fails before fixing it. If TDD is impractical during exploration, still add tests before completing the work.
 - Assert observable outcomes rather than implementation details. Keep each test readable, isolated and focused on one behavior; code-facing test text must be in English.
 - Prefer real implementations, then fakes, stubs and mocks. Mock at external boundaries when needed; call counts or order assertions should have a behavioral reason. Use per-test setup and teardown; suite-wide fixtures are for expensive immutable setup.
-- Use table-driven tests when each case has the same short body. Cases with complex setup, asynchronous work or shared mutable state are clearer as separate tests.
+- In Clojure and ClojureScript, write an independent, descriptively named `deftest` for each scenario instead of using `doseq` to enumerate cases. Share setup through a fixture or small helper; loops that are part of the behavior under test are fine. In other languages, use parametrization only when the framework reports each scenario as a separate named test with isolated setup.
 - Choose the appropriate level: unit tests for pure logic, integration tests for RPC or database boundaries, and end-to-end tests for full flows. Do not add frontend Playwright E2E tests unless the user explicitly requests them.
 - Avoid timing-dependent or order-dependent tests, broad snapshots, and tests of framework behavior. Never skip or disable a test merely to make checks pass.
 

@@ -63,13 +63,46 @@ describe('plugins runtime entry point', () => {
 
     try {
       const runtime = await import('../index.js');
-      runtime.initPluginsRuntime(() => context as never);
+      runtime.initPluginsRuntime(() => context as never, {
+        resourceCacheTag: 'build-1',
+      });
 
       expect(runtime.getPluginsRuntimeError()).toBeNull();
       expect(globalAny['ɵcontext']).toBe(context);
       expect(typeof globalAny['ɵloadPlugin']).toBe('function');
       expect(typeof globalAny['ɵloadPluginByUrl']).toBe('function');
       expect(typeof globalAny['ɵunloadPlugin']).toBe('function');
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValue(new Error('stop after fetch'));
+      vi.stubGlobal('fetch', fetchMock);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const loadByUrl = globalAny['ɵloadPluginByUrl'] as (
+        url: string,
+      ) => Promise<void>;
+      await expect(loadByUrl('/manifest.json')).rejects.toThrow(
+        'stop after fetch',
+      );
+      expect(
+        new URL(fetchMock.mock.calls[0][0], location.href).searchParams.get(
+          '__penpot_plugin_resource_cache_bust',
+        ),
+      ).toBe('build-1');
+      expect(context).toEqual({ theme: 'dark' });
+      runtime.initPluginsRuntime(() => context as never);
+      await expect(loadByUrl('/manifest.json')).rejects.toThrow(
+        'stop after fetch',
+      );
+      await expect(loadByUrl('/manifest.json')).rejects.toThrow(
+        'stop after fetch',
+      );
+      const firstFallback = new URL(fetchMock.mock.calls[1][0], location.href)
+        .searchParams;
+      const secondFallback = new URL(fetchMock.mock.calls[2][0], location.href)
+        .searchParams;
+      expect(firstFallback.get('__penpot_plugin_resource_cache_bust')).not.toBe(
+        secondFallback.get('__penpot_plugin_resource_cache_bust'),
+      );
     } finally {
       for (const [index, key] of runtimeKeys.entries()) {
         if (previous[index] === undefined) {

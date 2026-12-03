@@ -8,16 +8,18 @@
   "Declarations, registry and contracts for renderer benchmark scenes and cases.
 
   A scene declares an id, description, parameters schema and build function.
-  A case declares an id namespaced by its scene, parameters, view, context
-  policy and a run function. Optional preparation and reset functions transform
-  the context before and after its main execution.
+  A case declares an id namespaced by its scene, a description, parameters, a
+  view, a context policy and a run function. Optional preparation and reset
+  functions transform the context before and after the main execution.
 
   Ordinary :require loads the declaration macros and runtime helpers.
   Collection validates declarations and produces plain descriptors."
   #?(:cljs (:require-macros
             [app.common.exceptions :as ex]
             [benches.render-wasm.declarations]))
-  #?(:clj (:require [app.common.schema :as-alias sm]))
+  #?(:clj (:require
+           [app.common.schema :as-alias sm]
+           [clojure.java.io :as io]))
   #?(:cljs
      (:require
       [app.common.schema :as sm]
@@ -42,6 +44,15 @@
                           :id id
                           :form argv}))))
 
+     (defn- declaration-source
+       [form]
+       (let [file     (-> *ns* meta :file)
+             resource (some-> file io/resource)
+             path     (if (= "file" (some-> resource .getProtocol))
+                        (str (io/file resource))
+                        file)]
+         (assoc (select-keys (meta form) [:line :column]) :file path)))
+
      (defmacro defscene
        "Registers a scene and returns its id.
 
@@ -54,11 +65,13 @@
        [id opts argv & body]
        (check-arg-vector! "defscene" id argv)
        `(benches.render-wasm.declarations/register-scene!
-         (assoc ~opts :id ~id :ns ~(str *ns*) :build (fn ~argv ~@body))))
+         (vary-meta (assoc ~opts :id ~id :ns ~(str *ns*) :build (fn ~argv ~@body))
+                    assoc :source ~(declaration-source &form))))
 
      (defn- case-registration-form
-       [id scene opts run-fn]
-       (let [options (gensym "options")]
+       [id opts run-fn source]
+       (let [options (gensym "options")
+             scene   (some-> id namespace keyword)]
          `(let [~options ~opts]
             (when (contains? ~options :run!)
               (throw (ex-info (str "defcase " ~id " requires its run function as the fourth argument")
@@ -70,14 +83,9 @@
                                :id ~id
                                :form ~id})))
             (benches.render-wasm.declarations/register-case!
-             (assoc ~options :id ~id :scene ~scene :ns ~(str *ns*)
-                    ~@(when run-fn [:run! run-fn]))))))
-
-     (defn- scene-from-id
-       "Returns the scene keyword from a qualified case id, or nil."
-       [id]
-       (when-let [scene-ns (namespace id)]
-         (keyword scene-ns)))
+             (vary-meta (assoc ~options :id ~id :scene ~scene :ns ~(str *ns*)
+                               ~@(when run-fn [:run! run-fn]))
+                        assoc :source ~source)))))
 
      (defmacro defcase
        "Registers a case and returns its id.
@@ -85,7 +93,8 @@
        The scene comes from the namespace part of the :scene/case id. An
        optional argument vector and body supply the run function, which accepts
        one command context and returns its next context or a Promise of it.
-       `[:preparation :callback]` runs once after upload. Preparation renders
+       Options require a nonblank :description. `[:preparation :callback]`
+       runs once after upload. Preparation renders
        Full by default; `:render :none` selects a cold first render. `:reset`
        runs after each successful main execution. Collection produces plain
        case descriptors.
@@ -94,10 +103,12 @@
 
          (defcase :rects/pan options [context] (pan* context pan-options))"
        ([id opts]
-        (case-registration-form id (scene-from-id id) opts nil))
+        (case-registration-form id opts nil
+                                (declaration-source &form)))
        ([id opts argv & body]
         (check-arg-vector! "defcase" id argv)
-        (case-registration-form id (scene-from-id id) opts `(fn ~argv ~@body))))))
+        (case-registration-form id opts `(fn ~argv ~@body)
+                                (declaration-source &form))))))
 
 #?(:cljs
    (do
@@ -150,6 +161,7 @@
         [:id qualified-keyword?]
         [:scene simple-keyword?]
         [:ns string?]
+        [:description ::sm/text]
         [:params [:map]]
         [:view schema:view]
         [:context [:enum :fresh :reuse]]
@@ -172,76 +184,61 @@
         [:preparation [:map [:render {:optional true} [:enum :full :none]]]]])
 
      (defonce registry
-       (atom {:scenes {}
-              :scene-order []
-              :cases {}
-              :case-order []}))
+       (atom {:scenes [] :cases []}))
 
      (defn- register-entry
-       [entries-key order-key kind duplicate-type {:keys [id ns] :as entry}]
-       (let [existing (get-in @registry [entries-key id])]
-         (when (and (some? existing) (not= ns (:ns existing)))
-           (throw (ex-info (str "duplicate " kind " id: " id)
-                           {:type duplicate-type
-                            :id id
-                            :ns ns
-                            :existing-ns (:ns existing)})))
-         (swap! registry
-                #(cond-> (assoc-in % [entries-key id] entry)
-                   (not (contains? (get % entries-key) id))
-                   (update order-key conj id))))
-       id)
+       [entries-key entry]
+       (swap! registry update entries-key conj entry)
+       (:id entry))
 
      (defn register-scene!
-       "Registers a scene. The same id from the same namespace replaces the
-       entry in declaration order. Another namespace raises ::duplicate-scene."
+       "Registers a scene and returns its id."
        [scene]
-       (register-entry :scenes :scene-order "scene" ::duplicate-scene scene))
+       (register-entry :scenes scene))
 
      (defn register-case!
-       "Registers a case. The same id from the same namespace replaces the
-       entry in declaration order. Another namespace raises ::duplicate-case."
+       "Registers a case and returns its id."
        [bench-case]
-       (register-entry :cases :case-order "case" ::duplicate-case bench-case))
+       (register-entry :cases bench-case))
 
      (defn- unregister-entry
-       [entries-key order-key id]
-       (swap! registry
-              (fn [reg]
-                (-> reg
-                    (update entries-key dissoc id)
-                    (update order-key #(vec (remove #{id} %))))))
+       [entries-key id]
+       (swap! registry update entries-key #(filterv (fn [entry] (not= id (:id entry))) %))
        id)
 
      (defn unregister-scene!
-       "Removes a scene registration and returns its id."
+       "Removes the registrations for a scene id."
        [id]
-       (unregister-entry :scenes :scene-order id))
+       (unregister-entry :scenes id))
 
      (defn unregister-case!
-       "Removes a case registration and returns its id."
+       "Removes the registrations for a case id."
        [id]
-       (unregister-entry :cases :case-order id))
+       (unregister-entry :cases id))
 
      (defn scenes
        "Returns registered scenes in declaration order."
        []
-       (mapv (:scenes @registry) (:scene-order @registry)))
+       (:scenes @registry))
 
      (defn cases
        "Returns registered cases in declaration order."
        []
-       (mapv (:cases @registry) (:case-order @registry)))
+       (:cases @registry))
+
+     (defn- get-registration
+       [entries-key id]
+       (some #(when (= id (:id %)) %) (get @registry entries-key)))
 
      (defn registered-scene
-       "Returns the full registration for a scene id."
+       "Returns the registration for a scene id."
        [id]
-       (get-in @registry [:scenes id]))
+       (get-registration :scenes id))
 
      (defn registered-case
-       "Returns the full registration for a case id, including its run function."
+       "Returns the registration for a case id, including its run function."
        [id]
-       (get-in @registry [:cases id]))
+       (get-registration :cases id))
 
      (defn- check-params-schema!
        [{:keys [id params-schema]}]

@@ -7,7 +7,8 @@ import { validateUIUrl } from './validate-url.js';
 import type { Context, Theme } from '@penpot/plugin-types';
 import type { Manifest } from './models/manifest.model.js';
 
-vi.mock('./parse-manifest.js', () => ({
+vi.mock('./parse-manifest.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./parse-manifest.js')>()),
   loadManifestCode: vi.fn(),
   getValidUrl: vi.fn(),
   prepareUrl: vi.fn(),
@@ -124,7 +125,9 @@ describe('createPluginManager', () => {
     });
     expect(openUIApi).toHaveBeenCalledWith(
       'Test Modal',
-      'https://example.com/plugin',
+      expect.stringMatching(
+        /^https:\/\/example\.com\/plugin\?__penpot_plugin_resource_cache_bust=/,
+      ),
       'light',
       { width: 400, height: 300 },
       true,

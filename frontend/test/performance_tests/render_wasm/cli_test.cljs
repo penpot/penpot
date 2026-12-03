@@ -15,7 +15,7 @@
 (def ^:private measurement-defaults
   {:seed 42 :filter nil :warmups 3 :repetitions 10
    :timeout-ms 30000 :startup-timeout-ms 30000 :output-dir nil
-   :screenshots false :require-gpu false})
+   :screenshots false :require-gpu false :browsers [:chromium]})
 
 (def ^:private comparison-defaults
   {:allow-build-differences false :allow-scene-differences false
@@ -49,12 +49,12 @@
                                    :dry-run true :build-timeout-ms 300000}))]
            [["compare" "base" "candidate"]
             (resolved "compare" (assoc comparison-defaults :baseline-path "base"
-                                       :candidate-path "candidate" :case-pair nil))]
+                                       :candidate-path "candidate" :case-pair nil :allow-browser-differences false))]
            [["compare" "base" "candidate" "--allow-build-differences"
-             "--allow-scene-differences" "--allow-all-differences"]
+             "--allow-scene-differences" "--allow-all-differences" "--allow-browser-differences"]
             (resolved "compare" {:baseline-path "base" :candidate-path "candidate" :case-pair nil
                                  :allow-build-differences true :allow-scene-differences true
-                                 :allow-all-differences true})]
+                                 :allow-all-differences true :allow-browser-differences true})]
            [["ab" "--features" "cache" "--filter" "rects" "--require-gpu" "--screenshots"
              "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"]
             (resolved "ab" (assoc measurement-defaults :filter "rects" :require-gpu true
@@ -73,7 +73,7 @@
       (t/is (= expected (cli/parse-resolve argv))))))
 
 (t/deftest console-flags-compose-with-every-command
-  (doseq [argv [["build"] ["run"] ["ab" "--features" "cache" "--dry-run"]
+  (doseq [argv [["list"] ["build"] ["run"] ["ab" "--features" "cache" "--dry-run"]
                 ["compare" "base" "candidate"] ["merge" "base" "extra"]
                 ["purge" "runs"] ["--help"]]
           [flags console] [[["-q" "--no-color"] {:level :warn :color :never}
@@ -95,13 +95,21 @@
                               :features ["a" "b"] :build-timeout-ms 5000}
                       :seed 0 :filter " rects " :warmups 0 :repetitions 2
                       :timeout-ms 1000 :startup-timeout-ms 2000 :output-dir " ./runs "
-                      :screenshots true :remove true :require-gpu true}}
+                      :screenshots true :remove true :require-gpu true :browsers [:chromium]}}
            (cli/parse-resolve
             ["run" "--no-default-features" "--features" " b,a,b "
              "--build-timeout-ms" "5000" "--seed" "0" "--filter" " rects "
              "--warmups" "0" "--repetitions" "2" "--timeout-ms" "1000"
              "--startup-timeout-ms" "2000" "--output-dir" " ./runs "
              "--screenshots" "--remove" "--require-gpu" "--no-color"]))))
+
+(t/deftest measurement-commands-select-browsers-in-flag-order
+  (doseq [base [["run"] ["ab" "--features" "cache" "--filter" "rects"]]]
+    (t/is (= [:firefox :chromium]
+             (get-in (cli/parse-resolve (into base ["--browser=firefox" "--browser" "chromium"]))
+                     [:options :browsers]))))
+  (doseq [flags [["--browser" "webkit"] ["--browser" "firefox" "--browser" "firefox"]]]
+    (t/is (some? (failure (into ["run"] flags))))))
 
 (t/deftest retained-build-conflicts-use-supplied-flags
   (doseq [flags [["--features" "cache"] ["--default-features"]
@@ -156,12 +164,12 @@
       (t/is (some #(= path (:in %)) (:errors (::sm/explain data)))))))
 
 (t/deftest literal-paths-selectors-and-option-looking-values-are-preserved
-  (t/is (= (resolved "compare" (assoc comparison-defaults :baseline-path " ./base "
+  (t/is (= (resolved "compare" (assoc comparison-defaults :allow-browser-differences false :baseline-path " ./base "
                                       :candidate-path " ./candidate "
                                       :case-pair [" rects/load " "other/load"]))
            (cli/parse-resolve ["compare" " ./base " " ./candidate "
                                "--cases" " rects/load ,other/load"])))
-  (t/is (= (resolved "compare" (assoc comparison-defaults :baseline-path "--seed"
+  (t/is (= (resolved "compare" (assoc comparison-defaults :allow-browser-differences false :baseline-path "--seed"
                                       :candidate-path "-candidate" :case-pair nil))
            (cli/parse-resolve ["compare" "--" "--seed" "-candidate"])))
   (doseq [text ["" " " "--allow-all-differences" "--" "-h"]]
@@ -233,7 +241,7 @@
     (t/is (str/includes? (ex-message (ex-cause error)) "--confirm"))))
 
 (t/deftest help-skips-required-command-arguments-and-keeps-syntax-checks
-  (doseq [command ["build" "run" "ab" "compare" "merge" "purge"]]
+  (doseq [command ["list" "build" "run" "ab" "compare" "merge" "purge"]]
     (t/is (= (resolved "help" {:topic command})
              (cli/parse-resolve [command "--help"]))))
   (t/is (= (assoc (resolved "help" {:topic "compare"})
@@ -248,12 +256,12 @@
           [["build" #{"--[no-]default-features" "--features" "--build-timeout-ms"}]
            ["run" #{"--build" "--[no-]default-features" "--features" "--build-timeout-ms"
                     "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
-                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--remove"}]
+                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser" "--remove"}]
            ["ab" #{"--features" "--max-features" "--confirm" "--dry-run" "--build-timeout-ms"
                    "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
-                   "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu"
+                   "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser"
                    "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"}]
-           ["compare" #{"--cases" "--allow-build-differences"
+           ["compare" #{"--cases" "--allow-build-differences" "--allow-browser-differences"
                         "--allow-scene-differences" "--allow-all-differences"}]
            ["merge" #{"--output-dir"}]
            ["purge" #{}]]]
@@ -261,7 +269,7 @@
       (t/is (str/includes? text (str "Usage: runner " topic)))
       (t/is (= (into #{"--help" "--quiet" "--verbose" "--[no-]color"} flags)
                (set (re-seq #"--(?:\[no-\])?[a-z][a-z-]*" text))))))
-  (t/is (= ["build" "run" "ab" "compare" "merge" "purge"]
+  (t/is (= ["list" "build" "run" "ab" "compare" "merge" "purge"]
            (mapv second (re-seq #"(?m)^  runner ([a-z]+)" (cli/get-help nil)))))
   (doseq [[topic pattern] [["build" #"--build-timeout-ms MS\s+300000"]
                            ["run" #"--warmups N\s+3"]

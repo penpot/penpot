@@ -24,13 +24,16 @@
 
 (t/deftest copied-gradient-takes-the-proportion-of-the-shape
   (t/is (= "background: linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%);"
-           (row/get-copiable-value "background"
-                                   {:gradient (linear-gradient [0 0] [1 1])}
-                                   "hex" nil {:width 200 :height 100}))))
+           (row/clipboard-value {:color {:gradient (linear-gradient [0 0] [1 1])}
+                                 :css-term "background"
+                                 :format "hex"
+                                 :gradient-size {:width 200 :height 100}}))))
 
 (t/deftest copied-gradient-of-a-mixed-selection-has-no-empty-gradient
-  (let [value (row/get-copiable-value "background" {:gradient :multiple}
-                                      "hex" nil {:width 200 :height 100})]
+  (let [value (row/clipboard-value {:color {:gradient :multiple}
+                                    :css-term "background"
+                                    :format "hex"
+                                    :gradient-size {:width 200 :height 100}})]
     (t/is (not (re-find #"gradient\(" value)))))
 
 (t/deftest stroke-shorthand-keeps-the-angle-of-the-gradient

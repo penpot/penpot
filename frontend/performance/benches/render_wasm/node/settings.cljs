@@ -7,6 +7,7 @@
 (ns benches.render-wasm.node.settings
   "Shared operational settings and guidance.")
 
+(def default-browser :chromium)
 (def default-build-timeout-ms 300000)
 (def default-startup-timeout-ms 30000)
 

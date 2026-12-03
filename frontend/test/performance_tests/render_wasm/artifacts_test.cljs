@@ -374,12 +374,15 @@
           managed    (artifacts/managed-root root)
           build-file (path/join managed "builds" "saved" "build.transit")
           ab-dir     (path/join managed "feature-comparisons" "ab-1")
+          grouped    (path/join managed "feature-comparisons" "archive" "paired" "firefox")
           config-dir (path/join ab-dir "configs" "00")
           edge-dir   (path/join ab-dir "comparisons")
           run-dir    (path/join managed "runs" "saved")
           outside    (path/join root "unmanaged" "feature-comparison.transit")
           outputs   [["feature-comparison.log" ab-dir]
                      ["feature-comparison.transit" ab-dir]
+                     ["feature-comparison.log" grouped]
+                     ["feature-comparison.transit" grouped]
                      ["run.log" config-dir]
                      ["run.transit" config-dir]
                      ["shot.PNG" config-dir]
