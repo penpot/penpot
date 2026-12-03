@@ -252,7 +252,7 @@
             (t/is (= "failed" (:status job)))
             (t/is (= :validation (get-in job [:error :type])))
             (t/is (= code (get-in job [:error :code])))
-            (t/is (not (contains? (:error job) :max)))
+            (t/is (= 1 (get-in job [:error :max])))
             (t/is (not (contains? (:error job) :path)))
             (t/is (empty? (project-files project-id)))))))))
 

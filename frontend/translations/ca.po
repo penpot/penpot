@@ -726,6 +726,10 @@ msgstr "Una imatge d'aquest fitxer supera el límit d'importació de %s. Substit
 msgid "dashboard.import.limit-entries"
 msgstr "Aquest fitxer té més capes i recursos que el límit d'importació de %s. Dividiu-lo en diversos fitxers al Penpot d'origen, exporteu-los i importeu-los un per un."
 
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr "Aquest fitxer supera el límit d'importació de %s. Dividiu-lo en diversos fitxers al Penpot d'origen, exporteu-los i importeu-los un per un."
+
 #: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
 msgid "dashboard.import.limit-size"
 msgstr "Aquest fitxer supera un límit d'importació."

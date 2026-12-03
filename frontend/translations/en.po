@@ -765,6 +765,10 @@ msgstr "An image in this file is larger than the import limit of %s. Replace it 
 msgid "dashboard.import.limit-entries"
 msgstr "This file has more layers and assets than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
 
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr "This file is larger than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
 #: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
 msgid "dashboard.import.limit-size"
 msgstr "This file is larger than an import limit."

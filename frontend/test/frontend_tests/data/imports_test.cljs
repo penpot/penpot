@@ -605,6 +605,33 @@
        (let [errors (await (import-errors [target]))]
          (t/is (= [(tr "dashboard.import.limit-binary-entry" "100MB")] errors)))))))
 
+(t/deftest ^:async a-file-over-the-chunks-of-an-upload-names-the-size-limit
+  (let [target (entry)
+        fail   (fn [error] (fn [_ & _] (rx/throw (ex-info "server error" error))))
+        quota  {:type :restriction :code :max-quote-reached :quote 20 :count 21}]
+    (await
+     (mock/with-mocks*
+       {cf/flags (disj cf/flags :subscriptions)
+        st/state (atom {})
+        http/send! (slurp-stub ::blob)
+        uploads/upload-blob-chunked (fail (assoc quota :target "upload-chunks-per-session"))
+        rp/cmd! (mock/stub (fn [_ _] (rx/of {:id (uuid/next)})))}
+       (let [errors (await (import-errors [target]))]
+         (t/is (= [(str (tr "dashboard.import.limit-file-size"
+                            (imp/format-file-size (* 20 cf/upload-chunk-size)))
+                        " " (tr "dashboard.import.limit-admin"))]
+                  errors)))))
+    (await
+     (mock/with-mocks*
+       {cf/flags (disj cf/flags :subscriptions)
+        st/state (atom {})
+        http/send! (slurp-stub ::blob)
+        uploads/upload-blob-chunked (fail (assoc quota :target "upload-sessions-per-profile"))
+        rp/cmd! (mock/stub (fn [_ _] (rx/of {:id (uuid/next)})))}
+       (let [errors (await (import-errors [target]))]
+         (t/testing "another quote keeps its fallback"
+           (t/is (= ["server error"] errors))))))))
+
 (t/deftest ^:async import-limit-errors-are-marked-so-the-wizard-shows-them
   (let [scenario (atom nil)
         target   (entry)]

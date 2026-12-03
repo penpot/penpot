@@ -728,6 +728,10 @@ msgstr "Изображение в этом файле превышает огр�
 msgid "dashboard.import.limit-entries"
 msgstr "В этом файле больше слоёв и ресурсов, чем допускает ограничение на импорт (%s). Разделите его на несколько файлов в исходном Penpot, экспортируйте их и импортируйте по одному."
 
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr "Этот файл больше, чем допускает ограничение на импорт (%s). Разделите его на несколько файлов в исходном Penpot, экспортируйте их и импортируйте по одному."
+
 #: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
 msgid "dashboard.import.limit-size"
 msgstr "Этот файл превышает ограничение на импорт."

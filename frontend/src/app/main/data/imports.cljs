@@ -38,10 +38,18 @@
 (defn- limit-text
   "The sentence that names the import limit an error exceeded, with the
   configured value the server reports in `:max`. Falls back to the generic
-  sentence when the value is missing (older servers, v1 packages)."
-  [{:keys [code] limit :max}]
+  sentence when the value is missing (older servers, v1 packages). A file
+  over the chunks of an upload session gets its size limit from `:quote`."
+  [{:keys [code target] limit :max chunks :quote}]
   (let [size (when (number? limit) (format-file-size limit))]
     (case code
+      :max-quote-reached
+      (when (= "upload-chunks-per-session" (some-> target name))
+        (if (number? chunks)
+          (tr "dashboard.import.limit-file-size"
+              (format-file-size (* chunks cf/upload-chunk-size)))
+          (tr "dashboard.import.limit-size")))
+
       :binfile-text-entry-too-large
       (if size
         (tr "dashboard.import.limit-text-entry" size)
