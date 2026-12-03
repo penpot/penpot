@@ -23,9 +23,10 @@
   that line). The gradient points are relative to a box of `width` x
   `height`. A gradient without points goes from top to bottom."
   [{:keys [start-x start-y end-x end-y]} width height]
-  (let [dx (* (- end-x start-x) width)
-        dy (* (- end-y start-y) height)]
-    (if (or (not (number? dx)) (not (number? dy)) (and (zero? dx) (zero? dy)))
+  (let [no-points? (or (nil? start-x) (nil? start-y) (nil? end-x) (nil? end-y))
+        dx         (when-not no-points? (* (- end-x start-x) width))
+        dy         (when-not no-points? (* (- end-y start-y) height))]
+    (if (or no-points? (and (zero? dx) (zero? dy)))
       {:angle 180 :start 0 :end 1}
       (let [angle  (mth/atan2 dx (- dy))
             ux     (mth/sin angle)
@@ -47,7 +48,8 @@
 (defn gradient->css
   "The CSS of `gradient`. Its points are relative to a box of `width` x
   `height`, the size of the shape it fills; a square box when not given. A
-  linear gradient keeps its angle and the place of its stops."
+  linear gradient keeps its angle and the place of its stops. CSS needs
+  the stops in order, so they are sorted by offset."
   ([gradient]
    (gradient->css gradient nil))
   ([{:keys [type stops] :as gradient} {:keys [width height]}]
@@ -65,7 +67,10 @@
              (str/fmt "rgba(%s, %s, %s, %s) %s" r g b opacity
                       (str (mth/precision (* place 100) 2) "%"))))
 
-         stops-css (str/join "," (map parse-stop stops))]
+         stops-css (->> stops
+                        (sort-by #(or (:offset %) 0))
+                        (map parse-stop)
+                        (str/join ","))]
 
      (if (= type :linear)
        (str/fmt "linear-gradient(%sdeg, %s)" (mth/precision angle 2) stops-css)

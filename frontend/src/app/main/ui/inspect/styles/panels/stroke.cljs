@@ -93,7 +93,8 @@
   (and (= (:resolved-value resolved-token) (:color stroke-type))
        (is-first-element? idx)))
 
-(defn- generate-stroke-shorthand
+(defn generate-stroke-shorthand
+  "The CSS of the strokes of `shapes` when there is only one shape."
   [shapes color-space]
   (when (= (count shapes) 1)
     (let [shape (first shapes)]

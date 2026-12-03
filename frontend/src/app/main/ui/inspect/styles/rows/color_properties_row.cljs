@@ -31,6 +31,25 @@
    [:gradient-size {:optional true} :any] ;; {:width :height} of the shape the gradient fills
    [:copiable {:optional true} :boolean]])
 
+(defn get-copiable-value
+  "The text the row copies: the token name when there is one, otherwise
+  the CSS declaration of `css-term` for `color`. A gradient is relative
+  to `gradient-size`, the size of the shape it fills."
+  [css-term color format token gradient-size]
+  (if (some? token)
+    (:name token)
+    (cond
+      (:color color)
+      (dm/str css-term ": " (uc/color->format->background color (keyword format)) ";")
+
+      (:gradient color)
+      (dm/str css-term ": " (uc/color->background (assoc color :size gradient-size)) ";")
+
+      (:image color)
+      (dm/str css-term ": url(" (cfg/resolve-file-media (:image color)) ") no-repeat center center / cover;")
+
+      :else "none")))
+
 (mf/defc color-properties-row*
   {::mf/schema schema:color-properties-row}
   [{:keys [class term color format token gradient-size]}]
@@ -75,14 +94,8 @@
                      (str/replace #"^-" ""))
 
         copiable-value (mf/use-memo
-                        (mf/deps color token format color-opacity gradient-size)
-                        #(if (some? token)
-                           (:name token)
-                           (cond
-                             (:color color) (dm/str css-term ": " (uc/color->format->background color (keyword format)) ";")
-                             (:gradient color) (dm/str css-term ": " (uc/gradient->css (:gradient color) gradient-size) ";")
-                             (:image color) (dm/str css-term ": url(" color-image-url ") no-repeat center center / cover;")
-                             :else "none")))
+                        (mf/deps color token format css-term gradient-size)
+                        #(get-copiable-value css-term color format token gradient-size))
         copy-attr
         (mf/use-fn
          (mf/deps copied copiable-value)
