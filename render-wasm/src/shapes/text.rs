@@ -421,6 +421,72 @@ pub fn vertical_align_offset(container_h: f32, content_h: f32, valign: VerticalA
     }
 }
 
+/// Room that annotation clearance adds above a horizontal line, and as much
+/// below it: half the extra height of its tallest span, as half leading
+/// splits it.
+fn line_annotation_strip(
+    paragraph: &Paragraph,
+    plan: &HorizontalParagraphPlan,
+    line: &skia::textlayout::LineMetrics,
+) -> f32 {
+    let (with_room, without_room) = plan
+        .offsets
+        .ranges
+        .iter()
+        .filter(|range| {
+            range.builder_start < line.end_index && line.start_index < range.builder_end
+        })
+        .filter_map(|range| paragraph.children().get(range.span))
+        .fold((0.0_f32, 0.0_f32), |(with_room, without_room), span| {
+            let height = span.font_size * f32::max(paragraph.line_height(), span.line_height);
+            (
+                with_room.max(height + span.font_size * span.annotation_room_em()),
+                without_room.max(height),
+            )
+        });
+    ((with_room - without_room) / 2.0).max(0.0)
+}
+
+/// Annotation room above the first horizontal line and below the last one,
+/// (top, bottom). `first` and `last` are the laid-out first and last
+/// paragraphs.
+pub(crate) fn horizontal_outer_strips(
+    paragraphs: &[Paragraph],
+    plans: &[HorizontalParagraphPlan],
+    first: Option<&LayoutParagraph>,
+    last: Option<&LayoutParagraph>,
+) -> (f32, f32) {
+    let strip = |index: usize, laid_out: Option<&LayoutParagraph>, last_line: bool| {
+        let (Some(paragraph), Some(plan), Some(laid_out)) =
+            (paragraphs.get(index), plans.get(index), laid_out)
+        else {
+            return 0.0;
+        };
+        let lines = laid_out.get_line_metrics();
+        let line = if last_line {
+            lines.last()
+        } else {
+            lines.first()
+        };
+        line.map_or(0.0, |line| line_annotation_strip(paragraph, plan, line))
+    };
+    (
+        strip(0, first, false),
+        strip(paragraphs.len().saturating_sub(1), last, true),
+    )
+}
+
+/// Top of horizontal content `content_h` tall in a box `container_h` tall.
+/// The base text aligns: the outer annotation `strips` hang outside the box.
+pub fn horizontal_block_offset(
+    container_h: f32,
+    content_h: f32,
+    strips: (f32, f32),
+    valign: VerticalAlign,
+) -> f32 {
+    vertical_align_offset(container_h, content_h - strips.0 - strips.1, valign) - strips.0
+}
+
 fn intersects(paragraph: &LayoutParagraph, x: f32, y: f32) -> bool {
     if y < 0.0 || y > paragraph.height() {
         return false;
@@ -654,6 +720,27 @@ impl TextContent {
 
     pub fn paragraphs(&self) -> &[Paragraph] {
         &self.paragraphs
+    }
+
+    /// Annotation room above the first horizontal line and below the last
+    /// of `laid_out`, the paragraph groups laid out from this content.
+    /// Alignment and auto heights leave it out, so readings and emphasis
+    /// marks at the edges hang outside the box.
+    pub(crate) fn horizontal_outer_strips_of(
+        &self,
+        laid_out: &[Vec<LayoutParagraph>],
+    ) -> (f32, f32) {
+        horizontal_outer_strips(
+            &self.paragraphs,
+            &self.horizontal_plans(),
+            laid_out.first().and_then(|group| group.first()),
+            laid_out.last().and_then(|group| group.first()),
+        )
+    }
+
+    fn horizontal_strips_height(&self, laid_out: &[Vec<LayoutParagraph>]) -> f32 {
+        let (top, bottom) = self.horizontal_outer_strips_of(laid_out);
+        top + bottom
     }
 
     /// True when some span holds an emoji: an emoji code point, or an emoji
@@ -1004,7 +1091,13 @@ impl TextContent {
             .filter_map(|group| group.first())
             .map(|paragraph| paragraph.height())
             .sum();
-        let mut y = selrect.y() + vertical_align_offset(selrect.height(), total_height, valign);
+        let mut y = selrect.y()
+            + horizontal_block_offset(
+                selrect.height(),
+                total_height,
+                self.horizontal_outer_strips_of(&self.layout.paragraphs),
+                valign,
+            );
         let plans = self.horizontal_plans();
         let mut bounds = Rect::new_empty();
         for ((group, model), plan) in self
@@ -1044,7 +1137,13 @@ impl TextContent {
             .filter_map(|group| group.first())
             .map(|paragraph| paragraph.height())
             .sum();
-        let mut y = selrect.y() + vertical_align_offset(selrect.height(), total_height, valign);
+        let mut y = selrect.y()
+            + horizontal_block_offset(
+                selrect.height(),
+                total_height,
+                self.horizontal_outer_strips_of(&self.layout.paragraphs),
+                valign,
+            );
         let plans = self.horizontal_plans();
         let mut bounds = Rect::new_empty();
         for (index, ((group, model), plan)) in self
@@ -1095,7 +1194,12 @@ impl TextContent {
             .map(|p| p.height())
             .sum();
 
-        let vertical_offset = vertical_align_offset(selrect.height(), total_height, valign);
+        let vertical_offset = horizontal_block_offset(
+            selrect.height(),
+            total_height,
+            self.horizontal_outer_strips_of(paragraphs),
+            valign,
+        );
 
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
@@ -1252,8 +1356,7 @@ impl TextContent {
     fn vertical_extrect(&self, selrect: &Rect, valign: VerticalAlign) -> Rect {
         let mut rect = self.content_rect(selrect, valign);
         let layout = self.vertical_layout(selrect);
-        let left = selrect.left()
-            + super::text_vertical::block_axis_offset(selrect.width(), layout.width, valign);
+        let left = selrect.left() + layout.block_left(selrect.width(), valign);
         rect.join(Rect::from_xywh(
             left,
             selrect.top(),
@@ -1321,12 +1424,7 @@ impl TextContent {
         // block is right-anchored.
         if self.is_vertical() {
             let layout = self.vertical_layout(selrect);
-            let cx = point.x
-                - super::text_vertical::block_axis_offset(
-                    selrect.width(),
-                    layout.width,
-                    vertical_align,
-                );
+            let cx = point.x - layout.block_left(selrect.width(), vertical_align);
             let (paragraph, offset) = super::text_vertical::caret_from_point(&layout, cx, point.y)?;
             return Some(TextPositionWithAffinity::new_downstream_affinity(
                 paragraph, offset,
@@ -1680,7 +1778,8 @@ impl TextContent {
             .flatten()
             .fold(0.0_f32, |auto_height, paragraph| {
                 auto_height + paragraph.height()
-            });
+            })
+            - self.horizontal_strips_height(&paragraphs);
 
         let reported_width = content_width + PARAGRAPH_SET_MARGIN_RIGHT;
         let size = TextContentSize::new_with_normalized_line_height(
@@ -1714,7 +1813,8 @@ impl TextContent {
             .flatten()
             .fold(0.0, |auto_height, paragraph| {
                 auto_height + paragraph.height()
-            });
+            })
+            - self.horizontal_strips_height(&paragraphs);
         let size = TextContentSize::new_with_normalized_line_height(
             width,
             height.ceil(),
@@ -1786,7 +1886,7 @@ impl TextContent {
             .fold(0.0, |auto_height, paragraph| {
                 auto_height + paragraph.height()
             });
-        paragraph_height
+        paragraph_height - content.horizontal_strips_height(&paragraphs)
     }
 
     pub fn needs_update_layout(&self) -> bool {
@@ -1926,13 +2026,13 @@ impl TextContent {
             match self.grow_type() {
                 GrowType::AutoWidth => {
                     let layout = self.vertical_layout(&selrect);
-                    self.size.width = layout.width.ceil().max(DEFAULT_TEXT_CONTENT_SIZE);
+                    self.size.width = layout.base_width().ceil().max(DEFAULT_TEXT_CONTENT_SIZE);
                     self.size.height = layout.height.ceil().max(DEFAULT_TEXT_CONTENT_SIZE);
                     self.size.max_width = self.size.width;
                 }
                 GrowType::AutoHeight => {
                     let layout = self.vertical_layout(&selrect);
-                    self.size.width = layout.width.ceil().max(DEFAULT_TEXT_CONTENT_SIZE);
+                    self.size.width = layout.base_width().ceil().max(DEFAULT_TEXT_CONTENT_SIZE);
                     self.size.height = selrect.height();
                     self.size.max_width = self.size.width;
                 }
@@ -2017,7 +2117,7 @@ impl TextContent {
                 .and_then(|p| p.children().first())
                 .map_or(14.0, |s| s.font_size);
             return (
-                layout.width.ceil().max(DEFAULT_TEXT_CONTENT_SIZE),
+                layout.base_width().ceil().max(DEFAULT_TEXT_CONTENT_SIZE),
                 font_size,
             );
         }
@@ -3172,8 +3272,18 @@ pub fn calculate_text_layout_data(
 
     // 2. Position each built paragraph using the heights from step 1.
     let total_text_height: f32 = paragraph_heights.iter().sum();
-    let vertical_offset =
-        vertical_align_offset(selrect_height, total_text_height, shape.vertical_align());
+    let strips = horizontal_outer_strips(
+        text_paragraphs,
+        &plans,
+        built_groups.first().and_then(|group| group.first()),
+        built_groups.last().and_then(|group| group.first()),
+    );
+    let vertical_offset = horizontal_block_offset(
+        selrect_height,
+        total_text_height,
+        strips,
+        shape.vertical_align(),
+    );
     let mut paragraph_layouts: Vec<ParagraphLayout> = Vec::new();
     let mut y_accum = base_y + vertical_offset;
     for (i, group_paragraphs) in built_groups.into_iter().enumerate() {

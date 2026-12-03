@@ -1,5 +1,7 @@
 use crate::render::text::decoration_segments;
-use crate::shapes::text::{vertical_align_offset, Paragraph, TextContent};
+use crate::shapes::text::{
+    horizontal_block_offset, horizontal_outer_strips, Paragraph, TextContent,
+};
 use crate::shapes::text_paragraph::LayoutParagraph as SkiaParagraph;
 use crate::shapes::VerticalAlign;
 use skia_safe::{self as skia, textlayout::paragraph::VisitorInfo, Point};
@@ -39,8 +41,14 @@ impl TextPaths {
             .collect();
 
         let total_height: f32 = paragraphs.iter().map(|p| p.height()).sum();
+        let strips = horizontal_outer_strips(
+            self.0.paragraphs(),
+            &plans,
+            paragraphs.first(),
+            paragraphs.last(),
+        );
         let mut offset_y = self.bounds.y()
-            + vertical_align_offset(self.bounds.height(), total_height, vertical_align);
+            + horizontal_block_offset(self.bounds.height(), total_height, strips, vertical_align);
 
         let mut paths = Vec::new();
         for (index, (paragraph, text_paragraph)) in

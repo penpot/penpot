@@ -679,11 +679,7 @@ mod tests {
         let layout = super::super::layout::layout_for_box(&content, selrect.height());
         let caret = caret_rect(&layout, 0, 2).unwrap();
         assert_ne!(layout.cells[2].column, layout.cells[0].column);
-        let left = super::super::layout::block_axis_offset(
-            selrect.width(),
-            layout.width,
-            VerticalAlign::Top,
-        );
+        let left = layout.block_left(selrect.width(), VerticalAlign::Top);
         let point = crate::math::Point::new(left + caret.center_x(), caret.top + 1.0);
 
         let position = content
