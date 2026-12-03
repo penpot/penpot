@@ -217,7 +217,7 @@ const tokenValuePlaceholder = "Enter a value or alias with {alias}";
 const openTokenCreationForm = async (
   page,
   tokensUpdateCreateModal,
-  { tokenLabel, namePlaceholder },
+  { tokenLabel, namePlaceholder, title },
 ) => {
   const tokensTabPanel = page.getByRole("tabpanel", { name: "tokens" });
 
@@ -226,6 +226,12 @@ const openTokenCreationForm = async (
     .click();
 
   await expect(tokensUpdateCreateModal).toBeVisible();
+
+  if (title) {
+    await expect(
+      tokensUpdateCreateModal.getByRole("heading", { level: 2 }),
+    ).toHaveText(title);
+  }
 
   await expect(
     tokensUpdateCreateModal.getByPlaceholder(namePlaceholder),
@@ -308,6 +314,7 @@ const createTokenWithValue = async (
   {
     tokenLabel,
     namePlaceholder,
+    title,
     name,
     value = "2 + 3",
     resolvedText = "Resolved value: 5",
@@ -316,6 +323,7 @@ const createTokenWithValue = async (
   await openTokenCreationForm(page, tokensUpdateCreateModal, {
     tokenLabel,
     namePlaceholder,
+    title,
   });
 
   await saveToken(page, tokensUpdateCreateModal, {
