@@ -159,7 +159,8 @@
 (sv/defmethod ::restore-file-snapshot
   "Restore a snapshot after committing a backup of the current file.
   If a save changes the file revision after the backup, the restore
-  returns :file-modified without replacing the saved data."
+  returns :file-modified without replacing the saved data. A snapshot
+  with unreadable data or unusable fragments is not restored."
   {::doc/added "1.20"
    ::sm/params schema:restore-file-snapshot
    ::climit/id [[:restore-file-snapshot/by-profile ::rpc/profile-id]
@@ -232,14 +233,14 @@
    [:label ::sm/text]])
 
 (sv/defmethod ::update-file-snapshot
+  "Pin or rename a snapshot that has not expired and whose payload is readable."
   {::doc/added "1.20"
    ::doc/changes [["2.20" "The :file-id param is now required and an unknown snapshot answers :snapshot-not-found"]]
    ::sm/params schema:update-file-snapshot
    ::db/transaction true}
-  [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id id label]}]
-  (let [snapshot (fsnap/get-minimal-snapshot conn file-id id)]
-    (files/check-edition-permissions! conn profile-id (:file-id snapshot))
-    (fsnap/update! conn (assoc snapshot :label label))))
+  [cfg {:keys [::rpc/profile-id file-id id label]}]
+  (files/check-edition-permissions! cfg profile-id file-id)
+  (fsnap/update! cfg {:file-id file-id :id id :label label}))
 
 (def ^:private schema:remove-file-snapshot
   [:map {:title "remove-file-snapshot"}

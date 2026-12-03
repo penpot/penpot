@@ -26,7 +26,10 @@
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
    [app.storage :as sto]
+   [app.util.blob :as blob]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
+   [clojure.java.io :as io]
    [clojure.set :as set]
    [clojure.test :as t]
    [cuerdas.core :as str]))
@@ -641,6 +644,24 @@
            :file-id (:id file)
            :id (get-in out [:result :id])}]))
 
+(defn- transaction-blocked?
+  [cfg pid operation]
+  (let [deadline (+ (System/nanoTime) 10000000000)]
+    (loop []
+      (cond
+        (:blocked (db/exec-one! cfg ["SELECT EXISTS (
+                                      SELECT 1 FROM pg_locks
+                                       WHERE NOT granted
+                                         AND ?::integer = ANY(pg_blocking_pids(pid))
+                                    ) AS blocked" pid]))
+        true
+
+        (or (realized? operation) (> (System/nanoTime) deadline))
+        false
+
+        :else
+        (recur)))))
+
 (defn- restore-during-file-write
   [params write-file]
   (let [create-snapshot fsnap/create!
@@ -664,23 +685,8 @@
                               (write-file cfg)
                               (deliver resume-restore true)
                               ;; Observe the wait before committing the competing write.
-                              (let [deadline (+ (System/nanoTime) 10000000000)]
-                                (t/is (loop []
-                                        (cond
-                                          (:blocked
-                                           (db/exec-one! cfg ["SELECT EXISTS (
-                                                                SELECT 1 FROM pg_locks
-                                                                 WHERE NOT granted
-                                                                   AND ?::integer = ANY(pg_blocking_pids(pid))
-                                                              ) AS blocked" pid]))
-                                          true
-
-                                          (or (realized? restore) (> (System/nanoTime) deadline))
-                                          false
-
-                                          :else
-                                          (recur)))
-                                      "The restore must wait for the file write")))))
+                              (t/is (transaction-blocked? cfg pid restore)
+                                    "The restore must wait for the file write"))))
               {:backup snapshot
                :out (deref restore 10000 ::timeout)}))
           (finally
@@ -729,6 +735,324 @@
     (t/is (= (:revn file) (:revn live)))
     (t/is (= (:vern file) (:vern live)))
     (t/is (some? (fsnap/get-snapshot th/*system* file-id (:id backup))))))
+
+(defn- get-live-content
+  [file-id]
+  (-> (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+      (select-keys [:data :revn :vern])))
+
+(defn- create-fragmented-restore-fixture
+  []
+  (let [[file params] (create-restore-fixture)
+        file-id  (:id file)
+        snapshot (fsnap/get-snapshot th/*system* file-id (:id params))
+        page-id  (first (get-in snapshot [:data :pages]))
+        pointer  (get-in snapshot [:data :pages-index page-id])]
+    (t/is (pmap/pointer-map? pointer))
+    (update-file! :profile-id (::rpc/profile-id params)
+                  :file-id file-id
+                  :changes [{:type :mod-page :id page-id :name "Current page"}])
+    (let [id     (pmap/get-id pointer)
+          live   (bfc/get-file th/*system* file-id :migrate? false)
+          before (get-live-content file-id)]
+      (t/is (not (contains? (fdata/get-used-pointer-ids (:data live)) id)))
+      {:params params
+       :snapshot snapshot
+       :fragment {:file-id file-id :id id}
+       :before before})))
+
+(defn- check-rejected-restore
+  [{:keys [params before]}]
+  (let [file-id (:file-id params)
+        row     {:file-id file-id :id file-id}
+        prior   (th/db-get :file-data row)
+        sent    (atom [])
+        out     (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                                          (swap! sent conj message))]
+                  (th/command! params))
+        current (th/db-get :file-data row)
+        backup  (->> (th/db-query :file-change {:file-id file-id
+                                                :revn (:revn before)
+                                                :created-by "system"})
+                     (filter :label)
+                     (first)
+                     (:id))
+        file    (th/db-get :file {:id file-id})]
+    (t/is (some? (:error out)))
+    (t/is (empty? (filter #(= :file-restored (:type %)) @sent)))
+    (t/is (= (select-keys before [:revn :vern]) (select-keys file [:revn :vern])))
+    (t/is (= (:storage-object-id prior) (:storage-object-id current)))
+    (t/is (= (seq (:data prior)) (seq (:data current))))
+    (t/is (uuid? backup))
+    (let [saved (db/tx-run! th/*system*
+                            (fn [cfg]
+                              (->> (fsnap/get-snapshot cfg file-id backup)
+                                   (fdata/realize cfg))))]
+      (t/is (= (:data before) (:data saved))))
+    (:error out)))
+
+(t/deftest restore-rejects-a-missing-snapshot-fragment
+  (let [{:keys [fragment] :as fixture} (create-fragmented-restore-fixture)]
+    (th/db-force-delete :file-data fragment)
+    (check-rejected-restore fixture)))
+
+(t/deftest restore-rejects-a-marked-snapshot-fragment
+  (let [{:keys [fragment] :as fixture} (create-fragmented-restore-fixture)]
+    (th/db-update! :file-data {:deleted-at (ct/in-future {:days 1})} fragment)
+    (check-rejected-restore fixture)
+    (t/is (some? (:deleted-at (th/db-get :file-data fragment {::db/remove-deleted false}))))))
+
+(t/deftest restore-rejects-a-snapshot-fragment-without-content
+  (let [{:keys [fragment] :as fixture} (create-fragmented-restore-fixture)]
+    (th/db-update! :file-data {:data (blob/encode nil)} fragment)
+    (check-rejected-restore fixture)))
+
+(t/deftest restore-rejects-a-snapshot-fragment-that-cannot-be-decoded
+  (let [{:keys [fragment] :as fixture} (create-fragmented-restore-fixture)]
+    (th/db-update! :file-data {:data (byte-array [0 0 0 0 0 0])} fragment)
+    (check-rejected-restore fixture)))
+
+(t/deftest restore-rejects-a-snapshot-fragment-with-the-wrong-type
+  (let [{:keys [fragment] :as fixture} (create-fragmented-restore-fixture)]
+    (th/db-update! :file-data {:type "snapshot"} fragment)
+    (check-rejected-restore fixture)))
+
+(t/deftest restore-rejects-a-snapshot-pointer-without-file-id
+  (let [{:keys [params snapshot fragment] :as fixture} (create-fragmented-restore-fixture)
+        page-id (first (get-in snapshot [:data :pages]))
+        data    (assoc-in (:data snapshot) [:pages-index page-id] (pmap/create (:id fragment) {}))]
+    (th/db-update! :file-data {:data (blob/encode data)}
+                   {:file-id (:file-id params) :id (:id params)})
+    (t/is (th/ex-of-code? (check-rejected-restore fixture) :pointer-without-file-id))))
+
+(t/deftest restore-rejects-a-snapshot-pointer-owned-by-another-file
+  (let [{:keys [params snapshot fragment] :as fixture} (create-fragmented-restore-fixture)
+        page-id (first (get-in snapshot [:data :pages]))
+        pointer (pmap/create (:id fragment) {:file-id (uuid/random)})
+        data    (assoc-in (:data snapshot) [:pages-index page-id] pointer)]
+    (th/db-update! :file-data {:data (blob/encode data)}
+                   {:file-id (:file-id params) :id (:id params)})
+    (t/is (th/ex-of-code? (check-rejected-restore fixture) :foreign-snapshot-fragment))))
+
+(t/deftest restore-rejects-an-expired-snapshot-payload
+  (let [{:keys [params] :as fixture} (create-fragmented-restore-fixture)]
+    (th/db-update! :file-data {:deleted-at (ct/in-past {:days 1})}
+                   {:file-id (:file-id params) :id (:id params)})
+    (t/is (th/ex-of-code? (check-rejected-restore fixture) :snapshot-without-data))))
+
+(t/deftest restore-rejects-an-unreadable-snapshot-fragment-in-storage
+  (let [{:keys [params fragment] :as fixture} (create-fragmented-restore-fixture)
+        result  (th/run-task! :offload-file-data {:file-id (:file-id params)})
+        row     (th/db-get :file-data fragment)
+        storage (::sto/storage th/*system*)
+        object  (sto/get-object storage (:storage-object-id row))]
+    (t/is (pos? (:offloaded result)))
+    (t/is (= "storage" (:backend row)))
+    (io/delete-file (sto/get-object-path storage object))
+    (check-rejected-restore fixture)))
+
+(t/deftest restore-rejects-a-snapshot-without-a-payload
+  (let [{:keys [params] :as fixture} (create-fragmented-restore-fixture)]
+    (th/db-force-delete :file-data {:file-id (:file-id params) :id (:id params)})
+    (t/is (th/ex-of-code? (check-rejected-restore fixture) :snapshot-without-data))))
+
+(t/deftest restore-accepts-a-legacy-snapshot-payload
+  (let [{:keys [params snapshot]} (create-fragmented-restore-fixture)
+        file-id (:file-id params)
+        where   {:file-id file-id :id (:id params)}
+        data    (:data (fdata/realize th/*system* snapshot))]
+    (th/db-update! :file-change {:data (blob/encode data)} where)
+    (th/db-force-delete :file-data where)
+    (t/is (nil? (:error (th/command! params))))
+    (t/is (= data (:data (get-live-content file-id))))))
+
+(t/deftest restore-keeps-the-snapshot-locked-through-publication
+  (let [{:keys [params]} (create-fragmented-restore-fixture)
+        file-id        (:file-id params)
+        system-version (->> (th/db-query :file-change {:file-id file-id :created-by "system"})
+                            (filter :label)
+                            (first))
+        snapshot       {:file-id file-id :id (:id system-version)}
+        update-file    bfc/update-file!
+        publishing     (promise)
+        resume-restore (promise)]
+    (t/is (some? (:deleted-at system-version)))
+    (with-redefs [bfc/update-file!
+                  (fn [& args]
+                    (deliver publishing true)
+                    (when (= ::timeout (deref resume-restore 30000 ::timeout))
+                      (throw (ex-info "Timed out waiting for snapshot GC" {})))
+                    (apply update-file args))]
+      (let [restore (future (th/command! (assoc params :id (:id system-version))))]
+        (try
+          (when (t/is (= true (deref publishing 10000 ::timeout)))
+            (th/run-task! :objects-gc {:skip-delay true})
+            (t/is (some? (th/db-get :file-data snapshot {::db/remove-deleted false})))
+            (t/is (some? (th/db-get :file-change snapshot {::db/remove-deleted false}))))
+          (finally
+            (deliver resume-restore true)
+            (let [out (deref restore 10000 ::timeout)]
+              (t/is (map? out))
+              (t/is (nil? (:error out))))))))
+    (t/is (pos? (:processed (th/run-task! :objects-gc {:skip-delay true}))))
+    (t/is (nil? (th/db-get :file-data snapshot {::db/remove-deleted false})))
+    (t/is (nil? (th/db-get :file-change snapshot {::db/remove-deleted false})))
+    (t/is (map? (:data (get-live-content file-id))))))
+
+(defn- create-system-restore-fixture
+  []
+  (let [[file params] (create-restore-fixture)
+        file-id  (:id file)
+        profile  (::rpc/profile-id params)
+        snapshot (db/tx-run! th/*system*
+                             (fn [cfg]
+                               (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                              {:profile-id profile
+                                               :created-by "system"
+                                               :deleted-at (ct/in-future {:hours 1})})))
+        restore  (assoc params :id (:id snapshot))]
+    {:where {:file-id file-id :id (:id snapshot)}
+     :restore restore
+     :pin (assoc restore ::th/type :update-file-snapshot :label "Pinned version")}))
+
+(defn- snapshot-retention-state
+  [where]
+  (let [opts {::db/remove-deleted false}]
+    {:history (select-keys (th/db-get :file-change where opts)
+                           [:label :created-by :deleted-at :updated-at])
+     :payload (select-keys (th/db-get :file-data where opts)
+                           [:deleted-at :modified-at])}))
+
+(t/deftest pin-and-restore-of-the-same-snapshot-do-not-deadlock
+  (let [{:keys [where restore pin]} (create-system-restore-fixture)
+        exec-one   db/exec-one!
+        locked     (promise)
+        resume     (promise)]
+    (with-redefs [db/exec-one!
+                  (fn [cfg [sql file-id snapshot-id :as query] & opts]
+                    ;; The restore has acquired file_change but has not
+                    ;; yet attempted to lock the file_data payload.
+                    (when (and (= (:file-id where) file-id)
+                               (= (:id where) snapshot-id)
+                               (str/starts-with? sql "SELECT type, deleted_at FROM file_data")
+                               (not (realized? locked)))
+                      (deliver locked (:pid (exec-one cfg ["SELECT pg_backend_pid() AS pid"])))
+                      (when (= ::timeout (deref resume 30000 ::timeout))
+                        (throw (ex-info "Timed out waiting for the concurrent pin" {}))))
+                    (apply exec-one cfg query opts))]
+      (let [restored   (future (th/command! restore))
+            pin-result (volatile! nil)]
+        (try
+          (let [pid (deref locked 10000 ::timeout)]
+            (when (t/is (integer? pid))
+              (let [pinned (future (th/command! pin))]
+                (vreset! pin-result pinned)
+                (t/is (transaction-blocked? th/*system* pid pinned)))))
+          (finally
+            (deliver resume true)
+            (let [out (deref restored 10000 ::timeout)]
+              (t/is (map? out))
+              (t/is (nil? (:error out))))
+            (when-let [pinned @pin-result]
+              (let [out (deref pinned 10000 ::timeout)]
+                (t/is (nil? (:error out)))
+                (t/is (true? (:result out)))))))))
+    (t/is (= "Pinned version" (get-in (snapshot-retention-state where) [:history :label])))))
+
+(t/deftest pin-rechecks-expiry-after-the-file-lock
+  (let [now    (ct/inst "2026-12-03T14:00:00Z")
+        clock  (atom now)]
+    (with-redefs [ct/now (fn [] @clock)]
+      (let [{:keys [where pin]} (create-system-restore-fixture)
+            before (snapshot-retention-state where)
+            expiry (get-in before [:history :deleted-at])
+            pinned (db/tx-run! th/*system*
+                               (fn [cfg]
+                                 (bfc/get-file cfg (:file-id where)
+                                               :load-data? false
+                                               :load-migrations? false
+                                               :lock-for-update? true)
+                                 (let [pid    (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"]))
+                                       result (future (th/command! pin))]
+                                   (t/is (transaction-blocked? cfg pid result))
+                                   (reset! clock expiry)
+                                   result)))
+            out    (deref pinned 10000 ::timeout)]
+        (t/is (th/ex-of-code? (:error out) :snapshot-not-found))
+        (t/is (= before (snapshot-retention-state where)))
+        (th/run-task! :objects-gc {})
+        (t/is (nil? (th/db-get :file-change where {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :file-data where {::db/remove-deleted false})))))))
+
+(t/deftest pin-rejects-a-snapshot-whose-payload-was-purged
+  (let [{:keys [where pin]} (create-system-restore-fixture)
+        opts   {::db/remove-deleted false}
+        before (snapshot-retention-state where)]
+    ;; A live snapshot can lose its payload first: objects-gc skips the
+    ;; locked history row but not the separately eligible data row.
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (db/exec-one! cfg ["SELECT id FROM file_change WHERE file_id = ? AND id = ? FOR SHARE"
+                                     (:file-id where) (:id where)])
+                  (th/run-task! :objects-gc {:skip-delay true})))
+    (t/is (nil? (th/db-get :file-data where opts)))
+    (t/is (th/ex-of-code? (:error (th/command! pin)) :snapshot-without-data))
+    (t/is (= (:history before) (:history (snapshot-retention-state where))))))
+
+(t/deftest pin-keeps-a-live-snapshot-after-its-original-expiry
+  (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T14:00:00Z"))]
+    (let [{:keys [where restore pin]} (create-system-restore-fixture)
+          before   (snapshot-retention-state where)
+          pin-time (ct/in-future {:minutes 30})]
+      (binding [ct/*clock* (ct/fixed-clock pin-time)]
+        (t/is (true? (:result (th/command! pin)))))
+      (binding [ct/*clock* (ct/fixed-clock (get-in before [:history :deleted-at]))]
+        (th/run-task! :objects-gc {})
+        (let [{:keys [history payload]} (snapshot-retention-state where)]
+          (t/is (= "user" (:created-by history)))
+          (t/is (= pin-time (:updated-at history)))
+          (t/is (nil? (:deleted-at history)))
+          (t/is (nil? (:deleted-at payload))))
+        (t/is (some? (:data (fsnap/get-snapshot th/*system* (:file-id where) (:id where)))))
+        (t/is (nil? (:error (th/command! restore))))))))
+
+(t/deftest pin-can-share-the-file-lock
+  (let [{:keys [where pin]} (create-system-restore-fixture)
+        result (db/tx-run! th/*system*
+                           (fn [cfg]
+                             (bfc/get-file cfg (:file-id where)
+                                           :load-data? false
+                                           :load-migrations? false
+                                           :lock-for-share? true)
+                             (let [pinned (future (th/command! pin))]
+                               (t/is (true? (:result (deref pinned 10000 ::timeout))))
+                               pinned)))]
+    (t/is (true? (:result (deref result 10000 ::timeout))))))
+
+(t/deftest pin-rejects-an-unreadable-snapshot-payload-in-storage
+  (let [[file restore] (create-restore-fixture)
+        where   {:file-id (:id file) :id (:id restore)}
+        pin     (assoc restore ::th/type :update-file-snapshot :label "Pinned version")
+        result  (th/run-task! :offload-file-data {:file-id (:id file)})
+        row     (th/db-get :file-data where)
+        storage (::sto/storage th/*system*)
+        object  (sto/get-object storage (:storage-object-id row))
+        before  (snapshot-retention-state where)]
+    (t/is (pos? (:offloaded result)))
+    (t/is (= "storage" (:backend row)))
+    (io/delete-file (sto/get-object-path storage object))
+    (t/is (th/ex-of-code? (:error (th/command! pin)) :filesystem-object-does-not-exists))
+    (t/is (= before (snapshot-retention-state where)))))
+
+(t/deftest pin-keeps-a-legacy-snapshot-readable
+  (let [{:keys [where pin]} (create-system-restore-fixture)
+        data (:data (fdata/realize th/*system*
+                                   (fsnap/get-snapshot th/*system* (:file-id where) (:id where))))]
+    (th/db-update! :file-change {:data (blob/encode data)} where)
+    (th/db-force-delete :file-data where)
+    (t/is (true? (:result (th/command! pin))))
+    (t/is (= "Pinned version" (get-in (snapshot-retention-state where) [:history :label])))
+    (t/is (= data (:data (fsnap/get-snapshot th/*system* (:file-id where) (:id where)))))))
 
 (t/deftest snapshot-preview-applies-pending-migrations
   ;; A snapshot taken while a migration was pending stores the old

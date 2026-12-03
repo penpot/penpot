@@ -299,13 +299,9 @@
 (defn load-pointer
   "Load the content of a fragment row.
 
-  Reads rows that a previous `file-gc` pass marked as deleted on purpose:
-  the mark is a hypothesis about liveness that maintenance operations
-  refute (a delete, an `absorb-library` or a snapshot restore may still
-  need a pointer that is marked but not purged yet; only `objects-gc`
-  removes the row). The public contract is the opposite one: the
-  `get-file-fragment` RPC serves unmarked rows only, by design. Do not
-  align the two."
+  Internal maintenance can read marked rows until `objects-gc` purges them.
+  The public `get-file-fragment` RPC only serves unmarked rows. Snapshot
+  restore also requires unmarked rows before publishing their pointers."
   [cfg file-id id]
   ;; Keep the include-marked behavior explicit: `db/get*` only filters
   ;; rows by `deleted_at` when that column is selected, and a fragment a
@@ -404,16 +400,71 @@
   [cfg {:keys [data] :as file}]
   (assoc file :data (with-pointers cfg (process-pointers data deref))))
 
+(defn- used-pointers
+  [data]
+  (filter pmap/pointer-map? (concat (vals data) (vals (:pages-index data)))))
+
 (defn get-used-pointer-ids
   "Given a file data map, return all pointer ids used in the data.
   This is a plain readout with no liveness meaning of its own: file-gc
   unions it over the main file and every unpurged snapshot (see
   `app.tasks.file-gc/clean-fragments!` for the actual liveness rule)."
-  [fdata]
-  (->> (concat (vals fdata)
-               (vals (:pages-index fdata)))
-       (into #{} (comp (filter pmap/pointer-map?)
-                       (map pmap/get-id)))))
+  [data]
+  (into #{} (map pmap/get-id) (used-pointers data)))
+
+(def ^:private sql:lock-fragments
+  "SELECT id FROM file_data
+    WHERE file_id = ? AND id = ANY(?::uuid[])
+    ORDER BY id FOR SHARE")
+
+(def ^:private sql:get-restore-fragments
+  "SELECT id, file_id, backend, storage_object_id, data
+     FROM file_data
+    WHERE file_id = ? AND id = ANY(?::uuid[])
+      AND type = 'fragment' AND deleted_at IS NULL")
+
+(defn- validate-restore-fragment
+  [cfg file-id id row]
+  (when-not row
+    (ex/raise :type :internal
+              :code :fragment-not-found
+              :hint "snapshot fragment is missing or marked for deletion"
+              :file-id file-id
+              :fragment-id id))
+  (let [data (->> row
+                  (resolve-file-data cfg)
+                  (decode-file-data cfg)
+                  :data)]
+    (when-not (map? data)
+      (ex/raise :type :internal
+                :code :invalid-fragment-payload
+                :hint "snapshot fragment has no readable map"
+                :file-id file-id
+                :fragment-id id))))
+
+(defn validate-restore-fragments
+  "Check that the snapshot pointers can be published without replacing them.
+  The caller holds the file lock in the restore transaction."
+  [{:keys [::db/conn] :as cfg} file-id data]
+  (let [pointers (used-pointers data)]
+    (doseq [pointer pointers
+            :let [owner (:file-id (meta pointer))]]
+      (when (not= file-id owner)
+        (ex/raise :type :internal
+                  :code (if (nil? owner) :pointer-without-file-id :foreign-snapshot-fragment)
+                  :hint "snapshot pointer does not belong to its file"
+                  :file-id file-id
+                  :fragment-id (pmap/get-id pointer))))
+    (let [ids (into (sorted-set) (map pmap/get-id) pointers)]
+      (doseq [batch (partition-all 64 ids)]
+        (let [batch-id-array (db/create-array conn "uuid" batch)
+              locked         (into #{} (map :id)
+                                   (db/exec! conn [sql:lock-fragments file-id batch-id-array]))
+              rows           (into {} (map (juxt :id identity))
+                                   (db/exec! conn [sql:get-restore-fragments file-id batch-id-array]))]
+          (doseq [id batch]
+            (validate-restore-fragment cfg file-id id (when (contains? locked id)
+                                                        (get rows id)))))))))
 
 (defn enable-pointer-map
   "Enable the fdata/pointer-map feature on the file.

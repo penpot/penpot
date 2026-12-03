@@ -910,9 +910,9 @@
         (t/is (some? (get ids page-1)))
         (t/is (some? (get ids page-3)))))))
 
-(t/deftest restore-does-not-load-shared-pages
-  ;; Restoring a snapshot reuses the shared fragments; encoding the
-  ;; restored file must not load the pages it does not change.
+(t/deftest restore-validates-shared-pages-without-rewriting-them
+  ;; A system snapshot has its own expiry. Verify its page bytes in storage
+  ;; without dereferencing or replacing the pointers during encoding.
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
@@ -927,26 +927,37 @@
                   :changes [{:type :add-page :name "b" :id page-2}
                             (first (add-rect-change page-2 (uuid/random)))])
 
-    (let [f1        (bfc/get-file th/*system* file-id)
-          snap      (fsnap/create! th/*system* f1 {:profile-id (:id profile)})
-          page-2-id (get (page-pointer-ids file-id) page-2)]
+    (let [f1       (bfc/get-file th/*system* file-id)
+          snap     (fsnap/create! th/*system* f1 {:profile-id (:id profile)})
+          page-ids (page-pointer-ids file-id)]
 
       (update-file! :profile-id (:id profile)
                     :file-id file-id
                     :revn 1
                     :changes (add-rect-change page-1 (uuid/random)))
 
-      (let [loads (atom 0)
-            load  fdata/load-pointer]
-        (with-redefs [fdata/load-pointer
+      (let [offloaded (th/run-task! :offload-file-data {:file-id file-id})
+            reads     (atom #{})
+            loads     (atom 0)
+            load      fdata/load-pointer
+            resolve   fdata/resolve-file-data]
+        (t/is (pos? (:offloaded offloaded)))
+        (t/is (every? #(= "storage" (:backend %)) (fragment-rows file-id)))
+        (t/is (ct/is-before? (ct/now) (:deleted-at snap)))
+        (with-redefs [fdata/resolve-file-data
+                      (fn [cfg row]
+                        (swap! reads conj (:id row))
+                        (resolve cfg row))
+                      fdata/load-pointer
                       (fn [cfg file-id id]
                         (swap! loads inc)
                         (load cfg file-id id))]
           (db/tx-run! th/*system*
                       (fn [cfg] (fsnap/restore! cfg file-id (:id snap)))))
 
+        (t/is (every? @reads (vals page-ids)))
         (t/is (zero? @loads))
-        (t/is (= page-2-id (get (page-pointer-ids file-id) page-2)))))))
+        (t/is (= page-ids (page-pointer-ids file-id)))))))
 
 (t/deftest migration-keeps-unchanged-page-fragments
   ;; Applying a pending migration on read keeps the fragment ids of the
