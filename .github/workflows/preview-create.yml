@@ -246,7 +246,7 @@ jobs:
           MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK }}
           MATTERMOST_CHANNEL: bot-deploy-temp
           TEXT: |
-            👀 *[PENPOT] Preview environment ${{ needs.publish.outputs.action }}: `${{ needs.resolve.outputs.name }}`*
+            🚀 👀 *[PENPOT] Preview environment ${{ needs.publish.outputs.action }}: `${{ needs.resolve.outputs.name }}`*
             🔗 ${{ needs.resolve.outputs.url }}
             📄 Branch: `${{ inputs.gh_ref }}`
                Commit: ${{ needs.publish.outputs.commit && format('https://github.com/{0}/commit/{1}', github.repository, needs.publish.outputs.commit) || 'unknown' }}
