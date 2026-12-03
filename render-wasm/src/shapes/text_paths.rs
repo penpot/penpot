@@ -54,7 +54,21 @@ impl TextPaths {
             offset_y += paragraph.height();
         }
 
-        paths
+        match (self.0.warp(), paragraphs.first()) {
+            (Some(warp), Some(first)) => {
+                let baseline = first
+                    .get_line_metrics()
+                    .first()
+                    .map(|line| line.baseline as f32)
+                    .unwrap_or_else(|| first.alphabetic_baseline());
+                let anchor = Point::new(self.bounds.x(), top + baseline);
+                paths
+                    .iter()
+                    .map(|path| warp.warp_path(&path.with_offset((-anchor.x, -anchor.y))))
+                    .collect()
+            }
+            _ => paths,
+        }
     }
 
     fn collect_paragraph_paths(
@@ -203,5 +217,51 @@ mod tests {
         assert!(paths_of(ListStyleType::None)
             .iter()
             .all(|path| path.bounds().left() >= 0.0));
+    }
+
+    #[test]
+    fn text_on_a_vertical_curve_converts_to_vertical_outlines() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let mut content =
+            TextContent::new(Rect::from_xywh(0.0, 0.0, 200.0, 100.0), GrowType::Fixed);
+        let span = TextSpan::new(
+            "hello world".to_string(),
+            FontFamily::new(Uuid::nil(), 400, FontStyle::Normal),
+            14.0,
+            1.2,
+            0.0,
+            None,
+            None,
+            TextDirection::LTR,
+            400,
+            Uuid::nil(),
+            vec![],
+        );
+        content.add_paragraph(Paragraph::new(
+            TextAlign::Left,
+            TextDirection::LTR,
+            None,
+            None,
+            1.2,
+            0.0,
+            vec![span],
+        ));
+        content.set_warp(Some(crate::shapes::TextWarp::new_path(
+            crate::shapes::Path::new(vec![
+                crate::shapes::Segment::MoveTo((50.0, 0.0)),
+                crate::shapes::Segment::LineTo((50.0, 300.0)),
+            ]),
+            0.0,
+            false,
+        )));
+
+        let paths = TextPaths::new(content).get_paths(VerticalAlign::Top);
+        let mut bounds = Rect::new_empty();
+        for path in &paths {
+            bounds.join(path.bounds());
+        }
+        assert!(!paths.is_empty());
+        assert!(bounds.height() > bounds.width() * 2.0, "{bounds:?}");
     }
 }

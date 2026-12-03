@@ -1420,6 +1420,9 @@ impl TextContent {
     }
 
     pub fn get_width(&self, width: f32) -> f32 {
+        if let Some(layout_width) = self.warp.as_ref().and_then(TextWarp::layout_width) {
+            return layout_width;
+        }
         if self.grow_type() == GrowType::AutoWidth {
             self.auto_width_line_width(self.size.width, width)
         } else {
