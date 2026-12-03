@@ -25,6 +25,7 @@
    [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
+   [app.common.files.tokens :as cfo]
    [app.common.logic.libraries :as cll]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
@@ -2181,6 +2182,165 @@
                  0)))
     entry))
 
+;; --- Cycles a merge closes ---
+;;
+;; The editor refuses a token alias or a component nesting that closes a
+;; cycle, one edit at a time. Two sides can each make one valid edit whose
+;; union closes one, so the comparison checks the candidate the clean
+;; changes build and reports each entity the merge writes into a cycle as
+;; an `:unsupported` entry naming the entities that close it with it:
+;; `compute-changes` then refuses the integration. A cycle either side
+;; already reached from that entity is not the merge's doing and is left
+;; alone.
+
+(defn- merged-index
+  "The id->value index the clean changes build: `ours`' additions,
+  modifications and deletions applied to `theirs`, which keeps its own
+  value wherever it changed the entity too."
+  [base theirs ours]
+  (reduce (fn [acc id]
+            (let [in-b? (contains? base id)
+                  in-o? (contains? ours id)
+                  b     (get base id)]
+              (cond
+                (and in-b? in-o? (= b (get ours id))) acc
+                ;; `theirs` changed it as well: its value stays
+                (not= [in-b? b] [(contains? theirs id) (get theirs id)]) acc
+                in-o? (assoc acc id (get ours id))
+                :else (dissoc acc id))))
+          (or theirs {})
+          (into (set (keys base)) (keys ours))))
+
+(defn- lib-sets
+  "`[set-id token-id->token]` per set of `lib`, in set order."
+  [lib]
+  (mapv (fn [sid] [sid (lib-tokens-by-id lib sid)]) (lib-set-order lib)))
+
+(defn- tokens-by-name
+  "name -> token over `sets` (`lib-sets`), each token carrying its
+  `::set-id`. A later set wins a name, as `ctob/get-all-tokens-map`
+  resolves it."
+  [sets]
+  (into {}
+        (for [[sid tokens] sets
+              token        (vals tokens)]
+          [(:name token) (assoc token ::set-id sid)])))
+
+(defn- token-cycles
+  "One `:token-cycle` entry per token the merge writes from which the
+  candidate library reaches an alias cycle that neither side reaches
+  from it: the check the token editor runs on every token it writes
+  (`cfo/token-circular-reference?`). The entry names the token and the
+  one that closes the cycle."
+  [base theirs ours]
+  (let [bl         (:tokens-lib base)
+        tl         (:tokens-lib theirs)
+        ol         (:tokens-lib ours)
+        their-sets (lib-sets tl)
+        their-ids  (lib-set-ids tl)
+        merged     (mapv (fn [sid]
+                           [sid (merged-index (lib-tokens-by-id bl sid)
+                                              (lib-tokens-by-id tl sid)
+                                              (lib-tokens-by-id ol sid))])
+                         (into (lib-set-order tl) (remove their-ids) (lib-set-order ol)))
+        candidate  (tokens-by-name merged)
+        their-tks  (tokens-by-name their-sets)
+        our-tks    (tokens-by-name (lib-sets ol))
+        their-idx  (into {} their-sets)
+        named      (fn [token] {:id (:id token) :set-id (::set-id token) :name (:name token)})]
+    (->> (for [[sid tokens] merged
+               [id token]   tokens
+               :when (not= token (get-in their-idx [sid id]))
+               :let  [tname  (:name token)
+                      closer (cfo/token-circular-reference? candidate tname)]
+               :when (and (some? closer)
+                          (nil? (cfo/token-circular-reference? their-tks tname))
+                          (nil? (cfo/token-circular-reference? our-tks tname)))]
+           {:kind   :token-cycle
+            :status :unsupported
+            :id     id
+            :set-id sid
+            :label  (str/join ", " [tname closer])
+            :tokens [(named (assoc token ::set-id sid)) (named (get candidate closer))]})
+         (sort-by :label)
+         (vec))))
+
+(defn- main-nests
+  "The copies the main of component `id` holds in `data`, as
+  `[shape-id component-id]` pairs: every shape under its main instance
+  that is an instance itself."
+  [data id]
+  (let [{:keys [main-instance-id main-instance-page deleted]} (get-in data [:components id])
+        objects (get-in data [:pages-index main-instance-page :objects])]
+    (if (or deleted (not (contains? objects main-instance-id)))
+      #{}
+      (into #{}
+            (keep (fn [sid]
+                    (when-let [cid (get-in objects [sid :component-id])]
+                      [sid cid])))
+            (rest (subtree-ids objects main-instance-id))))))
+
+(defn- reachable
+  "The nodes `succ` leads to from `start`; `start` is among them only
+  when a path leads back to it."
+  [succ start]
+  (loop [pending (vec (succ start)) seen #{}]
+    (if-let [n (peek pending)]
+      (if (contains? seen n)
+        (recur (pop pending) seen)
+        (recur (into (pop pending) (succ n)) (conj seen n)))
+      seen)))
+
+(defn- component-cycles
+  "One `:component-cycle` entry per component whose main the merge writes
+  and which the candidate nests inside itself through the copies the
+  mains hold, when neither side does. The entry names every component on
+  that cycle, the written one first.
+
+  The editor's guard (`cfh/components-nesting-loop?`) compares one moved
+  subtree with the parents it lands under, which works because the
+  copies it moves already hold their nested copies. A copy one side made
+  holds none of the nesting the other side added to its component, so
+  the candidate is checked on the nesting relation between components
+  instead. Its edges are the copies each main holds, merged three ways.
+  `only-pages` bounds the mains `ours` can change, as in `compute-merge`."
+  [base theirs ours only-pages]
+  (let [nests     (fn [data] (memoize #(main-nests data %)))
+        b         (nests base)
+        t         (nests theirs)
+        o         (nests ours)
+        succ      (fn [f] (memoize #(into #{} (map second) (f %))))
+        merged    (succ (fn [id]
+                          (let [bn (b id) tn (t id) on (o id)]
+                            (set/union (set/intersection tn on)
+                                       (set/difference tn bn)
+                                       (set/difference on bn)))))
+        theirs'   (succ t)
+        ours'     (succ o)
+        on-cycle? (fn [f id] (contains? (reachable f id) id))
+        named     (fn [id] {:id id :name (some #(get-in % [:components id :name]) [ours theirs base])})]
+    (->> (keys (:components ours))
+         (filter (fn [id]
+                   (and (or (nil? only-pages)
+                            (contains? only-pages (get-in ours [:components id :main-instance-page])))
+                        (not= (b id) (o id))
+                        (on-cycle? merged id)
+                        (not (on-cycle? theirs' id))
+                        (not (on-cycle? ours' id)))))
+         (map (fn [id]
+                (let [others     (->> (disj (reachable merged id) id)
+                                      (filter #(contains? (reachable merged %) id))
+                                      (map named)
+                                      (sort-by :name))
+                      components (into [(named id)] others)]
+                  {:kind       :component-cycle
+                   :status     :unsupported
+                   :id         id
+                   :label      (str/join ", " (map :name components))
+                   :components components})))
+         (sort-by :label)
+         (vec))))
+
 (defn- compute-merge*
   "The comparison itself. Both arities of `compute-merge` land here rather
   than one delegating to the other through the var, so that a test which
@@ -2222,7 +2382,10 @@
         ;; those roles `:source`/`:branch`; the summary names the DOCUMENTS,
         ;; so `:source->branch` (theirs=branch, ours=source) is renamed here
         ;; (see `doc-sides`)
-        changes   (if update? (mapv doc-sides changes) changes)
+        changes   (-> (if update? (mapv doc-sides changes) changes)
+                      ;; the cycles the candidate closes, named after no side
+                      (into (token-cycles base theirs ours))
+                      (into (component-cycles base theirs ours only-pages)))
         conflicts (if update? (mapv doc-sides conflicts) conflicts)
         ;; every entry carries its `change-key` and, where it has one, its
         ;; owning component: the compare panel selects and groups by them
@@ -2370,8 +2533,10 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; Kinds `compute-changes` can translate into change ops: every kind
-;; `compute-merge` reports except the residual page attrs (`:page-attrs`),
-;; which make the merge refuse rather than silently drop changes.
+;; `compute-merge` reports except the residual page attrs (`:page-attrs`)
+;; and the cycles a merge closes (`:token-cycle`, `:component-cycle`),
+;; which make the merge refuse rather than silently drop changes or write
+;; the cycle.
 (def ^:private mergeable-kinds
   #{:color :typography :media :shape :token :token-set :token-set-rename :token-set-order
     :token-theme :token-active-themes :token-active-sets
@@ -3014,8 +3179,9 @@
 
   Returns `{:changes [..] :unsupported #{kinds..}}`. When `:unsupported`
   is non-empty the caller must refuse the merge: `:page-attrs` (the
-  residual page attrs no pass handles) is untranslatable, and the shape
-  pass reports its `:refuse` policy refusals there too.
+  residual page attrs no pass handles) is untranslatable, the shape
+  pass reports its `:refuse` policy refusals there too, and so does
+  `compute-merge` for a cycle the merge would close.
 
   The 5-arity accepts the `compute-merge` summary the caller usually
   already computed (for the conflict gate), so the full three-way diff is
@@ -3053,6 +3219,8 @@
   ([base source branch resolutions merge-summary excluded]
    (let [merge-summary (or merge-summary (compute-merge base source branch :branch->source))
          resolutions   (or resolutions {})
+         page-res      (page-resolutions resolutions
+                                         (into #{} (mapcat (comp keys :pages-index)) [base source branch]))
          ;; a `:settled` entry applies nothing, so excluding it excludes
          ;; nothing: its key names a copy the rule decides whatever the
          ;; selection says
