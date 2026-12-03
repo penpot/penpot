@@ -14,10 +14,6 @@ on:
         description: 'Environment name, or the branch it was deployed from'
         type: string
         required: true
-      confirm:
-        description: 'Shared environments only: repeat the name to confirm'
-        type: string
-        required: false
 
 concurrency:
   group: preview-destroy-${{ inputs.environment }}
@@ -40,7 +36,6 @@ jobs:
       - id: remove
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          CONFIRM: ${{ inputs.confirm }}
           ACTOR: ${{ github.actor }}
           STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
           STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
@@ -74,15 +69,6 @@ jobs:
           # Published before the checks below, so a failure can say what the
           # request resolved to rather than only what was typed.
           echo "name=$name" >> "$GITHUB_OUTPUT"
-
-          # The shared environments are one dispatch away from disappearing
-          # under the people using them.
-          for r in $(.github/scripts/preview-env-name.sh --reserved); do
-            if [ "$name" = "$r" ] && [ "$CONFIRM" != "$name" ]; then
-              echo "::error::'${name}' is shared; repeat its name in 'confirm' to destroy it"
-              exit 1
-            fi
-          done
 
           cd state
           target="cluster/previews/${name}"

@@ -6,17 +6,12 @@
 # instead of leaving a second one behind.
 set -euo pipefail
 
-ref="${1:?usage: preview-env-name.sh <ref> | --reserved}"
+ref="${1:?usage: preview-env-name.sh <ref>}"
 
-# Each of these already answers on the preview domain, and qa is a shared
-# environment people are working in. Destroying reads the list back out of
-# here so the two cannot drift apart.
-reserved="registry argocd qa"
-
-if [ "$ref" = "--reserved" ]; then
-  printf '%s\n' "$reserved"
-  exit 0
-fi
+# Hostnames that already answer on the preview domain and are not
+# environments. An HTTPRoute published under one of these would take over
+# the registry or Argo CD itself, so nothing may be created there.
+reserved="registry argocd"
 
 # What binds is the namespace, preview-<name>, capped at 63 characters, and
 # the instance label that carries the same string.
@@ -44,7 +39,7 @@ fi
 
 for r in $reserved; do
   if [ "$name" = "$r" ]; then
-    echo "::error::'$name' is reserved; deploy this branch under another name" >&2
+    echo "::error::'$name' already answers on the preview domain; pick another name" >&2
     exit 1
   fi
 done
