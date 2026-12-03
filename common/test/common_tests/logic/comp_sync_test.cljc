@@ -1466,6 +1466,36 @@
     (t/is (mth/close? (:height copy-child) (:height copy-child')))
     (t/is (geometry-consistent? copy-child'))))
 
+(t/deftest test-sync-position-of-overridden-text-resets-position-data
+  ;; The copy's position-data belongs to its overridden content, so the
+  ;; sync cannot move it. It must be reset to be measured again, or the
+  ;; glyphs stay at the old place while the box moves.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        page         (thf/current-page file)
+        copy-child   (ths/get-shape file :copy-child)
+        file         (thf/apply-changes
+                      file
+                      (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                  #{(thi/id :copy-child)}
+                                                  #(assoc % :position-data
+                                                          [{:x (:x copy-child) :y (:y copy-child)
+                                                            :width (:width copy-child) :height (:height copy-child)
+                                                            :text "Override"
+                                                            :fills [{:fill-color "#000000" :fill-opacity 1}]}])
+                                                  (:objects page)
+                                                  {:ignore-touched true}))
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-child] (gpt/point 10 0))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+        copy-child'  (ths/get-shape file' :copy-child)]
+
+    ;; ==== Check
+    (t/is (mth/close? (+ (:x copy-child) 10) (:x copy-child')))
+    (t/is (nil? (:position-data copy-child')))
+    (t/is (empty? (:redo-changes (sync-file-changes file'))))))
+
 (t/deftest test-sync-width-of-overridden-auto-height-text
   ;; An :auto-height text takes its width from the box, not from the
   ;; content, so the main's width still syncs; only the height is its own.

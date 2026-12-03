@@ -2031,6 +2031,20 @@
     [(conj roperations roperation)
      (conj uoperations uoperation)]))
 
+(defn- reset-stale-position-data
+  "`roperations` and `uoperations`, plus a reset of the text's
+  :position-data when they change its geometry but not its
+  position-data. That happens when the copy overrides its content, which
+  holds the position-data. The reset makes the renderer measure it again
+  at the new place."
+  [roperations uoperations dest-shape]
+  (if (and (cfh/text-shape? dest-shape)
+           (some? (:position-data dest-shape))
+           (some #(= :geometry-group (ctk/resolve-sync-group :text (:attr %))) roperations)
+           (not-any? #(= :position-data (:attr %)) roperations))
+    (add-update-attr-operations :position-data dest-shape roperations uoperations nil)
+    [roperations uoperations]))
+
 (defn- check-detached-main
   [changes dest-shape origin-shape]
   ;; Only for direct updates (from main to copy). Check if the main shape
@@ -2116,15 +2130,17 @@
       (let [attr (first attrs)]
 
         (if (nil? attr)
-          (cond-> changes
-            (seq roperations)
-            (add-update-attr-changes dest-shape container roperations uoperations)
-            :always
-            (check-detached-main dest-shape origin-shape)
-            :always
-            (check-swapped-main dest-shape origin-shape)
-            :always
-            (generate-update-tokens container dest-shape origin-shape touched omit-touched? nil))
+          (let [[roperations uoperations]
+                (reset-stale-position-data roperations uoperations dest-shape)]
+            (cond-> changes
+              (seq roperations)
+              (add-update-attr-changes dest-shape container roperations uoperations)
+              :always
+              (check-detached-main dest-shape origin-shape)
+              :always
+              (check-swapped-main dest-shape origin-shape)
+              :always
+              (generate-update-tokens container dest-shape origin-shape touched omit-touched? nil)))
 
           (let [sync-group
                 (or (ctk/resolve-sync-group (:type origin-shape) attr)
