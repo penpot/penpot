@@ -185,3 +185,23 @@
     (t/is (= nil (sm/expr-eval "(10" 100)))
     (t/is (= nil (sm/expr-eval "10€" 100)))
     (t/is (= nil (sm/expr-eval "🙂" 100)))))
+
+(t/deftest test-full-width-input
+  (t/testing "Full-width digits and signs read as ASCII"
+    (t/is (= 48 (sm/expr-eval "４８" 0)))
+    (t/is (= 12 (sm/expr-eval "１０＋２" 0)))
+    (t/is (= 50 (sm/expr-eval "５０％" 100)))
+    (t/is (= 1.5 (sm/expr-eval "１．５" 0))))
+
+  (t/testing "The marks of a Japanese input method read as their ASCII forms"
+    (t/is (= 1.5 (sm/expr-eval "１。５" 0)))
+    (t/is (= -3 (sm/expr-eval "ー３" 0)))
+    (t/is (= -3 (sm/expr-eval "−３" 0)))
+    (t/is (= 3 (sm/expr-eval "１　＋　２" 0))))
+
+  (t/testing "A trailing decimal point is ignored"
+    (t/is (= 1 (sm/expr-eval "１。" 0)))
+    (t/is (= 10 (sm/expr-eval "10." 0))))
+
+  (t/testing "Other full-width text is still not a number"
+    (t/is (= nil (sm/expr-eval "四十八" 0)))))

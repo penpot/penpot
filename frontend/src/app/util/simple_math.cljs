@@ -88,10 +88,34 @@
       (ex/raise :type :validation
                 :hint (str "Unknown token" token args)))))
 
+(defn- half-width-char
+  "ASCII form of `c` when a Japanese or Chinese input method types it as a
+  full-width character: digits, signs, the ideographic space, 。 for the
+  decimal point and ー or − for minus."
+  [c]
+  (let [code (.charCodeAt c 0)]
+    (cond
+      (<= 0xFF01 code 0xFF5E) (js/String.fromCharCode (- code 0xFEE0))
+      (= 0x3000 code)         " "
+      (= "。" c)              "."
+      (or (= "ー" c) (= "−" c)) "-"
+      :else                   c)))
+
+(defn half-width
+  "`text` with the full-width characters of a CJK input method in ASCII, so
+  a number typed in full width reads as one."
+  [text]
+  (str/replace text #"[\uFF01-\uFF5E\u3000。ー−]" half-width-char))
+
 (defn expr-eval
+  "Value of the expression `expr`, relative to `init-value` when it starts
+  with an operator; nil when it is not a valid expression. Full-width
+  characters count as their ASCII forms, and a trailing decimal point is
+  ignored."
   [expr init-value]
   (s/assert string? expr)
-  (let [result     (parser expr)
+  (let [expr       (-> expr half-width (str/strip-suffix "."))
+        result     (parser expr)
         init-value (or init-value 0)]
     (s/assert number? init-value)
     (if-not (insta/failure? result)

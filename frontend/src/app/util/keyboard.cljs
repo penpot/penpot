@@ -73,6 +73,15 @@
     (meta? event)
     (ctrl? event)))
 
+(defn ^boolean composing?
+  "True while an input method composes text: its keys, Enter included,
+  belong to the composition. Takes a native or a React event."
+  [^js event]
+  (let [native (or (.-nativeEvent event) event)]
+    (or (true? (.-isComposing native))
+        ;; Some browsers flag a key of the composition only by this code.
+        (= 229 (.-keyCode native)))))
+
 (def esc? (is-key? "Escape"))
 (def enter? (is-key? "Enter"))
 (def space? (is-key? " "))
