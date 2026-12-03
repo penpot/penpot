@@ -450,7 +450,8 @@
   [:map {:title "TextPath"}
    [:content path/schema:content]
    [:start-offset {:optional true} [::sm/number {:min 0 :max 1}]]
-   [:flip {:optional true} :boolean]])
+   [:flip {:optional true} :boolean]
+   [:mode {:optional true} [:enum :follow :envelope]]])
 
 (def ^:private schema:text-attrs
   [:map {:title "TextAttrs"}

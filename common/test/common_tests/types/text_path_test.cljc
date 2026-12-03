@@ -146,3 +146,7 @@
 (t/deftest fit-box-without-text-bounds-is-the-curve-box
   (t/is (close-rects? (path/calc-selrect arc-content)
                       (:selrect (ctxp/fit-box (text-on-arc) nil)))))
+
+(t/deftest schema-accepts-envelope-mode
+  (t/is (valid-attrs? (assoc-in (text-on-arc) [:text-path :mode] :envelope)))
+  (t/is (not (valid-attrs? (assoc-in (text-on-arc) [:text-path :mode] :bulge)))))

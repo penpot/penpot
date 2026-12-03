@@ -222,12 +222,14 @@
 
 (defn set-shape-text-path
   "Lay the current text shape on `text-path`, whose `:content` is in the
-  text's unrotated selrect space. `nil` lays it flat again."
+  text's unrotated selrect space, or stretch it between the curve's edges
+  in `:envelope` mode. `nil` lays it flat again."
   [text-path]
   (if (some? text-path)
     (do
       (upload-path-buffer (:content text-path))
       (h/call wasm/internal-module "_set_shape_text_path"
               (or (:start-offset text-path) 0)
-              (boolean (:flip text-path))))
+              (boolean (:flip text-path))
+              (= :envelope (:mode text-path))))
     (h/call wasm/internal-module "_clear_shape_text_path")))

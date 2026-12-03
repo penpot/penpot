@@ -3,8 +3,12 @@
 //! Each glyph run is drawn as one RSXform text blob with the paint of its
 //! style run, so fills, strokes, masks and exports all follow the warp. A
 //! paint with a shader is drawn glyph by glyph through a matrix instead, so
-//! gradients and images bend with the glyphs.
+//! gradients and images bend with the glyphs. An envelope bends glyph
+//! shapes, so its glyphs are drawn as bent outlines, or flat through one
+//! matrix when it is a perspective.
 //! Decorations and list markers are bent as outlines.
+
+use std::borrow::Cow;
 
 use skia_safe::{self as skia, textlayout::Paragraph, Canvas, Paint, TextBlobBuilder};
 
@@ -24,10 +28,34 @@ pub fn warp_anchor(paragraphs: &[ParagraphLayout]) -> Option<Point> {
     Some(Point::new(first.x, first.y + baseline))
 }
 
+/// Box of the flat text block, in flat coordinates around `anchor`.
+pub fn warp_flat_box(paragraphs: &[ParagraphLayout], anchor: Point) -> Option<skia::Rect> {
+    let first = paragraphs.first()?;
+    let last = paragraphs.last()?;
+    let bottom = last.y + last.paragraph.height();
+    Some(skia::Rect::from_xywh(
+        first.x - anchor.x,
+        first.y - anchor.y,
+        first.paragraph.max_width(),
+        bottom - first.y,
+    ))
+}
+
+/// `warp` framed for the laid-out `paragraphs`, with their anchor.
+pub fn framed_warp<'a>(
+    paragraphs: &[ParagraphLayout],
+    warp: &'a TextWarp,
+) -> Option<(Cow<'a, TextWarp>, Point)> {
+    let anchor = warp_anchor(paragraphs)?;
+    let flat_box = warp_flat_box(paragraphs, anchor)?;
+    Some((warp.framed(flat_box), anchor))
+}
+
 pub fn paint_warped_layout(canvas: &Canvas, paragraphs: &mut [ParagraphLayout], warp: &TextWarp) {
-    let Some(anchor) = warp_anchor(paragraphs) else {
+    let Some((warp, anchor)) = framed_warp(paragraphs, warp) else {
         return;
     };
+    let warp = warp.as_ref();
 
     for para in paragraphs.iter_mut() {
         let origin = Point::new(para.x, para.y);
@@ -102,6 +130,25 @@ fn paint_warped_paragraph(
         font.get_widths(glyphs, &mut advances);
 
         let run_origin = origin + info.origin();
+
+        if let Some(matrix) = warp.projective() {
+            let flat: Vec<Point> = info
+                .positions()
+                .iter()
+                .map(|position| run_origin + *position)
+                .collect();
+            draw_run_in_perspective(canvas, font, glyphs, &flat, &matrix, anchor, paint);
+            return;
+        }
+
+        if warp.bends_glyphs() {
+            for (glyph, position) in glyphs.iter().zip(info.positions()) {
+                let flat = run_origin + *position - anchor;
+                draw_bent_glyph(canvas, font, *glyph, flat, warp, paint);
+            }
+            return;
+        }
+
         let placed: Vec<PlacedGlyph> = glyphs
             .iter()
             .zip(info.positions())
@@ -190,6 +237,53 @@ fn draw_glyphs_one_by_one(
         canvas.draw_text_blob(&blob, (0.0, 0.0), paint);
         canvas.restore();
     }
+}
+
+/// Draws a run flat through a perspective `matrix` (from flat coordinates
+/// around `anchor`), so fills, images and gradients follow it.
+fn draw_run_in_perspective(
+    canvas: &Canvas,
+    font: &skia::Font,
+    glyphs: &[skia::GlyphId],
+    positions: &[Point],
+    matrix: &skia::Matrix,
+    anchor: Point,
+    paint: &Paint,
+) {
+    let mut builder = TextBlobBuilder::new();
+    let (run_glyphs, run_positions) = builder.alloc_run_pos(font, glyphs.len(), None);
+    run_glyphs.copy_from_slice(glyphs);
+    run_positions.copy_from_slice(positions);
+    let Some(blob) = builder.make() else {
+        return;
+    };
+    let mut to_canvas = *matrix;
+    to_canvas.pre_translate((-anchor.x, -anchor.y));
+    canvas.save();
+    canvas.concat(&to_canvas);
+    canvas.draw_text_blob(&blob, (0.0, 0.0), paint);
+    canvas.restore();
+}
+
+/// Draws the outline of `glyph`, whose origin is at `flat`, bent through
+/// the warp. Glyphs with no outline (color emoji) are skipped.
+fn draw_bent_glyph(
+    canvas: &Canvas,
+    font: &skia::Font,
+    glyph: skia::GlyphId,
+    flat: Point,
+    warp: &TextWarp,
+    paint: &Paint,
+) {
+    let Some(outline) = font.get_path(glyph) else {
+        return;
+    };
+    let mut paint = paint.clone();
+    paint.set_anti_alias(true);
+    canvas.draw_path(
+        &warp.warp_path(&outline.with_offset((flat.x, flat.y))),
+        &paint,
+    );
 }
 
 /// Bends `flat` (in layout coordinates) through the warp.
@@ -548,5 +642,42 @@ mod tests {
             red_and_blue_in(&mut surface, skia::IRect::from_ltrb(120, 150, 180, 220));
         assert!(top_red > top_blue, "top {top_red} {top_blue}");
         assert!(low_blue > low_red, "low {low_red} {low_blue}");
+    }
+
+    #[test]
+    fn text_fills_a_circle_envelope() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let circle = Path::from_skia_path_accurate(skia::Path::circle((150.0, 150.0), 100.0, None));
+        let selrect = Rect::from_xywh(20.0, 20.0, 200.0, 40.0);
+        let mut content = TextContent::new(selrect, GrowType::Fixed);
+        content.add_paragraph(black_text("hello world"));
+        let warp = TextWarp::new_envelope(circle).expect("envelope");
+        content.set_warp(Some(warp.clone()));
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(Type::Text(content.clone()));
+        shape.set_selrect(20.0, 20.0, 220.0, 60.0);
+        let mut builders = content.paragraph_builder_group_from_text(None);
+        let mut paragraphs =
+            calculate_text_layout_data(&shape, &content, &mut builders, true).paragraphs;
+
+        let mut surface = skia::surfaces::raster_n32_premul((SIZE, SIZE)).unwrap();
+        paint_warped_layout(surface.canvas(), &mut paragraphs, &warp);
+
+        // Flat, the text is one 24px line. Filling the circle, its glyphs
+        // reach well above and below that, and stay inside the circle.
+        assert!(ink_in(
+            &mut surface,
+            skia::IRect::from_ltrb(0, 40, SIZE, 120)
+        ));
+        assert!(ink_in(
+            &mut surface,
+            skia::IRect::from_ltrb(0, 180, SIZE, 260)
+        ));
+        assert!(!ink_in(&mut surface, skia::IRect::from_ltrb(0, 0, 50, 50)));
+        assert!(!ink_in(
+            &mut surface,
+            skia::IRect::from_ltrb(250, 250, SIZE, SIZE)
+        ));
     }
 }
