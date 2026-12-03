@@ -21,7 +21,7 @@ on:
         type: string
         required: false
       nitrate_ref:
-        description: 'Branch or ref to build admin-console from, defaults to gh_ref'
+        description: 'Branch to build admin-console from, defaults to develop'
         type: string
         required: false
       force:

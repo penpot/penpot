@@ -20,7 +20,7 @@ on:
         type: string
         required: true
       nitrate_ref:
-        description: 'Branch or ref to build admin-console from, defaults to gh_ref'
+        description: 'Branch to build admin-console from, defaults to develop'
         type: string
         required: false
       force:
@@ -134,7 +134,11 @@ jobs:
       DOCKER_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
       ORG_WORKFLOW_TOKEN: ${{ secrets.ORG_WORKFLOW_TOKEN }}
     with:
-      gh_ref: ${{ inputs.nitrate_ref || inputs.gh_ref }}
+      # develop, not the branch being previewed: a penpot branch rarely has a
+      # counterpart in admin-console, and asking for one that is not there
+      # fails the build. Naming it explicitly is for the rare change that
+      # spans both repositories.
+      gh_ref: ${{ inputs.nitrate_ref || 'develop' }}
       force: ${{ inputs.force }}
       preview: true
       platforms: 'linux/amd64'
