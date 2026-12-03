@@ -991,6 +991,12 @@ PENPOT_OBJECTS_STORAGE_S3_ENDPOINT: <endpoint-uri>
 These settings are equally useful if you have a Minio storage system.
 </p>
 
+#### Permanent storage cleanup
+
+`storage-gc-deleted` removes objects already marked for deletion in batches. If one or more deletions fail, Penpot keeps all the database records for that batch and continues with later batches. The next run retries the failed batch, including objects already removed. `penpot_storage_gc_deleted_objects_total` counts only deletions that commit.
+
+When upgrading from a version that does not handle partial storage deletions, pause `storage-gc-deleted` scheduling and do not start manual runs. Let active runs finish or stop the old workers that run them. Do not resume the job until all workers that can pick it up have been updated and no old manual run is still active.
+
 ### File Data Storage
 
 __Since version 2.11.0__
