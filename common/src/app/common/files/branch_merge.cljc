@@ -2471,6 +2471,13 @@
   are reported here with their own kinds. The file's tokens source is
   reported under kind `:tokens-source`, entity id `:tokens-source`.
 
+  A token alias or a component nesting that the clean changes close into
+  a cycle neither side holds is reported among `:changes` as an
+  `:unsupported` entry per entity the merge writes into it, kind
+  `:token-cycle` with `:tokens` or `:component-cycle` with `:components`
+  (`[{:id .. :name ..}]`, the written one first). `compute-changes`
+  refuses those kinds, so the user breaks the cycle on one side first.
+
   A shape the comparing side moved under a shape the other side holds
   inside the moved one's own subtree, because the other side moved a
   shape on that path, cannot take both moves: the result would hold it
