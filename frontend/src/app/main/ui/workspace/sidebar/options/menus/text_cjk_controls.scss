@@ -123,6 +123,14 @@
   color: var(--color-foreground-error);
 }
 
+.ruby-warning {
+  @include t.use-typography("body-small");
+
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-accent-warning);
+}
+
 // The reading options, two to a row.
 .ruby-presentation-grid {
   display: grid;

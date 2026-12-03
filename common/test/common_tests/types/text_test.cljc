@@ -678,3 +678,12 @@
 (t/deftest the-ruby-group-is-text-content-not-style
   (t/is (some #{:ruby-group} cjk/text-content-attrs))
   (t/is (= "" (:ruby-group cjk/span-attr-defaults))))
+
+(t/deftest han-readings-are-told-apart-from-kana
+  (t/is (true? (cjk/han-reading? "東京")) "kanji converted by the input method")
+  (t/is (true? (cjk/han-reading? "とう京")) "kana mixed with a kanji")
+  (t/is (true? (cjk/han-reading? "𠮷")) "a kanji beyond the basic plane")
+  (t/is (false? (cjk/han-reading? "とうきょう")))
+  (t/is (false? (cjk/han-reading? "トウキョウ")))
+  (t/is (false? (cjk/han-reading? "Tokyo")))
+  (t/is (false? (cjk/han-reading? nil))))

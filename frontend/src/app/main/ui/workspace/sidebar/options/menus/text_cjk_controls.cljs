@@ -447,7 +447,9 @@
 
 ;; The labels of a reading row: `:placeholder` names the reading format
 ;; (Furigana, Pinyin, Zhuyin) and also names the input; `:hidden`/`:shown`
-;; name the eye button; `:advanced` the button opening its options.
+;; name the eye button; `:advanced` the button opening its options. A
+;; `:validate` fn rejects a reading, with the `:invalid` message; a `:warn`
+;; fn only shows the `:warning` message under it.
 
 (mf/defc ruby-visibility-button*
   "Eye button hiding or showing the readings of `values`. Mixed values show
@@ -480,6 +482,7 @@
         dirty?     (deref dirty*)
 
         valid? (or (empty? value) (nil? (:validate labels)) ((:validate labels) value))
+        warn?  (and (seq value) (some? (:warn labels)) ((:warn labels) value))
 
         new-reading? (and ^boolean last-options (contains? #{nil ""} (:ruby values)) (seq value))
 
@@ -527,8 +530,12 @@
                          :data-testid "ruby-advanced-options-toggle"
                          :on-click    on-toggle-advanced
                          :icon        i/menu}])
-     (when-not valid?
-       [:p {:class (stl/css :ruby-invalid) :role "alert"} (:invalid labels)])]))
+     (cond
+       (not valid?)
+       [:p {:class (stl/css :ruby-invalid) :role "alert"} (:invalid labels)]
+
+       ^boolean warn?
+       [:p {:class (stl/css :ruby-warning) :role "status"} (:warning labels)])]))
 
 (defn- ruby-common-props
   [values on-change on-blur labels vertical]

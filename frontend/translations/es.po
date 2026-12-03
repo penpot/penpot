@@ -10418,6 +10418,10 @@ msgid "workspace.options.text-options.ruby-hidden"
 msgstr "Ocultar furigana"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_language_layout.cljs
+msgid "workspace.options.text-options.ruby-kana-hint"
+msgstr "Las lecturas suelen escribirse en kana"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_language_layout.cljs
 msgid "workspace.options.text-options.ruby-shown"
 msgstr "Mostrar furigana"
 
