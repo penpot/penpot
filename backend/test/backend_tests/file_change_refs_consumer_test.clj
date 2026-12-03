@@ -6,19 +6,26 @@
 
 (ns backend-tests.file-change-refs-consumer-test
   (:require
+   [app.binfile.common :as bfc]
+   [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.file-changes :as fchanges]
+   [app.features.file-snapshots :as fsnap]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.loggers.audit.consumers :as consumers]
    [app.loggers.audit.consumers.file-change :as consumer]
    [app.rpc :as-alias rpc]
+   [app.tasks.delete-object :as delete-object]
+   [app.tasks.reconcile-file-fragments-gc :as fragment-check]
    [backend-tests.helpers :as th]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import
+   java.sql.SQLException))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -40,6 +47,36 @@
   [name]
   (mapv (comp db/decode-json-pgobject :params)
         (th/db-exec! ["SELECT params FROM job WHERE name = ? ORDER BY created_at" name])))
+
+(defn- create-file
+  [i features]
+  (let [profile (th/create-profile* i)]
+    (assoc (th/create-file* i {:profile-id (:id profile)
+                               :project-id (:default-project-id profile)
+                               :features features})
+           :profile-id (:id profile))))
+
+(defn- submit-purge-event
+  ([file-ids] (submit-purge-event file-ids "worker" "objects-gc"))
+  ([file-ids source initiator]
+   (submit-audit th/*system* {:name "file-snapshots-purged"
+                              :type "command"
+                              :source source
+                              :context {:initiator initiator}
+                              :props {:file-ids file-ids}})))
+
+(defn- get-pending-check
+  [file-id]
+  (th/db-get :file-fragment-gc-pending {:file-id file-id}))
+
+(defn- get-file-change-cursor
+  []
+  (:seq (th/db-get :audit-log-consumer-cursor {:consumer consumers/file-change-refs})))
+
+(defn- get-sql-state
+  [result]
+  (when (instance? SQLException result)
+    (.getSQLState ^SQLException result)))
 
 (t/deftest all-rows-count-but-only-relevant-events-are-decoded
   (let [file-id  (uuid/next)
@@ -252,3 +289,197 @@
     (consumers/run-pass th/*system* consumer/consumer)
     (t/is (= [{:file-id (str file-id)}]
              (pending "index-file-change-refs-scheduler")))))
+
+(t/deftest pending-check-job-and-cursor-roll-back-together
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)
+            ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T12:00:00.000000600Z"))]
+    (let [{file-id :id} (create-file 1 cfeat/supported-features)
+          register fragment-check/register]
+      (consumers/ensure-cursor th/*system* consumers/file-change-refs)
+      (submit-purge-event [file-id])
+      (with-redefs [fragment-check/register (fn [& args]
+                                              (apply register args)
+                                              (throw (ex-info "abort pending check" {})))]
+        (t/is (thrown-with-msg? Exception #"abort pending check"
+                                (consumers/run-pass th/*system* consumer/consumer))))
+      (t/is (zero? (get-file-change-cursor)))
+      (t/is (nil? (get-pending-check file-id)))
+      (t/is (empty? (pending "file-fragments-gc")))
+
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (pos? (get-file-change-cursor)))
+      (t/is (some? (get-pending-check file-id)))
+      (t/is (= [{:file-id (str file-id)}] (pending "file-fragments-gc"))))))
+
+(t/deftest purge-events-require-both-the-worker-source-and-its-initiator
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+    (let [{file-id :id} (create-file 1 cfeat/supported-features)]
+      (submit-purge-event [file-id] "backend" "objects-gc")
+      (submit-purge-event [file-id] "worker" "app")
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (pos? (get-file-change-cursor)))
+      (t/is (nil? (get-pending-check file-id)))
+      (t/is (empty? (pending "file-fragments-gc")))
+      (submit-purge-event [file-id])
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (some? (get-pending-check file-id)))
+      (t/is (= [{:file-id (str file-id)}] (pending "file-fragments-gc"))))))
+
+(t/deftest repeated-purge-events-do-not-move-a-save-job-deadline
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)
+            ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T12:00:00Z"))]
+    (let [{file-id :id} (create-file 1 cfeat/supported-features)
+          where {:name "file-fragments-gc" :label (str file-id)}]
+      (insert-event "update-file" "backend" "app" {:id file-id :outcome "saved"})
+      (submit-purge-event [file-id file-id])
+      (submit-purge-event [file-id])
+      (consumers/run-pass th/*system* consumer/consumer)
+      (let [[save-job :as jobs] (th/db-query :job where)
+            initial            (get-pending-check file-id)]
+        (t/is (= 1 (count jobs)))
+        (t/is (= (ct/in-future (cf/get-file-clean-delay)) (:scheduled-at save-job)))
+        (t/is (some? initial))
+        (submit-purge-event [file-id])
+        (consumers/run-pass th/*system* consumer/consumer)
+        (t/is (not= (:generation initial) (:generation (get-pending-check file-id))))
+        (t/is (= [save-job] (th/db-query :job where)))))))
+
+(t/deftest purge-events-do-not-register-files-without-fragments
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+    (let [{file-id :id} (create-file 1 (disj cfeat/supported-features "fdata/pointer-map"))]
+      (t/is (empty? (th/db-query :file-data {:file-id file-id :type "fragment"})))
+      (submit-purge-event [file-id])
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (pos? (get-file-change-cursor)))
+      (t/is (nil? (get-pending-check file-id)))
+      (t/is (empty? (pending "file-fragments-gc"))))))
+
+(t/deftest purge-events-do-not-register-a-live-file-with-only-marked-fragments
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+    (let [{file-id :id} (create-file 1 cfeat/supported-features)]
+      (th/db-exec! ["UPDATE file_data SET deleted_at = ? WHERE file_id = ? AND type = 'fragment'"
+                    (ct/now) file-id])
+      (t/is (seq (th/db-query :file-data {:file-id file-id :type "fragment"} {::db/remove-deleted false})))
+      (submit-purge-event [file-id])
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (pos? (get-file-change-cursor)))
+      (t/is (nil? (get-pending-check file-id)))
+      (t/is (empty? (pending "file-fragments-gc"))))))
+
+(t/deftest purge-events-retain-work-for-marked-trash-fragments-with-pointer-maps-off
+  (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
+    (let [{file-id :id} (create-file 1 cfeat/supported-features)]
+      (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-future "24h")})
+      (let [rows (th/db-query :file-data {:file-id file-id :type "fragment"})]
+        (t/is (seq rows))
+        (t/is (every? :deleted-at rows)))
+      (submit-purge-event [file-id])
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (some? (get-pending-check file-id)))
+      (t/is (empty? (pending "file-fragments-gc"))))))
+
+(t/deftest final-purge-audits-undated-snapshots-without-leaving-a-pending-check
+  (th/with-audit-config (conj cf/flags :feature-fdata-pointer-map :file-snapshots-purged-audit)
+    [audit/submit submit-audit]
+    (let [{file-id :id :as file} (create-file 1 cfeat/supported-features)
+          snapshot (fsnap/create! th/*system* (bfc/get-file th/*system* file-id)
+                                  {:profile-id (:profile-id file) :created-by "user"})]
+      (t/is (some? (th/db-get :file-change {:file-id file-id :id (:id snapshot)})))
+      (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-past "1h")})
+      (th/run-task! :objects-gc)
+      (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false})))
+      (let [events (th/db-query :audit-log {:name "file-snapshots-purged"})]
+        (t/is (= [{:file-ids [file-id]}] (mapv (comp db/decode-transit-pgobject :props) events))))
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (pos? (get-file-change-cursor)))
+      (t/is (nil? (get-pending-check file-id)))
+      (t/is (empty? (pending "file-fragments-gc"))))))
+
+(t/deftest a-purge-started-during-the-consumer-pass-does-not-block-its-cursor
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+    (let [{file-id :id} (create-file 1 cfeat/supported-features)
+          purging  (promise)
+          proceed  (promise)]
+      (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-past "1h")})
+      (consumers/ensure-cursor th/*system* consumers/file-change-refs)
+      (submit-purge-event [file-id])
+      (let [purge (future
+                    (db/tx-run! th/*system*
+                                (fn [cfg]
+                                  (db/exec-one! cfg ["UPDATE file SET deletion_state = 'purging' WHERE id = ?" file-id])
+                                  (deliver purging true)
+                                  (when-not (deref proceed 10000 nil)
+                                    (throw (ex-info "test did not release purge" {}))))))]
+        (try
+          (t/is (true? (deref purging 10000 nil)))
+          (t/is (= "55P03" (get-sql-state (ex/try! (consumers/run-pass th/*system* consumer/consumer)))))
+          (t/is (zero? (get-file-change-cursor)))
+          (finally (deliver proceed true)))
+        (t/is (not= ::timeout (deref purge 10000 ::timeout))))
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (pos? (get-file-change-cursor)))
+      (t/is (nil? (get-pending-check file-id)))
+      (t/is (empty? (pending "file-fragments-gc")))
+      (th/run-task! :objects-gc)
+      (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false}))))))
+
+(t/deftest snapshot-purge-consumer-does-not-deadlock-with-a-project-cascade
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+    (let [profile     (th/create-profile* 1)
+          project-id  (:default-project-id profile)
+          params      {:profile-id (:id profile) :project-id project-id}
+          [low high]  (sort (map :id [(th/create-file* 1 params) (th/create-file* 2 params)]))
+          expiry      (ct/in-future "24h")
+          register    fragment-check/register
+          query       db/query
+          delete      delete-object/delete-object
+          low-locked  (promise)
+          high-locked (promise)
+          proceed     (promise)]
+      (consumers/ensure-cursor th/*system* consumers/file-change-refs)
+      (submit-purge-event [low high])
+      (with-redefs [db/query
+                    (fn [cfg table params & opts]
+                      (let [rows (apply query cfg table params opts)]
+                        ;; The cascade's file query does not prescribe an order.
+                        (if (and (= :file table) (= {:project-id project-id} params))
+                          (sort-by :id #(compare %2 %1) rows)
+                          rows)))
+                    delete-object/delete-object
+                    (fn [cfg {:keys [id object] :as params}]
+                      (let [result (delete cfg params)]
+                        (when (and (= :file object) (= high id))
+                          (deliver high-locked true)
+                          (when-not (deref proceed 10000 nil)
+                            (throw (ex-info "test did not release cascade" {}))))
+                        result))
+                    fragment-check/register
+                    (fn [cfg id & opts]
+                      (let [result (apply register cfg id opts)]
+                        (when (= low id)
+                          (deliver low-locked true)
+                          (when-not (deref proceed 10000 nil)
+                            (throw (ex-info "test did not release consumer" {}))))
+                        result))]
+        (let [pass    (future (ex/try! (consumers/run-pass th/*system* consumer/consumer)))
+              cascade (try
+                        (t/is (true? (deref low-locked 10000 nil)))
+                        (let [run (future (ex/try! (th/run-task! :delete-object {:object :project
+                                                                                 :id project-id
+                                                                                 :deleted-at expiry})))]
+                          (t/is (true? (deref high-locked 10000 nil)))
+                          run)
+                        (finally (deliver proceed true)))
+              outcome (deref pass 10000 ::timeout)
+              deleted (deref cascade 10000 ::timeout)]
+          (t/is (= "55P03" (get-sql-state outcome)) (str outcome))
+          (t/is (not (or (= ::timeout deleted) (ex/exception? deleted))) (str deleted))))
+      (t/is (zero? (get-file-change-cursor)))
+      (t/is (nil? (get-pending-check low)))
+      (t/is (nil? (get-pending-check high)))
+      (t/is (empty? (pending "file-fragments-gc")))
+
+      (consumers/run-pass th/*system* consumer/consumer)
+      (t/is (pos? (get-file-change-cursor)))
+      (t/is (some? (get-pending-check low)))
+      (t/is (some? (get-pending-check high))))))

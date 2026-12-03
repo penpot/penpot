@@ -12,6 +12,7 @@
    [app.jobs :as jobs]
    [app.loggers.audit.consumers :as consumers]
    [app.metrics :as mtx]
+   [app.tasks.reconcile-file-fragments-gc :as fragment-check]
    [integrant.core :as ig]))
 
 (defn- make-file-event-xf
@@ -32,6 +33,18 @@
 
 (def ^:private xf:snapshot-file-ids
   (make-file-event-xf "create-file-snapshot" :file-id))
+
+(def ^:private xf:purged-snapshot-file-ids
+  (comp
+   (filter #(and (= "worker" (:source %))
+                 (= "command" (:type %))
+                 (= "file-snapshots-purged" (:name %))))
+   (map consumers/decode-row)
+   (filter #(= "objects-gc" (get-in % [:context :initiator])))
+   (mapcat (fn [event]
+             (let [ids (get-in event [:props :file-ids])]
+               (when (vector? ids) ids))))
+   (filter uuid?)))
 
 (defn- process-chunk
   [cfg rows]
@@ -61,6 +74,9 @@
                           ::jobs/label (str file-id)
                           ::jobs/delay (ct/duration "10m")
                           ::jobs/dedupe true})))
+
+    (doseq [file-id (sort (into #{} xf:purged-snapshot-file-ids rows))]
+      (fragment-check/register cfg file-id :require-fragments true :schedule fragment-gc-enabled?))
 
     {:processed (count rows)}))
 

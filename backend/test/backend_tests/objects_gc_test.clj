@@ -14,6 +14,7 @@
    [app.db :as db]
    [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
+   [app.loggers.audit :as audit]
    [app.rpc :as-alias rpc]
    [app.storage :as sto]
    [app.tasks.objects-gc :as ogc]
@@ -23,6 +24,21 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(def ^:private submit-audit audit/submit)
+
+(defn- get-snapshot-purge-events
+  []
+  (th/db-query :audit-log {:name "file-snapshots-purged"}))
+
+(defn- create-snapshot
+  []
+  (let [profile  (th/create-profile* 1)
+        file-id  (:id (th/create-file* 1 {:profile-id (:id profile)
+                                          :project-id (:default-project-id profile)}))
+        snapshot (fsnap/create! th/*system* (bfc/get-file th/*system* file-id)
+                                {:profile-id (:id profile) :created-by "user"})]
+    {:file-id file-id :id (:id snapshot)}))
 
 (defn- create-deleted-file!
   "Creates a file and applies the deletion cascade on it (the same task the RPC
@@ -76,6 +92,71 @@
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (find-file (:id file))))))
+
+(t/deftest snapshot-history-purge-and-its-audit-event-roll-back-together
+  (th/with-audit-config (conj cf/flags :file-snapshots-purged-audit)
+    [audit/submit submit-audit]
+    (let [{:keys [file-id] :as where} (create-snapshot)]
+      (th/db-update! :file-change {:deleted-at (ct/in-past "1h")} where)
+      (with-redefs [audit/submit (fn [cfg event]
+                                   (submit-audit cfg event)
+                                   (when (= "file-snapshots-purged" (:name event))
+                                     (throw (ex-info "abort snapshot purge" {}))))]
+        (th/run-task! :objects-gc))
+      (t/is (some? (th/db-get :file-change where {::db/remove-deleted false})))
+      (t/is (empty? (get-snapshot-purge-events)))
+
+      (th/run-task! :objects-gc)
+      (t/is (nil? (th/db-get :file-change where {::db/remove-deleted false})))
+      (let [events (get-snapshot-purge-events)]
+        (t/is (= 1 (count events)))
+        (t/is (= {:file-ids [file-id]} (-> events first :props db/decode-transit-pgobject)))))))
+
+(t/deftest only-deleted-labelled-history-contributes-to-the-purge-event
+  (th/with-audit-config (conj cf/flags :file-snapshots-purged-audit)
+    [audit/submit submit-audit]
+    (let [profile (th/create-profile* 1)
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          other   (th/create-file* 2 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          expired (ct/in-past "1h")
+          props   {:file-id (:id file) :deleted-at expired}
+          legacy  (th/db-insert! :file-change (assoc props :label "legacy snapshot"))
+          current (th/db-insert! :file-change (assoc props :label "snapshot"
+                                                     :kind fchanges/snapshot-kind))
+          later   (th/db-insert! :file-change (assoc props :label "not due"
+                                                     :deleted-at (ct/in-future "1h")))
+          rev     (th/db-insert! :file-change {:file-id (:id other)
+                                               :kind fchanges/revision-kind
+                                               :deleted-at expired})]
+      (th/run-task! :objects-gc)
+      (t/is (nil? (th/db-get :file-change (select-keys legacy [:id :file-id]) {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file-change (select-keys current [:id :file-id]) {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file-change (select-keys rev [:id :file-id]) {::db/remove-deleted false})))
+      (t/is (some? (th/db-get :file-change (select-keys later [:id :file-id]) {::db/remove-deleted false})))
+      (t/is (= [{:file-ids [(:id file)]}]
+               (mapv (comp db/decode-transit-pgobject :props) (get-snapshot-purge-events)))))))
+
+(t/deftest purging-a-snapshot-payload-with-history-left-does-not-emit-a-purge-event
+  (th/with-audit-config (conj cf/flags :file-snapshots-purged-audit)
+    [audit/submit submit-audit]
+    (let [where (create-snapshot)]
+      (th/db-update! :file-data {:deleted-at (ct/in-past "1h")} where)
+      (th/db-update! :file-change {:deleted-at (ct/in-future "1h")} where)
+      (th/run-task! :objects-gc)
+      (t/is (nil? (th/db-get :file-data where {::db/remove-deleted false})))
+      (t/is (some? (th/db-get :file-change where {::db/remove-deleted false})))
+      (t/is (empty? (get-snapshot-purge-events))))))
+
+(t/deftest snapshot-history-still-expires-with-the-purge-event-disabled
+  (th/with-audit-config (disj cf/flags :file-snapshots-purged-audit)
+    [audit/submit submit-audit]
+    (let [where (create-snapshot)]
+      (th/db-update! :file-change {:deleted-at (ct/in-past "1h")} where)
+      (th/run-task! :objects-gc)
+      (t/is (nil? (th/db-get :file-change where {::db/remove-deleted false})))
+      (t/is (empty? (get-snapshot-purge-events))))))
 
 (t/deftest final-file-purge-removes-history-with-no-deadline
   (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T16:00:00Z"))]

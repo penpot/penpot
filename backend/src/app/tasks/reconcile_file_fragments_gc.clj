@@ -23,18 +23,6 @@
   (and (contains? cf/flags :feature-fdata-pointer-map)
        (contains? cf/flags :file-fragments-gc-reconciliation)))
 
-(def ^:private sql:register
-  "INSERT INTO file_fragment_gc_pending (file_id, next_attempt_at)
-   SELECT id, ? FROM file WHERE id = ? AND deletion_state IS DISTINCT FROM 'purging'
-      FOR SHARE
-   ON CONFLICT (file_id) DO UPDATE SET generation = EXCLUDED.generation")
-
-(defn register
-  "Record a signal in the caller's transaction, locking the file first.
-  Repeated signals invalidate older checks without moving the next attempt."
-  [cfg file-id]
-  (db/exec-one! cfg [sql:register (ct/now) file-id]))
-
 (defn get-generation
   [cfg file-id]
   (:generation (db/exec-one! cfg ["SELECT generation FROM file_fragment_gc_pending WHERE file_id = ?"
@@ -66,7 +54,7 @@
             OR (exclusive AND status IN ('new', 'scheduled', 'running', 'retry')))
    ) AS blocked")
 
-(defn- schedule
+(defn- submit-attempt
   [cfg file-id]
   (let [label (str file-id)]
     ;; Leave save jobs in `new` untouched. Check for a live exclusive job
@@ -78,18 +66,61 @@
                         ::jobs/label label
                         ::jobs/skip-if-active true}))))
 
+(defn- schedule-attempt
+  [cfg file-id now]
+  ;; Advance even if another job is active. A terminal job does not clear
+  ;; this row and the next tick can try again when due.
+  (db/update! cfg :file-fragment-gc-pending {:next-attempt-at (ct/plus now attempt-interval)}
+              {:file-id file-id} {::db/return-keys false})
+  (submit-attempt cfg file-id))
+
+(def ^:private sql:lock-file
+  "SELECT deleted_at FROM file
+    WHERE id = ? AND deletion_state IS DISTINCT FROM 'purging'
+      FOR SHARE NOWAIT")
+
+(defn- has-fragments?
+  [cfg file-id in-trash?]
+  ;; Use a fresh statement after locking the parent. Marked fragments of
+  ;; a recoverable file can be live again after a restore.
+  (:present (db/exec-one! cfg ["SELECT EXISTS (
+                                 SELECT 1 FROM file_data
+                                  WHERE file_id = ? AND type = 'fragment'
+                                    AND (? OR deleted_at IS NULL)
+                               ) AS present"
+                               file-id in-trash?])))
+
+(def ^:private sql:register
+  "INSERT INTO file_fragment_gc_pending (file_id, next_attempt_at)
+   VALUES (?, ?)
+   ON CONFLICT (file_id) DO UPDATE SET generation = EXCLUDED.generation
+   RETURNING next_attempt_at <= ? AS due")
+
+(defn register
+  "Record a signal in the caller's transaction, locking the file first.
+  Fail on a busy file so a cursor chunk retries instead of deadlocking
+  with bulk deletion or discarding the signal.
+  With `:require-fragments`, skip files with no eligible fragments. With
+  `:schedule`, try a due check immediately under the same pending lock.
+  Repeated signals replace the generation without resetting the delay."
+  [cfg file-id & {:keys [require-fragments schedule]}]
+  (db/tx-run! cfg
+              (fn [cfg]
+                (when-let [file (db/exec-one! cfg [sql:lock-file file-id])]
+                  (when (or (not require-fragments)
+                            (has-fragments? cfg file-id (some? (:deleted-at file))))
+                    (let [now         (ct/now)
+                          {:keys [due]} (db/exec-one! cfg [sql:register file-id now now])]
+                      (when (and schedule due)
+                        (schedule-attempt cfg file-id now))))))))
+
 (defn- reconcile-batch
   [cfg]
   (db/set-tx-isolation cfg :read-committed)
   (let [now  (ct/now)
-        next (ct/plus now attempt-interval)
         rows (db/exec! cfg [sql:get-due now batch-size])]
     (reduce (fn [scheduled {:keys [file-id]}]
-              ;; Advance even if another job is active. A terminal job does
-              ;; not clear this row and the next tick can try again when due.
-              (db/update! cfg :file-fragment-gc-pending {:next-attempt-at next}
-                          {:file-id file-id} {::db/return-keys false})
-              (if (schedule cfg file-id)
+              (if (schedule-attempt cfg file-id now)
                 (inc scheduled)
                 scheduled))
             0 rows)))

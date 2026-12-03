@@ -14,6 +14,9 @@
    [app.features.file-change-refs :as refs]
    [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
+   [app.loggers.audit :as audit]
+   [app.loggers.audit.consumers :as consumers]
+   [app.loggers.audit.consumers.file-change :as file-change-consumer]
    [app.tasks.file-fragments-gc :as gc]
    [app.tasks.reconcile-file-fragments-gc :as pending]
    [app.util.blob :as blob]
@@ -27,6 +30,8 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(def ^:private submit-audit audit/submit)
 
 (defn- fixture-file
   ([] (fixture-file 1))
@@ -126,6 +131,48 @@
                      ::wrk/tenant (cf/get :tenant))
               #'dispatcher/mark-orphan-jobs)
   (t/is (= "aborted" (:status (jobs/get-job th/*system* job-id)))))
+
+(t/deftest an-expired-snapshot-releases-its-fragment-without-another-save
+  (th/with-audit-config (conj cf/flags :feature-fdata-pointer-map
+                              :file-snapshots-purged-audit :file-fragments-gc-reconciliation)
+    [audit/submit submit-audit]
+    (let [{:keys [id] :as file} (fixture-file)
+          main-refs   (mapv :id (th/db-query :file-data {:file-id id :type "fragment"}))
+          expired-ref (fragment id)
+          kept-ref    (fragment id)
+          expired     (uuid/next)
+          kept        (uuid/next)
+          expiry      (ct/in-past "1h")]
+      (t/is (seq main-refs))
+      (db/tx-run! th/*system* insert-snapshot file expired expired-ref)
+      (db/tx-run! th/*system* insert-snapshot file kept kept-ref)
+      (db/run! th/*system* refs/index-change id expired)
+      (db/run! th/*system* refs/index-change id kept)
+      (th/db-update! :file-change {:deleted-at expiry} {:file-id id :id expired})
+      (th/db-update! :file-data {:deleted-at expiry} {:file-id id :id expired})
+      (th/run-task! :objects-gc)
+      (t/is (nil? (th/db-get :file-change {:file-id id :id expired} {::db/remove-deleted false})))
+      (t/is (some? (th/db-get :file-data {:file-id id :id expired-ref})))
+
+      (consumers/run-pass th/*system* file-change-consumer/consumer)
+      (let [{job-id :id :keys [scheduled-at]} (get-pending-fragment-gc)]
+        (t/is (= 1 (jobs/claim th/*system* job-id scheduled-at)))
+        (abort-on-expired-lease job-id))
+      (t/is (some? (get-pending id)))
+      (t/is (= {:scheduled 0} (reconcile)))
+      (t/is (not (marked? id expired-ref)))
+
+      (binding [ct/*clock* (ct/fixed-clock (:next-attempt-at (get-pending id)))]
+        (t/is (= {:scheduled 1} (reconcile)))
+        (let [result (:result (finish-queued-job (get-pending-fragment-gc)))]
+          (t/is (= [:complete 1] ((juxt :status :marked) result))))
+        (t/is (marked? id expired-ref))
+        (t/is (nil? (get-pending id)))
+        (th/run-task! :objects-gc))
+      (t/is (nil? (th/db-get :file-data {:file-id id :id expired-ref} {::db/remove-deleted false})))
+      (t/is (some? (th/db-get :file-data {:file-id id :id kept-ref})))
+      (t/is (some? (th/db-get :file-data {:file-id id :id kept})))
+      (t/is (every? #(th/db-get :file-data {:file-id id :id %}) main-refs)))))
 
 (t/deftest reconciliation-recovers-exhausted-fragment-gc-without-a-save
   (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map :file-fragments-gc-reconciliation)]

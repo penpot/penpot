@@ -769,30 +769,47 @@
                            "c.file_id = ? AND c.id = ANY(?::uuid[])"
                            :history))
 
+(def ^:private sql:delete-file-change
+  "DELETE FROM file_change WHERE file_id = ? AND id = ? RETURNING label")
+
+(defn- submit-snapshot-purge-event
+  [cfg file-ids]
+  (when (and (seq file-ids) (contains? cf/flags :file-snapshots-purged-audit))
+    (audit/submit cfg {:name "file-snapshots-purged"
+                       :type "command"
+                       :source "worker"
+                       :context {:initiator "objects-gc"}
+                       :props {:file-ids (vec (sort file-ids))}})))
+
 (defn- delete-file-changes-chunk
   [cfg rows]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold]}]
+                (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   ;; The rows are locked per file, with a constant `file_id`,
                   ;; so the planner prunes to the partition that holds each
                   ;; one instead of scanning all of them for a tuple `IN`.
-                  (->> (group-by :file-id rows)
-                       (mapcat (fn [[file-id file-rows]]
-                                 (let [ids (db/create-array conn "uuid" (map :id file-rows))]
-                                   (db/exec! conn [sql:lock-file-change file-id ids threshold]))))
-                       (reduce (fn [total {:keys [id file-id deleted-at]}]
-                                 (l/trc :obj "file-change"
-                                        :id (str id)
-                                        :file-id (str file-id)
-                                        :deleted-at (ct/format-inst deleted-at))
+                  (let [locked (->> (group-by :file-id rows)
+                                    (mapcat (fn [[file-id file-rows]]
+                                              (let [ids (db/create-array conn "uuid" (map :id file-rows))]
+                                                (db/exec! conn [sql:lock-file-change file-id ids threshold])))))
+                        [total file-ids]
+                        (reduce (fn [[total file-ids :as acc] {:keys [id file-id deleted-at]}]
+                                  (l/trc :obj "file-change"
+                                         :id (str id)
+                                         :file-id (str file-id)
+                                         :deleted-at (ct/format-inst deleted-at))
 
-                                 (let [affected (-> (db/delete! conn :file-change
-                                                                {:id id :file-id file-id})
-                                                    (db/get-update-count))]
-                                   (+ total affected)))
-                               0))))
+                                  (if-let [deleted (db/exec-one! conn [sql:delete-file-change file-id id])]
+                                    [(inc total)
+                                     (cond-> file-ids
+                                       (some? (:label deleted)) (conj file-id))]
+                                    acc))
+                                [0 #{}]
+                                locked)]
+                    (submit-snapshot-purge-event cfg file-ids)
+                    total)))
     (catch Throwable cause
       (l/err :obj "file-change"
              :hint "error on chunk deletion, skipping it"

@@ -1040,6 +1040,10 @@ For files with a durable pending check, `reconcile-file-fragments-gc` scans due 
 
 Apply database migration `0162` before starting updated workers. To schedule the reconciler, add `enable-file-fragments-gc-reconciliation` to `PENPOT_FLAGS` on workers for the tenant's `cron` and `default` queues after all `cron` runners recognize the new job. An older runner fails it with `no-job-definition`. Enable producers of pending checks only after the `default` runners support the generation in the fragment cleanup result and can confirm it. Removing the reconciliation flag stops recovery without dropping pending checks or changing the normal follow-ups from saves. Disabling `feature-fdata-pointer-map` also stops marking.
 
+With `enable-file-snapshots-purged-audit`, `objects-gc` records snapshot history purges in the same transaction that deletes the history. Marking a snapshot for deletion or deleting only its payload does not trigger a check. The `file-change-refs` consumer records pending checks even when pointer maps are off. With pointer maps on, it also tries to schedule a due check without moving an existing save job. If a file is locked, the consumer retries that batch without advancing its cursor.
+
+Enable the purge producer only after the reconciler is deployed, every writable worker that can run `file-change-refs` is updated, and all old `objects-gc` runs, including manual ones, have finished. An older consumer ignores the event but advances the shared cursor (ID `5`). Disabling pointer maps or draining HTTP traffic does not stop that consumer. For rollback, disable the purge producer and drain its runs, let the updated consumer commit through the last purge event before restarting older consumers, and keep the pending table.
+
 During a mixed-version rollout, older workers still consume retries when they find missing history coverage. Older result validators do not accept `waiting-for-index`. A history row without a `kind` (for example, from an older writer) can keep cleanup waiting: rescheduling does not repair the index or bypass the coverage check.
 
 ### Autosave
