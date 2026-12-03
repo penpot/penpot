@@ -547,7 +547,10 @@
     :fn (mg/resource "app/migrations/sql/0159-consumer-generalization.sql")}
 
    {:name "0160-add-file-change-refs"
-    :fn (mg/resource "app/migrations/sql/0160-add-file-change-refs.sql")}])
+    :fn (mg/resource "app/migrations/sql/0160-add-file-change-refs.sql")}
+
+   {:name "0161-add-file-deletion-state"
+    :fn (mg/resource "app/migrations/sql/0161-add-file-deletion-state.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

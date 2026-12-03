@@ -926,8 +926,9 @@
       INNER JOIN project AS p ON (p.id = f.project_id)
        LEFT JOIN file_thumbnail AS ft on (ft.file_id = f.id
                                           AND ft.revn = f.revn)
-      WHERE p.team_id = ?
-        AND (p.deleted_at > ?::timestamptz OR
+       WHERE p.team_id = ?
+         AND f.deletion_state IS DISTINCT FROM 'purging'
+         AND (p.deleted_at > ?::timestamptz OR
              f.deleted_at > ?::timestamptz)
      WINDOW w AS (PARTITION BY f.project_id
                       ORDER BY f.modified_at DESC)
@@ -1168,19 +1169,21 @@
   [{:keys [::db/conn] :as cfg} team file-id]
   (let [delay (ldel/get-deletion-delay team)
         file  (db/update! conn :file
-                          {:deleted-at (ct/in-future delay)}
-                          {:id file-id}
+                          {:deleted-at (ct/in-future delay)
+                           :deletion-state "pending"}
+                          {:id file-id :deleted-at nil}
                           {::db/return-keys [:name :deleted-at
                                              :project-id :created-at :modified-at]})]
     ;; Only the mark happens here, so the file disappears at once. The
     ;; cascade job captures the files using this one as a library,
     ;; removes the relations and absorbs them: the relations must still
     ;; exist when the job runs.
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :file
-                                 :deleted-at (:deleted-at file)
-                                 :id file-id}})
+    (when file
+      (jobs/submit cfg
+                   {::jobs/name :delete-object
+                    ::jobs/params {:object :file
+                                   :deleted-at (:deleted-at file)
+                                   :id file-id}}))
     file))
 
 (def ^:private
@@ -1410,6 +1413,12 @@
                                    :deleted-at request-at
                                    :id id}}))))
 
+(def ^:private sql:mark-file-for-immediate-deletion
+  "UPDATE file SET deleted_at = ?, deletion_state = 'pending'
+    WHERE id = ?
+      AND deletion_state IS DISTINCT FROM 'purging'
+    RETURNING id")
+
 (defn- permanently-delete-team-files
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids project-ids]}]
   (let [ids (into #{}
@@ -1422,16 +1431,15 @@
 
     (reduce (fn [acc id]
               (events/tap :progress {:file-id id :index (inc (count acc)) :total (count ids)})
-              (db/update! conn :file
-                          {:deleted-at request-at}
-                          {:id id}
-                          {::db/return-keys false})
-              (jobs/submit cfg
-                           {::jobs/name :delete-object
-                            ::jobs/params {:object :file
-                                           :deleted-at request-at
-                                           :id id}})
-              (conj acc id))
+              (if (db/exec-one! conn [sql:mark-file-for-immediate-deletion request-at id])
+                (do
+                  (jobs/submit cfg
+                               {::jobs/name :delete-object
+                                ::jobs/params {:object :file
+                                               :deleted-at request-at
+                                               :id id}})
+                  (conj acc id))
+                acc))
             #{}
             ids)))
 
@@ -1461,6 +1469,7 @@
       AND EXISTS (SELECT 1 FROM file AS f
                    WHERE f.project_id = p.id
                      AND f.id = ANY(?::uuid[])
+                     AND f.deletion_state IS DISTINCT FROM 'purging'
                      AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
     ORDER BY p.id
       FOR NO KEY UPDATE OF p")
@@ -1474,35 +1483,25 @@
       AND t.id = ?
       AND f.id = ANY(?::uuid[])
       AND p.id = ANY(?::uuid[])
+      AND f.deletion_state IS DISTINCT FROM 'purging'
       AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL)
     ORDER BY f.id
       FOR UPDATE OF f")
 
 (def ^:private sql:restore-files
-  "UPDATE file SET deleted_at = null, has_media_trimmed = false
-    WHERE id = ANY(?::uuid[])")
+  "UPDATE file SET deleted_at = null, deletion_state = null, has_media_trimmed = false
+    WHERE id = ANY(?::uuid[])
+      AND deletion_state IS DISTINCT FROM 'purging'
+    RETURNING id")
 
 (def ^:private sql:restore-file-media-objects
   "UPDATE file_media_object SET deleted_at = null
     WHERE file_id = ANY(?::uuid[])")
 
-(def ^:private sql:restore-file-changes
-  ;; Only durable history comes back: a snapshot, the rows that carry `label`.
-  ;; Everything else is deliberately left alone. Revisions are born already
-  ;; scheduled for deletion one hour later, and the collector only looks at
-  ;; rows that carry a date, so unmarking one here would keep it in the table
-  ;; for ever. Rows that still carry a legacy payload without a label are
-  ;; garbage that no read path reaches; 0157-migrate-legacy-file-data deletes
-  ;; them, so they must keep their date and go with the collector.
-  ;; Every write moves `updated_at`: the delta passes copy the rows whose
-  ;; `updated_at` changed, so a restore that left it stale could be missed.
-  "UPDATE file_change SET deleted_at = null, updated_at = now()
-    WHERE file_id = ANY(?::uuid[])
-      AND label IS NOT NULL")
-
 (def ^:private sql:restore-file-data
   "UPDATE file_data SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
+    WHERE file_id = ANY(?::uuid[])
+      AND type <> 'snapshot'")
 
 (def ^:private sql:restore-file-thumbnails
   "UPDATE file_thumbnail SET deleted_at = null
@@ -1546,6 +1545,7 @@
             FROM file_data AS fd
             JOIN ids ON (ids.file_id = fd.file_id)
            WHERE fd.deleted_at IS NULL
+             AND fd.type <> 'snapshot'
              AND fd.storage_object_id IS NOT NULL
         )
    UPDATE storage_object AS so
@@ -1556,19 +1556,20 @@
 
 (defn- restore-files
   [conn file-ids]
-  (let [file-ids (db/create-array conn "uuid" file-ids)]
-    (db/exec-one! conn [sql:restore-files file-ids])
-    (db/exec-one! conn [sql:restore-file-media-objects file-ids])
-    (db/exec-one! conn [sql:restore-file-changes file-ids])
-    (db/exec-one! conn [sql:restore-file-data file-ids])
-    (db/exec-one! conn [sql:restore-file-thumbnails file-ids])
-    (db/exec-one! conn [sql:restore-file-tagged-object-thumbnails file-ids])
+  ;; The file update locks and checks the no-return state even for SREPL
+  ;; callers, which do not apply the trash RPC deadline.
+  (let [restored (db/exec! conn [sql:restore-files (db/create-array conn "uuid" file-ids)])]
+    (when (seq restored)
+      (let [file-ids (db/create-array conn "uuid" (map :id restored))]
+        (db/exec-one! conn [sql:restore-file-media-objects file-ids])
+        (db/exec-one! conn [sql:restore-file-data file-ids])
+        (db/exec-one! conn [sql:restore-file-thumbnails file-ids])
+        (db/exec-one! conn [sql:restore-file-tagged-object-thumbnails file-ids])
 
-    ;; NOTE: the storage objects referenced by the rows we just brought back
-    ;; must stop being marked for deletion. The storage GC cannot delete an
-    ;; object that a live row references (those foreign keys are `NO ACTION`),
-    ;; so a marked object that comes back to life is skipped forever otherwise.
-    (db/exec-one! conn [sql:restore-storage-objects file-ids])))
+        ;; Revive only storage for the rows that the file restore owns.
+        ;; Otherwise a live reference could block its marked object forever.
+        (db/exec-one! conn [sql:restore-storage-objects file-ids]))
+      (mapv :id restored))))
 
 (def ^:private sql:restore-projects
   "UPDATE project SET deleted_at = null WHERE id = ANY(?::uuid[])")
@@ -1595,12 +1596,12 @@
         restored? (try
                     ;; Take the existing write locks and reactivate storage
                     ;; before reading. Nothing is visible before commit.
-                    ;; A purge that won before an update can leave a hole.
-                    (restore-files conn [file-id])
-                    (let [{:keys [data]} (bfc/get-file cfg file-id :migrate? false)]
-                      (when (map? data)
-                        (feat.fdata/validate-restore-fragments cfg file-id data)
-                        true))
+                    ;; Validate data even for rows left by the legacy purge.
+                    (when (seq (restore-files conn [file-id]))
+                      (let [{:keys [data]} (bfc/get-file cfg file-id :migrate? false)]
+                        (when (map? data)
+                          (feat.fdata/validate-restore-fragments cfg file-id data)
+                          true)))
                     (catch clojure.lang.ExceptionInfo cause
                       (when-not (contains? #{:fragment-not-found :invalid-fragment-payload
                                              :pointer-without-file-id :foreign-snapshot-fragment

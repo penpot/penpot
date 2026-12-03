@@ -1016,6 +1016,8 @@ Once enabled, the offload job moves one file per run inside a single transaction
 
 By default, Penpot stores manually saved versions indefinitely; these can be found in the History tab and can be renamed, restored, deleted, etc. Additionally, the default behavior of on-premise instances is to not keep automatic version history. This automatic behavior can be modified and adapted to each on-premise installation with the corresponding configuration.
 
+Moving a file to the trash or restoring it does not change when its versions expire. An automatic version can expire while the file is in the trash, and restoring the file does not bring back an expired or deleted version. Permanent file deletion removes any versions that remain, including manually saved versions.
+
 <p class="advice">
 You need to be very careful when configuring automatic versioning, as it can significantly impact the size of your database. If you configure automatic versioning, you'll need to monitor this impact; if you're unsure about this management, we recommend leaving the default settings and using manual versioning.
 </p>

@@ -367,29 +367,72 @@
                              (db/plan conn [sql:get-projects threshold]
                                       {:fetch-size 5}))))))
 
-(def ^:private sql:get-files
+(def ^:private sql:get-files-to-start-purging
   "SELECT id FROM file
     WHERE deleted_at IS NOT NULL
       AND deleted_at <= ?
+      AND (deletion_state IS NULL OR deletion_state = 'trashed')
+    ORDER BY deleted_at ASC")
+
+(def ^:private sql:start-file-purge
+  "WITH candidates AS (
+     SELECT id FROM file
+      WHERE id = ANY(?::uuid[])
+        AND deleted_at <= ?
+        AND (deletion_state IS NULL OR deletion_state = 'trashed')
+      ORDER BY id
+        FOR NO KEY UPDATE SKIP LOCKED
+   )
+   UPDATE file AS f SET deletion_state = 'purging'
+     FROM candidates AS c WHERE f.id = c.id")
+
+(defn- start-file-purges-chunk
+  [cfg ids]
+  (try
+    (db/tx-run! cfg
+                (fn [{:keys [::db/conn ::threshold]}]
+                  (db/exec-one! conn [sql:start-file-purge (db/create-array conn "uuid" ids) threshold])))
+    (catch Throwable cause
+      (l/err :obj "file"
+             :hint "error starting file purge, skipping chunk"
+             :chunk ids
+             :cause cause))))
+
+(defn- start-file-purges
+  "Commit the no-return state before retiring the file's current content.
+  Start only after the cascade finishes (NULL is the legacy protocol)."
+  [{:keys [::threshold ::chunk-size] :as cfg}]
+  (db/tx-run! (assoc cfg ::db/read-only true)
+              (fn [{:keys [::db/conn]}]
+                (run! (fn [ids]
+                        (start-file-purges-chunk cfg ids)
+                        (jobs/heartbeat cfg))
+                      (eduction (map :id) (partition-all chunk-size)
+                                (db/plan conn [sql:get-files-to-start-purging threshold]
+                                         {:fetch-size 5}))))))
+
+(def ^:private sql:get-files
+  "SELECT id FROM file
+    WHERE deleted_at IS NOT NULL
+      AND deletion_state = 'purging'
     ORDER BY deleted_at ASC")
 
 (def ^:private sql:lock-files
   "SELECT id, deleted_at, project_id FROM file
     WHERE id = ANY(?::uuid[])
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+      AND deletion_state = 'purging'
+    ORDER BY id
+      FOR UPDATE SKIP LOCKED")
 
 (defn- delete-files-chunk
   [cfg ids]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold] :as cfg}]
+                (fn [{:keys [::db/conn] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [ids (db/create-array conn "uuid" ids)
                         [total deleted-ids]
-                        (->> (db/exec! conn [sql:lock-files ids threshold])
+                        (->> (db/exec! conn [sql:lock-files ids])
                              (reduce (fn [[total deleted-ids] {:keys [id deleted-at project-id]}]
                                        (l/trc :obj "file"
                                               :id (str id)
@@ -418,7 +461,7 @@
   unmarked and its `NO ACTION` foreign key still points at it) aborts the
   transaction of the whole chunk: the chunk is reported and skipped, and the
   next run retries its files."
-  [{:keys [::threshold ::chunk-size] :as cfg}]
+  [{:keys [::chunk-size] :as cfg}]
   (let [rf (fn ([total] total)
              ([total chunk]
               (let [deleted (delete-files-chunk cfg chunk)]
@@ -427,33 +470,87 @@
     (db/tx-run! (assoc cfg ::db/read-only true)
                 (fn [{:keys [::db/conn]}]
                   (transduce (comp (map :id) (partition-all chunk-size)) rf 0
-                             (db/plan conn [sql:get-files threshold]
+                             (db/plan conn [sql:get-files]
                                       {:fetch-size 5}))))))
 
+(def ^:private sql:purging-file
+  "f.deleted_at IS NOT NULL AND f.deletion_state = 'purging'")
+
+(def ^:private sql:due-file-child
+  "c.deleted_at IS NOT NULL AND c.deleted_at <= ?")
+
+(defn- get-child-purge-clauses
+  [policy]
+  (let [independent (str sql:due-file-child
+                         (case policy
+                           :marked " AND f.deleted_at IS NULL"
+                           :data   " AND (f.deleted_at IS NULL OR c.type = 'snapshot')"
+                           :history ""))
+        final       (str sql:purging-file
+                         (when (= policy :marked) " AND c.deleted_at IS NOT NULL"))]
+    [independent final]))
+
+(defn- get-file-child-scan-sql
+  [table columns policy]
+  (let [[independent final] (get-child-purge-clauses policy)]
+    ;; Keep the deadline and final-purge scans separate so each can start
+    ;; from an indexed set: dated children, or deleted parent IDs.
+    (format "SELECT %s, c.deleted_at
+               FROM %s AS c JOIN file AS f ON f.id = c.file_id
+              WHERE %s AND f.deletion_state IS DISTINCT FROM 'purging'
+              UNION ALL
+             SELECT %s, c.deleted_at
+               FROM file AS f JOIN %s AS c ON c.file_id = f.id
+              WHERE %s
+              ORDER BY deleted_at ASC"
+            columns table independent
+            columns table final)))
+
+(defn- get-file-child-lock-sql
+  [table columns keys policy]
+  (let [[independent final] (get-child-purge-clauses policy)]
+    (format "SELECT %s
+               FROM %s AS c JOIN file AS f ON f.id = c.file_id
+              WHERE %s
+                AND ((%s) OR (%s))
+                FOR UPDATE OF c SKIP LOCKED"
+            columns table keys independent final)))
+
+(def ^:private sql:lock-child-files
+  "SELECT id FROM file
+    WHERE id = ANY(?::uuid[])
+    ORDER BY id
+      FOR NO KEY UPDATE SKIP LOCKED")
+
+(defn- get-locked-child-file-ids
+  [conn rows]
+  ;; Lock before the child recheck rather than trusting the parent version
+  ;; from the scan or a joined locking statement with an older snapshot.
+  (let [ids  (db/create-array conn "uuid" (into #{} (map :file-id) rows))
+        rows (db/exec! conn [sql:lock-child-files ids])]
+    (db/create-array conn "uuid" (map :id rows))))
+
 (def ^:private sql:get-file-thumbnails
-  "SELECT file_id, revn FROM file_thumbnail
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
-    ORDER BY deleted_at ASC")
+  (get-file-child-scan-sql "file_thumbnail" "c.file_id, c.revn" :marked))
 
 (def ^:private sql:lock-file-thumbnails
-  "SELECT file_id, revn, media_id, deleted_at
-     FROM file_thumbnail
-    WHERE (file_id, revn) IN (SELECT file_id, revn FROM unnest(?::uuid[], ?::bigint[]) AS u(file_id, revn))
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+  (get-file-child-lock-sql "file_thumbnail" "c.file_id, c.revn, c.media_id, c.deleted_at"
+                           "c.file_id = ANY(?::uuid[])
+                            AND (c.file_id, c.revn) IN
+                                (SELECT * FROM unnest(?::uuid[], ?::bigint[]))"
+                           :marked))
 
 (defn- delete-file-thumbnails-chunk
   [cfg rows]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
+                (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
-                  (let [file-ids (db/create-array conn "uuid" (map :file-id rows))
+                  (let [storage  (sto/resolve cfg ::db/reuse-conn true)
+                        locked   (get-locked-child-file-ids conn rows)
+                        file-ids (db/create-array conn "uuid" (map :file-id rows))
                         revns    (db/create-array conn "int8" (map :revn rows))]
-                    (->> (db/exec! conn [sql:lock-file-thumbnails file-ids revns threshold])
+                    (->> (db/exec! conn [sql:lock-file-thumbnails locked file-ids revns threshold])
                          (reduce (fn [total {:keys [file-id revn media-id deleted-at]}]
                                    (l/trc :obj "file-thumbnail"
                                           :file-id (str file-id)
@@ -490,29 +587,26 @@
                                       {:fetch-size 5}))))))
 
 (def ^:private sql:get-file-object-thumbnails
-  "SELECT file_id, object_id FROM file_tagged_object_thumbnail
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
-    ORDER BY deleted_at ASC")
+  (get-file-child-scan-sql "file_tagged_object_thumbnail" "c.file_id, c.object_id" :marked))
 
 (def ^:private sql:lock-file-object-thumbnails
-  "SELECT file_id, object_id, media_id, deleted_at
-     FROM file_tagged_object_thumbnail
-    WHERE (file_id, object_id) IN (SELECT file_id, object_id FROM unnest(?::uuid[], ?::text[]) AS u(file_id, object_id))
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+  (get-file-child-lock-sql "file_tagged_object_thumbnail" "c.file_id, c.object_id, c.media_id, c.deleted_at"
+                           "c.file_id = ANY(?::uuid[])
+                            AND (c.file_id, c.object_id) IN
+                                (SELECT * FROM unnest(?::uuid[], ?::text[]))"
+                           :marked))
 
 (defn- delete-file-object-thumbnails-chunk
   [cfg rows]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
+                (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
-                  (let [file-ids   (db/create-array conn "uuid" (map :file-id rows))
+                  (let [storage    (sto/resolve cfg ::db/reuse-conn true)
+                        locked     (get-locked-child-file-ids conn rows)
+                        file-ids   (db/create-array conn "uuid" (map :file-id rows))
                         object-ids (db/create-array conn "text" (map :object-id rows))]
-                    (->> (db/exec! conn [sql:lock-file-object-thumbnails file-ids object-ids threshold])
+                    (->> (db/exec! conn [sql:lock-file-object-thumbnails locked file-ids object-ids threshold])
                          (reduce (fn [total {:keys [file-id object-id media-id deleted-at]}]
                                    (l/trc :obj "file-object-thumbnail"
                                           :file-id (str file-id)
@@ -550,28 +644,24 @@
                                       {:fetch-size 5}))))))
 
 (def ^:private sql:get-file-media-objects
-  "SELECT id FROM file_media_object
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
-    ORDER BY deleted_at ASC")
+  (get-file-child-scan-sql "file_media_object" "c.file_id, c.id" :marked))
 
 (def ^:private sql:lock-file-media-objects
-  "SELECT id, file_id, media_id, thumbnail_id, deleted_at
-     FROM file_media_object
-    WHERE id = ANY(?::uuid[])
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+  (get-file-child-lock-sql "file_media_object"
+                           "c.id, c.file_id, c.media_id, c.thumbnail_id, c.deleted_at"
+                           "c.file_id = ANY(?::uuid[]) AND c.id = ANY(?::uuid[])"
+                           :marked))
 
 (defn- delete-file-media-objects-chunk
-  [cfg ids]
+  [cfg rows]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
+                (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
-                  (let [ids (db/create-array conn "uuid" ids)]
-                    (->> (db/exec! conn [sql:lock-file-media-objects ids threshold])
+                  (let [storage (sto/resolve cfg ::db/reuse-conn true)
+                        locked  (get-locked-child-file-ids conn rows)
+                        ids    (db/create-array conn "uuid" (map :id rows))]
+                    (->> (db/exec! conn [sql:lock-file-media-objects locked ids threshold])
                          (reduce (fn [total {:keys [id file-id deleted-at] :as fmo}]
                                    (l/trc :obj "file-media-object"
                                           :id (str id)
@@ -589,7 +679,7 @@
     (catch Throwable cause
       (l/err :obj "file-media-object"
              :hint "error on chunk deletion, skipping it"
-             :chunk ids
+             :chunk rows
              :cause cause)
       0)))
 
@@ -602,24 +692,21 @@
                 (+ total deleted))))]
     (db/tx-run! (assoc cfg ::db/read-only true)
                 (fn [{:keys [::db/conn]}]
-                  (transduce (comp (map :id) (partition-all chunk-size)) rf 0
+                  (transduce (comp (map (fn [row] {:file-id (:file-id row) :id (:id row)}))
+                                   (partition-all chunk-size)) rf 0
                              (db/plan conn [sql:get-file-media-objects threshold]
                                       {:fetch-size 5}))))))
 
 (def ^:private sql:get-file-data
-  "SELECT file_id, id FROM file_data
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
-    ORDER BY deleted_at ASC")
+  (get-file-child-scan-sql "file_data" "c.file_id, c.id" :data))
 
 (def ^:private sql:lock-file-data
-  "SELECT file_id, id, type, deleted_at, backend, storage_object_id
-     FROM file_data
-    WHERE (file_id, id) IN (SELECT file_id, id FROM unnest(?::uuid[], ?::uuid[]) AS u(file_id, id))
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+  (get-file-child-lock-sql "file_data"
+                           "c.file_id, c.id, c.type, c.deleted_at, c.backend, c.storage_object_id"
+                           "c.file_id = ANY(?::uuid[])
+                            AND (c.file_id, c.id) IN
+                                (SELECT * FROM unnest(?::uuid[], ?::uuid[]))"
+                           :data))
 
 (defn- delete-file-data-chunk
   [cfg rows]
@@ -627,9 +714,10 @@
     (db/tx-run! cfg
                 (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
-                  (let [file-ids (db/create-array conn "uuid" (map :file-id rows))
+                  (let [locked   (get-locked-child-file-ids conn rows)
+                        file-ids (db/create-array conn "uuid" (map :file-id rows))
                         ids      (db/create-array conn "uuid" (map :id rows))]
-                    (->> (db/exec! conn [sql:lock-file-data file-ids ids threshold])
+                    (->> (db/exec! conn [sql:lock-file-data locked file-ids ids threshold])
                          (reduce (fn [total {:keys [file-id id type deleted-at backend storage-object-id]}]
 
                                    (some->> storage-object-id
@@ -672,19 +760,14 @@
                                       {:fetch-size 5}))))))
 
 (def ^:private sql:get-file-change
-  "SELECT id, file_id FROM file_change
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
-    ORDER BY deleted_at ASC")
+  (get-file-child-scan-sql "file_change" "c.file_id, c.id" :history))
 
 (def ^:private sql:lock-file-change
-  "SELECT file_id, id, deleted_at FROM file_change
-    WHERE file_id = ?
-      AND id = ANY(?::uuid[])
-      AND deleted_at IS NOT NULL
-      AND deleted_at <= ?
-      FOR UPDATE
-     SKIP LOCKED")
+  ;; Trash and restore do not modify history, and a file cannot leave purging.
+  ;; Lock only the history row so an unrelated save need not delay expiry.
+  (get-file-child-lock-sql "file_change" "c.file_id, c.id, c.deleted_at"
+                           "c.file_id = ? AND c.id = ANY(?::uuid[])"
+                           :history))
 
 (defn- delete-file-changes-chunk
   [cfg rows]
@@ -778,9 +861,10 @@
          ;; NOTE: upload sessions go first: deleting a profile cascades to its
          ;; sessions, which would hit the upload_session_chunk NO ACTION foreign
          ;; key while mappings still exist.
-         total     (+ (delete-upload-sessions cfg)
-                      (delete-profiles cfg)
-                      (delete-file-media-objects cfg)
+         sessions  (delete-upload-sessions cfg)
+         profiles  (delete-profiles cfg)
+         _         (start-file-purges cfg)
+         total     (+ sessions profiles (delete-file-media-objects cfg)
                       (delete-file-object-thumbnails cfg)
                       (delete-file-thumbnails cfg)
                       (delete-file-data cfg)

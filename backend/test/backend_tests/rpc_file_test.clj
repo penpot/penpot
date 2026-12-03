@@ -30,7 +30,9 @@
    [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
+   [app.srepl.main :as srepl]
    [app.storage :as sto]
+   [app.system :as sys]
    [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -2967,7 +2969,7 @@
          (t/is (nil? (th/db-get :file-data {:file-id doomed-id :id doomed-id} opts)))))
       (t/is (nil? (th/db-get :file {:id doomed-id} opts))))))
 
-(t/deftest trash-restore-keeps-storage-data-after-gc-selects-it
+(t/deftest trash-restore-keeps-storage-data-when-it-wins-before-the-purge-mark
   (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T15:00:00Z"))]
     (let [profile (th/create-profile* 1)
           file    (th/create-file* 1 {:profile-id (:id profile)
@@ -2985,13 +2987,51 @@
         (doseq [row rows]
           (th/db-update! :storage-object {:deleted-at (ct/now)} {:id (:storage-object-id row)}))
         (during-objects-gc
-         #'ogc/delete-file-data-chunk
-         (fn [_ candidates] (some #(= file-id (:file-id %)) candidates))
+         #'ogc/start-file-purges-chunk
+         (fn [_ candidates] (some #{file-id} candidates))
          (fn []
            (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id})))))
         (t/is (some? (th/db-get :file {:id file-id})))
         (t/is (= data (get-trash-fixture-content file-id)))
         (t/is (every? #(some? (sto/get-object (::sto/storage th/*system*) (:storage-object-id %))) rows))))))
+
+(t/deftest interrupted-early-purge-cannot-be-restored-and-resumes-without-skip-delay
+  (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T15:00:00Z"))]
+    (let [profile (th/create-profile* 1)
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          file-id (:id file)
+          data    (get-trash-fixture-content file-id)
+          media   (sto/put-object! (::sto/storage th/*system*)
+                                   {::sto/content (sto/content "file media")
+                                    :content-type "text/plain"
+                                    :bucket "file-media-object"})
+          link    (th/create-file-media-object* {:file-id file-id :media-id (:id media)})
+          opts    {::db/remove-deleted false}
+          listed  (fn []
+                    (->> (th/command! {::th/type :get-team-deleted-files
+                                       ::rpc/profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+                         :result
+                         (some #(= file-id (:id %)))))]
+      (delete-trash-fixture profile :delete-file file-id)
+      (th/run-pending-jobs)
+      (t/is (listed))
+      (with-redefs-fn {#'ogc/delete-file-data (fn [_] (throw (ex-info "Interrupted purge" {})))}
+        (fn []
+          (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Interrupted purge"
+                                  (th/run-task! :objects-gc {:skip-delay true})))))
+      (t/is (nil? (th/db-get :file-media-object {:id (:id link)} opts)))
+      (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id media)}))))
+      (t/is (= data (get-trash-fixture-content file-id)) "Main is still readable")
+      (t/is (ct/is-after? (:deleted-at (th/db-get :file {:id file-id} opts)) (ct/now)))
+      (t/is (not (listed)))
+      (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{file-id})))
+      (with-redefs [sys/system th/*system*]
+        (t/is (nil? (srepl/restore-file! file-id))))
+      (t/is (nil? (th/db-get :file {:id file-id})))
+      (th/run-task! :objects-gc {})
+      (t/is (nil? (th/db-get :file {:id file-id} opts))))))
 
 (t/deftest trash-restore-rejects-a-file-with-a-purged-main-fragment
   (let [profile (th/create-profile* 1)
@@ -3003,7 +3043,7 @@
     (t/is (uuid? id))
     (delete-trash-fixture profile :delete-file file-id)
     (th/run-pending-jobs)
-    ;; This is the state between two file_data purge chunks.
+    ;; Reproduce missing data left by the legacy purge.
     (th/db-force-delete :file-data {:file-id file-id :id id})
     (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{file-id})))
     (t/is (nil? (th/db-get :file {:id file-id})))
@@ -3066,6 +3106,39 @@
       (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{file-id})))
       (t/is (= (ct/now) (:deleted-at (th/db-get :file {:id file-id} opts))))
       (t/is (some? (:deleted-at (th/db-get :project {:id (:id project)} opts)))))))
+
+(t/deftest project-cascade-does-not-reopen-an-immediate-file-delete
+  (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T16:00:00Z"))]
+    (let [profile (th/create-profile* 1)
+          project (create-trash-project profile)
+          file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+          file-id (:id file)
+          opts    {::db/remove-deleted false}]
+      (delete-trash-fixture profile :delete-project (:id project))
+      (t/is (= #{file-id} (run-trash-command :permanently-delete-team-files profile #{file-id})))
+      (th/run-task! :delete-object {:object :project :id (:id project)
+                                    :deleted-at (:deleted-at (th/db-get :project {:id (:id project)} opts))})
+      (t/is (map? (get-trash-fixture-content file-id)))
+      (t/is (= (ct/now) (:deleted-at (th/db-get :file {:id file-id} opts))))
+      (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{file-id}))))))
+
+(t/deftest early-purge-waits-for-the-immediate-delete-cascade
+  (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T16:00:00Z"))]
+    (let [profile (th/create-profile* 1)
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          file-id (:id file)
+          data    (get-trash-fixture-content file-id)]
+      (delete-trash-fixture profile :delete-file file-id)
+      (th/run-pending-jobs)
+      (t/is (= #{file-id} (run-trash-command :permanently-delete-team-files profile #{file-id})))
+      (th/run-task! :objects-gc {:skip-delay true})
+      (t/is (some? (th/db-get :file {:id file-id} {::db/remove-deleted false})))
+      (when (th/db-get :file {:id file-id} {::db/remove-deleted false})
+        (t/is (= data (get-trash-fixture-content file-id))))
+      (th/run-pending-jobs)
+      (th/run-task! :objects-gc {})
+      (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false}))))))
 
 (t/deftest trash-restore-accepts-legacy-main-data
   (let [profile (th/create-profile* 1)

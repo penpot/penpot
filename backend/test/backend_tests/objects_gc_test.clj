@@ -6,12 +6,14 @@
 
 (ns backend-tests.objects-gc-test
   (:require
+   [app.binfile.common :as bfc]
    [app.common.logging :as l]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.file-changes :as fchanges]
+   [app.features.file-snapshots :as fsnap]
    [app.rpc :as-alias rpc]
    [app.storage :as sto]
    [app.tasks.objects-gc :as ogc]
@@ -74,6 +76,24 @@
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (find-file (:id file))))))
+
+(t/deftest final-file-purge-removes-history-with-no-deadline
+  (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T16:00:00Z"))]
+    (let [profile  (th/create-profile* 1)
+          file     (th/create-file* 1 {:profile-id (:id profile)
+                                       :project-id (:default-project-id profile)})
+          file-id  (:id file)
+          snapshot (fsnap/create! th/*system* (bfc/get-file th/*system* file-id)
+                                  {:profile-id (:id profile) :created-by "user"})
+          revision (th/db-insert! :file-change {:file-id file-id :kind fchanges/revision-kind})
+          refs     {:file-id file-id}]
+      (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-past {:hours 1})})
+      (t/is (some? (th/db-get :file-change (assoc refs :id (:id snapshot)))))
+      (t/is (some? (th/db-get :file-change (assoc refs :id (:id revision)))))
+      (th/run-task! :objects-gc {:chunk-size 1})
+      (t/is (nil? (find-file file-id)))
+      (t/is (empty? (th/db-query :file-data refs)))
+      (t/is (empty? (th/db-query :file-change refs))))))
 
 (t/deftest deletes-the-pending-file-changes
   ;; The pending file changes are locked per file, with a constant `file_id`,

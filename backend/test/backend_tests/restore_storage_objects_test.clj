@@ -6,10 +6,11 @@
 
 (ns backend-tests.restore-storage-objects-test
   (:require
+   [app.binfile.common :as bfc]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
-   [app.features.file-changes :as fchanges]
+   [app.features.file-snapshots :as fsnap]
    [app.rpc.commands.files :as files]
    [app.srepl.main :as srepl]
    [app.storage :as sto]
@@ -132,28 +133,38 @@
 
     (t/is (nil? (:deleted-at (find-object sobject))))))
 
-(t/deftest restoring-a-file-updates-its-file-changes
-  ;; Restoring a file brings its file changes back to life, and that mutation
-  ;; has to be observable through `updated_at`, the watermark used by the
-  ;; online partitioning copy of `file_change`.
-  (let [profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)})
-
-        stale-at #inst "2020-01-01T00:00:00.000Z"
-
-        _       (th/db-insert! :file-change
-                               {:file-id (:id file)
-                                :label "v1"
-                                :kind fchanges/snapshot-kind
-                                :deleted-at (ct/in-past {:days 1})
-                                :updated-at stale-at})]
-
-    (restore-file! (:id file))
-
-    (let [change (th/db-get :file-change {:file-id (:id file)}
-                            {::db/remove-deleted false})]
-      (t/is (nil? (:deleted-at change)))
-      (t/is (pos? (- (inst-ms (:updated-at change))
-                     (inst-ms stale-at)))
-            "updated_at must be bumped by the restore"))))
+(t/deftest trash-and-restore-leave-snapshot-deadlines-and-watermarks-intact
+  (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T16:00:00Z"))]
+    (let [profile (th/create-profile* 1)
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          file-id (:id file)
+          live    (bfc/get-file th/*system* file-id)
+          expiry  (ct/in-future {:days 1})
+          saved   (fsnap/create! th/*system* live {:profile-id (:id profile) :created-by "user"})
+          auto    (fsnap/create! th/*system* live {:profile-id (:id profile)
+                                                   :created-by "system" :deleted-at expiry})
+          removed (fsnap/create! th/*system* live {:profile-id (:id profile) :created-by "user"})
+          opts    {::db/remove-deleted false}
+          where   (fn [snapshot] {:id (:id snapshot) :file-id file-id})
+          state   (fn [snapshot]
+                    [(select-keys (th/db-get :file-change (where snapshot) opts)
+                                  [:deleted-at :updated-at])
+                     (:deleted-at (th/db-get :file-data (where snapshot) opts))])]
+      (th/run-task! :delete-object {:object :snapshot :id (:id removed)
+                                    :file-id file-id :deleted-at (ct/in-future {:days 2})})
+      (let [saved-state   (state saved)
+            auto-state    (state auto)
+            removed-state (state removed)]
+        (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-future {:days 7})})
+        (t/is (= saved-state (state saved)))
+        (t/is (= auto-state (state auto)))
+        (t/is (= removed-state (state removed)))
+        (binding [ct/*clock* (ct/fixed-clock expiry)]
+          (th/run-task! :objects-gc {})
+          (restore-file! file-id)
+          (t/is (some? (th/db-get :file {:id file-id})))
+          (t/is (= saved-state (state saved)))
+          (t/is (= removed-state (state removed)))
+          (t/is (nil? (th/db-get :file-change (where auto) opts)))
+          (t/is (nil? (th/db-get :file-data (where auto) opts))))))))

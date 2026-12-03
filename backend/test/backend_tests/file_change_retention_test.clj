@@ -7,16 +7,14 @@
 (ns backend-tests.file-change-retention-test
   "Retention of `file_change` rows through the file lifecycle.
 
-  A file has two kinds of row. Durable history: the snapshots, which a restore
-  brings back. And ephemeral revisions: the xlog of an edit, born already
+  A file has two kinds of row. Durable history: snapshots. And transient
+  revisions: the xlog of an edit, born already
   scheduled for deletion one hour later, which nobody needs once the sessions
   that were going to read them are gone. The `kind` column tells them apart.
 
   The invariant under test is that a deletion date is assigned once and never
   moved: restoring a file must not unmark a revision, and deleting a file must
-  not push a revision's date out to the trash lifetime. When either happens the
-  revision becomes invisible to `objects-gc`, which only looks at rows that
-  carry a date, and it stays in the table for ever."
+  not push a revision's date out to the trash lifetime."
   (:require
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
@@ -117,8 +115,8 @@
       (t/testing "the revision keeps the schedule it was born with"
         (t/is (= revision-at (:deleted-at (find-change revision-id)))))
 
-      (t/testing "the snapshot comes back"
-        (t/is (nil? (:deleted-at (find-change snapshot-id)))))
+      (t/testing "restore does not revive a marked snapshot"
+        (t/is (= trash-at (:deleted-at (find-change snapshot-id)))))
 
       (t/testing "the legacy payload row keeps its date"
         (t/is (= trash-at (:deleted-at (find-change legacy-id))))))))
@@ -149,9 +147,9 @@
       (t/testing "the revision keeps the schedule it was born with"
         (t/is (= revision-at (:deleted-at (find-change revision-id)))))
 
-      (t/testing "the snapshot takes the file's deletion date"
-        (t/is (= (:deleted-at (find-file file-id))
-                 (:deleted-at (find-change snapshot-id)))))
+      (t/testing "the snapshot does not take the file's deletion date"
+        (t/is (some? (:deleted-at (find-file file-id))))
+        (t/is (nil? (:deleted-at (find-change snapshot-id)))))
 
       (t/testing "the system snapshot keeps the date it already had"
         (t/is (= system-at (:deleted-at (find-change system-id))))))))
