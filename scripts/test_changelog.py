@@ -367,7 +367,15 @@ class CollectTests(unittest.TestCase):
             ): issues,
             ("prs", "--milestone", "2.19.0", "--state", "all"): prs,
             ("issue", "1", "3", "4"): [
-                {**issues[0], "body": "", "parent": None},
+                {
+                    **issues[0],
+                    "body": "",
+                    "parent": {
+                        "number": 20,
+                        "issue_type": "Feature",
+                        "milestone": "2.19.0",
+                    },
+                },
                 {"number": 3, "milestone": "2.18.0"},
                 {"number": 4, "error": "not_found"},
             ],
@@ -398,6 +406,10 @@ class CollectTests(unittest.TestCase):
             self.assertCountEqual([call.args for call in gh.call_args_list], responses)
             self.assertEqual(changes.read_text(), content)
             self.assertEqual(snapshot["eligible_issues"], [1])
+            self.assertEqual(
+                snapshot["dev_only_bugs"]["auto"][0]["parent_issue"],
+                20,
+            )
             self.assertEqual(snapshot["comparison"]["missing_issues"], [])
             self.assertEqual(
                 snapshot["comparison"]["issues_in_other_versions"], {"1": ["2.18.0"]}
@@ -434,6 +446,13 @@ class CollectTests(unittest.TestCase):
             self.assertNotIn("pull/11", out.getvalue())
             self.assertIn("PRs in milestone but NOT in changelog: 0", out.getvalue())
             self.assertTrue(pathlib.Path(args.output).is_file())
+            report = pathlib.Path(args.output).read_text()
+            self.assertIn("Bugs eligible for `no changelog`", report)
+            self.assertIn(
+                "issues/20",
+                report,
+            )
+            self.assertNotIn("Candidates to confirm", report)
 
     def test_snapshot_for_another_milestone_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -786,44 +805,8 @@ def bug(number, body="", parent=None, labels=()):
     }
 
 
-class OnlyUnreleasedEnvsTests(unittest.TestCase):
-    def check(self, text):
-        return ch.only_unreleased_envs(text, "2.19.0")
-
-    def test_dev_environments(self):
-        for text in ["HOURLY", "https://hourly.penpot.dev/", "PRE & hourly",
-                     "staging (current)", "develop (2.19.0 unreleased)",
-                     "2.19.0-RC1 (develop)", "2.19.0"]:
-            with self.subTest(text=text):
-                self.assertTrue(self.check(text))
-
-    def test_production_hints(self):
-        for text in ["PRO", "pre/pro/hourly", "develop / staging / main",
-                     "2.18.0-RC5", "2.18.1, 2.19.0-RC1", "self-hosted: 2.17.2",
-                     "design.penpot.app and self-host"]:
-            with self.subTest(text=text):
-                self.assertFalse(self.check(text))
-
-    def test_no_signal(self):
-        for text in ["", "_No response_", "-", "development build"]:
-            with self.subTest(text=text):
-                self.assertFalse(self.check(text))
-
-    def test_released_patch_of_the_same_minor_is_production(self):
-        # 2.19.0/2.19.1 are released versions, not this milestone (2.19.2):
-        # any version other than the milestone itself keeps the bug in.
-        for text in ["2.19.0 and later", "2.19.1", "2.19.0-RC1", "since 2.16"]:
-            with self.subTest(text=text):
-                self.assertFalse(ch.only_unreleased_envs(text, "2.19.2"))
-
-    def test_milestone_version_itself_is_unreleased(self):
-        for text in ["2.19.2", "2.19.2-RC1 (develop)"]:
-            with self.subTest(text=text):
-                self.assertTrue(ch.only_unreleased_envs(text, "2.19.2"))
-
-
 class FindDevOnlyBugsTests(unittest.TestCase):
-    def test_splits_auto_and_suggested(self):
+    def test_only_returns_closed_bug_children_of_same_milestone_features(self):
         issues = [
             bug(1, parent={"number": 10, "issue_type": "Feature", "milestone": "2.19.0"}),
             bug(2, parent={"number": 11, "issue_type": "Enhancement", "milestone": "2.19.0"}),
@@ -837,12 +820,19 @@ class FindDevOnlyBugsTests(unittest.TestCase):
              "issue_type": "Enhancement"},
             bug(9, body="### Affected versions\n\n2.18.2\n", labels=["regression"]),
             bug(10, parent={"number": 10, "issue_type": "Feature", "milestone": "2.19.0"},
-                labels=["release blocker"]),
-            bug(11, body="### Affected versions\n\nhourly\n", labels=["release blocker"]),
+                labels=["release blocker", "regression"],
+                body="### Affected versions\n\n2.18.2 production\n"),
+            {**bug(11, parent={"number": 10, "issue_type": "Feature", "milestone": "2.19.0"}),
+             "state": "OPEN"},
         ]
-        auto, suggested = ch.find_dev_only_bugs("2.19.0", issues)
-        self.assertEqual([e["issue"] for e in auto], [1, 2, 10])
-        self.assertEqual([e["issue"] for e in suggested], [3, 5, 9, 11])
+        candidates = ch.find_dev_only_bugs("2.19.0", issues)
+        self.assertEqual([e["issue"] for e in candidates], [1, 2, 10])
+        self.assertEqual(
+            candidates[0]["reason"],
+            "sub-issue of Feature #10 in 2.19.0",
+        )
+        self.assertEqual(candidates[0]["parent_issue"], 10)
+        self.assertEqual(candidates[0]["parent_issue_type"], "Feature")
 
 
 class DevOnlyBugsApplyTests(unittest.TestCase):
@@ -853,15 +843,18 @@ class DevOnlyBugsApplyTests(unittest.TestCase):
                     {
                         "issue": 1,
                         "issue_title": "First bug",
+                        "parent_issue": 10,
+                        "parent_issue_type": "Feature",
                         "reason": "Same milestone",
                     },
                     {
                         "issue": 2,
                         "issue_title": "Second bug",
+                        "parent_issue": 11,
+                        "parent_issue_type": "Enhancement",
                         "reason": "Same milestone",
                     },
                 ],
-                "suggested": [],
             }
         }
         args = argparse.Namespace(milestone="2.19.0", apply=True)
@@ -882,7 +875,12 @@ class DevOnlyBugsApplyTests(unittest.TestCase):
             "Applied `no changelog`: https://github.com/penpot/penpot/issues/1",
             out.getvalue(),
         )
-        self.assertNotIn("https://github.com/penpot/penpot/issues/2", out.getvalue())
+        self.assertNotIn(
+            "Applied `no changelog`: https://github.com/penpot/penpot/issues/2",
+            out.getvalue(),
+        )
+        self.assertNotIn("Candidates to confirm", out.getvalue())
+        self.assertIn("https://github.com/penpot/penpot/issues/10", out.getvalue())
 
 
 if __name__ == "__main__":

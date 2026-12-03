@@ -26,6 +26,14 @@ If you upgrade a large instance without preparing it, the boot migration can fai
 
 [#13199](https://github.com/penpot/penpot/issues/13199)
 
+#### Import shows a technical error when a .penpot file exceeds an import limit
+
+When an import exceeds a size limit, the v3 import API (`create-import-binfile-job` and the import job error) now returns `binfile-text-entry-too-large`, `binfile-text-total-too-large` or `binfile-binary-entry-too-large` instead of `max-file-size-reached`. The error also carries the configured limit in `max`.
+
+Scripts or integrations that import `.penpot` files through the API and match `max-file-size-reached` must also match the new codes. If they do nothing, they treat these failures as unknown errors. The Penpot web app needs no change, and v1 imports still return `max-file-size-reached`.
+
+[#13401](https://github.com/penpot/penpot/issues/13401) (PR: [#13387](https://github.com/penpot/penpot/pull/13387))
+
 ### :rocket: Epics and highlights
 
 - Allow MCP to work with multiple open Penpot files [#11759](https://github.com/penpot/penpot/issues/11759) (PR: [#11927](https://github.com/penpot/penpot/pull/11927))
@@ -161,9 +169,11 @@ If you upgrade a large instance without preparing it, the boot migration can fai
 - Fix workspace saves failing after a path is squashed almost flat far from the origin [#13324](https://github.com/penpot/penpot/issues/13324) (PR: [#13325](https://github.com/penpot/penpot/pull/13325))
 - Fix pasting a component copied from 2.19 failing with an "expected valid shape" error [#13327](https://github.com/penpot/penpot/issues/13327) (PR: [#13334](https://github.com/penpot/penpot/pull/13334))
 - Fix the workspace no longer saving when a main boolean becomes a group and its copy was moved [#13336](https://github.com/penpot/penpot/issues/13336) (PR: [#13337](https://github.com/penpot/penpot/pull/13337))
+- Fix the workspace rejecting saves when adding an SVG inside a variant board [#13338](https://github.com/penpot/penpot/issues/13338) (PR: [#13351](https://github.com/penpot/penpot/pull/13351))
 - Fix the new render engine wrapping text in component copies whose text box collapsed to 0.01 px width [#13353](https://github.com/penpot/penpot/issues/13353) (PR: [#13358](https://github.com/penpot/penpot/pull/13358))
 - Fix copies of deleted components in an unlinked library failing validation with component-not-found while the backend accepts their saves [#13323](https://github.com/penpot/penpot/issues/13323) (PR: [#13330](https://github.com/penpot/penpot/pull/13330))
-- Fix the design panel crashing when the path being edited is deleted [#13369](https://github.com/penpot/penpot/issues/13369) (PR: [#13371](https://github.com/penpot/penpot/pull/13371))
+- Fix auto-width text with Fill width ignoring Fill in flex boards with the new render engine [#13366](https://github.com/penpot/penpot/issues/13366) (PR: [#13373](https://github.com/penpot/penpot/pull/13373))
+- Fix the History panel showing a translation key for boolean operations [#13426](https://github.com/penpot/penpot/issues/13426) (PR: [#13444](https://github.com/penpot/penpot/pull/13444))
 
 ## 2.19.5
 
