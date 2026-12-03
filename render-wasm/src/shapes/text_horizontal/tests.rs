@@ -759,6 +759,22 @@ fn horizontal_ruby_base_at_paragraph_start_takes_all_spacing_after() {
 }
 
 #[test]
+fn a_base_reading_leaves_out_the_gap_it_lends_to_the_next_base() {
+    // 日(に)本(ほんほん): the half gap before 本 sits on 日, and に centres
+    // over 日 without it.
+    init_state();
+    let mut first = make_span("i", 0.0);
+    first.ruby = "M".to_string();
+    let mut second = make_span("j", 0.0);
+    second.ruby = "MMMMMMMM".to_string();
+    let paragraph = make_paragraph(vec![first, second, make_span("b", 0.0)], 0.0);
+    let spacing = test_ruby_spacing(&paragraph);
+    assert!(spacing.leading_gaps[1] > 0.0, "the second base spreads");
+    assert_eq!(spacing.trailing_loans[0], spacing.leading_gaps[1]);
+    assert_eq!(spacing.trailing_loans[1], 0.0);
+}
+
+#[test]
 fn horizontal_long_ruby_counts_only_source_characters_of_its_base() {
     init_state();
     let mut base = make_span("第3", 0.0);
