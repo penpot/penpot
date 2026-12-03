@@ -264,6 +264,8 @@ pub struct TextContentLayout {
     /// can paint without rebuilding Skia layout. Cleared builders on clone are OK.
     pub paragraphs: Rc<Vec<Vec<skia::textlayout::Paragraph>>>,
     cached_extrect: Cell<Option<CachedExtrect>>,
+    /// Glyph ink bounds, kept for an envelope (see `text_warp::ink_rect`).
+    ink_rect: Option<Rect>,
 }
 
 impl Default for TextContentLayout {
@@ -278,6 +280,7 @@ impl Clone for TextContentLayout {
             paragraph_builders: vec![],
             paragraphs: Rc::clone(&self.paragraphs),
             cached_extrect: Cell::new(self.cached_extrect.get()),
+            ink_rect: self.ink_rect,
         }
     }
 }
@@ -294,6 +297,7 @@ impl TextContentLayout {
             paragraph_builders: vec![],
             paragraphs: Rc::new(Vec::new()),
             cached_extrect: Cell::new(None),
+            ink_rect: None,
         }
     }
 
@@ -305,12 +309,14 @@ impl TextContentLayout {
         self.paragraph_builders = paragraph_builders;
         self.paragraphs = Rc::new(paragraphs);
         self.cached_extrect.set(None);
+        self.ink_rect = None;
     }
 
     pub fn clear(&mut self) {
         self.paragraph_builders.clear();
         self.paragraphs = Rc::new(Vec::new());
         self.cached_extrect.set(None);
+        self.ink_rect = None;
     }
 
     pub fn needs_update(&self) -> bool {
@@ -902,11 +908,17 @@ impl TextContent {
             .filter_map(|group| group.first())
             .map(|p| p.height())
             .sum();
-        let flat_box = Rect::from_xywh(
+        let layout_box = Rect::from_xywh(
             selrect.x() - anchor.x,
             top - anchor.y,
             self.get_width(selrect.width()),
             height,
+        );
+        let flat_box = crate::render::text_warp::flat_box(
+            layout_box,
+            self.layout.ink_rect,
+            Point::new(selrect.x(), top),
+            anchor,
         );
         Some((warp.framed(flat_box), anchor))
     }
@@ -1656,7 +1668,16 @@ impl TextContent {
         default_width: f32,
         default_height: f32,
     ) {
-        self.layout.set(result.0, result.1);
+        let mut paragraphs = result.1;
+        let ink_rect = if self.warp.as_ref().is_some_and(TextWarp::bends_glyphs) {
+            crate::render::text_warp::ink_rect(
+                paragraphs.iter_mut().filter_map(|group| group.first_mut()),
+            )
+        } else {
+            None
+        };
+        self.layout.set(result.0, paragraphs);
+        self.layout.ink_rect = ink_rect;
         self.size
             .copy_finite_size(result.2, default_width, default_height);
         // Paragraph paints (incl. absolute image/gradient shaders) were built
@@ -2551,7 +2572,7 @@ pub fn calculate_text_layout_data(
     // Calculate position data from paragraph_layouts
     let warp_frame = text_content
         .warp()
-        .and_then(|warp| crate::render::text_warp::framed_warp(&paragraph_layouts, warp));
+        .and_then(|warp| crate::render::text_warp::framed_warp(&mut paragraph_layouts, warp));
     if !skip_position_data {
         for (paragraph_index, para_layout) in paragraph_layouts.iter().enumerate() {
             let current_y = para_layout.y;

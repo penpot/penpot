@@ -41,14 +41,69 @@ pub fn warp_flat_box(paragraphs: &[ParagraphLayout], anchor: Point) -> Option<sk
     ))
 }
 
+/// Ink bounds of the glyphs of `paragraphs` stacked from the top of the
+/// first one, with no line spacing or unused line width around them.
+pub fn ink_rect<'a>(paragraphs: impl Iterator<Item = &'a mut Paragraph>) -> Option<skia::Rect> {
+    let mut result: Option<skia::Rect> = None;
+    let mut top = 0.0;
+    for paragraph in paragraphs {
+        let height = paragraph.height();
+        paragraph.visit(|_, info| {
+            let Some(info) = info else {
+                return;
+            };
+            let glyphs = info.glyphs();
+            let mut bounds = vec![skia::Rect::default(); glyphs.len()];
+            info.font().get_bounds(glyphs, &mut bounds, None);
+            for (rect, position) in bounds.iter().zip(info.positions()) {
+                if rect.is_empty() {
+                    continue;
+                }
+                let origin = info.origin() + *position;
+                let rect = rect.with_offset((origin.x, origin.y + top));
+                match result.as_mut() {
+                    Some(joined) => joined.join(rect),
+                    None => result = Some(rect),
+                }
+            }
+        });
+        top += height;
+    }
+    result
+}
+
+/// Flat box a warp is framed with: the glyph `ink` (relative to the text
+/// block at `block_origin`) when known, so an envelope is filled to its
+/// edges, else the `layout_box`.
+pub fn flat_box(
+    layout_box: skia::Rect,
+    ink: Option<skia::Rect>,
+    block_origin: Point,
+    anchor: Point,
+) -> skia::Rect {
+    match ink {
+        Some(ink) => ink.with_offset((block_origin.x - anchor.x, block_origin.y - anchor.y)),
+        None => layout_box,
+    }
+}
+
 /// `warp` framed for the laid-out `paragraphs`, with their anchor.
 pub fn framed_warp<'a>(
-    paragraphs: &[ParagraphLayout],
+    paragraphs: &mut [ParagraphLayout],
     warp: &'a TextWarp,
 ) -> Option<(Cow<'a, TextWarp>, Point)> {
     let anchor = warp_anchor(paragraphs)?;
-    let flat_box = warp_flat_box(paragraphs, anchor)?;
-    Some((warp.framed(flat_box), anchor))
+    let layout_box = warp_flat_box(paragraphs, anchor)?;
+    let block_origin = Point::new(paragraphs[0].x, paragraphs[0].y);
+    let ink = if warp.bends_glyphs() {
+        ink_rect(paragraphs.iter_mut().map(|para| &mut para.paragraph))
+    } else {
+        None
+    };
+    Some((
+        warp.framed(flat_box(layout_box, ink, block_origin, anchor)),
+        anchor,
+    ))
 }
 
 pub fn paint_warped_layout(canvas: &Canvas, paragraphs: &mut [ParagraphLayout], warp: &TextWarp) {
@@ -678,6 +733,61 @@ mod tests {
         assert!(!ink_in(
             &mut surface,
             skia::IRect::from_ltrb(250, 250, SIZE, SIZE)
+        ));
+    }
+
+    fn circle_envelope_text(text: &str) -> (Vec<ParagraphLayout>, TextWarp) {
+        let circle = Path::from_skia_path_accurate(skia::Path::circle((150.0, 150.0), 100.0, None));
+        let selrect = Rect::from_xywh(20.0, 20.0, 200.0, 40.0);
+        let mut content = TextContent::new(selrect, GrowType::Fixed);
+        content.add_paragraph(black_text(text));
+        let warp = TextWarp::new_envelope(circle).expect("envelope");
+        content.set_warp(Some(warp.clone()));
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(Type::Text(content.clone()));
+        shape.set_selrect(20.0, 20.0, 220.0, 60.0);
+        let mut builders = content.paragraph_builder_group_from_text(None);
+        let layout = calculate_text_layout_data(&shape, &content, &mut builders, true);
+        (layout.paragraphs, warp)
+    }
+
+    #[test]
+    fn ink_is_tighter_than_the_line_box() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let (mut paragraphs, _) = circle_envelope_text("HH");
+        let line_height = paragraphs[0].paragraph.height();
+        let line_width = paragraphs[0].paragraph.max_width();
+
+        let ink = ink_rect(paragraphs.iter_mut().map(|para| &mut para.paragraph)).unwrap();
+        assert!(ink.top > 0.0 && ink.bottom < line_height, "{ink:?}");
+        assert!(ink.width() < line_width * 0.5, "{ink:?}");
+    }
+
+    #[test]
+    fn capitals_fill_a_circle_to_its_edges() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let (mut paragraphs, warp) = circle_envelope_text("HHHH");
+        let mut surface = skia::surfaces::raster_n32_premul((SIZE, SIZE)).unwrap();
+        paint_warped_layout(surface.canvas(), &mut paragraphs, &warp);
+
+        // The circle spans y 50..250 and x 50..250.
+        assert!(ink_in(
+            &mut surface,
+            skia::IRect::from_ltrb(130, 50, 170, 56)
+        ));
+        assert!(ink_in(
+            &mut surface,
+            skia::IRect::from_ltrb(130, 244, 170, 250)
+        ));
+        assert!(ink_in(
+            &mut surface,
+            skia::IRect::from_ltrb(50, 140, 56, 160)
+        ));
+        assert!(ink_in(
+            &mut surface,
+            skia::IRect::from_ltrb(244, 140, 250, 160)
         ));
     }
 }
