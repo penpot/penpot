@@ -16,6 +16,7 @@
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
    [app.features.file-snapshots :as fsnap]
@@ -89,6 +90,37 @@
   (th/db-exec! ["select id, label, revn from file_change
                   where file_id = ? and label is not null and revn = ?"
                 file-id revn]))
+
+(t/deftest legacy-pointers-load-and-save-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)
+                                 :is-shared false})
+        file-id (:id file)
+        current (bfc/get-file th/*system* file-id)
+        page-id (first (get-in current [:data :pages]))
+        pointer-ids (fdata/get-used-pointer-ids (:data current))
+        legacy (fdata/process-pointers (:data current)
+                                       #(pmap/create (pmap/get-id %) {}))
+        snapshot (fsnap/create! th/*system* current {:profile-id (:id profile)})]
+    ;; Store the old representation without changing its fragment rows.
+    (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'main'"
+                  (blob/encode legacy) file-id file-id])
+    (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'snapshot'"
+                  (blob/encode legacy) file-id (:id snapshot)])
+    (let [loaded (bfc/get-file th/*system* file-id)
+          page (get-in loaded [:data :pages-index page-id])]
+      (t/is (= pointer-ids (fdata/get-used-pointer-ids (:data loaded))))
+      (t/is (= file-id (:file-id (meta page))))
+      (t/is (map? (fdata/with-pointers th/*system* @page))))
+    (let [loaded (fsnap/get-snapshot th/*system* file-id (:id snapshot))
+          page (get-in loaded [:data :pages-index page-id])]
+      (t/is (= file-id (:file-id (meta page))))
+      (t/is (map? (fdata/with-pointers th/*system* @page))))
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :changes (add-rect-change page-id (uuid/random)))
+    (t/is (= 1 (:revn (bfc/get-file th/*system* file-id))))))
 
 (t/deftest snapshot-shares-fragments-without-duplicates
   (let [profile (th/create-profile* 1)
@@ -301,6 +333,78 @@
           live-content (:data (bfc/get-file th/*system* file-id
                                             :realize? true))]
       (t/is (= snap-content live-content)))))
+
+(t/deftest restore-materializes-pointers-when-feature-disabled-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        expected (:data (fdata/realize-pointers th/*system* original))]
+    (t/is (seq (fdata/get-used-pointer-ids (:data original))))
+    (th/db-exec! ["UPDATE team SET features = array_remove(array_remove(features, 'fdata/pointer-map'), 'storage/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
+    (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{})]
+        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+    (let [restored (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (empty? (fdata/get-used-pointer-ids (:data restored))))
+      (t/is (not (contains? (:features restored) "fdata/pointer-map")))
+      (t/is (= expected (:data restored))))
+    (t/is (seq (fdata/get-used-pointer-ids
+                (:data (fsnap/get-snapshot th/*system* file-id (:id snapshot))))))))
+
+(t/deftest restore-keeps-pointers-when-feature-enabled-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        pointer-ids (fdata/get-used-pointer-ids (:data original))]
+    (t/is (seq pointer-ids))
+    (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{"fdata/pointer-map"})]
+        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+    (let [restored (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (= pointer-ids (fdata/get-used-pointer-ids (:data restored))))
+      (t/is (contains? (:features restored) "fdata/pointer-map")))))
+
+(t/deftest restore-keeps-pointers-when-team-feature-enabled-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        pointer-ids (fdata/get-used-pointer-ids (:data original))]
+    (t/is (seq pointer-ids))
+    (th/db-exec! ["UPDATE team SET features = array_append(array_remove(features, 'fdata/pointer-map'), 'fdata/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
+    (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{})]
+        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+    (t/is (= pointer-ids
+             (fdata/get-used-pointer-ids (:data (bfc/get-file th/*system* file-id :migrate? false)))))))
+
+(t/deftest restore-with-missing-fragment-rolls-back-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        fragment-id (first (fdata/get-used-pointer-ids (:data original)))]
+    (t/is (some? fragment-id))
+    (th/db-exec! ["UPDATE team SET features = array_remove(array_remove(features, 'fdata/pointer-map'), 'storage/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
+    (th/db-delete! :file-data {:file-id file-id :id fragment-id :type "fragment"})
+    (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{})]
+        (t/is (thrown? clojure.lang.ExceptionInfo
+                       (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))))
+    (let [current (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (= (:revn original) (:revn current)))
+      (t/is (= (fdata/get-used-pointer-ids (:data original))
+               (fdata/get-used-pointer-ids (:data current)))))))
 
 (t/deftest migrating-save-keeps-snapshot-on-pre-save-content
   ;; A save that triggers a file migration must attach the automatic
