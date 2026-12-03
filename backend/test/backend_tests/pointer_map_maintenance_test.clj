@@ -8,6 +8,7 @@
   (:require
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
+   [app.common.files.migrations :as fmg]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -47,6 +48,31 @@
               (fn [cfg]
                 (@#'maintenance/materialize-file cfg id))))
 
+(defn- create-pointer-snapshot
+  []
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        id      (:id file)]
+    (db/tx-run! th/*system*
+                #(bfc/update-file! % (fdata/enable-pointer-map
+                                      (bfc/get-file % id :migrate? false))))
+    {:file-id id
+     :profile-id (:id profile)
+     :snapshot-id (:id (fsnap/create! th/*system* (get-file id)
+                                      {:profile-id (:id profile) :created-by "user"}))}))
+
+(defn- get-snapshot-data
+  [file-id snapshot-id]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (fsnap/reduce-snapshots cfg file-id
+                                        (filter #(= snapshot-id (:id %)))
+                                        (fn
+                                          ([result] result)
+                                          ([_ snapshot] (fdata/realize-pointers cfg snapshot)))
+                                        nil))))
+
 (t/deftest materializes-and-removes-feature
   (let [id       (create-pointer-file)
         expected (:data (fdata/realize-pointers th/*system* (get-file id)))]
@@ -56,6 +82,14 @@
       (t/is (not (contains? (:features file) "fdata/pointer-map")))
       (t/is (empty? (fdata/get-used-pointer-ids (:data file)))))
     (t/is (= :unchanged (materialize-file id)))))
+
+(t/deftest materializes-file-without-recorded-migrations
+  (let [id       (create-pointer-file)
+        file     (get-file id)
+        expected (fmg/generate-migrations-from-version (:version file))]
+    (th/db-delete! :file-migration {:file-id id})
+    (t/is (= :materialized (materialize-file id)))
+    (t/is (= expected (:migrations (get-file id))))))
 
 (t/deftest removes-legacy-feature-name-220
   (let [id (create-pointer-file)]
@@ -93,18 +127,19 @@
     (t/is (= :materialized (materialize-file id)))
     (t/is (empty? (fdata/get-used-pointer-ids (:data (get-file id)))))))
 
-(t/deftest materializes-deleted-file-without-restoring-it
+(t/deftest skips-deleted-file-without-restoring-it
   (let [id      (create-pointer-file)
         deleted (ct/in-past {:days 1})]
     (th/db-update! :file {:deleted-at deleted} {:id id})
     (th/db-update! :file-data {:deleted-at deleted} {:id id :file-id id})
     (let [before (:deleted-at (db/get th/*pool* :file-data {:file-id id :id id}
                                       {::db/remove-deleted false ::db/check-deleted false}))]
-      (t/is (= :materialized (materialize-file id)))
+      (t/is (= :skipped (materialize-file id)))
       (t/is (some? (:deleted-at (get-file id))))
       (t/is (= before (:deleted-at (db/get th/*pool* :file-data {:file-id id :id id}
                                            {::db/remove-deleted false ::db/check-deleted false})))))
-    (t/is (empty? (fdata/get-used-pointer-ids (:data (get-file id)))))))
+    (t/is (contains? (:features (get-file id)) "fdata/pointer-map"))
+    (t/is (seq (fdata/get-used-pointer-ids (:data (get-file id)))))))
 
 (t/deftest missing-file-raises-with-file-id
   (let [id (uuid/next)
@@ -329,7 +364,7 @@
       (t/is (false? (:rollback-only result)))
       (t/is (= 1 (get-in result [:counts :materialized])))
       (t/is (= {:teams 0 :files 0} (:remaining result)))
-      (t/is (= #{:materialized :unchanged} (set (keys (:counts result)))))
+      (t/is (= #{:materialized :unchanged :skipped} (set (keys (:counts result)))))
       (t/is (not (contains? result :errors)))
       (t/is (= #{"other"} (set (.getArray ^java.sql.Array (:features (th/db-get :team {:id team-id}))))))
       (t/is (contains? (:features (get-file id)) "other")))
@@ -337,15 +372,19 @@
       (t/is (= 0 (:teams-updated result) (:selected result)))
       (t/is (= {:teams 0 :files 0} (:remaining result))))))
 
-(t/deftest pass-selects-only-marked-files-including-deleted
-  (let [marked (create-pointer-file)
-        other  (create-pointer-file 2)]
-    (materialize-file other)
-    (th/db-update! :file {:deleted-at (ct/in-past {:days 1})} {:id marked})
-    (let [result (maintenance/retire-pointer-maps th/*system*)]
-      (t/is (= 1 (:selected result)))
-      (t/is (= 1 (get-in result [:counts :materialized])))
-      (t/is (= {:teams 0 :files 0} (:remaining result))))))
+(t/deftest pass-skips-soft-deleted-files
+  (let [id      (create-pointer-file)
+        deleted (ct/in-past {:days 1})]
+    (th/db-update! :file {:deleted-at deleted} {:id id})
+    (th/db-update! :file-data {:deleted-at deleted} {:id id :file-id id})
+    (t/is (= :skipped (materialize-file id)))
+    (let [result (maintenance/retire-pointer-maps th/*system*)
+          file   (get-file id)]
+      (t/is (= 0 (:selected result)))
+      (t/is (= {:materialized 0 :unchanged 0 :skipped 0} (:counts result)))
+      (t/is (= {:teams 0 :files 0} (:remaining result)))
+      (t/is (contains? (:features file) "fdata/pointer-map"))
+      (t/is (seq (fdata/get-used-pointer-ids (:data file)))))))
 
 (t/deftest pass-rolls-back-teams-and-all-files-on-later-failure
   (let [first-id (create-pointer-file)
@@ -411,6 +450,8 @@
                                       :features cfeat/supported-features})]
             (t/is (nil? (:error preview)))
             (t/is (= expected (get-in preview [:result :data]))))
+          (t/is (empty? (fdata/get-used-pointer-ids
+                         (:data (fsnap/get-snapshot th/*system* id snap-id)))))
           (db/tx-run! th/*system*
                       (fn [cfg]
                         (bfc/update-file! cfg (assoc-in (bfc/get-file cfg id :migrate? false)
@@ -420,9 +461,149 @@
           (let [restored (get-file id)]
             (t/is (= expected (:data restored)))
             (t/is (empty? (fdata/get-used-pointer-ids (:data restored))))
-            (t/is (not (contains? (:features restored) "fdata/pointer-map"))))
-          (t/is (= pointers (fdata/get-used-pointer-ids
-                             (:data (fsnap/get-snapshot th/*system* id snap-id))))))))))
+            (t/is (not (contains? (:features restored) "fdata/pointer-map")))))))))
+
+(t/deftest snapshot-promotion-after-maintenance-read-preserves-deletion-state
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        id       (:id file)
+        _        (db/tx-run! th/*system*
+                             #(bfc/update-file! % (fdata/enable-pointer-map
+                                                   (bfc/get-file % id :migrate? false))))
+        snapshot (fsnap/create! th/*system* (get-file id) {:profile-id (:id profile)})
+        snap-id  (:id snapshot)
+        read     (promise)
+        release  (promise)
+        realize  fdata/realize-pointers]
+    (try
+      (with-redefs [fdata/realize-pointers
+                    (fn [cfg item]
+                      (when (= snap-id (:id item))
+                        (deliver read true)
+                        (deref release 10000 nil))
+                      (realize cfg item))]
+        (let [worker (future (maintenance/retire-pointer-maps th/*system*))]
+          (t/is (= true (deref read 10000 nil)))
+          (db/tx-run! th/*system*
+                      #(fsnap/update! % {:id snap-id :file-id id :label "Permanent"}))
+          (deliver release true)
+          (t/is (map? (deref worker 10000 ::timeout)))))
+      (let [row (db/get th/*pool* :file-data {:file-id id :id snap-id}
+                        {::db/remove-deleted false ::db/check-deleted false})
+            change (db/get th/*pool* :file-change {:file-id id :id snap-id}
+                           {::db/remove-deleted false ::db/check-deleted false})]
+        (t/is (nil? (:deleted-at row)))
+        (t/is (nil? (:deleted-at change)))
+        (t/is (some? (fsnap/get-snapshot th/*system* id snap-id))))
+      (finally (deliver release true)))))
+
+(t/deftest materializes-deleted-snapshot-without-changing-deletion-date
+  (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)
+        deleted (ct/in-past {:days 1})]
+    (th/db-update! :file-change {:deleted-at deleted} {:file-id file-id :id snapshot-id})
+    (th/db-update! :file-data {:deleted-at deleted} {:file-id file-id :id snapshot-id})
+    (let [before (get-snapshot-data file-id snapshot-id)
+          date   (:deleted-at (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
+                                      {::db/remove-deleted false ::db/check-deleted false}))]
+      (maintenance/retire-pointer-maps th/*system*)
+      (let [row (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
+                        {::db/remove-deleted false ::db/check-deleted false})]
+        (t/is (= date (:deleted-at row)))
+        (t/is (= (:data before) (:data (get-snapshot-data file-id snapshot-id))))
+        (t/is (empty? (fdata/get-used-pointer-ids
+                       (:data (db/tx-run! th/*system*
+                                          #(fsnap/reduce-snapshots % file-id
+                                                                   (filter (fn [snap] (= snapshot-id (:id snap))))
+                                                                   (completing (fn [_ snap] snap))
+                                                                   nil))))))))))
+
+(t/deftest snapshot-promotion-waits-for-maintenance-write
+  (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)
+        ready   (promise)
+        release (promise)
+        started (promise)
+        upsert  fdata/upsert!]
+    (try
+      (with-redefs [fdata/upsert!
+                    (fn [cfg params & opts]
+                      (when (= snapshot-id (:id params))
+                        (deliver ready true)
+                        (deref release 10000 nil))
+                      (apply upsert cfg params opts))]
+        (let [worker (future (maintenance/retire-pointer-maps th/*system*))]
+          (t/is (= true (deref ready 10000 nil)))
+          (let [promotion (future
+                            (deliver started true)
+                            (db/tx-run! th/*system*
+                                        #(fsnap/update! % {:id snapshot-id
+                                                           :file-id file-id
+                                                           :label "Permanent"})))]
+            (t/is (= true (deref started 10000 nil)))
+            (t/is (= ::waiting (deref promotion 200 ::waiting)))
+            (deliver release true)
+            (t/is (map? (deref worker 10000 ::timeout)))
+            (t/is (true? (deref promotion 10000 ::timeout))))))
+      (let [row (th/db-get :file-data {:file-id file-id :id snapshot-id})
+            change (th/db-get :file-change {:file-id file-id :id snapshot-id})]
+        (t/is (nil? (:deleted-at row)))
+        (t/is (nil? (:deleted-at change)))
+        (t/is (some? (get-snapshot-data file-id snapshot-id))))
+      (finally (deliver release true)))))
+
+(t/deftest materializes-storage-snapshot-and-touches-previous-object
+  (with-redefs [cf/get (th/config-get-mock {:file-data-backend "storage"})]
+    (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)
+          before   (get-snapshot-data file-id snapshot-id)
+          previous (:storage-object-id (th/db-get :file-data {:file-id file-id :id snapshot-id}))]
+      (th/db-update! :storage-object {:touched-at nil} {:id previous})
+      (maintenance/retire-pointer-maps th/*system*)
+      (let [row (th/db-get :file-data {:file-id file-id :id snapshot-id})]
+        (t/is (uuid? previous))
+        (t/is (uuid? (:storage-object-id row)))
+        (t/is (not= previous (:storage-object-id row)))
+        (t/is (some? (:touched-at (th/db-get :storage-object {:id previous}))))
+        (t/is (= (:data before) (:data (get-snapshot-data file-id snapshot-id))))))))
+
+(t/deftest failure-after-snapshot-write-rolls-back-storage-reference
+  (with-redefs [cf/get (th/config-get-mock {:file-data-backend "storage"})]
+    (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)
+          previous (:storage-object-id (th/db-get :file-data {:file-id file-id :id snapshot-id}))
+          before   (get-snapshot-data file-id snapshot-id)
+          team-id  (:team-id (th/db-get :project {:id (:project-id (th/db-get :file {:id file-id}))}))
+          update   bfc/update-file!]
+      (th/db-exec! ["UPDATE team SET features = ARRAY['fdata/pointer-map'] WHERE id = ?" team-id])
+      (th/db-update! :storage-object {:touched-at nil} {:id previous})
+      (t/is (thrown? Exception
+                     (with-redefs [bfc/update-file! (fn [& args]
+                                                      (apply update args)
+                                                      (throw (ex-info "failure" {})))]
+                       (maintenance/retire-pointer-maps th/*system*))))
+      (t/is (= previous (:storage-object-id (th/db-get :file-data {:file-id file-id :id snapshot-id}))))
+      (t/is (nil? (:touched-at (th/db-get :storage-object {:id previous}))))
+      (t/is (= (:data before) (:data (get-snapshot-data file-id snapshot-id))))
+      (t/is (contains? (:features (get-file file-id)) "fdata/pointer-map"))
+      (t/is (contains? (set (.getArray ^java.sql.Array (:features (th/db-get :team {:id team-id}))))
+                       "fdata/pointer-map")))))
+
+(t/deftest snapshots-of-unmarked-files-remain-unchanged
+  (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)
+        before (:data (th/db-get :file-data {:file-id file-id :id snapshot-id}))]
+    (th/db-exec! ["UPDATE file SET features = array_remove(features, 'fdata/pointer-map') WHERE id = ?" file-id])
+    (maintenance/retire-pointer-maps th/*system*)
+    (t/is (= (vec before) (vec (:data (th/db-get :file-data {:file-id file-id :id snapshot-id})))))
+    (t/is (zero? (:selected (maintenance/retire-pointer-maps th/*system*))))))
+
+(t/deftest missing-snapshot-data-aborts-retirement
+  (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)]
+    (th/db-exec! ["UPDATE file_change c SET data = d.data FROM file_data d WHERE c.file_id = ? AND c.id = ? AND d.file_id = c.file_id AND d.id = c.id" file-id snapshot-id])
+    (th/db-delete! :file-data {:file-id file-id :id snapshot-id})
+    (let [error (try
+                  (maintenance/retire-pointer-maps th/*system*)
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+      (t/is (= :snapshot-data-missing (:code (ex-data error))))
+      (t/is (contains? (:features (get-file file-id)) "fdata/pointer-map"))
+      (t/is (nil? (th/db-get :file-data {:file-id file-id :id snapshot-id}))))))
 
 (t/deftest missing-fragment-rolls-back-the-entire-pass
   (let [ids (mapv :id (th/db-exec! ["SELECT id FROM file WHERE id IN (?, ?) ORDER BY id"
@@ -457,7 +638,7 @@
       (t/is (= broken-pointers (fdata/get-used-pointer-ids (:data (get-file broken-id)))))
       (t/is (nil? (th/db-get :file-data {:file-id broken-id :id missing-id :type "fragment"}))))))
 
-(t/deftest retirement-preserves-file-metadata-and-dates
+(t/deftest retirement-skips-deleted-file-without-changing-metadata-or-dates
   (let [id (create-pointer-file)
         created (ct/in-past {:days 10})
         modified (ct/in-past {:days 5})
@@ -477,13 +658,13 @@
       (t/is (contains? before-features "fdata/pointer-map"))
       (t/is (contains? before-features "storage/pointer-map"))
       (maintenance/retire-pointer-maps th/*system*)
-      (t/is (= (update before-file :features disj "fdata/pointer-map" "storage/pointer-map")
+      (t/is (= before-file
                (select-keys (get-file id) (keys before-file))))
-      (t/is (= (disj before-features "fdata/pointer-map" "storage/pointer-map")
+      (t/is (= before-features
                (db/decode-pgarray (:features (th/db-get :file {:id id} {::db/remove-deleted false})) #{})))
       (t/is (contains? (:features (get-file id)) "other"))
       (t/is (= before-data
                (select-keys (db/get th/*pool* :file-data {:file-id id :id id}
                                     {::db/remove-deleted false ::db/check-deleted false})
                             (keys before-data))))
-      (t/is (empty? (fdata/get-used-pointer-ids (:data (get-file id))))))))
+      (t/is (seq (fdata/get-used-pointer-ids (:data (get-file id))))))))

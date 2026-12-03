@@ -8,13 +8,16 @@
   "Transactional pointer-map retirement for the 2.20 rollout."
   (:require
    [app.binfile.common :as bfc]
+   [app.common.files.migrations :as fmg]
    [app.common.logging :as l]
    [app.common.time :as ct]
    [app.db :as db]
-   [app.features.fdata :as fdata]))
+   [app.features.fdata :as fdata]
+   [app.features.file-snapshots :as fsnap]
+   [app.util.blob :as blob]))
 
 (def ^:private sql:lock-file
-  "SELECT id
+  "SELECT id, deleted_at
      FROM file
     WHERE id = ?
        FOR UPDATE")
@@ -36,8 +39,9 @@
 
 (def ^:private sql:get-marked-files
   (str "SELECT id
-          FROM file
-         WHERE features && " sql:pointer-features "
+           FROM file
+          WHERE features && " sql:pointer-features "
+            AND deleted_at IS NULL
       ORDER BY id"))
 
 (def ^:private sql:get-remaining-counts
@@ -46,44 +50,91 @@
                  WHERE features && " sql:pointer-features ") AS teams,
                (SELECT count(*)
                   FROM file
-                  WHERE features && " sql:pointer-features ") AS files"))
+                 WHERE features && " sql:pointer-features "
+                    AND deleted_at IS NULL) AS files"))
+
+(def ^:private sql:lock-snapshot-data
+  "SELECT id, created_at, modified_at, deleted_at, metadata, storage_object_id
+     FROM file_data
+    WHERE file_id = ? AND id = ? AND type = 'snapshot'
+      FOR UPDATE")
+
+(defn- materialize-snapshots
+  [cfg file-id]
+  (fsnap/reduce-snapshots
+   cfg file-id
+   (map (fn [snapshot]
+          (let [pointers (seq (fdata/get-used-pointer-ids (:data snapshot)))
+                snapshot (if pointers (fdata/realize-pointers cfg snapshot) snapshot)
+                row      (or (db/exec-one! cfg [sql:lock-snapshot-data file-id (:id snapshot)])
+                             (throw (ex-info "snapshot data row is missing"
+                                             {:code :snapshot-data-missing
+                                              :file-id file-id
+                                              :snapshot-id (:id snapshot)})))]
+            (if pointers
+              (let [metadata (some-> (:metadata row) fdata/decode-metadata)
+                    params   (cond-> {:id (:id snapshot)
+                                      :file-id file-id
+                                      :type "snapshot"
+                                      :storage-object-id (:storage-object-id row)
+                                      :data (blob/encode (:data snapshot))
+                                      :created-at (:created-at row)
+                                      :modified-at (:modified-at row)
+                                      :deleted-at (:deleted-at row)}
+                               metadata
+                               (assoc :metadata metadata))]
+                (when (not= (:storage-object-id snapshot) (:storage-object-id row))
+                  (throw (ex-info "snapshot data changed during retirement"
+                                  {:code :snapshot-data-changed
+                                   :file-id file-id
+                                   :snapshot-id (:id snapshot)})))
+                (fdata/upsert! cfg params)
+                :materialized)
+              :unchanged))))
+   (fn
+     ([count] count)
+     ([count result]
+      (if (= :materialized result) (inc count) count)))
+   0))
 
 (defn- materialize-file
-  "Materialize one file inside the caller's transaction, including a soft-deleted file.
-  Snapshots are not rewritten. The file row lock serializes with saves and file-gc."
+  "Materialize one active file and its snapshots inside the caller's transaction.
+  The file row lock serializes with saves and file-gc."
   [cfg file-id]
   ;; The joined file_data row must be read in a fresh statement
   ;; after acquiring the file row lock.
-  (db/exec-one! cfg [sql:lock-file file-id])
-  (if-let [file (bfc/get-file cfg file-id
-                              :include-deleted? true
-                              :throw-if-not-exists? false
-                              :migrate? false)]
-    (let [pointers (fdata/original-pointers (:data file))]
-      (if (or (contains? (:features file) "fdata/pointer-map")
-              (contains? (:features file) "storage/pointer-map")
-              (seq (:root pointers))
-              (seq (:pages pointers)))
-        (let [row  (db/get cfg :file-data {:file-id file-id :id file-id}
-                           {::db/remove-deleted false
-                            ::db/check-deleted false})
-              file (-> (fdata/realize-pointers cfg file)
-                       (update :features disj "fdata/pointer-map" "storage/pointer-map"))]
-          (bfc/update-file! cfg file)
-          ;; The normal writer clears the main row's deletion
-          ;; date. Keep it when processing a deleted file.
-          (when (:deleted-at row)
-            (db/update! cfg :file-data
-                        {:deleted-at (:deleted-at row)}
-                        {:file-id file-id :id file-id}))
-          :materialized)
-        :unchanged))
-    (throw (ex-info "selected file no longer exists"
-                    {:code :file-missing :file-id file-id}))))
+  (let [row (db/exec-one! cfg [sql:lock-file file-id])]
+    (cond
+      (:deleted-at row)
+      :skipped
+
+      :else
+      (if-let [file (bfc/get-file cfg file-id
+                                  :throw-if-not-exists? false
+                                  :migrate? false)]
+        (let [pointers (fdata/original-pointers (:data file))]
+          (if (or (contains? (:features file) "fdata/pointer-map")
+                  (contains? (:features file) "storage/pointer-map")
+                  (seq (:root pointers))
+                  (seq (:pages pointers)))
+            (let [file (-> (fdata/realize-pointers cfg file)
+                           (update :features disj "fdata/pointer-map" "storage/pointer-map"))
+                  file     (if (seq (:migrations file))
+                             file
+                             (assoc file :migrations
+                                    (fmg/generate-migrations-from-version
+                                     (or (:version file) (get-in file [:data :version])))))]
+              (materialize-snapshots cfg file-id)
+              (bfc/update-file! cfg file)
+              :materialized)
+            :unchanged))
+        (throw (ex-info "selected file no longer exists"
+                        {:code :file-missing :file-id file-id}))))))
 
 (defn retire-pointer-maps
-  "Process one finite pass in a transaction, including deleted files but not snapshots.
-  Counts describe its view, not a commit: an existing transaction is controlled by
+  "Process one finite pass in a transaction, excluding soft-deleted files and
+  materializing snapshots of each selected file. Counts describe its view, not a
+  commit: an existing transaction is controlled by
   its caller. ::db/rollback requests a dry run when this call owns the transaction;
   nested transactions follow db/tx-run! semantics. Writers can mark more files or
   reactivate features, so check remaining counts and run again later. A busy
@@ -121,7 +172,7 @@
                                           (l/info :hint "staged pointer-map file" :file-id id :index (inc index) :total total
                                                   :result result :elapsed-ms elapsed-ms)
                                           (update-in summary [:counts result] inc)))
-                                      {:counts {:materialized 0 :unchanged 0}}
+                                      {:counts {:materialized 0 :unchanged 0 :skipped 0}}
                                       (map-indexed vector ids))]
                           (assoc results :teams-updated teams :selected total
                                  :remaining (db/exec-one! cfg [sql:get-remaining-counts]))))))
