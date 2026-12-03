@@ -22,6 +22,7 @@
    [app.util.objects-map :as omap.legacy]
    [app.util.pointer-map :as pmap])
   (:import
+   java.util.Arrays
    java.util.IdentityHashMap))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -165,39 +166,41 @@
                        metadata=?,
                        data=?,
                        storage_object_id=?
-         WHERE file_data.storage_object_id IS NOT DISTINCT FROM ?"))
+         WHERE file_data.type = EXCLUDED.type
+           AND file_data.storage_object_id IS NOT DISTINCT FROM ?"))
+
+(defn- prepare-database-row
+  [{:keys [created-at modified-at metadata] :as params}]
+  (let [created-at (or created-at (ct/now))]
+    (assoc params
+           :created-at created-at
+           :modified-at (or modified-at created-at)
+           ;; The column is authoritative; never write the old metadata pointer.
+           :metadata (some-> metadata (dissoc :storage-ref-id) (db/json)))))
 
 (defn- upsert-in-database
-  [cfg {:keys [id file-id created-at modified-at deleted-at type backend data metadata storage-object-id]} expected-storage-object-id]
-  (let [created-at  (or created-at (ct/now))
-        ;; The metadata pointer is dead (the column is the only source of
-        ;; truth). Clean it here, the single point where every branch
-        ;; serializes the metadata, so no write can resurrect it.
-        metadata    (some-> metadata (dissoc :storage-ref-id) (db/json))
-        modified-at (or modified-at created-at)
+  [expected-storage-object-id cfg
+   {:keys [id file-id created-at modified-at deleted-at type backend data metadata storage-object-id]}]
+  (let [result (db/exec-one! cfg [sql:upsert-file-data
+                                  file-id id
+                                  created-at
+                                  modified-at
+                                  deleted-at
+                                  type
+                                  backend
+                                  metadata
+                                  data
+                                  storage-object-id
+                                  modified-at
+                                  deleted-at
+                                  backend
+                                  metadata
+                                  data
+                                  storage-object-id
+                                  expected-storage-object-id])]
 
-        result
-        (db/exec-one! cfg [sql:upsert-file-data
-                           file-id id
-                           created-at
-                           modified-at
-                           deleted-at
-                           type
-                           backend
-                           metadata
-                           data
-                           storage-object-id
-                           modified-at
-                           deleted-at
-                           backend
-                           metadata
-                           data
-                           storage-object-id
-                           expected-storage-object-id])]
-
-    ;; A zero count means the row exists with another pointer: the caller
-    ;; read it before someone else replaced it. Every writer holds the `file`
-    ;; row lock, so this is a protocol violation, not a race to retry.
+    ;; A different type or stale pointer is a protocol violation, not a
+    ;; race to retry. In particular, a root cannot replace a fragment.
     (when-not (pos? (db/get-update-count result))
       (ex/raise :type :internal
                 :code :stale-file-data-pointer
@@ -207,40 +210,49 @@
 
     result))
 
+(defn- raise-fragment-collision
+  [file-id id cause]
+  (ex/raise :type :internal
+            :code :fragment-id-collision
+            :hint "fragment id already identifies different data or a persisted row"
+            :file-id file-id
+            :fragment-id id
+            :cause cause))
+
+(defn- insert-fragment-row
+  [cfg {:keys [file-id id] :as row}]
+  (try
+    (db/insert! cfg :file-data row {::db/return-keys false})
+    (catch java.sql.SQLException cause
+      (if (db/duplicate-key-error? cause)
+        (raise-fragment-collision file-id id cause)
+        (throw cause)))))
+
 (defn- handle-persistence
-  [cfg {:keys [backend id file-id data] :as params}]
-  (let [expected (:storage-object-id params)]
-    (cond
-      (= backend "storage")
-      ;; IMPORTANT: we strongly do not reuse the main connection that can
-      ;; run inside a transaction because the storage upload process can
-      ;; fail in the middle of uploading and leave garbage on the underlying
-      ;; backend, if we participate in the main transaction and it aborts
-      ;; we will lose all registry of the pending to reconcile blobs
-      ;; what the storage subsystem registers in other parallel
-      ;; transaction
-      (let [storage  (sto/resolve cfg)
-            content  (sto/content data)
-            sobject  (sto/put-object! storage
-                                      {::sto/content content
-                                       ::sto/touch true
-                                       :bucket "file-data"
-                                       :content-type "application/octet-stream"
-                                       :file-id file-id
-                                       :id id})
-            params   (-> params
-                         (assoc :storage-object-id (:id sobject))
-                         (assoc :data nil))]
-        {:result (upsert-in-database cfg params expected)
-         :storage-object-id (:id sobject)})
+  [cfg {:keys [backend id file-id data] :as params} write-row]
+  (let [storage-id
+        (case backend
+          "storage"
+          ;; Use the storage pool so a failed row write cannot roll back
+          ;; the pending upload record or the touch on a completed object.
+          (:id (sto/put-object! (sto/resolve cfg)
+                                {::sto/content (sto/content data)
+                                 ::sto/touch true
+                                 :bucket "file-data"
+                                 :content-type "application/octet-stream"
+                                 :file-id file-id
+                                 :id id}))
 
-      (= backend "db")
-      {:result (upsert-in-database cfg (assoc params :storage-object-id nil) expected)
-       :storage-object-id nil}
+          "db" nil
 
-      :else
-      (throw (IllegalArgumentException.
-              (str "backend '" backend "' not supported"))))))
+          (throw (IllegalArgumentException.
+                  (str "backend '" backend "' not supported"))))
+
+        row
+        (cond-> (assoc params :storage-object-id storage-id)
+          (= backend "storage") (assoc :data nil))]
+    {:result (write-row cfg (prepare-database-row row))
+     :storage-object-id storage-id}))
 
 (defn touch-storage-object
   "Mark a storage object as touched so the storage GC can reclaim it once
@@ -287,7 +299,8 @@
   (sm/check-fn schema:update-params :hint "invalid params received for update"))
 
 (defn upsert!
-  "Create or update a file data row.
+  "Create or update a root of the same type, or move an existing payload
+  through the legacy offload path. Never use this to create a fragment.
 
   `:storage-object-id` is the storage object the persisted row pointed at
   before this write (nil for a new row or a row that had none), not the
@@ -306,7 +319,8 @@
     (some->> (:storage-object-id params)
              (touch-storage-object cfg))
 
-    (let [{:keys [result storage-object-id]} (handle-persistence cfg params)]
+    (let [write-row (partial upsert-in-database (:storage-object-id params))
+          {:keys [result storage-object-id]} (handle-persistence cfg params write-row)]
       {:written (pos? (db/get-update-count result))
        :storage-object-id storage-object-id})))
 
@@ -454,6 +468,41 @@
                     (pmap/reject-write pointer))))]
       (blob/encode data))))
 
+(defn- encode-fragment
+  ^bytes [pointer]
+  (binding [pmap/*write-guard* pmap/reject-write]
+    (blob/encode (pmap/get-write-content pointer))))
+
+(defn- get-distinct-fragment-pointers
+  [file-id entries]
+  (reduce (fn [pointers [_ pointer]]
+            (let [id (pmap/get-id pointer)]
+              (if-let [existing (get pointers id)]
+                (do
+                  ;; Clean pointers name the same stored row. Never load one
+                  ;; to compare it with a proposed write to that identity.
+                  (when (or (not= (pmap/modified? existing) (pmap/modified? pointer))
+                            (and (pmap/modified? pointer)
+                                 (not (identical? existing pointer))
+                                 (not (Arrays/equals (encode-fragment existing)
+                                                     (encode-fragment pointer)))))
+                    (raise-fragment-collision file-id id nil))
+                  pointers)
+                (assoc pointers id pointer))))
+          {}
+          entries))
+
+(defn- insert-fragment
+  [cfg file-id id content]
+  (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
+  (handle-persistence cfg
+                      {:id id
+                       :file-id file-id
+                       :type "fragment"
+                       :backend (default-backend nil)
+                       :data content}
+                      insert-fragment-row))
+
 (defn encode-file-data
   "Validate and encode a file or snapshot root inside its write transaction.
   Only the main writer persists new fragments. Snapshots reuse existing
@@ -474,22 +523,15 @@
                     :fragment-id (pmap/get-id pointer))))
       (when (pmap/modified? pointer)
         (get-fragment-write-content file-id pointer)))
-    (let [encoded (encode-root data entries)
-          ids     (into (sorted-set) (comp (map second) (remove new?) (map pmap/get-id)) entries)]
+    (let [encoded  (encode-root data entries)
+          pointers (get-distinct-fragment-pointers file-id entries)
+          ids      (into (sorted-set) (keep (fn [[id pointer]] (when-not (new? pointer) id))) pointers)]
       ;; The file map alone does not attest that a clean pointer was read
       ;; from a locked source. Check row identity and liveness, not bytes.
       (validate-existing-fragments cfg file-id ids)
-      (doseq [[_ pointer] entries
+      (doseq [[id pointer] pointers
               :when (new? pointer)]
-        (let [id      (pmap/get-id pointer)
-              content (binding [pmap/*write-guard* pmap/reject-write]
-                        (blob/encode (pmap/get-write-content pointer)))]
-          (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
-          (upsert! cfg {:id id
-                        :file-id file-id
-                        :type "fragment"
-                        :storage-object-id nil
-                        :data content})))
+        (insert-fragment cfg file-id id (encode-fragment pointer)))
       encoded)))
 
 (defn get-used-pointer-ids
