@@ -10,6 +10,11 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
+   ;; Loading the namespace app.common.files.validate registers the `:validate-shapes`
+   ;; method of `app.common.files.changes/process-change`, used when a commit is
+   ;; applied locally.
+   ^{:clj-kondo/ignore [:unused-namespace]}
+   [app.common.files.validate]
    [app.common.logging :as log]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -103,12 +108,14 @@
           (wasm.api/process-objects shapes)
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
-(defn- apply-changes-localy
+(defn- apply-changes-locally
   [{:keys [file-id redo-changes ignore-wasm?] :as commit} pending]
-  (ptk/reify ::apply-changes-localy
+  (ptk/reify ::apply-changes-locally
     ptk/UpdateEvent
     (update [_ state]
-      (let [undo-changes
+      (let [libraries (dsh/lookup-libraries state)
+
+            undo-changes
             (if pending
               (->> pending
                    (map :undo-changes)
@@ -126,8 +133,8 @@
 
             apply-changes
             (fn [fdata]
-              (let [fdata (cpc/process-changes fdata undo-changes false)
-                    fdata (cpc/process-changes fdata redo-changes false)
+              (let [fdata (cpc/process-changes fdata undo-changes false libraries)
+                    fdata (cpc/process-changes fdata redo-changes false libraries)
                     pids (into #{} xf:map-page-id redo-changes)]
                 (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
 
@@ -210,7 +217,7 @@
         (let [pending (when-not local?
                         (not-empty (pcm/pending-commits (:persistence state) file-id)))]
           (rx/concat
-           (rx/of (apply-changes-localy commit pending))
+           (rx/of (apply-changes-locally commit pending))
            (if pending
              (rx/concat
               (->> (rx/from (reverse pending))
@@ -234,7 +241,7 @@
                                    (into (mapcat :undo-changes) (reverse undo))
                                    (into remote)
                                    (into (mapcat :redo-changes) redo))}
-        event   (apply-changes-localy commit nil)
+        event   (apply-changes-locally commit nil)
         failed? (volatile! false)]
     (ptk/reify ::rebase-commits
       IDeref

@@ -1881,6 +1881,12 @@ msgstr ""
 "La configuración de tu perfil es demasiado grande y no se puede guardar. "
 "Elimina algunas extensiones e inténtalo de nuevo."
 
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"El cambio no se ha aplicado porque dejaría el archivo en un estado "
+"inválido."
+
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
 msgstr "El registro está actualmente desactivado."

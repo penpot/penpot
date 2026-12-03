@@ -14,6 +14,7 @@
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.logging :as log]
+   [app.common.logic.variant-properties :as clvp]
    [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
@@ -948,7 +949,7 @@
     (-> (pcb/empty-changes nil page-id)
         (pcb/with-file-data file-data)
         (pcb/with-library-data file-data)
-        (cfv/generate-detach-variant main new-name))))
+        (clvp/generate-detach-variant main new-name))))
 
 (defmethod repair-error :variant-not-main
   [_ {:keys [shape page-id]} file-data _]

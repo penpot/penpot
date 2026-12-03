@@ -1000,6 +1000,14 @@
       (st/async-emit! (rt/assign-exception (assoc error :type :sso-error)))
       (st/async-emit! (rt/assign-exception error)))
 
+    (= code :referential-integrity)
+    ;; A rejected local change: validating the shapes of the commit found
+    ;; referential integrity errors, so applying it locally aborted. Keep the
+    ;; app running and tell the user; the edit was not applied.
+    (let [message (tr "errors.referential-integrity")]
+      (st/async-emit!
+       (modal/show {:type :alert :message message})))
+
     :else
     (st/async-emit! (rt/assign-exception error))))
 
