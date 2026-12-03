@@ -63,7 +63,7 @@
 
 (defn- render-modal
   [root data]
-  (rd/flushSync #(.render root (mf/element ui/modal-wrapper* #js {:data (update data :props (fn [props] (or props {})))}))))
+  (rd/flushSync #(.render ^js root (mf/element ui/modal-wrapper* #js {:data (update data :props (fn [props] (or props {})))}))))
 
 (t/deftest ^:async escape-uses-latest-registered-handler-and-cleans-up
   (await

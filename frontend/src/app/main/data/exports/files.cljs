@@ -101,7 +101,7 @@
                           :export-type type}})
        (rx/catch (fn [cause]
                    (when (fn? on-create-error)
-                     (on-create-error (:id file)))
+                     (on-create-error (:id file) cause))
                    (rx/throw cause)))
        (rx/mapcat (fn [{job-id :id}]
                     (when (fn? on-job)
@@ -155,10 +155,10 @@
   :file-id ...}` for every file job created, so the caller can track
   them per file and cancel them while they run. `:on-create-start` and
   `:on-create-error` receive the file id synchronously before a creation
-  request and when that request fails, respectively. A creation failure
+   request and with the file id and cause when that request fails. A creation failure
   can be ambiguous: the server may have created a job without returning
   its id."
-  [& {:keys [type files on-job on-create-start on-create-error]}]
+  [& {:keys [type files on-job on-create-start on-create-error can-start]}]
   (assert (check-export-files files) "expected a sequence of files")
   (assert (valid-types type) "expected valid export type")
 
@@ -167,7 +167,9 @@
      (rx/from (map (fn [file] {:file-id (:id file) :queued true}) files))
      (->> (rx/from files)
           (rx/mapcat (fn [file]
-                       (export-file ws-conn type file on-job on-create-start on-create-error)))))))
+                       (if (or (nil? can-start) (can-start))
+                         (export-file ws-conn type file on-job on-create-start on-create-error)
+                         (rx/empty))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;
 ;; Team Request

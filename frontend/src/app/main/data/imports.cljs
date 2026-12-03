@@ -411,9 +411,8 @@
   with the upload and followed, and its outcome becomes the messages of
   the wizard.
 
-  `on-job` is an optional callback invoked with the id of the created
-  job, so the caller can cancel it while it runs."
-  [ws-conn project-id resolutions {:keys [uri version name entries]} on-job on-job-end on-package]
+  The callback map reports this package's creation and job lifecycle."
+  [ws-conn project-id resolutions {:keys [uri version name entries]} {:keys [on-job on-job-end on-package can-start]}]
   (let [upload-events (rx/subject)
         phase* (atom :upload)
         upload-ended? (atom false)
@@ -434,12 +433,17 @@
                        (->> (uploads/upload-blob-chunked blob :on-progress report-upload!)
                             (rx/tap (fn [_] (finish-upload!))))))
           (rx/mapcat (fn [{:keys [session-id]}]
-                       (reset! phase* :creating)
-                       (rp/cmd! :create-import-binfile-job
-                                {:params    {:project-id project-id
-                                             :name       name
-                                             :version    version}
-                                 :upload-id session-id})))
+                       (if (or (nil? can-start) (can-start))
+                         (do
+                           (reset! phase* :creating)
+                           (when (fn? on-package)
+                             (on-package :pending))
+                           (rp/cmd! :create-import-binfile-job
+                                    {:params    {:project-id project-id
+                                                 :name       name
+                                                 :version    version}
+                                     :upload-id session-id}))
+                         (rx/empty))))
           (rx/mapcat (fn [{job-id :id}]
                        (when (fn? on-job)
                          (on-job job-id))
@@ -483,8 +487,10 @@
                                             (rx/empty))))))))
           (rx/catch (fn [cause]
                       (finish-upload!)
-                      (when (and (fn? on-package) (not= :watching @phase*))
-                        (on-package (if (= :creating @phase*) :ambiguous :settled)))
+                      (when (and (fn? on-package) (= :creating @phase*))
+                        (on-package (if (dj/definitive-creation-error? :import cause)
+                                      :settled
+                                      :ambiguous)))
                       (rx/from (entry-messages entries (failure-message cause (cause-message cause (tr "labels.error")))))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -651,17 +657,20 @@
   the job for every entry (progress, finish or error) and, once every
   package is over, the resolution of the libraries they brought.
 
-  The optional `:on-job` callback is invoked with the id of every
-  package job created, so the caller can cancel them while they run."
-  [{:keys [project-id entries on-job on-job-end on-package]}]
+  Optional callbacks: `:on-package` receives `:pending` at the start of
+  each package's creation, followed by `:settled` or `:ambiguous`. `:on-job`
+  receives the package's job id before `:settled`; `:on-job-end` receives
+  that id only for a confirmed terminal outcome, not a watch failure."
+  [{:keys [project-id entries on-job on-job-end on-package can-start]}]
   (let [ws-conn     (:ws-conn @st/state)
         resolutions (volatile! {})
-        packages    (vec (packages entries))
-        _           (when (fn? on-package)
-                      (run! (fn [_] (on-package :pending)) packages))
-        importing   (->> (rx/from packages)
+        importing   (->> (rx/from (packages entries))
                          (rx/merge-map (fn [package]
-                                         (import-package ws-conn project-id resolutions package on-job on-job-end on-package))))]
+                                         (import-package ws-conn project-id resolutions package
+                                                         {:on-job on-job
+                                                          :on-job-end on-job-end
+                                                          :on-package on-package
+                                                          :can-start can-start}))))]
     (rx/concat importing
                (->> (rx/defer #(rx/of @resolutions))
                     (rx/map (fn [resolution]

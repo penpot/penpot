@@ -10,9 +10,6 @@
   (the pending changes are sent first, and the dialog is told when some are
   still not saved)."
   (:require
-   ["jsdom" :refer [JSDOM]]
-   ["react-dom" :as rd]
-   ["react-dom/client" :as rdc]
    [app.common.uuid :as uuid]
    [app.main.data.exports.files :as fexp]
    [app.main.data.jobs :as dj]
@@ -21,7 +18,6 @@
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.exports.files :as export-ui]
-   [app.main.ui.modal :as modal-ui]
    [app.util.dom :as dom]
    [app.util.globals :as globals]
    [app.util.i18n :as i18n]
@@ -30,8 +26,8 @@
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as hva]
    [frontend-tests.helpers.mock :as mock]
-   [potok.v2.core :as ptk]
-   [rumext.v2 :as mf]))
+   [frontend-tests.helpers.transfer-dialog :as fixture]
+   [potok.v2.core :as ptk]))
 
 (defn- file
   [name]
@@ -85,6 +81,17 @@
           (and (= file-id (:file-id result))
                (or (:uri result) (:error result))))
         results))
+
+(t/deftest ^:async stopped-export-does-not-create-a-job
+  (let [commands (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [command _] (swap! commands conj command) (rx/empty)))}
+       (await (hva/observe (fexp/export-files :files [(file "Stopped")]
+                                              :type :detach-libraries
+                                              :can-start (constantly false))
+                           {:on-next (constantly nil)}))
+       (t/is (empty? @commands))))))
 
 (t/deftest ^:async a-file-is-exported-as-its-own-job
   (let [ws-stream (rx/subject)
@@ -314,7 +321,7 @@
        (let [done (hva/observe (fexp/export-files :files [target]
                                                   :type :detach-libraries
                                                   :on-create-start #(swap! phases conj [:start %])
-                                                  :on-create-error #(swap! phases conj [:error %]))
+                                                  :on-create-error (fn [file-id _] (swap! phases conj [:error file-id])))
                                {:on-next #(swap! seen conj %)})]
          (t/is (= [[:start (:id target)]] @phases))
          (rx/error! create (ex-info "Response lost" {}))
@@ -335,46 +342,30 @@
 
 (defn- ^:async with-export-dialog
   [files create watch calls f]
-  (let [window    (.-window (JSDOM. "<!doctype html><div id='app'><div id='root'></div></div>"))
-        document  (.-document window)
-        app       (.getElementById document "app")
-        container (.getElementById document "root")
-        root      (rdc/createRoot container)
-        old-win   (.-window js/globalThis)
-        old-doc   (.-document js/globalThis)
-        registry  @modal/components]
-    (set! (.-window js/globalThis) window)
-    (set! (.-document js/globalThis) document)
-    (reset! modal/components {::fexp/export-files export-ui/export-dialog})
-    (try
-      (await
-       (mock/with-mocks*
-         {globals/document document
-          dom/get-root (fn [] app)
-          i18n/tr (fn ([key] key) ([key & _] key))
-          st/emit! (fn
-                     ([] nil)
-                     ([event] (swap! calls conj (ptk/type event)))
-                     ([event & events] (swap! calls into (map ptk/type (cons event events)))))
-          rp/cmd! (mock/stub (fn [cmd params]
-                               (swap! calls conj [cmd params])
-                               (case cmd
-                                 :create-export-binfile-job create
-                                 :cancel-job (rx/of nil))))
-          dj/watch-job (fn [_ _] watch)}
-         (try
-           (rd/flushSync
-            #(.render root (mf/element modal-ui/modal-wrapper*
-                                       #js {:data {:type ::fexp/export-files
-                                                   :props #js {:files files}}})))
-           (await (f container window))
-           (finally
-             (rd/flushSync #(.unmount root))
-             (await (hva/settle))))))
-      (finally
-        (reset! modal/components registry)
-        (set! (.-window js/globalThis) old-win)
-        (set! (.-document js/globalThis) old-doc)))))
+  (await
+   (fixture/with-dom
+     {::fexp/export-files export-ui/export-dialog}
+     (^:async fn [{:keys [document app] :as context}]
+       (await
+        (mock/with-mocks*
+          {globals/document document
+           dom/get-root (fn [] app)
+           i18n/tr (fn ([key] key) ([key & _] key))
+           st/emit! (fn
+                      ([] nil)
+                      ([event] (swap! calls conj (ptk/type event)))
+                      ([event & events] (swap! calls into (map ptk/type (cons event events)))))
+           rp/cmd! (mock/stub (fn [cmd params]
+                                (swap! calls conj [cmd params])
+                                (case cmd
+                                  :create-export-binfile-job create
+                                  :cancel-job (rx/of nil))))
+           dj/watch-job (fn [_ _] watch)}
+          (await
+           (fixture/with-mounted-dialog
+             context ::fexp/export-files #js {:files files}
+             (^:async fn [{:keys [container window]}]
+               (await (f container window)))))))))))
 
 (t/deftest ^:async watch-failure-keeps-the-known-job-for-close
   (let [create (rx/subject) watch (rx/subject) calls (atom []) job-id (uuid/next)]
@@ -403,6 +394,48 @@
          (press-escape window)
          (await (hva/settle))
          (t/is (some #{::modal/hide-modal} @calls)))))))
+
+(t/deftest ^:async unresolved-creation-warns-before-allowing-close
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(file "Pending")] create (rx/subject) calls
+       (^:async fn [container window]
+         (press-escape window)
+         (press-escape window)
+         (t/is (not-any? #{::modal/hide-modal} @calls))
+         (await (hva/wait-for #(.includes (.-textContent container) "jobs.creation-ambiguous-warning")
+                              "warning is rendered"))
+         (press-escape window)
+         (await (hva/settle))
+         (t/is (= 1 (count (filter #{::modal/hide-modal} @calls)))))))))
+
+(t/deftest ^:async definitive-creation-rejection-does-not-show-a-warning
+  (let [create (rx/subject) calls (atom [])]
+    (await
+     (with-export-dialog
+       [(file "Rejected")] create (rx/subject) calls
+       (^:async fn [container window]
+         (rx/error! create (ex-info "Invalid" {:type :validation :code :params-validation}))
+         (await (hva/wait-for #(some? (get-button container "files-export-modal.done")) "rejection settles"))
+         (t/is (not (.includes (.-textContent container) "jobs.creation-ambiguous-warning")))
+         (press-escape window)
+         (await (hva/settle))
+         (t/is (some #{::modal/hide-modal} @calls)))))))
+
+(t/deftest ^:async unmount-cancels-a-known-job-and-ignores-late-outcomes
+  (let [create (rx/subject) watch (rx/subject) calls (atom []) job-id (uuid/next)]
+    (await
+     (with-export-dialog
+       [(file "Unmount")] create watch calls
+       (^:async fn [container _]
+         (rx/push! create {:id job-id})
+         (await (hva/settle))
+         (.unmountDialog ^js container)
+         (rx/push! watch {:status "completed" :result {:resource-uri "late"}})
+         (await (hva/settle))
+         (t/is (= 1 (count (filter #{[:cancel-job {:id job-id}]} @calls))))
+         (t/is (not-any? #{::modal/hide-modal} @calls)))))))
 
 (t/deftest ^:async continue-cannot-start-the-same-export-twice
   (let [create (rx/subject) calls (atom [])]

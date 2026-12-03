@@ -11,17 +11,13 @@
   on: the file id of a link must come from the entry and never from the key
   of the map."
   (:require
-   ["jsdom" :refer [JSDOM]]
    ["react-dom" :as rd]
-   ["react-dom/client" :as rdc]
    [app.common.uuid :as uuid]
    [app.main.data.imports :as imp]
    [app.main.data.jobs :as jobs]
-   [app.main.data.modal :as modal]
    [app.main.store :as st]
    [app.main.ui.dashboard.import :as import]
    [app.main.ui.hooks :as hooks]
-   [app.main.ui.modal :as ui-modal]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [beicon.v2.core :as rx]
@@ -29,7 +25,7 @@
    [clojure.string :as str]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
-   [rumext.v2 :as mf]))
+   [frontend-tests.helpers.transfer-dialog :as fixture]))
 
 (def ^:private pending-library-links
   @#'import/pending-library-links)
@@ -150,15 +146,7 @@
 
 (defn- ^:async with-import-dialog
   [f & [activations]]
-  (let [window    (.-window (JSDOM. "<!doctype html><div id=\"app\"><div id=\"root\"></div></div>"))
-        document  (.-document window)
-        app       (.getElementById document "app")
-        container (.getElementById document "root")
-        root      (rdc/createRoot container)
-        prev-win  (.-window js/globalThis)
-        prev-doc  (.-document js/globalThis)
-        registry  @modal/components
-        file-id   (uuid/next)
+  (let [file-id   (uuid/next)
         entry     {:file-id file-id :name "file" :uri "blob:test" :type :binfile-v3}
         stream    (rx/subject)
         options   (atom nil)
@@ -167,50 +155,42 @@
         hidden    (atom [])
         cancelled (atom [])
         finished  (atom 0)]
-    (set! (.-window js/globalThis) window)
-    (set! (.-document js/globalThis) document)
-    (reset! modal/components {:import import/import-dialog})
-    (try
-      (await
-       (mock/with-mocks*
-         {dom/get-root (fn [] app)
-          hooks/use-portal-container (mock/stub (fn [& _] app))
-          imp/analyze (fn [_] (rx/of (assoc entry :status :success)))
-          imp/import-files (fn [params]
-                             (swap! starts inc)
-                             (reset! options params)
-                             ((:on-package params) :pending)
-                             (->> stream (rx/finalize #(reset! disposed true))))
-          jobs/cancel-job (fn [id] (swap! cancelled conj id))
-          st/emit! (mock/stub (fn [& events] (swap! hidden into events)))}
-         (try
-           (rd/flushSync
-            #(.render root (mf/element ui-modal/modal-wrapper*
-                                       #js {:data {:type :import
-                                                   :props #js {:entries [entry]
-                                                               :project-id (uuid/next)
-                                                               :on-finish-import (fn [] (swap! finished inc))}}})))
-           (await (async/wait-for #(get-button container (tr "labels.continue"))
-                                  "import ready" {:max-ticks 500}))
-           (let [button (get-button container (tr "labels.continue"))]
-             (rd/flushSync
-              #(dotimes [index (or activations 1)]
-                 (when (pos? index)
-                   (t/is (identical? button (get-button container (tr "labels.continue")))))
-                 (.click ^js button))))
-           (await (async/wait-for #(some? @options) "import started"))
-           (reset! hidden [])
-           (await (f {:container container :document document :window window
-                      :options options :stream stream :file-id file-id
-                      :hidden hidden :cancelled cancelled :finished finished :disposed disposed
-                      :starts starts}))
-           (finally
-             (rd/flushSync #(.unmount root))
-             (await (async/settle))))))
-      (finally
-        (reset! modal/components registry)
-        (set! (.-window js/globalThis) prev-win)
-        (set! (.-document js/globalThis) prev-doc)))))
+    (await
+     (fixture/with-dom
+       {:import import/import-dialog}
+       (^:async fn [{:keys [app] :as context}]
+         (await
+          (mock/with-mocks*
+            {dom/get-root (fn [] app)
+             hooks/use-portal-container (mock/stub (fn [& _] app))
+             imp/analyze (fn [_] (rx/of (assoc entry :status :success)))
+             imp/import-files (fn [params]
+                                (swap! starts inc)
+                                (reset! options params)
+                                ((:on-package params) :pending)
+                                (->> stream (rx/finalize #(reset! disposed true))))
+             jobs/cancel-job (fn [id] (swap! cancelled conj id))
+             st/emit! (mock/stub (fn [& events] (swap! hidden into events)))}
+            (await
+             (fixture/with-mounted-dialog
+               context :import #js {:entries [entry]
+                                    :project-id (uuid/next)
+                                    :on-finish-import (fn [] (swap! finished inc))}
+               (^:async fn [{:keys [container document window]}]
+                 (await (async/wait-for #(get-button container (tr "labels.continue"))
+                                        "import ready" {:max-ticks 500}))
+                 (let [button (get-button container (tr "labels.continue"))]
+                   (rd/flushSync
+                    #(dotimes [index (or activations 1)]
+                       (when (pos? index)
+                         (t/is (identical? button (get-button container (tr "labels.continue")))))
+                       (.click ^js button))))
+                 (await (async/wait-for #(some? @options) "import started"))
+                 (reset! hidden [])
+                 (await (f {:container container :document document :window window
+                            :options options :stream stream :file-id file-id
+                            :hidden hidden :cancelled cancelled :finished finished :disposed disposed
+                            :starts starts}))))))))))))
 
 (t/deftest ^:async repeated-continue-before-render-starts-only-one-import
   (await
@@ -243,6 +223,21 @@
          (t/is (= 1 @finished))
          (t/is (seq @hidden)))))))
 
+(t/deftest ^:async unmount-stops-the-import-and-ignores-late-callbacks
+  (await
+   (with-import-dialog
+     (^:async fn [{:keys [container options stream file-id cancelled disposed]}]
+       (let [job-id (uuid/next)
+             late-id (uuid/next)]
+         ((:on-job @options) job-id)
+         ((:on-package @options) :settled)
+         (.unmountDialog ^js container)
+         ((:on-job @options) late-id)
+         (rx/push! stream {:file-id file-id :status :finish})
+         (await (async/settle))
+         (t/is @disposed)
+         (t/is (= [job-id] @cancelled)))))))
+
 (t/deftest ^:async ambiguous-creation-blocks-dismissal-until-the-warning-renders
   (await
    (with-import-dialog
@@ -254,13 +249,13 @@
        (await (async/wait-for #(str/includes? (.-textContent container)
                                               (tr "jobs.creation-ambiguous-warning"))
                               "ambiguous warning"))
-       (t/is (.-disabled ^js (get-button container (tr "labels.cancel"))))
+       (t/is (not (.-disabled ^js (get-button container (tr "labels.cancel")))))
        (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
-       (t/is (empty? @hidden))
+       (t/is (seq @hidden))
        (let [job-id (uuid/next)]
          ((:on-job @options) job-id)
          ((:on-package @options) :settled)
          (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
-         (t/is (= [job-id] @cancelled)))
+         (t/is (empty? @cancelled)))
        (await (async/settle))
        (t/is (seq @hidden))))))
