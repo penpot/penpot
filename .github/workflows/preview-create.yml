@@ -1,0 +1,270 @@
+name: Preview/create
+
+run-name: >-
+  Preview/create (${{ inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
+
+# Builds a branch and writes its environment into the state repository.
+#
+# Nothing here talks to the cluster: Argo CD watches that repository and does
+# the deploying. Deploying the same branch again updates the environment it
+# already has rather than creating a second one.
+on:
+  workflow_dispatch:
+    inputs:
+      gh_ref:
+        description: 'Branch or ref to deploy'
+        type: string
+        required: true
+      nitrate_ref:
+        description: 'Branch or ref to build admin-console from, defaults to gh_ref'
+        type: string
+        required: false
+      force:
+        description: 'Rebuild even if this commit was already built'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: preview-create-${{ inputs.gh_ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # Ahead of the build, so an unusable or reserved name fails in seconds
+  # instead of after twenty minutes of compiling.
+  resolve:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+      url: ${{ steps.name.outputs.url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: name
+        env:
+          GH_REF: ${{ inputs.gh_ref }}
+          # A variable and not a secret: GitHub masks secret values, and the
+          # URL below would reach Mattermost as ***.
+          BASE_DOMAIN: ${{ vars.PREVIEW_BASE_DOMAIN }}
+        run: |
+          if [ -z "$BASE_DOMAIN" ]; then
+            echo "::error::the PREVIEW_BASE_DOMAIN repository variable is not set"
+            exit 1
+          fi
+
+          name=$(.github/scripts/preview-env-name.sh "$GH_REF")
+          url="https://${name}.${BASE_DOMAIN}"
+
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "### [\`$name\`]($url)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/preview-build.yml
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+      DOCKER_REGISTRY: ${{ secrets.DOCKER_REGISTRY }}
+      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+      MATTERMOST_WEBHOOK: ${{ secrets.MATTERMOST_WEBHOOK }}
+      ORG_WORKFLOW_TOKEN: ${{ secrets.ORG_WORKFLOW_TOKEN }}
+      PREVIEW_REGISTRY_PASSWORD: ${{ secrets.PREVIEW_REGISTRY_PASSWORD }}
+      PREVIEW_REGISTRY_URL: ${{ secrets.PREVIEW_REGISTRY_URL }}
+      PREVIEW_REGISTRY_USERNAME: ${{ secrets.PREVIEW_REGISTRY_USERNAME }}
+      PUB_DOCKER_PASSWORD: ${{ secrets.PUB_DOCKER_PASSWORD }}
+      PUB_DOCKER_USERNAME: ${{ secrets.PUB_DOCKER_USERNAME }}
+      S3_BUCKET: ${{ secrets.S3_BUCKET }}
+    with:
+      gh_ref: ${{ inputs.gh_ref }}
+      nitrate_ref: ${{ inputs.nitrate_ref }}
+      force: ${{ inputs.force }}
+
+  publish:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      action: ${{ steps.write.outputs.action }}
+      commit: ${{ steps.write.outputs.commit }}
+    steps:
+      - id: write
+        env:
+          NAME: ${{ needs.resolve.outputs.name }}
+          PUBLIC_URI: ${{ needs.resolve.outputs.url }}
+          BUILD_KEY: ${{ needs.build.outputs.build_key }}
+          ADMIN_CONSOLE_IMAGE: ${{ needs.build.outputs.admin_console_image }}
+          GH_REF: ${{ inputs.gh_ref }}
+          ACTOR: ${{ github.actor }}
+          STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
+          STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
+          STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          for v in NAME PUBLIC_URI BUILD_KEY ADMIN_CONSOLE_IMAGE \
+                   STATE_REPO STATE_USERNAME STATE_TOKEN; do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v is empty"
+              exit 1
+            fi
+          done
+
+          # The tag the build reports is what was actually built, which a
+          # branch resolved separately would not be: it can move between the
+          # two. Anything but the expected shape leaves the commit unknown
+          # rather than guessed at.
+          case "$BUILD_KEY" in
+            sha-*) commit=${BUILD_KEY#sha-}; commit=${commit%%-*} ;;
+            *)     commit="" ;;
+          esac
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+          git clone --quiet \
+            "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" state
+          cd state
+          branch=$(git rev-parse --abbrev-ref HEAD)
+
+          set -a
+          . cluster/preview-defaults.env
+          set +a
+
+          target="cluster/previews/${NAME}"
+
+          if [ -f "$target/values.yaml" ]; then
+            action=updated
+            # A fresh key would invalidate every session on an environment
+            # people are already working in.
+            PREVIEW_SECRET_KEY=$(sed -n \
+              's/^[[:space:]]*apiSecretKey:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' \
+              "$target/values.yaml")
+            if [ -z "$PREVIEW_SECRET_KEY" ]; then
+              echo "::error::$target/values.yaml has no readable apiSecretKey"
+              exit 1
+            fi
+          else
+            action=created
+            PREVIEW_SECRET_KEY=$(openssl rand -base64 48 | tr -d '\n')
+          fi
+
+          export PREVIEW_NAME="$NAME"
+          export PREVIEW_PUBLIC_URI="$PUBLIC_URI"
+          export PREVIEW_HOST="${PUBLIC_URI#https://}"
+          export PREVIEW_SECRET_KEY
+          export PENPOT_IMAGE_TAG="$BUILD_KEY"
+          export ADMIN_CONSOLE_IMAGE_TAG="${ADMIN_CONSOLE_IMAGE##*:}"
+
+          # The template decides which variables exist. Reading them back out
+          # of it means a variable added there cannot be silently substituted
+          # with an empty string here.
+          # shellcheck disable=SC2016  # Braces to strip, not a variable.
+          vars=$(grep -rhoE --exclude=README.md '\$\{[A-Z_][A-Z0-9_]*\}' \
+                   cluster/preview-template | tr -d '${}' | sort -u)
+
+          missing=""
+          for v in $vars; do
+            [ -n "${!v:-}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::undefined where the template expects a value:$missing"
+            exit 1
+          fi
+
+          # shellcheck disable=SC2016  # The ${NAME} list envsubst expects.
+          shell_format=$(printf '${%s}' $vars)
+
+          find cluster/preview-template -type f ! -name 'README.md' -print |
+          while read -r src; do
+            dest="${target}/${src#cluster/preview-template/}"
+            mkdir -p "$(dirname "$dest")"
+            envsubst "$shell_format" < "$src" > "$dest"
+          done
+
+          created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          created_by="$ACTOR"
+          if [ -f "$target/config.yaml" ]; then
+            created_at=$(sed -n 's/^created_at: *//p' "$target/config.yaml")
+            created_by=$(sed -n 's/^created_by: *//p' "$target/config.yaml")
+          fi
+
+          cat > "$target/config.yaml" <<EOF
+          # Where this environment came from. Argo CD does not read this file;
+          # the lifecycle tooling does.
+          name: ${NAME}
+          ref: "${GH_REF}"
+          build_key: ${BUILD_KEY}
+          created_by: ${created_by}
+          created_at: ${created_at}
+          updated_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          EOF
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add "$target"
+
+          if git diff --cached --quiet; then
+            echo "nothing changed for ${NAME}"
+            echo "action=unchanged" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git commit --quiet -m ":rocket: ${action^} preview environment ${NAME}" \
+                              -m "ref: ${GH_REF}" -m "build: ${BUILD_KEY}"
+
+          # Two environments created at once race for the branch tip.
+          for attempt in 1 2 3; do
+            if git push --quiet origin "$branch"; then
+              echo "action=${action}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+            git pull --quiet --rebase origin "$branch"
+          done
+
+          echo "::error::could not push to the state repository"
+          exit 1
+
+  notify:
+    needs: [resolve, build, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - if: needs.publish.result == 'success'
+        uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0
+        with:
+          MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK }}
+          MATTERMOST_CHANNEL: bot-alerts-cicd
+          TEXT: |
+            👀 *[PENPOT] Preview environment ${{ needs.publish.outputs.action }}: `${{ needs.resolve.outputs.name }}`*
+            🔗 ${{ needs.resolve.outputs.url }}
+            📄 Branch: `${{ inputs.gh_ref }}`
+               Commit: ${{ needs.publish.outputs.commit && format('https://github.com/{0}/commit/{1}', github.repository, needs.publish.outputs.commit) || 'unknown' }}
+               Images: `${{ needs.build.outputs.build_key }}`
+               Requested by: `${{ github.actor }}`
+
+            Argo CD takes a couple of minutes to bring it up.
+
+      - if: needs.publish.result != 'success'
+        uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0
+        with:
+          MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK }}
+          MATTERMOST_CHANNEL: bot-alerts-cicd
+          TEXT: |
+            ❌ 👀 *[PENPOT] Error creating preview environment.*
+            📄 Branch: `${{ inputs.gh_ref }}`
+               Environment: `${{ needs.resolve.outputs.name || 'not resolved' }}`
+               Requested by: `${{ github.actor }}`
+            🔗 Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            @infra
