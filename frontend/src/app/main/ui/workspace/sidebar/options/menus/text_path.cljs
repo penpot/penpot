@@ -9,6 +9,7 @@
   (:require
    [app.common.math :as mth]
    [app.main.data.workspace.text-path :as dwtp]
+   [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
@@ -16,7 +17,11 @@
    [app.render-wasm.api :as wasm.api]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [okulary.core :as l]
    [rumext.v2 :as mf]))
+
+(def ^:private visible-text-paths-ref
+  (l/derived :visible-text-paths refs/workspace-local))
 
 (defn- offset->percent
   [shape]
@@ -72,6 +77,7 @@
   [{:keys [shape]}]
   (let [id   (:id shape)
         flip (boolean (get-in shape [:text-path :flip]))
+        shown (contains? (mf/deref visible-text-paths-ref) id)
 
         on-put
         (mf/use-fn
@@ -83,6 +89,11 @@
          (mf/deps id)
          (fn [value]
            (st/emit! (dwtp/update-text-path [id] {:flip value}))))
+
+        on-show-change
+        (mf/use-fn
+         (mf/deps id)
+         #(st/emit! (dwtp/toggle-text-path-guide id)))
 
         on-edit
         (mf/use-fn
@@ -106,6 +117,10 @@
                      :label (tr "workspace.options.text-path.flip")
                      :default-checked flip
                      :on-change on-flip-change}]
+        [:> switch* {:key (str id "-show-" shown)
+                     :label (tr "workspace.options.text-path.show")
+                     :default-checked shown
+                     :on-change on-show-change}]
         [:div {:class (stl/css :actions)}
          [:> button* {:variant "secondary"
                       :class (stl/css :action)

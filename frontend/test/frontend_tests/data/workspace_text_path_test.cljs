@@ -17,7 +17,8 @@
    [app.main.data.workspace.text-path :as dwtp]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.state :as ths]
-   [frontend-tests.logic.path-test-helpers :as pth]))
+   [frontend-tests.logic.path-test-helpers :as pth]
+   [potok.v2.core :as ptk]))
 
 (def ^:private arc
   [{:command :move-to :params {:x 10.0 :y 100.0}}
@@ -149,3 +150,11 @@
            (t/is (< (get-in content [1 :params :c1y]) 50) "the arc rises")
            (t/is (= (:id text) (get-in state [:workspace-local :edition])))
            (t/is (= :path (get-in state [:workspace-drawing :object :type])))))))))
+
+(t/deftest toggle-text-path-guide-shows-and-hides-the-curve
+  (let [id     (uuid/next)
+        toggle #(ptk/update (dwtp/toggle-text-path-guide id) %)
+        shown  (toggle {})
+        hidden (toggle shown)]
+    (t/is (= #{id} (get-in shown [:workspace-local :visible-text-paths])))
+    (t/is (empty? (get-in hidden [:workspace-local :visible-text-paths])))))

@@ -54,6 +54,7 @@
    [app.main.ui.workspace.viewport.selection :as selection]
    [app.main.ui.workspace.viewport.snap-distances :as snap-distances]
    [app.main.ui.workspace.viewport.snap-points :as snap-points]
+   [app.main.ui.workspace.viewport.text-paths :as text-paths]
    [app.main.ui.workspace.viewport.top-bar :refer [edition-bars*
                                                    view-only-bar*]]
    [app.main.ui.workspace.viewport.utils :as utils]
@@ -177,7 +178,8 @@
                 vbox
                 vport
                 zoom
-                edition]}
+                edition
+                visible-text-paths]}
         (mf/deref refs/workspace-local)
 
         {:keys [options-mode
@@ -924,6 +926,12 @@
            :on-frame-enter on-frame-enter
            :on-frame-leave on-frame-leave
            :on-frame-select on-frame-select}])
+
+       (when (seq visible-text-paths)
+         [:> text-paths/text-path-guides*
+          {:ids visible-text-paths
+           :objects objects-modified
+           :zoom zoom}])
 
        (when (and ^boolean show-draw-area?
                   ^boolean (cts/shape? drawing-obj))
