@@ -434,11 +434,17 @@
         toggle-more
         (mf/use-fn #(swap! more-open* not))
 
+        ;; A reading added where there was none takes the reading options
+        ;; last set; zhuyin has a fixed size and position.
+        new-reading? (and (not zhuyin) (contains? #{nil ""} (:ruby annotations)))
+
         apply-ruby
         (mf/use-fn
-         (mf/deps shape-id close-ruby)
+         (mf/deps shape-id close-ruby new-reading?)
          (fn [reading]
-           (apply-text-attrs shape-id {:ruby reading})
+           (apply-text-attrs shape-id (cond-> {:ruby reading}
+                                        (and new-reading? (seq reading))
+                                        (cjk-controls/with-last-ruby-options)))
            (close-ruby)))
 
         selection-key (dm/str (:x rect) ":" (:y rect) ":" (:width rect) ":" (:height rect))]

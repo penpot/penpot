@@ -779,3 +779,17 @@
   (t/is (= "under" (tcc/position-value :text-underline-position true "under-left" "auto")))
   (t/is (= "under" (tcc/position-value :ruby-side true "over" "under")))
   (t/is (= :multiple (tcc/position-choice :text-emphasis-position false :multiple))))
+
+(t/deftest a-new-reading-takes-the-reading-options-last-set
+  (tcc/remember-ruby-options {:ruby-size "third" :ruby-side "under" :font-size "20"})
+  (t/is (= {:ruby "とうきょう" :ruby-size "third" :ruby-side "under"}
+           (tcc/with-last-ruby-options {:ruby "とうきょう"}))
+        "only the reading options are kept")
+  (tcc/remember-ruby-options {:ruby-align "start"})
+  (t/is (= {:ruby "おおさか" :ruby-size "third" :ruby-side "under" :ruby-align "start"}
+           (tcc/with-last-ruby-options {:ruby "おおさか"}))
+        "options set later join the earlier ones")
+  (t/is (= "half" (:ruby-size (tcc/with-last-ruby-options {:ruby "な" :ruby-size "half"})))
+        "options given with the reading win")
+  (tcc/remember-ruby-options (zipmap tcc/ruby-option-attrs
+                                     (map cjk/enum-default tcc/ruby-option-attrs))))

@@ -397,6 +397,36 @@
 ;; A reading is furigana in Japanese and pinyin or zhuyin in Chinese. The
 ;; panel of each language passes its `labels`.
 
+;; The reading options last set in this session, until the page reloads. A
+;; reading added where there was none takes them, so a run of readings
+;; keeps one look.
+(defonce ^:private last-ruby-options (atom {}))
+
+(def ruby-option-attrs
+  [:ruby-size :ruby-align :ruby-overhang :ruby-side])
+
+(defn remember-ruby-options
+  "Keeps the reading options among `attrs` as the last ones set."
+  [attrs]
+  (let [options (select-keys attrs ruby-option-attrs)]
+    (when (seq options)
+      (swap! last-ruby-options merge options))))
+
+(defn with-last-ruby-options
+  "`attrs` of a new reading, with the reading options last set in this
+  session."
+  [attrs]
+  (merge @last-ruby-options attrs))
+
+(defn- use-remembering-change
+  "`on-change` that also keeps the reading options it sets."
+  [on-change]
+  (mf/use-fn
+   (mf/deps on-change)
+   (fn [attrs]
+     (remember-ruby-options attrs)
+     (on-change attrs))))
+
 (defn ruby-size-options
   [translate]
   [{:id "half" :label (translate "workspace.options.text-options.ruby-size-half")}
@@ -439,8 +469,10 @@
 
 (mf/defc ruby-options*
   "Input of the reading of the selected span, with the eye button and,
-  given `on-toggle-advanced`, the button opening the reading options."
-  [{:keys [values on-change on-blur advanced-open on-toggle-advanced labels]}]
+  given `on-toggle-advanced`, the button opening the reading options. With
+  `last-options`, a reading typed where there was none takes the reading
+  options last set."
+  [{:keys [values on-change on-blur advanced-open on-toggle-advanced labels last-options]}]
   (let [ruby       (span-input-value (:ruby values))
         ruby*      (mf/use-state ruby)
         dirty*     (mf/use-state false)
@@ -449,12 +481,14 @@
 
         valid? (or (empty? value) (nil? (:validate labels)) ((:validate labels) value))
 
+        new-reading? (and ^boolean last-options (contains? #{nil ""} (:ruby values)) (seq value))
+
         commit!
         (mf/use-fn
-         (mf/deps dirty? valid? value on-change on-blur)
+         (mf/deps dirty? valid? value new-reading? on-change on-blur)
          (fn []
            (when (and dirty? valid?)
-             (on-change {:ruby value})
+             (on-change (cond-> {:ruby value} new-reading? with-last-ruby-options))
              (reset! dirty* false))
            (when (some? on-blur) (on-blur))))
 
@@ -508,7 +542,8 @@
 (mf/defc ruby-presentation-fields*
   "Size, alignment, overhang and side of the readings, one row each."
   [{:keys [values on-change on-blur labels vertical]}]
-  (let [common-props (ruby-common-props values on-change on-blur labels vertical)
+  (let [on-change    (use-remembering-change on-change)
+        common-props (ruby-common-props values on-change on-blur labels vertical)
         options      (mf/with-memo []
                        {:ruby-size     (ruby-size-options tr)
                         :ruby-align    (ruby-align-options tr)
@@ -560,12 +595,13 @@
   around them when a button opens them. Side names the sides of
   `writing-mode`, the writing mode of the texts."
   [{:keys [values on-change on-blur class boxed writing-mode]}]
-  (let [props   (mf/props {:values values :on-change on-change :on-blur on-blur})
-        options (mf/with-memo [writing-mode]
-                  {:ruby-size     (ruby-size-options tr)
-                   :ruby-side     (ruby-side-options tr writing-mode)
-                   :ruby-align    (ruby-align-options tr)
-                   :ruby-overhang (ruby-overhang-options tr)})]
+  (let [on-change (use-remembering-change on-change)
+        props     (mf/props {:values values :on-change on-change :on-blur on-blur})
+        options   (mf/with-memo [writing-mode]
+                    {:ruby-size     (ruby-size-options tr)
+                     :ruby-side     (ruby-side-options tr writing-mode)
+                     :ruby-align    (ruby-align-options tr)
+                     :ruby-overhang (ruby-overhang-options tr)})]
     [:div {:class [class (stl/css-case :ruby-presentation-grid true
                                        :ruby-presentation-grid-boxed boxed)]
            :data-testid "ruby-presentation-options"}
@@ -599,6 +635,7 @@
                         :on-change          on-change
                         :on-blur            on-blur
                         :labels             labels
+                        :last-options       true
                         :advanced-open      open?
                         :on-toggle-advanced toggle-open}]
      (when ^boolean open?
