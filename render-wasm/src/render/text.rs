@@ -24,6 +24,7 @@ pub fn stroke_paragraph_builder_group_from_text(
     bounds: &Rect,
     use_shadow: Option<bool>,
 ) -> (Vec<ParagraphBuilderGroup>, Option<f32>) {
+    let bounds = &text_content.paint_rect(*bounds);
     let fallback_fonts = get_fallback_fonts();
     let fonts = get_font_collection();
     let mut paragraph_group = Vec::new();

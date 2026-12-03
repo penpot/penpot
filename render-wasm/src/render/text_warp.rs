@@ -1,7 +1,9 @@
 //! Paints laid-out text through a [`TextWarp`].
 //!
 //! Each glyph run is drawn as one RSXform text blob with the paint of its
-//! style run, so fills, strokes, masks and exports all follow the warp.
+//! style run, so fills, strokes, masks and exports all follow the warp. A
+//! paint with a shader is drawn glyph by glyph through a matrix instead, so
+//! gradients and images bend with the glyphs.
 //! Decorations and list markers are bent as outlines.
 
 use skia_safe::{self as skia, textlayout::Paragraph, Canvas, Paint, TextBlobBuilder};
@@ -100,30 +102,94 @@ fn paint_warped_paragraph(
         font.get_widths(glyphs, &mut advances);
 
         let run_origin = origin + info.origin();
-        let placed: Vec<_> = glyphs
+        let placed: Vec<PlacedGlyph> = glyphs
             .iter()
             .zip(info.positions())
             .zip(advances)
             .filter_map(|((glyph, position), advance)| {
-                let flat = run_origin + *position - anchor;
+                let flat_origin = run_origin + *position;
+                let flat = flat_origin - anchor;
                 warp.glyph_xform(flat.x, flat.y, advance)
-                    .map(|xform| (*glyph, xform))
+                    .map(|xform| PlacedGlyph {
+                        glyph: *glyph,
+                        flat_origin,
+                        xform,
+                    })
             })
             .collect();
         if placed.is_empty() {
             return;
         }
 
-        let mut builder = TextBlobBuilder::new();
-        let (run_glyphs, run_xforms) = builder.alloc_run_rsxform(font, placed.len());
-        for (i, (glyph, xform)) in placed.into_iter().enumerate() {
-            run_glyphs[i] = glyph;
-            run_xforms[i] = xform;
-        }
-        if let Some(blob) = builder.make() {
-            canvas.draw_text_blob(&blob, (0.0, 0.0), paint);
+        if bends_paint(paint) {
+            draw_glyphs_one_by_one(canvas, font, &placed, paint);
+        } else {
+            draw_glyph_run(canvas, font, &placed, paint);
         }
     });
+}
+
+struct PlacedGlyph {
+    glyph: skia::GlyphId,
+    /// Glyph origin in the flat layout.
+    flat_origin: Point,
+    xform: skia::RSXform,
+}
+
+/// A paint with a shader (gradient, image) must bend with the glyphs: it is
+/// read in the flat layout and each glyph is moved onto the curve. A plain
+/// color looks the same either way and takes the faster single blob.
+fn bends_paint(paint: &Paint) -> bool {
+    paint.shader().is_some()
+}
+
+/// Matrix that moves the flat glyph at `flat_origin` to where `xform` puts
+/// it on the curve.
+fn glyph_matrix(xform: &skia::RSXform, flat_origin: Point) -> skia::Matrix {
+    let mut matrix = skia::Matrix::new_all(
+        xform.scos,
+        -xform.ssin,
+        xform.tx,
+        xform.ssin,
+        xform.scos,
+        xform.ty,
+        0.0,
+        0.0,
+        1.0,
+    );
+    matrix.pre_translate((-flat_origin.x, -flat_origin.y));
+    matrix
+}
+
+fn draw_glyph_run(canvas: &Canvas, font: &skia::Font, placed: &[PlacedGlyph], paint: &Paint) {
+    let mut builder = TextBlobBuilder::new();
+    let (run_glyphs, run_xforms) = builder.alloc_run_rsxform(font, placed.len());
+    for (i, placed) in placed.iter().enumerate() {
+        run_glyphs[i] = placed.glyph;
+        run_xforms[i] = placed.xform;
+    }
+    if let Some(blob) = builder.make() {
+        canvas.draw_text_blob(&blob, (0.0, 0.0), paint);
+    }
+}
+
+fn draw_glyphs_one_by_one(
+    canvas: &Canvas,
+    font: &skia::Font,
+    placed: &[PlacedGlyph],
+    paint: &Paint,
+) {
+    for placed in placed {
+        let mut builder = TextBlobBuilder::new();
+        builder.alloc_run(font, 1, placed.flat_origin, None)[0] = placed.glyph;
+        let Some(blob) = builder.make() else {
+            continue;
+        };
+        canvas.save();
+        canvas.concat(&glyph_matrix(&placed.xform, placed.flat_origin));
+        canvas.draw_text_blob(&blob, (0.0, 0.0), paint);
+        canvas.restore();
+    }
 }
 
 /// Bends `flat` (in layout coordinates) through the warp.
@@ -155,7 +221,7 @@ mod tests {
     use crate::math::Rect;
     use crate::render::RenderResources;
     use crate::shapes::{
-        calculate_text_layout_data, Fill, FontFamily, FontStyle, GrowType,
+        calculate_text_layout_data, Fill, FontFamily, FontStyle, Gradient, GrowType,
         Paragraph as TextParagraph, Path, Segment, Shape, SolidColor, TextAlign, TextContent,
         TextDirection, TextSpan, Type,
     };
@@ -164,6 +230,10 @@ mod tests {
     const SIZE: i32 = 300;
 
     fn black_text(text: &str) -> TextParagraph {
+        text_with_fill(text, Fill::Solid(SolidColor(skia::Color::BLACK)))
+    }
+
+    fn text_with_fill(text: &str, fill: Fill) -> TextParagraph {
         let span = TextSpan::new(
             text.to_string(),
             FontFamily::new(Uuid::nil(), 400, FontStyle::Normal),
@@ -175,7 +245,7 @@ mod tests {
             TextDirection::LTR,
             400,
             Uuid::nil(),
-            vec![Fill::Solid(SolidColor(skia::Color::BLACK))],
+            vec![fill],
         );
         TextParagraph::new(
             TextAlign::Left,
@@ -386,5 +456,97 @@ mod tests {
             .get_text_content()
             .bend_local_rect(&shape, Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
             .is_none());
+    }
+
+    #[test]
+    fn glyph_matrix_moves_the_flat_glyph_onto_its_spot() {
+        let xform = skia::RSXform::new(0.0, 1.0, (150.0, 40.0));
+        let matrix = glyph_matrix(&xform, Point::new(60.0, 30.0));
+
+        assert_eq!(
+            matrix.map_point(Point::new(60.0, 30.0)),
+            Point::new(150.0, 40.0)
+        );
+        // One unit along the flat baseline goes one unit down the curve.
+        let step = matrix.map_point(Point::new(61.0, 30.0));
+        assert!((step.x - 150.0).abs() < 1e-4 && (step.y - 41.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn only_paints_with_a_shader_bend() {
+        let mut solid = Paint::default();
+        solid.set_color(skia::Color::BLACK);
+        assert!(!bends_paint(&solid));
+
+        let mut gradient = Paint::default();
+        gradient.set_shader(skia::shaders::color(skia::Color::RED));
+        assert!(bends_paint(&gradient));
+    }
+
+    /// Sums of red and blue over the inked pixels of `area`.
+    fn red_and_blue_in(surface: &mut skia::Surface, area: skia::IRect) -> (u64, u64) {
+        let image = surface.image_snapshot();
+        let info = skia::ImageInfo::new(
+            (SIZE, SIZE),
+            skia::ColorType::RGBA8888,
+            skia::AlphaType::Premul,
+            None,
+        );
+        let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+        image.read_pixels(
+            &info,
+            &mut pixels,
+            (SIZE * 4) as usize,
+            (0, 0),
+            skia::image::CachingHint::Allow,
+        );
+        let (mut red, mut blue) = (0, 0);
+        for y in area.top..area.bottom {
+            for x in area.left..area.right {
+                let i = ((y * SIZE + x) * 4) as usize;
+                red += pixels[i] as u64;
+                blue += pixels[i + 2] as u64;
+            }
+        }
+        (red, blue)
+    }
+
+    #[test]
+    fn gradient_runs_along_the_curve() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let gradient = Gradient::new(
+            (0.0, 0.5),
+            (1.0, 0.5),
+            255,
+            1.0,
+            &[(skia::Color::RED, 0.0), (skia::Color::BLUE, 1.0)],
+        );
+        let selrect = Rect::from_xywh(20.0, 20.0, 200.0, 40.0);
+        let mut content = TextContent::new(selrect, GrowType::Fixed);
+        content.add_paragraph(text_with_fill(
+            "hello world hello world",
+            Fill::LinearGradient(gradient),
+        ));
+        let warp = TextWarp::new_path(vertical_line(), 0.0, false);
+        content.set_warp(Some(warp.clone()));
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(Type::Text(content.clone()));
+        shape.set_selrect(20.0, 20.0, 220.0, 60.0);
+        let mut builders = content.paragraph_builder_group_from_text(None);
+        let mut paragraphs =
+            calculate_text_layout_data(&shape, &content, &mut builders, true).paragraphs;
+
+        let mut surface = skia::surfaces::raster_n32_premul((SIZE, SIZE)).unwrap();
+        paint_warped_layout(surface.canvas(), &mut paragraphs, &warp);
+
+        // On a vertical line the start of the text is at the top. A gradient
+        // left in screen space would give every glyph the same color.
+        let (top_red, top_blue) =
+            red_and_blue_in(&mut surface, skia::IRect::from_ltrb(120, 20, 180, 60));
+        let (low_red, low_blue) =
+            red_and_blue_in(&mut surface, skia::IRect::from_ltrb(120, 150, 180, 220));
+        assert!(top_red > top_blue, "top {top_red} {top_blue}");
+        assert!(low_blue > low_red, "low {low_red} {low_blue}");
     }
 }
