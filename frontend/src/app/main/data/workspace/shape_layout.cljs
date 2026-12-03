@@ -35,7 +35,6 @@
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
-   [app.main.store :as st]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -186,15 +185,14 @@
                        (-> (deref event)
                            (update :ids without-root-board))))
              (rx/filter #(d/not-empty? (:ids %)))
+             ;; Other-page updates carry :page-id (e.g. component sync); those
+             ;; open as :layout-worker. Updates without it are current-page
+             ;; :layout. Do not resolve the page from app.main.store here.
              (rx/map (fn [{:keys [page-id ids] :as payload}]
-                       (let [current (:current-page-id @st/state)
-                             page-id (or page-id current)
-                             kind    (if (= page-id current)
-                                       :layout
-                                       :layout-worker)]
-                         (assoc payload
-                                :page-id page-id
-                                ::reflow-task (wrf/start! kind ids)))))
+                       (let [kind (if (some? page-id)
+                                    :layout-worker
+                                    :layout)]
+                         (assoc payload ::reflow-task (wrf/start! kind ids)))))
              (rx/buffer-time 100)
              (rx/filter #(d/not-empty? %))
              (rx/mapcat
