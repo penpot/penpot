@@ -62,6 +62,13 @@ impl TextPaths {
                     .map(|line| line.baseline as f32)
                     .unwrap_or_else(|| first.alphabetic_baseline());
                 let anchor = Point::new(self.bounds.x(), top + baseline);
+                let height: f32 = paragraphs.iter().map(|p| p.height()).sum();
+                let warp = warp.framed(skia::Rect::from_xywh(
+                    self.bounds.x() - anchor.x,
+                    top - anchor.y,
+                    first.max_width(),
+                    height,
+                ));
                 paths
                     .iter()
                     .map(|path| warp.warp_path(&path.with_offset((-anchor.x, -anchor.y))))
