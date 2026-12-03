@@ -156,7 +156,7 @@
            (mf/set-ref-val! dirty-ref true)
            (let [up?    (kbd/up-arrow? event)
                  down?  (kbd/down-arrow? event)
-                 enter? (kbd/enter? event)
+                 enter? (and (kbd/enter? event) (not (kbd/composing? event)))
                  esc?   (kbd/esc? event)
                  node   (mf/ref-val ref)]
              (when (or up? down?)
