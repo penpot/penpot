@@ -1,0 +1,100 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS INC
+
+(ns app.main.data.workspace.text-path
+  "Attach a text to a curve and detach it again."
+  (:require
+   [app.common.data :as d]
+   [app.common.files.changes-builder :as pcb]
+   [app.common.files.helpers :as cfh]
+   [app.common.types.container :as ctn]
+   [app.common.types.shape :as cts]
+   [app.common.types.text-path :as ctxp]
+   [app.main.data.changes :as dch]
+   [app.main.data.helpers :as dsh]
+   [app.main.data.workspace.selection :as dws]
+   [app.main.data.workspace.shapes :as dwsh]
+   [app.render-wasm.api :as wasm.api]
+   [beicon.v2.core :as rx]
+   [potok.v2.core :as ptk]))
+
+(defn get-attach-pair
+  "The text and the shape giving the curve when `shapes` are exactly one
+  text and one other non-frame shape, outside component copies."
+  [objects shapes]
+  (when (= 2 (count shapes))
+    (let [text   (d/seek cfh/text-shape? shapes)
+          target (d/seek (complement cfh/text-shape?) shapes)]
+      (when (and (some? text)
+                 (some? target)
+                 (not (cfh/frame-shape? target))
+                 (not (cfh/group-shape? target))
+                 (not (ctxp/has-text-path? text))
+                 (not-any? #(ctn/has-any-copy-parent? objects %) shapes))
+        [text target]))))
+
+(defn- get-curve
+  [target]
+  (if (or (cfh/path-shape? target) (cfh/bool-shape? target))
+    (:content target)
+    (wasm.api/shape-to-path (:id target))))
+
+(defn attach-text-to-path
+  "Lay the selected text on the curve of the other selected shape. The
+  shape is removed: its curve now lives in the text."
+  []
+  (ptk/reify ::attach-text-to-path
+    ptk/WatchEvent
+    (watch [it state _]
+      (let [page-id (:current-page-id state)
+            objects (dsh/lookup-page-objects state)
+            shapes  (->> (dsh/lookup-selected state) (map objects))]
+        (when-let [[text target] (get-attach-pair objects shapes)]
+          (let [curve   (get-curve target)
+                changes (-> (pcb/empty-changes it page-id)
+                            (pcb/with-objects objects)
+                            (pcb/update-shapes [(:id text)] #(ctxp/attach % curve))
+                            (pcb/remove-objects #{(:id target)}))]
+            (rx/of (dch/commit-changes changes)
+                   (dws/select-shapes (d/ordered-set (:id text))))))))))
+
+(defn generate-detach-changes
+  "Changes that lay text `id` flat again and give its curve back as a
+  path layer right above it."
+  [changes objects id]
+  (let [text   (get objects id)
+        parent (get objects (:parent-id text))
+        index  (inc (d/index-of (:shapes parent) id))
+        path   (cts/setup-shape {:type :path
+                                 :content (get-in text [:text-path :content])
+                                 :parent-id (:parent-id text)
+                                 :frame-id (:frame-id text)})]
+    (-> changes
+        (pcb/with-objects objects)
+        (pcb/update-shapes [id] ctxp/detach)
+        (pcb/add-object path {:index index}))))
+
+(defn detach-text-from-path
+  "Lay text `id` flat again and give its curve back as a path layer
+  above it."
+  [id]
+  (ptk/reify ::detach-text-from-path
+    ptk/WatchEvent
+    (watch [it state _]
+      (let [page-id (:current-page-id state)
+            objects (dsh/lookup-page-objects state)]
+        (when (ctxp/has-text-path? (get objects id))
+          (rx/of (dch/commit-changes
+                  (generate-detach-changes (pcb/empty-changes it page-id) objects id))))))))
+
+(defn update-text-path
+  "Merge `attrs` (`:start-offset`, `:flip`) into the curve of `ids`."
+  [ids attrs]
+  (dwsh/update-shapes ids
+                      (fn [shape]
+                        (cond-> shape
+                          (ctxp/has-text-path? shape)
+                          (update :text-path merge attrs)))))
