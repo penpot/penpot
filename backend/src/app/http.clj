@@ -38,6 +38,7 @@
   (:import
    io.undertow.server.ConnectorStatistics
    io.undertow.Undertow
+   io.undertow.Undertow$ListenerInfo
    org.xnio.management.XnioWorkerMXBean))
 
 (declare router-handler)
@@ -111,8 +112,9 @@
     (when-let [mxbean (some-> server (.getWorker) (.getMXBean))]
       (sample-worker-metrics metrics mxbean))
 
-    (when-let [cs (some-> server (.getListenerInfo) (first) (.getConnectorStatistics))]
-      (sample-connector-metrics metrics state cs))
+    (when-let [^Undertow$ListenerInfo listener (some-> server (.getListenerInfo) (first))]
+      (when-let [cs (.getConnectorStatistics listener)]
+        (sample-connector-metrics metrics state cs)))
 
     (catch Exception cause
       (l/warn :msg "unexpected error on http metrics sampling"
