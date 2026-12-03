@@ -47,8 +47,8 @@
    [app.storage :as-alias sto]
    [app.storage.fs :as-alias sto.fs]
    [app.storage.gc-deleted :as-alias sto.gc-deleted]
+   [app.storage.gc-pending :as-alias sto.gc-pending]
    [app.storage.gc-touched :as-alias sto.gc-touched]
-   [app.storage.pending-gc :as-alias sto.pending-gc]
    [app.storage.s3 :as-alias sto.s3]
    [app.system :as sys]
    [app.util.cron]
@@ -668,7 +668,7 @@
     :import-binfile        (ig/ref :app.tasks.import-binfile/job-def)
     :storage-gc-deleted    (ig/ref ::sto.gc-deleted/job-def)
     :storage-gc-touched    (ig/ref ::sto.gc-touched/job-def)
-    :storage-pending-gc    (ig/ref ::sto.pending-gc/job-def)
+    :storage-gc-pending    (ig/ref ::sto.gc-pending/job-def)
     :jobs-gc               (ig/ref :app.jobs.gc/job-def)
     :telemetry             (ig/ref :app.tasks.telemetry/job-def)
     :session-gc            (ig/ref ::session/job-def)
@@ -743,7 +743,7 @@
    {::db/pool     (ig/ref ::db/pool)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
-   :app.storage.pending-gc/job-def
+   :app.storage.gc-pending/job-def
    {::db/pool     (ig/ref ::db/pool)
     ::sto/storage (ig/ref ::sto/storage)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
@@ -891,7 +891,7 @@
           :job :storage-gc-touched}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-          :job :storage-pending-gc}
+          :job :storage-gc-pending}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :jobs-gc}

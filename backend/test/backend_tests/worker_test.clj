@@ -75,6 +75,13 @@
       (t/is (not (some #(= :audit-log-gc (:job %))
                        (main/worker-cron-entries)))))))
 
+(t/deftest pending-storage-gc-is-scheduled-and-registered-under-the-same-name
+  (let [names #{:storage-gc-pending :storage-pending-gc}
+        jobs  (::jobs/defs main/system-config)]
+    (t/is (= [:storage-gc-pending]
+             (into [] (comp (map :job) (filter names)) (main/worker-cron-entries))))
+    (t/is (= #{:storage-gc-pending} (into #{} (filter names) (keys jobs))))))
+
 (t/deftest the-binfile-runner-is-wired
   (let [cfg (get main/worker-config [:app.main/binfile ::wrk/runner])]
 

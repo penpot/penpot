@@ -997,6 +997,16 @@ These settings are equally useful if you have a Minio storage system.
 
 When upgrading from a version that does not handle partial storage deletions, pause `storage-gc-deleted` scheduling and do not start manual runs. Let active runs finish or stop the old workers that run them. Do not resume the job until all workers that can pick it up have been updated and no old manual run is still active.
 
+#### Incomplete upload cleanup
+
+`storage-gc-pending` reclaims uploads that are at least 24 hours old and still pending. It skips uploads that hold a row lock and keeps the database record when physical deletion fails, so it can retry on the next run. Pending uploads and deletions hold a database connection while they wait for storage. They suspend PostgreSQL's idle-transaction timeout for those transactions only; storage I/O timeouts still apply. This does not reconcile an S3 write that completes after the uploader loses its PostgreSQL connection and row lock.
+
+When upgrading from `storage-pending-gc`:
+
+1. Pause the old scheduler and stop manual invocations. Let old runs finish, including runs that already removed their database rows but are still deleting blobs. Once no old runner can claim more work, cancel any remaining queued jobs with the old name. The new sweep visits the same pending rows, so do not requeue them.
+2. Drain old uploads and update all backends that can upload objects or consume the cleanup queue. Start updated instances with `disable-backend-worker` in `PENPOT_FLAGS` if any old worker or uploader is still running.
+3. Re-enable workers and manual cleanup only once all old workers, cleanup runs and uploads have stopped. Old runners do not recognize `storage-gc-pending`, and updated runners do not recognize `storage-pending-gc`.
+
 ### File Data Storage
 
 __Since version 2.11.0__
