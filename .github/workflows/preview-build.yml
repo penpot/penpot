@@ -1,29 +1,18 @@
-name: _PREVIEW
+name: Preview Images Builder
 
 run-name: >-
-  _PREVIEW (${{ inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
+  Preview Images Builder (${{ inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
 
 # Builds the images for a preview environment: single architecture, pushed
 # to the preview registry, leaving the branch tags alone. Only the branch is
 # asked for; everything else is set below so it cannot be got wrong.
 #
+# Called by Preview/create, which is what deploys what this produces. There
+# is no dispatch: on its own this leaves images in the registry that no
+# environment points at.
+#
 # Use _ADHOC instead to build a branch for the fixed environments.
 on:
-  workflow_dispatch:
-    inputs:
-      gh_ref:
-        description: 'Branch or ref to build'
-        type: string
-        required: true
-      nitrate_ref:
-        description: 'Branch or ref to build admin-console from, defaults to gh_ref'
-        type: string
-        required: false
-      force:
-        description: 'Rebuild even if this commit was already built'
-        type: boolean
-        required: false
-        default: false
   workflow_call:
     inputs:
       gh_ref:
@@ -39,6 +28,38 @@ on:
         type: boolean
         required: false
         default: false
+    # Declared so a caller can hand them over one by one. Without this the
+    # only way to reach the builders below is secrets: inherit, which gives
+    # them the whole repository.
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: false
+      AWS_REGION:
+        required: false
+      AWS_SECRET_ACCESS_KEY:
+        required: false
+      DOCKER_PASSWORD:
+        required: false
+      DOCKER_REGISTRY:
+        required: false
+      DOCKER_USERNAME:
+        required: false
+      MATTERMOST_WEBHOOK:
+        required: false
+      ORG_WORKFLOW_TOKEN:
+        required: true
+      PREVIEW_REGISTRY_PASSWORD:
+        required: false
+      PREVIEW_REGISTRY_URL:
+        required: false
+      PREVIEW_REGISTRY_USERNAME:
+        required: false
+      PUB_DOCKER_PASSWORD:
+        required: false
+      PUB_DOCKER_USERNAME:
+        required: false
+      S3_BUCKET:
+        required: false
     outputs:
       build_key:
         description: 'Tag the images were published under'
