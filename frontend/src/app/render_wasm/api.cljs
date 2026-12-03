@@ -832,25 +832,15 @@
 
 (defn set-shape-selrect
   [selrect]
-  (h/call wasm/internal-module "_set_shape_selrect"
-          (dm/get-prop selrect :x1)
-          (dm/get-prop selrect :y1)
-          (dm/get-prop selrect :x2)
-          (dm/get-prop selrect :y2)))
+  (props/set-shape-selrect selrect))
 
 (defn set-shape-transform
   [transform]
-  (h/call wasm/internal-module "_set_shape_transform"
-          (dm/get-prop transform :a)
-          (dm/get-prop transform :b)
-          (dm/get-prop transform :c)
-          (dm/get-prop transform :d)
-          (dm/get-prop transform :e)
-          (dm/get-prop transform :f)))
+  (props/set-shape-transform transform))
 
 (defn set-shape-rotation
   [rotation]
-  (h/call wasm/internal-module "_set_shape_rotation" rotation))
+  (props/set-shape-rotation rotation))
 
 (defn set-shape-children
   [children]
