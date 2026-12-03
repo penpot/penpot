@@ -131,6 +131,14 @@
 (t/deftest file-data-backend-defaults-to-db
   (t/is (= "db" (cf/get :file-data-backend))))
 
+(t/deftest upsert-rejects-fragment-rows
+  (let [cause (upsert-cause {:id (uuid/next)
+                             :file-id (uuid/next)
+                             :type "fragment"
+                             :storage-object-id nil
+                             :data (byte-array [1 2 3])})]
+    (t/is (th/ex-of-code? cause :data-validation))))
+
 (defn- create-fragment-collision-fixture
   []
   (let [profile  (th/create-profile* 1)

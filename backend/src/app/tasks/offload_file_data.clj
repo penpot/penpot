@@ -20,49 +20,31 @@
    [integrant.core :as ig]))
 
 (def ^:private sql:get-file-data
-  "SELECT fd.*
-     FROM file_data AS fd
-    WHERE fd.file_id = ?
-      AND fd.backend = 'db'
-      AND fd.deleted_at IS NULL")
+  "SELECT id, file_id, type, data, xmin::text AS row_xid, ctid::text AS row_tid
+     FROM file_data
+    WHERE file_id = ?
+      AND backend = 'db'
+      AND deleted_at IS NULL
+      AND storage_object_id IS NULL")
 
 (def ^:private sql:lock-file
-  ;; NOTE: SKIP LOCKED only serializes against writers that also lock
-  ;; the file row. Every file_data writer must therefore lock it too:
-  ;; the update RPC and the snapshot paths via `lock-for-update?`, and
-  ;; file-gc via FOR UPDATE. A writer skipping that lock would reopen
-  ;; the lost-update race this lock closes.
+  ;; Saves, snapshot creation, and data GC serialize on the file row.
+  ;; Snapshot deletion can still mark its payload without this lock.
   "SELECT id FROM file WHERE id = ? AND deleted_at IS NULL FOR UPDATE SKIP LOCKED")
 
-(defn- decode-row
-  "Normalize a `file_data` row read with `SELECT fd.*`: NULL columns are
-  absent (the db layer uses `next.jdbc.optional`) and jsonb metadata arrives
-  as a `PGobject`, while `fdata/upsert!` expects a decoded metadata map. A
-  JSON `null` decodes to nil, and the key has to disappear rather than travel
-  as `:metadata nil`, which the schema rejects."
-  [row]
-  (let [metadata (some-> (:metadata row) fdata/decode-metadata)]
-    (cond-> (dissoc row :metadata)
-      (some? metadata) (assoc :metadata metadata))))
-
 (defn- offload-file-data
-  "Offload one hot-storage row to cold storage. Returns the row type
-  and the migrated bytes for the caller to aggregate."
-  [cfg {:keys [id file-id type data] :as fdata}]
+  "Report the row type and migrated bytes only when the attach succeeds."
+  [cfg {:keys [id file-id type data] :as row}]
   (jobs/heartbeat cfg)
-  ;; The pointer key is normalized here because a NULL `storage_object_id`
-  ;; is omitted by the row builder; `decode-row` already normalized metadata.
-  (fdata/upsert! cfg (assoc fdata
-                            :backend "storage"
-                            :storage-object-id (:storage-object-id fdata)))
-  (let [size (if (bytes? data) (alength ^bytes data) 0)]
-    (l/trc :hint "file data row offloaded"
-           :file-id (str file-id)
-           :id (str id)
-           :type type
-           :bytes size)
-    {:type type
-     :size size}))
+  (when (fdata/move-to-storage cfg row)
+    (let [size (alength ^bytes data)]
+      (l/trc :hint "file data row offloaded"
+             :file-id (str file-id)
+             :id (str id)
+             :type type
+             :bytes size)
+      {:type type
+       :size size})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; HANDLER
@@ -77,18 +59,22 @@
   (if (db/exec-one! conn [sql:lock-file file-id])
     (let [{:keys [rows bytes by-type]}
           (transduce
-           (map decode-row)
+           (keep (partial offload-file-data cfg))
            (completing
-            (fn [stats fdata]
-              (let [{:keys [type size]} (offload-file-data cfg fdata)]
-                (-> stats
-                    (update :rows inc)
-                    (update :bytes + size)
-                    (update-in [:by-type type]
-                               (fn [{r :rows b :bytes :or {r 0 b 0}}]
-                                 {:rows (inc r) :bytes (+ b size)}))))))
+            (fn [stats {:keys [type size]}]
+              (-> stats
+                  (update :rows inc)
+                  (update :bytes + size)
+                  (update-in [:by-type type]
+                             (fn [{r :rows b :bytes :or {r 0 b 0}}]
+                               {:rows (inc r) :bytes (+ b size)})))))
            {:rows 0 :bytes 0 :by-type {}}
            (db/plan conn [sql:get-file-data file-id]))]
+      (db/after-commit
+       (fn []
+         (doseq [[type {:keys [rows bytes]}] by-type]
+           (metrics/record-offload-rows cfg type rows)
+           (metrics/record-offload-bytes cfg type bytes))))
       (l/trc :hint "file data offloaded"
              :file-id (str file-id)
              :offloaded rows
@@ -108,16 +94,10 @@
       (let [summary (-> cfg
                         (assoc ::db/rollback (:rollback? params))
                         (db/tx-run! offload-file-rows file-id))]
-        (if (pos? (:skipped summary))
-          (do
-            (metrics/record-offload-duration cfg :skip (inst-ms (tpoint)))
-            summary)
-          (do
-            (doseq [[type {:keys [rows bytes]}] (:by-type summary)]
-              (metrics/record-offload-rows cfg type rows)
-              (metrics/record-offload-bytes cfg type bytes))
-            (metrics/record-offload-duration cfg :ok (inst-ms (tpoint)))
-            summary)))
+        (metrics/record-offload-duration cfg
+                                         (if (pos? (:skipped summary)) :skip :ok)
+                                         (inst-ms (tpoint)))
+        summary)
       (catch Throwable cause
         (metrics/record-offload-duration cfg :error (inst-ms (tpoint)))
         (throw cause)))))

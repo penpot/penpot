@@ -24,6 +24,8 @@
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.tasks.offload-file-data :as offload]
+   [app.util.blob :as blob]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [datoteka.io :as io]
@@ -63,40 +65,40 @@
       (t/is (every? #(nil? (:data %)) after)))))
 
 (t/deftest offloads-a-file-data-row-with-metadata
-  ;; `SELECT fd.*` returns jsonb metadata as a `PGobject`; the offload has to
-  ;; decode it before `fdata/upsert!` validates the row. Imported files carry
-  ;; metadata, so without the normalization the job never offloads them.
-  (let [profile (th/create-profile* 1)
-        file    (create-file 1 profile)]
+  (let [profile  (th/create-profile* 1)
+        file     (create-file 1 profile)
+        params   {:file-id (:id file) :id (:id file)}
+        metadata (db/json {"generated-by" "offload-test"
+                           "storage-ref-id" "legacy-metadata"})]
 
-    (th/db-update! :file-data
-                   {:metadata (db/json {"generated-by" "offload-test"})}
-                   {:file-id (:id file) :id (:id file)})
+    (th/db-update! :file-data {:metadata metadata} params)
 
-    (let [result (th/run-task! :offload-file-data {:file-id (:id file)})
-          row    (th/db-get :file-data {:file-id (:id file) :id (:id file)})]
+    (let [before (th/db-get :file-data params)
+          result (th/run-task! :offload-file-data {:file-id (:id file)})
+          row    (th/db-get :file-data params)]
       (t/is (pos? (:offloaded result)))
       (t/is (= "storage" (:backend row)))
       (t/is (uuid? (:storage-object-id row)))
-      (t/is (= {:generated-by "offload-test"}
-               (fdata/decode-metadata (:metadata row)))))))
+      (t/is (some? (:metadata before)))
+      (t/is (= (:metadata before) (:metadata row))))))
 
 (t/deftest offloads-a-file-data-row-with-a-json-null-metadata
-  ;; A jsonb `null` decodes to nil; the key must disappear from the row instead
-  ;; of travelling as `:metadata nil`, which the update schema rejects.
   (let [profile (th/create-profile* 1)
-        file    (create-file 1 profile)]
+        file    (create-file 1 profile)
+        params  {:file-id (:id file) :id (:id file)}]
 
     (th/db-exec! ["UPDATE file_data SET metadata = 'null'::jsonb
                     WHERE file_id = ? AND id = ?"
                   (:id file) (:id file)])
 
-    (let [result (th/run-task! :offload-file-data {:file-id (:id file)})
-          row    (th/db-get :file-data {:file-id (:id file) :id (:id file)})]
+    (let [before (th/db-get :file-data params)
+          result (th/run-task! :offload-file-data {:file-id (:id file)})
+          row    (th/db-get :file-data params)]
       (t/is (pos? (:offloaded result)))
       (t/is (= "storage" (:backend row)))
       (t/is (uuid? (:storage-object-id row)))
-      (t/is (nil? (:metadata row))))))
+      (t/is (some? (:metadata before)))
+      (t/is (= (:metadata before) (:metadata row))))))
 
 (t/deftest skips-file-locked-by-another-transaction
   (let [profile (th/create-profile* 1)
@@ -237,6 +239,152 @@
   [metrics id]
   (reduce + 0 (map #(counter-value metrics id [%]) known-types)))
 
+(defn- create-snapshot-row
+  [profile file-id]
+  (let [out (th/command! {::th/type :create-file-snapshot
+                          ::rpc/profile-id (:id profile)
+                          :file-id file-id
+                          :label "before-offload"})]
+    (t/is (nil? (:error out)))
+    (th/db-get :file-data {:file-id file-id :id (get-in out [:result :id])})))
+
+(defn- get-data-row
+  [file-id id]
+  (th/db-get :file-data {:file-id file-id :id id}
+             {::db/remove-deleted false}))
+
+(defn- mark-snapshot
+  [{:keys [file-id id]} deleted-at]
+  (th/run-task! :delete-object {:object :snapshot
+                                :file-id file-id
+                                :id id
+                                :deleted-at deleted-at}))
+
+(t/deftest skips-already-marked-snapshot-before-upload
+  (let [profile     (th/create-profile* 1 {:is-active true})
+        file-id     (:id (create-file 1 profile))
+        snapshot    (create-snapshot-row profile file-id)
+        snapshot-id (:id snapshot)
+        uploaded    (volatile! #{})
+        put-object  sto/put-object!]
+    (mark-snapshot snapshot (ct/in-future {:days 1}))
+    (with-redefs [sto/put-object! (fn [storage params]
+                                    (vswap! uploaded conj (:id params))
+                                    (put-object storage params))]
+      (t/is (pos? (:offloaded (th/run-task! :offload-file-data {:file-id file-id})))))
+    (t/is (contains? @uploaded file-id))
+    (t/is (not (contains? @uploaded snapshot-id)))
+    (let [after (get-data-row file-id snapshot-id)]
+      (t/is (some? (:deleted-at after)))
+      (t/is (= "db" (:backend after)))
+      (t/is (= (vec (:data snapshot)) (vec (:data after)))))))
+
+(defn- offload-while-snapshot-changes
+  [cfg {:keys [file-id id]} change]
+  (let [put-object sto/put-object!
+        uploaded   (promise)
+        resume     (promise)]
+    (with-redefs [sto/put-object! (fn [storage params]
+                                    (let [object (put-object storage params)]
+                                      (when (= id (:id params))
+                                        (deliver uploaded (:id object))
+                                        (when (= ::timeout (deref resume 30000 ::timeout))
+                                          (throw (ex-info "offload barrier timed out" {}))))
+                                      object))]
+      (let [offloading (future (offload/execute-offload-file-data cfg {:file-id file-id}))]
+        (try
+          (let [storage-id (deref uploaded 10000 ::timeout)]
+            (t/is (uuid? storage-id))
+            (when (uuid? storage-id)
+              (change))
+            (deliver resume true)
+            [storage-id (deref offloading 10000 ::timeout)])
+          (finally
+            (deliver resume true)
+            (deref offloading 10000 ::timeout)))))))
+
+(t/deftest offload-does-not-undo-a-concurrent-snapshot-deletion
+  (let [metrics     (make-metrics)
+        profile     (th/create-profile* 1 {:is-active true})
+        file-id     (:id (create-file 1 profile))
+        snapshot    (create-snapshot-row profile file-id)
+        snapshot-id (:id snapshot)
+        deleted-at  (ct/truncate (ct/now) :millisecond)
+        live-rows   (remove #(= snapshot-id (:id %)) (db-rows file-id))
+        storage     (sto/resolve th/*system*)
+        [storage-id summary]
+        (offload-while-snapshot-changes
+         (offload-cfg metrics)
+         snapshot
+         (fn []
+           (mark-snapshot snapshot deleted-at)
+           (t/is (= deleted-at (:deleted-at (get-data-row file-id snapshot-id))))
+           (th/run-task! :objects-gc {:skip-delay true})
+           (t/testing "GC can purge snapshot history but skips its payload while offload holds the file lock"
+             (t/is (nil? (th/db-get :file-change {:file-id file-id :id snapshot-id}
+                                    {::db/remove-deleted false})))
+             (t/is (= deleted-at (:deleted-at (get-data-row file-id snapshot-id)))))))]
+    (let [after (get-data-row file-id snapshot-id)]
+      (t/is (= deleted-at (:deleted-at after)))
+      (t/is (= "db" (:backend after)))
+      (t/is (= (vec (:data snapshot)) (vec (:data after))))
+      (t/is (nil? (:storage-object-id after))))
+    (t/is (= (count live-rows) (:offloaded summary)))
+    (t/is (zero? (:skipped summary)))
+    (t/is (= (reduce + 0 (map row-bytes live-rows)) (:bytes summary)))
+    (t/is (zero? (counter-value metrics :file-data-offload-rows ["snapshot"])))
+    (t/is (zero? (counter-value metrics :file-data-offload-bytes ["snapshot"])))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id storage-id}))))
+    ;; With the file lock released, both collectors can finish their work.
+    (th/run-task! :storage-gc-touched {:skip-delay true})
+    (t/is (nil? (sto/get-object storage storage-id)))
+    (th/run-task! :objects-gc {:skip-delay true})
+    (t/is (nil? (get-data-row file-id snapshot-id)))))
+
+(t/deftest offload-does-not-move-a-different-row-version
+  (let [profile     (th/create-profile* 1 {:is-active true})
+        file-id     (:id (create-file 1 profile))
+        snapshot    (create-snapshot-row profile file-id)
+        snapshot-id (:id snapshot)
+        metadata    (db/json {"generated-by" "new-version"})]
+    (offload-while-snapshot-changes
+     th/*system*
+     snapshot
+     #(th/db-update! :file-data {:metadata metadata} {:file-id file-id :id snapshot-id}))
+    (let [after (get-data-row file-id snapshot-id)]
+      (t/is (nil? (:deleted-at after)))
+      (t/is (= "db" (:backend after)))
+      (t/is (= {:generated-by "new-version"}
+               (db/decode-json-pgobject (:metadata after))))
+      (t/is (= (vec (:data snapshot)) (vec (:data after)))))))
+
+(t/deftest offload-preserves-the-shared-fragment-id-and-bytes
+  (let [profile     (th/create-profile* 1 {:is-active true})
+        file-id     (:id (create-file 1 profile))
+        main        (get-data-row file-id file-id)
+        snapshot    (create-snapshot-row profile file-id)
+        root-data   (blob/decode (:data main))
+        page-id     (first (:pages root-data))
+        fragment-id (pmap/get-id (get-in root-data [:pages-index page-id]))
+        fragment    (get-data-row file-id fragment-id)]
+    (t/is (= fragment-id
+             (-> (blob/decode (:data snapshot))
+                 (get-in [:pages-index page-id])
+                 (pmap/get-id))))
+    (t/is (= "fragment" (:type fragment)))
+
+    (th/run-task! :offload-file-data {:file-id file-id})
+
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (doseq [{:keys [id data] :as before} [main snapshot fragment]]
+                    (let [after    (db/get* cfg :file-data {:file-id file-id :id id})
+                          resolved (fdata/resolve-file-data cfg after)]
+                      (t/is (= "storage" (:backend after)))
+                      (t/is (= (dissoc before :backend :data)
+                               (dissoc after :backend :storage-object-id)))
+                      (t/is (= (vec data) (vec (:data resolved))))))))))
+
 (t/deftest metric-definitions-are-pinned
   (let [defs main/default-metrics]
     (t/is (= "penpot_file_data_offload_rows_total"
@@ -273,6 +421,16 @@
              (total-counter metrics :file-data-offload-bytes)))
     (t/is (pos? (counter-value metrics :file-data-offload-rows ["main"])))
     (t/is (pos? (total-counter metrics :file-data-offload-rows)))))
+
+(t/deftest rollback-does-not-count-moved-rows
+  (let [metrics (make-metrics)
+        profile (th/create-profile* 1)
+        file-id (:id (create-file 1 profile))]
+    (offload/execute-offload-file-data (offload-cfg metrics)
+                                       {:file-id file-id :rollback? true})
+    (t/is (every? #(= "db" (:backend %)) (db-rows file-id)))
+    (t/is (zero? (total-counter metrics :file-data-offload-rows)))
+    (t/is (zero? (total-counter metrics :file-data-offload-bytes)))))
 
 (t/deftest skip-records-skip-and-nothing-else
   (let [durations (volatile! [])

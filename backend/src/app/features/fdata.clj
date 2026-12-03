@@ -228,20 +228,23 @@
         (raise-fragment-collision file-id id cause)
         (throw cause)))))
 
+(defn- upload-file-data
+  [cfg {:keys [id file-id data]}]
+  ;; Use the storage pool so a failed row write cannot roll back
+  ;; the pending upload record or the touch on a completed object.
+  (:id (sto/put-object! (sto/resolve cfg)
+                        {::sto/content (sto/content data)
+                         ::sto/touch true
+                         :bucket "file-data"
+                         :content-type "application/octet-stream"
+                         :file-id file-id
+                         :id id})))
+
 (defn- handle-persistence
-  [cfg {:keys [backend id file-id data] :as params} write-row]
+  [cfg {:keys [backend] :as params} write-row]
   (let [storage-id
         (case backend
-          "storage"
-          ;; Use the storage pool so a failed row write cannot roll back
-          ;; the pending upload record or the touch on a completed object.
-          (:id (sto/put-object! (sto/resolve cfg)
-                                {::sto/content (sto/content data)
-                                 ::sto/touch true
-                                 :bucket "file-data"
-                                 :content-type "application/octet-stream"
-                                 :file-id file-id
-                                 :id id}))
+          "storage" (upload-file-data cfg params)
 
           "db" nil
 
@@ -253,6 +256,26 @@
           (= backend "storage") (assoc :data nil))]
     {:result (write-row cfg (prepare-database-row row))
      :storage-object-id storage-id}))
+
+(def ^:private sql:move-file-data-to-storage
+  "UPDATE file_data
+      SET backend = 'storage',
+          data = NULL,
+          storage_object_id = ?
+    WHERE file_id = ? AND id = ?
+      AND backend = 'db' AND deleted_at IS NULL AND storage_object_id IS NULL
+      AND xmin = ?::xid AND ctid = ?::tid")
+
+(defn move-to-storage
+  "Upload the bytes selected for offload and attach only to that live row
+  version. The caller holds the file lock. A concurrent snapshot deletion
+  does not take that lock, so check the tuple version again at attach.
+  Returns true if attached; otherwise the unused upload stays touched."
+  [cfg {:keys [file-id id row-xid row-tid] :as row}]
+  (let [storage-id (upload-file-data cfg row)
+        result     (db/exec-one! cfg [sql:move-file-data-to-storage
+                                      storage-id file-id id row-xid row-tid])]
+    (pos? (db/get-update-count result))))
 
 (defn touch-storage-object
   "Mark a storage object as touched so the storage GC can reclaim it once
@@ -282,7 +305,7 @@
 (def ^:private schema:update-params
   [:map {:closed true}
    [:id ::sm/uuid]
-   [:type [:enum "main" "snapshot" "fragment"]]
+   [:type [:enum "main" "snapshot"]]
    [:file-id ::sm/uuid]
    [:backend {:optional true} [:enum "db" "storage"]]
    [:metadata {:optional true} ctf/schema:file-metadata]
@@ -299,8 +322,7 @@
   (sm/check-fn schema:update-params :hint "invalid params received for update"))
 
 (defn upsert!
-  "Create or update a root of the same type, or move an existing payload
-  through the legacy offload path. Never use this to create a fragment.
+  "Create or update a root of the same type (main or snapshot).
 
   `:storage-object-id` is the storage object the persisted row pointed at
   before this write (nil for a new row or a row that had none), not the
