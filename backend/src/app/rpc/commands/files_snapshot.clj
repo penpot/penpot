@@ -157,6 +157,9 @@
    [:id ::sm/uuid]])
 
 (sv/defmethod ::restore-file-snapshot
+  "Restore a snapshot after committing a backup of the current file.
+  If a save changes the file revision after the backup, the restore
+  returns :file-modified without replacing the saved data."
   {::doc/added "1.20"
    ::sm/params schema:restore-file-snapshot
    ::climit/id [[:restore-file-snapshot/by-profile ::rpc/profile-id]
@@ -194,11 +197,14 @@
                                         :created-by "system"})
                         (:revn file))))]
 
-    ;; Restore snapshot inside its own transaction; the revn check
-    ;; ensures no data is lost if the file was edited concurrently
+    ;; Lock the live file before comparing revisions and keep the lock until
+    ;; the restore commits. Read only the file row here, not its payload.
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn] :as cfg}]
-                  (let [current (bfc/get-minimal-file conn file-id {::db/for-update true})]
+                (fn [cfg]
+                  (let [current (bfc/get-file cfg file-id
+                                              :load-data? false
+                                              :load-migrations? false
+                                              :lock-for-update? true)]
                     (when (not= (:revn current) backup-revn)
                       (ex/raise :type :conflict
                                 :code :file-modified

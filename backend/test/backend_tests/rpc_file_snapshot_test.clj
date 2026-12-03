@@ -626,6 +626,110 @@
           (t/is (empty? (fdata/get-used-pointer-ids
                          (get-in out [:result :data])))))))))
 
+(defn- create-restore-fixture
+  []
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        out     (th/command! {::th/type :create-file-snapshot
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :label "Restore target"})]
+    (t/is (uuid? (get-in out [:result :id])))
+    [file {::th/type :restore-file-snapshot
+           ::rpc/profile-id (:id profile)
+           :file-id (:id file)
+           :id (get-in out [:result :id])}]))
+
+(defn- restore-during-file-write
+  [params write-file]
+  (let [create-snapshot fsnap/create!
+        backup          (promise)
+        resume-restore  (promise)]
+    (with-redefs [fsnap/create!
+                  (fn [& args]
+                    (let [snapshot (apply create-snapshot args)]
+                      (db/after-commit (fn []
+                                         (deliver backup snapshot)
+                                         (deref resume-restore 30000 ::timeout)))
+                      snapshot))]
+      (let [restore (future (th/command! params))]
+        (try
+          (let [snapshot (deref backup 10000 ::timeout)]
+            (t/is (map? snapshot) "The backup must commit before the competing write")
+            (when (map? snapshot)
+              (db/tx-run! th/*system*
+                          (fn [cfg]
+                            (let [pid (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"]))]
+                              (write-file cfg)
+                              (deliver resume-restore true)
+                              ;; Observe the wait before committing the competing write.
+                              (let [deadline (+ (System/nanoTime) 10000000000)]
+                                (t/is (loop []
+                                        (cond
+                                          (:blocked
+                                           (db/exec-one! cfg ["SELECT EXISTS (
+                                                                SELECT 1 FROM pg_locks
+                                                                 WHERE NOT granted
+                                                                   AND ?::integer = ANY(pg_blocking_pids(pid))
+                                                              ) AS blocked" pid]))
+                                          true
+
+                                          (or (realized? restore) (> (System/nanoTime) deadline))
+                                          false
+
+                                          :else
+                                          (recur)))
+                                      "The restore must wait for the file write")))))
+              {:backup snapshot
+               :out (deref restore 10000 ::timeout)}))
+          (finally
+            (deliver resume-restore true)
+            (t/is (not= ::timeout (deref restore 10000 ::timeout)))))))))
+
+(t/deftest restore-rejects-a-save-committed-after-the-backup
+  (let [[file params] (create-restore-fixture)
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))
+        path    [:data :pages-index page-id :name]
+        {:keys [backup out]}
+        (restore-during-file-write
+         params
+         (fn [cfg]
+           (let [live (bfc/get-file cfg file-id :lock-for-update? true :realize? true)]
+             (bfc/update-file! cfg (assoc-in live path "Saved during restore")
+                               :revn 1
+                               :vern 42))))
+        live    (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+        saved   (fsnap/get-snapshot th/*system* file-id (:id backup))]
+    (t/is (= :conflict (:type (ex-data (:error out)))))
+    (t/is (= :file-modified (:code (ex-data (:error out)))))
+    (t/is (= 1 (:revn live)))
+    (t/is (= 42 (:vern live)))
+    (t/is (= "Saved during restore" (get-in live path)))
+    (t/is (= "system" (:created-by saved)))
+    (t/is (= 0 (:revn saved)))
+    (t/is (= (get-in (fdata/realize th/*system* file) path)
+             (get-in (fdata/realize th/*system* saved) path)))))
+
+(t/deftest restore-rejects-a-file-deleted-after-the-backup
+  (let [[file params] (create-restore-fixture)
+        file-id    (:id file)
+        deleted-at (ct/in-future {:days 1})
+        {:keys [backup out]}
+        (restore-during-file-write
+         params
+         (fn [cfg]
+           (db/update! cfg :file {:deleted-at deleted-at} {:id file-id}
+                       {::db/return-keys false})))
+        live       (th/db-get :file {:id file-id} {::db/remove-deleted false})]
+    (t/is (= :not-found (:type (ex-data (:error out)))))
+    (t/is (= :object-not-found (:code (ex-data (:error out)))))
+    (t/is (some? (:deleted-at live)))
+    (t/is (= (:revn file) (:revn live)))
+    (t/is (= (:vern file) (:vern live)))
+    (t/is (some? (fsnap/get-snapshot th/*system* file-id (:id backup))))))
+
 (t/deftest snapshot-preview-applies-pending-migrations
   ;; A snapshot taken while a migration was pending stores the old
   ;; format. The preview must apply the pending migration in memory
