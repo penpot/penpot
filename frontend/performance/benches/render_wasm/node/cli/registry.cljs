@@ -10,12 +10,18 @@
    [benches.render-wasm.node.cli.commands.ab :as ab]
    [benches.render-wasm.node.cli.commands.build :as build]
    [benches.render-wasm.node.cli.commands.compare :as compare]
+   [benches.render-wasm.node.cli.commands.list :as list-cases]
    [benches.render-wasm.node.cli.commands.merge :as merge]
    [benches.render-wasm.node.cli.commands.purge :as purge]
    [benches.render-wasm.node.cli.commands.run :as run]))
 
 (def commands
-  [["build"   {:usage build/usage
+  [["list"    {:usage list-cases/usage
+               :description list-cases/description
+               :options []
+               :resolve list-cases/resolve-options
+               :schema list-cases/schema:options}]
+   ["build"   {:usage build/usage
                :description build/description
                :options build/cli-options
                :resolve build/resolve-options

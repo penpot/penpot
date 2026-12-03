@@ -141,7 +141,8 @@
 (t/deftest ref-id-resolves-labels
   (let [instance (sample-snapshot)]
     (t/is (= (uuid/custom 1 1) (snapshot/ref-id instance :rect)))
-    (t/is (nil? (snapshot/ref-id instance :missing)))))
+    (t/is (thrown-with-msg? js/Error #"Unknown scene label :missing"
+                            (snapshot/ref-id instance :missing)))))
 
 (t/deftest missing-root-is-rejected
   (let [instance (sample-snapshot)

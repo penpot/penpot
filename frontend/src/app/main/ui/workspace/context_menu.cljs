@@ -80,6 +80,17 @@
                         (- (:height window) (:height submenu) submenu-margin)))]
     {:left left :top top}))
 
+(defn context-menu-position
+  "The `{:left :top}` position of a context menu, keeping submenu margins
+  and room for a submenu."
+  [{:keys [top left menu window]}]
+  (let [menu-width    (- (:right menu) (:left menu))
+        submenu-right (+ (:right menu) menu-width submenu-gap)
+        delta-x       (max (- submenu-right (:width window)) 0)
+        delta-y       (max (- (:bottom menu) (:height window)) 0)]
+    {:top (max submenu-margin (- top delta-y))
+     :left (max submenu-margin (- left delta-x))}))
+
 (mf/defc menu-entry*
   {::mf/private true}
   [{:keys [title shortcut shortcut-key on-click on-pointer-enter on-pointer-leave
@@ -1163,12 +1174,15 @@
     (mf/with-effect [mdata]
       (when-let [dropdown (mf/ref-val dropdown-ref)]
         (let [bounding-rect (dom/get-bounding-rect dropdown)
-              window-size (dom/get-window-size)
-              delta-x (max (- (+ (:right bounding-rect) 250) (:width window-size)) 0)
-              delta-y (max (- (:bottom bounding-rect) (:height window-size)) 0)
-              new-style (str "top: " (- top delta-y) "px; "
-                             "left: " (- left delta-x) "px;")]
-          (when (or (> delta-x 0) (> delta-y 0))
+              window-size   (dom/get-window-size)
+              position      (context-menu-position {:top top
+                                                    :left left
+                                                    :menu bounding-rect
+                                                    :window window-size})
+              new-style     (str "top: " (:top position) "px; "
+                                 "left: " (:left position) "px;")]
+          (when (or (not= top (:top position))
+                    (not= left (:left position)))
             (.setAttribute ^js dropdown "style" new-style)))))
 
     [:& dropdown {:show (boolean mdata)

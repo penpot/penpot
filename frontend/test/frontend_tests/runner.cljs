@@ -204,6 +204,7 @@
    [frontend-tests.ui.options-path-editing-test]
    [frontend-tests.ui.organization-team-switch-test]
    [frontend-tests.ui.routes-test]
+   [frontend-tests.ui.scale-sidebar-test]
    [frontend-tests.ui.settings-password-schema-test]
    [frontend-tests.ui.settings-shortcuts-test]
    [frontend-tests.ui.shape-filters-test]
@@ -460,6 +461,7 @@
    'frontend-tests.ui.organization-team-switch-test
    'frontend-tests.ui.mcp-authorize-test
    'frontend-tests.ui.routes-test
+   'frontend-tests.ui.scale-sidebar-test
    'frontend-tests.render-dimensions-test
    'frontend-tests.render-export-images-test
    'frontend-tests.text-editor-paste-guard-test

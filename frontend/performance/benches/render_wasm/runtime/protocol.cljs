@@ -112,30 +112,37 @@
     (frame)))
 
 
-(defn- render-slice
-  "Returns the updated drain state, frame type and endpoint for one render call.
-  The state includes the completed call in its `:slices` trace."
-  [{:keys [now check render]}
-   {:keys [flags] :as state}
-   timestamp]
+(defn render-frame
+  "Measures one synchronous render call and returns its slice and end time."
+  [{:keys [now check render]} timestamp flags]
   (check)
   (let [started-ms (now)
         frame-type (render timestamp flags)
-        ended-ms   (now)
-        slice       {:timestamp   timestamp
-                     :flags       flags
-                     :frame-type  frame-type
-                     :duration-ms (- ended-ms started-ms)}]
+        ended-ms   (now)]
+    {:end-ms ended-ms
+     :slice  {:timestamp   timestamp
+              :flags       flags
+              :frame-type  frame-type
+              :duration-ms (- ended-ms started-ms)}}))
+
+(defn- render-slice
+  "Returns the updated drain state, frame type and endpoint for one render call.
+  The state includes the completed call in its `:slices` trace."
+  [{:keys [check] :as hooks}
+   {:keys [flags] :as state}
+   timestamp]
+  (let [{:keys [slice end-ms]} (render-frame hooks timestamp flags)
+        state                 (update state :slices conj slice)]
     (try
       (check)
       (catch :default cause
-        (throw (partial-error cause {:slices (conj (:slices state) slice)}))))
-    {:state      (update state :slices conj slice)
-     :frame-type frame-type
-     :ended-ms   ended-ms}))
+        (throw (partial-error cause {:slices (:slices state)}))))
+    {:state      state
+     :frame-type (:frame-type slice)
+     :ended-ms   end-ms}))
 
 
-(defn- valid-frame-type?
+(defn valid-frame-type?
   "Recognizes the progressive and final renderer frame types."
   [frame-type]
   (or (= frame-type wasm/FRAME_TYPE_PARTIAL)
