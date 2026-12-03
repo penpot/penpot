@@ -8635,6 +8635,22 @@ msgstr "Eje X"
 msgid "workspace.options.y"
 msgstr "Eje Y"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.detach"
+msgstr "Separar de la ruta"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.flip"
+msgstr "Invertir lado"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.start-offset"
+msgstr "Desplazamiento inicial"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.title"
+msgstr "Texto en ruta"
+
 #: src/app/main/ui/workspace/viewport/path_actions.cljs:237
 msgid "workspace.path.actions.draw-nodes"
 msgstr "Dibujar nodos (%s)"
@@ -8941,6 +8957,10 @@ msgstr "Crear variante"
 msgid "workspace.shape.menu.add-variant-property"
 msgstr "Añadir nueva propiedad"
 
+#: src/app/main/ui/workspace/context_menu.cljs
+msgid "workspace.shape.menu.attach-text-to-path"
+msgstr "Colocar texto en la ruta"
+
 #: src/app/main/ui/workspace/context_menu.cljs:327
 msgid "workspace.shape.menu.back"
 msgstr "Enviar al fondo"
@@ -9036,6 +9056,10 @@ msgstr "Desvincular instancia"
 #: src/app/main/ui/workspace/sidebar/assets/common.cljs:565
 msgid "workspace.shape.menu.detach-instances-in-bulk"
 msgstr "Desvincular instancias"
+
+#: src/app/main/ui/workspace/context_menu.cljs
+msgid "workspace.shape.menu.detach-text-from-path"
+msgstr "Separar texto de la ruta"
 
 #: src/app/main/ui/workspace/context_menu.cljs:537, src/app/main/ui/workspace/sidebar/options/menus/bool.cljs:87
 msgid "workspace.shape.menu.difference"

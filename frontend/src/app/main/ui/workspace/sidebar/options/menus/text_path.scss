@@ -1,0 +1,25 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS INC
+
+.element-set {
+  max-width: var(--options-width);
+  margin-block-end: var(--sp-s);
+}
+
+.title {
+  padding-inline-start: var(--sp-xxs);
+  margin: 0;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+}
+
+.detach {
+  width: 100%;
+}

@@ -8552,6 +8552,22 @@ msgstr "X axis"
 msgid "workspace.options.y"
 msgstr "Y axis"
 
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.detach"
+msgstr "Detach from path"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.flip"
+msgstr "Flip side"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.start-offset"
+msgstr "Start offset"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.title"
+msgstr "Text on path"
+
 #: src/app/main/ui/workspace/viewport/path_actions.cljs:237
 msgid "workspace.path.actions.draw-nodes"
 msgstr "Draw nodes (%s)"
@@ -8854,6 +8870,10 @@ msgstr "Create variant"
 msgid "workspace.shape.menu.add-variant-property"
 msgstr "Add new property"
 
+#: src/app/main/ui/workspace/context_menu.cljs
+msgid "workspace.shape.menu.attach-text-to-path"
+msgstr "Attach text to path"
+
 #: src/app/main/ui/workspace/context_menu.cljs:327
 msgid "workspace.shape.menu.back"
 msgstr "Send to back"
@@ -8949,6 +8969,10 @@ msgstr "Detach instance"
 #: src/app/main/ui/workspace/sidebar/assets/common.cljs:565
 msgid "workspace.shape.menu.detach-instances-in-bulk"
 msgstr "Detach instances"
+
+#: src/app/main/ui/workspace/context_menu.cljs
+msgid "workspace.shape.menu.detach-text-from-path"
+msgstr "Detach text from path"
 
 #: src/app/main/ui/workspace/context_menu.cljs:537, src/app/main/ui/workspace/sidebar/options/menus/bool.cljs:87
 msgid "workspace.shape.menu.difference"

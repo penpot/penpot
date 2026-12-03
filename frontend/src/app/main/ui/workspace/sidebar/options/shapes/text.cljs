@@ -27,6 +27,7 @@
    [app.main.ui.workspace.sidebar.options.menus.shadow :refer [shadow-menu*]]
    [app.main.ui.workspace.sidebar.options.menus.stroke :refer [stroke-attrs stroke-menu*]]
    [app.main.ui.workspace.sidebar.options.menus.text :refer [text-menu*]]
+   [app.main.ui.workspace.sidebar.options.menus.text-path :refer [text-path-menu*]]
    [rumext.v2 :as mf]))
 
 (mf/defc options*
@@ -205,6 +206,10 @@
        :libraries libraries
        :file-id file-id
        :typographies typographies}]
+
+     (when (and (some? (:text-path shape))
+                (features/active-feature? @st/state "render-wasm/v1"))
+       [:> text-path-menu* {:shape shape}])
 
      [:> fill/fill-menu*
       {:ids ids

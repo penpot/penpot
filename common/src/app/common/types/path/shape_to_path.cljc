@@ -25,7 +25,7 @@
 (def ^:private dissoc-attrs
   [:x :y :width :height
    :rx :ry :r1 :r2 :r3 :r4
-   :metadata])
+   :metadata :text-path])
 
 (defn without-position-attrs
   [shape]

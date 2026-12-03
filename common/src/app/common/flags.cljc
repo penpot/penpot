@@ -200,6 +200,8 @@
     :stroke-per-side
     ;; Enables bullet lists in the v3 (WASM) text editor.
     :text-editor-wasm-v1-lists
+    ;; Shows the actions to lay a text on a curve (WASM renderer only).
+    :text-on-path
 
     :custom-shortcuts
     :remote-media-processing

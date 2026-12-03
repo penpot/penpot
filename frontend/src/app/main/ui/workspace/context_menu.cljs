@@ -28,6 +28,7 @@
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.shortcuts :as sc]
+   [app.main.data.workspace.text-path :as dwtp]
    [app.main.data.workspace.texts :as dwt]
    [app.main.data.workspace.variants :as dwv]
    [app.main.features :as features]
@@ -541,6 +542,16 @@
         do-transform-to-path #(st/emit! (dw/convert-selected-to-path))
         do-strokes-to-path   #(st/emit! (dw/convert-selected-strokes-to-path))
 
+        text-on-path?        (and (contains? cf/flags :text-on-path)
+                                  (features/active-feature? @st/state "render-wasm/v1"))
+        can-attach?          (and text-on-path?
+                                  (some? objects)
+                                  (some? (dwtp/get-attach-pair objects shapes)))
+        text-on-curve        (when (and text-on-path? single?)
+                               (d/seek :text-path shapes))
+        do-attach-to-path    #(st/emit! (dwtp/attach-text-to-path))
+        do-detach-from-path  #(st/emit! (dwtp/detach-text-from-path (:id text-on-curve)))
+
         make-do-bool
         (fn [bool-type]
           #(cond
@@ -565,6 +576,14 @@
                 (or (not has-path?) (and single? has-path?)))
        [:> menu-entry* {:title (tr "workspace.shape.menu.flatten")
                         :on-click do-transform-to-path}])
+
+     (when can-attach?
+       [:> menu-entry* {:title (tr "workspace.shape.menu.attach-text-to-path")
+                        :on-click do-attach-to-path}])
+
+     (when (some? text-on-curve)
+       [:> menu-entry* {:title (tr "workspace.shape.menu.detach-text-from-path")
+                        :on-click do-detach-from-path}])
 
      (when (and has-strokes?
                 (features/active-feature? @st/state "render-wasm/v1")

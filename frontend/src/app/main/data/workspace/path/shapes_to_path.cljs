@@ -27,7 +27,7 @@
 (def ^:private dissoc-attrs
   [:x :y :width :height
    :rx :ry :r1 :r2 :r3 :r4
-   :metadata])
+   :metadata :text-path])
 
 (defn- flatten-path
   "Resets a path to axis-aligned geometry."
