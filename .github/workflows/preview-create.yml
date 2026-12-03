@@ -1,13 +1,14 @@
 name: "Preview: Create"
 
 run-name: >-
-  Preview: Create (${{ inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
+  Preview: Create (${{ inputs.name != '' && inputs.name || inputs.gh_ref }}${{ inputs.nitrate_ref != '' && format(' / admin-console:{0}', inputs.nitrate_ref) || '' }})
 
 # Builds a branch and writes its environment into the state repository.
 #
 # Nothing here talks to the cluster: Argo CD watches that repository and does
 # the deploying. Deploying the same branch again updates the environment it
-# already has rather than creating a second one.
+# already has rather than creating a second one, whether that environment
+# was named after the branch or by whoever asked for it.
 on:
   workflow_dispatch:
     inputs:
@@ -15,6 +16,10 @@ on:
         description: 'Branch or ref to deploy'
         type: string
         required: true
+      name:
+        description: 'Environment name, defaults to one derived from the branch'
+        type: string
+        required: false
       nitrate_ref:
         description: 'Branch or ref to build admin-console from, defaults to gh_ref'
         type: string
@@ -49,16 +54,43 @@ jobs:
       - id: name
         env:
           GH_REF: ${{ inputs.gh_ref }}
+          CUSTOM_NAME: ${{ inputs.name }}
           # A variable and not a secret: GitHub masks secret values, and the
           # URL below would reach Mattermost as ***.
           BASE_DOMAIN: ${{ vars.PREVIEW_BASE_DOMAIN }}
+          STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
+          STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
+          STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
         run: |
+          set -euo pipefail
+
           if [ -z "$BASE_DOMAIN" ]; then
             echo "::error::the PREVIEW_BASE_DOMAIN repository variable is not set"
             exit 1
           fi
 
-          name=$(.github/scripts/preview-env-name.sh "$GH_REF")
+          if [ -n "$CUSTOM_NAME" ]; then
+            name=$(.github/scripts/preview-env-name.sh "$CUSTOM_NAME")
+          else
+            git clone --quiet --depth 1 \
+              "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" \
+              "$RUNNER_TEMP/state"
+
+            # A branch deployed under a chosen name keeps it. Deriving from
+            # the branch again would build a second environment beside the
+            # first, which would sit there serving the commit it was built
+            # from.
+            # No match is the normal case, not a failure.
+            match=$(grep -lFx "ref: \"${GH_REF}\"" \
+                      "$RUNNER_TEMP"/state/cluster/previews/*/config.yaml \
+                      2>/dev/null || true)
+            name=$(printf '%s\n' "$match" | head -1 | awk -F/ 'NF { print $(NF - 1) }')
+
+            if [ -z "$name" ]; then
+              name=$(.github/scripts/preview-env-name.sh "$GH_REF")
+            fi
+          fi
+
           url="https://${name}.${BASE_DOMAIN}"
 
           echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -142,6 +174,12 @@ jobs:
 
           if [ -f "$target/values.yaml" ]; then
             action=updated
+
+            previous_ref=$(sed -n 's/^ref: *"\(.*\)"$/\1/p' "$target/config.yaml" 2>/dev/null || true)
+            if [ -n "$previous_ref" ] && [ "$previous_ref" != "$GH_REF" ]; then
+              echo "::warning::${NAME} was running ${previous_ref} and now runs ${GH_REF}"
+            fi
+
             # A fresh key would invalidate every session on an environment
             # people are already working in.
             PREVIEW_SECRET_KEY=$(sed -n \
@@ -156,12 +194,29 @@ jobs:
             PREVIEW_SECRET_KEY=$(openssl rand -base64 48 | tr -d '\n')
           fi
 
+          # Who first asked for this environment, not who redeployed it last.
+          # Read before the template is rendered, because the namespace it
+          # writes carries these too and the two must agree.
+          created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          created_by="$ACTOR"
+          if [ -f "$target/config.yaml" ]; then
+            created_at=$(sed -n 's/^created_at: *//p' "$target/config.yaml")
+            created_by=$(sed -n 's/^created_by: *//p' "$target/config.yaml")
+          fi
+
           export PREVIEW_NAME="$NAME"
           export PREVIEW_PUBLIC_URI="$PUBLIC_URI"
           export PREVIEW_HOST="${PUBLIC_URI#https://}"
           export PREVIEW_SECRET_KEY
           export PENPOT_IMAGE_TAG="$BUILD_KEY"
           export ADMIN_CONSOLE_IMAGE_TAG="$ADMIN_CONSOLE_BUILD_KEY"
+
+          # A label value takes 63 characters of [a-z0-9-_.], which a branch
+          # name with a slash in it is not, so the ref goes in an annotation
+          # and only the date, trimmed to the day, goes in a label.
+          export PREVIEW_BRANCH="$GH_REF"
+          export PREVIEW_CREATED_BY="$created_by"
+          export PREVIEW_CREATED_ON="${created_at%%T*}"
 
           # The template decides which variables exist. Reading them back out
           # of it means a variable added there cannot be silently substituted
@@ -188,13 +243,6 @@ jobs:
             mkdir -p "$(dirname "$dest")"
             envsubst "$shell_format" < "$src" > "$dest"
           done
-
-          created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          created_by="$ACTOR"
-          if [ -f "$target/config.yaml" ]; then
-            created_at=$(sed -n 's/^created_at: *//p' "$target/config.yaml")
-            created_by=$(sed -n 's/^created_by: *//p' "$target/config.yaml")
-          fi
 
           cat > "$target/config.yaml" <<EOF
           # Where this environment came from. Argo CD does not read this file;
