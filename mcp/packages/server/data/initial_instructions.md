@@ -112,6 +112,7 @@ Actual low-level shape types are `Rectangle`, `Path`, `Text`, `Ellipse`, `Image`
   * `rotate(angle, center?)` - Rotate shape
   * `remove()` - Permanently destroy the shape (use only for deletion, NOT for reparenting).
     Exception: When the shape is a descendant of a board that is a component (asset), the shape will not be removed but instead be made invisible.
+    The page root (`page.root`) cannot be removed, and `page.findShapes()` includes it. To clear a page, use `page.root.children.forEach(s => s.remove())`.
 
 **Hierarchical Structure**:
   * `parent` - The parent shape (null for root shapes)
