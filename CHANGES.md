@@ -26,6 +26,14 @@ If you upgrade a large instance without preparing it, the boot migration can fai
 
 [#13199](https://github.com/penpot/penpot/issues/13199)
 
+#### Import shows a technical error when a .penpot file exceeds an import limit
+
+When an import exceeds a size limit, the v3 import API (`create-import-binfile-job` and the import job error) now returns `binfile-text-entry-too-large`, `binfile-text-total-too-large` or `binfile-binary-entry-too-large` instead of `max-file-size-reached`. The error also carries the configured limit in `max`.
+
+Scripts or integrations that import `.penpot` files through the API and match `max-file-size-reached` must also match the new codes. If they do nothing, they treat these failures as unknown errors. The Penpot web app needs no change, and v1 imports still return `max-file-size-reached`.
+
+[#13401](https://github.com/penpot/penpot/issues/13401) (PR: [#13387](https://github.com/penpot/penpot/pull/13387))
+
 ### :rocket: Epics and highlights
 
 - Allow MCP to work with multiple open Penpot files [#11759](https://github.com/penpot/penpot/issues/11759) (PR: [#11927](https://github.com/penpot/penpot/pull/11927))
