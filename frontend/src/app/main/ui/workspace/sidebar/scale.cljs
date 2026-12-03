@@ -267,8 +267,8 @@
 
         preview-active?
         (if wasm?
-          (seq wasm-modifiers)
-          (seq workspace-modifiers))
+          (boolean (seq wasm-modifiers))
+          (boolean (seq workspace-modifiers)))
 
         scale-state* (mf/use-state (scale-state-for-selection selected size))
         scale-state  (deref scale-state*)

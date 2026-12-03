@@ -17,8 +17,10 @@
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.main.data.workspace.transforms :as dw]
    [app.main.features :as features]
    [app.main.refs :as refs]
+   [app.main.store :as st]
    [app.main.ui.workspace.sidebar.scale :as scale]
    [app.util.globals :as globals]
    [app.util.i18n :as i18n]
@@ -93,7 +95,39 @@
                                (reset! wasm-modifiers nil))
                            (reset! modifiers {}))
                          (reset! objects {shape-id (rect-shape shape-id width 100)})
-                         (render!))]
+                         (render!))
+        start-preview (fn [width]
+                        (if wasm?
+                          (reset! wasm-modifiers {shape-id (gmt/matrix)})
+                          (reset! modifiers {shape-id {:modifiers (ctm/empty)}}))
+                        (reset! objects {shape-id (rect-shape shape-id width 100)})
+                        (render!))
+        select-scale (fn [value]
+                       (rd/flushSync
+                        #(.dispatchEvent
+                          (.querySelector container "[data-testid='combobox-open-button']")
+                          (new (.-MouseEvent window) "click" #js {:bubbles true})))
+                       (let [options (.querySelectorAll container "[role='option']")
+                             option  (some (fn [index]
+                                             (let [candidate (aget options index)]
+                                               (when (= value (.-textContent candidate))
+                                                 candidate)))
+                                           (range (.-length options)))]
+                         (t/is (some? option) (str "preset option exists: " value))
+                         (when option
+                           (rd/flushSync
+                            #(.dispatchEvent option
+                                             (new (.-MouseEvent window) "click"
+                                                  #js {:bubbles true}))))))
+        apply-scale (fn [multiplier]
+                      (let [{:keys [width height]} (get @objects shape-id)]
+                        (reset! objects
+                                {shape-id (rect-shape shape-id
+                                                      (* width multiplier)
+                                                      (* height multiplier))})
+                        (render!)))
+        selection-size (fn []
+                         (select-keys (get @objects shape-id) [:width :height]))]
     (set! (.-window js/globalThis) window)
     ;; `app.util.globals` captures `document` at module load, and the
     ;; runner has no real one: point it at the jsdom window while the
@@ -112,7 +146,7 @@
                     i18n/tr (mock/stub (fn [key] key))]
         (render!)
         (run {:markup #(.-innerHTML container)
-              :errors @errors
+              :errors #(deref errors)
 
               ;; A committed resize: the selection bounds change with no
               ;; preview modifiers left.
@@ -123,6 +157,10 @@
 
               :start-crop! start-crop!
               :commit-crop! commit-crop!
+              :start-preview start-preview
+              :select-scale select-scale
+              :apply-scale apply-scale
+              :selection-size selection-size
 
               :select!
               (fn [id width]
@@ -154,6 +192,58 @@
        (resize! 300)
        (t/is (str/includes? (markup) "1.5x") "the resize updates the factor")))))
 
+(t/deftest ^:async scale-sidebar-settles-with-legacy-preview-active
+  (await
+   (with-mounted-sidebar false
+     (fn [{:keys [markup errors start-preview]}]
+       (let [original-update scale/update-scale-state
+             update-count   (volatile! 0)]
+         (with-redefs [scale/update-scale-state
+                       (fn [& args]
+                         (vswap! update-count inc)
+                         (apply original-update args))]
+           (start-preview 300)
+           (t/is (= 1 @update-count)
+                 "the legacy preview state is updated once when its size changes")
+           (t/is (empty? (errors)) "the legacy preview does not trigger a render error")
+           (t/is (str/includes? (markup) "1.5x") "the factor updates during the preview")))))))
+
+(t/deftest ^:async scale-sidebar-settles-with-wasm-preview-active
+  (await
+   (with-mounted-sidebar true
+     (fn [{:keys [markup errors start-preview]}]
+       (let [original-update scale/update-scale-state
+             update-count   (volatile! 0)]
+         (with-redefs [scale/update-scale-state
+                       (fn [& args]
+                         (vswap! update-count inc)
+                         (apply original-update args))]
+           (start-preview 300)
+           (t/is (= 1 @update-count)
+                 "the WASM preview state is updated once when its size changes")
+           (t/is (empty? (errors)) "the WASM preview does not trigger a render error")
+           (t/is (str/includes? (markup) "1.5x") "the factor updates during the preview")))))))
+
+(t/deftest ^:async scale-sidebar-applies-successive-preset-scales
+  (await
+   (with-mounted-sidebar false
+     (fn [{:keys [markup select-scale apply-scale selection-size]}]
+       (let [multipliers (volatile! [])]
+         (with-redefs [dw/scale-selected (fn [multiplier _]
+                                           (vswap! multipliers conj multiplier)
+                                           (apply-scale multiplier))
+                       st/emit! (fn [_] nil)]
+           (select-scale "2x")
+           (t/is (= {:width 400 :height 200} (selection-size))
+                 "the first preset scales the selection to 400 × 200")
+           (t/is (str/includes? (markup) "2x") "the first preset updates the factor")
+           (select-scale "3x")
+           (t/is (= {:width 600 :height 300} (selection-size))
+                 "the second preset scales the selection to 600 × 300")
+           (t/is (str/includes? (markup) "3x") "the second preset updates the factor")
+           (t/is (= [2 1.5] @multipliers)
+                 "the second preset uses the factor shown after the first")))))))
+
 (t/deftest ^:async scale-sidebar-keeps-the-factor-through-a-crop
   ;; Cropping 300 -> 150 changes the window but not the content: the
   ;; factor must neither move while the crop preview is up nor after
@@ -163,7 +253,7 @@
      (fn [{:keys [markup errors resize! start-crop! commit-crop!]}]
        (resize! 300)
        (start-crop! 150)
-       (t/is (empty? errors) (str/join " | " errors))
+       (t/is (empty? (errors)) (str/join " | " (errors)))
        (t/is (str/includes? (markup) "1.5x") "the crop preview keeps the factor")
        (commit-crop! 150)
        (t/is (str/includes? (markup) "1.5x") "the committed crop keeps the factor")
@@ -188,7 +278,7 @@
    (with-mounted-sidebar true
      (fn [{:keys [markup errors resize! start-crop! commit-crop!]}]
        (resize! 300)
-       (t/is (empty? errors) (str/join " | " errors))
+       (t/is (empty? (errors)) (str/join " | " (errors)))
        (t/is (str/includes? (markup) "1.5x"))
        (start-crop! 150)
        (t/is (str/includes? (markup) "1.5x") "the crop preview keeps the factor")
