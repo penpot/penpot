@@ -238,13 +238,15 @@
 
   With `persist-after-migration?` the migrated map is also persisted, which is
   only safe from a map read under the `file` row lock (see `get-file*`). The
-  returned map is then the reattached one: decoded data where the pages the
-  migration did not change keep their pointers and their fragment ids, plus
+  returned map normally holds the reattached data: pages the migration did
+  not change keep their pointers and their fragment IDs. A migration that
+  requests fragment tracking and removes IDs returns the published data to
+  avoid returning a pointer the cleanup can remove. The result also carries
   the `:storage-object-id` of the row the write left, so a caller that
   persists again touches the current object. Without `persist-after-migration?`
   the realized map is returned, which is what a read-only context can do.
   `get-file*` realizes the result when the caller asks for it."
-  [cfg file {:keys [persist-after-migration?]}]
+  [cfg file {:keys [persist-after-migration? track-removed-fragments]}]
   (fdata/with-tracked-pointers cfg
     (let [libs                (delay (get-resolved-file-libraries cfg file))
           ;; Capture the pointer layout before realizing: the migration
@@ -252,6 +254,8 @@
           ;; original fragment ids instead of being re-wrapped with new
           ;; ones on persist.
           original            (fdata/original-pointers (:data file))
+          previous-ids        (when (and persist-after-migration? track-removed-fragments)
+                                (fdata/get-used-pointer-ids (:data file)))
           objects-map-before? (contains? (:features file) "fdata/objects-map")
           realized            (-> (fdata/realize cfg file)
                                   (fmg/migrate-file libs))
@@ -259,16 +263,16 @@
                                    (contains? (:features realized) "fdata/objects-map"))]
 
       (if persist-after-migration?
-        (let [file    (if objects-map-added?
-                        realized
-                        (fdata/reattach-unchanged original realized))
-              written (update-file! cfg file)]
-          ;; When the file is migrated, we break the rule of not
-          ;; performing mutations on get operations and update the file
-          ;; with all migrations applied. The reattached map is also what
-          ;; the read returns: the caller realizes it only when it asks.
-          (assoc (fmigr/resolve-applied-migrations cfg file)
-                 :storage-object-id (:storage-object-id written)))
+        (let [file           (if objects-map-added?
+                               realized
+                               (fdata/reattach-unchanged original realized))
+              written        (update-file! cfg file ::previous-fragment-ids previous-ids)
+              published-data (::published-data written)]
+          (cond-> (assoc (fmigr/resolve-applied-migrations cfg file)
+                         :storage-object-id (:storage-object-id written))
+            (some? published-data)
+            (-> (assoc :data published-data)
+                (vary-meta assoc ::fragment-gc-needed true))))
         realized))))
 
 (defn- fetch-row
@@ -427,6 +431,8 @@
     (default true).
   - `:read-only?` applies the pending migrations in memory only and does
     not open a transaction or take a lock for migration.
+  - `:track-removed-fragments` sets `::fragment-gc-needed` in result metadata
+    only if a persisted migration removed references from the main payload.
   - `:lock-for-update?`, `:skip-locked?`, `:include-deleted?` and
     `:throw-if-not-exists?` are the usual read knobs. A locked payload read
     locks the file row in a separate statement before reading its data and
@@ -851,7 +857,7 @@
           (vary-meta dissoc ::fmg/migrated)))))
 
 (defn- encode-file
-  [cfg {:keys [id features] :as file}]
+  [cfg {:keys [id features] :as file} previous-fragment-ids]
   (let [pages (get-in file [:data :pages-index])]
     (when (pmap/pointer-map? pages)
       (pmap/reject-write pages)))
@@ -867,11 +873,17 @@
 
           file         (if (and pointer-map? (:data file))
                          (fdata/enable-pointer-map file)
-                         file)]
+                         file)
 
-      (-> file
-          (d/update-when :features into-array)
-          (d/update-when :data #(fdata/encode-file-data cfg id % :write-fragments pointer-map?))))))
+          removed?     (and (seq previous-fragment-ids)
+                            (not (set/subset? previous-fragment-ids
+                                              (fdata/get-used-pointer-ids (:data file)))))]
+
+      (cond-> (-> file
+                  (d/update-when :features into-array)
+                  (d/update-when :data #(fdata/encode-file-data cfg id % :write-fragments pointer-map?)))
+        removed?
+        (assoc ::published-data (:data file))))))
 
 (defn- file->params
   [file]
@@ -918,7 +930,7 @@
   (when (:migrations file)
     (fmigr/upsert-migrations! conn file))
 
-  (let [file (encode-file cfg file)]
+  (let [file (encode-file cfg file nil)]
     (try
       (db/insert! conn :file
                   (file->params file)
@@ -953,7 +965,10 @@
 
   Returns the map `fdata/upsert!` answers with: `:written` and the
   `:storage-object-id` of the object this write created, so a caller that
-  persists again touches the current object instead of the replaced one."
+  persists again touches the current object instead of the replaced one.
+  A migrating read may supply `::previous-fragment-ids` from its locked
+  payload. The result includes the decoded `::published-data` if the new
+  payload was written and no longer uses all those IDs."
   [{:keys [::db/conn] :as cfg} file & {:as params}]
 
   ;; A map read with `:load-data? false` has no `:data`; persisting it would
@@ -972,6 +987,7 @@
         ;; in the params would skip the touch and leak the replaced blob; an
         ;; `:id` would retarget the UPDATE.
         file   (merge file (dissoc params ::reset-migrations?
+                                   ::previous-fragment-ids
                                    :storage-object-id
                                    :id
                                    :file-id))]
@@ -980,14 +996,17 @@
       (fmigr/reset-migrations! conn file)
       (fmigr/upsert-migrations! conn file))
 
-    (let [file        (encode-file cfg file)
+    (let [file        (encode-file cfg file (::previous-fragment-ids params))
           file-params (file->params (dissoc file :id))]
 
       (db/update! conn :file file-params
                   {:id (:id file)}
                   {::db/return-keys false})
 
-      (fdata/upsert! cfg (file->file-data-params file)))))
+      (let [written (fdata/upsert! cfg (file->file-data-params file))]
+        (cond-> written
+          (and (:written written) (::published-data file))
+          (assoc ::published-data (::published-data file)))))))
 
 (defn save-file!
   "Applies all the final validations and perist the file, binfile

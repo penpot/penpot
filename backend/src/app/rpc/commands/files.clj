@@ -204,7 +204,8 @@
                                :file-id id)
 
           file (-> (bfc/get-file cfg id
-                                 :project-id project-id)
+                                 :project-id project-id
+                                 :track-removed-fragments (contains? cf/flags :file-read-migration-gc-audit))
                    (assoc :permissions perms)
                    (check-version!))]
 
@@ -231,7 +232,13 @@
 
         ;; The storage pointer is internal bookkeeping: it never leaves the
         ;; backend in a response.
-        (bfc/file->response file)))))
+        (bfc/file->response file)
+
+        (if (::bfc/fragment-gc-needed (meta file))
+          (vary-meta file #(-> %
+                               (dissoc ::bfc/fragment-gc-needed)
+                               (assoc-in [::audit/context :fragment-gc-needed] true)))
+          file)))))
 
 ;; --- COMMAND QUERY: get-file-fragment (by id)
 

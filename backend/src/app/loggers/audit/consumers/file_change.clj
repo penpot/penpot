@@ -34,6 +34,17 @@
 (def ^:private xf:snapshot-file-ids
   (make-file-event-xf "create-file-snapshot" :file-id))
 
+(def ^:private xf:migrated-file-ids
+  (comp
+   (filter #(and (= "backend" (:source %)) (= "get-file" (:name %))))
+   (keep (fn [row]
+           ;; Most reads do not migrate. Decode their context only.
+           (let [{:keys [context]} (consumers/decode-row (select-keys row [:context]))]
+             (when (and (= "app" (:initiator context))
+                        (true? (:fragment-gc-needed context)))
+               (get-in (consumers/decode-row (select-keys row [:props])) [:props :id])))))
+   (filter uuid?)))
+
 (def ^:private xf:purged-snapshot-file-ids
   (comp
    (filter #(and (= "worker" (:source %))
@@ -75,7 +86,8 @@
                           ::jobs/delay (ct/duration "10m")
                           ::jobs/dedupe true})))
 
-    (doseq [file-id (sort (into #{} xf:purged-snapshot-file-ids rows))]
+    (doseq [file-id (sort (into (into #{} xf:purged-snapshot-file-ids rows)
+                                xf:migrated-file-ids rows))]
       (fragment-check/register cfg file-id :require-fragments true :schedule fragment-gc-enabled?))
 
     {:processed (count rows)}))

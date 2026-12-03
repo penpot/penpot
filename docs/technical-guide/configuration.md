@@ -1044,6 +1044,10 @@ With `enable-file-snapshots-purged-audit`, `objects-gc` records snapshot history
 
 Enable the purge producer only after the reconciler is deployed, every writable worker that can run `file-change-refs` is updated, and all old `objects-gc` runs, including manual ones, have finished. An older consumer ignores the event but advances the shared cursor (ID `5`). Disabling pointer maps or draining HTTP traffic does not stop that consumer. For rollback, disable the purge producer and drain its runs, let the updated consumer commit through the last purge event before restarting older consumers, and keep the pending table.
 
+With `enable-file-read-migration-gc-audit`, a `get-file` request that persists a migration and drops fragment references asks for a cleanup check. Ordinary reads, `304 Not Modified` responses, and migrations that do not persist or that keep all fragment references do not request one. The request still uses the existing audit event, which is written after the migration commits. An audit failure can lose the signal while leaving the migration in place.
+
+Before enabling the read migration flag on web instances, update all workers that can advance cursor `5` and set up reconciliation. This order also applies if snapshot purge events are disabled. For rollback, turn off the read producer, let its in-flight requests finish, and let an updated consumer catch up before restarting older consumers.
+
 During a mixed-version rollout, older workers still consume retries when they find missing history coverage. Older result validators do not accept `waiting-for-index`. A history row without a `kind` (for example, from an older writer) can keep cleanup waiting: rescheduling does not repair the index or bypass the coverage check.
 
 ### Autosave
