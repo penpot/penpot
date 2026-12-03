@@ -63,7 +63,8 @@
     `:ignore` invisible and lost (the behaviour before the policy).
 
   `:addition-under-deleted-parent`: the target deleted container P and the
-  source added a shape inside it.
+  source added a shape inside it, or moved a shape the target keeps into
+  it (see `moves-into-deleted`).
     `:conflict` a `:modify-delete` conflict on P (see `three-way-entities`).
     `:refuse`   reported as an `:unsupported` `:shape-orphan` entry naming
                 P.
@@ -896,6 +897,159 @@
   [to deleted]
   (filterv #(not (contains? deleted (:parent-id (get to %)))) deleted))
 
+;; --- Moves against the target's tree ---
+;;
+;; A shape both sides keep and the source reparented lands where the
+;; source put it only when the result holds that parent. The helpers
+;; below find the moves the target's tree cannot take as they are, and
+;; say what the classifier and the translation do with them.
+
+(declare placement)
+
+(defn- moves-into-deleted
+  "`[id root]` for each of `ids` that both trees keep and the source
+  reparented, in its tree `oo`, under a container the target deleted.
+  `root` is the highest deleted shape on the new parent's ancestry (see
+  `lost-root`), so the move joins that container's region like an
+  addition under it."
+  [bo to oo ids]
+  (into []
+        (keep (fn [id]
+                (let [p (:parent-id (get oo id))]
+                  (when (and (contains? bo id)
+                             (contains? to id)
+                             (contains? oo id)
+                             (not= p (:parent-id (get bo id))))
+                    (when-let [r (lost-root bo to oo p)]
+                      [id r])))))
+        ids))
+
+(defn- without-lost-moves
+  "The clean `changes` without the containment the region conflicts
+  decide for the moves `moved` (`moves-into-deleted`): the `:parent-id`
+  and `:frame-id` of each moved shape, and the `:frame-id` that the
+  shapes travelling inside it change only by travelling. An entry left
+  with no attr leaves the summary; one with other edits stays clean,
+  since those apply whatever the resolution."
+  [changes oo moved]
+  (let [roots      (into #{} (map first) moved)
+        travelling (into #{} (mapcat #(subtree-ids oo %)) roots)]
+    (into []
+          (keep (fn [{:keys [id status changed-attrs] :as c}]
+                  (if (and (= :modified status) (contains? travelling id) (map? changed-attrs))
+                    (let [ca (cond
+                               (contains? roots id)                 (dissoc changed-attrs :parent-id :frame-id)
+                               (contains? changed-attrs :parent-id) changed-attrs
+                               :else                                (dissoc changed-attrs :frame-id))]
+                      (when (seq ca) (assoc c :changed-attrs ca)))
+                    c)))
+          changes)))
+
+(defn- landed-move
+  "The `:mov-objects` change `ch` (`page-move-changes`) as the result can
+  take it, or nil when it cannot land. Its parent may be missing from
+  the target `to` and from the shapes the merge creates (`all-adds`):
+  an addition the exclusion dropped, or a container the target deleted
+  (`lost`, id -> lost root). Under `:reparent-to-ancestor` and
+  `:page-root` the latter lands where an addition there would
+  (`placement`). Otherwise the shape stays where the target has it: the
+  region conflict was resolved to the target, or the policy drops or
+  refuses the region's edits."
+  [ch oo to all-adds lost lost-mode root-id]
+  (let [{:keys [parent-id shapes]} ch
+        id (first shapes)]
+    (cond
+      (or (not (contains? oo parent-id))
+          (contains? to parent-id)
+          (contains? all-adds parent-id))
+      ch
+
+      (and (contains? lost id)
+           (contains? #{:reparent-to-ancestor :page-root} lost-mode))
+      (let [{:keys [parent index]} (placement oo to all-adds lost-mode root-id id)]
+        (assoc ch :parent-id parent :index index)))))
+
+(defn- crossed-moves
+  "`{id others}` for each of `ids` that the three trees keep and the
+  source reparented, in its tree `oo`, under a shape the target `to`
+  holds inside `id`'s own subtree. The change pipeline refuses a move
+  that would put a shape inside itself, so taking both sides' moves
+  would drop this one. `others` are the shapes on the target's path from
+  the new parent up to `id` that the target reparented: the moves that
+  cross this one."
+  [bo to oo ids]
+  (into {}
+        (keep (fn [id]
+                (let [p (:parent-id (get oo id))]
+                  (when (and (contains? bo id)
+                             (contains? to id)
+                             (contains? oo id)
+                             (not= p (:parent-id (get bo id))))
+                    (let [path   (loop [cur p out [] n (count to)]
+                                   (cond
+                                     (= cur id)          out
+                                     (or (root-id? cur)
+                                         (not (contains? to cur))
+                                         (neg? n))       nil
+                                     :else               (recur (:parent-id (get to cur)) (conj out cur) (dec n))))
+                          others (filterv (fn [s]
+                                            (and (contains? bo s)
+                                                 (not= (:parent-id (get to s)) (:parent-id (get bo s)))))
+                                          path)]
+                      (when (seq others) [id others]))))))
+        ids))
+
+(defn- crossing-restores
+  "The shapes whose moves cross a move of the source (`crossed`, see
+  `crossed-moves`) that `resolutions` takes: they go back where the
+  source has them."
+  [crossed resolutions]
+  (into #{}
+        (comp (filter #(= :branch (attr-side (get resolutions %) :parent-id)))
+              (mapcat crossed))
+        (keys crossed)))
+
+(defn- crossed-move-pass
+  "Report each move of the source that crosses moves of the target
+  (`crossed-moves`) as a conflict on the moved shape, naming the shapes
+  whose moves cross it in `:subtree-edits` (`[{:id :label}]`). Resolved
+  to `:branch`, the moved shape and those shapes land where the source
+  has them; resolved to `:source`, both stay where the target has them.
+  The conflict replaces the shape's clean change, so one key names one
+  entity, and it takes the source's other edits of the shape with it.
+  It carries no `:changed-attrs`: every one of those attrs changed on
+  the source alone, so a per-attr resolution would prefill them all and
+  settle the containment without anybody choosing it. A shape already
+  in conflict keeps its conflict, which now names those shapes, and its
+  `:parent-id` choice decides. The shapes travelling inside the moved
+  one keep only the attrs the conflict does not decide
+  (`without-lost-moves`)."
+  [{:keys [changes conflicts] :as res} bo to oo page-id]
+  (let [crossed (crossed-moves bo to oo
+                               (into [] (comp (filter #(or (= :modified (:status %))
+                                                           (= :modify-modify (:reason %))))
+                                              (map :id))
+                                     (concat changes conflicts)))]
+    (if (empty? crossed)
+      res
+      (let [label  (fn [id] (entity-label :shape (or (get oo id) (get to id))))
+            edits  (fn [id] (mapv (fn [s] {:id s :label (label s)}) (get crossed id)))
+            held   (into #{} (comp (map :id) (filter crossed)) conflicts)
+            fresh  (into [] (remove held) (keys crossed))
+            fresh? (set fresh)]
+        {:changes   (-> (into [] (remove (comp fresh? :id)) changes)
+                        (without-lost-moves oo (mapv (fn [id] [id id]) fresh)))
+         :conflicts (into (mapv (fn [{:keys [id] :as c}]
+                                  (if (contains? crossed id)
+                                    (assoc c :subtree-edits (edits id))
+                                    c))
+                                conflicts)
+                          (map (fn [id]
+                                 {:kind :shape :status :conflict :id id :page-id page-id
+                                  :reason :modify-modify :label (label id)
+                                  :subtree-edits (edits id)}))
+                          fresh)}))))
+
 (defn- tree-policy-pass
   "Apply the tree-shape policies (`tree-modes`) to one page's shape
   result `res` from `three-way-entities`.
@@ -903,14 +1057,19 @@
   `:same-parent-reorder :refuse` adds an `:unsupported` `:shape-order`
   entry per reordered parent the merge would have to reorder.
 
-  `:lost` gathers the source's additions, and its changes to shapes the
-  target deleted, under the highest deleted shape on their path
-  (`lost-root`). `:conflict` replaces them with one `:modify-delete`
-  conflict on that shape: resolved to `:branch` it restores the shape
-  and its subtree as the source has them, additions included; resolved
-  to `:source` it leaves them out. `:refuse` adds an `:unsupported`
-  `:shape-orphan` entry per deleted shape holding an addition. The other
-  alternatives act in `page-shape-changes`.
+  `:lost` gathers the source's additions, its changes to shapes the
+  target deleted, and its moves of shapes the target keeps into a
+  container the target deleted (`moves-into-deleted`), under the
+  highest deleted shape on their path (`lost-root`). `:conflict`
+  replaces them with one `:modify-delete` conflict on that shape:
+  resolved to `:branch` it restores the shape and its subtree as the
+  source has them, additions and moved shapes included; resolved to
+  `:source` it leaves them out, so a moved shape stays where the target
+  has it. A moved shape's clean change keeps only the attrs the conflict
+  does not decide (`without-lost-moves`). `:refuse` adds an
+  `:unsupported` `:shape-orphan` entry per deleted shape holding an
+  addition or a move. The other alternatives act in
+  `page-shape-changes`.
 
   `:dropped` looks at the topmost shapes the source deleted whose
   subtree the target edited (added, changed or reordered something in).
@@ -939,18 +1098,29 @@
                                      :policy :same-parent-reorder}))))
                 reorders))
 
+        ;; [id root] for the existing shapes the source moved into a
+        ;; container the target deleted
+        moved
+        (when (contains? #{:conflict :refuse} lost-mode)
+          (moves-into-deleted bo to oo
+                              (into [] (comp (filter #(or (= :modified (:status %))
+                                                          (= :modify-modify (:reason %))))
+                                             (map :id))
+                                    (concat changes conflicts))))
+
         ;; [id root] for the source's edits inside a container the target
-        ;; deleted, in result order
+        ;; deleted, in result order, its moves there last
         lost
-        (case lost-mode
-          :conflict (into [] (keep (fn [{:keys [id]}]
-                                     (when-let [r (lost-root bo to oo id)] [id r])))
-                          (concat (filter added? changes)
-                                  (filter #(= :modify-delete (:reason %)) conflicts)))
-          :refuse   (into [] (keep (fn [{:keys [id]}]
-                                     (when-let [r (lost-root bo to oo id)] [id r])))
-                          (filter added? changes))
-          [])
+        (-> (case lost-mode
+              :conflict (into [] (keep (fn [{:keys [id]}]
+                                         (when-let [r (lost-root bo to oo id)] [id r])))
+                              (concat (filter added? changes)
+                                      (filter #(= :modify-delete (:reason %)) conflicts)))
+              :refuse   (into [] (keep (fn [{:keys [id]}]
+                                         (when-let [r (lost-root bo to oo id)] [id r])))
+                              (filter added? changes))
+              [])
+            (into moved))
         lost-ids (into #{} (map first) lost)
         lost-by  (group-by second lost)
 
@@ -1016,6 +1186,7 @@
                                                 :shapes e}))
                                       dropped)))]
         {:changes   (-> (into [] (remove absorbed?) changes)
+                        (cond-> lost-conflict? (without-lost-moves oo moved))
                         (into refused-orders)
                         (into refused-orphans))
          :conflicts conflicts'}))))
@@ -1150,7 +1321,8 @@
                                            ;; a copy's attrs no more than one
                                            ;; side overrode are not conflicts
                                            ;; (see `copy-conflict-sides`)
-                                           (settle-copy-conflicts sbo sto soo to oo))]
+                                           (settle-copy-conflicts sbo sto soo to oo)
+                                           (crossed-move-pass bo to oo pid))]
                             {:changes   (mapv (fn [e]
                                                 ;; a `:refuse` entry names the
                                                 ;; container it could not place
@@ -2057,6 +2229,16 @@
   are reported here with their own kinds. The file's tokens source is
   reported under kind `:tokens-source`, entity id `:tokens-source`.
 
+  A shape the comparing side moved under a shape the other side holds
+  inside the moved one's own subtree, because the other side moved a
+  shape on that path, cannot take both moves: the result would hold it
+  inside itself. Such crossing moves are one `:modify-modify` conflict on
+  the moved shape, with no `:changed-attrs`, that names the shapes whose
+  moves cross it in `:subtree-edits` (`[{:id .. :label ..}]`). Each
+  resolution leaves all of them where the chosen document has them, and
+  the conflict takes the comparing side's other edits of the moved shape
+  with it: that shape has no clean change of its own.
+
   A component copy both sides changed is settled per attr by the copy
   rule (see `copy-conflict-sides`): only the attrs both sides overrode
   by hand, and the ones outside every sync group, stay in its conflict.
@@ -2249,30 +2431,41 @@
   the shape loose in its old parent, duplicated by file repair.
   `sbo`/`sto` are the STRIPPED base/source objects (see `strip-shapes`), used
   for the \"source untouched\" check so derived-attr churn on the source does not
-  block a branch reparent."
-  [to oo sbo sto resolutions page-id]
-  (->> (keys oo)
-       (keep (fn [id]
-               (let [t (get to id)
-                     o (get oo id)]
-                 (when (and (some? t)                          ; exists on both sides
-                            (not= id uuid/zero)
-                            (or (= (get sbo id) (get sto id))   ; source untouched -> branch wins
-                                (= :branch (attr-side (get resolutions id) :parent-id))))
-                   (let [new-parent (:parent-id o)]
-                     (when (not= new-parent (:parent-id t))     ; reparented
-                       {:id id
-                        :parent-id new-parent
-                        :index (index-of (get-in oo [new-parent :shapes]) id)
-                        :depth (shape-depth oo id)}))))))
-       (sort-by :depth)
-       (mapv (fn [{:keys [id parent-id index]}]
-               {:type :mov-objects
-                :page-id page-id
-                :parent-id parent-id
-                :index index
-                :shapes [id]
-                :ignore-touched true}))))
+  block a branch reparent.
+
+  A move that crosses moves of the target (`crossed`, see
+  `crossed-moves`) travels only when its conflict is resolved to
+  `:branch`, and then the shapes whose moves cross it go back to where
+  the branch has them, shallower first, so no move lands inside the
+  shape it carries."
+  [to oo sbo sto resolutions crossed page-id]
+  (let [wins?    (fn [id] (= :branch (attr-side (get resolutions id) :parent-id)))
+        restored (crossing-restores crossed resolutions)]
+    (->> (keys oo)
+         (keep (fn [id]
+                 (let [t (get to id)
+                       o (get oo id)]
+                   (when (and (some? t)                          ; exists on both sides
+                              (not= id uuid/zero)
+                              (cond
+                                (contains? crossed id)  (wins? id)
+                                (contains? restored id) true
+                                :else                   (or (= (get sbo id) (get sto id)) ; source untouched -> branch wins
+                                                            (wins? id))))
+                     (let [new-parent (:parent-id o)]
+                       (when (not= new-parent (:parent-id t))     ; reparented
+                         {:id id
+                          :parent-id new-parent
+                          :index (index-of (get-in oo [new-parent :shapes]) id)
+                          :depth (shape-depth oo id)}))))))
+         (sort-by :depth)
+         (mapv (fn [{:keys [id parent-id index]}]
+                 {:type :mov-objects
+                  :page-id page-id
+                  :parent-id parent-id
+                  :index index
+                  :shapes [id]
+                  :ignore-touched true})))))
 
 (defn- reorder-ops
   "`:mov-objects` operations that make the parent's children follow
@@ -2541,7 +2734,8 @@
                   mod-del)
 
         ;; `:lost`: the source's shapes under a container the target
-        ;; deleted — its additions and its changes to deleted shapes
+        ;; deleted — its additions, its changes to deleted shapes, and
+        ;; the shapes the target keeps that it moved there
         lost-pairs (into []
                          (keep (fn [id]
                                  (when (and (contains? oo id)
@@ -2551,7 +2745,23 @@
                                    (when-let [r (lost-root bo to oo id)]
                                      [id r]))))
                          (filter keep? (keys oo)))
+        lost-pairs (into lost-pairs (moves-into-deleted bo to oo (filter keep? (keys oo))))
         lost    (into {} lost-pairs)
+
+        ;; the source's moves that cross moves of the target: the
+        ;; conflict on the moved shape decides which side's placement
+        ;; both take
+        crossed (crossed-moves bo to oo (filter keep? (keys oo)))
+
+        ;; the conflict on a crossing move's shape takes the source's
+        ;; other edits of it along (see `crossed-move-pass`)
+        mod-del  (filterv (fn [{:keys [type id]}]
+                            (not (and (= :mod-obj type)
+                                      (contains? crossed id)
+                                      (= (get sbo id) (get sto id))
+                                      (not= :branch (attr-side (get resolutions id) :parent-id)))))
+                          mod-del)
+        restored (crossing-restores crossed resolutions)
 
         ;; same-parent reorders, on the tree as the target has it. A
         ;; reordered parent the exclusion names keeps the target's order
@@ -2658,16 +2868,22 @@
 
         ;; reparenting of EXISTING shapes — applied last, after new
         ;; containers exist and attr/add changes settled. A move whose
-        ;; shape the exclusion dropped cannot travel, and neither can one
-        ;; into a source-side parent the merge does not create (an
-        ;; excluded addition), which would orphan it
+        ;; shape the exclusion dropped cannot travel, and one into a
+        ;; parent the result lacks lands as `landed-move` says. A shape a
+        ;; crossing move sends back to a parent the result lacks takes
+        ;; an orphan's slot under the nearest ancestor the result keeps
+        ;; (`placement`): left where it is, it would still hold the
+        ;; shape that crossing move carries into it
         move-changes (into []
-                           (remove (fn [{:keys [parent-id shapes]}]
-                                     (or (contains? drop-ids (first shapes))
-                                         (and (contains? oo parent-id)
-                                              (not (contains? to parent-id))
-                                              (not (contains? all-adds parent-id))))))
-                           (page-move-changes to oo sbo sto resolutions page-id))
+                           (keep (fn [{:keys [shapes] :as ch}]
+                                   (let [id (first shapes)]
+                                     (when-not (contains? drop-ids id)
+                                       (or (landed-move ch oo to all-adds lost lost-mode root-id)
+                                           (when (contains? restored id)
+                                             (let [{:keys [parent index]}
+                                                   (placement oo to all-adds :reparent-to-ancestor root-id id)]
+                                               (assoc ch :parent-id parent :index index))))))))
+                           (page-move-changes to oo sbo sto resolutions crossed page-id))
 
         ;; `:del-obj` takes the container's whole subtree as the target
         ;; has it, so a shape a move takes out of a deleted container
