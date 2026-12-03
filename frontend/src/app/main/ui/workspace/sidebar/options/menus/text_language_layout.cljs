@@ -388,11 +388,12 @@
   "How the readings of the text look. `values` are the ruby values of the
   whole text, and `on-change` applies to every reading of the text. Zhuyin
   readings can only be hidden."
-  [{:keys [values on-change on-blur]}]
+  [{:keys [values on-change on-blur writing-mode]}]
   (when-not (true? (:ruby-zhuyin values))
     [:> tcc/ruby-presentation-grid* {:values values
                                      :on-change on-change
-                                     :on-blur on-blur}]))
+                                     :on-blur on-blur
+                                     :writing-mode writing-mode}]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Language panel and view
@@ -612,4 +613,5 @@
                                                     :on-blur on-blur}])}
         [:> ruby-group-options* {:values ruby-values
                                  :on-change on-ruby-presentation-change
-                                 :on-blur on-blur}]])]))
+                                 :on-blur on-blur
+                                 :writing-mode (:writing-mode values)}]])]))

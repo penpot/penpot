@@ -8582,8 +8582,24 @@ msgid "workspace.options.text-options.ruby-side"
 msgstr "Side"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-above"
+msgstr "Over"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-below"
+msgstr "Under"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-left"
+msgstr "Left"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
 msgid "workspace.options.text-options.ruby-side-over"
 msgstr "Over / right"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-right"
+msgstr "Right"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
 msgid "workspace.options.text-options.ruby-side-under"

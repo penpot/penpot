@@ -10438,8 +10438,24 @@ msgid "workspace.options.text-options.ruby-side"
 msgstr "Lado"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-above"
+msgstr "Encima"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-below"
+msgstr "Debajo"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-left"
+msgstr "Izquierda"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
 msgid "workspace.options.text-options.ruby-side-over"
 msgstr "Encima / derecha"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
+msgid "workspace.options.text-options.ruby-side-right"
+msgstr "Derecha"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_cjk_controls.cljs
 msgid "workspace.options.text-options.ruby-side-under"

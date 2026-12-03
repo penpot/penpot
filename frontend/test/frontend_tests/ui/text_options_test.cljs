@@ -741,11 +741,22 @@
 
 (t/deftest positions-show-only-the-sides-of-the-writing-mode
   (let [labels #(mapv :label (tcc/position-options %1 %2))]
+    (t/is (= ["workspace.options.text-options.ruby-side-above"
+              "workspace.options.text-options.ruby-side-below"]
+             (labels :ruby-side false))
+          "horizontal text puts a reading over or under the line")
+    (t/is (= ["workspace.options.text-options.ruby-side-right"
+              "workspace.options.text-options.ruby-side-left"]
+             (labels :ruby-side true))
+          "vertical text puts a reading right or left of the column")
     (t/is (= ["workspace.options.text-options.ruby-side-over"
               "workspace.options.text-options.ruby-side-under"]
-             (labels :ruby-side false)
-             (labels :ruby-side true))
-          "a reading side names both writing modes")
+             (mapv :label (tcc/ruby-side-options identity :multiple)))
+          "texts of both writing modes name both sides")
+    (t/is (= ["over" "under"]
+             (mapv :id (tcc/ruby-side-options identity "vertical-rl"))
+             (mapv :id (tcc/ruby-side-options identity :multiple)))
+          "the stored side is the same in every writing mode")
     (t/is (= ["auto" "over" "under"] (mapv :id (tcc/position-options :text-emphasis-position false))))
     (t/is (= ["auto" "right" "left"] (mapv :id (tcc/position-options :text-emphasis-position true))))
     (t/is (= ["auto" "under"] (mapv :id (tcc/position-options :text-underline-position false))))
