@@ -9,6 +9,7 @@
    [app.common.json :as json]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -183,6 +184,33 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; TESTS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(t/deftest runner-executes-a-legacy-transit-payload
+  (let [scheduled-at (ct/truncate (ct/now) :millisecond)
+        job-id       (mk-job {:scheduled-at scheduled-at})
+        conn         (rds/connect {::rds/client (get th/*system* :app.redis/client)
+                                   ::mtx/metrics (get th/*system* :app.metrics/metrics)})]
+    (try
+      (rds/rpush conn (queue-key) [(transit/encode-str [job-id scheduled-at])])
+      (finally
+        (rds/close conn)))
+    (run-one (mk-cfg {}))
+    (t/is (= 1 (count @received)))
+    (t/is (= "completed" (:status (get-row job-id))))))
+
+(t/deftest runner-skips-a-stale-legacy-transit-payload
+  (let [stale-at     (ct/truncate (ct/now) :millisecond)
+        scheduled-at (ct/plus stale-at (ct/duration {:minutes 6}))
+        job-id       (mk-job {:scheduled-at scheduled-at})
+        conn         (rds/connect {::rds/client (get th/*system* :app.redis/client)
+                                   ::mtx/metrics (get th/*system* :app.metrics/metrics)})]
+    (try
+      (rds/rpush conn (queue-key) [(transit/encode-str [job-id stale-at])])
+      (finally
+        (rds/close conn)))
+    (run-one (mk-cfg {}))
+    (t/is (empty? @received))
+    (t/is (= "new" (:status (get-row job-id))))))
 
 (t/deftest runner-executes-handler-with-decoded-typed-params
   (let [params       {:object    :snapshot
@@ -482,13 +510,17 @@
                            ::mtx/metrics (get th/*system* :app.metrics/metrics)})]
     (try
       (rds/rpush conn (queue-key) ["not-json"
-                                   (json/encode ["not-a-uuid" "not-an-inst"])])
+                                   (json/encode ["not-a-uuid" "not-an-inst"])
+                                   (transit/encode-str [(uuid/next) "not-an-inst"])])
       (finally
         (rds/close conn))))
   (t/testing "non-JSON payload is skipped, handler never invoked"
     (run-one (mk-cfg {}))
     (t/is (empty? @received)))
   (t/testing "JSON payload with wrong shape is skipped too"
+    (run-one (mk-cfg {}))
+    (t/is (empty? @received)))
+  (t/testing "Transit payload with an invalid timestamp is skipped"
     (run-one (mk-cfg {}))
     (t/is (empty? @received))))
 

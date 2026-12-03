@@ -102,14 +102,9 @@ suite-level) are only for expensive, immutable shared setup.
 
 ## Parametrized Tests
 
-Use your test framework's parametrize/table-driven mechanism to test multiple
-scenarios with a single test body. Keeps tests concise and surfaces all cases
-at a glance.
+In Clojure and ClojureScript, `doseq` over test cases is an anti-pattern: it groups distinct scenarios under one test, makes failures harder to identify and can share state between cases. Write independent, descriptively named `deftest` forms for each scenario. Share setup in a fixture or a small helper when useful, but keep each case and its assertions clear. This rule concerns loops used to enumerate test cases, not loops that are part of the behavior under test.
 
-Only when the body is short and identical for every row. A loop that builds its
-own world per row (fresh store, fixtures, several awaits) or that nests two
-dimensions hides which case failed and shares state across cases: write one
-test per case instead, with a shared fixture for the arrangement.
+In other languages, use the test framework's parametrization only when it reports each scenario as a separate named test with isolated setup. Otherwise write independent tests.
 
 ## Test Pyramid
 
@@ -135,6 +130,7 @@ E2E tests should not be added unless explicitly requested.
 | Anti-Pattern | Problem | Fix |
 |---|---|---|
 | Testing implementation details | Breaks on refactor | Test inputs/outputs |
+| `doseq` over test cases | Hides individual scenarios and can share state | Separate named tests; share only setup |
 | Flaky tests (timing, order-dependent) | Erodes trust | Deterministic assertions, isolate state |
 | Mocking everything | Tests pass, production breaks | Prefer real implementations or fakes |
 | No test isolation | Pass individually, fail together | Per-test state fixtures |

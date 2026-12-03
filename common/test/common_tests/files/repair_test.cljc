@@ -12,7 +12,9 @@
    generate accurate errors, and that the repair functions return the file to
    a stable state."
   (:require
+   [app.common.data :as d]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as cfm]
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
@@ -23,6 +25,8 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.variants :as thv]
+   [app.common.types.file :as ctf]
+   [app.common.types.pages-list :as ctpl]
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
@@ -130,6 +134,96 @@
       (t/is (= variant-id (get-in file' [:data :components deleted-id :objects main-id :variant-id])))
       (t/is (nil? (ths/get-shape-by-id file' main-id)))
       (t/is (nil? (:errors result))))))
+
+(defn- variant-board-with-stray-group
+  [file]
+  (-> file
+      (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
+      (tho/add-group :group1 :parent-label :variant1)
+      (ths/add-sample-shape :child1 :parent-label :group1)))
+
+(t/deftest validate-variant-container-child-not-main
+  (t/testing "a plain shape inside a variant board reports its own code, not a main-instance one"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (variant-board-with-stray-group))
+          errors (cfv/validate-file file {})
+          error  (first errors)]
+      (t/is (= 1 (count errors)))
+      (t/is (= :variant-container-child-not-main (:code error)))
+      (t/is (= (thi/id :group1) (:id (:shape error))))
+      (t/is (= (thi/id :variant1) (:variant-id (:args error))))
+      (t/is (= (str "Shape " (thi/id :group1)
+                    " inside variant container " (thi/id :variant1)
+                    " is not a variant main")
+               (:hint error)))))
+
+  (t/testing "a variant main that lost :main-instance and :variant-id is still reported as a main"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
+                     (ths/update-shape :root1 :variant-id nil)
+                     (ths/update-shape :root1 :main-instance nil))
+          codes  (->> (cfv/validate-file file {})
+                      (filter #(= (thi/id :root1) (:id (:shape %))))
+                      (map :code)
+                      (set))]
+      (t/is (contains? codes :main-instance-not-a-variant))
+      (t/is (not (contains? codes :variant-container-child-not-main))))))
+
+(t/deftest repair-variant-container-child-not-main
+  (t/testing "a plain group inside a variant board moves out with its children"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (variant-board-with-stray-group))
+          result  (repair-until-valid file)
+          file'   (:file result)
+          board'  (ths/get-shape file' :variant1)
+          parent' (ths/get-shape-by-id file' (:parent-id board'))
+          group'  (ths/get-shape file' :group1)
+          child'  (ths/get-shape file' :child1)]
+      (t/is (nil? (:errors result)))
+      (t/is (some? group'))
+      (t/is (some? child'))
+      (t/is (= (:parent-id board') (:parent-id group')))
+      (t/is (= (inc (d/index-of (:shapes parent') (:id board')))
+               (d/index-of (:shapes parent') (:id group'))))
+      (t/is (= (:frame-id board') (:frame-id group')))
+      (t/is (= (:frame-id board') (:frame-id child')))
+      (t/is (nil? (:variant-id group')))
+      (t/is (= #{(thi/id :root1) (thi/id :root2)} (set (:shapes board'))))))
+
+  (t/testing "a component copy inside a variant board moves out and nothing is deleted"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
+                      (tho/add-simple-component :component3 :main3 :main3-child)
+                      (thc/instantiate-component :component3 :copy1 :parent-label :variant1))
+          result  (repair-until-valid file)
+          file'   (:file result)
+          board'  (ths/get-shape file' :variant1)
+          copy'   (ths/get-shape file' :copy1)]
+      (t/is (nil? (:errors result)))
+      (t/is (some? copy'))
+      (t/is (= (:parent-id board') (:parent-id copy')))
+      (t/is (= #{(thi/id :root1) (thi/id :root2)} (set (:shapes board'))))
+      (t/is (some? (ths/get-shape file' :main3)))
+      (t/is (some? (ths/get-shape file' :main3-child)))))
+
+  (t/testing "a stray child repair appends when the variant board is missing from its parent's children"
+    (let [file          (-> (thf/sample-file :file1 :page-label :page1)
+                            (variant-board-with-stray-group))
+          page-id       (thf/current-page-id file)
+          board-id      (thi/id :variant1)
+          parent-id     (get-in file [:data :pages-index page-id :objects board-id :parent-id])
+          parent-shapes (get-in file [:data :pages-index page-id :objects parent-id :shapes])
+          error         (first (filter #(= :variant-container-child-not-main (:code %))
+                                       (cfv/validate-file file {})))
+          file          (update-in file [:data :pages-index page-id :objects parent-id :shapes]
+                                   #(d/removev #{board-id} %))
+          changes       (cfr/repair-file file {} [error])
+          file'         (thf/apply-changes file {:redo-changes changes} :validate? false)
+          group'        (ths/get-shape file' :group1)
+          parent'       (ths/get-shape-by-id file' parent-id)]
+      (t/is (= (count (d/removev #{board-id} parent-shapes))
+               (d/index-of (:shapes parent') (:id group'))))
+      (t/is (= parent-id (:parent-id group'))))))
 
 (t/deftest repair-invalid-variant-id-variant-component-bad-id
   (t/testing "detect and repair a variant main whose variant id does not match the container's id"
@@ -312,25 +406,57 @@
       (t/is (nil? (ths/get-shape file' :inner)))
       (t/is (not-any? removed (:shapes (ths/get-shape file' :variant1))))))
 
-  ;; Guards against a crash, not a lost fix: without the removed-shape check
-  ;; in the :ref-shape-not-found repair, its lookups throw on the removed
-  ;; root1. Removing the variant's main here is the behaviour #13257 tracks;
-  ;; revisit this fixture when that issue changes it.
+  ;; Guards against a crash: without the removed-shape check in the
+  ;; :ref-shape-not-found repair, its lookups throw on a shape that the
+  ;; :variant-not-main repair removed earlier in the same pass.
   (t/testing ":ref-shape-not-found on a shape that an earlier repair of the same pass removed"
     (let [file   (-> (thf/sample-file :file1 :page-label :page1)
                      (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
-                     (ths/update-shape :root1 :main-instance nil))
+                     ;; A variant-like frame that claims :component1 but is not its main
+                     (ths/add-sample-shape :stray :type :frame :parent-label :variant1
+                                           :component-id (thi/id :component1)
+                                           :component-file (thi/id :file1)
+                                           :component-root true
+                                           :variant-id (thi/id :variant1)
+                                           :variant-name "Value3"))
           errors (cfv/validate-file file {})
-          result (cfr/repair-file-until-valid
-                  file {}
-                  (fn [file _] (cfv/validate-file file {})))]
+          result (repair-until-valid file)]
 
-      (t/is (= [[:variant-not-main (thi/id :root1)]
-                [:invalid-main-instance (thi/id :root1)]
-                [:ref-shape-not-found (thi/id :root1)]]
+      (t/is (= [[:variant-not-main (thi/id :stray)]
+                [:variant-main-bad-variant-name (thi/id :stray)]
+                [:ref-shape-not-found (thi/id :stray)]]
                (mapv (juxt :code :shape-id) errors)))
-      (t/is (= 1 (:iterations result)))
-      (t/is (nil? (:errors result))))))
+      (t/is (nil? (ths/get-shape (:file result) :stray)))
+      (t/is (nil? (:errors result)))
+      (t/is (true? (:main-instance (ths/get-shape (:file result) :root1))))
+      (t/is (= (thi/id :root1)
+               (:main-instance-id (thc/get-component (:file result) :component1)))))))
+
+(t/deftest repair-nested-main-not-allowed
+  (t/testing "a main in a plain board keeps its place and gets :component-root"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (ths/add-sample-shape :outer :type :frame)
+                     (ths/add-sample-shape :root1 :type :frame :parent-label :outer)
+                     (thc/make-component :component1 :root1)
+                     (ths/update-shape :root1 :component-root nil))
+          result (repair-until-valid file)
+          root'  (ths/get-shape (:file result) :root1)]
+      (t/is (nil? (:errors result)))
+      (t/is (true? (:component-root root')))
+      (t/is (= (thi/id :outer) (:parent-id root')))))
+
+  (t/testing "a main inside another main moves to the page root"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (ths/add-sample-shape :outer :type :frame)
+                     (thc/make-component :component1 :outer)
+                     (ths/add-sample-shape :root1 :type :frame :parent-label :outer)
+                     (thc/make-component :component2 :root1)
+                     (ths/update-shape :root1 :component-root nil))
+          result (repair-until-valid file)
+          root'  (ths/get-shape (:file result) :root1)]
+      (t/is (nil? (:errors result)))
+      (t/is (true? (:component-root root')))
+      (t/is (= uuid/zero (:parent-id root'))))))
 
 (t/deftest repair-variant-not-main
   (t/testing "detect and repair a non-main-instance shape inside a variant container"
@@ -1327,6 +1453,60 @@
     (t/is (= "SoloMain" (:path comp')))
     (t/is (= "ab" (:name comp')))))
 
+(t/deftest repair-variant-not-main-claimed-by-component
+  (t/testing "a variant main that lost :main-instance gets it back"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
+                     (ths/add-sample-shape :child1 :type :rect :parent-label :root1)
+                     (ths/update-shape :root1 :main-instance nil))
+          result (repair-until-valid file)
+          root'  (ths/get-shape (:file result) :root1)]
+      (t/is (nil? (:errors result)))
+      ;; One pass: the :ref-shape-not-found of the same pass leaves the main alone
+      (t/is (= 1 (:iterations result)))
+      (t/is (true? (:main-instance root')))
+      (t/is (nil? (:shape-ref root')))
+      (t/is (= (thi/id :variant1) (:variant-id root')))
+      (t/is (= [(thi/id :child1)] (:shapes root')))))
+
+  (t/testing "a variant main whose component has a stale page gets :main-instance back"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
+                     (ths/add-sample-shape :child1 :type :rect :parent-label :root1)
+                     (ths/update-shape :root1 :main-instance nil)
+                     (thc/update-component :component1 {:main-instance-page (uuid/next)}))
+          result (repair-until-valid file)
+          root'  (ths/get-shape (:file result) :root1)
+          comp'  (thc/get-component (:file result) :component1)]
+      (t/is (nil? (:errors result)))
+      (t/is (true? (:main-instance root')))
+      (t/is (= [(thi/id :child1)] (:shapes root')))
+      (t/is (= (thi/id :root1) (:main-instance-id comp')))
+      (t/is (= (thi/id :page1) (:main-instance-page comp')))))
+
+  (t/testing "a claimed variant main off its board is restored, then detached to a plain main"
+    (let [file   (-> (live-solo-file (uuid/next) (uuid/next) [{:name "SizeBig" :value "ab"}])
+                     (ths/update-shape :root1 :main-instance nil))
+          result (repair-until-valid file)
+          root'  (ths/get-shape (:file result) :root1)
+          comp'  (thc/get-component (:file result) :component1)]
+      (t/is (nil? (:errors result)))
+      (t/is (true? (:main-instance root')))
+      (t/is (nil? (:variant-id root')))
+      (t/is (nil? (:variant-id comp')))))
+
+  (t/testing "a variant main of a deleted component is removed with its children"
+    (let [file   (-> (thf/sample-file :file1 :page-label :page1)
+                     (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
+                     (ths/add-sample-shape :child1 :type :rect :parent-label :root1)
+                     (ths/update-shape :root1 :main-instance nil)
+                     (thc/update-component :component1 {:deleted true}))
+          result (repair-until-valid file)]
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (ths/get-shape (:file result) :root1)))
+      (t/is (nil? (ths/get-shape (:file result) :child1)))
+      (t/is (some? (ths/get-shape (:file result) :root2))))))
+
 (t/deftest repair-variant-main-outside-board
   (t/testing "a live solo on an ordinary frame reports only :variant-main-outside-board among the variant codes"
     (let [variant-id (uuid/next)
@@ -1645,14 +1825,14 @@
     (update-in file [:data :pages-index page-id :objects] dissoc root-id)))
 
 (t/deftest repair-invalid-variant-properties-live-missing-main
-  (t/testing "a live solo with clean text and a missing main does not fail the component save"
+  (t/testing "a live solo with clean text and a missing main is removed and does not fail the component save"
     (let [file    (live-solo-missing-main [{:name "SizeBig" :value "ab"}])
           changes [{:type :mod-component :id (thi/id :component1)}]
           result  (repair-until-valid-affected file changes)]
       (t/is (nil? (seq (property-errors result))))
       (t/is (nil? (:errors result)))
       (t/is (nil? (ths/get-shape (:file result) :root1)))
-      (t/is (= (:data file) (:data (:file result))))))
+      (t/is (nil? (thc/get-component (:file result) :component1 :include-deleted? true)))))
 
   (t/testing "a full repair of that live solo does not create the missing main"
     (let [file   (live-solo-missing-main [{:name "SizeBig" :value "ab"}])
@@ -1661,14 +1841,14 @@
       (t/is (nil? (seq (property-errors result))))
       (t/is (nil? (ths/get-shape file' :root1)))))
 
-  (t/testing "a live solo with dirty text and a missing main rewrites the text and creates no shape"
+  (t/testing "a live solo with dirty text and a missing main is removed and creates no shape"
     (let [file    (live-solo-missing-main [{:name "Size=Big" :value "a=b"}])
           changes [{:type :mod-component :id (thi/id :component1)}]
           result  (repair-until-valid-affected file changes)
           file'   (:file result)
           result2 (repair-until-valid-affected file' changes)
-          comp'   (thc/get-component file' :component1)]
-      (t/is (= [{:name "SizeBig" :value "ab"}] (:variant-properties comp')))
+          comp'   (thc/get-component file' :component1 :include-deleted? true)]
+      (t/is (nil? comp'))
       (t/is (nil? (ths/get-shape file' :root1)))
       (t/is (nil? (seq (property-errors result))))
       (t/is (nil? (:errors result)))
@@ -1678,8 +1858,260 @@
     (let [file   (live-solo-missing-main [{:name "Size=Big" :value "a=b"}])
           result (repair-until-valid file)
           file'  (:file result)
-          comp'  (thc/get-component file' :component1)]
-      (t/is (= [{:name "SizeBig" :value "ab"}] (:variant-properties comp')))
+          comp'  (thc/get-component file' :component1 :include-deleted? true)]
+      (t/is (nil? comp'))
       (t/is (nil? (ths/get-shape file' :root1)))
       (t/is (nil? (seq (property-errors result)))))))
 
+
+(defn- remove-main
+  "Remove the shapes `labels`, and their children, from the objects of the
+  page `page-label` and from their parent's children, leaving the component
+  in place."
+  [file page-label & labels]
+  (ctf/update-file-data
+   file
+   (fn [file-data]
+     (ctpl/update-page
+      file-data
+      (thi/id page-label)
+      (fn [page]
+        (update page :objects
+                (fn [objects]
+                  (let [ids (into #{} (mapcat #(cfh/get-children-ids-with-self objects (thi/id %))) labels)]
+                    (reduce-kv (fn [result id shape]
+                                 (if (contains? ids id)
+                                   result
+                                   (assoc result id (update shape :shapes #(into [] (remove ids) %)))))
+                               {}
+                               objects)))))))))
+
+(t/deftest repair-component-main-not-found-relinks-main-on-another-page
+  (t/testing "a component pointing to no shape is relinked to its main on another page"
+    (let [file       (-> (thf/sample-file :file1 :page-label :page1)
+                         (thf/add-sample-page :page2)
+                         (tho/add-simple-component :component1 :root1 :child1)
+                         (thc/update-component :component1
+                                               :main-instance-id (uuid/next)
+                                               :main-instance-page (thi/id :page1)))
+          changes    [{:type :mod-component :id (thi/id :component1)}]
+          errors     (cfv/validate-file-affected file {} changes)
+          result     (repair-until-valid-affected file changes)
+          component' (thc/get-component (:file result) :component1)]
+
+      (t/is (= [:component-main-not-found] (mapv :code errors)))
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (cfv/validate-file (:file result) {})))
+      (t/is (= (thi/id :root1) (:main-instance-id component')))
+      (t/is (= (thi/id :page2) (:main-instance-page component')))
+      (t/is (not (:deleted component'))))))
+
+(t/deftest repair-component-main-not-found-relinks-main-on-component-page
+  (t/testing "a component pointing to a missing shape is relinked to the main on its page"
+    (let [file       (-> (thf/sample-file :file1 :page-label :page1)
+                         (tho/add-simple-component :component1 :root1 :child1)
+                         (thc/update-component :component1 :main-instance-id (uuid/next)))
+          changes    [{:type :mod-component :id (thi/id :component1)}]
+          result     (repair-until-valid-affected file changes)
+          component' (thc/get-component (:file result) :component1)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (= (thi/id :root1) (:main-instance-id component')))
+      (t/is (= (thi/id :page1) (:main-instance-page component')))))
+
+  (t/testing "a component with no main id is relinked to the main that claims it"
+    (let [file       (-> (thf/sample-file :file1 :page-label :page1)
+                         (tho/add-simple-component :component1 :root1 :child1)
+                         (thc/update-component :component1 :main-instance-id nil))
+          changes    [{:type :mod-component :id (thi/id :component1)}]
+          result     (repair-until-valid-affected file changes)
+          component' (thc/get-component (:file result) :component1)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (= (thi/id :root1) (:main-instance-id component')))
+      (t/is (= (thi/id :page1) (:main-instance-page component'))))))
+
+(t/deftest repair-component-main-not-found-removes-component-without-main
+  (t/testing "a component with no main anywhere is removed and its copy detached"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (tho/add-simple-component :component1 :root1 :child1)
+                      (thf/add-sample-page :page2)
+                      (thc/instantiate-component :component1 :copy1)
+                      (remove-main :page1 :root1 :child1))
+          result  (repair-until-valid file)
+          file'   (:file result)
+          copy1'  (ths/get-shape file' :copy1 :page-label :page2)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (cfv/validate-file file' {})))
+      (t/is (nil? (thc/get-component file' :component1 :include-deleted? true)))
+      (t/is (some? copy1'))
+      (t/is (nil? (:component-id copy1')))
+      (t/is (nil? (:shape-ref copy1'))))))
+
+(t/deftest repair-component-main-not-found-removes-component-without-main-scoped
+  (t/testing "an affected repair removes the component and detaches its copy on another page"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (tho/add-simple-component :component1 :root1 :child1)
+                      (thf/add-sample-page :page2)
+                      (thc/instantiate-component :component1 :copy1)
+                      (remove-main :page1 :root1 :child1))
+          changes [{:type :mod-component :id (thi/id :component1)}]
+          result  (repair-until-valid-affected file changes)
+          file'   (:file result)
+          copy1'  (ths/get-shape file' :copy1 :page-label :page2)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (cfv/validate-file file' {})))
+      (t/is (nil? (thc/get-component file' :component1 :include-deleted? true)))
+      (t/is (nil? (:component-id copy1')))
+      (t/is (nil? (:shape-ref copy1'))))))
+
+(t/deftest repair-component-main-not-found-keeps-links-of-other-components
+  (t/testing "a copy nested in a copy of another component keeps its links to that component"
+    (let [file       (-> (thf/sample-file :file1 :page-label :page1)
+                         (tho/add-nested-component-with-copy :component1 :main1-root :main1-child
+                                                             :component2 :main2-root :nested-head
+                                                             :copy2)
+                         (remove-main :page1 :main1-root :main1-child))
+          page       (thf/current-page file)
+          nested2    (->> (:shapes (ths/get-shape file :copy2))
+                          (map #(get (:objects page) %))
+                          first)
+          child2     (get (:objects page) (first (:shapes nested2)))
+          result     (repair-until-valid file)
+          file'      (:file result)
+          page'      (thf/current-page file')
+          nested2'   (get (:objects page') (:id nested2))
+          child2'    (get (:objects page') (:id child2))
+          nested1'   (ths/get-shape file' :nested-head)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (cfv/validate-file file' {})))
+      (t/is (nil? (thc/get-component file' :component1 :include-deleted? true)))
+      (t/is (some? (thc/get-component file' :component2)))
+      ;; The nested copy in the main of component2 points to the missing main
+      (t/is (nil? (:component-id nested1')))
+      (t/is (nil? (:shape-ref nested1')))
+      ;; The nested copy in the copy of component2 still follows that main
+      (t/is (nil? (:component-id nested2')))
+      (t/is (= (thi/id :nested-head) (:shape-ref nested2')))
+      (t/is (= (:shape-ref child2) (:shape-ref child2')))
+      (t/is (= (thi/id :component2) (:component-id (ths/get-shape file' :copy2))))))
+
+  (t/testing "a copy of a third component nested in the removed one stays valid"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (tho/add-nested-component :component1 :main1-root :main1-child
+                                                :component2 :main2-root :nested-head)
+                      (tho/add-frame :main3-root {:name "Frame3"})
+                      (thc/instantiate-component :component2 :nested2-head
+                                                 {:parent-label :main3-root})
+                      (thc/make-component :component3 :main3-root)
+                      (thc/instantiate-component :component3 :copy3)
+                      (remove-main :page1 :main2-root))
+          result  (repair-until-valid file)
+          file'   (:file result)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (cfv/validate-file file' {})))
+      (t/is (nil? (thc/get-component file' :component2 :include-deleted? true)))
+      (t/is (some? (thc/get-component file' :component1)))
+      (t/is (= (thi/id :component3) (:component-id (ths/get-shape file' :copy3)))))))
+
+(t/deftest repair-component-main-not-found-removes-variant-component-without-main
+  (t/testing "a variant component with no main is removed and the other variant stays"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
+                      (remove-main :page1 :root1))
+          result  (repair-until-valid file)
+          file'   (:file result)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (cfv/validate-file file' {})))
+      (t/is (nil? (thc/get-component file' :component1 :include-deleted? true)))
+      (t/is (some? (thc/get-component file' :component2)))
+      (t/is (some? (ths/get-shape file' :variant1)))
+      (t/is (some? (ths/get-shape file' :root2))))))
+
+(t/deftest repair-component-main-not-found-keeps-component-claimed-by-main
+  (t/testing "a main that also gets :invalid-main-instance-id does not lead to a removal"
+    (let [file    (lost-main-file)
+          result  (cfr/repair-file-until-valid
+                   file {}
+                   (fn [file _] (cfv/validate-file file {}))
+                   :max-iterations 1)
+          file'   (:file result)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (= (thi/id :root1) (:main-instance-id (thc/get-component file' :component1))))
+      (t/is (some? (ths/get-shape file' :root1 :page-label :page1))))))
+
+(t/deftest repair-component-main-not-found-relinks-when-main-id-is-nil
+  (t/testing "a component with no main id is relinked and its copies keep following it"
+    (let [file       (-> (thf/sample-file :file1 :page-label :page1)
+                         (tho/add-simple-component :component1 :root1 :child1)
+                         (thf/add-sample-page :page2)
+                         (thc/instantiate-component :component1 :copy1)
+                         (thc/update-component :component1 :main-instance-id nil))
+          result     (repair-until-valid file)
+          file'      (:file result)
+          component' (thc/get-component file' :component1)
+          copy1'     (ths/get-shape file' :copy1 :page-label :page2)]
+
+      (t/is (nil? (:errors result)))
+      (t/is (nil? (cfv/validate-file file' {})))
+      (t/is (= (thi/id :root1) (:main-instance-id component')))
+      (t/is (= (thi/id :page1) (:main-instance-page component')))
+      (t/is (= (thi/id :component1) (:component-id copy1')))
+      (t/is (some? (:shape-ref copy1'))))))
+
+(defn- file-with-damaged-root
+  "A file with two top-level boards where `damage-root` replaced the page
+  root."
+  [damage-root]
+  (-> (thf/sample-file :file1 :page-label :page1)
+      (ths/add-sample-shape :board1 :type :frame)
+      (ths/add-sample-shape :board2 :type :frame)
+      (ctf/update-file-data
+       (fn [data]
+         (ctpl/update-page data (thi/id :page1) #(update % :objects damage-root))))))
+
+(defn- remove-root
+  [objects]
+  (dissoc objects uuid/zero))
+
+(defn- replace-root-with-stub
+  [objects]
+  (assoc objects uuid/zero {:shapes [(thi/id :board2)]}))
+
+(t/deftest validate-page-without-valid-root
+  (t/testing "a page with no root reports only :root-not-found"
+    (let [errors (cfv/validate-file (file-with-damaged-root remove-root) {})]
+      (t/is (= [:root-not-found] (mapv :code errors)))))
+
+  (t/testing "a page whose root is a stub reports only :root-not-found"
+    (let [errors (cfv/validate-file (file-with-damaged-root replace-root-with-stub) {})]
+      (t/is (= [:root-not-found] (mapv :code errors))))))
+
+(t/deftest repair-page-without-valid-root
+  (doseq [[label damage-root] [["no root" remove-root]
+                               ["a stub root" replace-root-with-stub]]]
+    (t/testing (str "repair a page with " label)
+      (let [file    (file-with-damaged-root damage-root)
+            result  (repair-until-valid file)
+            file'   (:file result)
+            root'   (ths/get-shape-by-id file' uuid/zero :page-label :page1)]
+        (t/is (nil? (:errors result)))
+        (t/is (nil? (cfv/validate-file file' {})))
+        (t/is (cfh/root? root'))
+        (t/is (= #{(thi/id :board1) (thi/id :board2)} (set (:shapes root'))))
+        (t/is (= 2 (count (:shapes root'))))
+        (t/is (= (thi/id :board2) (last (:shapes root'))))))
+
+    (t/testing (str "repair changes for " label " apply with validation on")
+      (let [file    (file-with-damaged-root damage-root)
+            result  (repair-until-valid file)
+            file'   (thf/apply-changes
+                     file
+                     {:redo-changes (:changes result)})]
+        (t/is (nil? (cfv/validate-file file' {})))))))

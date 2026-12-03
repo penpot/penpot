@@ -97,81 +97,83 @@
   (dm/get-in @registry [:data id]))
 
 (defn parse-manifest
-  "Read the manifest.json defined by the plugins definition and transforms it into an
-  object that will be stored in the register."
-  [plugin-url ^js manifest]
-  (let [name  (obj/get manifest "name")
-        desc  (obj/get manifest "description")
-        code  (obj/get manifest "code")
-        icon  (obj/get manifest "icon")
-        vers  (d/nilv (obj/get manifest "version") 1)
-        scope (obj/get manifest "scope")
+  "Build a registry entry from a plugin manifest. Keep the original URL
+  reference, but derive the resource base from the resolved absolute URL."
+  ([plugin-url manifest]
+   (parse-manifest plugin-url plugin-url manifest))
+  ([plugin-url resolved-url ^js manifest]
+   (let [name  (obj/get manifest "name")
+         desc  (obj/get manifest "description")
+         code  (obj/get manifest "code")
+         icon  (obj/get manifest "icon")
+         vers  (d/nilv (obj/get manifest "version") 1)
+         scope (obj/get manifest "scope")
 
-        permissions (into #{} (obj/get manifest "permissions" []))
-        permissions
-        (cond-> permissions
-          ;; Global plugins must be explicitly allowed by the user
-          (= "global" scope)
-          (conj "allow:global")
+         permissions (into #{} (obj/get manifest "permissions" []))
+         permissions
+         (cond-> permissions
+           ;; Global plugins must be explicitly allowed by the user
+           (= "global" scope)
+           (conj "allow:global")
 
-          (contains? permissions "content:write")
-          (conj "content:read")
+           (contains? permissions "content:write")
+           (conj "content:read")
 
-          (contains? permissions "library:write")
-          (conj "library:read")
+           (contains? permissions "library:write")
+           (conj "library:read")
 
-          (contains? permissions "comment:write")
-          (conj "comment:read")
+           (contains? permissions "comment:write")
+           (conj "comment:read")
 
-          (contains? permissions "clipboard:write")
-          (conj "clipboard:read"))
+           (contains? permissions "clipboard:write")
+           (conj "clipboard:read"))
 
-        plugin-url
-        (u/uri plugin-url)
+         resolved-uri
+         (u/uri resolved-url)
 
-        origin
-        (if (= vers 1)
-          (-> plugin-url
-              (assoc :path "")
-              (str))
-          (-> plugin-url
-              (u/join ".")
-              (str)))
+         origin
+         (if (= vers 1)
+           (-> resolved-uri
+               (assoc :path "")
+               (str))
+           (-> resolved-uri
+               (u/join ".")
+               (str)))
 
-        prev-plugin
-        (->> (:data @registry)
-             (vals)
-             (d/seek (fn [plugin]
-                       (and (= name (:name plugin))
-                            (= origin (:host plugin))))))
+         prev-plugin
+         (->> (:data @registry)
+              (vals)
+              (d/seek (fn [plugin]
+                        (and (= name (:name plugin))
+                             (= origin (:host plugin))))))
 
-        plugin-id
-        (d/nilv (:plugin-id prev-plugin) (str (uuid/next)))
+         plugin-id
+         (d/nilv (:plugin-id prev-plugin) (str (uuid/next)))
 
-        manifest
-        (d/without-nils
-         {:plugin-id plugin-id
-          :url (str plugin-url)
-          :version vers
-          :scope scope
-          :name name
-          :description desc
-          :host origin
-          :code code
-          :icon icon
-          :permissions (into #{} (map str) permissions)})]
-    (cond
-      (not (sm/validate ctp/schema:registry-entry manifest))
-      (.error js/console (clj->js (sm/explain ctp/schema:registry-entry manifest)))
+         manifest
+         (d/without-nils
+          {:plugin-id plugin-id
+           :url (str plugin-url)
+           :version vers
+           :scope scope
+           :name name
+           :description desc
+           :host origin
+           :code code
+           :icon icon
+           :permissions (into #{} (map str) permissions)})]
+     (cond
+       (not (sm/validate ctp/schema:registry-entry manifest))
+       (.error js/console (clj->js (sm/explain ctp/schema:registry-entry manifest)))
 
-      (and (global-requested? manifest)
-           (not (global-allowed? manifest)))
-      (throw (ex-info "Global plugins are not allowed from this host"
-                      {:type ::global-not-allowed
-                       :host origin}))
+       (and (global-requested? manifest)
+            (not (global-allowed? manifest)))
+       (throw (ex-info "Global plugins are not allowed from this host"
+                       {:type ::global-not-allowed
+                        :host origin}))
 
-      :else
-      manifest)))
+       :else
+       manifest))))
 
 (defn subscribe-registry!
   "Subscribes f, called with no arguments on every registry change.

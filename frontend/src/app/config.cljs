@@ -77,16 +77,14 @@
 ;;
 ;; Set to true only by the devenv containers (PENPOT_DEVENV=true in
 ;; docker-compose.main.yml); production builds leave the default. When true,
-;; the frontend disables the admin-console by default; `enable-admin-console`
-;; in the user's `config.js` re-enables it (user flags parse after the
-;; injected default and the last flag wins).
+;; the frontend disables the admin-console and enables demo users by default.
+;; User flags in `config.js` parse after these defaults, so they can override them.
 (goog-define devenv-mode false)
 
 (defn- apply-devenv-defaults
-  "Prepends the devenv default `disable-admin-console` before the user flags.
-  User flags are parsed after it, so `enable-admin-console` wins."
+  "Prepends devenv defaults before user flags, so user flags can override them."
   [devenv? flags]
-  (if devenv? (concat [:disable-admin-console] flags) flags))
+  (if devenv? (concat [:disable-admin-console :enable-demo-users] flags) flags))
 
 (defn- parse-flags
   [global]

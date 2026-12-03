@@ -1,5 +1,7 @@
 # Auth Events and the Session Origin
 
+The frontend demo account flow calls `create-demo-profile` with `skip-onboarding` true, so the backend marks onboarding and release notes as viewed. Other RPC clients choose that option independently.
+
 `signin` is the frontend `identify` event emitted once per session from
 `logged-in` (`app.main.data.auth`). It carries the profile plus a closed
 vocabulary that says why the session started.
