@@ -8640,6 +8640,10 @@ msgid "workspace.options.text-path.detach"
 msgstr "Separar de la ruta"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.edit"
+msgstr "Editar ruta"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.flip"
 msgstr "Invertir lado"
 

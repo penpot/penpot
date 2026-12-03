@@ -20,6 +20,11 @@
   gap: var(--sp-xs);
 }
 
-.detach {
-  width: 100%;
+.actions {
+  display: flex;
+  gap: var(--sp-xs);
+}
+
+.action {
+  flex: 1;
 }

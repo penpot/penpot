@@ -15,6 +15,8 @@
    [app.common.types.text-path :as ctxp]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace.edition :as dwe]
+   [app.main.data.workspace.path :as dwdp]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
    [app.render-wasm.api :as wasm.api]
@@ -89,6 +91,16 @@
         (when (ctxp/has-text-path? (get objects id))
           (rx/of (dch/commit-changes
                   (generate-detach-changes (pcb/empty-changes it page-id) objects id))))))))
+
+(defn edit-text-path
+  "Open the curve of text `id` in the path editor."
+  [id]
+  (ptk/reify ::edit-text-path
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (ctxp/has-text-path? (get (dsh/lookup-page-objects state) id))
+        (rx/of (dwe/start-edition-mode id)
+               (dwdp/start-path-edit id))))))
 
 (defn update-text-path
   "Merge `attrs` (`:start-offset`, `:flip`) into the curve of `ids`."

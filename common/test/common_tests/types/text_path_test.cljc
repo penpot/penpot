@@ -110,3 +110,28 @@
         rotated (gsh/transform-shape shape (ctm/rotation-modifiers shape (gsh/shape->center shape) 90))]
     (t/is (close-rects? (path/calc-selrect arc-content)
                         (path/calc-selrect (ctxp/get-local-content rotated))))))
+
+(def ^:private line-content
+  [{:command :move-to :params {:x 0.0 :y 0.0}}
+   {:command :line-to :params {:x 40.0 :y 30.0}}])
+
+(t/deftest set-content-keeps-offset-and-flip
+  (let [shape (-> (text-on-arc)
+                  (assoc-in [:text-path :start-offset] 0.25)
+                  (assoc-in [:text-path :flip] true)
+                  (ctxp/set-content line-content))]
+    (t/is (= (path/content line-content) (get-in shape [:text-path :content])))
+    (t/is (= 0.25 (get-in shape [:text-path :start-offset])))
+    (t/is (true? (get-in shape [:text-path :flip])))
+    (t/is (mth/close? 40 (:width shape)))
+    (t/is (mth/close? 30 (:height shape)))
+    (t/is (valid-attrs? shape))))
+
+(t/deftest curve-shape-is-a-path-with-the-text-id
+  (let [text  (text-on-arc)
+        curve (ctxp/curve-shape text)]
+    (t/is (= :path (:type curve)))
+    (t/is (= (:id text) (:id curve)))
+    (t/is (= (get-in text [:text-path :content]) (:content curve)))
+    (t/is (empty? (:fills curve)))
+    (t/is (close-rects? (:selrect text) (:selrect curve)))))

@@ -13,6 +13,7 @@
    [app.common.render-wasm.svg-derived :as svg-derived]
    [app.common.types.path :as path]
    [app.common.types.path.helpers :as path.helpers]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.edition :as dwe]
    [app.main.data.workspace.path.changes :as changes]
@@ -913,11 +914,13 @@
     (update [_ state]
       (let [objects   (dsh/lookup-page-objects state)
             shape     (get objects id)
-            shape     (-> shape
-                          (path/convert-to-path objects)
-                          (update :content path/close-subpaths)
-                          (path/update-geometry))
-            shape     (assoc shape :fills (resolve-edit-fills shape objects))]
+            shape     (if (ctxp/has-text-path? shape)
+                        (ctxp/curve-shape shape)
+                        (let [shape (-> shape
+                                        (path/convert-to-path objects)
+                                        (update :content path/close-subpaths)
+                                        (path/update-geometry))]
+                          (assoc shape :fills (resolve-edit-fills shape objects))))]
 
         (-> state
             (assoc-in [:workspace-drawing :object] shape)

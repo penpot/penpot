@@ -43,6 +43,28 @@
                            :start-offset 0
                            :flip false}))))
 
+(defn set-content
+  "Replace the curve of `text-shape`, keeping its offset and side. The
+  text box becomes the new curve's bounding box."
+  [text-shape content]
+  (let [content (path/content content)]
+    (-> text-shape
+        (merge (box-attrs content))
+        (assoc-in [:text-path :content] content))))
+
+(defn curve-shape
+  "A path shape with the curve of `text-shape` and its id, for the path
+  editor to work on."
+  [text-shape]
+  (let [content (path/content (dm/get-in text-shape [:text-path :content]))]
+    (-> (select-keys text-shape [:id :name :parent-id :frame-id])
+        (assoc :type :path
+               :content content
+               :fills []
+               :strokes [])
+        (merge (box-attrs content))
+        (path/update-geometry))))
+
 (defn detach
   "Return `text-shape` as flat text in a fixed box at the curve's
   bounding box."

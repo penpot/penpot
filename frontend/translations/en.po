@@ -8557,6 +8557,10 @@ msgid "workspace.options.text-path.detach"
 msgstr "Detach from path"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
+msgid "workspace.options.text-path.edit"
+msgstr "Edit path"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text_path.cljs
 msgid "workspace.options.text-path.flip"
 msgstr "Flip side"
 

@@ -7,12 +7,17 @@
 (ns frontend-tests.data.workspace-text-path-test
   (:require
    [app.common.files.changes-builder :as pcb]
+   [app.common.geom.point :as gpt]
+   [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.shapes :as cths]
    [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.text-path :as ctxp]
    [app.common.uuid :as uuid]
    [app.main.data.workspace.text-path :as dwtp]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.state :as ths]
+   [frontend-tests.logic.path-test-helpers :as pth]))
 
 (def ^:private arc
   [{:command :move-to :params {:x 10.0 :y 100.0}}
@@ -73,3 +78,55 @@
     (t/is (= (path/content arc) (get-in added [:obj :content])))
     (t/is (= 1 (:index added)))
     (t/is (= (:id text) (:id updated)))))
+
+(defn- text-on-path-file
+  []
+  (let [attrs (-> (text) (ctxp/attach arc) (dissoc :id :parent-id :frame-id))]
+    (cths/add-sample-shape (cthf/sample-file :file1) :text1 attrs)))
+
+(t/deftest edit-curve-opens-a-path-copy-of-the-curve
+  (t/async
+    done
+    (let [file  (text-on-path-file)
+          text  (cths/get-shape file :text1)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done (pth/start-path-edition-events (:id text))
+       (fn [state]
+         (let [copy (get-in state [:workspace-drawing :object])]
+           (t/is (= :path (:type copy)))
+           (t/is (= (:id text) (:id copy)))
+           (t/is (= (get-in text [:text-path :content]) (:content copy)))
+           (t/is (empty? (:fills copy)))))))))
+
+(t/deftest edited-curve-is-saved-in-the-text
+  (t/async
+    done
+    (let [file  (text-on-path-file)
+          text  (cths/get-shape file :text1)
+          delta (gpt/point 10 5)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done (into (pth/start-path-edition-events (:id text))
+                        [(pth/move-drawing-content delta) :interrupt])
+       (fn [state]
+         (let [text' (cths/get-shape (ths/get-file-from-state state) :text1)]
+           (t/is (= :text (:type text')))
+           (t/is (= (path/move-content (get-in text [:text-path :content]) delta)
+                    (get-in text' [:text-path :content])))
+           (t/is (= (+ (:x text) 10) (:x text')))
+           (t/is (= (+ (:y text) 5) (:y text')))
+           (t/is (= (dissoc (:text-path text) :content)
+                    (dissoc (:text-path text') :content)))
+           (t/is (nil? (get-in state [:workspace-drawing :object])))))))))
+
+(t/deftest unchanged-curve-leaves-the-text-alone
+  (t/async
+    done
+    (let [file  (text-on-path-file)
+          text  (cths/get-shape file :text1)
+          store (ths/setup-store file)]
+      (ths/run-store
+       store done (conj (pth/start-path-edition-events (:id text)) :interrupt)
+       (fn [state]
+         (t/is (= text (cths/get-shape (ths/get-file-from-state state) :text1))))))))

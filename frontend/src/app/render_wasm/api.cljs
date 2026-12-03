@@ -1081,6 +1081,15 @@
    (some-> (:text-path shape)
            (assoc :content (ctxp/get-local-content shape)))))
 
+(defn preview-text-path
+  "Lay text `shape` on the curve `content` without committing it, while
+  the curve is being edited."
+  [shape content]
+  (wselect/use-shape (:id shape))
+  (set-shape-text-path (assoc-in shape [:text-path :content] content))
+  (f/update-text-layout (:id shape))
+  (request-render "text-path-preview"))
+
 (defn set-shape-svg-raw-content
   [content]
   (props/set-shape-svg-raw-content content))

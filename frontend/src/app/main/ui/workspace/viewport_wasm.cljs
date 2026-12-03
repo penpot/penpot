@@ -14,8 +14,10 @@
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.color :as clr]
    [app.common.types.component :as ctk]
+   [app.common.types.path :as path]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
    [app.main.data.workspace :as dw]
@@ -313,6 +315,10 @@
 
         edit-path-state   edit-state
         path-editing?     editing?
+        edited-text-path  (when path-editing?
+                            (let [shape (get base-objects edition)]
+                              (when (ctxp/has-text-path? shape) shape)))
+        content-modifiers (:content-modifiers edit-state)
         path-drawing?     drawing?
         path-bar-state    bar-state
         path-bar-shape    bar-shape
@@ -664,8 +670,10 @@
     (hooks/setup-shortcuts path-editing? path-drawing? text-editing? grid-editing?)
     (hooks/setup-active-frames base-objects hover-ids selected active-frames zoom transform vbox)
 
-    (with-wasm-effect [path-editing? edition @initialized?]
-      (when (and path-editing? edition @initialized?)
+    ;; A text on path stays visible while its curve is edited: the
+    ;; text follows the curve live instead of being hidden.
+    (with-wasm-effect [path-editing? edition @initialized? (some? edited-text-path)]
+      (when (and path-editing? edition @initialized? (nil? edited-text-path))
         (wselect/use-shape edition)
         (wasm.api/set-shape-hidden true)
         (wasm.api/request-render "start-path-edition")
@@ -674,6 +682,14 @@
             (wselect/use-shape edition)
             (wasm.api/set-shape-hidden false)
             (wasm.api/request-render "stop-path-edition")))))
+
+    (with-wasm-effect [edited-text-path drawing-obj content-modifiers @initialized?]
+      (when (and (some? edited-text-path) @initialized?)
+        (let [content (cond-> (:content drawing-obj)
+                        (some? content-modifiers)
+                        (path/apply-content-modifiers content-modifiers))]
+          (when (seq content)
+            (wasm.api/preview-text-path edited-text-path content)))))
 
     [:div {:class (dm/str @cursor " " (stl/css :viewport)) :style #js {"--zoom" zoom} :data-testid "viewport"}
 
