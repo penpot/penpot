@@ -39,9 +39,11 @@
 
 (defn- register-phase-case
   [options run]
+  (decl/unregister-case! :rects/lifecycle)
   (let [params (:params (decl/registered-case :rects/load))]
     (decl/defcase :rects/lifecycle
-      (-> (merge {:params params
+      (-> (merge {:description "Exercises renderer context lifecycle."
+                  :params params
                   :view {:scale 1 :x 0 :y 0}
                   :context :fresh}
                  options)
@@ -123,6 +125,7 @@
   (let [id :rects/wrong-scene
         descriptor (load-case)]
     (decl/register-case! {:id id :scene :other :ns "lifecycle-test"
+                          :description "Declares a case for the wrong scene."
                           :run! (fn [_] nil)})
     (try
       (let [request (transit/encode-str {:case (assoc descriptor :id id)})

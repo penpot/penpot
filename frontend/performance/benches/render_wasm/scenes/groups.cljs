@@ -45,7 +45,8 @@
   (let [{:keys [x y]} (get-in scene [:objects id :selrect])]
     (gpt/point x y)))
 
-(decl/defcase :groups/drag-child case-opts
+(decl/defcase :groups/drag-child
+  (assoc case-opts :description "Drags one tile out of the grid with pixel snapping.")
   [rtx]
   (let [tile (snapshot/ref-id (:scene rtx) :tile)]
     (-> rtx
@@ -55,7 +56,8 @@
           mod/commit)
         render/to-full)))
 
-(decl/defcase :groups/resize-inner case-opts
+(decl/defcase :groups/resize-inner
+  (assoc case-opts :description "Widens the inner group.")
   [rtx]
   (let [scene (:scene rtx)
         inner (snapshot/ref-id scene :inner)]
@@ -66,7 +68,10 @@
         render/to-full)))
 
 (decl/defcase :groups/drag-resize-pan-zoom
-  (assoc case-opts :context :reuse :reset scene/reset)
+  (assoc case-opts
+         :description "Drags a tile, resizes the inner group, then pans and zooms."
+         :context :reuse
+         :reset scene/reset)
   [rtx]
   (let [tile  (snapshot/ref-id (:scene rtx) :tile)
         inner (snapshot/ref-id (:scene rtx) :inner)]
