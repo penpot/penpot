@@ -845,6 +845,71 @@ impl TextContent {
         Some(rect)
     }
 
+    /// Bounds of the bent lines: each laid-out line box goes through the warp.
+    fn warped_rect_from_paragraphs(
+        &self,
+        selrect: &Rect,
+        valign: VerticalAlign,
+        warp: &TextWarp,
+    ) -> Option<Rect> {
+        let paragraphs: Vec<_> = self
+            .layout
+            .paragraphs
+            .iter()
+            .filter_map(|group| group.first())
+            .collect();
+        let total_height: f32 = paragraphs.iter().map(|p| p.height()).sum();
+        let top = selrect.y() + vertical_align_offset(selrect.height(), total_height, valign);
+        let first = paragraphs.first()?;
+        let first_baseline = first
+            .get_line_metrics()
+            .first()
+            .map(|line| line.baseline as f32)
+            .unwrap_or_else(|| first.alphabetic_baseline());
+        let anchor = Point::new(selrect.x(), top + first_baseline);
+
+        let mut result: Option<Rect> = None;
+        let mut y_accum = top;
+        for paragraph in paragraphs {
+            for line in &paragraph.get_line_metrics() {
+                let baseline = y_accum + line.baseline as f32;
+                let line_rect = Rect::from_ltrb(
+                    selrect.x() + line.left as f32,
+                    baseline - line.ascent as f32,
+                    selrect.x() + (line.left + line.width) as f32,
+                    baseline + line.descent as f32,
+                );
+                let bent = warp.bend_rect(line_rect, anchor);
+                match result.as_mut() {
+                    Some(rect) => rect.join(bent),
+                    None => result = Some(bent),
+                }
+            }
+            y_accum += paragraph.height();
+        }
+        result
+    }
+
+    fn warped_rect(
+        &self,
+        shape: &Shape,
+        selrect: &Rect,
+        valign: VerticalAlign,
+        warp: &TextWarp,
+    ) -> Rect {
+        let layout_matches_container = self
+            .layout_width
+            .is_some_and(|w| w.ceil() == self.get_width(selrect.width()).ceil());
+        if !self.layout.paragraphs.is_empty() && layout_matches_container {
+            self.warped_rect_from_paragraphs(selrect, valign, warp)
+        } else {
+            let mut text_content = self.clone();
+            text_content.update_layout(shape.selrect);
+            text_content.warped_rect_from_paragraphs(selrect, valign, warp)
+        }
+        .unwrap_or(*selrect)
+    }
+
     /// Union of the list bullets, which hang outside the text box.
     fn list_markers_rect(&self, selrect: &Rect, valign: VerticalAlign) -> Option<Rect> {
         let paragraphs = &self.layout.paragraphs;
@@ -927,7 +992,10 @@ impl TextContent {
         let sy = selrect.y();
 
         // Try the cache first: if dimensions and valign match, just apply position offset.
-        let text_rect = if let Some(cached) = self.layout.cached_extrect.get() {
+        // Warped bounds depend on the curve too, so they skip the cache.
+        let text_rect = if let Some(warp) = &self.warp {
+            self.warped_rect(shape, &selrect, valign, warp)
+        } else if let Some(cached) = self.layout.cached_extrect.get() {
             if (cached.selrect_width - sw).abs() < 0.1
                 && (cached.selrect_height - sh).abs() < 0.1
                 && cached.valign == valign as u8
@@ -2401,6 +2469,9 @@ pub fn calculate_text_layout_data(
     }
 
     // Calculate position data from paragraph_layouts
+    let warp_frame = text_content
+        .warp()
+        .zip(crate::render::text_warp::warp_anchor(&paragraph_layouts));
     if !skip_position_data {
         for (paragraph_index, para_layout) in paragraph_layouts.iter().enumerate() {
             let current_y = para_layout.y;
@@ -2440,6 +2511,9 @@ pub fn calculate_text_layout_data(
                             - start;
 
                         rect.offset((x, current_y));
+                        if let Some((warp, anchor)) = warp_frame {
+                            rect = warp.bend_rect(rect, anchor);
+                        }
                         position_data.push(PositionData {
                             paragraph: paragraph_index as u32,
                             span: span_index as u32,

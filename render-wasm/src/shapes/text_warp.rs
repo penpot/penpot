@@ -98,6 +98,13 @@ impl TextWarp {
         path
     }
 
+    /// Bounds of the flat `rect` once bent. `anchor` is the flat point the
+    /// warp origin stands for.
+    pub fn bend_rect(&self, rect: skia::Rect, anchor: Point) -> skia::Rect {
+        let flat = skia::Path::rect(rect.with_offset((-anchor.x, -anchor.y)), None);
+        *self.warp_path(&flat).bounds()
+    }
+
     fn add_sampled(
         &self,
         builder: &mut skia::PathBuilder,

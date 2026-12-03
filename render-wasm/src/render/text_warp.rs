@@ -281,4 +281,47 @@ mod tests {
             skia::IRect::from_ltrb(0, 80, SIZE, SIZE)
         ));
     }
+
+    fn text_shape_on(curve: Path) -> Shape {
+        let selrect = Rect::from_xywh(20.0, 20.0, 200.0, 40.0);
+        let mut content = TextContent::new(selrect, GrowType::Fixed);
+        content.add_paragraph(black_text("hello world"));
+        content.set_warp(Some(TextWarp::new_path(curve, 0.0, false)));
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_shape_type(Type::Text(content));
+        shape.set_selrect(20.0, 20.0, 220.0, 60.0);
+        shape
+    }
+
+    #[test]
+    fn bounds_of_text_on_a_vertical_line_follow_the_line() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = text_shape_on(vertical_line());
+        let bounds = shape
+            .get_text_content()
+            .calculate_bounds(&shape, false)
+            .to_rect();
+
+        assert!(bounds.height() > 80.0, "{bounds:?}");
+        assert!(
+            bounds.left() > 120.0 && bounds.right() < 180.0,
+            "{bounds:?}"
+        );
+    }
+
+    #[test]
+    fn position_data_of_text_on_a_vertical_line_is_on_the_line() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = text_shape_on(vertical_line());
+        let position_data =
+            crate::shapes::calculate_position_data(&shape, shape.get_text_content(), false);
+
+        assert!(!position_data.is_empty());
+        for data in &position_data {
+            assert!(data.x > 120.0 && data.x + data.width < 180.0, "{data:?}");
+            assert!(data.height > data.width, "{data:?}");
+        }
+    }
 }
