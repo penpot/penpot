@@ -1443,6 +1443,7 @@
   `app.rpc.permissions/make-deletion-predicate-fn`)."
 
   {::doc/added "2.13"
+   ::doc/changes [["3.0" "Add optional :project-ids param"]]
    ::sm/params schema:permanently-delete-team-files}
 
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id] :as params}]

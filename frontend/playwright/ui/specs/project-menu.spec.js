@@ -20,7 +20,7 @@ function projectRow(page, name) {
   return page.getByRole("article").filter({ hasText: name });
 }
 
-test('User can open a project\'s options menu from the "..." button', async ({
+test("User can open a project's options menu from the \"...\" button", async ({
   page,
 }) => {
   const dashboardPage = new DashboardPage(page);

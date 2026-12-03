@@ -102,6 +102,7 @@
 
      (when (some? info)
        [:span {:id info-id
+               :aria-hidden true
                :class (stl/css-case :option-info-text true
                                     :option-info-text-visible focused)}
         info])

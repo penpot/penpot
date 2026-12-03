@@ -245,6 +245,6 @@
                           ::rpc/profile-id (:id profile)
                           :id (:id team)})]
     (t/is (not (th/success? out)))
-    (t/is (= :insufficient-permissions (th/ex-code (:error out))))
+    (t/is (= :only-owner-can-delete-team (th/ex-code (:error out))))
     (t/is (nil? (:deleted-at (th/db-get :team {:id (:id team)}
                                         {::db/remove-deleted false}))))))

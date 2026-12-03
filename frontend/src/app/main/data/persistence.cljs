@@ -1503,11 +1503,13 @@
               (rx/filter #(or (ptk/type? ::update-status %)
                               (ptk/type? ::persistence-failed %)
                               (ptk/type? ::resume-persistence %)
-                              (ptk/type? ::discard-commit %)
-                              (team-permissions-change? %)))
-              (rx/map #(if (team-permissions-change? %)
-                         (on-open-file-team-change % (plk/sync-failure-lock))
-                         (plk/sync-failure-lock)))
+                              (ptk/type? ::discard-commit %)))
+              (rx/map (fn [_] (plk/sync-failure-lock)))
+              (rx/take-until stoper-s))
+
+         (->> stream
+              (rx/filter team-permissions-change?)
+              (rx/map #(on-open-file-team-change % (plk/sync-failure-lock)))
               (rx/take-until stoper-s))
 
          (->> local-commits-s

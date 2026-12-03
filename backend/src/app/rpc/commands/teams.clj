@@ -1063,7 +1063,7 @@
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
   (when (types.team/read-only-owner? (get-permissions conn profile-id id))
     (ex/raise :type :validation
-              :code :insufficient-permissions))
+              :code :only-owner-can-delete-team))
   (let [result (delete-team cfg {:team-id id :profile-id profile-id})
         team   (rph/unwrap result)]
     ;; The client keeps receiving nil; the audit event carries the deleted row.

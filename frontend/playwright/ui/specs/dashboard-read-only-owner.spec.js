@@ -102,6 +102,13 @@ test("A read-only owner can delete a trashed project forever but not restore it"
 
   await expect(page.getByText("Restore All")).toHaveCount(0);
 
+  await page
+    .getByRole("button", { name: /Deleted Design File 1/ })
+    .click({ button: "right" });
+  await expect(page.getByTestId("delete-file")).toBeVisible();
+  await expect(page.getByTestId("restore-file")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
   const row = page.getByRole("article").filter({ hasText: "Old Project" });
   await row.getByTestId("project-options").click();
 

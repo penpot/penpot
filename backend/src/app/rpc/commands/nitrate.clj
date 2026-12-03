@@ -346,7 +346,14 @@
   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
         {:keys [deletable-team-ids
                 keep-default-team?
-                detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)]
+                detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)
+
+        ;; A Viewer keeps a read-only Personal Projects; leaving gives it
+        ;; back to them, but only once Nitrate accepts the removal.
+        restore-default-team?
+        (and (some? default-team-id)
+             keep-default-team?
+             (ctt/read-only-owner? (teams/get-permissions conn profile-id default-team-id)))]
 
     ;; assert that the received teams are valid, checking the different constraints
     (when-not skip-validation
@@ -376,19 +383,17 @@
       (nitrate/call cfg :remove-team-from-organization {:team-id team-id
                                                         :organization-id id}))
 
-    ;; Api call to nitrate. A rejection raises, so the whole leave rolls
-    ;; back and the member keeps the role Nitrate still gives them.
+    ;; Api call to nitrate. When there is editing to give back, a rejection
+    ;; raises and the whole leave rolls back, so the member stays a Viewer
+    ;; on both sides.
     (nitrate/call cfg :remove-profile-from-organization
                   {:profile-id profile-id
                    :organization-id id
                    :user-who-delete-member user-who-delete-member
                    :deleted-by-role deleted-by-role
-                   :throw-on-error? true})
+                   :throw-on-error? restore-default-team?})
 
-    ;; Out of the organization the member is no longer a Viewer there, so
-    ;; a kept Personal Projects is fully theirs again. Only once Nitrate
-    ;; has confirmed it; repeating it does nothing.
-    (when (and default-team-id keep-default-team?)
+    (when restore-default-team?
       (teams/restore-read-only-owners conn [default-team-id]))
 
     nil))

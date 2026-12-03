@@ -2727,6 +2727,7 @@
         file    (th/create-file* 1 {:profile-id (:id prof) :project-id (:id project)})
         foreign (th/create-project* 2 {:profile-id (:id other)
                                        :team-id (:default-team-id other)})
+        live    (th/create-project* 3 {:profile-id (:id prof) :team-id team-id})
         now     (ct/inst "2025-10-31T00:00:00Z")
         trashed (ct/inst "2025-11-07T00:00:00Z")]
     (th/db-update! :project {:deleted-at trashed} {:id (:id project)})
@@ -2737,12 +2738,13 @@
                               ::rpc/profile-id (:id prof)
                               :team-id team-id
                               :ids #{(:id file)}
-                              :project-ids #{(:id project) (:id foreign)}})]
+                              :project-ids #{(:id project) (:id foreign) (:id live)}})]
         (t/is (nil? (:error out)))
         (th/consume-sse (:result out))))
     (t/is (= now (:deleted-at (th/db-exec-one! ["select deleted_at from project where id = ?" (:id project)]))))
     (t/is (= now (:deleted-at (th/db-exec-one! ["select deleted_at from file where id = ?" (:id file)]))))
-    (t/is (= trashed (:deleted-at (th/db-exec-one! ["select deleted_at from project where id = ?" (:id foreign)]))))))
+    (t/is (= trashed (:deleted-at (th/db-exec-one! ["select deleted_at from project where id = ?" (:id foreign)]))))
+    (t/is (nil? (:deleted-at (th/db-exec-one! ["select deleted_at from project where id = ?" (:id live)]))))))
 
 (t/deftest restore-deleted-files
   (let [prof    (th/create-profile* 1 {:is-active true})
