@@ -60,18 +60,19 @@ on:
         required: false
         default: true
     outputs:
-      image:
+      build_key:
         description: >-
-          Exact reference of the admin-console image, so the caller can
-          deploy that one rather than a branch tag
-        value: ${{ jobs.build-nitrate-docker.outputs.image }}
+          Tag the admin-console image was published under, so the caller can
+          deploy that one rather than a branch tag. The registry is left out:
+          whoever deploys already knows it, and for a non-preview build it
+          comes from a secret, which would have this output redacted on the
+          runner and never sent.
+        value: ${{ jobs.build-nitrate-docker.outputs.build_key }}
     secrets:
       ORG_WORKFLOW_TOKEN:
         description: 'Token with Actions write access on the admin-console repo'
         required: true
       DOCKER_REGISTRY:
-        required: false
-      PREVIEW_REGISTRY_URL:
         required: false
 
 permissions: {}
@@ -80,7 +81,7 @@ jobs:
   build-nitrate-docker:
     runs-on: ubuntu-latest
     outputs:
-      image: ${{ steps.image.outputs.image }}
+      build_key: ${{ steps.image.outputs.build_key }}
     env:
       GH_TOKEN: ${{ secrets.ORG_WORKFLOW_TOKEN }}
       REPO: penpot/penpot-nitrate
@@ -144,13 +145,13 @@ jobs:
         id: image
         env:
           RUN_ID: ${{ steps.dispatch.outputs.run_id }}
-          REGISTRY: ${{ inputs.preview && secrets.PREVIEW_REGISTRY_URL || secrets.DOCKER_REGISTRY }}
+          REGISTRY: ${{ inputs.preview && vars.PREVIEW_REGISTRY || secrets.DOCKER_REGISTRY }}
         run: |
           gh run download "$RUN_ID" --repo "$REPO" \
             --name admin-console-build-key --dir ./build-key
           BUILD_KEY=$(cat ./build-key/build-key.txt)
-          echo "image=${REGISTRY}/admin-console:${BUILD_KEY}" >> "$GITHUB_OUTPUT"
-          echo "::notice title=admin-console build key::${BUILD_KEY}"
+          echo "build_key=${BUILD_KEY}" >> "$GITHUB_OUTPUT"
+          echo "::notice title=admin-console image::${REGISTRY}/admin-console:${BUILD_KEY}"
 
       - name: Report result
         if: always() && steps.dispatch.outputs.run_id != ''
