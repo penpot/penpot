@@ -1147,13 +1147,33 @@ impl RenderState {
         }
     }
 
-    /// Drop tile indexes and atlas textures while keeping the WebGL context.
+    /// Drop every page-scoped render cache while keeping the WebGL context.
     /// Used on page switches that reuse the canvas instead of `_clean_up`.
+    ///
+    /// Must clear more than `invalidate_tile_cache`: that helper keeps the
+    /// cache canvas (and DocAtlas pixels) on purpose so zoom can show a
+    /// scaled preview of the *same* page. After a page switch those surfaces
+    /// still hold the previous page, so a later zoom would flash old tiles.
     pub fn reset_page_caches(&mut self) {
         self.tiles.clear();
         self.pending_tiles = PendingTiles::new();
-        self.surfaces.clear_tile_atlas();
-        self.surfaces.invalidate_tile_cache();
+        self.surfaces.reset_page_caches(self.background_color);
+        self.backbuffer_crop_cache.clear();
+        self.moving_extrects.clear();
+        self.drop_shadow_filter_cache.clear();
+        self.viewport_presented = false;
+        self.cache_cleared_this_render = false;
+        self.preserve_target_during_render = false;
+        self.interactive_target_seeded = false;
+        self.tile_atlas_flushed = false;
+        self.drop_shadows_ops_warmed = false;
+        self.current_tile = None;
+        self.current_tile_had_shapes = false;
+        self.pending_nodes.clear();
+        self.nested_fills.clear();
+        self.nested_blurs.clear();
+        self.group_reach.clear();
+        self.ignore_nested_blurs = false;
     }
 
     /// NOTE:

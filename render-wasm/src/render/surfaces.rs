@@ -1545,6 +1545,21 @@ impl Surfaces {
         self.atlas.tile_doc_rects.clear();
     }
 
+    /// Hard wipe of every surface used as a page preview or tile store.
+    /// Unlike `invalidate_tile_cache`, this also clears the cache canvas and
+    /// DocAtlas pixels so a later zoom cannot flash the previous page.
+    pub fn reset_page_caches(&mut self, background: skia::Color) {
+        self.tiles.hard_clear();
+        self.atlas.clear();
+        self.atlas.set_doc_bounds(None);
+        self.clear_cache(background);
+        self.clear_tile_atlas();
+        self.clear_backbuffer(background);
+        self.clear_target(background);
+        // Intermediate tile-sized surfaces (fills/shadows/current) and UI/debug.
+        self.reset(background);
+    }
+
     pub fn gc(&mut self) {
         self.tiles.gc();
     }
@@ -1989,5 +2004,56 @@ impl TileTextureCache {
         for k in self.grid.keys() {
             self.removed.insert(*k);
         }
+    }
+
+    /// Drop every tile-texture booking immediately (not a soft `removed` mark).
+    /// Used on page switches so zoom cannot resurrect previous-page slots.
+    pub fn hard_clear(&mut self) {
+        self.grid.clear();
+        self.removed.clear();
+        self.transforms.clear();
+        self.textures.clear();
+        for used in self.provider.in_use.iter_mut() {
+            *used = false;
+        }
+        self.provider.index = 0;
+    }
+
+    #[cfg(test)]
+    pub fn grid_len_for_test(&self) -> usize {
+        self.grid.len()
+    }
+
+    #[cfg(test)]
+    pub fn removed_len_for_test(&self) -> usize {
+        self.removed.len()
+    }
+
+    #[cfg(test)]
+    pub fn provider_in_use_count_for_test(&self) -> usize {
+        self.provider.in_use.iter().filter(|&&u| u).count()
+    }
+}
+
+#[cfg(test)]
+mod tile_texture_cache_tests {
+    use super::*;
+
+    #[test]
+    fn hard_clear_empties_grid_and_provider_slots() {
+        let mut cache = TileTextureCache::new(512, 512);
+        let tile = Tile::from(0, 0);
+        let key = TileCacheKey::new(tile, 1.0);
+        let tile_ref = cache.provider.allocate().expect("allocate atlas slot");
+        cache.grid.insert(key, tile_ref);
+        cache
+            .removed
+            .insert(TileCacheKey::new(Tile::from(1, 1), 1.0));
+
+        cache.hard_clear();
+
+        assert_eq!(cache.grid_len_for_test(), 0);
+        assert_eq!(cache.removed_len_for_test(), 0);
+        assert_eq!(cache.provider_in_use_count_for_test(), 0);
     }
 }
