@@ -1,9 +1,20 @@
 # WASM renderer benchmarks
 
-The renderer benchmark suite measures the Penpot WebAssembly (WASM) renderer in
-Chromium and Firefox. Scenes describe shapes; cases describe the work to perform on them.
-The suite records setup, rendering, pan and zoom durations and compares runs
-with different renderer builds. [How to run](#how-to-run) gives the commands.
+The renderer benchmark suite measures the Penpot WASM renderer in Chromium and
+Firefox.
+
+It uses synthetic **scenes** describing Penpot shapes of all kinds. A series
+of **cases** for each scene describe work (camera movements, dragging, resizing,
+...) to perform on them.
+
+The suite records a number of metrics and can compare runs with different
+renderer builds. [How to run](#how-to-run) gives the commands.
+
+**See the [Case construction tutorial](CASE_AUTHORING.md) for a step-by-step
+guide to authoring a scene and its cases.**
+
+See below for more exhaustive documentation pertaining to the design and
+implementation of the whole suite.
 
 
 ## Contents
@@ -67,8 +78,8 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
   from the descriptor; the browser resolves them by case id.
 - **Catalogue**: the compiled list of case descriptors and scene declarations
   for one build. Node reads the catalogue to select cases. The browser executor
-  contains the same declarations and looks up the case body by case id. The
-  current catalogue declares 14 cases.
+  contains the same declarations and looks up the case body by case id.
+  `render-bench list` shows the registered scenes and cases.
 - **Fingerprint**: SHA-256 digest of the validated starting snapshot. A
   comparison checks it to establish equal starting scene content.
 
@@ -212,12 +223,12 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
 
 ## Architecture
 
-The suite has three components: runner, browser, and reports. They are all driven via the same CLI.
+The suite has three components: **runner**, **browser**, and **reports**.
+They are all driven via the same CLI.
 
 ### Node runner
 
-The Node runner owns everything outside the page and
-controls the experiment.
+The runner owns everything outside the page and controls the experiment.
 
 - it prepares or loads a build;
 - it reads the compiled catalogue and selects cases;
@@ -275,7 +286,7 @@ sequenceDiagram
     N->>N: persist the run record
 ```
 
-The Node runner saves the initial plan before it starts a browser, and updates
+The runner saves the initial plan before it starts a browser, and updates
 the run record after each preparation and attempt, and at termination. Reports
 use these saved records.
 
@@ -288,14 +299,15 @@ A build has three matching outputs:
 - the browser executor and its page.
 
 Build preparation compiles the renderer in release mode with Cargo, then compiles
-the catalogue and browser executor with the same build id. The runner checks
-the id before case collection and when a page starts, and rejects a mismatch.
+the catalogue and browser executor with the same build id. The runner then checks
+the id before case collection and when a page starts, rejecting mismatches
 
-An ordinary measurement build uses the renderer's default Cargo feature set. A
-feature experiment may enable selected functional features. Both kinds of
-measurement build should exclude diagnostic features such as `stats`, `profile`,
-`profile-macros`, and `profile-raf`. The build checks that we are in release
-mode, the optimization level, and disabled profiling marks.
+An ordinary measurement build uses the renderer's default Cargo feature set, but
+a feature experiment may enable selected functional features. Note that one
+should always exclude diagnostic features such as `stats`, `profile`,
+`profile-macros`, and `profile-raf` from benchmarking builds. By default, we
+check that we are in release mode, the optimization level, and disabled
+profiling marks.
 
 The build record captures a fixed list of environment values supplied to Cargo,
 including compiler, target, and Emscripten settings. These values provide
@@ -319,15 +331,15 @@ ClojureScript compilation.
 ### Browser host
 
 The runner serves the selected build directory from `127.0.0.1` on an allocated
-port.
-
-Playwright launches and closes headless Chromium and Firefox. Chromium uses
+port, then launches headless Chromium or Firefox with Playwright. Chromium uses
 the full bundled browser and excludes Playwright's extra launch flags for
-features, scheduling, and other browser defaults. Review the flag filter
-when changing the Playwright version. The runner requires local headless
-execution, so unset `SELENIUM_REMOTE_URL` and keep `PWDEBUG` off. Cases run serially. A fresh case gets
-a new page and context for each preparation. A warm case keeps one page and
-context for all of its attempts.
+features, scheduling, and other browser defaults. Review the flag filter when
+changing the Playwright version. The runner requires local headless execution,
+so unset `SELENIUM_REMOTE_URL` and keep `PWDEBUG` off.
+
+Cases run serially within this browser and can be either "fresh", each one
+getting a new page and context for every preparation, or "warm", where each
+keeps one page and context for all of its attempts.
 
 Before cases run, `--startup-timeout-ms` bounds Git provenance, server startup,
 and the initial browser launch. Each case then gets one absolute `--timeout-ms`
@@ -402,7 +414,8 @@ derives the scene from that keyword namespace and attaches the case body.
 
 ```clojure
 (defcase :rects/pan
-  {:params default-params
+  {:description "Pans horizontally across the prepared rectangles."
+   :params default-params
    :view {:scale 1 :x 0 :y 0}
    :context :reuse
    :reset (fn [rtx]
@@ -413,6 +426,7 @@ derives the scene from that keyword namespace and attaches the case body.
 
 The case declares:
 
+- `:description`: a nonblank description for `render-bench list`.
 - `:params`: scene parameters. Collection validates them against the scene's
   closed schema.
 - `:view`: the starting camera, with an optional viewport override. The default
@@ -485,8 +499,8 @@ shape.
 | `plus`  | 1000 plus signs made from two open line subpaths                        | load, pan, zoom                        |
 | `masks` | 24 masked groups, each with a circle mask and 8 striped rectangles      | load, pan, zoom                        |
 
-The current catalogue has 14 cases: load, pan, and zoom for each scene, plus
-`rects/blocking-full` and `rects/mixed-pans`. Every load case is cold, with
+The examples above have load, pan, and zoom cases. The rectangle scene also
+defines `rects/blocking-full` and `rects/mixed-pans`. Every load case is cold, with
 `:context :fresh` and `:preparation {:render :none}`, and its body calls
 `render/to-full*`. The pan and zoom cases for each scene reuse one prepared context
 and keep their declared offsets, steps, factor, and settling time; their reset
@@ -966,10 +980,11 @@ strings, and a software rendering warning.
 
 Benchmarks run inside the Linux development container. Start it with
 `./manage.sh run-devenv --gpu` to enable hardware access. This sets
-`PENPOT_GPU=1`. Chromium uses ANGLE Vulkan and `pnpm run render-bench` starts
-Xvfb to supply its display in the container. Headless Firefox uses EGL for
-WebGL2 and inherits the GPU driver settings of the process. Firefox results
-describe Playwright's bundled Firefox with its browser patches.
+`PENPOT_GPU=1`. Chromium uses ANGLE Vulkan, and the `render-bench` wrapper
+starts Xvfb for `run` and `ab` to supply its display in the container. Headless
+Firefox uses EGL for WebGL2 and inherits the GPU driver settings of the
+process. Firefox results describe Playwright's bundled Firefox with its browser
+patches.
 
 `--require-gpu` makes `run` and `ab` require hardware WebGL2. The command first
 checks for `PENPOT_GPU=1`, before builds, catalogue checks, or output allocation.
@@ -1309,17 +1324,27 @@ a causal effect requires experimental control and repeated measurements.
 
 ## How to run
 
-Run these commands from `frontend/` inside the development container with
-dependencies and the selected Playwright browsers installed. Chromium is the
-default. Install Firefox with `pnpm exec playwright install firefox` if setup
-did not provision it. Keep renderer watchers stopped until preparation finishes.
-
-List the commands, or show one command's options and defaults:
+From `frontend/` inside the development container with dependencies installed,
+build the runner and its command module:
 
 ```bash
+pnpm run build:renderer-benchmarks:runner
+```
+
+List the registered scenes and cases, or see the available commands:
+
+```bash
+pnpm run render-bench list
 pnpm run render-bench --help
 pnpm run render-bench run --help
 ```
+
+`list` compiles the Node catalogue from the current checkout and validates
+its declarations before printing the tree. Use `--no-color` for plain output.
+For benchmark runs, install the selected Playwright browsers. Chromium is the
+default. Install Firefox with `pnpm exec playwright install firefox` if setup
+did not provision it. Keep renderer watchers stopped until preparation
+finishes.
 
 Command options select declared cases and control the build source, sampling,
 output and hardware policy. Case declarations own workload bodies, scene
@@ -1327,12 +1352,6 @@ parameters, view, context policy, preparation, reset, and case lifecycle.
 `--seed` is the explicit exception: it changes generated scene content
 reproducibly, but it does not replace a case body, its command arguments, or its
 lifecycle settings.
-
-Build the runner and its command module:
-
-```bash
-pnpm run build:renderer-benchmarks:runner
-```
 
 Run one case with one measured attempt:
 

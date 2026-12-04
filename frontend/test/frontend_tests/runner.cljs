@@ -139,10 +139,12 @@
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.shape-proxy-test]
    [frontend-tests.render-wasm.stale-text-selrects-test]
+   [frontend-tests.render-wasm.store-svg-image-test]
    [frontend-tests.render-wasm.text-editor-apply-styles-test]
    [frontend-tests.render-wasm.text-editor-caret-color-test]
    [frontend-tests.render-wasm.text-editor-content-range-test]
    [frontend-tests.render-wasm.text-paste-test]
+   [frontend-tests.render-wasm.text-serialization-test]
    [frontend-tests.render-wasm.webgl-test]
    [frontend-tests.router-test]
    [frontend-tests.svg-fills-test]
@@ -193,11 +195,14 @@
    [frontend-tests.ui.file-restored-modal-test]
    [frontend-tests.ui.gradient-handlers-test]
    [frontend-tests.ui.history-test]
+   [frontend-tests.ui.inspect-color-copy-test]
    [frontend-tests.ui.inspect-geometry-test]
+   [frontend-tests.ui.inspect-gradient-css-test]
    [frontend-tests.ui.inspect-stroke-tokens-test]
    [frontend-tests.ui.inspect-text-list-test]
    [frontend-tests.ui.jobs-progress-test]
    [frontend-tests.ui.layout-container-multiple-test]
+   [frontend-tests.ui.layout-item-sizing-test]
    [frontend-tests.ui.mcp-authorize-test]
    [frontend-tests.ui.measurements-test]
    [frontend-tests.ui.measures-menu-props-test]
@@ -395,7 +400,9 @@
    'frontend-tests.render-wasm.serialization-test
    'frontend-tests.render-wasm.set-objects-async-test
    'frontend-tests.render-wasm.shape-proxy-test
+   'frontend-tests.render-wasm.text-serialization-test
    'frontend-tests.render-wasm.stale-text-selrects-test
+   'frontend-tests.render-wasm.store-svg-image-test
    'frontend-tests.render-wasm.text-editor-apply-styles-test
    'frontend-tests.render-wasm.text-editor-caret-color-test
    'frontend-tests.render-wasm.text-editor-content-range-test
@@ -450,11 +457,14 @@
    'frontend-tests.ui.file-restored-modal-test
    'frontend-tests.ui.gradient-handlers-test
    'frontend-tests.ui.history-test
+   'frontend-tests.ui.inspect-color-copy-test
    'frontend-tests.ui.inspect-geometry-test
+   'frontend-tests.ui.inspect-gradient-css-test
    'frontend-tests.ui.inspect-stroke-tokens-test
    'frontend-tests.ui.inspect-text-list-test
    'frontend-tests.ui.jobs-progress-test
    'frontend-tests.ui.layout-container-multiple-test
+   'frontend-tests.ui.layout-item-sizing-test
    'frontend-tests.ui.measurements-test
    'frontend-tests.ui.measures-menu-props-test
    'frontend-tests.ui.options-path-editing-test

@@ -16,8 +16,10 @@
    [app.common.geom.rect :as grc]
    [app.common.uuid :as uuid]
    [app.main.ui.shapes.text.html-text :as html-text]
+   [app.main.ui.shapes.text.styles :as sts]
    [app.util.code-gen.markup-html :as html]
    [app.util.code-gen.style-css :as css]
+   [app.util.color :as uc]
    [cljs.test :refer [deftest is testing] :include-macros true]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -304,3 +306,64 @@
         markup (html/generate-markup (objects text) [text])]
     (is (str/includes? markup "<li dir=\"rtl\""))))
 
+
+;; --- Gradient fills -----------------------------------------------------
+
+(def ^:private red-to-blue
+  [{:color "#ff0000" :opacity 1 :offset 0}
+   {:color "#0000ff" :opacity 1 :offset 1}])
+
+(defn- linear-gradient
+  [[start-x start-y] [end-x end-y] stops]
+  {:type :linear :width 1
+   :start-x start-x :start-y start-y
+   :end-x end-x :end-y end-y
+   :stops stops})
+
+(defn- gradient-background
+  "The CSS background of a `width` x `height` rect filled with a linear
+  gradient from `start` to `end` (points relative to the shape box)."
+  ([size start end]
+   (gradient-background size start end red-to-blue))
+  ([[width height] start end stops]
+   (let [pid   (uuid/next)
+         cid   (uuid/next)
+         shape (child cid pid
+                      :selrect (grc/make-rect 0 0 width height)
+                      :points (pts 0 0 width height)
+                      :fills [{:fill-color-gradient
+                               (linear-gradient start end stops)}])]
+     (css/get-css-value (objects (frame pid) shape) shape :background))))
+
+(deftest gradient-css-keeps-the-angle-of-the-gradient
+  (testing "a top to bottom gradient"
+    (is (= "linear-gradient(180deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [200 100] [0.5 0] [0.5 1]))))
+  (testing "a left to right gradient"
+    (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [100 100] [0 0.5] [1 0.5]))))
+  (testing "a corner to corner gradient takes the proportion of the shape"
+    (is (= "linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [200 100] [0 0] [1 1])))))
+
+(deftest gradient-css-places-the-stops-between-the-gradient-points
+  (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 25%,rgba(0, 0, 255, 1) 75%)"
+         (gradient-background [100 100] [0.25 0.5] [0.75 0.5]))))
+
+(deftest gradient-css-sorts-the-stops
+  (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (gradient-background [100 100] [0 0.5] [1 0.5] (reverse red-to-blue)))))
+
+(deftest gradient-css-without-points-goes-top-to-bottom
+  (is (= "linear-gradient(180deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (uc/gradient->css {:type :linear :stops red-to-blue}
+                           {:width 200 :height 100}))))
+
+(deftest text-gradient-takes-the-proportion-of-the-text
+  (let [shape {:type :text
+               :selrect (grc/make-rect 0 0 200 100)}
+        node  {:fills [{:fill-color-gradient
+                        (linear-gradient [0 0] [1 1] red-to-blue)}]}
+        style (sts/generate-text-styles shape node)]
+    (is (= "linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (.-background style)))))
