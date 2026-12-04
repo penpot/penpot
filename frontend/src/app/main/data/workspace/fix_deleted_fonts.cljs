@@ -7,6 +7,7 @@
 (ns app.main.data.workspace.fix-deleted-fonts
   (:require
    [app.common.files.helpers :as cfh]
+   [app.common.types.objects-map :as omap]
    [app.common.types.text :as txt]
    [app.main.data.changes :as dwc]
    [app.main.data.helpers :as dsh]
@@ -101,20 +102,35 @@
                    :save-undo? false
                    :ignore-wasm? true})))))))
 
-;; FIXME: would be nice to not execute this code twice per page in the
-;; same working session, maybe some local memoization can improve that
+;; Session memo: scanning every object on each page open realizes the
+;; whole ObjectsMap (ShapeProxy/geometry). That decode cache was the
+;; remaining Window JS retainer after A→B→A (~+67 MiB). Run once per
+;; page per session, then drop the decode cache so the visit does not
+;; keep a full realize around for React/okulary retainers.
+(defonce ^:private fixed-pages-ref (atom #{}))
+
+(defn clear-fixed-pages-state
+  "Drop the session memo of pages already scanned for deleted fonts.
+  Intended for tests."
+  []
+  (reset! fixed-pages-ref #{}))
 
 (defn fix-deleted-fonts-for-page
   [file-id page-id]
   (ptk/reify ::fix-deleted-fonts-for-page
     ptk/WatchEvent
     (watch [it state _]
-      (let [page (dsh/lookup-page state file-id page-id)]
-        (when-let [changes (-> (generate-page-changes page)
-                               (not-empty))]
-          (rx/of (dwc/commit-changes
-                  {:origin it
-                   :redo-changes changes
-                   :undo-changes []
-                   :save-undo? false
-                   :ignore-wasm? true})))))))
+      (when-not (contains? @fixed-pages-ref [file-id page-id])
+        (let [page    (dsh/lookup-page state file-id page-id)
+              changes (when page (generate-page-changes page))]
+          ;; Always release after the scan: even with no commits the
+          ;; reduce-kv has filled the ObjectsMap decode cache.
+          (some-> page :objects omap/release-page-objects)
+          (swap! fixed-pages-ref conj [file-id page-id])
+          (when (not-empty changes)
+            (rx/of (dwc/commit-changes
+                    {:origin it
+                     :redo-changes changes
+                     :undo-changes []
+                     :save-undo? false
+                     :ignore-wasm? true}))))))))

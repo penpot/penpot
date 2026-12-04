@@ -11,11 +11,12 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
+   [app.common.transit :as t]
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
+   [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
-   [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.changes :as dch]
@@ -32,6 +33,7 @@
    [app.main.features :as features]
    [app.main.router :as rt]
    [app.main.worker :as mw]
+   [app.render-wasm.api :as wasm.api]
    [app.render-wasm.shape :as wasm.shape]
    [app.util.http :as http]
    [app.util.i18n :as i18n :refer [tr]]
@@ -71,8 +73,11 @@
   (ptk/reify ::initialize-page*
     ptk/UpdateEvent
     (update [_ state]
-      (let [state (dsh/update-page state file-id page-id #(update % :objects ctst/start-page-index))
-            page  (dsh/lookup-page state file-id page-id)
+      ;; Skip `ctst/start-page-index`: eager `::index-frames` kept realized
+      ;; frames in ObjectsMap meta/cache (~+8 MiB Window JS after A→B→A).
+      ;; `get-frames` can walk keys; commits still use lazy
+      ;; `update-object-indices`. Finalize strips leftover index meta.
+      (let [page  (dsh/lookup-page state file-id page-id)
             local (or (get-page-cache state file-id page-id) default-workspace-local)]
 
         (-> state
@@ -87,15 +92,21 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [page (dsh/lookup-page state file-id page-id)
-            uris (into #{} xf:collect-file-media (:objects page))
-            ;; Trim before postMessage so the worker clone is the slim index
-            ;; shape, not the full ObjectsMap / fat page (peak memory on switch).
+            ;; WASM loads fills/images through its own path. Prefetching
+            ;; every file-media as a data-URI on page open fills
+            ;; `app.util.cache` (4h) and was ~+66 MiB Window JS after A→B→A.
+            wasm? (features/active-feature? state "render-wasm/v1")
+            ;; Trim before postMessage so the worker clone is the slim
+            ;; index shape, not the full ObjectsMap / fat page.
             index-page (trim/trim-page page)]
         (rx/merge
          (rx/of (ptk/data-event ::initialized page-id))
-         (->> (rx/from uris)
-              (rx/map #(http/fetch-data-uri % false))
-              (rx/ignore))
+         (if wasm?
+           (rx/empty)
+           (let [uris (into #{} xf:collect-file-media (:objects page))]
+             (->> (rx/from uris)
+                  (rx/map #(http/fetch-data-uri % false))
+                  (rx/ignore))))
          (->> (mw/ask! {:cmd :index/initialize :page index-page})
               (rx/ignore)))))))
 
@@ -144,6 +155,14 @@
                               :selected-pages :selected-pages-anchor))
             exit? (not= :workspace (rt/lookup-name state))
             state (-> state
+                      ;; Drop realized ObjectsMap shapes (and WASM u32 uuid
+                      ;; buffers on keys) so leaving a large page does not
+                      ;; keep its CLJS decode cache in the Window heap.
+                      (dsh/update-page file-id page-id
+                                       (fn [page]
+                                         ;; Clears decode cache and eager
+                                         ;; `::index-frames` on the whole lineage.
+                                         (update page :objects omap/release-page-objects)))
                       (update :workspace-cache assoc [file-id page-id] local)
                       (dissoc :current-page-id
                               :workspace-local
@@ -155,9 +174,15 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
-      ;; Free the worker's copy of the page and its indexes
+      ;; Free the worker's copy of the page and its indexes. Also drop the
+      ;; main-thread transit uuid identity cache: the worker already clears
+      ;; its own on `:index/finalize`, and without this the Window keeps
+      ;; UUID instances (and any leftover `__u32_buffer`) across switches.
+      (t/clear-uuid-cache)
+      ;; Drop ShapeProxies from the previous page upload before the next
+      ;; viewport init (does not wait for the next initialize-viewport).
+      (wasm.api/clear-upload-shapes)
       (mw/emit! {:cmd :index/finalize :page-id page-id}))))
-
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Workspace Page CRUD
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

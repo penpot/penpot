@@ -9,6 +9,7 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
    [app.main.data.changes :as dwc]
@@ -16,11 +17,14 @@
    [app.main.fonts :as fonts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [clojure.datafy :refer [datafy]]
    [frontend-tests.helpers.state :as ths]
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
-  {:before cthi/reset-idmap!})
+  {:before (fn []
+             (cthi/reset-idmap!)
+             (fdf/clear-fixed-pages-state))})
 
 (def ^:private missing-font-id
   "custom-missing-font-id")
@@ -73,3 +77,41 @@
         (t/is (ptk/type? ::dwc/commit-changes (first events))))
       (finally
         (cleanup)))))
+
+(t/deftest fix-deleted-fonts-runs-once-per-page-per-session
+  (let [replacement-id "custom-gibson-replacement"
+        cleanup        #(swap! fonts/fontsdb dissoc replacement-id)]
+    (try
+      (swap! fonts/fontsdb assoc replacement-id
+             {:id replacement-id
+              :family "Gibson"
+              :name "Gibson"
+              :variants []})
+      (let [file    (file-with-text-shape missing-font-id "Gibson")
+            first-  (watch-fix-deleted-fonts-events file)
+            second- (watch-fix-deleted-fonts-events file)]
+        (t/is (= 1 (count first-)))
+        (t/is (empty? second-)
+              "second open of the same page must not scan again"))
+      (finally
+        (cleanup)))))
+
+(t/deftest fix-deleted-fonts-releases-objects-map-decode-cache
+  (let [file    (file-with-text-shape missing-font-id "Gibson")
+        page-id (cthf/current-page-id file)
+        file-id (:id file)
+        file    (update-in file [:data :pages-index page-id :objects] omap/wrap)
+        store   (ths/setup-store file)
+        state   @store
+        state   (update-in state [:files file-id :data :pages-index page-id :objects]
+                           (fn [objects]
+                             (if (omap/objects-map? objects)
+                               objects
+                               (omap/wrap objects))))
+        objects (get-in state [:files file-id :data :pages-index page-id :objects])]
+    (t/is (omap/objects-map? objects))
+    (ptk/watch (fdf/fix-deleted-fonts-for-page file-id page-id)
+               state
+               (rx/empty))
+    (t/is (empty? (:cache (datafy objects)))
+          "page-open font scan must not leave a filled ObjectsMap decode cache")))

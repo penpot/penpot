@@ -10,12 +10,14 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
+   [app.common.types.objects-map :as omap]
    [app.common.uuid :as uuid]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
    [app.main.data.workspace.pages :as dwpg]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [clojure.datafy :refer [datafy]]
    [frontend-tests.helpers.async :as tha]
    [frontend-tests.helpers.state :as ths]
    [potok.v2.core :as ptk]))
@@ -185,3 +187,44 @@
     (t/is (= [] (await (rename-page-events store page-id name))))
     (t/is (= [:app.main.data.changes/commit-changes]
              (map ptk/type (await (rename-page-events store page-id "Renamed")))))))
+
+(t/deftest finalize-page-releases-objects-map-decode-cache
+  (let [file    (cthf/sample-file :file1 :page-label :page1)
+        page-id (cthi/id :page1)
+        file-id (:id file)
+        file    (update-in file [:data :pages-index page-id :objects]
+                           (fn [objects]
+                             (let [om (omap/wrap objects)]
+                               ;; Force decode cache entries like a page visit.
+                               (doseq [id (keys (omap/get-data om))]
+                                 (get om id))
+                               om)))
+        store   (ths/setup-store file)
+        state   @store
+        ;; setup-store may rebuild maps; realize again on the live state.
+        state   (update-in state [:files file-id :data :pages-index page-id :objects]
+                           (fn [objects]
+                             (let [om (if (omap/objects-map? objects)
+                                        objects
+                                        (omap/wrap objects))]
+                               (doseq [id (keys (omap/get-data om))]
+                                 (get om id))
+                               om)))
+        objects (get-in state [:files file-id :data :pages-index page-id :objects])]
+    (t/is (omap/objects-map? objects))
+    (t/is (pos? (count (:cache (datafy objects)))))
+    (let [state'   (ptk/update (dwpg/finalize-page file-id page-id) state)
+          objects' (get-in state' [:files file-id :data :pages-index page-id :objects])]
+      (t/is (omap/objects-map? objects'))
+      (t/is (empty? (:cache (datafy objects')))))))
+
+(t/deftest initialize-page-star-does-not-eager-index-frames
+  (let [file    (cthf/sample-file :file1 :page-label :page1)
+        page-id (cthi/id :page1)
+        file-id (:id file)
+        store   (ths/setup-store file)
+        state   @store
+        state'  (ptk/update (#'dwpg/initialize-page* file-id page-id) state)
+        objects (get-in state' [:files file-id :data :pages-index page-id :objects])]
+    (t/is (= page-id (:current-page-id state')))
+    (t/is (nil? (get (meta objects) :app.common.types.shape-tree/index-frames)))))
