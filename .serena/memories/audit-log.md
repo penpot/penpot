@@ -100,6 +100,8 @@ The cut is conservative across the database. An unrelated long write transaction
 
 Each chunk sends and advances its cursor in one local transaction. A refusal aborts that chunk and leaves its cursor in place; earlier committed chunks stay done. An external send cannot roll back with the local transaction: if the destination accepts it and the cursor commit fails, the next pass can send it again. Consumers must handle repeats. A filtered chunk advances even if it sends nothing.
 
+The Nexus and admin-console consumers pause for one minute after each pass, whether it succeeded or failed. Their first pass starts at boot without that pause. Telemetry keeps its separate three-hour pause.
+
 ### Registration, deletion and replay
 
 The component registers its cursor at `(0, 0)` after configuration succeeds and before its loop starts, so a new consumer replays what remains in the buffer. Consumer ids are stable and never reused: `0` telemetry, `1` Nexus, `2` admin console. A disabled consumer keeps its position until retired. Turning off both full-row consumers stops new full rows; it does not empty the buffer or stop telemetry shadows.
