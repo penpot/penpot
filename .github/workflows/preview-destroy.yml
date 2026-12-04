@@ -14,6 +14,10 @@ on:
         description: 'Environment name, or the branch it was deployed from'
         type: string
         required: true
+      requested_by:
+        description: 'Who asked, when something else dispatched this'
+        type: string
+        required: false
 
 concurrency:
   group: preview-destroy-${{ inputs.environment }}
@@ -36,7 +40,7 @@ jobs:
       - id: remove
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ inputs.requested_by || github.actor }}
           STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
           STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
           STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
@@ -111,7 +115,7 @@ jobs:
           TEXT: |
             🧹 👀 *[PENPOT] Preview environment destroyed: `${{ needs.destroy.outputs.name }}`*
             🔗 https://${{ needs.destroy.outputs.name }}.${{ vars.PREVIEW_BASE_DOMAIN }} no longer answers
-            📄 Requested by: `${{ github.actor }}`
+            📄 Requested by: `${{ inputs.requested_by || github.actor }}`
 
       - if: needs.destroy.result != 'success'
         uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0

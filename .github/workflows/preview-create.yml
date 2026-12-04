@@ -29,6 +29,10 @@ on:
         type: boolean
         required: false
         default: false
+      requested_by:
+        description: 'Who asked, when something else dispatched this'
+        type: string
+        required: false
 
 concurrency:
   group: preview-create-${{ inputs.gh_ref }}
@@ -164,6 +168,7 @@ jobs:
           ADMIN_CONSOLE_BUILD_KEY: ${{ needs.build.outputs.admin_console_build_key }}
           GH_REF: ${{ inputs.gh_ref }}
           ACTOR: ${{ github.actor }}
+          REQUESTED_BY: ${{ inputs.requested_by }}
           STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
           STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
           STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
@@ -224,8 +229,21 @@ jobs:
           # Who first asked for this environment, not who redeployed it last.
           # Read before the template is rendered, because the namespace it
           # writes carries these too and the two must agree.
+          # github.actor is the token's owner, so a dispatch from chat would
+          # record the bot. The requester travels separately, and is checked
+          # here because it ends up in a label: 63 characters of
+          # [A-Za-z0-9._-], and anything else leaves the namespace manifest
+          # unrenderable.
+          case "$REQUESTED_BY" in
+            '') created_by="$ACTOR" ;;
+            *[!A-Za-z0-9._-]*)
+              echo "::warning::requested_by '${REQUESTED_BY}' is not a usable label value; recording ${ACTOR}"
+              created_by="$ACTOR"
+              ;;
+            *) created_by=$(printf '%.63s' "$REQUESTED_BY") ;;
+          esac
+
           created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          created_by="$ACTOR"
           if [ -f "$target/config.yaml" ]; then
             created_at=$(sed -n 's/^created_at: *//p' "$target/config.yaml")
             created_by=$(sed -n 's/^created_by: *//p' "$target/config.yaml")
@@ -332,7 +350,7 @@ jobs:
             📄 Branch: `${{ inputs.gh_ref }}`
                Commit: ${{ needs.publish.outputs.commit && format('https://github.com/{0}/commit/{1}', github.repository, needs.publish.outputs.commit) || 'unknown' }}
                Images: `${{ needs.build.outputs.build_key }}`
-               Requested by: `${{ github.actor }}`
+               Requested by: `${{ inputs.requested_by || github.actor }}`
 
             Argo CD takes a couple of minutes to bring it up.
 
@@ -345,6 +363,6 @@ jobs:
             ❌ 👀 *[PENPOT] Error creating preview environment.*
             📄 Branch: `${{ inputs.gh_ref }}`
                Environment: `${{ needs.resolve.outputs.name || 'not resolved' }}`
-               Requested by: `${{ github.actor }}`
+               Requested by: `${{ inputs.requested_by || github.actor }}`
             🔗 Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
             @infra
