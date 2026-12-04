@@ -294,7 +294,12 @@ jobs:
             exit 0
           fi
 
-          git commit --quiet -m ":rocket: ${action^} preview environment ${NAME}" \
+          case "$action" in
+            created) verb=create ;;
+            *)       verb=update ;;
+          esac
+
+          git commit --quiet -m "chore(previews): ${verb} ${NAME}" \
                               -m "ref: ${GH_REF}" -m "build: ${BUILD_KEY}"
 
           # Two environments created at once race for the branch tip.
