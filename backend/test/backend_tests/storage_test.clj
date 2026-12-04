@@ -1600,6 +1600,23 @@
    ::sto.s3/client    (reify S3AsyncClient)
    ::sto.s3/presigner (reify S3Presigner)})
 
+(t/deftest s3-byte-read-only-normalizes-missing-keys-when-requested
+  (let [backend (fake-s3-backend)
+        object  {:id (uuid/next)}
+        missing (-> (NoSuchKeyException/builder) (.statusCode 404) (.build))]
+    (with-mocks [_ {:target 'app.storage.s3/get-object-bytes
+                    :return (p/rejected missing)}]
+      (let [read-error (try
+                         (impl/get-object-bytes backend object)
+                         (catch Exception cause cause))]
+        (t/is (ex/instance? NoSuchKeyException read-error))
+        (t/is (nil? (ex-data read-error))))
+      (let [read-error (try
+                         (impl/get-object-bytes (assoc backend ::sto/normalize-missing true) object)
+                         (catch clojure.lang.ExceptionInfo cause cause))]
+        (t/is (= :object-not-found (:code (ex-data read-error))))
+        (t/is (= (:id object) (:object-id (ex-data read-error))))))))
+
 (t/deftest s3-exists-object-returns-true-on-found
   (with-mocks [mock {:target 'app.storage.s3/head-object
                      :return (p/resolved {})}]

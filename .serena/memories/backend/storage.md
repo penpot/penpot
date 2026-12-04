@@ -14,6 +14,7 @@
 
 ## Buckets, deduplication and access
 
+- S3 stream reads report `NoSuchKey` as `:object-not-found`. Byte reads keep the SDK exception unless the caller asks for `::sto/normalize-missing`, as trash restore does. Only the SDK's `NoSuchKeyException` is evidence of a missing key; an unclassified HTTP 404, timeout or interruption is not.
 - A dedup hit is scoped by content hash, logical bucket and backend, not by user or file. It does not confer permission. If the shared blob is missing, repair it under the same ID so existing references survive. `tempfile`, `upload-session` and `job-resource` must stay out of deduplication.
 - When adding a bucket, check the metadata schema, direct-asset access and touched-object handling together. Old rows with no bucket fall back to `file-media-object`; the compatibility buckets `file-data-fragment` and `file-change` are not current producers and have no touched-object collector case.
 - `tempfile` and `job-resource` require the owning profile; mismatches return 404. Only legacy `tempfile` can lack an owner. Job retention controls the lifetime of job resources; a touched resource remains protected while any job references it. See `mem:backend/jobs`.

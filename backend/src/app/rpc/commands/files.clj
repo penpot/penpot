@@ -1614,14 +1614,16 @@
                     ;; before reading. Nothing is visible before commit.
                     ;; Validate data even for rows left by the legacy purge.
                     (when (seq (restore-files conn [file-id]))
-                      (let [{:keys [data]} (bfc/get-file cfg file-id :migrate? false)]
+                      (let [cfg            (assoc cfg ::feat.fdata/trash-restore true)
+                            {:keys [data]} (bfc/get-file cfg file-id :migrate? false)]
                         (when (map? data)
                           (feat.fdata/validate-restore-fragments cfg file-id data)
                           true)))
                     (catch clojure.lang.ExceptionInfo cause
                       (when-not (contains? #{:fragment-not-found :invalid-fragment-payload
                                              :pointer-without-file-id :foreign-snapshot-fragment
-                                             :missing-storage-object :filesystem-object-does-not-exists}
+                                             :missing-storage-object :filesystem-object-does-not-exists
+                                             :truncated-blob}
                                            (:code (ex-data cause)))
                         (throw cause))))]
     (when-not restored?

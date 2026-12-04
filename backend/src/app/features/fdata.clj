@@ -124,17 +124,29 @@
   [_cfg file]
   (dissoc file :legacy-data))
 
+(defn- raise-missing-storage-object
+  [{:keys [storage-object-id] :as file} cause]
+  (ex/raise :type :internal
+            :code :missing-storage-object
+            :hint "file data row has no readable storage object"
+            :file-id (or (:file-id file) (:id file))
+            :id (:id file)
+            :storage-object-id storage-object-id
+            :cause cause))
+
 (defmethod resolve-file-data "storage"
-  [cfg {:keys [storage-object-id] :as file}]
+  [{:keys [::trash-restore] :as cfg} {:keys [storage-object-id] :as file}]
   (let [storage (sto/resolve cfg ::db/reuse-conn true)
         sobject (or (sto/get-object storage storage-object-id)
-                    (ex/raise :type :internal
-                              :code :missing-storage-object
-                              :hint "file data row has no readable storage object"
-                              :file-id (or (:file-id file) (:id file))
-                              :id (:id file)
-                              :storage-object-id storage-object-id))
-        data    (->> (sto/get-object-bytes storage sobject))]
+                    (raise-missing-storage-object file nil))
+        data    (if trash-restore
+                  (try
+                    (sto/get-object-bytes storage sobject ::sto/normalize-missing true)
+                    (catch clojure.lang.ExceptionInfo cause
+                      (if (= :object-not-found (:code (ex-data cause)))
+                        (raise-missing-storage-object file cause)
+                        (throw cause))))
+                  (sto/get-object-bytes storage sobject))]
     (-> file
         (assoc :data data)
         (dissoc :legacy-data))))
@@ -145,13 +157,15 @@
   (some? data))
 
 (defn decode-file-data
-  [_cfg {:keys [data] :as file}]
+  [{:keys [::trash-restore]} {:keys [data] :as file}]
   ;; 2.20 only: supply the owner while decoding pointers written before
   ;; pointer metadata included :file-id. Snapshot ids are not file ids.
   (cond-> file
     (bytes? data)
     (assoc :data (binding [pmap/*legacy-file-id* (or (:file-id file) (:id file))]
-                   (blob/decode data)))))
+                   (if trash-restore
+                     (blob/decode-for-trash-restore data)
+                     (blob/decode data))))))
 
 (def ^:private sql:insert-file-data
   "INSERT INTO file_data (file_id, id, created_at, modified_at, deleted_at,

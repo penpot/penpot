@@ -32,6 +32,8 @@
    [app.rpc.commands.files :as files]
    [app.srepl.main :as srepl]
    [app.storage :as sto]
+   [app.storage.impl :as sti]
+   [app.storage.s3 :as-alias s3]
    [app.system :as sys]
    [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
@@ -39,7 +41,17 @@
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
-   [mockery.core :refer [with-mocks]]))
+   [mockery.core :refer [with-mocks]])
+  (:import
+   java.net.SocketTimeoutException
+   java.util.Arrays
+   java.util.concurrent.CompletableFuture
+   software.amazon.awssdk.core.async.AsyncResponseTransformer
+   software.amazon.awssdk.services.s3.model.GetObjectRequest
+   software.amazon.awssdk.services.s3.model.NoSuchKeyException
+   software.amazon.awssdk.services.s3.model.S3Exception
+   software.amazon.awssdk.services.s3.presigner.S3Presigner
+   software.amazon.awssdk.services.s3.S3AsyncClient))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -2969,6 +2981,171 @@
          (t/is (nil? (th/db-get :file-data {:file-id doomed-id :id doomed-id} opts)))))
       (t/is (nil? (th/db-get :file {:id doomed-id} opts))))))
 
+(defn- prepare-mixed-trash
+  []
+  (let [profile (th/create-profile* 1)
+        project (create-trash-project profile)
+        healthy (uuid/parse "00000000-0000-0000-0000-000000000001")
+        damaged (uuid/parse "00000000-0000-0000-0000-000000000002")
+        _       (th/create-file* 1 {:id healthy :profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        _       (th/create-file* 2 {:id damaged :profile-id (:id profile)
+                                    :project-id (:id project)})
+        main    (bfc/get-file th/*system* damaged :migrate? false)
+        frag-id (first (fdata/get-used-pointer-ids (:data main)))
+        storage (::sto/storage th/*system*)
+        media   (sto/put-object! storage {::sto/content (sto/content "restore fixture media")
+                                          :content-type "text/plain"
+                                          :bucket "file-media-object"})
+        _       (th/create-file-media-object* {:file-id damaged :media-id (:id media)})
+        content (get-trash-fixture-content healthy)]
+    (t/is (uuid? frag-id))
+    (t/is (map? (get-trash-fixture-content damaged)))
+    (delete-trash-fixture profile :delete-file healthy)
+    (delete-trash-fixture profile :delete-project (:id project))
+    (th/run-pending-jobs)
+    (th/db-update! :storage-object {:deleted-at (ct/now)} {:id (:id media)})
+    {:profile profile :project (:id project) :healthy healthy :damaged damaged
+     :fragment frag-id :media (:id media) :content content}))
+
+(defn- get-trash-marks
+  [{:keys [damaged project media]}]
+  (let [opts {::db/remove-deleted false}]
+    {:file (select-keys (th/db-get :file {:id damaged} opts)
+                        [:deletion-state :deleted-at])
+     :project (:deleted-at (th/db-get :project {:id project} opts))
+     :data (into {} (map (juxt :id :deleted-at)) (th/db-query :file-data {:file-id damaged}))
+     :media (mapv :deleted-at (th/db-query :file-media-object {:file-id damaged}))
+     :storage (:deleted-at (th/db-get :storage-object {:id media} opts))}))
+
+(defn- request-mixed-trash-restore
+  [{:keys [profile healthy damaged]}]
+  (let [out (th/command! {::th/type :restore-deleted-team-files
+                          ::rpc/profile-id (:id profile)
+                          :team-id (:default-team-id profile)
+                          :ids #{healthy damaged}})]
+    (t/is (nil? (:error out)))
+    (last (th/consume-sse (:result out)))))
+
+(defn- assert-only-healthy-restored
+  [{:keys [healthy content] :as fixture}]
+  (let [before (get-trash-marks fixture)]
+    (t/is (= "trashed" (get-in before [:file :deletion-state])))
+    (t/is (some? (:project before)))
+    (t/is (every? some? (vals (:data before))))
+    (t/is (every? some? (:media before)))
+    (t/is (some? (:storage before)))
+    (t/is (= [:end #{healthy}] (request-mixed-trash-restore fixture)))
+    (t/is (= before (get-trash-marks fixture)))
+    (t/is (some? (th/db-get :file {:id healthy})))
+    (t/is (= content (get-trash-fixture-content healthy)))))
+
+(defn- truncate-trash-payload
+  [file-id id length-fn]
+  (let [where {:file-id file-id :id id}
+        data  (:data (th/db-get :file-data where {::db/remove-deleted false}))]
+    (th/db-update! :file-data {:data (Arrays/copyOf ^bytes data (int (length-fn (alength ^bytes data))))}
+                   where)))
+
+(t/deftest trash-restore-omits-a-file-with-a-truncated-main-header
+  (let [{:keys [damaged] :as fixture} (prepare-mixed-trash)]
+    (truncate-trash-payload damaged damaged (constantly 3))
+    (assert-only-healthy-restored fixture)))
+
+(defn- assert-truncated-fragment-is-omitted
+  [version]
+  (let [{:keys [damaged fragment] :as fixture} (prepare-mixed-trash)
+        where {:file-id damaged :id fragment}
+        data  (:data (th/db-get :file-data where {::db/remove-deleted false}))]
+    (th/db-update! :file-data {:data (blob/encode (blob/decode data) {:version version})} where)
+    (truncate-trash-payload damaged fragment #(quot % 2))
+    (assert-only-healthy-restored fixture)))
+
+(t/deftest trash-restore-omits-a-file-with-a-truncated-zstd-fragment
+  (assert-truncated-fragment-is-omitted 4))
+
+(t/deftest trash-restore-omits-a-file-with-a-truncated-lz4-fragment
+  (assert-truncated-fragment-is-omitted 5))
+
+(defn- with-s3-trash-read-failure
+  [{:keys [damaged]} failure check]
+  (let [where   {:file-id damaged :id damaged}
+        data    (:data (th/db-get :file-data where {::db/remove-deleted false}))
+        storage (::sto/storage th/*system*)
+        object  (sto/put-object! storage {::sto/content (sto/content data)
+                                          :bucket "file-data"
+                                          :file-id damaged
+                                          :id damaged
+                                          :content-type "application/octet-stream"})
+        id      (:id object)
+        mark    (:deleted-at (th/db-update! :storage-object {:backend "s3" :deleted-at (ct/now)}
+                                            {:id id} {::db/return-keys true}))
+        resolve sti/resolve-backend
+        reads   (atom 0)
+        client  (reify S3AsyncClient
+                  (^CompletableFuture getObject [_ ^GetObjectRequest _ ^AsyncResponseTransformer _]
+                    (swap! reads inc)
+                    (CompletableFuture/failedFuture failure)))]
+    (t/is (some? mark))
+    (th/db-update! :file-data {:backend "storage" :storage-object-id id :data nil} where)
+    (with-redefs [sti/resolve-backend (fn [storage backend]
+                                        (if (= :s3 backend)
+                                          {::sto/type :s3
+                                           ::s3/client client
+                                           ::s3/presigner (reify S3Presigner)
+                                           ::s3/bucket "restore-test"}
+                                          (resolve storage backend)))]
+      (check))
+    (t/is (= 1 @reads))
+    (t/is (= mark (:deleted-at (th/db-get :storage-object {:id id} {::db/remove-deleted false}))))))
+
+(t/deftest trash-restore-omits-a-file-whose-s3-key-is-missing
+  (let [fixture (prepare-mixed-trash)]
+    (with-s3-trash-read-failure fixture (-> (NoSuchKeyException/builder) (.statusCode 404) (.build))
+      #(assert-only-healthy-restored fixture))))
+
+(defn- assert-trash-restore-aborts
+  [{:keys [healthy] :as fixture} expected-code]
+  (let [before  (get-trash-marks fixture)
+        opts    {::db/remove-deleted false}
+        get-file-marks #(select-keys (th/db-get :file {:id healthy} opts)
+                                     [:deleted-at :deletion-state])
+        marks   (get-file-marks)
+        [event result] (request-mixed-trash-restore fixture)]
+    (t/is (= :error event))
+    (t/is (= expected-code (:code result)))
+    (t/is (= before (get-trash-marks fixture)))
+    (t/is (some? (:deleted-at marks)))
+    (t/is (= marks (get-file-marks)))))
+
+(t/deftest trash-restore-aborts-on-s3-timeout
+  (let [fixture (prepare-mixed-trash)]
+    (with-s3-trash-read-failure fixture (SocketTimeoutException. "S3 read timed out")
+      #(assert-trash-restore-aborts fixture :io-exception))))
+
+(t/deftest trash-restore-aborts-on-s3-interruption
+  (let [fixture (prepare-mixed-trash)]
+    (with-s3-trash-read-failure fixture (InterruptedException. "S3 read interrupted")
+      #(assert-trash-restore-aborts fixture :interrupted))))
+
+(t/deftest trash-restore-aborts-on-an-unclassified-s3-404
+  (let [fixture (prepare-mixed-trash)]
+    (with-s3-trash-read-failure fixture (-> (S3Exception/builder) (.statusCode 404) (.build))
+      #(assert-trash-restore-aborts fixture :unexpected))))
+
+(t/deftest trash-restore-aborts-on-an-unsupported-blob-version
+  (let [{:keys [damaged] :as fixture} (prepare-mixed-trash)]
+    (th/db-update! :file-data {:data (byte-array [0 127 0 0 0 0])} {:file-id damaged :id damaged})
+    (assert-trash-restore-aborts fixture :unhandled)))
+
+(t/deftest trash-restore-aborts-on-extra-bytes-after-a-complete-zstd-frame
+  (let [{:keys [damaged] :as fixture} (prepare-mixed-trash)
+        where {:file-id damaged :id damaged}
+        data  (:data (th/db-get :file-data where {::db/remove-deleted false}))
+        frame (blob/encode (blob/decode data) {:version 4})]
+    (th/db-update! :file-data {:data (Arrays/copyOf ^bytes frame (inc (alength ^bytes frame)))} where)
+    (assert-trash-restore-aborts fixture :unexpected)))
+
 (t/deftest trash-restore-keeps-storage-data-when-it-wins-before-the-purge-mark
   (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T15:00:00Z"))]
     (let [profile (th/create-profile* 1)
@@ -3151,6 +3328,23 @@
     (delete-trash-fixture profile :delete-file file-id)
     (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id})))
     (t/is (= data (get-trash-fixture-content file-id)))))
+
+(t/deftest trash-restore-accepts-legacy-pointers-without-file-id
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        file-id  (:id file)
+        main     (:data (bfc/get-file th/*system* file-id :migrate? false))
+        ids      (fdata/get-used-pointer-ids main)
+        legacy   (fdata/process-pointers main #(pmap/create (pmap/get-id %) {}))
+        expected (get-trash-fixture-content file-id)]
+    (t/is (seq ids))
+    (doseq [id ids]
+      (th/db-update! :file-data {:metadata nil} {:file-id file-id :id id :type "fragment"}))
+    (th/db-update! :file-data {:data (blob/encode legacy)} {:file-id file-id :id file-id})
+    (delete-trash-fixture profile :delete-file file-id)
+    (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id})))
+    (t/is (= expected (get-trash-fixture-content file-id)))))
 
 (t/deftest get-file-stats-empty-file
   (let [profile (th/create-profile* 1 {:is-active true})

@@ -14,11 +14,14 @@
    [app.config :as cf])
   (:import
    com.github.luben.zstd.Zstd
+   com.github.luben.zstd.ZstdException
    java.io.ByteArrayInputStream
    java.io.ByteArrayOutputStream
    java.io.DataInputStream
    java.io.DataOutputStream
+   java.io.EOFException
    java.io.InputStream
+   java.io.IOException
    java.io.OutputStream
    java.util.Base64
    net.jpountz.lz4.LZ4Compressor
@@ -77,6 +80,43 @@
         4 (decode-v4 data ulen)
         5 (decode-v5 data)
         (throw (ex-info "unsupported version" {:version version}))))))
+
+(defn- raise-truncated-blob
+  [cause]
+  (ex/raise :type :internal
+            :code :truncated-blob
+            :hint "persisted blob is truncated"
+            :cause cause))
+
+(defn- truncated-zstd-frame?
+  [^bytes data ^ZstdException cause]
+  (and (= (Zstd/errSrcSizeWrong) (.getErrorCode cause))
+       (> (alength data) 6)
+       ;; Decompression reports the same code for extra bytes after a
+       ;; complete frame. Inspect just the first frame after the blob header.
+       (try
+         (Zstd/findFrameCompressedSize data 6)
+         false
+         (catch ZstdException error
+           (= (Zstd/errSrcSizeWrong) (.getErrorCode error))))))
+
+(defn decode-for-trash-restore
+  "Decode bytes already read from storage, identifying known truncation errors."
+  [data]
+  (try
+    (decode data)
+    (catch EOFException cause
+      (raise-truncated-blob cause))
+    (catch ZstdException cause
+      (if (truncated-zstd-frame? data cause)
+        (raise-truncated-blob cause)
+        (throw cause)))
+    (catch IOException cause
+      ;; LZ4FrameInputStream uses a plain IOException for a short frame.
+      (if (and (= IOException (class cause))
+               (= "Stream ended prematurely" (ex-message cause)))
+        (raise-truncated-blob cause)
+        (throw cause)))))
 
 (defn decode-str
   "Decode a URL-safe base64 string produced by `encode-str` back to data.

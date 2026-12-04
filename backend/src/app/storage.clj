@@ -374,13 +374,16 @@
       result)))
 
 (defn get-object-bytes
-  "Returns a byte array of object content."
-  [storage object]
+  "Return a byte array of object content. With `::normalize-missing`, S3
+  reports a missing key as `:object-not-found`, as it does for stream reads."
+  [storage object & {:keys [::normalize-missing]}]
   (assert (valid-storage? storage))
   (when (or (nil? (:expired-at object))
             (ct/is-after? (:expired-at object) (ct/now)))
-    (let [result (-> (impl/resolve-backend storage (:backend object))
-                     (impl/get-object-bytes object))]
+    (let [backend (impl/resolve-backend storage (:backend object))
+          result  (impl/get-object-bytes (cond-> backend
+                                           normalize-missing (assoc ::normalize-missing true))
+                                         object)]
       (emit-op! storage "get-bytes" (-> object meta :bucket) object)
       result)))
 

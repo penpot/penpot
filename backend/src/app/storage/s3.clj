@@ -152,6 +152,15 @@
   (assert (valid-backend? backend) "expected a valid backend instance")
   (p/await! (put-object backend object content)))
 
+(defn- raise-object-not-found
+  [object cause]
+  (ex/raise :type :not-found
+            :code :object-not-found
+            :hint "s3 object not found"
+            :object-id (:id object)
+            :object-path (impl/id->path (:id object))
+            :cause cause))
+
 (defmethod impl/get-object-data :s3
   [backend object]
   (assert (valid-backend? backend) "expected a valid backend instance")
@@ -162,12 +171,7 @@
       (if (ex/exception? result)
         (cond
           (ex/instance? NoSuchKeyException result)
-          (ex/raise :type :not-found
-                    :code :object-not-found
-                    :hint "s3 object not found"
-                    :object-id (:id object)
-                    :object-path (impl/id->path (:id object))
-                    :cause result)
+          (raise-object-not-found object result)
 
           (and (ex/instance? java.nio.file.FileAlreadyExistsException result)
                (< retryn max-retries))
@@ -182,7 +186,14 @@
 (defmethod impl/get-object-bytes :s3
   [backend object]
   (assert (valid-backend? backend) "expected a valid backend instance")
-  (p/await! (get-object-bytes backend object)))
+  (let [result (get-object-bytes backend object)]
+    (if (::sto/normalize-missing backend)
+      (let [value (p/await result)]
+        (cond
+          (ex/instance? NoSuchKeyException value) (raise-object-not-found object value)
+          (ex/exception? value) (throw value)
+          :else value))
+      (p/await! result))))
 
 (defmethod impl/get-object-url :s3
   [backend object options]
