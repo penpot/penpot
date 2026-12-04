@@ -819,12 +819,13 @@
 
 (t/deftest consumer-loop-uses-the-pause-of-the-consumer
   ;; Each consumer declares its cadence: telemetry keeps the three hours of
-  ;; the legacy cron, the others keep the five seconds of the framework. The
+  ;; the legacy cron, and the archives pause for one minute. The
   ;; test wraps the real pause (never replaces it) so halting still has to
   ;; interrupt the thread for real.
   (let [real-sleep px/sleep]
     (doseq [[definition expected] [[consumer.telemetry/consumer 10800000]
-                                   [consumer.nexus/consumer 5000]]]
+                                   [consumer.nexus/consumer 60000]
+                                   [consumer.admin-console/consumer 60000]]]
       (let [entered (promise)
             paused  (atom nil)]
         (with-redefs [px/sleep (fn [ms]
@@ -1117,7 +1118,7 @@
     (with-redefs [consumer/sleep-ms 10
                   consumer/run-pass (fn [_cfg _consumer] (swap! passes inc))]
       (do
-        (let [thread (consumer/start-loop {} consumer.nexus/consumer)]
+        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1136,7 +1137,7 @@
                                       (swap! passes inc)
                                       (throw (ex-info "boom" {})))]
       (do
-        (let [thread (consumer/start-loop {} consumer.nexus/consumer)]
+        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1161,7 +1162,9 @@
                   consumer/sleep-ms   10
                   consumer/run-pass   (fn [_cfg _consumer] (swap! passes inc))]
       (let [thread (consumer/init cfg
-                                  (assoc consumer.nexus/consumer :prepare identity))]
+                                  (assoc consumer.nexus/consumer
+                                         :prepare identity
+                                         :options {:pause-ms 10}))]
         (try
           (t/is (th/wait-for #(<= 3 @passes)))
           (finally

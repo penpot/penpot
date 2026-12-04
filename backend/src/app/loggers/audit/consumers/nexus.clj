@@ -153,6 +153,7 @@
   {:id      consumers/nexus
    :flag    :nexus
    :label   "nexus"
+   :options {:pause-ms 60000}
    :prepare prepare
    :process process-chunk})
 
