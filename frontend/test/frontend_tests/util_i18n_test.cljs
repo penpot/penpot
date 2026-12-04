@@ -14,6 +14,14 @@
   [language]
   (#'i18n/resolve-locale language))
 
+(t/deftest versioned-translation-path
+  (t/is (= "./translation.fr.js"
+           (#'i18n/translation-path "fr" true "build-123"))))
+
+(t/deftest development-translation-path
+  (t/is (= "./translation.fr.js?version=develop"
+           (#'i18n/translation-path "fr" false "develop"))))
+
 (t/deftest traditional-chinese-browser-languages
   (doseq [language ["zh-TW" "zh-HK" "zh-MO" "zh-Hant" "zh-Hant-TW" "zh-Hant-HK"]]
     (t/is (= "zh_hant" (resolve-locale language)) language)))
