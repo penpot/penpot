@@ -589,7 +589,8 @@
   exported  vector of paragraphs, each a vector of `{:p 0 :s 0 :t \"text\"}`
   content   existing Penpot content map (root -> paragraph-set -> …)"
   [content exported]
-  (let [para-set       (first (get content :children))
+  (let [exported       (if (seq exported) exported [[]])
+        para-set       (first (get content :children))
         orig-paras     (get para-set :children)
         last-orig-para (when (seq orig-paras) (last orig-paras))
         template-span  (when last-orig-para
