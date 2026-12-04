@@ -112,6 +112,15 @@
   [shape]
   (d/update-when shape :svg-transform gmt/coerce))
 
+(defn- fix-text-position-data
+  [shape]
+  (let [position-data (:position-data shape)]
+    (if (and (= :text (:type shape))
+             (vector? position-data)
+             (some #(and (map? %) (not (contains? % :fills))) position-data))
+      (dissoc shape :position-data)
+      shape)))
+
 (defn clean-shape-post-decode
   "A shape procesor that expected to be executed after schema decoding
   process but before validation."
@@ -127,6 +136,7 @@
   [shape]
   (-> shape
       (clean-shape-post-decode)
+      (fix-text-position-data)
       (d/update-when :strokes
                      (fn [strokes]
                        (mapv (fn [stroke]

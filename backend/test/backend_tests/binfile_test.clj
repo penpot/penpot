@@ -349,6 +349,108 @@
                 (get-in error [:app.common.schema/explain :errors])))
     (t/is (= before after))))
 
+(defn- prepare-text-bundle
+  [profile invalid-fills]
+  (let [file         (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)})
+        page-id      (uuid/custom 6 1)
+        shape-id     (uuid/custom 6 2)
+        valid-id     (uuid/custom 6 3)
+        component-id (uuid/custom 6 4)
+        content      {:type "root"
+                      :children [{:type "paragraph-set"
+                                  :children [{:type "paragraph"
+                                              :children [{:text "Hello"
+                                                          :fills [{:fill-color "#123456"}]}]}]}]}
+        positions    [{:x 0 :y 10 :width 20 :height 10 :fills [{:fill-color "#123456"}]}
+                      {:x 20 :y 10 :width 20 :height 10 :fills [{:fill-color "#abcdef"}]}]
+        shape        (fn [id]
+                       (cts/setup-shape {:id id :name "text" :type :text
+                                         :frame-id uuid/zero :parent-id uuid/zero
+                                         :content content :position-data positions}))
+        output       (tmp/tempfile :suffix ".zip")]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-page :name "page" :id page-id}])
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-obj :page-id page-id :id shape-id
+                             :parent-id uuid/zero :frame-id uuid/zero
+                             :components-v2 true :obj (shape shape-id)}
+                            {:type :add-obj :page-id page-id :id valid-id
+                             :parent-id uuid/zero :frame-id uuid/zero
+                             :components-v2 true :obj (shape valid-id)}
+                            {:type :add-component :id component-id :name "component"
+                             :path "" :main-instance-id shape-id :main-instance-page page-id}])
+    (let [src             (export-file file)
+          shape-entry     (str "files/" (:id file) "/pages/" page-id "/" shape-id ".json")
+          component-entry (str "files/" (:id file) "/components/" component-id ".json")]
+      (with-open [zin  (ZipFile. (fs/file src))
+                  zout (ZipOutputStream. (io/output-stream output))]
+        (let [original (-> (.getInputStream zin (.getEntry zin shape-entry))
+                           (slurp :encoding "UTF-8")
+                           (json/read-str))
+              altered  (if invalid-fills
+                         (assoc-in original ["positionData" 1 "fills"] "invalid")
+                         (update-in original ["positionData" 1] dissoc "fills"))]
+          (doseq [entry (enumeration-seq (.entries zin))]
+            (let [name (.getName ^ZipEntry entry)]
+              (.putNextEntry zout (ZipEntry. name))
+              (cond
+                (= name shape-entry)
+                (.write zout (.getBytes (json/write-str altered) "UTF-8"))
+
+                (= name component-entry)
+                (let [component (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                                    (json/read-str)
+                                    (assoc "objects" {(str shape-id) altered}))]
+                  (.write zout (.getBytes (json/write-str component) "UTF-8")))
+
+                :else
+                (with-open [input (.getInputStream zin entry)]
+                  (io/copy input zout)))
+              (.closeEntry zout))))))
+    {:path output :page-id page-id :shape-id shape-id :valid-id valid-id
+     :component-id component-id :content content :positions positions}))
+
+(t/deftest import-v3-repairs-missing-text-fills-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id valid-id component-id content positions]}
+        (prepare-text-bundle profile false)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-shape (get-in data [:pages-index page-id :objects shape-id])
+        component-shape (get-in data [:components component-id :objects shape-id])
+        valid-shape (get-in data [:pages-index page-id :objects valid-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (some? page-shape))
+    (t/is (some? component-shape))
+    (t/is (not (contains? page-shape :position-data)))
+    (t/is (not (contains? component-shape :position-data)))
+    (t/is (= content (:content page-shape) (:content component-shape)))
+    (t/is (= positions (:position-data valid-shape)))))
+
+(t/deftest import-v3-rejects-invalid-text-fills-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-text-bundle profile true)
+        project-id (:default-project-id profile)
+        before (set (map :id (db/query th/*system* :file {:project-id project-id})))
+        error (try
+                (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))
+        after (set (map :id (db/query th/*system* :file {:project-id project-id})))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= :fills (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before after))))
+
 (defn- remove-zip-entries
   "Copy the zip `src` to `dst` without the entries whose name ends with
   `suffix`."
