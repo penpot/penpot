@@ -20,24 +20,29 @@
     :stroke-color color
     :stroke-opacity 1}])
 
-(t/deftest add-shape-validates-before-committing
-  (doseq [attrs [{:hidden "invalid"}
-                 {:strokes [{:stroke-width 1}]}]]
-    (let [state  (atom (-> (fb/create-state)
-                           (fb/add-file {:name "Test file"})
-                           (fb/add-page {:name "Page"})))
-          before @state
-          error  (try
-                   (swap! state fb/add-shape
-                          (merge {:type :rect :x 0 :y 0 :width 10 :height 10}
-                                 attrs))
-                   nil
-                   (catch #?(:clj Exception :cljs :default) cause
-                     cause))]
-      (t/is (some? error))
-      (t/is (= :data-validation (:code (ex-data error))))
-      (t/is (= "expected valid shape" (:hint (ex-data error))))
-      (t/is (= before @state)))))
+(defn- assert-invalid-shape-preserves-state
+  [attrs]
+  (let [state  (atom (-> (fb/create-state)
+                         (fb/add-file {:name "Test file"})
+                         (fb/add-page {:name "Page"})))
+        before @state
+        error  (try
+                 (swap! state fb/add-shape
+                        (merge {:type :rect :x 0 :y 0 :width 10 :height 10}
+                               attrs))
+                 nil
+                 (catch #?(:clj Exception :cljs :default) cause
+                   cause))]
+    (t/is (some? error))
+    (t/is (= :data-validation (:code (ex-data error))))
+    (t/is (= "expected valid shape" (:hint (ex-data error))))
+    (t/is (= before @state))))
+
+(t/deftest add-shape-rejects-invalid-shape-attribute
+  (assert-invalid-shape-preserves-state {:hidden "invalid"}))
+
+(t/deftest add-shape-rejects-stroke-without-color-source
+  (assert-invalid-shape-preserves-state {:strokes [{:stroke-width 1}]}))
 
 (t/deftest add-shape-normalizes-svg-defs-and-content-to-kebab
   ;; Defense in depth: generic producers that bypass `shapes-builder`
