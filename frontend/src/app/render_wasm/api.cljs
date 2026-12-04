@@ -29,6 +29,7 @@
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as clr]
    [app.common.types.fills :as types.fills]
+   [app.common.types.objects-map :as omap]
    [app.common.types.path :as path]
    [app.common.types.path.impl :as path.impl]
    [app.common.types.shape.layout :as ctl]
@@ -549,6 +550,23 @@
 ;; Bumped by `clear-canvas`. An async load started under an older value
 ;; belongs to a torn-down renderer and stops at its next chunk.
 (defonce ^:private load-generation (atom 0))
+
+;; ShapeProxies held only for the in-flight WASM upload. Cleared when
+;; `load-generation` advances so A→B→A does not keep page B's proxies alive
+;; in closures from `set-objects-async` / image callbacks.
+(defonce ^:private upload-shapes* (atom nil))
+
+(defn clear-upload-shapes
+  "Drop ShapeProxies retained for chunked WASM upload / image follow-up.
+  Also called from page finalize so the previous page is not kept until
+  the next viewport init."
+  []
+  (reset! upload-shapes* nil))
+
+(defn upload-shapes-retained-count
+  "Test/debug helper: how many shapes the in-flight WASM upload still holds."
+  []
+  (count (or @upload-shapes* [])))
 
 (defonce deferred-render? (atom false))
 
@@ -1778,10 +1796,15 @@
         (d/index-by :key :callback thumbnails)
 
         pending-full
-        (d/index-by :key :callback full)]
+        (d/index-by :key :callback full)
+
+        ;; Keep only texts for the post-image relayout closure so the full
+        ;; page's ShapeProxies are not retained until every image settles.
+        text-shapes
+        (into [] (filter cfh/text-shape?) shapes)]
 
     ;; Run text layouts synchronously so shapes are immediately correct.
-    (let [text-ids (into [] (comp (filter cfh/text-shape?) (map :id)) shapes)]
+    (let [text-ids (into [] (map :id) text-shapes)]
       (when (seq text-ids)
         (update-text-layouts text-ids)))
 
@@ -1799,7 +1822,7 @@
             noop-fn
             noop-fn
             (fn []
-              (relayout-after-fonts! shapes text-font-state)
+              (relayout-after-fonts! text-shapes text-font-state)
               (request-render "images-loaded")
               (when (fn? on-complete) (on-complete)))))
       ;; No pending images — complete immediately.
@@ -1871,10 +1894,70 @@
          :text-font-state font-state-acc
          :next-index end-index}))))
 
+(defn- schedule-upload-image-fetches
+  "Run pending image callbacks without retaining the full page shapes vector.
+   Relayout uses whatever remains in `upload-shapes*` (text-only after shrink)."
+  [generation stale? thumbnails-acc full-acc text-font-state-acc]
+  (let [pending-thumbnails (d/index-by :key :callback thumbnails-acc)
+        pending-full       (d/index-by :key :callback full-acc)]
+    (if-not (or (seq pending-thumbnails) (seq pending-full))
+      (clear-upload-shapes)
+      (->> (rx/concat
+            (->> (rx/from (vals pending-thumbnails))
+                 (rx/merge-map (fn [callback] (if (fn? callback) (callback) (rx/empty))))
+                 (rx/reduce conj []))
+            (->> (rx/from (vals pending-full))
+                 (rx/mapcat (fn [callback] (if (fn? callback) (callback) (rx/empty))))
+                 (rx/reduce conj [])))
+           (rx/subs!
+            noop-fn
+            noop-fn
+            (fn []
+              (when-not (stale?)
+                (when-let [kept @upload-shapes*]
+                  (relayout-after-fonts! kept text-font-state-acc)
+                  (request-render "images-loaded")))
+              (when (= generation @load-generation)
+                (clear-upload-shapes))))))))
+
+(defn- finish-set-objects-async
+  [shapes generation stale? render-callback on-shapes-ready
+   thumbnails-acc full-acc text-font-state-acc resolve]
+  (perf/end-measure "set-objects")
+  (when on-shapes-ready (on-shapes-ready))
+  (if-not (wasm/live?)
+    (do
+      (end-shapes-loading!)
+      (clear-upload-shapes)
+      (resolve nil))
+    (do
+      (h/call wasm/internal-module "_end_loading")
+      (end-shapes-loading!)
+      (h/call wasm/internal-module "_set_view_end")
+      (reset! view-interaction-active? false)
+      (let [text-ids (into [] (comp (filter cfh/text-shape?) (map :id)) shapes)]
+        (when (seq text-ids)
+          (update-text-layouts text-ids)
+          (sync-loaded-text-selrects shapes text-font-state-acc)))
+      ;; Drop non-text ShapeProxies before image fetches.
+      (reset! upload-shapes*
+              (not-empty (into [] (filter cfh/text-shape?) shapes)))
+      (if render-callback
+        (render-callback)
+        (request-render "set-objects-complete"))
+      (ug/dispatch! (ug/event "penpot:wasm:set-objects"))
+      (resolve nil)
+      (schedule-upload-image-fetches generation stale?
+                                     thumbnails-acc full-acc
+                                     text-font-state-acc))))
+
 (defn- set-objects-async
   "Asynchronously process shapes in time-budgeted chunks, yielding to the
    browser between chunks so the UI stays responsive.
-   Returns a promise that resolves when all shapes are processed."
+   Returns a promise that resolves when all shapes are processed.
+
+   Reads shapes from `upload-shapes*` each chunk so a page switch can drop
+   the vector (and its ShapeProxies) without waiting for this promise."
   [shapes render-callback on-shapes-ready]
   (let [total-shapes (count shapes)
         generation   @load-generation
@@ -1882,78 +1965,24 @@
     (p/create
      (fn [resolve _reject]
        (letfn [(process-next-chunk [index thumbnails-acc full-acc text-font-state-acc]
-                 (cond
-                   ;; The renderer was torn down; the next one has its own load.
-                   (stale?)
-                   (resolve nil)
+                 (let [shapes @upload-shapes*]
+                   (cond
+                     (or (stale?) (nil? shapes))
+                     (resolve nil)
 
-                   (< index total-shapes)
-                   ;; Process one time-budgeted chunk
-                   (let [{:keys [thumbnails full text-font-state next-index]}
-                         (process-shapes-chunk shapes index
-                                               thumbnails-acc full-acc text-font-state-acc)]
-                     ;; Yield to browser, then continue with next chunk
-                     (-> (yield-to-browser)
-                         (p/then (fn [_]
-                                   (process-next-chunk next-index thumbnails full text-font-state)))))
-                   ;; All chunks done - finalize
-                   :else
-                   (do
-                     (perf/end-measure "set-objects")
+                     (< index total-shapes)
+                     (let [{:keys [thumbnails full text-font-state next-index]}
+                           (process-shapes-chunk shapes index
+                                                 thumbnails-acc full-acc text-font-state-acc)]
+                       (-> (yield-to-browser)
+                           (p/then (fn [_]
+                                     (process-next-chunk next-index thumbnails full text-font-state)))))
 
-                     ;; Notify that shapes are loaded and tiles rebuilt
-                     (when on-shapes-ready (on-shapes-ready))
-                     (if-not (wasm/live?)
-                       (do
-                         (end-shapes-loading!)
-                         (resolve nil))
-                       (do
-                         ;; Show shapes immediately: end loading overlay + unblock rendering
-                         (h/call wasm/internal-module "_end_loading")
-                         (end-shapes-loading!)
-
-                         ;; Rebuild the tile index so _render knows which shapes
-                         ;; map to which tiles after a page switch.
-                         (h/call wasm/internal-module "_set_view_end")
-                         (reset! view-interaction-active? false)
-
-                         ;; Text layouts must run after _end_loading (they
-                         ;; depend on state that is only correct when loading
-                         ;; is false).  Each call touch_shape → touched_ids.
-                         (let [text-ids (into [] (comp (filter cfh/text-shape?) (map :id)) shapes)]
-                           (when (seq text-ids)
-                             (update-text-layouts text-ids)
-                             (sync-loaded-text-selrects shapes text-font-state-acc)))
-                         (if render-callback
-                           (render-callback)
-                           (request-render "set-objects-complete"))
-                         (ug/dispatch! (ug/event "penpot:wasm:set-objects"))
-                         (resolve nil)
-
-                         ;; Kick off image fetches in the background.
-                         ;; The promise is already resolved so these don't
-                         ;; block the caller.
-                         (let [pending-thumbnails (d/index-by :key :callback thumbnails-acc)
-                               pending-full       (d/index-by :key :callback full-acc)]
-                           (when (or (seq pending-thumbnails) (seq pending-full))
-                             (->> (rx/concat
-                                   (->> (rx/from (vals pending-thumbnails))
-                                        (rx/merge-map
-                                         (fn [callback]
-                                           (if (fn? callback) (callback) (rx/empty))))
-                                        (rx/reduce conj []))
-                                   (->> (rx/from (vals pending-full))
-                                        (rx/mapcat
-                                         (fn [callback]
-                                           (if (fn? callback) (callback) (rx/empty))))
-                                        (rx/reduce conj [])))
-                                  (rx/subs!
-                                   noop-fn
-                                   noop-fn
-                                   (fn []
-                                     (when-not (stale?)
-                                       (relayout-after-fonts! shapes text-font-state-acc)
-                                       (request-render "images-loaded"))))))))))))]
+                     :else
+                     (finish-set-objects-async shapes generation stale?
+                                               render-callback on-shapes-ready
+                                               thumbnails-acc full-acc
+                                               text-font-state-acc resolve))))]
          (process-next-chunk 0 [] [] empty-text-font-state))))))
 
 
@@ -2093,8 +2122,19 @@
      (perf/begin-measure "set-objects")
      (let [shapes (shapes-in-tree-order objects)
            total-shapes (count shapes)]
+       ;; Tree-order realizing fills the ObjectsMap decode cache with the
+       ;; same ShapeProxies we hold in `upload-shapes*`. Drop the cache so
+       ;; okulary/-assoc does not copy a full-page realize during upload;
+       ;; the vector is enough for chunked processing.
+       (when (omap/objects-map? objects)
+         (omap/release-page-objects objects))
+       (reset! upload-shapes* shapes)
        (if (or force-sync (< total-shapes ASYNC_THRESHOLD))
-         (set-objects-sync shapes render-callback on-shapes-ready)
+         (do
+           (set-objects-sync shapes render-callback on-shapes-ready)
+           ;; Sync path does not keep the vector for chunked upload; drop it
+           ;; after process-pending has taken its text-only slice.
+           (clear-upload-shapes))
          (do
            (begin-shapes-loading!)
            (h/call wasm/internal-module "_begin_loading")
@@ -2106,14 +2146,15 @@
                  (p/catch (fn [error]
                             (h/call wasm/internal-module "_end_loading")
                             (end-shapes-loading!)
+                            (clear-upload-shapes)
                             (js/console.error "Async WASM shape loading failed" error))))
              (catch :default error
                (h/call wasm/internal-module "_end_loading")
                (end-shapes-loading!)
+               (clear-upload-shapes)
                (js/console.error "Async WASM shape loading failed" error)
                (throw error)))
            nil))))))
-
 (defn clear-focus-mode
   []
   (when (initialized?)
@@ -2246,6 +2287,8 @@
       ;; Cancel in-flight set-objects / image uploads from the previous page.
       ;; Without this, page switches that keep WebGL alive keep stacking loads.
       (swap! load-generation inc)
+      ;; Drop ShapeProxies held by the previous upload closures immediately.
+      (clear-upload-shapes)
       ;; Drop previous page GPU image textures and tile caches; keep the
       ;; context (unlike `clear-canvas` / `_clean_up`).
       (h/call wasm/internal-module "_reset_page_resources")
@@ -2255,7 +2298,6 @@
       (h/call wasm/internal-module "_set_view" zoom (- (:x vbox)) (- (:y vbox)))
       (h/call wasm/internal-module "_init_shapes_pool" total-shapes)
       (set-objects base-objects on-render on-shapes-ready force-sync))))
-
 (defn- run-resource-callbacks!
   [entries]
   (if (seq entries)
@@ -2501,6 +2543,7 @@
      :or {lose-browser-context? true}}]
    ;; Stop async loads still writing into the renderer torn down here.
    (swap! load-generation inc)
+   (clear-upload-shapes)
    (try
      ;; Release GPU objects while the context is still current.
      (free-gpu-resources)

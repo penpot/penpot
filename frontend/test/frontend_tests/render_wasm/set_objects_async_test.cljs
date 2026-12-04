@@ -109,3 +109,18 @@
        (t/is (= [:begin-loading :end-loading :set-view-end] @new-calls))
        (t/is (false? @wasm.api/shapes-loading?))))
     (restore-module module initialized)))
+
+(t/deftest clear-canvas-drops-upload-shapes-retainer
+  (let [module      wasm/internal-module
+        initialized wasm/context-initialized?
+        calls       (atom [])]
+    (install-live-module calls)
+    (try
+      (wasm.api/set-objects (make-objects) (fn [] nil) (fn [] nil) false)
+      (t/is (pos? (wasm.api/upload-shapes-retained-count))
+            "the in-flight upload holds the page shapes")
+      (wasm.api/clear-canvas)
+      (t/is (zero? (wasm.api/upload-shapes-retained-count))
+            "teardown drops the upload ShapeProxy retainer")
+      (finally
+        (restore-module module initialized)))))
