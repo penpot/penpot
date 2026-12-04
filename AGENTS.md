@@ -150,11 +150,6 @@ precision while maintaining a strong focus on maintainability and performance.
 
 # Available Scripts & Tools
 
-## Native opencode Tools (callable directly by the LLM)
-
-- `paren-repair` — Fix mismatched delimiters + reformat Clojure files. Example: `paren-repair(files="src/foo.clj, src/bar.cljs")`
-- `penpot-psql` — Execute SQL against the Penpot database. Example: `penpot-psql(sql="SELECT version();")`
-
 ## Scripts (from repo root via `scripts/<name>`)
 
 - `scripts/paren-repair` — Fix mismatched delimiters in Clojure/CLJS files + reformat with cljfmt. See `mem:scripts/paren-repair`.
