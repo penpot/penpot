@@ -55,6 +55,9 @@ jobs:
         env:
           GH_REF: ${{ inputs.gh_ref }}
           CUSTOM_NAME: ${{ inputs.name }}
+          # How many environments the node has room for. A variable so the
+          # ceiling can move without a pull request.
+          MAX_ENVIRONMENTS: ${{ vars.PREVIEW_MAX_ENVIRONMENTS || 15 }}
           # A variable and not a secret: GitHub masks secret values, and the
           # URL below would reach Mattermost as ***.
           BASE_DOMAIN: ${{ vars.PREVIEW_BASE_DOMAIN }}
@@ -69,25 +72,49 @@ jobs:
             exit 1
           fi
 
+          case "$MAX_ENVIRONMENTS" in
+            ''|*[!0-9]*)
+              echo "::error::PREVIEW_MAX_ENVIRONMENTS is '${MAX_ENVIRONMENTS}', which is not a number"
+              exit 1
+              ;;
+          esac
+
+          git clone --quiet --depth 1 \
+            "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" \
+            "$RUNNER_TEMP/state"
+          previews="$RUNNER_TEMP/state/cluster/previews"
+
           if [ -n "$CUSTOM_NAME" ]; then
             name=$(.github/scripts/preview-env-name.sh "$CUSTOM_NAME")
           else
-            git clone --quiet --depth 1 \
-              "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" \
-              "$RUNNER_TEMP/state"
-
             # A branch deployed under a chosen name keeps it. Deriving from
             # the branch again would build a second environment beside the
             # first, which would sit there serving the commit it was built
             # from.
             # No match is the normal case, not a failure.
-            match=$(grep -lFx "ref: \"${GH_REF}\"" \
-                      "$RUNNER_TEMP"/state/cluster/previews/*/config.yaml \
+            match=$(grep -lFx "ref: \"${GH_REF}\"" "$previews"/*/config.yaml \
                       2>/dev/null || true)
             name=$(printf '%s\n' "$match" | head -1 | awk -F/ 'NF { print $(NF - 1) }')
 
             if [ -z "$name" ]; then
               name=$(.github/scripts/preview-env-name.sh "$GH_REF")
+            fi
+          fi
+
+          # Only a new environment counts against the ceiling: redeploying one
+          # that already exists frees nothing and must never be refused.
+          #
+          # Here rather than after the build, so hitting the ceiling costs
+          # seconds instead of a full compile. Nothing enforces it in the
+          # cluster: Kubernetes schedules on requests, and an environment
+          # requests about a third of what it uses, so the scheduler would let
+          # roughly a hundred through while the node dies around forty.
+          if [ ! -d "${previews}/${name}" ]; then
+            existing=$(find "$previews" -mindepth 1 -maxdepth 1 -type d | wc -l)
+            if [ "$existing" -ge "$MAX_ENVIRONMENTS" ]; then
+              echo "::error::${existing} preview environments exist and the limit is ${MAX_ENVIRONMENTS}. Destroy one, or raise the PREVIEW_MAX_ENVIRONMENTS variable."
+              find "$previews" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+              exit 1
             fi
           fi
 
