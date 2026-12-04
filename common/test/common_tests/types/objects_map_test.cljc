@@ -17,6 +17,7 @@
    [app.common.types.path :as path]
    [app.common.types.plugins :refer [schema:plugin-data]]
    [app.common.types.shape :as cts]
+   [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [clojure.datafy :refer [datafy]]
    [clojure.test :as t]))
@@ -90,7 +91,77 @@
       (t/is (= obj1 obj2))
       (t/is (= (hash obj1) (hash obj2)))
       (t/is (= (get obj1 :a) (get obj2 :a)))
-      (t/is (= (get obj1 :b) (get obj2 :b))))))
+      (t/is (= (get obj1 :b) (get obj2 :b)))))
+
+  (t/testing "evict-cache drops decode cache and keeps values"
+    (let [id  (uuid/custom 0 1)
+          obj (-> (omap/create)
+                  (assoc id {:foo 1})
+                  (omap/compact))]
+      (t/is (contains? (-> obj datafy :cache) id))
+      (let [obj' (omap/evict-cache obj)]
+        (t/is (not (identical? obj obj')))
+        (t/is (empty? (-> obj' datafy :cache)))
+        (t/is (= {:foo 1} (get obj' id)))
+        (t/is (contains? (-> obj' datafy :cache) id)))))
+
+  (t/testing "release-page-objects evicts decode cache in place"
+    (let [id  (uuid/custom 0 2)
+          obj (-> (omap/create)
+                  (assoc id {:bar 2})
+                  (omap/compact))
+          obj' (omap/release-page-objects obj)]
+      (t/is (identical? obj obj'))
+      (t/is (empty? (-> obj datafy :cache)))
+      (t/is (= {:bar 2} (get obj' id)))))
+
+  #?(:cljs
+     (t/testing "release-page-objects clears decode cache on prior -assoc versions"
+       (let [id-a (uuid/custom 0 10)
+             id-b (uuid/custom 0 11)
+             obj1 (-> (omap/create)
+                      (assoc id-a {:a 1})
+                      (omap/compact))
+             _    (get obj1 id-a)
+             obj2 (assoc obj1 id-b {:b 2})
+             _    (get obj2 id-a)]
+         (t/is (contains? (-> obj1 datafy :cache) id-a))
+         (t/is (contains? (-> obj2 datafy :cache) id-a))
+         (omap/release-page-objects obj2)
+         (t/is (empty? (-> obj1 datafy :cache)))
+         (t/is (empty? (-> obj2 datafy :cache)))
+         (t/is (= {:a 1} (get obj2 id-a)))
+         (t/is (= {:b 2} (get obj2 id-b))))))
+
+  #?(:cljs
+     (t/testing "release-page-objects clears uuid u32 buffers on keys"
+       (let [id  (uuid/custom 0 3)
+             _   (uuid/get-u32 id)
+             obj (-> (omap/create)
+                     (assoc id {:baz 3})
+                     (omap/compact))]
+         (t/is (some? (unchecked-get id "__u32_buffer")))
+         (let [obj' (omap/release-page-objects obj)]
+           (t/is (identical? obj obj'))
+           (t/is (nil? (unchecked-get id "__u32_buffer")))
+           (t/is (empty? (-> obj datafy :cache)))))))
+
+  #?(:cljs
+     (t/testing "release-page-objects drops eager ::index-frames metadata"
+       (let [page-id (uuid/custom 0 30)
+             frame-id (uuid/custom 0 31)
+             objects (-> {page-id {:id page-id :type :frame :name "root"
+                                   :shapes [frame-id]}
+                          frame-id {:id frame-id :type :frame :name "board"
+                                    :frame-id page-id :parent-id page-id
+                                    :shapes []}}
+                         (omap/wrap)
+                         (ctst/start-page-index))
+             frames (get (meta objects) :app.common.types.shape-tree/index-frames)]
+         (t/is (seq frames))
+         (omap/release-page-objects objects)
+         (t/is (nil? (get (meta objects) :app.common.types.shape-tree/index-frames)))
+         (t/is (empty? (-> objects datafy :cache)))))))
 
 (t/deftest creation-and-duplication
   (smt/check!

@@ -31,11 +31,13 @@
 
 (declare create)
 (declare ^:private do-compact)
+#?(:cljs (declare ^:private make-objects-map))
 
 (defprotocol IObjectsMap
   (^:no-doc compact [this])
   (^:no-doc get-data [this] "retrieve internal data")
-  (^:no-doc -hash-for-key [this key] "retrieve a hash for a key"))
+  (^:no-doc -hash-for-key [this key] "retrieve a hash for a key")
+  (^:no-doc clear-decode-cache [this] "drop decode cache and hash in place"))
 
 #?(:cljs
    (deftype ObjectsMapEntry [key omap]
@@ -157,10 +159,15 @@
          (ObjectsMapEntry. (key entry) omap)))))
 
 #?(:cljs
-   (deftype ObjectsMap [metadata cache
+   ;; `origin` tags a lineage of ObjectsMap versions produced by -assoc /
+   ;; -dissoc. Decode caches are cleared for every live instance that shares
+   ;; that origin on `release-page-objects` (okulary `$srccache$` retainers).
+   (deftype ObjectsMap [^:mutable metadata
+                        ^:mutable cache
                         ^:mutable data
                         ^:mutable modified
-                        ^:mutable hash]
+                        ^:mutable hash
+                        origin]
      Object
      (toString [this]
        (pr-str* this))
@@ -204,15 +211,21 @@
          (c/-hash (c/-lookup cache key))
          (c/-hash (c/-lookup this key))))
 
+     (clear-decode-cache [this]
+       (set! (.-cache this) {})
+       (set! (.-hash this) nil)
+       this)
+
      c/IWithMeta
      (-with-meta [this new-meta]
        (if (identical? new-meta metadata)
          this
-         (ObjectsMap. new-meta
-                      cache
-                      data
-                      modified
-                      hash)))
+         (make-objects-map new-meta
+                           cache
+                           data
+                           modified
+                           hash
+                           origin)))
 
      c/IMeta
      (-meta [_] metadata)
@@ -220,7 +233,8 @@
      c/ICloneable
      (-clone [this]
        (compact this)
-       (ObjectsMap. metadata {} data false nil))
+       ;; New origin: clone is an independent lineage.
+       (make-objects-map metadata {} data false nil (js/Object.)))
 
      c/IIterable
      (-iterator [this]
@@ -288,11 +302,12 @@
 
      c/IAssociative
      (-assoc [_ k v]
-       (ObjectsMap. metadata
-                    (c/-assoc cache k v)
-                    (c/-assoc data k nil)
-                    true
-                    nil))
+       (make-objects-map metadata
+                         (c/-assoc cache k v)
+                         (c/-assoc data k nil)
+                         true
+                         nil
+                         origin))
 
      (-contains-key? [_ k]
        (c/-contains-key? data k))
@@ -304,11 +319,12 @@
 
      c/IMap
      (-dissoc [_ k]
-       (ObjectsMap. metadata
-                    (c/-dissoc cache k)
-                    (c/-dissoc data k)
-                    true
-                    nil))
+       (make-objects-map metadata
+                         (c/-dissoc cache k)
+                         (c/-dissoc data k)
+                         true
+                         nil
+                         origin))
 
      c/IKVReduce
      (-kv-reduce [this f init]
@@ -336,7 +352,8 @@
         (seq this))))
 
    :clj
-   (deftype ObjectsMap [metadata cache
+   (deftype ObjectsMap [metadata
+                        ^:unsynchronized-mutable cache
                         ^:unsynchronized-mutable data
                         ^:unsynchronized-mutable modified
                         ^:unsynchronized-mutable hash]
@@ -370,6 +387,11 @@
        (if (contains? cache key)
          (c/hash (get cache key))
          (c/hash (get this key))))
+
+     (clear-decode-cache [this]
+       (set! (.cache this) {})
+       (set! (.hash this) nil)
+       this)
 
      json/JSONWriter
      (-write [this writter options]
@@ -460,6 +482,48 @@
 
 #?(:cljs (es6-iterable ObjectsMap))
 
+;; CLJS: track ObjectsMap instances per `origin` so release can clear decode
+;; caches on older versions still held by okulary `$srccache$` / React fibers.
+#?(:cljs (defonce ^:private instance-refs (atom [])))
+
+#?(:cljs
+   (defn- track-instance
+     [om]
+     (swap! instance-refs conj (js/WeakRef. om))
+     om))
+
+#?(:cljs
+   (defn- make-objects-map
+     [metadata cache data modified hash origin]
+     (track-instance
+      (ObjectsMap. metadata cache data modified hash origin))))
+
+#?(:cljs
+   (def ^:private index-frames-meta-key
+     ;; Qualified key owned by `shape-tree` (`::ctst/index-frames`). Kept as a
+     ;; literal so `objects-map` does not depend on that namespace.
+     :app.common.types.shape-tree/index-frames))
+
+#?(:cljs
+   (defn- clear-index-frames-meta
+     "Drop eager frame-index shapes from metadata in place (lineage retainers)."
+     [om]
+     (let [m (.-metadata ^js om)]
+       (when (contains? m index-frames-meta-key)
+         (set! (.-metadata om) (dissoc m index-frames-meta-key))))
+     om))
+
+#?(:cljs
+   (defn- prune-and-clear-caches
+     [origin]
+     (let [alive (volatile! [])]
+       (doseq [w @instance-refs]
+         (when-let [om (.deref ^js w)]
+           (vswap! alive conj w)
+           (when (identical? (.-origin ^js om) origin)
+             (clear-decode-cache om)
+             (clear-index-frames-meta om))))
+       (reset! instance-refs @alive))))
 
 (defn- do-compact
   [data cache update-fn]
@@ -476,14 +540,55 @@
 
 (defn from-data
   [data]
-  (ObjectsMap. {} {}
-               data
-               false
-               nil))
+  #?(:cljs (make-objects-map {} {} data false nil (js/Object.))
+     :clj  (ObjectsMap. {} {} data false nil)))
 
 (defn objects-map?
   [o]
   (instance? ObjectsMap o))
+
+(defn evict-cache
+  "Return an ObjectsMap with the same encoded payloads and metadata but an
+   empty decode cache. No-op for plain maps.
+
+   Call when leaving a page so decoded shapes of non-current pages can be
+   garbage-collected. `compact` alone does not drop the cache."
+  [objects]
+  (if-not (objects-map? objects)
+    objects
+    (let [m (meta objects)
+          d (get-data objects)]
+      #?(:cljs (make-objects-map (or m {}) {} d false nil (.-origin ^js objects))
+         :clj  (ObjectsMap. (or m {}) {} d false nil)))))
+
+#?(:cljs
+   (defn- clear-key-u32-buffers
+     "Drop WASM `__u32_buffer` caches on UUID keys without decoding values."
+     [objects]
+     (doseq [id (keys (get-data objects))]
+       (when (and (uuid? id)
+                  (some? (unchecked-get id "__u32_buffer")))
+         (js-delete id "__u32_buffer")))))
+
+(defn release-page-objects
+  "Evict decode caches for this ObjectsMap lineage (and on CLJS, WASM uuid
+   u32 buffers on keys).
+
+   Compacts first, then clears the cache on every live instance that shares
+   this map's `origin` — including older versions retained by okulary
+   `$srccache$` after `-assoc`. Also mutates this instance in place so
+   same-reference retainers (Potok state, React props) see an empty cache."
+  [objects]
+  (if-not (objects-map? objects)
+    objects
+    (do
+      (compact objects)
+      #?(:cljs (clear-key-u32-buffers objects))
+      #?(:cljs
+         (prune-and-clear-caches (.-origin ^js objects))
+         :clj
+         (clear-decode-cache objects))
+      objects)))
 
 (defn create
   ([] (from-data {}))
