@@ -69,6 +69,10 @@
              {:method :get :uri uri}
              {:response-type :input-stream
               :max-redirects 3})
+            (catch java.net.URISyntaxException _
+              (ex/raise :type :validation
+                        :code :unable-to-download-image
+                        :hint "invalid image URL"))
             (catch java.net.ConnectException cause
               (ex/raise :type :validation
                         :code :unable-to-download-image
