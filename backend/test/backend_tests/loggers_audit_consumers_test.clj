@@ -41,7 +41,8 @@
    io.prometheus.client.Counter
    io.prometheus.client.Counter$Child
    io.prometheus.client.Gauge
-   io.prometheus.client.Gauge$Child))
+   io.prometheus.client.Gauge$Child
+   java.net.http.HttpTimeoutException))
 
 (t/use-fixtures :once th/state-init)
 
@@ -1483,6 +1484,33 @@
         (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
         ;; The chunk rolled back: the cursor did not move.
         (t/is (= 1 (unread-count consumer/nexus)))))))
+
+(t/deftest consumer-nexus-timeout-retries-without-advancing-cursor
+  (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
+        timeout (HttpTimeoutException. "request timed out")]
+    (with-redefs [cf/flags #{:nexus}]
+      (insert-audit-row (:id prof) "create-project")
+      (let [cursor (cursor-of consumer/nexus)]
+        (with-mocks [_http-mock {:target 'app.http.client/req :throw timeout}]
+          (let [err (try
+                      (invoke-nexus metrics {:uri archive-uri})
+                      nil
+                      (catch clojure.lang.ExceptionInfo cause cause))]
+            (t/is (= ::consumer/retry (:type (ex-data err))))
+            (t/is (= :nexus-send-failed (:code (ex-data err))))
+            (t/is (= 1 (:events (ex-data err))))
+            (t/is (identical? timeout (ex-cause err)))))
+        (t/is (= cursor (cursor-of consumer/nexus)))
+        (t/is (= 1 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "failed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "failed"])))
+        (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
+          (invoke-nexus metrics {:uri archive-uri})
+          (t/is (= ["create-project"] (sent-event-names http-mock))))
+        (t/is (= 0 (unread-count consumer/nexus)))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-events ["nexus" "processed"])))
+        (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["nexus" "ok"])))))))
 
 (t/deftest consumer-nexus-refused-chunk-keeps-the-cursor
   (let [prof    (th/create-profile* 43 {:is-active true})
