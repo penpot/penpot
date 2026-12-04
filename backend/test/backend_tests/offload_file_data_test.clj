@@ -373,6 +373,13 @@
                  (get-in [:pages-index page-id])
                  (pmap/get-id))))
     (t/is (= "fragment" (:type fragment)))
+    (t/is (= {:file-id file-id :kind :page :page-id page-id}
+             (-> (get-in root-data [:pages-index page-id])
+                 meta (select-keys [:file-id :kind :page-id]))))
+    (t/is (= {:kind "page" :page-id (str page-id)}
+             (db/decode-json-pgobject (:metadata fragment))))
+    (t/is (= {:kind :page :page-id page-id}
+             (fdata/decode-fragment-metadata (:metadata fragment))))
 
     (th/run-task! :offload-file-data {:file-id file-id})
 

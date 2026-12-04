@@ -271,6 +271,20 @@
   [o]
   (instance? PointerMap o))
 
+(defn with-write-metadata
+  "Complete an unpublished pointer's metadata without changing its ID.
+  Only a modified pointer with content in memory can use this path;
+  `with-meta` retains its separate semantics for arbitrary metadata changes."
+  [pointer metadata]
+  (when-not (and (modified? pointer) (loaded? pointer))
+    (throw (IllegalArgumentException. "expected a modified and loaded pointer")))
+  (if (= metadata (meta pointer))
+    pointer
+    (let [id      (get-id pointer)
+          pointer (PointerMap. id metadata (get-write-content pointer) true true)]
+      (some-> *tracked* (swap! assoc id pointer))
+      pointer)))
+
 (defn wrap
   [data]
   (if (pointer-map? data)

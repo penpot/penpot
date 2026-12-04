@@ -153,6 +153,12 @@ pg_dump -h postgres -s  > schema.sql
 
 `app.binfile.common/get-file` reads the stored payload and its applied migration IDs in the same PostgreSQL statement. This keeps the payload paired with the migration set that describes it, even when another reader commits a migration without changing the numeric version. If the read can persist a pending migration, it first locks the file row, then reads the payload and IDs again before deciding whether to write. Read-only requests can apply migrations in memory but do not persist them.
 
+### File fragment identity
+
+The file writer assigns each new fragment its identity from the destination file and the fragment's place in the payload. The `file_id` column records the owner, and the row metadata records either `kind: page` with a `page-id` or `kind: components` without one. File and snapshot writes reject references to identified fragments when the pointer metadata or position disagrees with the row. Moving a fragment to object storage preserves this metadata.
+
+This change does not backfill old rows or change the `get-file-fragment` response or permissions. An older writer may copy identity into a pointer without saving it in the fragment row. Treat those rows as legacy and do not infer identity from the pointer.
+
 ## Linter ##
 
 There are no watch process for the linter; you will need to execute it

@@ -611,6 +611,12 @@
         (t/is (= 3 (count pointers)))
         (t/is (every? pmap/pointer-map? pointers))
         (t/is (= #{file-id} (into #{} (map (comp :file-id meta)) pointers)))
+        (t/is (every? (fn [[page-id pointer]]
+                        (and (= {:kind :page :page-id page-id} (select-keys (meta pointer) [:kind :page-id]))
+                             (= {:kind "page" :page-id (str page-id)}
+                                (-> (th/db-get :file-data {:file-id file-id :id (pmap/get-id pointer)})
+                                    :metadata db/decode-json-pgobject))))
+                      (:pages-index data)))
         (t/is (= ids (rows file-id)))
         (t/is (not-any? (rows (:id source)) ids))))))
 

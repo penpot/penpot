@@ -167,6 +167,24 @@
           (catch clojure.lang.ExceptionInfo cause
             (t/is (= :pointer-without-file-id (:code (ex-data cause))))))))))
 
+(t/deftest completing-unpublished-metadata-keeps-the-pointer-id-and-content
+  (let [file-id (uuid/next)
+        page-id (uuid/next)]
+    (binding [pmap/*metadata* {:file-id file-id}
+              pmap/*tracked* (pmap/create-tracked)]
+      (let [pointer   (pmap/wrap {:name "Page"})
+            metadata  (assoc (meta pointer) :kind :page :page-id page-id)
+            completed (pmap/with-write-metadata pointer metadata)]
+        (t/is (= (pmap/get-id pointer) (pmap/get-id completed)))
+        (t/is (= {:name "Page"} (pmap/get-write-content completed)))
+        (t/is (= metadata (meta completed)))
+        (t/is (pmap/modified? completed))
+        (t/is (identical? completed (get @pmap/*tracked* (pmap/get-id pointer))))))))
+
+(t/deftest completing-metadata-refuses-a-published-pointer
+  (let [pointer (pmap/create (uuid/next) {:file-id (uuid/next)})]
+    (t/is (thrown? IllegalArgumentException (pmap/with-write-metadata pointer {})))))
+
 (t/deftest serialization-roundtrip
   ;; The persistence handlers carry the id and the metadata by hand, so
   ;; the `:file-id` has to survive both encodings for a pointer to be

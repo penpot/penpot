@@ -3688,8 +3688,8 @@
                               :file-id (:id file)
                               :fragment-id (:id fragment)})]
         (t/is (nil? (:error out)))
-        (t/is (contains? (:result out) :data))
-        (t/is (not (contains? (:result out) :storage-object-id)))))))
+        (t/is (= #{:id :file-id :created-at :data}
+                 (set (keys (:result out)))))))))
 
 (t/deftest share-link-fragment-access-denied
   (let [owner   (th/create-profile* 1 {:is-active true})

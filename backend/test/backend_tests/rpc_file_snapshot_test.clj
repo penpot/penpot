@@ -822,6 +822,8 @@
         page-id  (first (get-in snapshot [:data :pages]))
         expected (:data (fdata/realize th/*system* snapshot))
         data     (assoc-in (:data snapshot) [:pages-index page-id] (pmap/create (:id fragment) {}))]
+    ;; The old writer stored no identity in the fragment row either.
+    (th/db-update! :file-data {:metadata nil} fragment)
     (th/db-update! :file-data {:data (blob/encode data)}
                    {:file-id (:file-id params) :id (:id params)})
     (t/is (nil? (:error (th/command! params))))

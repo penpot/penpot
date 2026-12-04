@@ -242,19 +242,19 @@
     (t/is (th/ex-of-code? cause :fragment-id-collision))
     (t/is (= before (get-main-bytes file-id)))))
 
-(t/deftest fragment-writer-inserts-identical-new-content-once
+(t/deftest fragment-writer-rejects-one-new-id-for-different-positions-even-with-identical-content
   (let [{:keys [file-id page-id content]} (create-fragment-collision-fixture)
         id      (uuid/next)
         [a b]   (binding [pmap/*metadata* {:file-id file-id}]
                   (with-redefs [uuid/next (constantly id)]
-                    [(pmap/wrap content) (pmap/wrap content)]))]
-    (t/is (nil? (update-fragment-file file-id #(-> %
+                    [(pmap/wrap content) (pmap/wrap content)]))
+        before  (get-main-bytes file-id)
+        cause   (update-fragment-file file-id #(-> %
                                                    (assoc-in [:data :pages-index page-id] a)
-                                                   (assoc-in [:data :components] b)))))
-    (let [data (:data (bfc/get-file th/*system* file-id :migrate? false))]
-      (t/is (= id (pmap/get-id (get-in data [:pages-index page-id]))
-               (pmap/get-id (:components data))))
-      (t/is (= (:name content) (:name (fdata/load-pointer th/*system* file-id id)))))))
+                                                   (assoc-in [:data :components] b)))]
+    (t/is (th/ex-of-code? cause :fragment-id-collision))
+    (t/is (nil? (get-file-data-row file-id id)))
+    (t/is (= before (get-main-bytes file-id)))))
 
 (defn- check-new-fragment-round-trip
   [backend]

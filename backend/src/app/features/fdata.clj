@@ -14,6 +14,7 @@
    [app.common.time :as ct]
    [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
@@ -320,6 +321,16 @@
           (db/decode-json-pgobject)
           (ctf/decode-file-metadata)))
 
+(defn decode-fragment-metadata
+  "Decode the fragment's row metadata, not the root metadata schema.
+  Keep unrecognized values and partial identities distinguishable from
+  legacy rows which lack both identity keys."
+  [metadata]
+  (some-> metadata
+          (db/decode-json-pgobject)
+          (d/update-when :kind #(case % "page" :page "components" :components %))
+          (d/update-when :page-id #(or (uuid/parse* %) %))))
+
 (def ^:private schema:update-params
   [:map {:closed true}
    [:id ::sm/uuid]
@@ -377,11 +388,10 @@
   ;; Keep the include-marked behavior explicit: `db/get*` only filters
   ;; rows by `deleted_at` when that column is selected, and a fragment a
   ;; previous pass marked must still load until `objects-gc` purges it.
-  (let [fragment (some-> (db/get* cfg :file-data
-                                  {:id id :file-id file-id :type "fragment"}
-                                  {::sql/columns [:data :backend :file_id :id :metadata :storage_object_id]
-                                   ::db/remove-deleted false})
-                         (update :metadata decode-metadata))]
+  (let [fragment (db/get* cfg :file-data
+                          {:id id :file-id file-id :type "fragment"}
+                          {::sql/columns [:data :backend :file_id :id :storage_object_id]
+                           ::db/remove-deleted false})]
 
     (l/trc :hint "load pointer"
            :file-id (str file-id)
@@ -470,26 +480,53 @@
                 (when-not (pmap/pointer-map? (:pages-index data))
                   (:pages-index data)))))
 
-(def ^:private sql:get-publishable-fragment-ids
-  "SELECT id FROM file_data
+(def ^:private fragment-identity-keys
+  [:kind :page-id])
+
+(defn- get-fragment-identity
+  [[attr page-id]]
+  (case attr
+    :pages-index {:kind :page :page-id page-id}
+    :components {:kind :components}))
+
+(def ^:private sql:get-publishable-fragments
+  "SELECT id, metadata FROM file_data
     WHERE file_id = ? AND id = ANY(?::uuid[])
       AND type = 'fragment' AND deleted_at IS NULL
     ORDER BY id FOR SHARE")
 
+(defn- raise-fragment-identity-mismatch
+  [file-id pointer]
+  (ex/raise :type :internal
+            :code :fragment-identity-mismatch
+            :hint "fragment identity does not match its published position"
+            :file-id file-id
+            :fragment-id (pmap/get-id pointer)))
+
 (defn- validate-existing-fragments
-  [cfg file-id ids]
-  (when (seq ids)
-    (let [conn (db/get-connection cfg)]
-      (doseq [batch (partition-all 64 ids)]
-        (let [valid (into #{} (map :id)
-                          (db/exec! conn [sql:get-publishable-fragment-ids file-id
-                                          (db/create-array conn "uuid" batch)]))]
-          (when-let [id (first (remove valid batch))]
-            (ex/raise :type :internal
-                      :code :fragment-not-found
-                      :hint "file fragment is missing or marked for deletion"
-                      :file-id file-id
-                      :fragment-id id)))))))
+  [cfg file-id entries]
+  (when (seq entries)
+    (let [by-id (group-by (comp pmap/get-id second) entries)
+          conn  (db/get-connection cfg)]
+      (doseq [batch (partition-all 64 (sort (keys by-id)))]
+        (let [rows (into {} (map (juxt :id identity))
+                         (db/exec! conn [sql:get-publishable-fragments file-id
+                                         (db/create-array conn "uuid" batch)]))]
+          (doseq [id batch]
+            (let [row (or (get rows id)
+                          (ex/raise :type :internal
+                                    :code :fragment-not-found
+                                    :hint "file fragment is missing or marked for deletion"
+                                    :file-id file-id
+                                    :fragment-id id))
+                  identity (select-keys (decode-fragment-metadata (:metadata row)) fragment-identity-keys)]
+              ;; An old writer can copy identity into the pointer but not
+              ;; into the row. A row without identity stays legacy.
+              (when (seq identity)
+                (doseq [[path pointer] (get by-id id)]
+                  (when-not (= identity (get-fragment-identity path)
+                               (select-keys (meta pointer) fragment-identity-keys))
+                    (raise-fragment-identity-mismatch file-id pointer)))))))))))
 
 (defn- encode-root
   [data entries]
@@ -523,8 +560,10 @@
                   (when (or (not= (pmap/modified? existing) (pmap/modified? pointer))
                             (and (pmap/modified? pointer)
                                  (not (identical? existing pointer))
-                                 (not (Arrays/equals (encode-fragment existing)
-                                                     (encode-fragment pointer)))))
+                                 (or (not= (select-keys (meta existing) fragment-identity-keys)
+                                           (select-keys (meta pointer) fragment-identity-keys))
+                                     (not (Arrays/equals (encode-fragment existing)
+                                                         (encode-fragment pointer))))))
                     (raise-fragment-collision file-id id nil))
                   pointers)
                 (assoc pointers id pointer))))
@@ -532,14 +571,15 @@
           entries))
 
 (defn- insert-fragment
-  [cfg file-id id content]
+  [cfg file-id id pointer]
   (l/trc :hint "persist pointer" :file-id (str file-id) :id (str id))
   (handle-persistence cfg
                       {:id id
                        :file-id file-id
                        :type "fragment"
                        :backend (default-backend nil)
-                       :data content}
+                       :metadata (select-keys (meta pointer) fragment-identity-keys)
+                       :data (encode-fragment pointer)}
                       insert-fragment-row))
 
 (defn encode-file-data
@@ -561,16 +601,19 @@
                     :file-id file-id
                     :fragment-id (pmap/get-id pointer))))
       (when (pmap/modified? pointer)
-        (get-fragment-write-content file-id pointer)))
+        (get-fragment-write-content file-id pointer))
+      (when (and (new? pointer)
+                 (not= (get-fragment-identity [attr page-id])
+                       (select-keys (meta pointer) fragment-identity-keys)))
+        (raise-fragment-identity-mismatch file-id pointer)))
     (let [encoded  (encode-root data entries)
-          pointers (get-distinct-fragment-pointers file-id entries)
-          ids      (into (sorted-set) (keep (fn [[id pointer]] (when-not (new? pointer) id))) pointers)]
+          pointers (get-distinct-fragment-pointers file-id entries)]
       ;; The file map alone does not attest that a clean pointer was read
       ;; from a locked source. Check row identity and liveness, not bytes.
-      (validate-existing-fragments cfg file-id ids)
+      (validate-existing-fragments cfg file-id (remove (comp new? second) entries))
       (doseq [[id pointer] pointers
               :when (new? pointer)]
-        (insert-fragment cfg file-id id (encode-fragment pointer)))
+        (insert-fragment cfg file-id id pointer))
       encoded)))
 
 (defn get-used-pointer-ids
@@ -635,19 +678,36 @@
             (validate-restore-fragment cfg file-id id (when (contains? locked id)
                                                         (get rows id)))))))))
 
+(defn- wrap-fragment
+  [data file-id identity]
+  (let [pointer (pmap/wrap data)
+        metadata (meta pointer)]
+    ;; Do not retarget a pointer from another file (or invent a missing
+    ;; owner). The encoder rejects it. For a local, unpublished pointer,
+    ;; the final position overrides any metadata copied by assoc or wrap.
+    (if (and (pmap/modified? pointer)
+             (pmap/loaded? pointer)
+             (= file-id (:file-id metadata)))
+      (pmap/with-write-metadata pointer (merge (dissoc metadata :kind :page-id) identity))
+      pointer)))
+
 (defn enable-pointer-map
   "Enable the fdata/pointer-map feature on the file.
 
-  Every pointer created here carries the file id in its metadata, which
-  is what lets the loader resolve a fragment without knowing which file
-  it is working on."
-  [file & _opts]
-  (binding [pmap/*metadata* (assoc pmap/*metadata* :file-id (:id file))]
+  Assign new pointers their owner and identity from the write position.
+  Existing references retain their original metadata and ID."
+  [{:keys [id] :as file} & _opts]
+  (binding [pmap/*metadata* (assoc pmap/*metadata* :file-id id)]
     (-> file
         (update :data (fn [fdata]
                         (-> fdata
-                            (update :pages-index d/update-vals pmap/wrap)
-                            (d/update-when :components pmap/wrap))))
+                            (d/update-when :pages-index
+                                           (fn [pages]
+                                             (reduce-kv (fn [result page-id page]
+                                                          (assoc result page-id
+                                                                 (wrap-fragment page id (get-fragment-identity [:pages-index page-id]))))
+                                                        pages pages)))
+                            (d/update-when :components wrap-fragment id (get-fragment-identity [:components])))))
         (update :features conj "fdata/pointer-map"))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

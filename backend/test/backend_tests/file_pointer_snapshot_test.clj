@@ -104,7 +104,9 @@
         legacy (fdata/process-pointers (:data current)
                                        #(pmap/create (pmap/get-id %) {}))
         snapshot (fsnap/create! th/*system* current {:profile-id (:id profile)})]
-    ;; Store the old representation without changing its fragment rows.
+    ;; Legacy payloads and their fragment rows both predate fragment identity.
+    (doseq [id pointer-ids]
+      (th/db-update! :file-data {:metadata nil} {:file-id file-id :id id :type "fragment"}))
     (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'main'"
                   (blob/encode legacy) file-id file-id])
     (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'snapshot'"
@@ -168,6 +170,30 @@
   (check-rejected-fragment-write
    #(assoc-in % [:data :components] (pmap/create (uuid/next) {}))
    :pointer-without-file-id))
+
+(t/deftest writers-reject-a-published-page-pointer-in-components
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :components] (get-in file [:data :pages-index page-id]))))
+   :fragment-identity-mismatch))
+
+(t/deftest writers-reject-a-published-pointer-at-a-different-page-id
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :pages-index (uuid/next)] (get-in file [:data :pages-index page-id]))))
+   :fragment-identity-mismatch))
+
+(t/deftest writers-reject-pointer-metadata-that-disagrees-with-the-published-row
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))
+           path    [:data :pages-index page-id]
+           pointer (get-in file path)]
+       (assoc-in file path (pmap/create (pmap/get-id pointer)
+                                        (assoc (meta pointer) :page-id (uuid/next))))))
+   :fragment-identity-mismatch))
 
 (t/deftest writers-reject-a-local-pointer-in-an-invalid-position
   (check-rejected-fragment-write
@@ -237,8 +263,10 @@
                                          :project-id (:default-project-id profile)}))]
     (db/tx-run! th/*system*
                 (fn [cfg]
-                  (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
-                    (bfc/update-file! cfg (assoc-in file [:data :components] {})))))
+                  (let [file       (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
+                        components (with-meta {} {:kind :page :page-id (uuid/next)
+                                                  :file-id (uuid/next)})]
+                    (bfc/update-file! cfg (assoc-in file [:data :components] components)))))
     (db/tx-run! th/*system*
                 (fn [cfg]
                   (let [file     (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
@@ -246,9 +274,63 @@
                         snapshot (fsnap/create! cfg file {:profile-id (:id profile)})
                         stored   (fsnap/get-snapshot cfg file-id (:id snapshot))]
                     (t/is (pmap/pointer-map? pointer))
+                    (t/is (= {:file-id file-id :kind :components}
+                             (select-keys (meta pointer) [:file-id :kind :page-id])))
+                    (t/is (= {:kind "components"}
+                             (-> (th/db-get :file-data {:file-id file-id :id (pmap/get-id pointer)})
+                                 :metadata
+                                 db/decode-json-pgobject)))
                     (t/is (= (pmap/get-id pointer)
                              (pmap/get-id (get-in stored [:data :components]))))
                     (t/is (= {} (fdata/load-pointer cfg file-id (pmap/get-id pointer)))))))))
+
+(t/deftest editing-a-legacy-fragment-adds-identity-without-changing-the-new-id
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        data    (:data (bfc/get-file th/*system* file-id))
+        page-id (first (:pages data))
+        path    [:data :pages-index page-id]
+        old-id  (pmap/get-id (get-in data [:pages-index page-id]))
+        edit-id (uuid/next)]
+    (th/db-update! :file-data {:metadata nil} {:file-id file-id :id old-id})
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (fdata/with-tracked-pointers cfg
+                    (let [file    (bfc/get-file cfg file-id :lock-for-update? true)
+                          pointer (pmap/create old-id {:file-id file-id})
+                          edited  (with-redefs [uuid/next (constantly edit-id)]
+                                    (assoc pointer :name "Renamed"))]
+                      (bfc/update-file! cfg (assoc-in file path edited))))))
+    (let [current (get-in (bfc/get-file th/*system* file-id) path)]
+      (t/is (= edit-id (pmap/get-id current)))
+      (t/is (= {:kind :page :page-id page-id :file-id file-id}
+               (select-keys (meta current) [:kind :page-id :file-id])))
+      (t/is (= {:kind "page" :page-id (str page-id)}
+               (-> (th/db-get :file-data {:file-id file-id :id edit-id})
+                   :metadata db/decode-json-pgobject)))
+      (t/is (nil? (:metadata (th/db-get :file-data {:file-id file-id :id old-id})))))))
+
+(t/deftest writers-do-not-treat-pointer-metadata-as-legacy-row-identity
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        data    (:data (bfc/get-file th/*system* file-id))
+        page-id (first (:pages data))
+        id      (pmap/get-id (get-in data [:pages-index page-id]))
+        where   {:file-id file-id :id id}
+        pointer (pmap/create id {:file-id file-id :kind :page :page-id (uuid/next)})]
+    ;; An older writer can copy stale pointer metadata and leave the row untagged.
+    (th/db-update! :file-data {:metadata nil} where)
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [file (-> (bfc/get-file cfg file-id :lock-for-update? true)
+                                 (assoc-in [:data :pages-index page-id] pointer))]
+                    (bfc/update-file! cfg file)
+                    (fsnap/create! cfg file {:profile-id (:id profile)}))))
+    (t/is (nil? (:metadata (th/db-get :file-data where))))
+    (t/is (= id (get (page-pointer-ids file-id) page-id)))
+    (t/is (= 1 (count (th/db-query :file-change {:file-id file-id}))))))
 
 (t/deftest duplicate-file-writes-own-fragments
   (let [profile (th/create-profile* 1)
@@ -263,7 +345,11 @@
     (t/is (nil? (:error out)))
     (t/is (not= (:id source) file-id))
     (t/is (pmap/pointer-map? pointer))
-    (t/is (= file-id (:file-id (meta pointer))))
+    (t/is (= {:file-id file-id :kind :page :page-id (first (:pages data))}
+             (select-keys (meta pointer) [:file-id :kind :page-id])))
+    (t/is (= {:kind "page" :page-id (str (first (:pages data)))}
+             (-> (th/db-get :file-data {:file-id file-id :id (pmap/get-id pointer)})
+                 :metadata db/decode-json-pgobject)))
     (t/is (= #{(pmap/get-id pointer)} (live-fragment-ids file-id)))
     (t/is (not (contains? (live-fragment-ids (:id source)) (pmap/get-id pointer))))))
 
