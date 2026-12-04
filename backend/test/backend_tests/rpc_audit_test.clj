@@ -182,8 +182,7 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest push-events-telemetry-mode-stores-anonymized-row
-  ;; Without external archives, telemetry still adds a reduced shadow row
-  ;; alongside the full row used by the local audit buffer.
+  ;; Without an audit consumer, telemetry stores only a reduced shadow row.
   (th/with-audit-config #{:telemetry}
     (let [prof    (th/create-profile* 1 {:is-active true})
           team-id (:default-team-id prof)
@@ -242,7 +241,7 @@
           (t/is (not (contains? ctx :external-session-id))))))))
 
 (t/deftest push-events-both-flags-creates-two-rows
-  ;; External archives do not change the number of rows written by ingest.
+  ;; A consumer and telemetry together produce full and reduced rows.
   ;; The profile is created before enabling :admin-console: team
   ;; bootstrap calls the real nitrate client, which is unconfigured
   ;; in tests.
@@ -482,7 +481,7 @@
         (t/is (= 0 (count (th/db-exec! ["select * from audit_log"]))))))))
 
 (defn- check-frontend-error-reports
-  [flags]
+  [flags persist?]
   (let [profile  (th/create-profile* 1 {:is-active true})
         requests (atom [])
         real-get @#'cf/get]
@@ -556,7 +555,8 @@
                   (t/is (and body (:id report)
                              (str/includes? body (str "dbg/error/" (:id report)))))))
               (t/is (= 2 (count (remove #(str/includes? % "sentinel") bodies))))
-              (t/is (= (cond-> {"frontend" 4}
+              (t/is (= (cond-> {}
+                         persist? (assoc "frontend" 4)
                          telemetry? (assoc "telemetry:frontend" 4))
                        (frequencies (map :source rows))))
               (doseq [[hint kind] [["first crash" "unhandled-exception"]
@@ -565,14 +565,17 @@
                       matches?            #(and (= kind (:name %)) (= "action" (:type %)))
                       [full :as full-rows] (filter matches? (get sources "frontend"))
                       [shadow :as shadows] (filter matches? (get sources "telemetry:frontend"))]
-                  (t/is (= 1 (count full-rows)))
-                  (t/is (= hint (get-in full [:props :hint])))
-                  (t/is (uuid? (:id full)))
-                  (t/is (not= (:id report) (:id full)))
+                  (t/is (= (if persist? 1 0) (count full-rows)))
+                  (when persist?
+                    (t/is (= hint (get-in full [:props :hint])))
+                    (t/is (uuid? (:id full)))
+                    (t/is (not= (:id report) (:id full))))
                   (when telemetry?
                     (t/is (= 1 (count shadows)))
                     (t/is (uuid? (:id shadow)))
-                    (t/is (= 3 (count (set [(:id report) (:id full) (:id shadow)])))))))))
+                    (t/is (not= (:id report) (:id shadow)))
+                    (when persist?
+                      (t/is (not= (:id full) (:id shadow)))))))))
           (finally
             (sp/close db-input)
             (sp/close mm-input)
@@ -583,11 +586,17 @@
             (t/is (not (.isAlive db-thread)))
             (t/is (not (.isAlive mm-thread)))))))))
 
-(t/deftest frontend-error-reports-store-full-rows-without-external-archives
-  (check-frontend-error-reports #{:error-reporting}))
+(t/deftest frontend-error-reports-without-audit-rows
+  (check-frontend-error-reports #{:error-reporting} false))
 
-(t/deftest frontend-error-reports-store-full-rows-and-telemetry-shadows
-  (check-frontend-error-reports #{:error-reporting :telemetry}))
+(t/deftest frontend-error-reports-with-telemetry-only
+  (check-frontend-error-reports #{:error-reporting :telemetry} false))
+
+(t/deftest frontend-error-reports-with-audit-only
+  (check-frontend-error-reports #{:error-reporting :nexus} true))
+
+(t/deftest frontend-error-reports-with-audit-and-telemetry
+  (check-frontend-error-reports #{:error-reporting :nexus :telemetry} true))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; GET-ENVIRONMENT-DATA
