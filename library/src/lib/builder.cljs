@@ -60,14 +60,14 @@
     (json/->clj params)
     params))
 
-(def ^:private check-stroke-attrs
-  (sm/check-fn shape/schema:stroke-attrs
-               :hint "invalid stroke attributes"))
+(def ^:private check-stroke
+  (sm/check-fn shape/schema:stroke
+               :hint "invalid stroke"))
 
 (defn- decode-shape
   [params]
   (let [params (fb/decode-shape params)]
-    (run! check-stroke-attrs (:strokes params))
+    (run! check-stroke (:strokes params))
     params))
 
 (defn- get-current-page-id
