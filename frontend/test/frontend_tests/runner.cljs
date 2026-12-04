@@ -145,6 +145,7 @@
    [frontend-tests.render-wasm.text-editor-content-range-test]
    [frontend-tests.render-wasm.text-paste-test]
    [frontend-tests.render-wasm.text-serialization-test]
+   [frontend-tests.render-wasm.viewer-lifecycle-test]
    [frontend-tests.render-wasm.webgl-test]
    [frontend-tests.router-test]
    [frontend-tests.svg-fills-test]
@@ -406,6 +407,7 @@
    'frontend-tests.render-wasm.text-editor-caret-color-test
    'frontend-tests.render-wasm.text-editor-content-range-test
    'frontend-tests.render-wasm.text-paste-test
+   'frontend-tests.render-wasm.viewer-lifecycle-test
    'frontend-tests.render-wasm.webgl-test
    'frontend-tests.browser-history-test
    'frontend-tests.router-test
