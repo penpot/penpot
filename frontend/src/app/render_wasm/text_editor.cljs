@@ -557,6 +557,16 @@
   [shape-id content]
   (swap! shape-text-contents assoc shape-id content))
 
+(defn retain-cached-contents
+  "Drop the cached content of every shape not in `objects`."
+  [objects]
+  (swap! shape-text-contents
+         #(into {} (filter (fn [[id _]] (some? (get objects id)))) %)))
+
+(defn clear-cached-contents
+  []
+  (reset! shape-text-contents {}))
+
 ;; Typography chosen at a collapsed caret: not applied to existing text, but
 ;; picked up (as a new span) by the next inserted text. Keyed by shape-id.
 (def ^:private pending-caret-styles (atom {}))
