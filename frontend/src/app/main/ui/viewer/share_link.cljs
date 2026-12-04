@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.logging :as log]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.common :as dc]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
@@ -23,7 +24,6 @@
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.controls.utilities.input-field :refer [input-field*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
-   [app.util.clipboard :as clipboard]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -51,13 +51,15 @@
 
 (defn- copy-url-to-clipboard
   [url]
-  (clipboard/to-clipboard url)
-  (st/emit! (ntf/show {:level :info
-                       :type :toast
-                       :content (tr "common.share-link.link-copied-success")
-                       :timeout 1000})
-            (ev/event {::ev/name "copy-share-link"
-                       ::ev/origin "viewer"})))
+  (dclp/copy-text
+   url
+   (fn []
+     (st/emit! (ntf/show {:level :info
+                          :type :toast
+                          :content (tr "common.share-link.link-copied-success")
+                          :timeout 1000})
+               (ev/event {::ev/name "copy-share-link"
+                          ::ev/origin "viewer"})))))
 
 (defn- use-collapsible
   []

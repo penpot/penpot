@@ -15,6 +15,7 @@
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.media :as di]
@@ -773,10 +774,13 @@
         (->> (rp/cmd! :get-team-invitation-token params)
              (rx/map (fn [params]
                        (rt/resolve-uri router :auth-verify-token params)))
-             (rx/tap (fn [uri]
-                       (clipboard/to-clipboard uri)))
-             (rx/tap on-success)
-             (rx/ignore)
+             ;; A clipboard failure shows a toast and skips both
+             ;; callbacks; only the RPC errors reach `on-error`.
+             (rx/mapcat (fn [uri]
+                          (->> (rx/from (clipboard/to-clipboard uri))
+                               (rx/tap on-success)
+                               (rx/ignore)
+                               (rx/catch #(rx/of (dclp/copy-error %))))))
              (rx/catch on-error))))))
 
 (defn update-invitation-role

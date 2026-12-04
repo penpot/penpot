@@ -9,10 +9,10 @@
   (:require
    [app.common.data :as d]
    [app.config :as cf]
+   [app.main.data.clipboard :as dclp]
    [app.main.features :as features]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
-   [app.util.clipboard :as clipboard]
    [app.util.i18n :refer [tr]]
    [rumext.v2 :as mf]))
 
@@ -57,7 +57,7 @@
         (mf/use-fn
          (mf/deps shorthand)
          (fn []
-           (clipboard/to-clipboard (str shorthand))))]
+           (dclp/copy-text (str shorthand))))]
     [:article {:class (stl/css :style-box)}
      [:header {:class (stl/css :disclosure-header)}
       [:button {:class (stl/css :disclosure-button)

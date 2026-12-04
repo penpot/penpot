@@ -11,12 +11,12 @@
    [app.common.data.macros :as dm]
    [app.common.types.color :as cc]
    [app.config :as cfg]
+   [app.main.data.clipboard :as dclp]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.tooltip :refer [tooltip*]]
    [app.main.ui.formats :as fmt]
    [app.main.ui.inspect.common.colors :as isc]
    [app.main.ui.inspect.styles.property-detail-copiable :refer [property-detail-copiable*]]
-   [app.util.clipboard :as clipboard]
    [app.util.color :as uc]
    [app.util.i18n :refer [tr]]
    [app.util.timers :as tm]
@@ -101,11 +101,12 @@
                                            :gradient-size gradient-size}))
         copy-attr
         (mf/use-fn
-         (mf/deps copied copiable-value)
+         (mf/deps copiable-value)
          (fn []
-           (reset! copied* true)
-           (clipboard/to-clipboard copiable-value)
-           (tm/schedule 1000 #(reset! copied* false))))]
+           (dclp/copy-text copiable-value
+                           (fn []
+                             (reset! copied* true)
+                             (tm/schedule 1000 #(reset! copied* false))))))]
     [:*
      [:dl {:class [(stl/css :property-row) class]
            :data-testid "property-row"}
