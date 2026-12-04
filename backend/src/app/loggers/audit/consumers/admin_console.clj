@@ -95,6 +95,7 @@
     "unassign-organization-attribute"
     "update-organization-attribute"
     "update-organization-invitation"
+    "update-organization-invitation-role"
     "update-organization-member-role"
     "update-organization-permissions"
     "update-team-invitation"

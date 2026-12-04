@@ -364,9 +364,10 @@
       (assoc-in [:organization :custom-photo] custom-photo))))
 
 (defn- add-profile-to-organization-api
-  [cfg {:keys [profile-id organization-id team-id email] :as params}]
+  [cfg {:keys [profile-id organization-id team-id email role] :as params}]
   (let [request-params (cond-> {:user-id profile-id :team-id team-id}
-                         (some? email) (assoc :email email))
+                         (some? email) (assoc :email email)
+                         (some? role) (assoc :role role))
         params (assoc params :request-params request-params)]
     (request-to-nitrate cfg :post
                         (generate-nitrate-uri

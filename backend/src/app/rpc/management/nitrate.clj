@@ -706,34 +706,47 @@ RETURNING id, deleted_at;")
 
 ;; API: invite-to-organization
 
-(defn- get-invitation-organization
+(defn- get-owned-organization-summary
+  "The summary of the organization, when `profile-id` owns it."
   [cfg profile-id organization-id]
-  (let [{:keys [id name owner-id logo-id avatar-bg-url sso-active]}
-        (nitrate/call cfg :get-organization-summary {:organization-id organization-id})]
-    (when-not (= profile-id owner-id)
+  (let [summary (nitrate/call cfg :get-organization-summary {:organization-id organization-id})]
+    (when-not (= profile-id (:owner-id summary))
       (ex/raise :type :not-found
                 :code :object-not-found
                 :hint "not found"))
-    {:id            id
-     :name          name
-     :initials      (if logo-id "" (d/get-initials name))
-     :logo          (when logo-id (u/uri (files/resolve-public-uri logo-id)))
-     :avatar-bg-url (when-not logo-id avatar-bg-url)
-     :sso-active    (true? sso-active)}))
+    summary))
+
+(defn- get-invitation-organization
+  [{:keys [id name logo-id avatar-bg-url sso-active]}]
+  {:id            id
+   :name          name
+   :initials      (if logo-id "" (d/get-initials name))
+   :logo          (when logo-id (u/uri (files/resolve-public-uri logo-id)))
+   :avatar-bg-url (when-not logo-id avatar-bg-url)
+   :sso-active    (true? sso-active)})
+
+(def ^:private schema:organization-role
+  [:enum :editor :viewer])
 
 (sv/defmethod ::invite-to-organization
-  "Invite to organization"
+  "Invite to organization with an org role, Editor by default."
   {::doc/added "2.18"
+   ::doc/changes [["3.0" "Accepts the optional org `:role` of the invitation"]]
    ::rpc/allowed-shared-keys allowed-shared-key-ids
    ::sm/params [:map
                 [:email ::sm/email]
-                [:organization cto/schema:organization-with-avatar]]
+                [:organization cto/schema:organization-with-avatar]
+                ;; Optional so an older Nitrate keeps inviting Editors.
+                [:role {:optional true} schema:organization-role]]
    ::nitrate/sso false}
   [cfg {profile-id ::rpc/profile-id
         :keys [organization]
         :as params}]
-  (let [organization (get-invitation-organization cfg profile-id (:id organization))]
-    (db/tx-run! cfg ti/create-organization-invitation (assoc params :organization organization)))
+  (let [summary (get-owned-organization-summary cfg profile-id (:id organization))]
+    (db/tx-run! cfg ti/create-organization-invitation
+                (assoc params
+                       :organization (get-invitation-organization summary)
+                       :team-ids (noh/get-organization-team-ids summary))))
   nil)
 
 
@@ -752,11 +765,14 @@ RETURNING id, deleted_at;")
     [:sent-at ::sm/inst]
     [:name {:optional true} [:maybe ::sm/text]]
     [:profile-id {:optional true} [:maybe ::sm/uuid]]
-    [:photo-url {:optional true} ::sm/uri]]])
+    [:photo-url {:optional true} ::sm/uri]
+    [:org-role schema:organization-role]]])
 
 (sv/defmethod ::get-organization-invitations
-  "Get valid invitations for an organization, returning at most one invitation per email."
+  "Get valid invitations for an organization, returning at most one
+  invitation per email, with the org role the person would join with."
   {::doc/added "2.18"
+   ::doc/changes [["3.0" "Each invitation carries its `:org-role`"]]
    ::rpc/allowed-shared-keys allowed-shared-key-ids
    ::sm/params schema:get-organization-invitations-params
    ::sm/result schema:get-organization-invitations-result
@@ -769,6 +785,81 @@ RETURNING id, deleted_at;")
                                 (cond-> (dissoc invitation :photo-id)
                                   photo-id
                                   (assoc :photo-url (files/resolve-public-uri photo-id))))))))))
+
+
+;; API: update-organization-invitation-role
+
+(def ^:private sql:update-organization-invitation-role
+  "UPDATE team_invitation
+      SET role = ?
+    WHERE org_id = ?
+      AND team_id IS NULL
+      AND email_to = lower(?)
+      AND valid_until >= now()
+RETURNING id")
+
+(def ^:private sql:update-team-invitations-organization-role
+  "UPDATE team_invitation
+      SET org_role = ?
+    WHERE team_id = ANY(?)
+      AND email_to = lower(?)
+      AND valid_until >= now()")
+
+(def ^:private schema:update-organization-invitation-role-params
+  [:map
+   [:organization-id ::sm/uuid]
+   [:email ::sm/email]
+   [:role schema:organization-role]])
+
+(def ^:private schema:update-organization-invitation-role-result
+  [:map
+   [:previous-role schema:organization-role]])
+
+(sv/defmethod ::update-organization-invitation-role
+  "Changes the org role a pending invitation to the organization, or to
+  one of its teams, lets the person join with. Sends no email. Pending
+  editor or admin team invitations of a person who becomes a Viewer
+  become viewer invitations. Answers the previous org role."
+  {::doc/added "3.0"
+   ::rpc/allowed-shared-keys allowed-shared-key-ids
+   ::sm/params schema:update-organization-invitation-role-params
+   ::sm/result schema:update-organization-invitation-role-result
+   ::audit/skip true
+   ::nitrate/sso false}
+  [cfg {profile-id ::rpc/profile-id
+        :keys [organization-id email role]
+        :as params}]
+  (let [summary  (get-owned-organization-summary cfg profile-id organization-id)
+        team-ids (noh/get-organization-team-ids summary)]
+    (db/tx-run!
+     cfg
+     (fn [{:keys [::db/conn] :as cfg}]
+       (let [previous-role (noh/get-pending-organization-role conn organization-id team-ids email)]
+         (when-not previous-role
+           (ex/raise :type :not-found
+                     :code :object-not-found
+                     :hint "no pending invitation for this email"))
+
+         (when (not= previous-role role)
+           (when-not (db/exec-one! conn [sql:update-organization-invitation-role
+                                         (name role) organization-id email])
+             (db/exec-one! conn [sql:update-team-invitations-organization-role
+                                 (name role) (db/create-array conn "uuid" team-ids) email]))
+
+           (when (= :viewer role)
+             (teams/limit-invitations-to-viewer cfg {::rpc/profile-id profile-id
+                                                     :organization-id organization-id
+                                                     :email email
+                                                     :team-ids team-ids}))
+
+           (audit/submit cfg (-> (audit/event-from-rpc-params params)
+                                 (assoc :name "update-organization-invitation-role"
+                                        :props {:organization-id organization-id
+                                                :email (profile/clean-email email)
+                                                :previous-value previous-role
+                                                :new-value role}))))
+
+         {:previous-role previous-role})))))
 
 
 ;; API: delete-organization-invitations
