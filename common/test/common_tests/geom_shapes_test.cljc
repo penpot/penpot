@@ -294,3 +294,67 @@
                                (gsh/transform-points (:points shape) squash)
                                (:points result)))))))
 
+
+(defn- flat-board
+  "A board whose points share the same y, the geometry a transform left
+  when it collapsed a board before #13341. Its selrect keeps the minimum
+  height of 0.01."
+  []
+  (let [board   (create-test-shape :frame {:x 0 :y 0 :width 200 :height 100})
+        selrect (grc/make-rect 0 0 200 0.01)]
+    (assoc board
+           :height 0.01
+           :selrect selrect
+           :points [(gpt/point 0 0) (gpt/point 200 0) (gpt/point 200 0) (gpt/point 0 0)])))
+
+(t/deftest collapsed-board-keeps-points-with-area
+  ;; Regression for https://github.com/penpot/penpot/issues/13341.
+  (let [board  (create-test-shape :frame {:x 0 :y 0 :width 200 :height 100})
+        result (gsh/transform-shape board (ctm/resize-modifiers (gpt/point 1 0) (gpt/point 0 0)))
+        [p0 _ _ p3] (:points result)]
+    (t/is (close? 0.01 (get-in result [:selrect :height])))
+    (t/is (close? (get-in result [:selrect :height]) (gpt/distance p0 p3)))))
+
+(t/deftest rotated-collapsed-rect-keeps-points-with-area
+  ;; Squashing a rotated shape along a global axis leaves its four points
+  ;; on one line with no side of length 0. They are rebuilt from the
+  ;; selrect and the transform, which are what the shape is drawn from.
+  (let [rect    (create-test-shape :rect {:x 0 :y 0 :width 100 :height 100})
+        rotated (gsh/transform-shape rect (ctm/rotation-modifiers rect (gpt/point 50 50) 45))
+        result  (gsh/transform-shape rotated (ctm/resize-modifiers (gpt/point 1 0) (gpt/point 50 50)))
+        drawn   (gsh/transform-points (grc/rect->points (:selrect result))
+                                      (grc/rect->center (:selrect result))
+                                      (:transform result))]
+    (t/is (= 4 (count (:points result))))
+    (doseq [[point expected] (map vector (:points result) drawn)]
+      (t/is (close? (:x expected) (:x point)))
+      (t/is (close? (:y expected) (:y point))))))
+
+(t/deftest flat-board-flipped-vertically-gets-flip-y
+  (let [result (gsh/transform-shape (flat-board)
+                                    (ctm/resize-modifiers (gpt/point 1 -3000) (gpt/point 0 0)))]
+    (t/is (close? 30 (get-in result [:selrect :height])))
+    (t/is (true? (:flip-y result)))))
+
+(t/deftest flat-text-resized-to-fill-gets-its-width
+  ;; A text whose auto width was measured as 0 has points with no width.
+  ;; A fill layout resizes it by target / 0.01; the result has to be the
+  ;; target width, not a scaled zero.
+  (let [text    (create-test-shape :text {:x 10 :y 0 :width 100 :height 20})
+        selrect (grc/make-rect 10 0 0.01 20)
+        text    (assoc text
+                       :width 0.01
+                       :selrect selrect
+                       :points [(gpt/point 10 0) (gpt/point 10 0) (gpt/point 10 20) (gpt/point 10 20)])
+        result  (gsh/transform-shape text (ctm/resize-modifiers (gpt/point 20000 1) (gpt/point 10 0)))]
+    (t/is (close? 200 (get-in result [:selrect :width])))
+    (t/is (close? 10 (get-in result [:selrect :x])))))
+
+(t/deftest flat-path-keeps-flat-points
+  ;; A straight line is a valid flat path: its points are not rebuilt.
+  (let [line   (-> (create-test-shape :path {:content [{:command :move-to :params {:x 0 :y 10}}
+                                                       {:command :line-to :params {:x 100 :y 10}}]})
+                   (assoc :points [(gpt/point 0 10) (gpt/point 100 10) (gpt/point 100 10) (gpt/point 0 10)]))
+        result (gsh/transform-shape line (ctm/resize-modifiers (gpt/point 1 2) (gpt/point 0 0)))
+        [p0 _ _ p3] (:points result)]
+    (t/is (close? 0 (gpt/distance p0 p3)))))

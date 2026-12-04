@@ -13,6 +13,7 @@
    [app.common.geom.shapes.flex-layout.bounds :as fb]
    [app.common.geom.shapes.grid-layout.bounds :as gb]
    [app.common.geom.shapes.min-size-layout :as msl]
+   [app.common.math :as mth]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
    [app.common.uuid :as uuid]
@@ -211,3 +212,35 @@
           child-bounds (grc/rect->points (grc/make-rect 0 0 100 100))]
 
       (t/is (number? (msl/child-min-height child child-bounds bounds objects))))))
+
+(t/deftest child-min-height-flat-fill-height-grid
+  (t/testing "a fill-height grid whose points have no height takes the height of its rows"
+    (let [top-id       (uuid/next)
+          bottom-id    (uuid/next)
+          child-id     (uuid/next)
+          top-cell     (uuid/next)
+          bot-cell     (uuid/next)
+          top          (make-rect top-id 0 0 30 30)
+          bottom       (make-rect bottom-id 0 30 30 30)
+          ;; The geometry a transform leaves when it collapses a board to
+          ;; no height: flat points, selrect with the minimum height.
+          child        (-> (make-grid-frame child-id [top-id bottom-id] :w 100 :h 100)
+                           (assoc :layout-item-v-sizing :fill
+                                  :layout-grid-rows [{:type :flex :value 1}
+                                                     {:type :flex :value 1}]
+                                  :layout-grid-cells
+                                  {top-cell {:id top-cell :row 1 :row-span 1
+                                             :column 1 :column-span 1
+                                             :shapes [top-id]}
+                                   bot-cell {:id bot-cell :row 2 :row-span 1
+                                             :column 1 :column-span 1
+                                             :shapes [bottom-id]}}
+                                  :height 0.01
+                                  :selrect (grc/make-rect 0 0 100 0.01)
+                                  :points [(gpt/point 0 0) (gpt/point 100 0)
+                                           (gpt/point 100 0) (gpt/point 0 0)]))
+          objects      (make-objects [child top bottom])
+          bounds       (bounds-map-from-objects objects)
+          child-bounds (grc/rect->points (grc/make-rect 0 0 100 0.01))]
+
+      (t/is (mth/close? 60 (msl/child-min-height child child-bounds bounds objects))))))
