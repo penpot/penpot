@@ -10,6 +10,73 @@ import * as penpot  from "#self";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+test("addPath rejects an unknown stroke attribute", () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page"});
+
+  assert.throws(() => context.addPath({
+    content: [
+      {command: "move-to", params: {x: 0, y: 0}},
+      {command: "line-to", params: {x: 10, y: 10}},
+    ],
+    strokes: [{strokeColor: "#000000", strokeCapRound: true}],
+  }), (error) => error.code === "data-validation" &&
+    error.cause != null && error.explain.strokeCapRound != null);
+});
+
+for (const method of ["addBoard", "addGroup", "addRect", "addCircle", "addText"]) {
+  test(`${method} rejects an unknown stroke attribute without changing state`, () => {
+    const context = penpot.createBuildContext();
+    context.addFile({name: "file"});
+    context.addPage({name: "page"});
+    const before = context.getInternalState();
+
+    assert.throws(() => context[method]({
+      x: 0, y: 0, width: 10, height: 10,
+      strokes: [{strokeColor: "#000000", strokeCapRound: true}],
+    }), (error) => error.code === "data-validation" &&
+      error.cause != null && error.explain.strokeCapRound != null);
+    assert.deepEqual(context.getInternalState(), before);
+  });
+}
+
+for (const method of ["addBoard", "addGroup", "addRect", "addCircle", "addPath", "addText"]) {
+  test(`${method} accepts multiple valid strokes and absent strokes`, () => {
+    const context = penpot.createBuildContext();
+    const fileId = context.addFile({name: "file"});
+    const pageId = context.addPage({name: "page"});
+    const params = {
+      x: 0, y: 0, width: 10, height: 10,
+      ...(method === "addPath" ? {content: [
+        {command: "move-to", params: {x: 0, y: 0}},
+        {command: "line-to", params: {x: 10, y: 10}},
+      ]} : {}),
+    };
+    const strokes = [
+      {strokeColor: "#000000", strokeCapStart: "round", strokeCapEnd: "square"},
+      {strokeColor: "#ffffff", strokeWidth: 2},
+    ];
+    const id = context[method]({...params, strokes});
+    const shape = context.getInternalState().files[fileId].data.pagesIndex[pageId].objects[id];
+    assert.deepEqual(shape.strokes, strokes);
+    assert.ok(context[method](params));
+  });
+}
+
+test("addBool derives valid strokes from its child", () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const groupId = context.addGroup({name: "group"});
+  const strokes = [{strokeColor: "#000000", strokeCapStart: "round"}];
+  context.addRect({x: 0, y: 0, width: 10, height: 10, strokes});
+  context.closeGroup();
+  context.addBool({groupId, type: "union"});
+  const shape = context.getInternalState().files[fileId].data.pagesIndex[pageId].objects[groupId];
+  assert.deepEqual(shape.strokes, strokes);
+});
+
 test("create empty context", () => {
   const context = penpot.createBuildContext();
   assert.ok(context);
