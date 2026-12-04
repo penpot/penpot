@@ -336,11 +336,10 @@
       (ex/raise :type :restriction
                 :code :profile-blocked))
 
-    (quotes/check!
-     {::db/conn conn
-      ::quotes/id ::quotes/profiles-per-team
-      ::quotes/profile-id (:id member)
-      ::quotes/team-id team-id})
+    (-> cfg
+        (assoc ::quotes/profile-id (:id member))
+        (assoc ::quotes/team-id team-id)
+        (quotes/check! {::quotes/id ::quotes/profiles-per-team}))
 
     ;; Insert the member to the team
     (teams/add-profile-to-team! cfg params
