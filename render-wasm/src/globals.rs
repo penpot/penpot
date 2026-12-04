@@ -208,8 +208,23 @@ fn ui_init() {
 }
 
 #[no_mangle]
+pub extern "C" fn has_renderer_state() -> bool {
+    unsafe {
+        !DESIGN_STATE.is_null()
+            || !GPU_STATE.is_null()
+            || !RENDER_STATE.is_null()
+            || !UI_STATE.is_null()
+            || !TEXT_EDITOR_STATE.is_null()
+            || !RENDER_RESOURCES.is_null()
+    }
+}
+
+#[no_mangle]
 #[wasm_error]
-pub extern "C" fn init(width: i32, height: i32) -> Result<()> {
+pub extern "C" fn init(width: i32, height: i32) -> Result<bool> {
+    if has_renderer_state() {
+        return Ok(false);
+    }
     #[cfg(target_arch = "wasm32")]
     init_gl!();
     gpu_init();
@@ -218,7 +233,7 @@ pub extern "C" fn init(width: i32, height: i32) -> Result<()> {
     text_editor_init();
     design_init();
     ui_init();
-    Ok(())
+    Ok(true)
 }
 
 /// Boots the engine for headless export with no GPU/WebGL context: only
@@ -228,10 +243,13 @@ pub extern "C" fn init(width: i32, height: i32) -> Result<()> {
 /// API symmetry with `init` but unused — the export sizes from shape bounds.
 #[no_mangle]
 #[wasm_error]
-pub extern "C" fn init_headless(_width: i32, _height: i32) -> Result<()> {
+pub extern "C" fn init_headless(_width: i32, _height: i32) -> Result<bool> {
+    if has_renderer_state() {
+        return Ok(false);
+    }
     resources_init_headless();
     design_init();
-    Ok(())
+    Ok(true)
 }
 
 unsafe fn drop_global<T>(slot: *mut *mut T) {
@@ -258,4 +276,45 @@ pub extern "C" fn clean_up() -> Result<()> {
     }
     mem::free_bytes()?;
     Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_init_preserves_the_active_scene_until_cleanup() {
+        const CHILD: &str = "PENPOT_TEST_RENDERER_INIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "globals::tests::headless_init_preserves_the_active_scene_until_cleanup",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+            return;
+        }
+
+        assert!(init_headless(1, 1));
+        crate::use_shape(0, 0, 0, 1);
+
+        let replaced = init_headless(1, 1);
+        let preserved = crate::has_shape(0, 0, 0, 1);
+        clean_up();
+
+        assert!(init_headless(1, 1));
+        let fresh = !crate::has_shape(0, 0, 0, 1);
+        clean_up();
+
+        assert!(!replaced);
+        assert!(preserved, "a second init must preserve the active scene");
+        assert!(fresh, "init after cleanup must start an empty scene");
+    }
 }
