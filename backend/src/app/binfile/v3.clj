@@ -807,7 +807,7 @@
           (d/update-when component :objects
                          (fn [objects]
                            (reduce-kv (fn [objects id shape]
-                                        (assoc objects id (bfl/clean-shape-post-decode shape)))
+                                        (assoc objects id (bfl/clean-v3-shape-post-decode shape)))
                                       objects
                                       objects))))
         clean-component-pre-decode
@@ -888,7 +888,7 @@
                  (let [object (->> (read-entry cfg input entry)
                                    (bfl/clean-shape-pre-decode)
                                    (decode-shape)
-                                   (bfl/clean-shape-post-decode))]
+                                   (bfl/clean-v3-shape-post-decode))]
                    (if (= id (:id object))
                      (assoc result id object)
                      result)))

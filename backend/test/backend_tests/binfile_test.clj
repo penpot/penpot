@@ -269,6 +269,86 @@
               (io/copy input zout))
             (.closeEntry zout)))))))
 
+(defn- add-stroke-to-bundle
+  [src dst file-id page-id shape-id component-id value]
+  (let [shape-entry (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
+        component-entry (str "files/" file-id "/components/" component-id ".json")]
+    (with-open [zin (ZipFile. (fs/file src))
+                zout (ZipOutputStream. (io/output-stream dst))]
+      (let [shape (-> (.getInputStream zin (.getEntry zin shape-entry))
+                      (slurp :encoding "UTF-8")
+                      (json/read-str)
+                      (assoc "strokes" [{"strokeWidth" 1 "strokeColor" "#000000"
+                                         "strokeCapRound" value}]))]
+        (doseq [entry (enumeration-seq (.entries zin))]
+          (let [name (.getName ^ZipEntry entry)]
+            (.putNextEntry zout (ZipEntry. name))
+            (cond
+              (= name shape-entry)
+              (.write zout (.getBytes (json/write-str shape) "UTF-8"))
+
+              (= name component-entry)
+              (let [component (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                                  (json/read-str)
+                                  (assoc "objects" {(str shape-id) shape}))]
+                (.write zout (.getBytes (json/write-str component) "UTF-8")))
+
+              :else
+              (with-open [input (.getInputStream zin entry)]
+                (io/copy input zout)))
+            (.closeEntry zout)))))))
+
+(defn- prepare-stroke-bundle
+  [profile value]
+  (let [file (prepare-simple-file profile)
+        page-id (uuid/custom 1 1)
+        shape-id (uuid/custom 2 1)
+        component-id (uuid/custom 5 3)
+        output (tmp/tempfile :suffix ".zip")]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-component
+                             :id component-id
+                             :name "component"
+                             :path ""
+                             :main-instance-id shape-id
+                             :main-instance-page page-id}])
+    (add-stroke-to-bundle (export-file file) output (:id file) page-id shape-id component-id value)
+    {:path output :page-id page-id :shape-id shape-id :component-id component-id}))
+
+(t/deftest import-v3-repairs-page-and-component-strokes
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]} (prepare-stroke-bundle profile true)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-stroke (get-in data [:pages-index page-id :objects shape-id :strokes 0])
+        component-stroke (get-in data [:components component-id :objects shape-id :strokes 0])]
+    (t/is (= {:stroke-width 1 :stroke-color "#000000" :stroke-cap-start :round :stroke-cap-end :round}
+             page-stroke))
+    (t/is (= page-stroke component-stroke))))
+
+(t/deftest import-v3-rejects-invalid-stroke-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-stroke-bundle profile false)
+        project-id (:default-project-id profile)
+        before (set (map :id (db/query th/*system* :file {:project-id project-id})))
+        error (try
+                (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))
+        after (set (map :id (db/query th/*system* :file {:project-id project-id})))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= :stroke-cap-round (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before after))))
+
 (defn- remove-zip-entries
   "Copy the zip `src` to `dst` without the entries whose name ends with
   `suffix`."
@@ -3799,4 +3879,3 @@
         root      (get-in imported [:data :pages-index page-id :objects uuid/zero])]
     (t/is (= [second-id first-id] (:shapes root)))
     (t/is (= "Custom root" (:name root)))))
-
