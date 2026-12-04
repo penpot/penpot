@@ -11,6 +11,8 @@
   enough."
   (:require
    [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.ids-map :as cthi]
+   [app.common.test-helpers.shapes :as cths]
    [app.main.data.notifications :as ntf]
    [app.main.data.workspace.clipboard :as dwcp]
    [app.main.router :as rt]
@@ -35,20 +37,40 @@
   (js/Promise.resolve nil))
 
 (defn- ^:async run-copy
-  "Runs the watch of `event` with the clipboard write returning
-  `(write)`. Resolves to the events it emits and the texts written."
-  [event write]
-  (let [store   (ths/setup-store (cthf/sample-file :file1))
+  "Runs the watch of `event` with every clipboard write returning
+  `(write)`. Resolves to the events it emits and the texts written.
+
+  Options: `:selected-text`, the text selected in the page (default
+  \"selected text\"); `:select-rect`, select a rectangle; and
+  `:clipboard-item`, expose a `ClipboardItem` so the shape and props
+  copies take their `clipboard.write` branch instead of the fallback."
+  [event write & {:keys [selected-text select-rect clipboard-item]
+                  :or {selected-text "selected text"}}]
+  (let [file    (-> (cthf/sample-file :file1)
+                    (cths/add-sample-shape :rect1))
+        store   (ths/setup-store file)
+        state   (cond-> @store
+                  select-rect
+                  (assoc-in [:workspace-local :selected] #{(cthi/id :rect1)}))
         emitted (atom [])
         written (atom [])]
-    (await (mock/with-mocks*
-             {clipboard/to-clipboard (mock/stub (fn [text]
-                                                  (swap! written conj text)
-                                                  (write)))
-              rt/get-current-href (mock/stub (constantly current-href))
-              wapi/get-current-selected-text (mock/stub (constantly "selected text"))}
-             (await (async/observe (ptk/watch event @store (rx/empty))
-                                   :on-next #(swap! emitted conj %)))))
+    (when clipboard-item
+      (unchecked-set js/globalThis "ClipboardItem" (fn [])))
+    (try
+      (await (mock/with-mocks*
+               {clipboard/to-clipboard (mock/stub (fn [text]
+                                                    (swap! written conj text)
+                                                    (write)))
+                clipboard/to-clipboard-promise (mock/stub (fn [_mime _promise]
+                                                            (swap! written conj :clipboard-item)
+                                                            (write)))
+                rt/get-current-href (mock/stub (constantly current-href))
+                wapi/get-current-selected-text (mock/stub (constantly selected-text))}
+               (await (async/observe (ptk/watch event state (rx/empty))
+                                     :on-next #(swap! emitted conj %)))))
+      (finally
+        (when clipboard-item
+          (js-delete js/globalThis "ClipboardItem"))))
     {:events @emitted :written @written}))
 
 (defn- error-toast?
@@ -109,3 +131,51 @@
   (let [{:keys [events written]} (await (run-copy (dwcp/copy-selected) resolve-write))]
     (t/is (= ["selected text"] written))
     (t/is (empty? events))))
+
+(t/deftest ^:async a-rejected-copy-of-shapes-shows-an-error
+  ;; Without `ClipboardItem`: the fallback writes the encoded shapes
+  (let [{:keys [events written]}
+        (await (run-copy (dwcp/copy-selected) reject-write
+                         :selected-text "" :select-rect true))]
+    (t/is (= 1 (count written)))
+    (t/is (string? (first written)))
+    (t/is (= 1 (count events)))
+    (t/is (error-toast? (first events)))))
+
+(t/deftest ^:async a-copied-shape-selection-emits-nothing
+  (let [{:keys [events written]}
+        (await (run-copy (dwcp/copy-selected) resolve-write
+                         :selected-text "" :select-rect true))]
+    (t/is (= 1 (count written)))
+    (t/is (empty? events))))
+
+(t/deftest ^:async a-rejected-clipboard-item-copy-of-shapes-shows-an-error
+  (let [{:keys [events written]}
+        (await (run-copy (dwcp/copy-selected) reject-write
+                         :selected-text "" :select-rect true :clipboard-item true))]
+    (t/is (= [:clipboard-item] written))
+    (t/is (= 1 (count events)))
+    (t/is (error-toast? (first events)))))
+
+(t/deftest ^:async a-rejected-copy-of-props-shows-an-error
+  ;; Without `ClipboardItem`: the fallback writes the encoded props
+  (let [{:keys [events written]}
+        (await (run-copy (dwcp/copy-selected-props) reject-write :select-rect true))]
+    (t/is (= 1 (count written)))
+    (t/is (string? (first written)))
+    (t/is (= 1 (count events)))
+    (t/is (error-toast? (first events)))))
+
+(t/deftest ^:async copied-props-emit-nothing
+  (let [{:keys [events written]}
+        (await (run-copy (dwcp/copy-selected-props) resolve-write :select-rect true))]
+    (t/is (= 1 (count written)))
+    (t/is (empty? events))))
+
+(t/deftest ^:async a-rejected-clipboard-item-copy-of-props-shows-an-error
+  (let [{:keys [events written]}
+        (await (run-copy (dwcp/copy-selected-props) reject-write
+                         :select-rect true :clipboard-item true))]
+    (t/is (= [:clipboard-item] written))
+    (t/is (= 1 (count events)))
+    (t/is (error-toast? (first events)))))

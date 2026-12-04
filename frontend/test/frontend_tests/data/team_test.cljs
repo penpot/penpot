@@ -180,14 +180,15 @@
 (defn- copy-invitation-link-outcome
   "Runs the watch of `copy-invitation-link` with the token RPC answering
   `response` and the clipboard write returning `write`. Resolves to the
-  events it emits, the clipboard writes and the callback calls."
-  [response write]
+  events it emits, the clipboard writes and the callback calls.
+  `on-success` runs after the call is counted."
+  [response write & {:keys [on-success] :or {on-success (constantly nil)}}]
   (let [emitted   (atom [])
         writes    (atom [])
         successes (atom 0)
         errors    (atom [])
         params    (with-meta {:email "invited@example.com" :team-id (uuid/next)}
-                    {:on-success (fn [& _] (swap! successes inc))
+                    {:on-success (fn [& _] (swap! successes inc) (on-success))
                      :on-error   (fn [cause] (swap! errors conj cause) (rx/empty))})]
     (-> (mock/with-mocks*
           {rp/cmd! (mock/stub (fn [_cmd _params] response))
@@ -221,6 +222,17 @@
                 #(js/Promise.resolve nil)))]
     (t/is (= 1 successes))
     (t/is (empty? errors))
+    (t/is (empty? events))))
+
+(t/deftest ^:async an-on-success-error-reaches-on-error-and-not-the-clipboard-toast
+  (let [failure (ex-info "on-success failed" {})
+        {:keys [events successes errors]}
+        (await (copy-invitation-link-outcome
+                (rx/of {:token "token"})
+                #(js/Promise.resolve nil)
+                :on-success #(throw failure)))]
+    (t/is (= 1 successes))
+    (t/is (= [failure] errors))
     (t/is (empty? events))))
 
 (t/deftest ^:async a-failed-invitation-token-request-reaches-on-error
