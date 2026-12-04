@@ -1389,6 +1389,19 @@ persistence, or analysis failures, including unacknowledged differences. Edge
 reports show raw times and statistics for the observed differences. Establishing
 a causal effect requires experimental control and repeated measurements.
 
+## Open a saved run
+
+From `frontend/` inside devenv with dependencies installed:
+
+```bash
+pnpm run build:renderer-benchmarks:dashboard
+```
+
+Open `/renderer-benchmarks/` on the devenv frontend's origin. The page lists
+saved runs in `target/performance/render-wasm/runs/`. Choose one to see its run ID
+and saved cases. Reload the page to see newly saved runs. Use the file picker
+for a `run.transit` file from another location.
+
 ## How to run
 
 From `frontend/` inside the development container with dependencies installed,

@@ -20,6 +20,7 @@
     "build:storybook:assets": "node ./scripts/build-storybook-assets.js",
     "build:storybook:cljs": "clojure -M:dev:shadow-cljs compile storybook",
     "build:wasm": "../render-wasm/build frontend",
+    "build:renderer-benchmarks:dashboard": "clojure -M:dev:renderer-bench release bench-render-wasm-dashboard && cp performance/benches/render_wasm/dashboard/index.html target/performance/render-wasm/dashboard/",
     "build:renderer-benchmarks:runner": "clojure -M:dev:renderer-bench release bench-render-wasm-commands bench-render-wasm-runner",
     "render-bench": "sh -c 'w=; c=$1; [ \"$c\" = -- ] && c=$2; case \"$c\" in run|ab) [ \"${PENPOT_GPU:-0}\" = 1 ] && w=\"xvfb-run -a\";; esac; exec $w node target/performance/render-wasm/runner.js \"$@\"' render-bench",
     "build:app:libs": "node ./scripts/build-libs.js",
@@ -57,6 +58,7 @@
     "postinstall": "(cd ../plugins/libs/plugins-runtime; pnpm install; pnpm run build) && (cd packages/ui && pnpm run build)"
   },
   "devDependencies": {
+    "@observablehq/plot": "0.6.19",
     "@penpot/draft-js": "link:packages/draft-js",
     "@penpot/mousetrap": "link:packages/mousetrap",
     "@penpot/plugins-runtime": "link:../plugins/libs/plugins-runtime",
