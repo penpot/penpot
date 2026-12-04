@@ -11,6 +11,7 @@
    [app.common.json :as json]
    [app.common.schema :as sm]
    [app.common.types.shape :as cts]
+   [app.common.types.shape.text :as ctst]
    [clojure.data.json :as cjson]
    [clojure.test :as t]))
 
@@ -57,6 +58,67 @@
 
 (t/deftest file-gc-cleaner-does-not-repair-v3-strokes
   (let [shape {:strokes [{:stroke-width 1 :stroke-cap-round true}]}
+        file {:data {:pages-index {:page {:objects {:shape shape}}}}}]
+    (t/is (= shape (get-in (cleaner/clean-file file)
+                           [:data :pages-index :page :objects :shape])))))
+
+(def ^:private text-fragment
+  {:x 0 :y 0 :width 10 :height 10 :text "Hello" :fills []})
+
+(t/deftest removes-incomplete-text-position-data
+  (let [shape {:type :text
+               :content {:text "Hello"}
+               :position-data [text-fragment (dissoc text-fragment :fills)]}
+        cleaned (clean-v3 shape)]
+    (t/is (= (dissoc shape :position-data) cleaned))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest preserves-valid-text-position-data
+  (let [shape {:type :text :position-data [text-fragment]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-absent-text-position-data
+  (let [shape {:type :text}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-nil-text-position-data
+  (let [shape {:type :text :position-data nil}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-empty-text-position-data
+  (let [shape {:type :text :position-data []}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest leaves-non-text-position-data-alone
+  (let [shape {:type :rect :position-data [(dissoc text-fragment :fills)]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest does-not-repair-explicit-nil-fills
+  (let [shape {:type :text :position-data [(assoc text-fragment :fills nil)]}]
+    (t/is (= shape (clean-v3 shape)))
+    (t/is (not ((sm/validator ctst/schema:position-data) (:position-data shape))))))
+
+(t/deftest does-not-repair-invalid-fills
+  (let [shape {:type :text :position-data [(assoc text-fragment :fills "invalid")]}]
+    (t/is (= shape (clean-v3 shape)))
+    (t/is (not ((sm/validator ctst/schema:position-data) (:position-data shape))))))
+
+(t/deftest does-not-repair-non-vector-position-data
+  (let [shape {:type :text :position-data {:text "invalid"}}]
+    (t/is (= shape (clean-v3 shape)))
+    (t/is (not ((sm/validator ctst/schema:position-data) (:position-data shape))))))
+
+(t/deftest does-not-repair-non-map-fragments-alone
+  (let [shape {:type :text :position-data ["invalid"]}]
+    (t/is (= shape (clean-v3 shape)))
+    (t/is (not ((sm/validator ctst/schema:position-data) (:position-data shape))))))
+
+(t/deftest removes-mixed-invalid-fragments-with-missing-fills
+  (let [shape {:type :text :position-data ["invalid" (dissoc text-fragment :fills)]}]
+    (t/is (= {:type :text} (clean-v3 shape)))))
+
+(t/deftest file-gc-cleaner-does-not-repair-v3-text
+  (let [shape {:type :text :position-data [(dissoc text-fragment :fills)]}
         file {:data {:pages-index {:page {:objects {:shape shape}}}}}]
     (t/is (= shape (get-in (cleaner/clean-file file)
                            [:data :pages-index :page :objects :shape])))))
