@@ -183,6 +183,48 @@
                :headers headers
                :data (body-excerpt body)))))
 
+(defn- invalid-get-file-response
+  [{:keys [status headers body]} reason]
+  (let [content-type (get headers "content-type")]
+    (ex-info "invalid get-file response"
+             (cond-> {:type :internal
+                      :code :invalid-get-file-response
+                      :hint "invalid get-file response"
+                      :command :get-file
+                      :status status
+                      :content-type (cond
+                                      (str/blank? content-type) :missing
+                                      (str/starts-with? content-type "application/transit+json") :transit
+                                      (str/starts-with? content-type "text/html") :html
+                                      :else :other)
+                      :reason reason}
+               (string? body)
+               (assoc :body-length (count body))))))
+
+(defn- decode-get-file-response
+  [file-id response]
+  (case (:status response)
+    200
+    (let [decoded (try
+                    (http/conditional-decode-transit response)
+                    (catch :default _
+                      ;; The decoder's message can contain file data.
+                      (throw (invalid-get-file-response response :decode-failed))))
+          file    (:body decoded)]
+      (if (and (map? file)
+               (uuid? (:id file))
+               (= file-id (:id file))
+               (map? (:data file)))
+        decoded
+        (throw (invalid-get-file-response response (if (= "" (:body response))
+                                                     :empty-body
+                                                     :invalid-envelope)))))
+
+    204
+    (throw (invalid-get-file-response response :empty-body))
+
+    (http/conditional-decode-transit response)))
+
 (def default-options
   {:update-file {:query-params [:id]}
    :get-raw-file {:rename-to :get-file :raw-transit? true}
@@ -226,9 +268,10 @@
             (merge options))
 
         decode-fn
-        (if raw-transit?
-          http/conditional-error-decode-transit
-          http/conditional-decode-transit)
+        (cond
+          raw-transit? http/conditional-error-decode-transit
+          (= :get-file id) (partial decode-get-file-response (:id params))
+          :else http/conditional-decode-transit)
 
         id     (or rename-to id)
         nid    (name id)

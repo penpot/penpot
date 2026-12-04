@@ -6,10 +6,143 @@
 
 (ns frontend-tests.data.repo-test
   (:require
+   [app.common.transit :as transit]
+   [app.common.uuid :as uuid]
    [app.main.repo :as repo]
+   [app.util.http :as http]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str]
+   [frontend-tests.helpers.async :as a]
+   [frontend-tests.helpers.http :as h]
+   [frontend-tests.helpers.mock :as mock]))
+
+(def ^:private file-id (uuid/custom 10 10))
+(def ^:private fragment-id (uuid/custom 20 20))
+
+(defn- ^:async read-file-response
+  [command make-response]
+  (let [values   (atom [])
+        failure  (atom nil)
+        attempts (atom 0)]
+    (await
+     (mock/with-mocks*
+       {http/fetch (mock/stub
+                    (fn [_]
+                      (let [attempt (swap! attempts inc)]
+                        (->> (rx/of (make-response attempt))
+                             (rx/observe-on :async)))))
+        rx/timer   (mock/stub (fn [_] (rx/of 0)))}
+       (await (a/observe (repo/cmd! command {:id file-id})
+                         :on-next #(swap! values conj %)
+                         :on-error #(reset! failure %)))))
+    {:values @values :failure @failure :attempts @attempts}))
+
+(defn- ^:async assert-invalid-file-response
+  [make-response diagnostic]
+  (let [{:keys [values failure attempts]} (await (read-file-response :get-file make-response))]
+    (t/is (empty? values))
+    (t/is (= 1 attempts))
+    (t/is (= (merge {:type :internal
+                     :code :invalid-get-file-response
+                     :hint "invalid get-file response"
+                     :command :get-file}
+                    diagnostic)
+             (ex-data failure)))
+    (t/is (nil? (ex-cause failure)))
+    (t/is (= "invalid get-file response" (ex-message failure)))))
+
+(t/deftest ^:async get-file-rejects-empty-transit-response
+  (await (assert-invalid-file-response
+          (fn [_] (js/Response. "" #js {:headers #js {"content-type" "application/transit+json"}}))
+          {:status 200 :content-type :transit :reason :empty-body :body-length 0})))
+
+(t/deftest ^:async get-file-rejects-html-without-leaking-the-body-or-headers
+  (let [body "<html>private response body</html>"]
+    (await (assert-invalid-file-response
+            (fn [_]
+              (js/Response. body #js {:headers #js {"content-type" "text/html; charset=utf-8"
+                                                    "x-secret" "private header"}}))
+            {:status 200 :content-type :html :reason :invalid-envelope :body-length (count body)}))))
+
+(t/deftest ^:async get-file-rejects-malformed-transit-without-leaking-the-parser-error
+  (let [body "[private malformed transit"]
+    (await (assert-invalid-file-response
+            (fn [_] (js/Response. body #js {:headers #js {"content-type" "application/transit+json"}}))
+            {:status 200 :content-type :transit :reason :decode-failed :body-length (count body)}))))
+
+(t/deftest ^:async get-file-rejects-a-map-without-file-data
+  (let [body (transit/encode-str {:id file-id} {:type :json-verbose})]
+    (await (assert-invalid-file-response
+            (fn [_] (h/make-transit-response {:id file-id}))
+            {:status 200 :content-type :transit :reason :invalid-envelope :body-length (count body)}))))
+
+(t/deftest ^:async get-file-rejects-non-map-file-data
+  (let [file {:id file-id :data "not a map"}
+        body (transit/encode-str file {:type :json-verbose})]
+    (await (assert-invalid-file-response
+            (fn [_] (h/make-transit-response file))
+            {:status 200 :content-type :transit :reason :invalid-envelope :body-length (count body)}))))
+
+(t/deftest ^:async get-file-rejects-a-different-file
+  (let [file {:id (uuid/custom 30 30) :data {}}
+        body (transit/encode-str file {:type :json-verbose})]
+    (await (assert-invalid-file-response
+            (fn [_] (h/make-transit-response file))
+            {:status 200 :content-type :transit :reason :invalid-envelope :body-length (count body)}))))
+
+(t/deftest ^:async get-file-rejects-a-no-content-response
+  (await (assert-invalid-file-response
+          (fn [_] (js/Response. nil #js {:status 204}))
+          {:status 204 :content-type :missing :reason :empty-body :body-length 0})))
+
+(t/deftest ^:async get-file-preserves-valid-data-with-pointers
+  (let [body (str "{\"~:id\":\"~u" file-id "\",\"~:data\":{\"~:components\":"
+                  "{\"~#penpot/pointer\":[\"~u" fragment-id "\",{}]}}}")
+        {:keys [values failure]}
+        (await (read-file-response
+                :get-file
+                (fn [_] (js/Response. body #js {:headers #js {"content-type" "application/transit+json"}}))))
+        [result] values
+        pointer (get-in result [:data :components])]
+    (t/is (nil? failure))
+    (t/is (= file-id (:id result)))
+    (t/is (transit/pointer? pointer))
+    (when (transit/pointer? pointer)
+      (t/is (= fragment-id @pointer)))))
+
+(t/deftest ^:async get-raw-file-still-returns-transit-text
+  (let [file {:id file-id :data {}}
+        {:keys [values failure]} (await (read-file-response :get-raw-file (fn [_] (h/make-transit-response file))))]
+    (t/is (nil? failure))
+    (t/is (= [(transit/encode-str file {:type :json-verbose})] values))))
+
+(t/deftest ^:async get-file-preserves-structured-http-errors
+  (let [error {:type :not-found :code :object-not-found}
+        body  (transit/encode-str error)
+        {:keys [values failure attempts]}
+        (await (read-file-response :get-file
+                                   (fn [_]
+                                     (js/Response. body #js {:status 404 :headers #js {"content-type" "application/transit+json"}}))))]
+    (t/is (empty? values))
+    (t/is (= 1 attempts))
+    (t/is (= (assoc error :status 404) (dissoc (ex-data failure) :uri)))))
+
+(t/deftest ^:async get-file-retries-a-transient-body-read-failure
+  (let [file {:id file-id :data {}}
+        {:keys [values failure attempts]}
+        (await (read-file-response
+                :get-file
+                (fn [attempt]
+                  (if (= attempt 1)
+                    (let [stream (js/ReadableStream.
+                                  #js {:start (fn [^js controller]
+                                                (.error controller (js/TypeError. "network error")))})]
+                      (js/Response. stream #js {:headers #js {"content-type" "application/transit+json"}}))
+                    (h/make-transit-response file)))))]
+    (t/is (nil? failure))
+    (t/is (= [file] values))
+    (t/is (= 2 attempts))))
 
 ;; ---------------------------------------------------------------------------
 ;; retryable-error? tests (synchronous)
