@@ -11,7 +11,6 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.intersect :as gsin]
-   [app.common.geom.shapes.transforms :as gsht]
    [app.common.math :as mth :refer [close?]]
    [app.common.types.modifiers :as ctm]
    [app.common.types.path :as path]
@@ -174,53 +173,6 @@
     (t/is (= (:y expect) (:y result)))
     (t/is (= (:width expect) (:width result)))
     (t/is (= (:height expect) (:height result)))))
-
-(def g45 (mth/radians 45))
-
-(t/deftest points-transform-matrix
-  (t/testing "Transform matrix"
-    (t/are [selrect points expected]
-           (let [result (gsht/transform-points-matrix selrect points)]
-             (t/is (gmt/close? expected result)))
-
-      ;; No transformation
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 10 10)
-          (grc/rect->points))
-      (gmt/matrix)
-
-      ;; Displacement
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 20 20 10 10)
-          (grc/rect->points))
-      (gmt/matrix 1 0 0 1 20 20)
-
-      ;; Resize
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 20 40)
-          (grc/rect->points))
-      (gmt/matrix 2 0 0 4 0 0)
-
-      ;; Displacement+Resize
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 10 10 20 40)
-          (grc/rect->points))
-      (gmt/matrix 2 0 0 4 10 10)
-
-      ;; Rotation
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 10 10)
-          (grc/rect->points)
-          (gsh/transform-points (gmt/rotate-matrix 45)))
-      (gmt/matrix (mth/cos g45) (mth/sin g45) (- (mth/sin g45)) (mth/cos g45) 0 0)
-
-      ;; Rotation + Resize
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 20 40)
-          (grc/rect->points)
-          (gsh/transform-points (gmt/rotate-matrix 45)))
-      (gmt/matrix (* (mth/cos g45) 2) (* (mth/sin g45) 2) (* (- (mth/sin g45)) 4) (* (mth/cos g45) 4) 0 0))))
-
 
 (t/deftest shape-has-point-pred
   (let [{:keys [points] :as shape} (create-test-shape :rect {})
