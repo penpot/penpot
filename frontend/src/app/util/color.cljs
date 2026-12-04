@@ -40,6 +40,27 @@
          :start (place start-x start-y)
          :end   (place end-x end-y)}))))
 
+(defn- radial-gradient-shape
+  "The CSS ellipse of the radial `gradient`: its radii and its center, in
+  percentages of a box of `width` x `height`. As in the renderer, one
+  radius goes from the center to the end point and the other one, across
+  it, is the gradient `:width` times as long, scaled by the proportion of
+  the box. CSS cannot rotate the ellipse, so a rotated one turns to the
+  axis closest to its end point. A gradient without points fills the box."
+  [{:keys [start-x start-y end-x end-y] ratio :width} width height]
+  (if (or (nil? start-x) (nil? start-y) (nil? end-x) (nil? end-y))
+    {:rx 50 :ry 50 :cx 50 :cy 50}
+    (let [dx          (* (- end-x start-x) width)
+          dy          (* (- end-y start-y) height)
+          radius      (mth/hypot dx dy)
+          across      (* radius (or ratio 1) (/ width height))
+          horizontal? (> (mth/abs dx) (mth/abs dy))
+          [rx ry]     (if horizontal? [radius across] [across radius])]
+      {:rx (* (/ rx width) 100)
+       :ry (* (/ ry height) 100)
+       :cx (* start-x 100)
+       :cy (* start-y 100)})))
+
 (defn get-gradient-size
   "The size of the box that the gradients of `shape` are relative to."
   [shape]
@@ -48,8 +69,9 @@
 (defn gradient->css
   "The CSS of `gradient`. Its points are relative to a box of `width` x
   `height`, the size of the shape it fills; a square box when not given. A
-  linear gradient keeps its angle and the place of its stops. CSS needs
-  the stops in order, so they are sorted by offset."
+  linear gradient keeps its angle and the place of its stops; a radial one
+  keeps its center and the size of its ellipse. CSS needs the stops in
+  order, so they are sorted by offset."
   ([gradient]
    (gradient->css gradient nil))
   ([{:keys [type stops] :as gradient} {:keys [width height]}]
@@ -74,7 +96,11 @@
 
      (if (= type :linear)
        (str/fmt "linear-gradient(%sdeg, %s)" (mth/precision angle 2) stops-css)
-       (str/fmt "radial-gradient(circle, %s)" stops-css)))))
+       (let [{:keys [rx ry cx cy]}
+             (radial-gradient-shape gradient (or width 1) (or height 1))
+             pct #(str (mth/precision % 2) "%")]
+         (str/fmt "radial-gradient(ellipse %s %s at %s %s, %s)"
+                  (pct rx) (pct ry) (pct cx) (pct cy) stops-css))))))
 
 (defn gradient-type->string [type]
   (case type
