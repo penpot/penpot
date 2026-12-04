@@ -768,6 +768,25 @@
       (t/is (= :missing-chunks (th/ex-code (:error out))))
       (t/is (zero? (count-jobs))))))
 
+(t/deftest active-import-releases-upload-quota
+  (with-mocks [mock {:target 'app.config/get
+                     :return (th/config-get-mock {:quotes-upload-sessions-per-profile 1})}]
+    (let [profile (th/create-profile* 1)
+          upload  (upload-chunked! profile)
+          request {::th/type :create-upload-session
+                   ::rpc/profile-id (:id profile)
+                   :total-chunks 1}
+          blocked (th/command! request)
+          out     (create-import-binfile-job (:id profile) (:default-project-id profile)
+                                             :upload-id upload)
+          job-id  (:id (:result out))
+          stored  (first (th/db-exec! ["SELECT params->>'upload-id' AS upload_id FROM job WHERE id = ?" job-id]))
+          next    (th/command! request)]
+      (t/is (= :max-quote-reached (th/ex-code (:error blocked))))
+      (t/is (th/success? out))
+      (t/is (= (str upload) (:upload-id stored)))
+      (t/is (th/success? next)))))
+
 (t/deftest cancelled-queued-import-holds-upload-quota-until-gc
   (with-mocks [mock {:target 'app.config/get
                      :return (th/config-get-mock {:quotes-upload-sessions-per-profile 1})}]
