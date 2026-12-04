@@ -11,7 +11,6 @@
    [app.common.files.builder :as fb]
    [app.common.json :as json]
    [app.common.schema :as sm]
-   [app.common.types.shape :as shape]
    [app.common.types.tokens-lib :refer [read-multi-set-dtcg]]
    [app.common.uuid :as uuid]
    [app.util.object :as obj]))
@@ -58,16 +57,6 @@
   [params]
   (if (obj/plain-object? params)
     (json/->clj params)
-    params))
-
-(def ^:private check-stroke
-  (sm/check-fn shape/schema:stroke
-               :hint "invalid stroke"))
-
-(defn- decode-shape
-  [params]
-  (let [params (fb/decode-shape params)]
-    (run! check-stroke (:strokes params))
     params))
 
 (defn- get-current-page-id
@@ -130,7 +119,7 @@
       (try
         (let [params (-> (decode-params params)
                          (assoc :type :frame)
-                         (decode-shape))]
+                         (fb/decode-shape))]
           (-> (swap! state fb/add-board params)
               (get-last-id)))
         (catch :default cause
@@ -146,7 +135,7 @@
       (try
         (let [params (-> (decode-params params)
                          (assoc :type :group)
-                         (decode-shape))]
+                         (fb/decode-shape))]
           (-> (swap! state fb/add-group params)
               (get-last-id)))
         (catch :default cause
@@ -172,7 +161,7 @@
       (try
         (let [params (-> (decode-params params)
                          (assoc :type :rect)
-                         (decode-shape))]
+                         (fb/decode-shape))]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause
@@ -183,7 +172,7 @@
       (try
         (let [params (-> (decode-params params)
                          (assoc :type :circle)
-                         (decode-shape))]
+                         (fb/decode-shape))]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause
@@ -194,7 +183,7 @@
       (try
         (let [params (-> (decode-params params)
                          (assoc :type :path)
-                         (decode-shape))]
+                         (fb/decode-shape))]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause
@@ -205,7 +194,7 @@
       (try
         (let [params (-> (decode-params params)
                          (assoc :type :text)
-                         (decode-shape))]
+                         (fb/decode-shape))]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause

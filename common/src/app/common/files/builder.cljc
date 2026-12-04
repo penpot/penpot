@@ -423,7 +423,8 @@
                 (cond-> (= :svg-raw (:type params))
                   (d/update-when :content csvg/kebabize-content-node))
                 (types.shape/setup-shape)
-                (assign-shape-name state))]
+                (assign-shape-name state)
+                (types.shape/check-shape))]
     (-> state
         (commit-shape obj)
         (assoc ::last-id (:id obj)))))
