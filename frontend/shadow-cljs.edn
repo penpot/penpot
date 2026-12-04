@@ -267,6 +267,15 @@
      :elide-asserts true
      :anon-fn-naming-policy :off}}}
 
+  :bench-render-wasm-dashboard
+  {:target :esm
+   :output-dir "target/performance/render-wasm/dashboard"
+   :js-options {:js-provider :shadow}
+   :modules
+   {:dashboard {:init-fn benches.render-wasm.dashboard.main/init}}
+   :compiler-options
+   {:output-feature-set :es2020}}
+
   :bench-render-wasm-catalog
   {:target :esm
    :output-dir #shadow/env ["RENDER_BENCH_CASES_DIR" :default "target/performance/render-wasm"]

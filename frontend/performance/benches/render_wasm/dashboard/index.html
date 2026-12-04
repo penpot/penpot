@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Renderer benchmarks</title>
+  </head>
+  <body>
+    <main>
+      <h1>Renderer benchmarks</h1>
+      <label for="saved-run">Workspace run</label>
+      <select id="saved-run" aria-describedby="run-list-status" disabled>
+        <option value="" selected disabled>Choose a run</option>
+      </select>
+      <p id="run-list-status" role="status">Looking for workspace runs...</p>
+      <label for="run-file">Saved benchmark run</label>
+      <input id="run-file" type="file" accept=".transit" />
+      <p id="run-status" role="status">
+        Choose a workspace run or select a run.transit file.
+      </p>
+      <ol id="run-cases"></ol>
+    </main>
+    <script type="module" src="./dashboard.js"></script>
+  </body>
+</html>
