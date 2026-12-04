@@ -25,12 +25,15 @@
    [app.main.data.helpers :as dsh]
    [app.main.features :as features]
    [app.main.features.pointer-map :as fpmap]
+   [app.main.render-viewer-wasm :as rwv]
    [app.main.repo :as rp]
    [app.main.router :as rt]
+   [app.main.store :as st]
    [app.render-wasm.api :as wasm.api]
    [app.util.globals :as ug]
    [beicon.v2.core :as rx]
-   [potok.v2.core :as ptk]))
+   [potok.v2.core :as ptk]
+   [promesa.core :as p]))
 
 ;; --- Local State Initialization
 
@@ -183,45 +186,57 @@
 (declare go-to-frame-by-index)
 (declare go-to-frame-auto)
 
-;; Applies to the viewer the changes passed as parameters
-;; will not save the data but just modify the data localy
+(defn- index-viewer-pages
+  [{:keys [pages pages-index]}]
+  (into {}
+        (map (fn [page-id]
+               (let [{:keys [objects] :as page} (get pages-index page-id)]
+                 [page-id (assoc page
+                                 :frames (ctt/get-viewer-frames objects)
+                                 :all-frames (ctt/get-viewer-frames objects {:all-frames? true}))])))
+        pages))
+
 (defn- apply-changes-viewer
-  [changes]
+  "Applies local changes to the current viewer page."
+  [current-page? changes]
   (ptk/reify ::apply-changes-viewer
     ptk/UpdateEvent
     (update [_ state]
-      (let [file (-> (dm/get-in state [:viewer :file])
-                     (update :data cpc/process-changes changes false))
+      (if (current-page? state)
+        (let [file (-> (dm/get-in state [:viewer :file])
+                       (update :data cpc/process-changes changes false))]
+          (-> state
+              (assoc-in [:viewer :file] file)
+              (assoc-in [:viewer :pages] (index-viewer-pages (:data file)))))
+        state))))
 
-            pages
-            (->> (dm/get-in file [:data :pages])
-                 (map (fn [page-id]
-                        (let [data (get-in file [:data :pages-index page-id])]
-                          [page-id (assoc data
-                                          :frames (ctt/get-viewer-frames (:objects data))
-                                          :all-frames (ctt/get-viewer-frames (:objects data) {:all-frames? true}))])))
-                 (into {}))]
+(defn- position-data-change
+  [page-id shape-id position-data]
+  {:type :mod-obj
+   :id shape-id
+   :page-id page-id
+   :operations
+   [{:type :set
+     :attr :position-data
+     :val position-data
+     :ignore-touched true
+     :ignore-geometry true}]})
 
-        (-> state
-            (assoc-in [:viewer :file] file)
-            (assoc-in [:viewer :pages] pages))))))
-
-(defn- generate-update-position-data-changes
-  [shapes page-id]
-  (reduce
-   (fn [result shape]
-     (conj result
-           {:type :mod-obj
-            :id (:id shape)
-            :page-id page-id
-            :operations
-            [{:type :set
-              :attr :position-data
-              :val (wasm.api/calculate-position-data shape)
-              :ignore-touched true
-              :ignore-geometry true}]}))
-   []
-   shapes))
+(defn- get-page-position-data-changes
+  [shapes page-id active?]
+  (p/create
+   (fn [resolve reject]
+     (wasm.api/set-objects-callback
+      shapes
+      (fn []
+        (try
+          (resolve (when (active?)
+                     (mapv (fn [shape]
+                             (let [position-data (wasm.api/calculate-position-data shape)]
+                               (position-data-change page-id (:id shape) position-data)))
+                           shapes)))
+          (catch :default cause
+            (reject cause))))))))
 
 (defn update-page-position-data
   [file-id page-id]
@@ -230,12 +245,17 @@
     (watch [_ state _]
       (if (and (features/active-feature? state "render-wasm/v1")
                (contains? cf/flags :available-viewer-wasm))
-        ;; Fallback matches the viewer UI when the URL omits page-id.
-        (let [page-id (or page-id
-                          (-> (dsh/lookup-file-data state file-id)
-                              :pages
-                              first))
-              objects (dsh/lookup-page-objects state file-id page-id)
+        (let [page-id  (or page-id (-> (dsh/lookup-file-data state file-id) :pages first))
+              objects  (dsh/lookup-page-objects state file-id page-id)
+              share-id (:current-share-id state)
+              current-page?
+              (fn [state]
+                (let [params (rt/get-params state)]
+                  (and (= :viewer (rt/lookup-name state))
+                       (= share-id (uuid/parse* (rt/get-query-param params :share-id)))
+                       (= file-id (uuid/parse* (rt/get-query-param params :file-id)))
+                       (= page-id (uuid/parse* (rt/get-query-param params :page-id)))
+                       (identical? objects (dsh/lookup-page-objects state file-id page-id)))))
 
               shapes
               (reduce-kv
@@ -244,30 +264,24 @@
                    (and (cfh/text-shape? shape) (nil? (:position-data shape)))
                    (conj shape)))
                []
-               objects)
-
-              ;; Positive size required: OffscreenCanvas(0, 0) crashes
-              ;; `_set_render_options` on some browsers.
-              set-objects-stream
-              (rx/create
-               (fn [subs]
-                 (wasm.api/init-canvas-context (js/OffscreenCanvas. 64 64))
-                 (wasm.api/set-objects-callback shapes #(rx/push! subs :done))
-                 nil))]
-
-          (if (d/not-empty? shapes)
-            (->> (rx/from @wasm.api/module)
-                 (rx/mapcat (constantly set-objects-stream))
+               objects)]
+          (if (seq shapes)
+            (->> @wasm.api/module
+                 (p/mcat
+                  (fn [ready?]
+                    (if ready?
+                      (rwv/with-temporary-renderer
+                        64 64 #(current-page? @st/state)
+                        (fn [_ active?]
+                          (get-page-position-data-changes shapes page-id active?)))
+                      (p/resolved nil))))
+                 (rx/from)
                  (rx/mapcat
-                  (fn []
-                    (let [changes (generate-update-position-data-changes shapes page-id)
-                          _ (wasm.api/clear-canvas)]
-                      (if (d/not-empty? changes)
-                        (rx/of (apply-changes-viewer changes))
-                        (rx/empty))))))
+                  (fn [changes]
+                    (if (seq changes)
+                      (rx/of (apply-changes-viewer current-page? changes))
+                      (rx/empty)))))
             (rx/empty)))
-
-        ;; Render wasm disabled, we do nothing
         (rx/empty)))))
 
 (def ^:private decoded-page-ref-re
@@ -287,13 +301,7 @@
 
 (defn bundle-fetched
   [{:keys [project file team share-links libraries users permissions thumbnails] :as bundle}]
-  (let [pages (->> (dm/get-in file [:data :pages])
-                   (map (fn [page-id]
-                          (let [data (get-in file [:data :pages-index page-id])]
-                            [page-id (assoc data
-                                            :frames (ctt/get-viewer-frames (:objects data))
-                                            :all-frames (ctt/get-viewer-frames (:objects data) {:all-frames? true}))])))
-                   (into {}))]
+  (let [pages (index-viewer-pages (:data file))]
 
     (ptk/reify ::bundle-fetched
       ptk/UpdateEvent

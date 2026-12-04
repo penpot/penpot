@@ -865,29 +865,26 @@
   (str/starts-with? (.-type blob) "image/svg"))
 
 (defn- store-svg-image
-  "Sends raw SVG bytes to WASM so Skia parses and rasterizes them there.
-   Browsers reject SVG blobs in `createImageBitmap`, so SVGs skip the
-   shared-texture path. Bytes that arrive after the renderer is torn down
-   are dropped, as in `store-image-texture`."
+  "Sends raw SVG bytes to the renderer that owns the request."
   [shape-id image-id thumbnail? ^js blob]
-  (-> (.arrayBuffer blob)
-      (p/then
-       (fn [buffer]
-         ;; The renderer may have been torn down while the bytes loaded.
-         (when (wasm/live?)
-           (let [image-bytes (js/Uint8Array. buffer)
-                 ;; Header: 16 bytes shape uuid + 16 bytes image uuid
-                 ;; + 4 bytes thumbnail flag, then the raw SVG payload.
-                 offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
-                 heap   (mem/get-heap-u8)
-                 dview  (mem/get-data-view)]
-             (-> offset
-                 (mem/write-uuid dview shape-id)
-                 (mem/write-uuid dview image-id)
-                 (mem/write-u32 dview (if thumbnail? 1 0))
-                 (mem/write-buffer heap image-bytes))
-             (h/call wasm/internal-module "_store_image")
-             true))))))
+  (let [generation @load-generation]
+    (-> (.arrayBuffer blob)
+        (p/then
+         (fn [buffer]
+           (when (and (= generation @load-generation) (wasm/live?))
+             (let [image-bytes (js/Uint8Array. buffer)
+                   ;; Header: 16 bytes shape uuid + 16 bytes image uuid
+                   ;; + 4 bytes thumbnail flag, then the raw SVG payload.
+                   offset      (mem/alloc (+ 36 (.-byteLength image-bytes)))
+                   heap        (mem/get-heap-u8)
+                   dview       (mem/get-data-view)]
+               (-> offset
+                   (mem/write-uuid dview shape-id)
+                   (mem/write-uuid dview image-id)
+                   (mem/write-u32 dview (if thumbnail? 1 0))
+                   (mem/write-buffer heap image-bytes))
+               (h/call wasm/internal-module "_store_image")
+               true)))))))
 
 (defn- store-image-url!
   "Registers the public URL an image was loaded from so SVG export can emit a
@@ -945,33 +942,42 @@
       true)))
 
 (defn- fetch-image
-  "Loads an image and hands it to WASM. Raster images are decoded by the
-   browser and shared as a WebGL texture; SVG images are sent as raw bytes
-   so Skia rasterizes them."
+  "Loads an image into the renderer that owns the request."
   [shape-id image-id thumbnail?]
-  (let [url (cf/resolve-file-media {:id image-id} thumbnail?)]
+  (let [url        (cf/resolve-file-media {:id image-id} thumbnail?)
+        generation @load-generation
+        current?   #(= generation @load-generation)]
     (store-image-url! image-id url)
     {:key url
      :thumbnail? thumbnail?
      :callback
      (fn []
-       (->> (rx/from (-> (js/fetch url)
-                         (p/then (fn [^js response] (.blob response)))))
-            (rx/mapcat
-             (fn [^js blob]
-               (rx/from
-                (if (svg-blob? blob)
-                  (store-svg-image shape-id image-id thumbnail? blob)
-                  (p/then (js/createImageBitmap blob)
-                          (partial store-image-texture shape-id image-id thumbnail?))))))
-            (rx/catch
-             (fn [cause]
-               (log/error :hint "Could not fetch image"
-                          :image-id image-id
-                          :thumbnail? thumbnail?
-                          :url url
-                          :cause cause)
-               (rx/empty)))))}))
+       (if (current?)
+         (->> (rx/from (-> (js/fetch url)
+                           (p/then (fn [^js response] (.blob response)))))
+              (rx/mapcat
+               (fn [^js blob]
+                 (if (current?)
+                   (rx/from
+                    (if (svg-blob? blob)
+                      (store-svg-image shape-id image-id thumbnail? blob)
+                      (p/then (js/createImageBitmap blob)
+                              (fn [^js bitmap]
+                                (try
+                                  (when (current?)
+                                    (store-image-texture shape-id image-id thumbnail? bitmap))
+                                  (finally
+                                    (.close bitmap)))))))
+                   (rx/empty))))
+              (rx/catch
+               (fn [cause]
+                 (log/error :hint "Could not fetch image"
+                            :image-id image-id
+                            :thumbnail? thumbnail?
+                            :url url
+                            :cause cause)
+                 (rx/empty))))
+         (rx/empty)))}))
 
 (defn- get-fill-images
   [leaf]
@@ -1728,7 +1734,8 @@
 
 (defn process-pending
   [shapes thumbnails full text-font-state on-complete]
-  (let [pending-thumbnails
+  (let [generation @load-generation
+        pending-thumbnails
         (d/index-by :key :callback thumbnails)
 
         pending-full
@@ -1753,8 +1760,9 @@
             noop-fn
             noop-fn
             (fn []
-              (relayout-after-fonts! shapes text-font-state)
-              (request-render "images-loaded")
+              (when (= generation @load-generation)
+                (relayout-after-fonts! shapes text-font-state)
+                (request-render "images-loaded"))
               (when (fn? on-complete) (on-complete)))))
       ;; No pending images — complete immediately.
       (when on-complete (on-complete)))))
@@ -1960,7 +1968,8 @@
 (defn- set-objects-sync
   "Synchronously process all shapes (for small shape counts)."
   [shapes render-callback on-shapes-ready]
-  (let [prepared     (serialize-shape/serialize-shapes-batch
+  (let [generation   @load-generation
+        prepared     (serialize-shape/serialize-shapes-batch
                       shapes
                       {:include-layout? true
                        :include-fills-strokes? true})
@@ -1993,10 +2002,11 @@
       (reset! view-interaction-active? false)
       (process-pending shapes thumbnails full text-font-state
                        (fn []
-                         (if render-callback
-                           (render-callback)
-                           (request-render "set-objects-sync-complete"))
-                         (ug/dispatch! (ug/event "penpot:wasm:set-objects"))))
+                         (when render-callback (render-callback))
+                         (when (= generation @load-generation)
+                           (when-not render-callback
+                             (request-render "set-objects-sync-complete"))
+                           (ug/dispatch! (ug/event "penpot:wasm:set-objects")))))
       (sync-loaded-text-selrects shapes text-font-state))))
 
 (defn- shapes-in-tree-order

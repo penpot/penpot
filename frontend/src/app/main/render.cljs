@@ -539,7 +539,7 @@
 
 (mf/defc object-wasm
   {::mf/wrap [mf/memo]}
-  [{:keys [objects object-id skip-children scale on-render] :as props}]
+  [{:keys [objects object-id skip-children scale on-complete] :as props}]
   (let [object  (get objects object-id)
         object (cond-> object
                  (:hide-fill-on-export object)
@@ -561,7 +561,7 @@
               (p/fmap
                (fn [ready?]
                  (when ready?
-                   (rwv/render-to-canvas objects canvas bounds scale object-id on-render))))))))
+                   (rwv/render-to-canvas objects canvas bounds scale object-id on-complete))))))))
 
     [:canvas {:ref canvas-ref
               :width (* scale width)
