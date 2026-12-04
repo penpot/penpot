@@ -93,6 +93,18 @@
   (ex/try!
    (some-> (db/get* cfg :job {:id job-id}))))
 
+(defn- job-report
+  "Make the stored params readable without depending on the job definition."
+  [job]
+  (update job :params
+          (fn [params]
+            (if (db/pgobject? params)
+              (try
+                (db/decode-json-pgobject params)
+                (catch Exception _
+                  (.getValue ^org.postgresql.util.PGobject params)))
+              params))))
+
 (defn- execute-job
   [{:keys [::jobs/defs ::id ::queue ::wrk/tenant] :as cfg} job]
   (try
@@ -170,7 +182,7 @@
           ;; never fails or retries a row that is already terminal
           (= :interrupt (:type edata))
           (binding [l/*context* (-> (cf/logging-context)
-                                    (assoc :params job))]
+                                    (assoc :params (job-report job)))]
             (l/inf :hint "interrupted"
                    :tenant tenant
                    :job-id (str (:job-id edata))
@@ -192,7 +204,7 @@
           :else
           (do
             (l/err :hint "unhandled exception on job"
-                   ::l/context (assoc (cf/logging-context) :params job)
+                   ::l/context (assoc (cf/logging-context) :params (job-report job))
                    :tenant tenant
                    :cause cause)
             ;; Unknown job names and invalid params never heal by retrying

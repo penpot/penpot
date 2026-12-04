@@ -20,6 +20,21 @@
    [clojure.test :as t]
    [integrant.core :as ig]))
 
+(t/deftest job-report-decodes-json-params
+  (let [job    {:name "import-binfile"
+                :params (db/json {:name "example" :version 3})}
+        report (#'wrkr/job-report job)]
+    (t/is (= {:name "import-binfile"
+              :params {:name "example" :version 3}}
+             report))))
+
+(t/deftest job-report-preserves-params-if-json-decoding-fails
+  (let [params (doto (org.postgresql.util.PGobject.)
+                 (.setType "jsonb")
+                 (.setValue "{invalid"))
+        report (#'wrkr/job-report {:params params})]
+    (t/is (= "{invalid" (:params report)))))
+
 ;; The dispatcher's push and the runner's pop agree on the Redis list
 ;; only through this helper, so the test helpers use it too. That
 ;; keeps producer and consumer in sync by construction, but it also
