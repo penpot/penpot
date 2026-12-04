@@ -46,6 +46,42 @@
 (t/deftest database-reporter-halt-without-start-is-safe
   (t/is (nil? (ig/halt-key! :app.loggers.database/reporter nil))))
 
+(t/deftest database-reporter-bounds-large-fields-before-persistence
+  (let [id      (uuid/next)
+        params  (apply str (repeat 20100000 "x"))
+        report  {:params params :trace "small trace" :count 42}]
+    (@#'logdb/persist-on-database! th/*pool* id 3 report)
+    (let [stored (-> (db/get-by-id th/*pool* :server-error-report id)
+                     :content
+                     db/decode-transit-pgobject)]
+      (t/is (= 1000000 (count (:params stored))))
+      (t/is (.endsWith ^String (:params stored) "[truncated]"))
+      (t/is (= "small trace" (:trace stored)))
+      (t/is (= 42 (:count stored))))))
+
+(t/deftest database-reporter-preserves-fields-at-the-limit
+  (let [id     (uuid/next)
+        text   (apply str (repeat 1000000 "x"))
+        report {:trace text}]
+    (@#'logdb/persist-on-database! th/*pool* id 4 report)
+    (let [stored (-> (db/get-by-id th/*pool* :server-error-report id)
+                     :content
+                     db/decode-transit-pgobject)]
+      (t/is (= text (:trace stored))))))
+
+(t/deftest database-reporter-truncates-at-unicode-boundaries
+  (let [id     (uuid/next)
+        text   (str (apply str (repeat 999987 "x")) "😀" (apply str (repeat 20 "x")))
+        report {:value text :hint (apply str (repeat 1000001 "\""))}]
+    (@#'logdb/persist-on-database! th/*pool* id 5 report)
+    (let [stored (-> (db/get-by-id th/*pool* :server-error-report id)
+                     :content
+                     db/decode-transit-pgobject)]
+      (t/is (= (str (apply str (repeat 999987 "x")) " [truncated]")
+               (:value stored)))
+      (t/is (= 1000000 (count (:hint stored))))
+      (t/is (.endsWith ^String (:hint stored) "[truncated]")))))
+
 (t/deftest database-reporter-runtime-switch-controls-persistence
   (with-redefs [cf/flags #{:error-reporting}
                 logdb/enabled (atom true)]
