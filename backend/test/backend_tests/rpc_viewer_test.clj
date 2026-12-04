@@ -7,6 +7,7 @@
 (ns backend-tests.rpc-viewer-test
   (:require
    [app.binfile.common :as bfc]
+   [app.common.time :as ct]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.db :as db]
@@ -1190,6 +1191,150 @@
         (t/is (contains? comps comp-x))
         (t/is (contains? comps comp-y))
         (t/is (not (contains? comps comp-w)))))))
+
+(defn- create-shared-page
+  []
+  (let [owner        (th/create-profile* 1 {:is-active true})
+        owner-id     (:id owner)
+        file         (th/create-file* 1 {:profile-id owner-id
+                                         :project-id (:default-project-id owner)})
+        file-id      (:id file)
+        page-id      (first (get-in file [:data :pages]))
+        share        (th/command! {::th/type :create-share-link
+                                   ::rpc/profile-id owner-id
+                                   :file-id file-id
+                                   :pages #{page-id}
+                                   :who-comment "team"
+                                   :who-inspect "all"})
+        fragment-id  (pmap/get-id (get-in (bfc/get-file th/*system* file-id)
+                                          [:data :pages-index page-id]))]
+    (t/is (nil? (:error share)))
+    {:owner owner
+     :file-id file-id
+     :page-id page-id
+     :fragment-id fragment-id
+     :share-id (get-in share [:result :id])}))
+
+(defn- get-shared-fragment
+  [{:keys [file-id fragment-id share-id]}]
+  (th/command! {::th/type :get-file-fragment
+                :file-id file-id
+                :fragment-id fragment-id
+                :share-id share-id}))
+
+(defn- rename-shared-page
+  [{:keys [owner file-id page-id]}]
+  (update-file! :profile-id (:id owner)
+                :file-id file-id
+                :changes [{:type :mod-page :id page-id :name "New page name"}]))
+
+(t/deftest share-link-resolves-the-fragment-from-its-bundle-after-a-save
+  (let [{:keys [file-id page-id share-id fragment-id] :as page} (create-shared-page)
+        bundle (th/command! {::th/type :get-view-only-bundle
+                             :share-id share-id
+                             :file-id file-id})
+        pointer (get-in bundle [:result :file :data :pages-index page-id])
+        before  (get-shared-fragment page)]
+    (t/is (nil? (:error bundle)))
+    (t/is (= fragment-id (pmap/get-id pointer)))
+    (t/is (nil? (:error before)))
+    (rename-shared-page page)
+    (let [current (get-in (bfc/get-file th/*system* file-id) [:data :pages-index page-id])]
+      (t/is (not= fragment-id (pmap/get-id current))))
+    (t/is (some? (th/db-get :file-data {:id fragment-id :file-id file-id})))
+    (let [{:keys [result error]} (get-shared-fragment page)]
+      (t/is (nil? error))
+      (t/is (= (:result before) result))
+      (t/is (= #{:id :file-id :created-at :data} (set (keys result)))))))
+
+(t/deftest share-link-resolves-an-offloaded-identified-fragment-without-loading-main
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)]
+    (th/run-task! :offload-file-data {:file-id file-id})
+    (t/is (= "storage" (:backend (th/db-get :file-data {:file-id file-id :id fragment-id}))))
+    (with-redefs [bfc/get-file (fn [& _]
+                                 (throw (AssertionError. "identified fragments must not read main")))]
+      (let [{:keys [result error]} (get-shared-fragment page)]
+        (t/is (nil? error))
+        (t/is (= fragment-id (:id result)))
+        (t/is (map? (:data result)))))))
+
+(t/deftest share-link-does-not-resolve-a-fragment-owned-by-another-file
+  (let [{:keys [owner file-id] :as page} (create-shared-page)
+        other    (th/create-file* 2 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        fragment (first (th/db-query :file-data {:file-id (:id other) :type "fragment"}))]
+    (t/is (not= file-id (:file-id fragment)))
+    (t/is (uuid? (:id fragment)))
+    (t/is (th/ex-of-code? (:error (get-shared-fragment (assoc page :fragment-id (:id fragment))))
+                          :object-not-found))))
+
+(t/deftest share-link-does-not-resolve-a-main-row-as-a-fragment
+  (let [{:keys [file-id] :as page} (create-shared-page)]
+    (t/is (th/ex-of-code? (:error (get-shared-fragment (assoc page :fragment-id file-id)))
+                          :object-not-found))))
+
+(t/deftest revoked-share-link-no-longer-resolves-an-identified-fragment
+  (let [{:keys [owner share-id] :as page} (create-shared-page)]
+    (t/is (nil? (:error (get-shared-fragment page))))
+    (let [out (th/command! {::th/type :delete-share-link
+                            ::rpc/profile-id (:id owner)
+                            :id share-id})]
+      (t/is (nil? (:error out))))
+    (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
+
+(t/deftest share-link-checks-its-current-page-scope-before-resolving-fragment-bytes
+  (let [{:keys [file-id fragment-id share-id] :as page} (create-shared-page)]
+    (rename-shared-page page)
+    (t/is (= fragment-id (get-in (get-shared-fragment page) [:result :id])))
+    (db/run! th/*system*
+             (fn [{:keys [::db/conn]}]
+               (db/update! conn :share-link {:pages (db/create-array conn "uuid" [])} {:id share-id})))
+    (t/is (some? (th/db-get :file-data {:file-id file-id :id fragment-id})))
+    (with-redefs [fdata/resolve-file-data (fn [& _]
+                                            (throw (AssertionError. "outside-scope fragments must not resolve")))]
+      (let [out-of-scope (:error (get-shared-fragment page))
+            absent       (:error (get-shared-fragment (assoc page :fragment-id (uuid/next))))]
+        (t/is (th/ex-of-code? out-of-scope :object-not-found))
+        ;; The HTTP 404 returns the full exception data as its body.
+        (t/is (= (ex-data out-of-scope) (ex-data absent)))))))
+
+(t/deftest share-link-does-not-resolve-an-identified-fragment-in-trash
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)]
+    (th/mark-file-deleted* {:id file-id})
+    (t/is (some? (th/db-get :file-data {:file-id file-id :id fragment-id})))
+    (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
+
+(t/deftest share-link-does-not-resolve-a-marked-identified-fragment
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)]
+    (th/db-update! :file-data {:deleted-at (ct/now)} {:file-id file-id :id fragment-id})
+    (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
+
+(t/deftest share-link-does-not-resolve-a-purged-identified-fragment
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)]
+    (rename-shared-page page)
+    (th/db-force-delete :file-data {:file-id file-id :id fragment-id})
+    (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
+
+(t/deftest share-link-uses-current-page-pointers-only-for-legacy-rows
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)
+        where {:file-id file-id :id fragment-id}]
+    (th/db-update! :file-data {:metadata nil} where)
+    (t/is (= fragment-id (get-in (get-shared-fragment page) [:result :id])))
+    (rename-shared-page page)
+    (t/is (some? (th/db-get :file-data where)))
+    (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
+
+(t/deftest share-link-does-not-fall-back-for-a-fragment-with-only-a-page-id
+  (let [{:keys [file-id fragment-id page-id] :as page} (create-shared-page)]
+    (th/db-update! :file-data {:metadata (db/json {:page-id page-id})}
+                   {:file-id file-id :id fragment-id})
+    (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
+
+(t/deftest share-link-does-not-fall-back-for-a-fragment-with-an-invalid-page-id
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)]
+    (th/db-update! :file-data {:metadata (db/json {:kind :page :page-id nil})}
+                   {:file-id file-id :id fragment-id})
+    (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
 
 (t/deftest share-link-fragment-scope-blocks-components-pointer
   ;; Regression test: the share-link scope check for get-file-fragment

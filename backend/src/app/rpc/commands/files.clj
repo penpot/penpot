@@ -255,48 +255,55 @@
    [:fragment-id ::sm/uuid]
    [:share-id {:optional true} ::sm/uuid]])
 
-(defn- get-file-fragment
-  "Read one fragment of a file for the client that holds its pointer.
+(defn- resolve-file-fragment
+  "Resolve an authorized row through its storage backend and keep only
+  the public response fields."
+  [cfg row]
+  (let [fragment (->> row
+                      (feat.fdata/resolve-file-data cfg)
+                      (feat.fdata/decode-file-data cfg))]
+    (select-keys fragment (sm/keys schema:file-fragment))))
 
-  This is the public contract for fragments and it serves unmarked rows
-  only: a row that `file-gc` marked as deleted is rejected with
-  `:not-found`, even though the internal loader (`fdata/load-pointer`)
-  still reads it until `objects-gc` purges it. The asymmetry is
-  deliberate. Marking is computed from the current main data and every
-  unpurged snapshot, so a client that read the current revision never
-  holds a pointer to a marked row; the internal loader tolerates them
-  because maintenance operations (delete, absorb, restore) need pointers
-  that are marked but not purged yet."
-  [cfg file-id fragment-id]
-  ;; Resolve through the file data backend: a fragment can live on cold
-  ;; storage, and reading its row directly would hand `nil` to `blob/decode`.
-  ;; Only the public fields leave the backend: the row also carries the
-  ;; internal storage pointer and the backend metadata.
-  (when-let [row (db/get cfg :file-data {:file-id file-id
-                                         :id fragment-id
-                                         :type "fragment"})]
-    (let [fragment (->> row
-                        (feat.fdata/resolve-file-data cfg)
-                        (feat.fdata/decode-file-data cfg))]
-      (select-keys fragment (sm/keys schema:file-fragment)))))
-
-(defn- check-fragment-scope
-  "Checks that the fragment is reachable from the pages authorized by
-  the share-link. Raises a :not-found exception if the fragment is not reachable.
-  Only the fragments of the link's pages are authorized: root-level pointers
-  (such as the file's components) never pass."
+(defn- legacy-fragment-in-scope?
   [cfg file-id fragment-id pages]
-  (let [fdata (-> (bfc/get-file cfg file-id :read-only? true)
-                  (get :data)
-                  (select-keys [:pages-index])
-                  (update :pages-index select-keys pages))]
-    (when-not (contains? (feat.fdata/get-used-pointer-ids fdata) fragment-id)
+  (let [data (-> (bfc/get-file cfg file-id :read-only? true :throw-if-not-exists? false)
+                 :data
+                 (select-keys [:pages-index])
+                 (update :pages-index select-keys pages))]
+    (contains? (feat.fdata/get-used-pointer-ids data) fragment-id)))
+
+(defn- fragment-in-scope?
+  "Check a share link against the stored identity. Untagged rows must
+  still be referenced by the current file on an authorized page."
+  [cfg {:keys [id file-id metadata]} pages]
+  (let [metadata (feat.fdata/decode-fragment-metadata metadata)
+        legacy?  (or (nil? metadata)
+                     (and (map? metadata)
+                          (not (contains? metadata :kind))
+                          (not (contains? metadata :page-id))))]
+    (if legacy?
+      (legacy-fragment-in-scope? cfg file-id id pages)
+      (let [{:keys [kind page-id]} metadata]
+        (and (= :page kind)
+             (uuid? page-id)
+             (contains? pages page-id)
+             ;; A share link can still exist while its file is in trash.
+             (some? (bfc/get-minimal-file cfg file-id ::db/throw-if-not-exists false)))))))
+
+(defn- get-share-link-fragment
+  [cfg where pages]
+  (let [row (db/get* cfg :file-data (assoc where :deleted-at nil))]
+    ;; A missing or marked row must look like a row outside the scope.
+    (if (and row (fragment-in-scope? cfg row pages))
+      row
       (ex/raise :type :not-found
                 :code :object-not-found
-                :hint "object not found"))))
+                :hint "not found"))))
 
 (sv/defmethod ::get-file-fragment
-  "Retrieve a file fragment by its ID. Only authenticated users."
+  "Retrieve an unmarked file fragment with file read access or a share
+  link that allows its page. Internal maintenance may still read marked
+  fragments until they are purged."
   {::doc/added "1.17"
    ::rpc/auth false
    ::sm/params schema:get-file-fragment
@@ -305,10 +312,12 @@
   (db/run! cfg (fn [cfg]
                  (let [perms (perms/get-file-read-permissions cfg profile-id file-id share-id)]
                    (check-read-permissions! perms)
-                   (when (= :share-link (:type perms))
-                     (check-fragment-scope cfg file-id fragment-id (:pages perms)))
-                   (-> (get-file-fragment cfg file-id fragment-id)
-                       (rph/with-http-cache long-cache-duration))))))
+                   (let [where {:file-id file-id :id fragment-id :type "fragment"}
+                         row   (if (= :share-link (:type perms))
+                                 (get-share-link-fragment cfg where (:pages perms))
+                                 (db/get cfg :file-data where))]
+                     (-> (resolve-file-fragment cfg row)
+                         (rph/with-http-cache long-cache-duration)))))))
 
 ;; --- COMMAND QUERY: get-project-files
 

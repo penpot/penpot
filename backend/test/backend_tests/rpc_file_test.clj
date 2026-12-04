@@ -3659,7 +3659,9 @@
             err (:error out)]
         (t/is (th/ex-info? err))
         (t/is (= :not-found (:type (ex-data err))))
-        (t/is (= :object-not-found (:code (ex-data err))))))))
+        (t/is (= :object-not-found (:code (ex-data err))))
+        (t/is (= {:file-id (:id file) :id (:id fragment) :type "fragment"}
+                 (:params (ex-data err))))))))
 
 (t/deftest get-file-fragment-returns-only-public-fields
   (let [profile  (th/create-profile* 1 {:is-active true})
