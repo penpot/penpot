@@ -235,15 +235,16 @@ jobs:
           # [A-Za-z0-9._-], and anything else leaves the namespace manifest
           # unrenderable.
           case "$REQUESTED_BY" in
-            '') created_by="$ACTOR" ;;
+            '') updated_by="$ACTOR" ;;
             *[!A-Za-z0-9._-]*)
               echo "::warning::requested_by '${REQUESTED_BY}' is not a usable label value; recording ${ACTOR}"
-              created_by="$ACTOR"
+              updated_by="$ACTOR"
               ;;
-            *) created_by=$(printf '%.63s' "$REQUESTED_BY") ;;
+            *) updated_by=$(printf '%.63s' "$REQUESTED_BY") ;;
           esac
 
           created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          created_by="$updated_by"
           if [ -f "$target/config.yaml" ]; then
             created_at=$(sed -n 's/^created_at: *//p' "$target/config.yaml")
             created_by=$(sed -n 's/^created_by: *//p' "$target/config.yaml")
@@ -298,6 +299,7 @@ jobs:
           build_key: ${BUILD_KEY}
           created_by: ${created_by}
           created_at: ${created_at}
+          updated_by: ${updated_by}
           updated_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
           run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
           EOF
