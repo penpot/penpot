@@ -44,6 +44,15 @@
            :canvas-h 0
            :dpr 1}))
 
+(defn release-viewer-renderer
+  "Releases the renderer while the viewer owns its canvas."
+  []
+  (let [canvas (:os-canvas @viewer-snapshot)]
+    (reset-viewer-snapshot!)
+    (when (and (some? canvas) (identical? canvas wasm/canvas))
+      (reset! wasm/disable-request-render? false)
+      (wasm.api/clear-canvas))))
+
 (defn- draw-bitmap!
   "Blit the rendered OffscreenCanvas onto the visible 2D `canvas`. Firefox+NVIDIA
   can't `drawImage` a managed OffscreenCanvas directly (yields transparent
@@ -53,23 +62,30 @@
   (-> (js/createImageBitmap os-canvas)
       (p/then
        (fn [bitmap]
-         (ts/raf
-          (fn []
-            (let [ctx2d (.getContext canvas "2d")]
-              (.clearRect ctx2d 0 0 vis-w vis-h)
-              (.drawImage ctx2d bitmap 0 0 vis-w vis-h)
-              (.close bitmap)
-              (dom/set-attribute! canvas "id" (str "screenshot-" object-id))
-              (finish))))))
+         (p/create
+          (fn [resolve reject]
+            (ts/raf
+             (fn []
+               (try
+                 (when (.-isConnected ^js canvas)
+                   (let [ctx2d (.getContext canvas "2d")]
+                     (.clearRect ctx2d 0 0 vis-w vis-h)
+                     (.drawImage ctx2d bitmap 0 0 vis-w vis-h)
+                     (dom/set-attribute! canvas "id" (str "screenshot-" object-id))))
+                 (resolve nil)
+                 (catch :default cause
+                   (reject cause))
+                 (finally
+                   (.close bitmap)))))))))
       (p/catch
-       (fn [e]
-         (finish)
+       (fn [cause]
          (ts/schedule
           (fn []
             (ex/raise :type :wasm-error
                       :code :viewer-canvas-failed
                       :hint "Viewer canvas failed"
-                      :cause e)))))))
+                      :cause cause)))))
+      (p/finally (fn [_ _] (finish)))))
 
 (defn- viewer-disable-wasm-ui-overlay!
   "Workspace WASM UI (rulers + rounded viewport frame) is composited in
@@ -164,14 +180,19 @@
                              (= dpr (:dpr snap)))
            os           (:os-canvas snap)
            do-render!   (fn [os-canvas]
-                          (viewer-do-render! page-objects canvas os-canvas object-id
-                                             vis-w vis-h scale size include-ids
-                                             clear-fills-ids finish))]
+                          (if (and (identical? os-canvas wasm/canvas)
+                                   (.-isConnected ^js canvas))
+                            (viewer-do-render! page-objects canvas os-canvas object-id
+                                               vis-w vis-h scale size include-ids
+                                               clear-fills-ids finish)
+                            (finish)))]
 
        (reset! wasm/disable-request-render? true)
 
        (try
-         (if (and same-page? (wasm.api/initialized?) os)
+         (if (and same-page?
+                  (wasm.api/initialized?)
+                  (identical? os wasm/canvas))
            (do
              (when-not same-size?
                (wasm.api/resize-offscreen-canvas! os vis-w vis-h)
@@ -268,9 +289,10 @@
                         (fn []
                           (reduce (fn [chain {:keys [canvas opts]}]
                                     (p/then chain
-                                            #(render-viewer-frame* page-id page-objects
-                                                                   canvas render-size scale frame-id
-                                                                   nil opts)))
+                                            #(when (.-isConnected ^js canvas)
+                                               (render-viewer-frame* page-id page-objects
+                                                                     canvas render-size scale frame-id
+                                                                     nil opts))))
                                   (p/resolved nil)
                                   passes))))))))))))))
 
