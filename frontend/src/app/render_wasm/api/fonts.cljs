@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.fonts :as cfnt]
    [app.common.logging :as log]
+   [app.common.render-wasm.api.fonts :as font-api]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.text :as txt]
@@ -100,16 +101,6 @@
     (let [variant (font-db-data font-id font-variant-id font-weight font-style)]
       (:ttf-url variant))))
 
-(defn update-text-layout
-  [id]
-  (when (wasm/live?)
-    (let [shape-id-buffer (uuid/get-u32 id)]
-      (h/call wasm/internal-module "_update_shape_text_layout_for"
-              (aget shape-id-buffer 0)
-              (aget shape-id-buffer 1)
-              (aget shape-id-buffer 2)
-              (aget shape-id-buffer 3)))))
-
 (defn force-update-text-layout
   [id]
   (when (wasm/live?)
@@ -144,27 +135,17 @@
 (defn- store-font-buffer
   [font-data font-array-buffer font-url emoji? fallback?]
   (when (wasm/live?)
-    (let [font-id-buffer  (:family-id-buffer font-data)
-          size (.-byteLength font-array-buffer)
-          ptr  (h/call wasm/internal-module "_alloc_bytes" size)
-          heap (gobj/get ^js wasm/internal-module "HEAPU8")
-          mem  (js/Uint8Array. (.-buffer heap) ptr size)]
-
-      (.set mem (js/Uint8Array. font-array-buffer))
-      (h/call wasm/internal-module "_store_font"
-              (aget font-id-buffer 0)
-              (aget font-id-buffer 1)
-              (aget font-id-buffer 2)
-              (aget font-id-buffer 3)
-              (:weight font-data)
-              (:style font-data)
-              emoji?
-              fallback?)
-      (store-font-url font-data font-url)
-      (clear-font-storage-failure! font-data)
-      ;; Reported after the store call: subscribers react by measuring text.
-      (rx/push! font-stored-stream (font-data-key font-data))
-      true)))
+    (font-api/store {:family-id (:family-id-buffer font-data)
+                     :weight    (:weight font-data)
+                     :style     (:style font-data)
+                     :emoji     emoji?
+                     :fallback  fallback?}
+                    font-array-buffer)
+    (store-font-url font-data font-url)
+    (clear-font-storage-failure! font-data)
+    ;; Reported after the store call: subscribers react by measuring text.
+    (rx/push! font-stored-stream (font-data-key font-data))
+    true))
 
 ;; Tracks every font face waiting on each shared request.
 (def fetching (atom {}))
@@ -265,20 +246,15 @@
     (dm/str (u/join cf/public-uri "fonts/" asset-id))))
 
 (defn font-stored?
-  "True when the face is already in the WASM font store. Returns nil/false
-  while the GL/WASM context is not live (e.g. mid page-switch teardown), so
-  callers never hit `_is_font_uploaded` against a null resource pool."
+  "Returns whether the font is registered when the renderer is live.
+   Requires the font's WASM family UUID in `:wasm-id`."
   [font-data emoji?]
   (when (wasm/live?)
     (when-let [id-buffer (uuid/get-u32 (:wasm-id font-data))]
-      (not= 0 (h/call wasm/internal-module "_is_font_uploaded"
-                      (aget id-buffer 0)
-                      (aget id-buffer 1)
-                      (aget id-buffer 2)
-                      (aget id-buffer 3)
-                      (:weight font-data)
-                      (:style font-data)
-                      emoji?)))))
+      (font-api/registered? {:family-id id-buffer
+                             :weight    (:weight font-data)
+                             :style     (:style font-data)
+                             :emoji     emoji?}))))
 
 (defn font-failed?
   "Returns true when the face behind `font-key` failed to load, so WASM lays

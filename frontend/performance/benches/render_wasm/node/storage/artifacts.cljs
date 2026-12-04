@@ -366,7 +366,7 @@
           (let [parent (path/basename (path/dirname dir))
                 base   (path/basename dir)
                 names  (array-seq (fs/readdirSync dir))]
-            (when (= "feature-comparisons" parent)
+            (when (or (= "feature-comparisons" parent) (contains? #{"chromium" "firefox"} base))
               (unlink-if-present (path/join dir "feature-comparison.log"))
               (unlink-if-present (path/join dir "feature-comparison.transit")))
             (when (= "configs" parent)

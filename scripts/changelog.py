@@ -11,7 +11,7 @@ Subcommands:
   boom          Generate the :boom: section from `breaking change` issues
   security      Generate the :lock: section from advisories fixed in a version
   cross-ref     Compare merged milestone PRs against the changelog section
-  dev-only-bugs List milestone bugs that never reached production
+  dev-only-bugs List bugs under same-milestone features or enhancements
   report        Generate the anomaly report (CHANGES-ISSUES.md)
 
 Usage:
@@ -664,78 +664,41 @@ def cmd_cross_ref(args: argparse.Namespace) -> None:
 #  Subcommand: dev-only-bugs
 # ─────────────────────────────────────────────
 
-# Bugs found and fixed while building a feature of the same, unreleased
-# milestone never reached end users and stay out of the changelog.
+# Only bugs nested under a Feature or Enhancement in this milestone are
+# deterministically excluded from the changelog.
 AUTO_PARENT_TYPES = {"Feature", "Enhancement"}
 
-VERSION_FIELD_RE = re.compile(
-    r"^#{2,4}\s*(?:affected versions?|versions?|environment)[^\n]*\n(.*?)(?=^#{2,4}\s|\Z)",
-    re.IGNORECASE | re.MULTILINE | re.DOTALL,
-)
-DEV_ENV_RE = re.compile(r"\b(?:hourly|develop|staging|pre|unreleased)\b", re.IGNORECASE)
-PROD_ENV_RE = re.compile(
-    r"\b(?:production|pro|main|saas|design\.penpot\.app|self[- ]?hosted?)\b",
-    re.IGNORECASE,
-)
-VERSION_RE = re.compile(r"\b(\d+)\.(\d+)(?:\.(\d+))?")
+def find_dev_only_bugs(milestone: str, issues: list[dict]) -> list[dict]:
+    """Return closed bugs parented by a Feature or Enhancement in this milestone.
 
-
-def version_field(body: str | None) -> str:
-    """Return the "Affected versions" / "Environment" text of an issue body."""
-    match = VERSION_FIELD_RE.search(body or "")
-    return " ".join(match.group(1).split()) if match else ""
-
-
-def full_version(match: tuple[str, ...]) -> tuple[int, int, int]:
-    """Normalize a version regex match to (major, minor, patch)."""
-    major, minor, patch = match
-    return (int(major), int(minor), int(patch) if patch else 0)
-
-
-def only_unreleased_envs(text: str, milestone: str) -> bool:
-    """True when the version text names unreleased environments only:
-    hourly, develop, staging, PRE or exactly this milestone. Any
-    production hint or other version number keeps the bug in the changelog."""
-    current_match = VERSION_RE.search(milestone)
-    if current_match is None:
-        raise ValueError(f"milestone {milestone!r} is not a semver version")
-    current = full_version(current_match.groups())
-    versions = [full_version(m) for m in VERSION_RE.findall(text)]
-    dev = bool(DEV_ENV_RE.search(text)) or current in versions
-    prod = bool(PROD_ENV_RE.search(text)) or any(v != current for v in versions)
-    return dev and not prod
-
-
-def find_dev_only_bugs(milestone: str, issues: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Split the milestone's changelog bugs that never reached production.
-
-    ``issues`` come from ``gh.py issue`` (they carry ``body`` and
-    ``parent``). Returns ``(auto, suggested)``: ``auto`` bugs are
-    sub-issues of a Feature or Enhancement of this milestone and get the
-    `no changelog` label; ``suggested`` ones need a human to confirm."""
-    auto, suggested = [], []
+    ``issues`` come from ``gh.py issue`` and carry the parent issue's type and
+    milestone. No environment, version, or label heuristic is used.
+    """
+    candidates = []
     for issue in issues:
         if issue.get("issue_type") != "Bug" or issue.get("state") != "CLOSED":
             continue
         if "no changelog" in issue.get("labels", []):
             continue
         parent = issue.get("parent") or {}
-        entry = {"issue": issue["number"], "issue_title": issue.get("title", "")}
-        if parent.get("milestone") == milestone:
-            entry["reason"] = f"sub-issue of {parent.get('issue_type')} #{parent['number']} in {milestone}"
-            (auto if parent.get("issue_type") in AUTO_PARENT_TYPES else suggested).append(entry)
-            continue
-        # `regression` says something that worked broke, not where: it
-        # also marks regressions users hit in production.
-        if "regression" in issue.get("labels", []):
-            entry["reason"] = "labelled `regression`"
-            suggested.append(entry)
-            continue
-        text = version_field(issue.get("body"))
-        if only_unreleased_envs(text, milestone):
-            entry["reason"] = f'only seen on "{text[:80]}"'
-            suggested.append(entry)
-    return auto, suggested
+        if (
+            parent.get("milestone") == milestone
+            and parent.get("issue_type") in AUTO_PARENT_TYPES
+            and parent.get("number") is not None
+        ):
+            candidates.append(
+                {
+                    "issue": issue["number"],
+                    "issue_title": issue.get("title", ""),
+                    "parent_issue": parent["number"],
+                    "parent_issue_type": parent["issue_type"],
+                    "reason": (
+                        f"sub-issue of {parent['issue_type']} "
+                        f"#{parent['number']} in {milestone}"
+                    ),
+                }
+            )
+    return candidates
 
 
 def fetch_milestone_bugs(milestone: str) -> list[dict]:
@@ -746,25 +709,24 @@ def fetch_milestone_bugs(milestone: str) -> list[dict]:
 
 
 def cmd_dev_only_bugs(args: argparse.Namespace) -> None:
-    """List bugs that never reached production; --apply labels the sure ones."""
+    """List deterministic no-changelog bugs; --apply labels these issues."""
     snapshot = load_snapshot(args)
     if snapshot is None:
-        auto, suggested = find_dev_only_bugs(
+        candidates = find_dev_only_bugs(
             args.milestone, fetch_milestone_bugs(args.milestone)
         )
     else:
-        auto = snapshot["dev_only_bugs"]["auto"]
-        suggested = snapshot["dev_only_bugs"]["suggested"]
+        candidates = snapshot["dev_only_bugs"]["auto"]
 
-    print(f"Label `no changelog` ({len(auto)}):")
-    for e in auto:
-        print(f"  #{e['issue']} {e['issue_title'][:70]} ({e['reason']})")
-    print(f"Candidates to confirm ({len(suggested)}):")
-    for e in suggested:
-        print(f"  #{e['issue']} {e['issue_title'][:70]} ({e['reason']})")
+    print(f"Deterministic `no changelog` issues ({len(candidates)}):")
+    for e in candidates:
+        print(
+            f"  {issue_url(e['issue'])} {e['issue_title'][:70]} "
+            f"(parent {e['parent_issue_type']}: {issue_url(e['parent_issue'])})"
+        )
 
     if args.apply:
-        for e in auto:
+        for e in candidates:
             url = issue_url(e["issue"])
             try:
                 subprocess.run(
@@ -790,7 +752,7 @@ def cmd_dev_only_bugs(args: argparse.Namespace) -> None:
                 f"Applied `no changelog`: {url} ({e['reason']})",
                 flush=True,
             )
-        print(f"Labelled {len(auto)} issues `no changelog`", file=sys.stderr)
+        print(f"Labelled {len(candidates)} issues `no changelog`", file=sys.stderr)
 
 
 def cmd_collect(args: argparse.Namespace) -> None:
@@ -835,7 +797,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
     related_prs = (
         fetch_prs_by_numbers(sorted(related_pr_numbers)) if related_pr_numbers else []
     )
-    auto, suggested = find_dev_only_bugs(
+    auto = find_dev_only_bugs(
         milestone, [issue for issue in details if issue["number"] in bugs]
     )
     notes = fetch_breaking_notes(breaking_issues(issues))
@@ -863,7 +825,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "breaking_notes": notes,
         "advisories": advisories,
         "security_prs": security_prs_by_advisory(prs),
-        "dev_only_bugs": {"auto": auto, "suggested": suggested},
+        "dev_only_bugs": {"auto": auto},
         "comparison": {
             "section_exists": version_section_bounds(content, milestone) is not None,
             "issue_refs": sorted(issue_refs),
@@ -1150,14 +1112,13 @@ def cmd_report(args: argparse.Namespace) -> None:
             ):
                 anomalies_d.append({"version": ver, "line": line[:100]})
 
-    # Bugs that may never have reached production: warnings, not anomalies.
+    # Deterministic bugs parented by a Feature or Enhancement in this milestone.
     if snapshot is None:
-        dev_auto, dev_suggested = find_dev_only_bugs(
+        dev_auto = find_dev_only_bugs(
             milestone, fetch_milestone_bugs(milestone)
         )
     else:
         dev_auto = snapshot["dev_only_bugs"]["auto"]
-        dev_suggested = snapshot["dev_only_bugs"]["suggested"]
 
     def fmt_ms(ms: str | None) -> str:
         return ms if ms else "_none_"
@@ -1320,25 +1281,23 @@ def cmd_report(args: argparse.Namespace) -> None:
                 "✅ No highlight gaps found. All released X.Y.0 versions have properly referenced :rocket: entries.\n\n"
             )
 
-        if dev_auto or dev_suggested:
-            f.write("## Bugs that may never have reached production\n\n")
+        if dev_auto:
+            f.write("## Bugs eligible for `no changelog`\n\n")
             f.write(
-                "These are warnings, not anomalies. Bugs found while building "
-                "a feature of this release never affected end users. Add the "
-                "`no changelog` label to the ones you confirm and re-run.\n\n"
+                "These closed Bugs have a Feature or Enhancement parent in "
+                "the same milestone. Confirm before applying `no changelog` "
+                "with `python3 scripts/changelog.py dev-only-bugs "
+                f"\"{milestone}\" --apply`.\n\n"
             )
-            if dev_auto:
-                f.write(
-                    "### Sub-issues of a feature of this milestone (run `dev-only-bugs --apply`)\n\n"
+            for e in dev_auto:
+                parent_title = (
+                    f"{e['parent_issue_type']} in {milestone}"
                 )
-                for e in dev_auto:
-                    f.write(f"- {issue_link_title(e['issue'], e['issue_title'][:80])}: {e['reason']}\n")
-                f.write("\n")
-            if dev_suggested:
-                f.write("### Candidates to confirm\n\n")
-                for e in dev_suggested:
-                    f.write(f"- {issue_link_title(e['issue'], e['issue_title'][:80])}: {e['reason']}\n")
-                f.write("\n")
+                f.write(
+                    f"- {issue_link_title(e['issue'], e['issue_title'][:80])}: "
+                    f"child of {issue_link_title(e['parent_issue'], parent_title)}\n"
+                )
+            f.write("\n")
 
         f.write("---\n\n")
         f.write("## Context\n\n")

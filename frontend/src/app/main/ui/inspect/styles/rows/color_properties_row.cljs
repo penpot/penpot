@@ -14,6 +14,7 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.tooltip :refer [tooltip*]]
    [app.main.ui.formats :as fmt]
+   [app.main.ui.inspect.common.colors :as isc]
    [app.main.ui.inspect.styles.property-detail-copiable :refer [property-detail-copiable*]]
    [app.util.clipboard :as clipboard]
    [app.util.color :as uc]
@@ -29,6 +30,18 @@
    [:format {:optional true} :string] ;; color format, e.g., "hex", "rgba", etc.
    [:token {:optional true} :any] ;; resolved token object
    [:copiable {:optional true} :boolean]])
+
+(defn clipboard-value
+  "What copying a color row puts on the clipboard: the name of its token or
+  of its color style when it has one, its CSS declaration otherwise."
+  [{:keys [color token color-name css-term format image-url]}]
+  (cond
+    (some? token)      (:name token)
+    (some? color-name) color-name
+    (:color color)     (dm/str css-term ": " (uc/color->format->background color (keyword format)) ";")
+    (:gradient color)  (dm/str css-term ": " (uc/color->background color) ";")
+    (:image color)     (dm/str css-term ": url(" image-url ") no-repeat center center / cover;")
+    :else              "none"))
 
 (mf/defc color-properties-row*
   {::mf/schema schema:color-properties-row}
@@ -73,15 +86,16 @@
                      (str/lower)
                      (str/replace #"^-" ""))
 
+        color-name (isc/use-color-name color)
+
         copiable-value (mf/use-memo
-                        (mf/deps color token format color-opacity)
-                        #(if (some? token)
-                           (:name token)
-                           (cond
-                             (:color color) (dm/str css-term ": " (uc/color->format->background color (keyword format)) ";")
-                             (:gradient color) (dm/str css-term ": " (uc/color->background color) ";")
-                             (:image color) (dm/str css-term ": url(" color-image-url ") no-repeat center center / cover;")
-                             :else "none")))
+                        (mf/deps color token color-name css-term format color-image-url)
+                        #(clipboard-value {:color color
+                                           :token token
+                                           :color-name color-name
+                                           :css-term css-term
+                                           :format format
+                                           :image-url color-image-url}))
         copy-attr
         (mf/use-fn
          (mf/deps copied copiable-value)

@@ -17,8 +17,8 @@
         "clean": "rm -rf dist/"
     },
     "dependencies": {
-        "@penpot/plugin-styles": "1.6.0",
-        "@penpot/plugin-types": "1.6.0"
+        "@penpot/plugin-styles": "1.7.0",
+        "@penpot/plugin-types": "1.7.0"
     },
     "devDependencies": {
         "playwright": "^1.65.1",

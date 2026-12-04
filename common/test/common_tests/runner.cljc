@@ -124,6 +124,7 @@
    [common-tests.types.modifiers-test]
    [common-tests.types.objects-map-test]
    [common-tests.types.organization-test]
+   [common-tests.types.page-test]
    [common-tests.types.path-data-test]
    [common-tests.types.plugins-test]
    [common-tests.types.shape-decode-encode-test]
@@ -138,6 +139,7 @@
    [common-tests.types.tokens-status-test]
    [common-tests.types.variant-test]
    [common-tests.undo-stack-test]
+   [common-tests.uri-test]
    [common-tests.uuid-test]
    [common-tests.variant-test]))
 
@@ -255,6 +257,7 @@
    'common-tests.types.modifiers-test
    'common-tests.types.objects-map-test
    'common-tests.types.organization-test
+   'common-tests.types.page-test
    'common-tests.types.path-data-test
    'common-tests.types.plugins-test
    'common-tests.types.shape-decode-encode-test
@@ -269,6 +272,7 @@
    'common-tests.types.tokens-status-test
    'common-tests.types.variant-test
    'common-tests.undo-stack-test
+   'common-tests.uri-test
    'common-tests.uuid-test
    'common-tests.variant-test])
 

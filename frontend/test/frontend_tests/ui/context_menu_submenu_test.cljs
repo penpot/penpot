@@ -22,6 +22,30 @@
     :submenu {:width 240 :height submenu-height}
     :window  {:width window-width :height window-height}}))
 
+(t/deftest context-menu-stays-inside-a-short-window
+  (t/is (= {:top 8 :left 100}
+           (ctx-menu/context-menu-position
+            {:top 0
+             :left 100
+             :menu {:left 100 :right 400 :bottom 616}
+             :window {:width 800 :height 600}}))))
+
+(t/deftest context-menu-does-not-go-past-the-left-margin
+  (t/is (= {:top 8 :left 8}
+           (ctx-menu/context-menu-position
+            {:top 8
+             :left 100
+             :menu {:left 100 :right 400 :bottom 400}
+             :window {:width 480 :height 600}}))))
+
+(t/deftest context-menu-leaves-room-for-a-submenu
+  (t/is (= {:top 8 :left 390}
+           (ctx-menu/context-menu-position
+            {:top 8
+             :left 500
+             :menu {:left 500 :right 800 :bottom 400}
+             :window {:width 1000 :height 600}}))))
+
 (t/deftest submenu-on-the-right-of-its-menu
   (t/is (= {:left 350 :top 200} (position))
         "beside the menu, at the height of its entry"))

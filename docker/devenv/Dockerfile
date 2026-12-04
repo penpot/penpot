@@ -452,10 +452,13 @@ RUN set -ex; \
       libatk-bridge2.0-0 \
       libatk1.0-0 \
       libatspi2.0-0 \
+      libavcodec61 \
       libcairo2 \
       libcups2 \
       libdbus-1-3 \
+      libdbus-glib-1-2 \
       libdrm2 \
+      libegl1 \
       libgbm1 \
       libglib2.0-0 \
       libnspr4 \
@@ -469,6 +472,7 @@ RUN set -ex; \
       libxfixes3 \
       libxkbcommon0 \
       libxrandr2 \
+      libxtst6 \
       \
       libpng16-16 \
       libjpeg62-turbo \

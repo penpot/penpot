@@ -389,7 +389,7 @@
   (ptk/reify ::create-demo-profile
     ptk/WatchEvent
     (watch [_ _ _]
-      (->> (rp/cmd! :create-demo-profile {})
+      (->> (rp/cmd! :create-demo-profile {:skip-onboarding true})
            (rx/map login)))))
 
 (defn show-redirect-error

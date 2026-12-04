@@ -121,9 +121,12 @@
 
 (defn decode-file-data
   [_cfg {:keys [data] :as file}]
+  ;; 2.20 only: supply the owner while decoding pointers written before
+  ;; pointer metadata included :file-id. Snapshot ids are not file ids.
   (cond-> file
     (bytes? data)
-    (assoc :data (blob/decode data))))
+    (assoc :data (binding [pmap/*legacy-file-id* (or (:file-id file) (:id file))]
+                   (blob/decode data)))))
 
 (def ^:private sql:insert-file-data
   "INSERT INTO file_data (file_id, id, created_at, modified_at, deleted_at,
@@ -320,9 +323,11 @@
                 :file-id file-id
                 :fragment-id id))
 
-    (-> (resolve-file-data cfg fragment)
-        (get :data)
-        (blob/decode))))
+    ;; 2.20 only: nested legacy pointers belong to this fragment's file.
+    (binding [pmap/*legacy-file-id* file-id]
+      (-> (resolve-file-data cfg fragment)
+          (get :data)
+          (blob/decode)))))
 
 (defn persist-pointers!
   "Persist all currently tracked pointer objects"
@@ -476,4 +481,3 @@
                          (cond-> (reattach-all data root)
                            (contains? data :pages-index)
                            (update :pages-index reattach-all pages))))))
-

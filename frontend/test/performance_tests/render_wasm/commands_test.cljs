@@ -6,6 +6,8 @@
 
 (ns performance-tests.render-wasm.commands-test
   (:require
+   [app.common.geom.matrix :as gmt]
+   [app.common.geom.point :as gpt]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.schema :as sm]
    [benches.render-wasm.builder :as builder]
@@ -14,6 +16,8 @@
    [benches.render-wasm.errors :as errors]
    [benches.render-wasm.runtime.camera :as camera]
    [benches.render-wasm.runtime.commands :as cmd :refer [defcommand]]
+   [benches.render-wasm.runtime.modifiers :as modifiers]
+   [benches.render-wasm.runtime.render :as render]
    [cljs.test :as t]))
 
 (defcommand move
@@ -351,9 +355,11 @@
         (t/is (= [] (:events invalid)))
         (t/is (zero? @clock))))))
 
-(t/deftest ^:async load-and-restore-finish-at-the-renderer-endpoint
-  (doseq [[command restore measured] [[camera/load false false] [camera/load* false true]
-                                      [camera/restore true false] [camera/restore* true true]]]
+(t/deftest ^:async to-full-and-restore-finish-at-the-renderer-endpoint
+  (doseq [[command restore measured] [[render/to-full false false]
+                                      [render/to-full* false true]
+                                      [camera/restore true false]
+                                      [camera/restore* true true]]]
     (let [clock  (volatile! 0)
           view   (volatile! nil)
           target {:scale 2 :x 30 :y -10}
@@ -372,12 +378,12 @@
       (t/is (= (if restore 510 523) @clock))
       (when measured
         (let [event (first (:events result))]
-          (t/is (= (if restore ::camera/restore ::camera/load) (:command event)))
+          (t/is (= (if restore ::camera/restore ::render/to-full) (:command event)))
           (t/is (= [(if restore 10 23)] (get-in event [:metrics :command/elapsed])))
           (t/is (= [7] (get-in event [:metrics :renderer/call-elapsed])))
           (t/is (= (if restore 10 23) (get-in event [:trace :end-ms])))
           (when-not restore
-            (t/is (= [23] (get-in event [:metrics :renderer/prepared-scene-to-full])))))))))
+            (t/is (= 23 (get-in event [:trace :full-ms])))))))))
 
 (t/deftest ^:async invalid-camera-targets-fail-before-changing-renderer-state
   (doseq [[command options view]
@@ -475,6 +481,254 @@
       (t/is (= [{:command ::camera/render-sync
                  :metrics {:command/elapsed [7]}}]
                (:events result))))))
+
+(t/deftest ^:async commit-updates-the-scene-from-the-applied-pose
+  (let [clock      (volatile! 0)
+        live       (volatile! nil)
+        applied    (volatile! [])
+        scene      (builder/scene {:seed 1}
+                                  (builder/group :outer {}
+                                                 (builder/rect {:x 5 :y 5 :width 5 :height 10})
+                                                 (builder/group :inner {}
+                                                                (builder/rect :tile {:x 10 :y 5 :width 10 :height 10})
+                                                                (builder/rect :sibling {:x 35 :y 5 :width 10 :height 10}))))
+        {:keys [tile inner outer sibling]} (:refs scene)
+        pose       (fn [dx] {:transforms [[tile (gmt/translate-matrix dx 0)]]})
+        rtx        (-> (context clock)
+                       (assoc :scene scene)
+                       (update :hooks merge
+                               {:propagate-modifiers
+                                (fn [entries _ _]
+                                  (mapv (fn [[id entry]] [id (:transform entry)]) entries))
+                                :apply-modifier-preview
+                                (fn [transforms]
+                                  (vswap! applied conj transforms)
+                                  (vswap! clock + 3))
+                                :set-base-geometry
+                                (fn [shapes] (vreset! live (into {} (map (juxt :id identity)) shapes)))}))
+        preview    (await (cmd/execute rtx #(-> %
+                                                (modifiers/propagate (pose 20))
+                                                (modifiers/apply-preview)
+                                                (modifiers/propagate (pose 50))
+                                                (modifiers/apply-preview*))))
+        committed  (await (cmd/execute (:context preview) modifiers/commit))
+        objects    (get-in committed [:context :scene :objects])]
+    (t/is (= :completed (:outcome preview)))
+    (t/is (= scene (get-in preview [:context :scene])))
+    (t/is (= [[[tile (gmt/translate-matrix 20 0)]]
+              [[tile (gmt/translate-matrix 50 0)]]]
+             @applied))
+    (t/is (= [3] (get-in preview [:events 0 :metrics :command/elapsed])))
+    (t/is (= :completed (:outcome committed)))
+    (t/is (= [60 35 5] (mapv #(get-in objects [% :x]) [tile inner outer])))
+    (t/is (= [10 35 65] (mapv #(get-in objects [% :width]) [tile inner outer])))
+    (t/is (= (get-in scene [:objects sibling]) (get objects sibling)))
+    (t/is (= (:refs scene) (get-in committed [:context :scene :refs])))
+    (t/is (= (select-keys objects [tile inner outer]) @live))
+    (let [repeated (await (cmd/execute (:context committed) modifiers/commit))]
+      (t/is (= ::cmd/invalid-arguments (:type (ex-data (:error repeated))))))))
+
+(t/deftest ^:async modifier-propagation-uses-context-snapping
+  (let [scene (builder/scene {:seed 1}
+                             (builder/rect :tile {:x 10 :y 5 :width 10 :height 10}))
+        tile  (get-in scene [:refs :tile])
+        pose  {:transforms [[tile (gmt/translate-matrix 2.5 0)]]}
+        rtx   (-> (context (volatile! 0))
+                  (assoc :scene scene)
+                  (update :hooks merge
+                          {:propagate-modifiers (fn [_ snap axis]
+                                                  (let [dx (if (and snap (not= :x axis)) 3 2.5)]
+                                                    [[tile (gmt/translate-matrix dx 0)]]))
+                           :apply-modifier-preview (fn [_])
+                           :set-base-geometry (fn [_])}))]
+    (doseq [[enabled settings args x] [[true {} {} 13]
+                                       [false {} {} 12.5]
+                                       [true {:snap-ignore-axis :x} {} 12.5]
+                                       [true {:snap-ignore-axis :x} {:snap-ignore-axis nil} 13]
+                                       [true {} {:snap-pixel false} 12.5]]]
+      (let [input  (merge rtx {:snap-pixel (not enabled)} settings)
+            result (await (cmd/execute input
+                                       #(-> %
+                                            (modifiers/set-snap enabled)
+                                            (modifiers/propagate (merge pose args))
+                                            (modifiers/apply-preview)
+                                            (modifiers/commit))))]
+        (t/is (= x (get-in result [:context :scene :objects tile :x])))))))
+
+(t/deftest ^:async drag-draws-one-replacement-per-animation-frame
+  (let [clock   (volatile! 0)
+        preview (volatile! nil)
+        draws   (volatile! [])
+        scene   (builder/scene {:seed 1}
+                               (builder/rect :tile {:x 100 :y 5 :width 10 :height 10}))
+        tile    (get-in scene [:refs :tile])
+        rtx     (-> (context clock)
+                    (assoc :scene scene)
+                    (update :hooks merge
+                            {:frame #(js/Promise.resolve
+                                      (+ 100 (vswap! clock + (if (empty? @draws) 11 29))))
+                             :check #(cond
+                                       (= 2 (count @draws)) (vswap! clock + 500)
+                                       (not= @preview (peek (peek @draws))) (vswap! clock + 2))
+                             :propagate-modifiers (fn [[[id entry]] _ _]
+                                                    (vswap! clock + (+ 3 (count @draws)))
+                                                    [[id (:transform entry)]])
+                             :apply-modifier-preview (fn [transforms]
+                                                       (vswap! clock + 5)
+                                                       (vreset! preview (first transforms)))
+                             :render (fn [timestamp flags]
+                                       (vswap! clock + 7)
+                                       (vswap! draws conj [timestamp flags @preview])
+                                       wasm/FRAME_TYPE_PARTIAL)}))
+        result  (await (cmd/execute rtx #(modifiers/drag* % tile 2 50 10)))]
+    (t/is (= [[111 0 [tile (gmt/translate-matrix 25 5)]]
+              [157 0 [tile (gmt/translate-matrix 50 10)]]]
+             @draws))
+    (t/is (= scene (get-in result [:context :scene])))
+    (t/is (= 1 (count (:events result))))
+    (let [{:keys [metrics trace]} (first (:events result))]
+      (t/is (= {:command/elapsed [75]
+                :modifier/update-elapsed [17 18]
+                :modifier/propagate-elapsed [3 4]
+                :modifier/apply-preview-elapsed [5 5]
+                :renderer/call-elapsed [7 7]}
+               metrics))
+      (t/is (= [11 29] (mapv :wait-ms (:poses trace)))))))
+
+(t/deftest ^:async drag-stops-after-frame-rejection
+  (let [frames (volatile! 0)
+        cause  (js/Error. "Frame request rejected")
+        scene  (builder/scene {:seed 1}
+                              (builder/rect :tile {:x 10 :y 5 :width 10 :height 10}))
+        tile   (get-in scene [:refs :tile])
+        rtx    (-> (context (volatile! 0))
+                   (assoc :scene scene)
+                   (update :hooks merge
+                           {:frame #(let [index (vswap! frames inc)]
+                                      (if (= index 2)
+                                        (js/Promise.reject cause)
+                                        (js/Promise.resolve (* 16 index))))
+                            :propagate-modifiers (fn [[[id {:keys [transform]}]] _ _] [[id transform]])
+                            :apply-modifier-preview (fn [_])}))
+        result (await (cmd/execute rtx #(modifiers/drag* % tile 3 30 0)))]
+    (t/is (= :failed (:outcome result)))
+    (t/is (identical? cause (:error result)))
+    (t/is (= 2 @frames))
+    (t/is (empty? (:events result)))))
+
+(t/deftest ^:async resize-commits-scaling-about-the-anchor
+  (let [draws  (volatile! [])
+        scene  (builder/scene {:seed 1}
+                              (builder/rect :tile {:x 10 :y 5 :width 10 :height 10}))
+        tile   (get-in scene [:refs :tile])
+        rtx    (-> (context (volatile! 0))
+                   (assoc :scene scene)
+                   (update :hooks merge
+                           {:propagate-modifiers (fn [[[id entry]] _ _] [[id (:transform entry)]])
+                            :apply-modifier-preview
+                            (fn [[[_ matrix]]]
+                              (vswap! draws conj (gpt/transform (gpt/point 20 5) matrix)))
+                            :set-base-geometry (fn [_])}))
+        result (await (cmd/execute rtx #(-> %
+                                            (modifiers/drag tile 1 10 0)
+                                            (modifiers/commit)
+                                            (modifiers/resize tile 2 2 1.5 (gpt/point 30 15))
+                                            (modifiers/commit))))
+        shape  (get-in result [:context :scene :objects tile])]
+    (t/is (= (gpt/point 15 2.5) (second @draws)))
+    (t/is (= [10 0 20 15] ((juxt :x :y :width :height) shape)))))
+
+(t/deftest ^:async empty-poses-render-and-commit-the-base-geometry
+  (let [offset (volatile! 0)
+        draws  (volatile! [])
+        scene  (builder/scene {:seed 1}
+                              (builder/rect :tile {:x 100 :y 5 :width 10 :height 10}))
+        tile   (get-in scene [:refs :tile])
+        rtx    (-> (context (volatile! 0))
+                   (assoc :scene scene)
+                   (update :hooks merge
+                           {:propagate-modifiers (fn [[[id {:keys [transform]}]] _ _]
+                                                   (if (zero? (:e transform)) [] [[id transform]]))
+                            :apply-modifier-preview (fn [transforms]
+                                                      (when-let [[_ matrix] (first transforms)]
+                                                        (vreset! offset (:e matrix))))
+                            :render (fn [_ _]
+                                      (vswap! draws conj (+ 100 @offset))
+                                      wasm/FRAME_TYPE_FULL)
+                            :set-base-geometry (fn [_])}))
+        result (await (cmd/execute rtx #(-> %
+                                            (modifiers/drag* tile 2 0 0)
+                                            (modifiers/drag* tile 1 560 0)
+                                            (modifiers/drag* tile 1 0 0)
+                                            (modifiers/commit))))]
+    (t/is (= [100 100 660 100] @draws))
+    (t/is (= scene (get-in result [:context :scene])))))
+
+(t/deftest ^:async modifier-sequence-threads-committed-geometry
+  (let [clock       (volatile! 0)
+        interactive (volatile! false)
+        preview     (volatile! [])
+        scene       (builder/scene {:seed 1}
+                                   (builder/rect :tile {:x 10 :y 5 :width 10 :height 10}))
+        tile        (get-in scene [:refs :tile])
+        rtx         (-> (context clock)
+                        (assoc :scene scene)
+                        (update :hooks merge
+                                {:modifier-start #(vreset! interactive true)
+                                 :modifier-end #(vreset! interactive false)
+                                 :propagate-modifiers
+                                 (fn [[[id {:keys [transform]}]] _ _]
+                                   (if (= gmt/base transform) [] [[id transform]]))
+                                 :apply-modifier-preview #(vreset! preview %)
+                                 :set-base-geometry (fn [_] (vreset! preview []))
+                                 :render (fn [_ _]
+                                           (when-not @interactive
+                                             (throw (js/Error. "Expected interactive modifier mode")))
+                                           (vswap! clock + 7)
+                                           wasm/FRAME_TYPE_FULL)}))
+        result      (await (cmd/execute
+                            rtx
+                            #(-> (js/Promise.resolve %)
+                                 (modifiers/sequence :auto-commit
+                                   (modifiers/drag* tile 1 10 0)
+                                   (modifiers/set-snap true)
+                                   (as-> current
+                                         (let [{:keys [x y]} (get-in current [:scene :objects tile :selrect])]
+                                           (modifiers/resize* current tile 2 2 1 (gpt/point x y))))
+                                   (as-> current
+                                         (-> current
+                                             (modifiers/drag tile 1 5 0)
+                                             (modifiers/drag* tile 1 0 0)))))))
+        shape       (get-in result [:context :scene :objects tile])
+        events      (:events result)]
+    (t/is (= :completed (:outcome result)))
+    (t/is (= [20 5 20 10] ((juxt :x :y :width :height) shape)))
+    (t/is (false? @interactive))
+    (t/is (empty? @preview))
+    (t/is (= [::modifiers/drag ::modifiers/resize ::modifiers/drag] (mapv :command events)))
+    (t/is (= [[7] [7 7] [7]] (mapv #(get-in % [:metrics :renderer/call-elapsed]) events)))
+    (t/is (= [false true true] (mapv #(get-in % [:trace :snap-pixel]) events)))))
+
+(t/deftest ^:async modifier-sequence-stops-before-evaluating-later-steps
+  (let [interactive (volatile! false)
+        continued   (volatile! false)
+        cause       (js/Error. "Modifier step rejected")
+        rtx         (update (context (volatile! 0)) :hooks merge
+                            {:modifier-start #(vreset! interactive true)
+                             :modifier-end #(vreset! interactive false)})
+        fail-step   (fn [_] (js/Promise.reject cause))
+        result      (await (cmd/execute
+                            rtx
+                            #(modifiers/sequence %
+                               (move* {:dx 1 :dy 2})
+                               fail-step
+                               (assoc-in [:view :x] (do (vreset! continued true) 10)))))]
+    (t/is (= :failed (:outcome result)))
+    (t/is (identical? cause (:error result)))
+    (t/is (= [{:command ::move :metrics {:command/elapsed [0]}}]
+             (:events result)))
+    (t/is (false? @continued))
+    (t/is (true? @interactive))))
 
 (t/deftest ^:async invalid-boundaries-fail-the-execution
   (doseq [[input command expected]

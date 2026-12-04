@@ -307,6 +307,7 @@
                    (modal/show
                     {:type :leave-and-reassign-organization
                      :profile profile
+                     :organization-owner-id (:owner-id organization)
                      :teams-to-transfer (:transferable-teams summary)
                      :num-teams-to-delete num-teams-to-delete
                      :accept leave-fn}))

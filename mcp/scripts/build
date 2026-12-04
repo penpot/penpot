@@ -29,7 +29,10 @@ rsync -avr packages/server/dist/ ./dist/;
 cp packages/server/package.json ./dist/;
 cp pnpm-lock.yaml ./dist/;
 
-touch ./dist/pnpm-workspace.yaml;
+# The standalone install needs the workspace policies (minimumReleaseAgeExclude,
+# allowBuilds, overrides); storeDir and packages point to dev-only paths.
+awk '/^storeDir:/ {next} /^packages:/ {skip=1; next} skip && /^[^[:space:]-]/ {skip=0} !skip' \
+    pnpm-workspace.yaml > ./dist/pnpm-workspace.yaml;
 
 cat <<EOF | tee ./dist/setup
 #!/usr/bin/env bash

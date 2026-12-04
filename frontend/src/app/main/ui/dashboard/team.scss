@@ -285,6 +285,10 @@
   background-color: var(--color-background-quaternary);
 }
 
+.rol-locked {
+  color: var(--color-foreground-secondary);
+}
+
 .has-priv {
   border: none;
   color: inherit;

@@ -45,9 +45,15 @@ without applying them.
    it as applied. Ask when the remedy would change scope or intended behavior,
    reopen a decision, or require choosing between meaningful tradeoffs.
 5. Show the order of the questions by ID and title, then ask the first one.
-   If none remain, skip the question round and go to closing.
+   Count only decisions that require a question. If none remain, skip the
+   question round and go to closing.
 
 ## Per issue: the fixed shape
+
+Start each decision turn with its progress, ID and title, for example:
+`Decision 2 of 5 · R3 — title · 3 remaining`. Count only decisions requiring
+a question; remaining means decisions after the current one. Keep the same
+position when clarifying the current decision.
 
 In this order, in plain words:
 

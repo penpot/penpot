@@ -12,10 +12,11 @@
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
-   [app.db :as-alias db]
+   [app.db :as db]
    [app.email :as eml]
    [app.http :as-alias http]
    [app.http.errors :as http-errors]
+   [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
    [app.rpc :as rpc]
    [app.rpc.commands.nitrate]
@@ -710,6 +711,57 @@
                               :profile-id (:id profile-owner)})]
           (t/is (true? (:is-owner rel))))))))
 
+(t/deftest leave-organization-gives-a-team-of-viewers-to-the-organization-owner
+  (let [profile-owner  (th/create-profile* 1 {:is-active true})
+        profile-user   (th/create-profile* 2 {:is-active true})
+        profile-viewer (th/create-profile* 3 {:is-active true})
+        ;; profile-user owns team1; its only other member is a Viewer of
+        ;; the organization, and the organization owner is not a member
+        team1          (th/create-team* 1 {:profile-id (:id profile-user)})
+        _              (th/create-team-role* {:team-id    (:id team1)
+                                              :profile-id (:id profile-viewer)
+                                              :role       :viewer})
+        organization-default-team (th/create-team* 99 {:profile-id (:id profile-user)})
+
+        organization-id      (uuid/random)
+        your-penpot-id       (:id organization-default-team)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [your-penpot-id]
+                              :organization-teams [(:id team1)])
+        summary-mock         (nitrate-call-mock organization-summary)]
+
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (fn [cfg method params]
+                                 (case method
+                                   :get-team-organization
+                                   {:id (:team-id params)
+                                    :is-your-penpot false
+                                    :organization {:id organization-id
+                                                   :name "Test Org"
+                                                   :slug "test-org"
+                                                   :owner-id (:id profile-owner)
+                                                   :avatar-bg-url "https://example.com/avatar.svg"}}
+
+                                   :get-team-organization-viewers
+                                   [(:id profile-viewer)]
+
+                                   (summary-mock cfg method params)))]
+      (let [out (th/command! {::th/type        :leave-organization
+                              ::rpc/profile-id (:id profile-user)
+                              :id              organization-id
+                              :name            "Test Org"
+                              :default-team-id your-penpot-id
+                              :teams-to-delete []
+                              :teams-to-leave  [{:id (:id team1) :reassign-to (:id profile-owner)}]})]
+        (t/is (th/success? out))
+        (t/is (nil? (th/db-get :team-profile-rel {:team-id    (:id team1)
+                                                  :profile-id (:id profile-user)})))
+        (t/is (true? (:is-owner (th/db-get :team-profile-rel {:team-id    (:id team1)
+                                                              :profile-id (:id profile-owner)}))))))))
+
 (t/deftest leave-organization-exit-as-non-owner
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
         profile-user   (th/create-profile* 2 {:is-active true})
@@ -856,6 +908,48 @@
                               :email    (:email profile-owner)
                               :is-admin true}]}]
                  (:transferable-teams result)))))))
+
+(t/deftest get-leave-organization-summary-flags-organization-viewers
+  ;; A Viewer of the organization cannot take a team over: the leave
+  ;; modal must not offer them.
+  (let [profile-owner  (th/create-profile* 1 {:is-active true})
+        profile-user   (th/create-profile* 2 {:is-active true})
+        profile-viewer (th/create-profile* 3 {:is-active true})
+        team           (th/create-team* 1 {:profile-id (:id profile-user)})
+        _              (th/create-team-role* {:team-id    (:id team)
+                                              :profile-id (:id profile-owner)
+                                              :role       :editor})
+        _              (th/create-team-role* {:team-id    (:id team)
+                                              :profile-id (:id profile-viewer)
+                                              :role       :viewer})
+        organization-default-team (th/create-team* 99 {:profile-id (:id profile-user)})
+
+        organization-id (uuid/random)
+        your-penpot-id  (:id organization-default-team)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [your-penpot-id]
+                              :organization-teams [(:id team)])
+        summary-mock   (nitrate-organization-summary-only-mock organization-summary)]
+
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (fn [cfg method params]
+                                 (if (= method :get-team-organization-viewers)
+                                   [(:id profile-viewer)]
+                                   (summary-mock cfg method params)))]
+      (let [out    (th/command! {::th/type :get-leave-organization-summary
+                                 ::rpc/profile-id (:id profile-user)
+                                 :id organization-id
+                                 :default-team-id your-penpot-id})
+            result (:result out)]
+        (t/is (th/success? out))
+        (t/is (= {(:id profile-owner)  false
+                  (:id profile-viewer) true}
+                 (->> (:transferable-teams result)
+                      (mapcat :members)
+                      (into {} (map (juxt :id :is-organization-viewer))))))))))
 
 (t/deftest leave-organization-error-organization-owner-cannot-leave
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
@@ -1329,7 +1423,7 @@
         (t/is (= :not-valid-teams (th/ex-code (:error out))))))))
 
 (defn- add-team-to-organization-nitrate-mock
-  [{:keys [organization-id organization-summary organization-perms owner-id team-id sso-active? set-team-params]}]
+  [{:keys [organization-id organization-summary organization-perms owner-id team-id sso-active? set-team-params viewer-ids]}]
   (fn [_cfg method params]
     (case method
       :get-organization-membership (if (= (:profile-id params) owner-id)
@@ -1345,7 +1439,148 @@
       :get-organization-sso {:active sso-active?}
       :get-organization-summary (assoc organization-summary :teams [{:id team-id}])
       :add-profile-to-organization {:is-member true}
+      :get-team-organization-viewers (vec viewer-ids)
       nil)))
+
+(t/deftest add-team-to-organization-limits-organization-viewers
+  (let [owner           (th/create-profile* 311 {:is-active true})
+        org-owner       (th/create-profile* 312 {:is-active true})
+        viewer          (th/create-profile* 313 {:is-active true})
+        editor          (th/create-profile* 314 {:is-active true})
+        team            (th/create-team* 311 {:profile-id (:id owner)})
+        _               (th/create-team-role* {:team-id (:id team) :profile-id (:id viewer) :role :admin})
+        _               (th/create-team-role* {:team-id (:id team) :profile-id (:id editor) :role :editor})
+        organization-id (uuid/random)
+        get-rel         (fn [profile]
+                          (db/get th/*pool* :team-profile-rel {:team-id (:id team)
+                                                               :profile-id (:id profile)}))]
+
+    (with-redefs [cf/flags (conj cf/flags :admin-console)
+                  nitrate/call (add-team-to-organization-nitrate-mock
+                                {:organization-id organization-id
+                                 :organization-summary {:id organization-id
+                                                        :name "Moringa"
+                                                        :owner-id (:id org-owner)
+                                                        :teams []}
+                                 :organization-perms {:owner-id (:id org-owner)
+                                                      :permissions {:create-teams "any"
+                                                                    :move-teams "always"
+                                                                    :new-team-members "anyone"}}
+                                 :owner-id (:id owner)
+                                 :team-id (:id team)
+                                 :sso-active? false
+                                 :viewer-ids [(:id viewer)]})
+                  teams/initialize-user-in-organization (fn [& _] nil)]
+      (let [out (th/command! {::th/type :add-team-to-organization
+                              ::rpc/profile-id (:id owner)
+                              :team-id (:id team)
+                              :organization-id organization-id})]
+        (t/is (th/success? out))))
+
+    (t/testing "the Viewer of the organization becomes viewer in the team"
+      (let [rel (get-rel viewer)]
+        (t/is (false? (:is-admin rel)))
+        (t/is (false? (:can-edit rel)))))
+
+    (t/testing "the Editor of the organization keeps their role"
+      (t/is (true? (:can-edit (get-rel editor)))))
+
+    (t/testing "the team owner keeps the team"
+      (t/is (true? (:is-owner (get-rel owner)))))))
+
+(def ^:private real-audit-submit audit/submit)
+
+(defn- add-viewers-team-to-organization
+  "Adds `team` to a new organization owned by `org-owner` where
+  `viewer-ids` are Viewers, as `owner`. Answers the audit events named
+  `event-name` it leaves, with their props decoded."
+  [{:keys [owner org-owner team viewer-ids event-name]}]
+  (let [organization-id (uuid/random)]
+    (with-redefs [cf/flags          (conj cf/flags :admin-console)
+                  audit/submit      real-audit-submit
+                  cf/audit-persist? true
+                  nitrate/call      (add-team-to-organization-nitrate-mock
+                                     {:organization-id organization-id
+                                      :organization-summary {:id organization-id
+                                                             :name "Moringa"
+                                                             :owner-id (:id org-owner)
+                                                             :teams []}
+                                      :organization-perms {:owner-id (:id org-owner)
+                                                           :permissions {:create-teams "any"
+                                                                         :move-teams "always"
+                                                                         :new-team-members "anyone"}}
+                                      :owner-id (:id owner)
+                                      :team-id (:id team)
+                                      :sso-active? false
+                                      :viewer-ids viewer-ids})
+                  teams/initialize-user-in-organization (fn [& _] nil)]
+      (let [out (th/command! {::th/type :add-team-to-organization
+                              ::rpc/profile-id (:id owner)
+                              :team-id (:id team)
+                              :organization-id organization-id})]
+        (t/is (th/success? out))
+        {:organization-id organization-id
+         :events          (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name = ?" event-name])
+                               (mapv #(update % :props db/decode-transit-pgobject)))}))))
+
+(t/deftest add-team-to-organization-records-the-invitations-of-organization-viewers
+  ;; The pending editor invitation of a Viewer becomes a viewer invitation,
+  ;; recorded as the change made by hand by who brings the team in.
+  (let [owner     (th/create-profile* 321 {:is-active true})
+        org-owner (th/create-profile* 322 {:is-active true})
+        viewer    (th/create-profile* 323 {:is-active true :email "viewer323@example.com"})
+        team      (th/create-team* 321 {:profile-id (:id owner)})
+        _         (th/create-team-role* {:team-id (:id team) :profile-id (:id viewer) :role :editor})
+        _         (th/db-insert! :team-invitation
+                                 {:id (uuid/random)
+                                  :team-id (:id team)
+                                  :org-id nil
+                                  :email-to "viewer323@example.com"
+                                  :created-by (:id owner)
+                                  :role "editor"
+                                  :valid-until (ct/in-future "48h")})
+
+        {:keys [organization-id events]}
+        (add-viewers-team-to-organization {:owner      owner
+                                           :org-owner  org-owner
+                                           :team       team
+                                           :viewer-ids [(:id viewer)]
+                                           :event-name "update-team-invitation-role"})]
+
+    (t/is (= "viewer" (:role (th/db-get :team-invitation {:team-id (:id team)
+                                                          :email-to "viewer323@example.com"}))))
+    (t/is (= 1 (count events)))
+    (t/is (= (:id owner) (:profile-id (first events))))
+    (t/is (= {:organization-id organization-id
+              :team-id (:id team)
+              :email "viewer323@example.com"
+              :role :viewer}
+             (:props (first events))))))
+
+(t/deftest add-team-to-organization-gives-a-viewer-owned-team-to-the-organization-owner
+  (let [owner     (th/create-profile* 331 {:is-active true})
+        org-owner (th/create-profile* 332 {:is-active true})
+        team      (th/create-team* 331 {:profile-id (:id owner)})
+
+        {:keys [organization-id events]}
+        (add-viewers-team-to-organization {:owner      owner
+                                           :org-owner  org-owner
+                                           :team       team
+                                           :viewer-ids [(:id owner)]
+                                           :event-name "transfer-team-ownership"})]
+
+    (t/is (true? (:is-owner (th/db-get :team-profile-rel {:team-id (:id team)
+                                                          :profile-id (:id org-owner)}))))
+    (t/is (false? (:can-edit (th/db-get :team-profile-rel {:team-id (:id team)
+                                                           :profile-id (:id owner)}))))
+    (t/is (= 1 (count events)))
+    (t/is (= (:id owner) (:profile-id (first events))))
+    (t/is (= {:organization-id organization-id
+              :team-id (:id team)
+              :team-name (:name team)
+              :previous-owner-id (:id owner)
+              :new-owner-id (:id org-owner)}
+             (:props (first events))))))
 
 (t/deftest add-team-to-organization-sends-sso-emails-to-new-members-and-invitees
   (let [owner      (th/create-profile* 301 {:is-active true
@@ -1545,6 +1780,7 @@
       :set-team-organization {:id team-id}
       :get-organization-sso {:active false}
       :get-organization-summary {:id (:organization-id params) :teams [{:id team-id}]}
+      :get-team-organization-viewers []
       nil)))
 
 (t/deftest remove-team-from-organization-follows-move-teams
@@ -1690,6 +1926,7 @@
                           :set-team-organization {:id (:id team)}
                           :get-organization-sso {:active false}
                           :get-organization-summary {:id (:organization-id params) :teams [{:id (:id team)}]}
+                          :get-team-organization-viewers []
                           nil))
                       teams/initialize-user-in-organization (fn [& _] nil)]
           (let [out (th/command! {::th/type :add-team-to-organization

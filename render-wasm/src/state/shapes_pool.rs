@@ -519,7 +519,7 @@ impl ShapesPoolImpl {
         let mut result = Vec::new();
         let mut queue: VecDeque<&Uuid> = VecDeque::new();
         let shape = &self.shapes[idx];
-        for child_id in shape.children_ids_iter(false) {
+        for child_id in shape.children_ids_iter(true) {
             queue.push_back(child_id);
         }
         while let Some(child_id) = queue.pop_front() {
@@ -529,7 +529,7 @@ impl ShapesPoolImpl {
                 }
                 result.push(child_idx);
                 let child_shape = &self.shapes[child_idx];
-                for grandchild_id in child_shape.children_ids_iter(false) {
+                for grandchild_id in child_shape.children_ids_iter(true) {
                     queue.push_back(grandchild_id);
                 }
             }
@@ -655,6 +655,38 @@ mod tests {
         pool.set_modifiers(HashMap::from([(parent, translate)]));
 
         assert_eq!(pool.get_modifier(&child), Some(&translate));
+    }
+
+    #[test]
+    fn set_modifiers_passes_a_move_down_to_bool_operands() {
+        let (mut pool, parent, child) = pool_with_parent_and_child();
+        pool.get_mut(&parent)
+            .expect("parent")
+            .set_shape_type(shapes::Type::Bool(shapes::Bool::default()));
+        let translate = skia::Matrix::translate((10.0, 0.0));
+
+        pool.set_modifiers(HashMap::from([(parent, translate)]));
+
+        assert_eq!(pool.get_modifier(&child), Some(&translate));
+    }
+
+    #[test]
+    fn set_modifiers_passes_a_move_down_to_the_mask() {
+        let mut pool = ShapesPool::new();
+        pool.initialize(3);
+        let (group, mask, content) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let shape = pool.add_shape(group);
+        shape.set_shape_type(shapes::Type::Group(shapes::Group { masked: true }));
+        shape.add_child(mask);
+        shape.add_child(content);
+        pool.add_shape(mask).set_parent(group);
+        pool.add_shape(content).set_parent(group);
+        let translate = skia::Matrix::translate((10.0, 0.0));
+
+        pool.set_modifiers(HashMap::from([(group, translate)]));
+
+        assert_eq!(pool.get_modifier(&mask), Some(&translate));
+        assert_eq!(pool.get_modifier(&content), Some(&translate));
     }
 
     #[test]

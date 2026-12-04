@@ -156,7 +156,10 @@
   {:target :esm
    :output-dir "target/tests"
    :runtime :custom
-   :js-options {:js-provider :import}
+   ;; Node ignores the runtime package's "module" entry point.
+   :js-options {:js-provider :import
+                :resolve {"@penpot/plugins-runtime" {:target :file
+                                                     :file "test/frontend_tests/helpers/plugins_runtime.js"}}}
 
 
    :modules
@@ -272,7 +275,8 @@
    :modules
    {:cases
     {:exports {:collectCases benches.render-wasm.node.catalog.entry/collect-cases
-               :buildIdentity benches.render-wasm.node.catalog.entry/build-identity}}}
+               :buildIdentity benches.render-wasm.node.catalog.entry/build-identity
+               :listScenes benches.render-wasm.node.catalog.entry/list-scenes}}}
    :closure-defines {benches.render-wasm.identity/build-id #shadow/env ["RENDER_BENCH_BUILD_ID" :default "unprepared"]}
    :compiler-options {:output-feature-set :es2020
                       :warnings {:fn-deprecated false}}

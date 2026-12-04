@@ -385,8 +385,10 @@
   - invitations (vector of {:email :role} maps)
 
   `team` must already carry its organization info when nitrate is
-  active (see `nitrate/add-organization-info-to-team-strict`)."
-  [{:keys [::db/conn] :as cfg} {:keys [profile team role emails invitations] :as params}]
+  active (see `nitrate/add-organization-info-to-team-strict`), and
+  `organization-viewer-ids` the Viewers of that organization, who are
+  invited as viewers."
+  [{:keys [::db/conn] :as cfg} {:keys [profile team role emails invitations organization-viewer-ids] :as params}]
   (let [organization              (:organization team)
         organization-id           (:id organization)
         restricted?      (and organization-id (not (cto/allowed? :add-anybody-to-team {:organization-perms organization})))
@@ -411,6 +413,17 @@
 
                            :else
                            (throw (ex-info "Invalid parameters: must provide either emails+role or invitations" {})))
+
+        ;; A Viewer of the organization is invited as viewer, whatever
+        ;; the role chosen for the rest: no error, no extra step.
+        invitation-data  (if (seq organization-viewer-ids)
+                           (mapv (fn [{:keys [email] :as invitation}]
+                                   (let [member (profile/get-profile-by-email conn email)]
+                                     (cond-> invitation
+                                       (contains? organization-viewer-ids (:id member))
+                                       (assoc :role :viewer))))
+                                 invitation-data)
+                           invitation-data)
 
         invitation-emails (into #{} (map :email) invitation-data)
 
@@ -553,10 +566,14 @@
           ;; `create-team-invitations` because it uses the implicit
           ;; RPC properties from params for fill necessary data on
           ;; emiting an entry to the audit-log
+          ;; Asked before the transaction: it is an HTTP call to Nitrate.
+          viewer-ids  (when (:organization team)
+                        (nitrate/get-team-organization-viewer-ids-strict cfg team-id))
           invitations (db/tx-run! cfg create-team-invitations
                                   (-> params
                                       (assoc :profile profile)
                                       (assoc :team team)
+                                      (assoc :organization-viewer-ids viewer-ids)
                                       ;; Pass parameters in the correct format for the unified function
                                       (cond-> using-emails-format?
                                         ;; If using emails+role format, ensure both are present
@@ -703,6 +720,9 @@
     ;; Checked outside a transaction: it may call Nitrate over HTTP, and the
     ;; update below is a single statement.
     (check-send-invitations-policy cfg profile-id team-id perms)
+
+    (when-let [member (profile/get-profile-by-email cfg email)]
+      (teams/check-organization-viewer-role cfg team-id (:id member) role))
 
     (db/update! cfg :team-invitation
                 {:role (name role) :updated-at (ct/now)}

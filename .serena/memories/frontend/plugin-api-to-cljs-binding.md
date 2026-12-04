@@ -20,7 +20,7 @@
 - When SES bootstrap fails, `app.plugins` emits one `plugins-runtime-unavailable` telemetry event (with the SES error message), and `app.main.data.plugins/load-plugin!` shows the lazy `plugins.runtime-unavailable` toast when the user opens a plugin. `start-plugin!` (MCP path) stays silent by design.
 - Runtime availability is detected by the existing `(fn? (unchecked-get global "ɵloadPlugin"))` check; do not add a second mechanism.
 - Manifest parsing expands write permissions to read permissions (`content:write` => `content:read`, etc.). Permission checks also allow the all-zero plugin id and the hard-coded MCP plugin id.
-- Manifest URL origin differs by manifest version: v1 clears the path; v2 joins `.` to the plugin URL. Existing plugin ids are reused by matching manifest name and host.
+- The registry keeps the original manifest reference as `:url`. `fetch-manifest` resolves and validates it once against `cf/public-uri`, not the current page URL. Derive `:host` from the resolved URL before adding the request build tag: v1 clears the path; v2 joins `.` to get the manifest directory. New installations reuse an id by matching name and host. Reopening a registry entry preserves its id and still prompts if the manifest, including its host, changes. See `mem:plugins/runtime` for the standalone runtime's URL and cache rules.
 - The MCP plugin id is defined in `app.plugins.register` to avoid a circular dependency with workspace MCP code.
 
 ## Proxy behavior
