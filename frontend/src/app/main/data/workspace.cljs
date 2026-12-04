@@ -638,6 +638,7 @@
           ;; FIXME: revisit
           (dissoc
            :current-file-id
+           :workspace-ready
            :workspace-editor-state
            :workspace-wasm-editor-styles
            :workspace-media-objects
