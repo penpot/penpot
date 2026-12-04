@@ -63,10 +63,15 @@ pub extern "C" fn set_canvas_background(raw_color: u32) -> Result<()> {
     Ok(())
 }
 
+/// Advances page rendering. Returns `FrameType::None` before the page root is loaded.
 #[no_mangle]
 #[wasm_error]
 pub extern "C" fn render(timestamp: i32, flags: u8) -> Result<FrameType> {
     with_state!(state, {
+        if !state.shapes.has(&Uuid::nil()) {
+            return Ok(FrameType::None);
+        }
+
         let render_state = get_render_state();
         state.rebuild_touched_tiles();
         // Drain the throttled modifier-tile invalidation accumulated
