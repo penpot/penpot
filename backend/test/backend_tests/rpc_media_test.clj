@@ -6,13 +6,16 @@
 
 (ns backend-tests.rpc-media-test
   (:require
+   [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.http.client :as http]
    [app.media :as media]
    [app.media.svg :as svg]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.media :as media-rpc]
    [app.storage :as sto]
+   [app.tasks.objects-gc :as ogc]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -102,6 +105,242 @@
         (t/is (sto/object? mobj2))
         (t/is (= 312043 (:size mobj1)))
         (t/is (= 3890   (:size mobj2)))))))
+
+(defn- create-media-file
+  [profile]
+  (th/create-file* 1 {:profile-id (:id profile)
+                      :project-id (:default-project-id profile)}))
+
+(defn- sample-upload
+  []
+  {:filename "sample.jpg"
+   :size 7923
+   :path (th/tempfile "backend_tests/test_files/sample2.jpg")
+   :mtype "image/jpeg"})
+
+(defn- assert-upload-loses-to-deletion
+  [file-id table bucket request start-purge?]
+  (let [stored (promise)
+        resume (promise)
+        ids    (atom [])
+        put    sto/put-object!]
+    (with-redefs [sto/put-object! (fn [storage params]
+                                    (let [object (put storage params)]
+                                      (when (= bucket (:bucket params))
+                                        (swap! ids conj (:id object))
+                                        (when (deliver stored (:id object))
+                                          (when (= ::timeout (deref resume 20000 ::timeout))
+                                            (throw (ex-info "timed out waiting for deletion" {})))))
+                                      object))]
+      (let [upload (future (request))]
+        (try
+          (when (t/is (uuid? (deref stored 10000 ::timeout)))
+            (th/run-task! :delete-object {:object :file
+                                          :id file-id
+                                          :deleted-at (ct/in-past "1m")})
+            (when start-purge?
+              (#'ogc/start-file-purges-chunk
+               (assoc th/*system* ::ogc/threshold (ct/now)) [file-id]))
+            (t/is (= (if start-purge? "purging" "trashed")
+                     (:deletion-state (th/db-get :file {:id file-id} {::db/remove-deleted false}))))
+            (let [marked (th/db-query table {:file-id file-id})
+                  _      (deliver resume true)
+                  result (deref upload 10000 ::timeout)]
+              (t/is (th/ex-of-code? (:error result) :object-not-found))
+              (t/is (= marked (th/db-query table {:file-id file-id}))))
+
+            (th/run-task! :objects-gc {})
+            (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false})))
+            (th/run-task! :storage-gc-touched {:skip-delay true})
+            (doseq [id @ids]
+              (t/is (some? (:deleted-at (th/db-get :storage-object {:id id}
+                                                   {::db/remove-deleted false}))))))
+          (finally
+            (deliver resume true)
+            (deref upload 20000 ::timeout)))))))
+
+(t/deftest upload-does-not-attach-media-after-the-file-enters-purging
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-media-file profile))
+        content (sample-upload)]
+    (assert-upload-loses-to-deletion
+     file-id :file-media-object "file-media-object"
+     #(th/multipart-command! {::th/type :upload-file-media-object
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id
+                              :name "Uploaded image"
+                              :is-local true
+                              :content content})
+     true)))
+
+(t/deftest url-upload-does-not-attach-media-after-the-cascade
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-media-file profile))
+        content (sample-upload)]
+    (with-redefs [media/download-image (fn [_ _] content)]
+      (assert-upload-loses-to-deletion
+       file-id :file-media-object "file-media-object"
+       #(th/command! {::th/type :create-file-media-object-from-url
+                      ::rpc/profile-id (:id profile)
+                      :file-id file-id
+                      :is-local true
+                      :url "https://example.com/sample.jpg"})
+       false))))
+
+(t/deftest file-thumbnail-upload-does-not-attach-after-the-cascade
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-media-file profile))
+        media   (sample-upload)]
+    (assert-upload-loses-to-deletion
+     file-id :file-thumbnail "file-thumbnail"
+     #(th/multipart-command! {::th/type :create-file-thumbnail
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id :revn 0 :media media})
+     false)))
+
+(t/deftest object-thumbnail-upload-does-not-attach-after-the-cascade
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-media-file profile))
+        media   (sample-upload)]
+    (assert-upload-loses-to-deletion
+     file-id :file-tagged-object-thumbnail "file-object-thumbnail"
+     #(th/multipart-command! {::th/type :create-file-object-thumbnail
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id :object-id "frame" :media media})
+     false)))
+
+(t/deftest object-thumbnail-replacement-does-not-clear-the-cascade-mark
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-media-file profile))
+        params  {::th/type :create-file-object-thumbnail
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id :object-id "frame"}
+        first   (th/multipart-command! (assoc params :media (sample-upload)))
+        media   {:filename "sample.jpg"
+                 :size 312043
+                 :path (th/tempfile "backend_tests/test_files/sample.jpg")
+                 :mtype "image/jpeg"}]
+    (t/is (nil? (:error first)))
+    (assert-upload-loses-to-deletion
+     file-id :file-tagged-object-thumbnail "file-object-thumbnail"
+     #(th/multipart-command! (assoc params :media media))
+     false)))
+
+(defn- waits-for-publication?
+  [pid waiter]
+  (let [deadline (+ (System/nanoTime) 10000000000)]
+    (loop []
+      (cond
+        (:blocked (th/db-exec-one!
+                   ["SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                                     AND ?::integer = ANY(pg_blocking_pids(pid))) AS blocked" pid]))
+        true
+
+        (or (realized? waiter) (> (System/nanoTime) deadline))
+        false
+
+        :else (recur)))))
+
+(t/deftest cascade-waits-for-media-publication-and-marks-the-new-child
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (create-media-file profile))
+        content   (sample-upload)
+        publishing (promise)
+        resume    (promise)
+        exec-one  db/exec-one!
+        expires   (ct/in-future "1h")]
+    (with-redefs [db/exec-one! (fn [conn [sql :as stmt] & opts]
+                                 (when (= media-rpc/sql:create-file-media-object sql)
+                                   (deliver publishing (:pid (exec-one conn ["SELECT pg_backend_pid() AS pid"])))
+                                   (when (= ::timeout (deref resume 20000 ::timeout))
+                                     (throw (ex-info "timed out waiting to finish publication" {}))))
+                                 (apply exec-one conn stmt opts))]
+      (let [upload (future (th/multipart-command! {::th/type :upload-file-media-object
+                                                   ::rpc/profile-id (:id profile)
+                                                   :file-id file-id :name "Uploaded image"
+                                                   :is-local true :content content}))]
+        (try
+          (let [pid (deref publishing 10000 ::timeout)]
+            (when (t/is (integer? pid))
+              (let [cascade (future (th/run-task! :delete-object {:object :file
+                                                                  :id file-id
+                                                                  :deleted-at expires}))]
+                (try
+                  (t/is (true? (waits-for-publication? pid cascade)))
+                  (deliver resume true)
+                  (let [{:keys [result error]} (deref upload 10000 ::timeout)]
+                    (t/is (nil? error))
+                    (t/is (uuid? (:id result)))
+                    (t/is (not= ::timeout (deref cascade 10000 ::timeout)))
+                    (let [file (th/db-get :file {:id file-id} {::db/remove-deleted false})
+                          row  (th/db-get :file-media-object {:id (:id result)}
+                                          {::db/remove-deleted false})]
+                      (t/is (= "trashed" (:deletion-state file)))
+                      (t/is (some? (:deleted-at row)))
+                      (t/is (= (:deleted-at file) (:deleted-at row)))))
+                  (finally
+                    (deliver resume true)
+                    (deref cascade 20000 ::timeout))))))
+          (finally
+            (deliver resume true)
+            (deref upload 20000 ::timeout)))))))
+
+(t/deftest concurrent-file-thumbnail-replacement-touches-the-old-object-on-the-publication-connection
+  (let [profile    (th/create-profile* 1)
+        file-id    (:id (create-media-file profile))
+        params     {::th/type :create-file-thumbnail
+                    ::rpc/profile-id (:id profile)
+                    :file-id file-id}
+        where      {:file-id file-id :revn 0}
+        prior      (th/multipart-command! (assoc params :revn 0 :media (sample-upload)))
+        old-id     (get-in prior [:result :id])
+        media      {:filename "sample.jpg"
+                    :size 312043
+                    :path (th/tempfile "backend_tests/test_files/sample.jpg")
+                    :mtype "image/jpeg"}
+        publishing (promise)
+        resume     (promise)
+        owner      (atom nil)
+        get-row    db/get*
+        touch      sto/touch-object!]
+    (t/is (uuid? old-id))
+    (th/db-update! :storage-object {:touched-at nil} {:id old-id})
+    (with-redefs [db/get* (fn [conn table conditions & opts]
+                            (let [row (apply get-row conn table conditions opts)]
+                              (when (and (= :file-thumbnail table) (= where conditions))
+                                (reset! owner conn))
+                              row))
+                  sto/touch-object! (fn [storage id]
+                                      (when (= old-id id)
+                                        (deliver publishing
+                                                 {:pid (:pid (db/exec-one! @owner ["SELECT pg_backend_pid() AS pid"]))
+                                                  :same-connection (identical? @owner (db/get-connectable storage))})
+                                        (when (= ::timeout (deref resume 20000 ::timeout))
+                                          (throw (ex-info "timed out waiting to touch old thumbnail" {}))))
+                                      (touch storage id))]
+      (let [replace (future (th/multipart-command! (assoc params :revn 0 :media media)))]
+        (try
+          (let [{:keys [pid same-connection]} (deref publishing 10000 ::timeout)]
+            (when (t/is (integer? pid))
+              (t/is (true? same-connection))
+              (let [other (future (th/multipart-command! (assoc params :revn 1 :media (sample-upload))))]
+                (try
+                  (t/is (true? (waits-for-publication? pid other)))
+                  (deliver resume true)
+                  (let [replaced (get-in (deref replace 10000 ::timeout) [:result :id])
+                        added    (get-in (deref other 10000 ::timeout) [:result :id])]
+                    (t/is (uuid? replaced))
+                    (t/is (uuid? added))
+                    (t/is (not= old-id replaced))
+                    (t/is (= replaced (:media-id (th/db-get :file-thumbnail where))))
+                    (t/is (= added (:media-id (th/db-get :file-thumbnail (assoc where :revn 1)))))
+                    (t/is (some? (:touched-at (th/db-get :storage-object {:id old-id})))))
+                  (finally
+                    (deliver resume true)
+                    (deref other 20000 ::timeout))))))
+          (finally
+            (deliver resume true)
+            (deref replace 20000 ::timeout)))))))
 
 
 (t/deftest upload-file-media-object-sanitizes-svg
@@ -499,6 +738,27 @@
                           :total-chunks    total-chunks})]
     (t/is (nil? (:error out)))
     (:session-id (:result out))))
+
+(t/deftest chunked-upload-does-not-attach-media-after-the-cascade
+  (let [profile    (th/create-profile* 1)
+        file-id    (:id (create-media-file profile))
+        session-id (create-session! profile 1)
+        content    (sample-upload)
+        out        (th/multipart-command! {::th/type :upload-chunk
+                                           ::rpc/profile-id (:id profile)
+                                           :session-id session-id :index 0 :content content})]
+    (t/is (nil? (:error out)))
+    (assert-upload-loses-to-deletion
+     file-id :file-media-object "file-media-object"
+     #(th/command! {::th/type :assemble-file-media-object
+                    ::rpc/profile-id (:id profile)
+                    :session-id session-id
+                    :file-id file-id
+                    :is-local true
+                    :name "Assembled image"
+                    :mtype "image/jpeg"})
+     false)
+    (t/is (some? (th/db-get :upload-session {:id session-id})))))
 
 (t/deftest chunked-upload-happy-path
   (let [prof       (th/create-profile* 1)
