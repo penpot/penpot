@@ -20,8 +20,8 @@
 (def ^:private file-id (uuid/custom 10 10))
 (def ^:private fragment-id (uuid/custom 20 20))
 
-(defn- ^:async read-file-response
-  [command make-response]
+(defn- ^:async read-command-response
+  [command params make-response]
   (let [values   (atom [])
         failure  (atom nil)
         attempts (atom 0)]
@@ -33,14 +33,14 @@
                         (->> (rx/of (make-response attempt))
                              (rx/observe-on :async)))))
         rx/timer   (mock/stub (fn [_] (rx/of 0)))}
-       (await (a/observe (repo/cmd! command {:id file-id})
+       (await (a/observe (repo/cmd! command params)
                          :on-next #(swap! values conj %)
                          :on-error #(reset! failure %)))))
     {:values @values :failure @failure :attempts @attempts}))
 
 (defn- ^:async assert-invalid-file-response
   [make-response diagnostic]
-  (let [{:keys [values failure attempts]} (await (read-file-response :get-file make-response))]
+  (let [{:keys [values failure attempts]} (await (read-command-response :get-file {:id file-id} make-response))]
     (t/is (empty? values))
     (t/is (= 1 attempts))
     (t/is (= (merge {:type :internal
@@ -100,8 +100,9 @@
   (let [body (str "{\"~:id\":\"~u" file-id "\",\"~:data\":{\"~:components\":"
                   "{\"~#penpot/pointer\":[\"~u" fragment-id "\",{}]}}}")
         {:keys [values failure]}
-        (await (read-file-response
+        (await (read-command-response
                 :get-file
+                {:id file-id}
                 (fn [_] (js/Response. body #js {:headers #js {"content-type" "application/transit+json"}}))))
         [result] values
         pointer (get-in result [:data :components])]
@@ -113,7 +114,7 @@
 
 (t/deftest ^:async get-raw-file-still-returns-transit-text
   (let [file {:id file-id :data {}}
-        {:keys [values failure]} (await (read-file-response :get-raw-file (fn [_] (h/make-transit-response file))))]
+        {:keys [values failure]} (await (read-command-response :get-raw-file {:id file-id} (fn [_] (h/make-transit-response file))))]
     (t/is (nil? failure))
     (t/is (= [(transit/encode-str file {:type :json-verbose})] values))))
 
@@ -121,9 +122,9 @@
   (let [error {:type :not-found :code :object-not-found}
         body  (transit/encode-str error)
         {:keys [values failure attempts]}
-        (await (read-file-response :get-file
-                                   (fn [_]
-                                     (js/Response. body #js {:status 404 :headers #js {"content-type" "application/transit+json"}}))))]
+        (await (read-command-response :get-file {:id file-id}
+                                      (fn [_]
+                                        (js/Response. body #js {:status 404 :headers #js {"content-type" "application/transit+json"}}))))]
     (t/is (empty? values))
     (t/is (= 1 attempts))
     (t/is (= (assoc error :status 404) (dissoc (ex-data failure) :uri)))))
@@ -131,8 +132,9 @@
 (t/deftest ^:async get-file-retries-a-transient-body-read-failure
   (let [file {:id file-id :data {}}
         {:keys [values failure attempts]}
-        (await (read-file-response
+        (await (read-command-response
                 :get-file
+                {:id file-id}
                 (fn [attempt]
                   (if (= attempt 1)
                     (let [stream (js/ReadableStream.
@@ -143,6 +145,40 @@
     (t/is (nil? failure))
     (t/is (= [file] values))
     (t/is (= 2 attempts))))
+
+(t/deftest ^:async command-can-declare-its-own-minimal-response-validator
+  (let [options (assoc-in repo/default-options [:get-font-variants :response-validator]
+                          (fn [_ value] (vector? value)))]
+    (await
+     (mock/with-mocks*
+       {repo/default-options options}
+       (let [{:keys [values failure attempts]}
+             (await (read-command-response :get-font-variants {} (fn [_] (h/make-transit-response {}))))]
+         (t/is (empty? values))
+         (t/is (= 1 attempts))
+         (t/is (= {:type :internal
+                   :code :invalid-get-font-variants-response
+                   :command :get-font-variants
+                   :reason :invalid-envelope}
+                  (select-keys (ex-data failure) [:type :code :command :reason]))))))))
+
+(t/deftest ^:async a-response-validator-can-accept-no-content
+  (let [options (assoc-in repo/default-options [:get-font-variants :response-validator]
+                          (fn [_ value] (or (nil? value) (vector? value))))]
+    (await
+     (mock/with-mocks*
+       {repo/default-options options}
+       (let [{:keys [values failure]}
+             (await (read-command-response :get-font-variants {} (fn [_] (js/Response. nil #js {:status 204}))))]
+         (t/is (nil? failure))
+         (t/is (= [nil] values)))))))
+
+(t/deftest ^:async commands-without-a-validator-preserve-decoded-responses
+  (let [variants [{:font-family "Inter"}]
+        {:keys [values failure]}
+        (await (read-command-response :get-font-variants {} (fn [_] (h/make-transit-response variants))))]
+    (t/is (nil? failure))
+    (t/is (= [variants] values))))
 
 ;; ---------------------------------------------------------------------------
 ;; retryable-error? tests (synchronous)
