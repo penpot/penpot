@@ -286,16 +286,39 @@
         stream  (rx/subject)
         events  (atom [])
         cleanup #(filter (ptk/type? ::versions/clear-preview-state) @events)
-        sub     (->> (ptk/watch (#'versions/initialize-version) state stream)
+        sub     (->> (ptk/watch (#'versions/initialize-version file-id) state stream)
                      (rx/subs! #(swap! events conj %)))]
     (try
       (t/is (empty? (cleanup)))
-      (rx/push! stream (ptk/data-event ::dw/bundle-fetched nil))
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id (uuid/next)}))
+      (t/is (empty? (cleanup)) "A different file cannot complete this restore")
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id file-id}))
       (t/is (= 1 (count (cleanup))))
       (let [result (ptk/update (first (cleanup)) state)]
         (t/is (nil? (get-in result [:workspace-global :read-only?])))
         (t/is (nil? (get-in result [:workspace-global :preview-id])))
         (t/is (nil? (get-in result [:workspace-versions :backup]))))
+      (finally
+        (rx/dispose! sub)))))
+
+(t/deftest leaving-the-workspace-cancels-the-pending-restore-wait
+  (let [file-id (uuid/next)
+        team-id (uuid/next)
+        page-id (uuid/next)
+        other   (uuid/next)
+        state   {:current-file-id file-id :current-team-id team-id :current-page-id page-id}
+        stream  (rx/subject)
+        events  (atom [])
+        ended   (atom false)
+        sub     (->> (ptk/watch (#'versions/initialize-version file-id) state stream)
+                     (rx/subs! #(swap! events conj %) nil #(reset! ended true)))]
+    (try
+      (t/is (not @ended))
+      (rx/push! stream (dw/finalize-workspace team-id file-id))
+      (t/is @ended "The wait must stop without another bundle")
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id other}))
+      (rx/push! stream (ptk/data-event ::dw/bundle-fetched {:file-id file-id}))
+      (t/is (= [::ntf/hide ::dw/initialize-file] (mapv ptk/type @events)))
       (finally
         (rx/dispose! sub)))))
 
