@@ -2045,6 +2045,9 @@
   ([objects render-callback on-shapes-ready force-sync]
    (when (wasm/live?)
      (perf/begin-measure "set-objects")
+     ;; Pruned, not emptied: the texts kept on the page stay editable with
+     ;; their styles while a large page loads.
+     (text-editor/retain-cached-contents objects)
      (let [shapes (shapes-in-tree-order objects)
            total-shapes (count shapes)]
        (if (or force-sync (< total-shapes ASYNC_THRESHOLD))
@@ -2461,6 +2464,7 @@
      (reset! shapes-loading? false)
      (reset! deferred-render? false)
      (reset! view-interaction-active? false)
+     (text-editor/clear-cached-contents)
 
      ;; Remove listener before losing/deleting context.
      (when wasm/canvas
