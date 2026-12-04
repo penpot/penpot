@@ -92,7 +92,9 @@ Review every prose output against these rules before delivering.
 ## Implementation and verification
 
 - Explore first, describe the plan before writing code, and stay within scope.
-- Every behavior change needs a test. Read `mem:testing` and the applicable
+- Every application code behavior change needs a test. Changes limited to
+  build infrastructure do not require automated tests, but still require
+  applicable verification. Read `mem:testing` and the applicable
   module testing guidance before writing tests.
 - Run the affected modules' tests, lint, and format checks before declaring
   success. See `mem:scripts/ci`. Do not report completion with failing checks.
