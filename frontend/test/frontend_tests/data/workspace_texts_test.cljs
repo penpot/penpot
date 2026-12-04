@@ -317,8 +317,8 @@
 (t/deftest updating-the-content-of-a-removed-text-commits-nothing
   (let [state  (-> @(ths/setup-store (cthf/sample-file :file1))
                    (assoc :features #{}))
-        event  (dwt/v2-update-text-shape-content (uuid/next) (txt/change-text nil "hello")
-                                                 :finalize? true)
+        event  (dwt/update-text-shape-content (uuid/next) (txt/change-text nil "hello")
+                                              :finalize? true)
         events (atom [])]
     (rx/subs! #(swap! events conj %) (ptk/watch event state (rx/subject)))
     (t/is (not-any? #(and (ptk/event? %)
@@ -344,8 +344,8 @@
           final  (txt/change-text (:content copy) "changed")
           ;; Non-finalize first so session geom is stored; otherwise finalize
           ;; is treated as a no-op and skips the geometry commit path.
-          events [(dwt/v2-update-text-shape-content copy-id mid :finalize? false)
-                  (dwt/v2-update-text-shape-content copy-id final :finalize? true)]]
+          events [(dwt/update-text-shape-content copy-id mid :finalize? false)
+                  (dwt/update-text-shape-content copy-id final :finalize? true)]]
 
       (ths/run-store
        store done events
@@ -514,7 +514,7 @@
 ;; Root cause of #10925: typography assets are file-specific references, but
 ;; save-default-font used to write :typography-ref-id / :typography-ref-file into the
 ;; session-global [:workspace-global :default-font]. That state survives a file
-;; switch, and v2-default-text-content bakes it into brand-new text shapes in
+;; switch, and default-text-content bakes it into brand-new text shapes in
 ;; the other file, so they got a non-existent typography asset instead of the
 ;; default Penpot font. save-default-font now strips those two keys.
 ;; ---------------------------------------------------------------------------
@@ -760,33 +760,6 @@
                            (assoc data :text-geometry {bottom-id {:origins [[origin]]}}))))))
     (t/testing "a copy without geometry gives a payload without it"
       (t/is (not (contains? (#'dwt/copied-shapes->payload data) :geometry))))))
-
-;; ---------------------------------------------------------------------------
-;; Tests: values read from a disposed v2 editor
-;; ---------------------------------------------------------------------------
-
-(defn- disposed-v2-editor
-  "A v2 editor after `dispose!`: reading its style throws."
-  []
-  (let [editor #js {}]
-    (js/Object.defineProperty editor "currentStyle"
-                              #js {:get (fn [] (throw (js/TypeError. "Cannot read properties of null (reading 'currentStyle')")))})
-    editor))
-
-;; Scenario: the sidebar renders once more with the editor it saw last,
-;; after closing the text editor disposed it. Proves: the values come from
-;; the shape instead of crashing the workspace.
-(t/deftest current-values-of-a-disposed-v2-editor-come-from-the-shape
-  (let [shape  (make-text-shape)
-        editor (disposed-v2-editor)]
-    (t/is (= (dwt/current-text-values {:shape shape :attrs txt/text-node-attrs})
-             (dwt/current-text-values {:editor-instance editor
-                                       :shape shape
-                                       :attrs txt/text-node-attrs})))
-    (t/is (= (dwt/current-paragraph-values {:shape shape :attrs txt/paragraph-attrs})
-             (dwt/current-paragraph-values {:editor-instance editor
-                                            :shape shape
-                                            :attrs txt/paragraph-attrs})))))
 
 ;; ---------------------------------------------------------------------------
 ;; same-styled-text?

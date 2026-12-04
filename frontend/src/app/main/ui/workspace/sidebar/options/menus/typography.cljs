@@ -742,7 +742,7 @@
 (mf/defc text-transform-options*
   [{:keys [values on-change on-blur]}]
   (let [text-transform (or (:text-transform values) "none")
-        unset-value    (if (features/active-feature? @st/state "text-editor/v2") "none" "unset")
+        unset-value    (if (features/active-feature? @st/state "text-editor-wasm/v1") "none" "unset")
         handle-change
         (fn [type]
           (if (= text-transform type)

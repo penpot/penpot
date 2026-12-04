@@ -49,10 +49,8 @@
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.errors]
    [app.main.features :as features]
-   [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
-   [app.main.store :as st]
    [app.main.streams :as ms]
    [app.render-wasm.text-paste :as text-paste]
    [app.util.clipboard :as clipboard]
@@ -63,7 +61,6 @@
    [app.util.http :as http]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.text.clipboard :as text-clipboard]
-   [app.util.text.content :as tc]
    [app.util.webapi :as wapi]
    [beicon.v2.core :as rx]
    [clojure.set :as set]
@@ -1095,17 +1092,13 @@
       (let [payload (when (v3-html-paste? state)
                       (text-clipboard/html->payload html))
             [text content]
-            (if (v3-html-paste? state)
-              (if (some? payload)
-                (let [content (dwtxt/payload-content state payload)]
-                  [(txt/content->text content) content])
-                (when-let [fragment (some-> (text-clipboard/html->fragment html)
-                                            (text-clipboard/without-overrides))]
-                  [(text-paste/fragment->text fragment)
-                   (text-paste/fragment->content fragment (txt/get-default-text-attrs))]))
-              (let [style (deref refs/workspace-clipboard-style)
-                    root  (dwtxt/create-root-from-html html style (features/active-feature? @st/state "text-editor/v2-html-paste"))]
-                [(.-textContent root) (tc/dom->cljs root)]))]
+            (if (some? payload)
+              (let [content (dwtxt/payload-content state payload)]
+                [(txt/content->text content) content])
+              (when-let [fragment (some-> (text-clipboard/html->fragment html)
+                                          (text-clipboard/without-overrides))]
+                [(text-paste/fragment->text fragment)
+                 (text-paste/fragment->content fragment (txt/get-default-text-attrs))]))]
         (when (and (some? content) (types.text/valid-content? content))
           (let [id            (uuid/next)
                 width         (max 8 (min (* 7 (count text)) 700))

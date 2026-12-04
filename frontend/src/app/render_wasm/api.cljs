@@ -1501,7 +1501,7 @@
   content is nil (freshly created text) we fall back to
   tc/default-text-content so the renderer receives typography information."
   [content]
-  (or content (tc/v2-default-text-content)))
+  (or content (tc/default-text-content)))
 
 (def ^:private empty-text-font-state
   {:font-index {} :pending-faces #{}})

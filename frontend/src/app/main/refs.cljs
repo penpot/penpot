@@ -391,14 +391,8 @@
 (def workspace-frames
   (l/derived ctt/get-frames workspace-page-objects =))
 
-(def workspace-editor
-  (l/derived :workspace-editor st/state))
-
 (def workspace-editor-state
   (l/derived :workspace-editor-state st/state))
-
-(def workspace-v2-editor-state
-  (l/derived :workspace-v2-editor-state st/state))
 
 (def workspace-modifiers
   (l/derived :workspace-modifiers st/state))
@@ -448,9 +442,6 @@
 (defn workspace-modifiers-by-frame-id
   [frame-id]
   (l/derived #(get % frame-id) workspace-frame-modifiers =))
-
-(def workspace-clipboard-style
-  (l/derived :clipboard-style workspace-global))
 
 (defn select-bool-children [id]
   (l/derived #(dsh/select-bool-children % id) st/state =))
