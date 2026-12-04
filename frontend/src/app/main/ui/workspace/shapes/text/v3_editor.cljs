@@ -150,6 +150,31 @@
     (or (.-isComposing native)
         (= 229 (.-keyCode event)))))
 
+(defn- caret-abandon-key?
+  "True for a key that moves or resets the caret, Ctrl+A included."
+  [^js event]
+  (let [key (.-key event)]
+    (or (contains? caret-abandon-keys key)
+        (and (or (.-ctrlKey event) (.-metaKey event))
+             (= (str/lower key) "a")))))
+
+(defn abandon-caret-on-key-down
+  "On a key that moves the caret, drops the pending caret style and empties the
+   capture surface `node`: the accent menu cannot replace a character there."
+  [^js event ^js node]
+  (when (and (not (composing-event? event))
+             (caret-abandon-key? event))
+    (text-editor/clear-pending-caret-styles!)
+    (reset-input-node node)))
+
+(defn abandon-caret-on-pointer-down
+  "Drops the pending caret style and empties the capture surface `node`, unless
+   an IME composition, which pointer events do not report, is in progress."
+  [^js node composing?]
+  (text-editor/clear-pending-caret-styles!)
+  (when-not composing?
+    (reset-input-node node)))
+
 (defn- secondary-button?
   "True for a secondary click, which opens the context menu: the right button,
    or the macOS Ctrl+Click that stands in for it and reports button 0."
@@ -204,6 +229,10 @@
 
         deferred-press-ref (mf/use-ref nil)
 
+        ;; True during an IME composition. Pointer events carry no
+        ;; `isComposing`, so `on-pointer-down` reads this one.
+        composing-ref (mf/use-ref false)
+
         fallback-fonts    (wasm.api/fonts-from-text-content (:content shape) false)
         fallback-families (map (fn [font]
                                  (font-family-from-font-id (:font-id font))) fallback-fonts)
@@ -237,6 +266,7 @@
         on-composition-start
         (mf/use-fn
          (fn [_event]
+           (mf/set-ref-val! composing-ref true)
            ;; IME composition supplies its own text; drop any pending caret style.
            (text-editor/clear-pending-caret-styles!)
            (text-editor/text-editor-composition-start)))
@@ -256,6 +286,7 @@
         on-composition-end
         (mf/use-fn
          (fn [^js event]
+           (mf/set-ref-val! composing-ref false)
            (let [data (or (.-data event) "")]
              (text-editor/text-editor-composition-end data)
              (sync-wasm-text-editor-content!)
@@ -299,10 +330,7 @@
              (let [key    (.-key event)
                    ctrl?  (or (.-ctrlKey event) (.-metaKey event))
                    shift? (.-shiftKey event)]
-               ;; Ctrl+A adds select-all to the caret-abandon-keys set.
-               (when (or (contains? caret-abandon-keys key)
-                         (and ctrl? (= (str/lower key) "a")))
-                 (text-editor/clear-pending-caret-styles!))
+               (abandon-caret-on-key-down event (mf/ref-val contenteditable-ref))
                (cond
                  ;; NOTE: Escape is handled in a document key-up listener (see effect below).
 
@@ -457,9 +485,9 @@
            (when-not (secondary-button? event)
              (let [native-event (dom/event->native-event event)
                    off-pt       (dom/get-offset-position native-event)]
-               ;; Repositioning the caret abandons the pending caret style (also
-               ;; covers click and double-click, which fire pointer-down first).
-               (text-editor/clear-pending-caret-styles!)
+               ;; Also covers click and double-click, which fire pointer-down first.
+               (abandon-caret-on-pointer-down (mf/ref-val contenteditable-ref)
+                                              (mf/ref-val composing-ref))
                (if (.-shiftKey event)
                  (do
                    (mf/set-ref-val! dragging-ref true)
