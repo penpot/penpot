@@ -7,6 +7,10 @@
 (ns common-tests.files.shapes-builder-test
   (:require
    [app.common.files.shapes-builder :as sb]
+   [app.common.geom.matrix :as gmt]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
+   [app.common.geom.shapes :as gsh]
    [app.common.svg :as csvg]
    [app.common.types.color :as clr]
    [clojure.test :as t]))
@@ -341,3 +345,18 @@
 
     (t/is (= "my.svg.icon" (:name root)))))
 
+(t/deftest rect-metadata-far-from-origin-matches-its-points
+  ;; https://github.com/penpot/penpot/issues/13326
+  ;; An imported rect millions of pixels from the origin, squashed almost
+  ;; flat and rotated by its SVG transform
+  (let [rect      (grc/make-rect -3460000 -2000000 200 100)
+        center    (grc/rect->center rect)
+        transform (gmt/multiply (gmt/rotate-matrix 10 center)
+                                (gmt/scale-matrix (gpt/point 1 0.0000001) center))
+        {:keys [selrect points] :as metadata} (sb/calculate-rect-metadata rect transform)
+        rebuilt   (gsh/transform-points (grc/rect->points selrect)
+                                        (grc/rect->center selrect)
+                                        (:transform metadata))]
+    (t/is (gmt/valid-matrix? (:transform metadata)))
+    (t/is (gmt/valid-matrix? (:transform-inverse metadata)))
+    (t/is (every? true? (map gpt/close? rebuilt points)))))

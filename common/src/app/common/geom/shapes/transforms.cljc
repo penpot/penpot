@@ -185,56 +185,6 @@
                    (gco/transform-points matrix))]
     (grc/points->rect points)))
 
-(defn transform-points-matrix
-  [selrect [d1 d2 _ d4]]
-  ;; If the coordinates are very close to zero (but not zero) the rounding can mess with the
-  ;; transforms. So we round to zero the values
-  (let [x1  (mth/round-to-zero (dm/get-prop selrect :x1))
-        y1  (mth/round-to-zero (dm/get-prop selrect :y1))
-        x2  (mth/round-to-zero (dm/get-prop selrect :x2))
-        y2  (mth/round-to-zero (dm/get-prop selrect :y2))
-
-        det (+ (- (* (- y1 y2) x1)
-                  (* (- y1 y2) x2))
-               (* (- y1 y1) x1))]
-
-    (when-not (zero? det)
-      (let [ma0 (mth/round-to-zero (dm/get-prop d1 :x))
-            ma1 (mth/round-to-zero (dm/get-prop d2 :x))
-            ma2 (mth/round-to-zero (dm/get-prop d4 :x))
-            ma3 (mth/round-to-zero (dm/get-prop d1 :y))
-            ma4 (mth/round-to-zero (dm/get-prop d2 :y))
-            ma5 (mth/round-to-zero (dm/get-prop d4 :y))
-
-            mb0 (/ (- y1 y2) det)
-            mb1 (/ (- x1 x2) det)
-            mb2 (/ (- (* x2 y2) (* x1 y1)) det)
-            mb3 (/ (- y2 y1) det)
-            mb4 (/ (- x1 x1) det)
-            mb5 (/ (- (* x1 y1) (* x1 y2)) det)
-            mb6 (/ (- y1 y1) det)
-            mb7 (/ (- x2 x1) det)
-            mb8 (/ (- (* x1 y1) (* x2 y1)) det)]
-
-        (gmt/matrix (+ (* ma0 mb0)
-                       (* ma1 mb3)
-                       (* ma2 mb6))
-                    (+ (* ma3 mb0)
-                       (* ma4 mb3)
-                       (* ma5 mb6))
-                    (+ (* ma0 mb1)
-                       (* ma1 mb4)
-                       (* ma2 mb7))
-                    (+ (* ma3 mb1)
-                       (* ma4 mb4)
-                       (* ma5 mb7))
-                    (+ (* ma0 mb2)
-                       (* ma1 mb5)
-                       (* ma2 mb8))
-                    (+ (* ma3 mb2)
-                       (* ma4 mb5)
-                       (* ma5 mb8)))))))
-
 (defn calculate-selrect
   [points center]
 
@@ -257,20 +207,28 @@
     (grc/center->rect center width height)))
 
 (defn calculate-transform
-  [points center selrect]
-  (let [transform (transform-points-matrix selrect points)
-
-        ;; Calculate the transform by move the transformation to the center
-        transform
-        (when (some? transform)
-          (-> (gmt/translate-matrix-neg center)
-              (gmt/multiply! transform)
-              (gmt/multiply! (gmt/translate-matrix center))))]
-
-    ;; There is a rounding error when the matrix returned have float point values
-    ;; when the matrix is unit we return a "pure" matrix so we don't accumulate
-    ;; rounding problems
-    (when ^boolean (gmt/matrix? transform)
+  "The transform of a shape with `points` centered on `center` and the
+  `selrect` of `calculate-selrect`: the map, around the center of the
+  selrect, from the selrect to the points. It comes from the sides of the
+  points and the distance between both centers, which is not zero when a
+  side of the selrect is clamped to its minimum size. These are
+  differences of near values, so the transform keeps its precision however
+  far the shape is from the origin. Nil without a selrect, as
+  `calculate-selrect` gives for points that are not numbers."
+  [[p1 p2 _ p4] center selrect]
+  (when (some? selrect)
+    (let [width     (dm/get-prop selrect :width)
+          height    (dm/get-prop selrect :height)
+          transform (gmt/matrix (/ (- (dm/get-prop p2 :x) (dm/get-prop p1 :x)) width)
+                                (/ (- (dm/get-prop p2 :y) (dm/get-prop p1 :y)) width)
+                                (/ (- (dm/get-prop p4 :x) (dm/get-prop p1 :x)) height)
+                                (/ (- (dm/get-prop p4 :y) (dm/get-prop p1 :y)) height)
+                                (- (dm/get-prop center :x)
+                                   (+ (dm/get-prop selrect :x) (/ width 2)))
+                                (- (dm/get-prop center :y)
+                                   (+ (dm/get-prop selrect :y) (/ height 2))))]
+      ;; A unit matrix is returned as the "pure" one so that rounding
+      ;; errors do not accumulate
       (if ^boolean (gmt/unit? transform)
         gmt/base
         transform))))
@@ -348,8 +306,8 @@
         selrect   (calculate-selrect points center)
 
         ;; Keep the previous pair when the new one is not a valid matrix:
-        ;; a shape squashed almost flat far from the origin has an inverse
-        ;; whose values overflow the range the backend accepts.
+        ;; a shape squashed flat has no inverse, and one with values beyond
+        ;; the range the backend accepts is rejected.
         [transform inverse]
         (let [transform (calculate-transform points center selrect)
               inverse (when (some? transform) (gmt/inverse transform))]
