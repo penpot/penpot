@@ -294,3 +294,35 @@
                                (gsh/transform-points (:points shape) squash)
                                (:points result)))))))
 
+(defn- rebuilt-points
+  "The corners of the shape rebuilt from its selrect and its transform."
+  [{:keys [selrect transform]}]
+  (gsh/transform-points (grc/rect->points selrect) (grc/rect->center selrect) transform))
+
+(defn- squash-far-from-origin
+  "A rect millions of pixels from the origin, squashed vertically almost
+  flat, then rotated by `rotation` degrees."
+  [rotation]
+  (let [shape  (create-test-shape :rect {:x -3460000 :y -2000000 :width 200 :height 100})
+        center (gsh/shape->center shape)
+        shape  (gsh/apply-transform shape (gmt/scale-matrix (gpt/point 1 0.0000001) center))]
+    (gsh/apply-transform shape (gmt/rotate-matrix rotation center))))
+
+(t/deftest squashed-rotated-shape-far-from-origin-transform-matches-its-points
+  ;; https://github.com/penpot/penpot/issues/13326
+  (let [shape (squash-far-from-origin 10)]
+    (t/is (every? true? (map gpt/close?
+                             (rebuilt-points shape)
+                             (:points shape))))))
+
+(t/deftest squashed-shape-far-from-origin-transform-is-a-scale
+  ;; https://github.com/penpot/penpot/issues/13326
+  ;; Only the height of the selrect is clamped, so the transform has no
+  ;; horizontal translation
+  (let [{:keys [transform] :as shape} (squash-far-from-origin 0)]
+    (t/is (close? 0 (:b transform)))
+    (t/is (close? 0 (:c transform)))
+    (t/is (close? 0 (:e transform)))
+    (t/is (every? true? (map gpt/close?
+                             (rebuilt-points shape)
+                             (:points shape))))))
