@@ -542,7 +542,7 @@
     (t/is (= 1 (count (:file-ids result))))
     (t/is (= ["budget-media"] (mapv :name (th/db-query :file-media-object {:file-id new-id}))))
     (t/is (seq (th/db-query :file-tagged-object-thumbnail {:file-id new-id})))
-    (t/is (= :max-file-size-reached (:code error)))))
+    (t/is (= :binfile-text-total-too-large (:code error)))))
 
 (t/deftest v3-with-no-references-emits-no-storage-counter
   (let [profile (th/create-profile* 1)
