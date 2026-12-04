@@ -7,7 +7,6 @@
 (ns backend-tests.objects-gc-test
   (:require
    [app.binfile.common :as bfc]
-   [app.common.logging :as l]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -52,38 +51,18 @@
                                   :id (:id file)})
     file))
 
-(defn- block-file!
-  "Leaves an unmarked `file_media_object` pointing at the file, which is what
-  happens in production: a child that the deletion cascade did not mark. Its
-  foreign key towards `file` is `NO ACTION`, so it blocks the file deletion."
-  [file]
-  (let [media (sto/put-object! (::sto/storage th/*system*)
-                               {::sto/content (sto/content "media")
-                                :content-type "text/plain"
-                                :bucket "file-media-object"})]
-    (th/create-file-media-object* {:file-id (:id file)
-                                   :media-id (:id media)})))
-
 (defn- find-file
   [id]
   (th/db-get :file {:id id} {::db/remove-deleted false}))
 
-(defn- chunk-error
-  "The first captured log record that reports a skipped chunk for `obj`,
-  waiting for it because logging is asynchronous."
-  [records obj]
-  (let [deadline (+ (System/currentTimeMillis) 5000)]
-    (loop []
-      (let [record (first (filter (fn [record]
-                                    (let [props (::l/props record)]
-                                      (and (= obj (get props :obj))
-                                           (= "error on chunk deletion, skipping it"
-                                              (get props :hint)))))
-                                  @records))]
-        (cond
-          record record
-          (> (System/currentTimeMillis) deadline) nil
-          :else (do (Thread/sleep 10) (recur)))))))
+(defn- run-with-failing-delete
+  [table where params]
+  (let [delete db/delete!]
+    (with-redefs [db/delete! (fn [conn target conditions & opts]
+                               (if (and (= target table) (= conditions where))
+                                 (throw (ex-info "injected delete failure" {:table table}))
+                                 (apply delete conn target conditions opts)))]
+      (th/run-task! :objects-gc params))))
 
 (t/deftest deletes-the-pending-files
   (let [profile (th/create-profile* 1)
@@ -92,6 +71,90 @@
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (find-file (:id file))))))
+
+(defn- put-child-object
+  [bucket]
+  (sto/put-object! (::sto/storage th/*system*)
+                   {::sto/content (sto/content "file child")
+                    :content-type "application/octet-stream"
+                    :bucket bucket}))
+
+(defn- assert-purged-with-child
+  [table bucket attrs]
+  (let [profile (th/create-profile* 1)
+        file-id (:id (create-deleted-file! profile 1 (ct/in-past "10m")))
+        object  (put-child-object bucket)
+        where   (assoc attrs :file-id file-id)]
+    (th/db-insert! table (assoc where :media-id (:id object)))
+    (t/is (= "trashed" (:deletion-state (find-file file-id))))
+    (t/is (nil? (:deleted-at (th/db-get table where))))
+    (t/is (nil? (:touched-at (th/db-get :storage-object {:id (:id object)}))))
+
+    (th/run-task! :objects-gc {})
+
+    (t/is (nil? (find-file file-id)))
+    (t/is (nil? (th/db-get table where {::db/remove-deleted false})))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id object)}))))
+    (t/is (zero? (:processed (th/run-task! :objects-gc {}))))))
+
+(t/deftest purges-a-file-with-an-unmarked-media-row
+  (assert-purged-with-child :file-media-object "file-media-object"
+                            {:id (uuid/next) :name "Media" :width 1 :height 1
+                             :mtype "image/png" :is-local true}))
+
+(t/deftest purges-a-file-with-an-unmarked-file-thumbnail
+  (assert-purged-with-child :file-thumbnail "file-thumbnail" {:revn 0}))
+
+(t/deftest purges-a-file-with-an-unmarked-object-thumbnail
+  (assert-purged-with-child :file-tagged-object-thumbnail "file-object-thumbnail"
+                            {:object-id "frame" :tag "frame"}))
+
+(t/deftest a-failed-child-delete-rolls-back-the-touch-and-purge-resumes
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (create-deleted-file! profile 1 (ct/in-past "10m")))
+        object-id (:id (put-child-object "file-media-object"))
+        child     (th/create-file-media-object* {:file-id file-id :media-id object-id})]
+    (run-with-failing-delete :file-media-object {:id (:id child)} {:chunk-size 1})
+
+    (t/is (= "purging" (:deletion-state (find-file file-id))))
+    (t/is (some? (th/db-get :file-media-object {:id (:id child)})))
+    (t/is (nil? (:touched-at (th/db-get :storage-object {:id object-id}))))
+
+    (th/run-task! :objects-gc {})
+
+    (t/is (nil? (find-file file-id)))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id object-id}))))
+    (th/run-task! :storage-gc-touched {:skip-delay true})
+    (t/is (some? (:deleted-at (th/db-get :storage-object {:id object-id}
+                                         {::db/remove-deleted false}))))))
+
+(t/deftest purging-an-unmarked-child-preserves-its-shared-blob
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (create-deleted-file! profile 1 (ct/in-past "10m")))
+        survivor  (th/create-file* 2 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+        object-id (:id (put-child-object "file-media-object"))
+        child     (th/create-file-media-object* {:file-id file-id :media-id object-id})
+        shared    (th/create-file-media-object* {:file-id (:id survivor) :media-id object-id})]
+    (th/run-task! :objects-gc {})
+    (t/is (nil? (find-file file-id)))
+    (t/is (nil? (th/db-get :file-media-object {:id (:id child)})))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id object-id}))))
+
+    (th/run-task! :storage-gc-touched {:skip-delay true})
+    (t/is (= object-id (:media-id (th/db-get :file-media-object {:id (:id shared)}))))
+    (t/is (some? (sto/get-object (::sto/storage th/*system*) object-id)))))
+
+(t/deftest a-recoverable-file-keeps-its-unmarked-media
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (create-deleted-file! profile 1 (ct/in-future "1h")))
+        object-id (:id (put-child-object "file-media-object"))
+        child     (th/create-file-media-object* {:file-id file-id :media-id object-id})]
+    (th/run-task! :objects-gc {})
+
+    (t/is (= "trashed" (:deletion-state (find-file file-id))))
+    (t/is (= object-id (:media-id (th/db-get :file-media-object {:id (:id child)}))))
+    (t/is (nil? (:touched-at (th/db-get :storage-object {:id object-id}))))))
 
 (t/deftest snapshot-history-purge-and-its-audit-event-roll-back-together
   (th/with-audit-config (conj cf/flags :file-snapshots-purged-audit)
@@ -270,28 +333,19 @@
   (let [profile (th/create-profile* 1)
         blocked (create-deleted-file! profile 1 (ct/in-past "30m"))
         clean   (create-deleted-file! profile 2 (ct/in-past "20m"))
-
-        _       (block-file! blocked)
-
-        records (atom [])
-        _       (add-watch l/log-record ::capture
-                           (fn [_ _ _ record] (swap! records conj record)))
-        result  (try
-                  (th/run-task! :objects-gc {:chunk-size 1})
-                  (finally
-                    (remove-watch l/log-record ::capture)))]
+        result  (run-with-failing-delete :file {:id (:id blocked)} {:chunk-size 1})]
 
     (t/testing "the clean file of the next chunk is deleted"
       (t/is (nil? (find-file (:id clean)))))
 
-    (t/testing "the blocked file is still pending"
-      (t/is (some? (find-file (:id blocked)))))
-
-    (t/testing "the failed chunk is reported"
-      (t/is (some? (chunk-error records "file"))))
+    (t/testing "the blocked file stays in purging"
+      (t/is (= "purging" (:deletion-state (find-file (:id blocked))))))
 
     (t/testing "the run finishes"
-      (t/is (pos? (:processed result))))))
+      (t/is (pos? (:processed result))))
+
+    (th/run-task! :objects-gc {:chunk-size 1})
+    (t/is (nil? (find-file (:id blocked))))))
 
 (defn- submitted-events
   [audit-mock]
@@ -427,9 +481,8 @@
             rolled-back (create-deleted-file! profile 1 (ct/in-past "30m"))
             blocked     (create-deleted-file! profile 2 (ct/in-past "20m"))
             clean       (create-deleted-file! profile 3 (ct/in-past "10m"))]
-        (block-file! blocked)
         (th/reset-mock! audit-mock)
-        (let [result (th/run-task! :objects-gc {:chunk-size 2})
+        (let [result (run-with-failing-delete :file {:id (:id blocked)} {:chunk-size 2})
               events (filter #(contains? (:props %) :file-ids)
                              (events-named audit-mock "hard-delete-objects"))]
           (t/testing "the failed chunk keeps both files"

@@ -457,10 +457,8 @@
 (defn- delete-files
   "Deletes the pending files chunk by chunk.
 
-  A file that cannot be deleted (for example, because a child row was left
-  unmarked and its `NO ACTION` foreign key still points at it) aborts the
-  transaction of the whole chunk: the chunk is reported and skipped, and the
-  next run retries its files."
+  A failure to delete a file aborts the whole chunk. The run skips that
+  chunk and the next run retries its files."
   [{:keys [::chunk-size] :as cfg}]
   (let [rf (fn ([total] total)
              ([total chunk]
@@ -481,14 +479,13 @@
 
 (defn- get-child-purge-clauses
   [policy]
-  (let [independent (str sql:due-file-child
-                         (case policy
-                           :marked " AND f.deleted_at IS NULL"
-                           :data   " AND (f.deleted_at IS NULL OR c.type = 'snapshot')"
-                           :history ""))
-        final       (str sql:purging-file
-                         (when (= policy :marked) " AND c.deleted_at IS NOT NULL"))]
-    [independent final]))
+  ;; Once the parent is purging, its children no longer need their own mark.
+  [(str sql:due-file-child
+        (case policy
+          :marked " AND f.deleted_at IS NULL"
+          :data   " AND (f.deleted_at IS NULL OR c.type = 'snapshot')"
+          :history ""))
+   sql:purging-file])
 
 (defn- get-file-child-scan-sql
   [table columns policy]

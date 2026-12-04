@@ -1056,6 +1056,8 @@ By default, Penpot stores manually saved versions indefinitely; these can be fou
 
 Moving a file to the trash or restoring it does not change when its versions expire. An automatic version can expire while the file is in the trash, and restoring the file does not bring back an expired or deleted version. Permanent file deletion removes any versions that remain, including manually saved versions.
 
+Once the file enters permanent purge, it cannot be restored. The purge also removes its media and thumbnails, even if those rows have no deletion date of their own. This does not change when a file becomes eligible for permanent purge or remove storage objects still referenced by another file.
+
 <p class="advice">
 You need to be very careful when configuring automatic versioning, as it can significantly impact the size of your database. If you configure automatic versioning, you'll need to monitor this impact; if you're unsure about this management, we recommend leaving the default settings and using manual versioning.
 </p>
