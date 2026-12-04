@@ -298,7 +298,8 @@ mod tests {
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success() && stdout.contains("1 passed"),
-                "{stdout}"
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
             );
             return;
         }
@@ -312,10 +313,15 @@ mod tests {
 
         assert!(init_headless(1, 1));
         let fresh = !crate::has_shape(0, 0, 0, 1);
+        let frame = crate::render(0, 0);
         clean_up();
 
         assert!(!replaced);
         assert!(preserved, "a second init must preserve the active scene");
         assert!(fresh, "init after cleanup must start an empty scene");
+        assert!(
+            matches!(frame, crate::render::FrameType::None),
+            "rendering before the page root is installed returns no frame"
+        );
     }
 }
