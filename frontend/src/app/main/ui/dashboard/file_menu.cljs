@@ -234,12 +234,8 @@
         restore-fn
         (fn [_]
           (st/emit! (dd/restore-files-immediately
-                     (with-meta {:team-id current-team-id
-                                 :ids (into #{} d/xf:map-id files)}
-                       {:on-success #(st/emit! (ntf/success (tr "dashboard.restore-success-notification" (:name file)))
-                                               (dd/fetch-projects current-team-id)
-                                               (dd/fetch-deleted-files current-team-id))
-                        :on-error #(st/emit! (ntf/error (tr "dashboard.errors.error-on-restore-file" (:name file))))}))))
+                     {:team-id current-team-id
+                      :ids (into #{} d/xf:map-id files)})))
 
         on-restore-immediately
         (fn []

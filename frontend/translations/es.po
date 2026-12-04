@@ -1190,6 +1190,10 @@ msgstr "Restaurar todo"
 msgid "dashboard.restore-files-success-notification"
 msgstr "%s ficheros han sido restaurado correctamente."
 
+#: src/app/main/data/dashboard.cljs:987
+msgid "dashboard.restore-finished-notification"
+msgstr "La operación de restauración terminó."
+
 #: src/app/main/ui/dashboard/deleted.cljs:92
 msgid "dashboard.restore-project-button"
 msgstr "Restaurar proyecto"

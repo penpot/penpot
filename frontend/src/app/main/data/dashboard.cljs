@@ -952,11 +952,10 @@
 
 
 (defn- restore-files
-  [{:keys [team-id ids on-success on-error]}]
+  [{:keys [team-id ids on-error]}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
-  (assert (fn? on-success))
   (assert (fn? on-error))
 
   (ptk/reify ::restore-files
@@ -990,15 +989,11 @@
 
             (->> stream
                  (rx/filter sse/end-of-stream?)
-                 (rx/map sse/get-payload)
                  (rx/mapcat (fn [_]
-                              (rx/concat
-                               (rx/of (dcm/clear-progress)
-                                      ;; (ntf/success (tr "dashboard.restore-success-notification"))
-                                      (fetch-projects team-id)
-                                      (fetch-deleted-files team-id)
-                                      (fetch-projects team-id))
-                               (on-success))))
+                              (rx/of (dcm/clear-progress)
+                                     (fetch-projects team-id)
+                                     (fetch-deleted-files team-id)
+                                     (ntf/info (tr "dashboard.restore-finished-notification")))))
                  (rx/catch (fn [error]
                              (rx/concat
                               (rx/of (dcm/clear-progress))
@@ -1017,13 +1012,6 @@
       (let [deleted-files
             (get state :deleted-files)
 
-            on-success
-            (fn []
-              (if (= 1 (count ids))
-                (let [fname (get-in deleted-files [(first ids) :name])]
-                  (rx/of (ntf/success (tr "dashboard.restore-success-notification" fname))))
-                (rx/of (ntf/success (tr "dashboard.restore-files-success-notification" (count ids))))))
-
             on-error
             (fn [_cause]
               (if (= 1 (count ids))
@@ -1039,7 +1027,6 @@
                (restore-files
                 {:team-id team-id
                  :ids ids
-                 :on-success on-success
                  :on-error on-error}))))))
 
 (defn restore-project-immediately
@@ -1057,11 +1044,9 @@
                        #{}
                        (get state :deleted-files))
 
-            on-success
-            #(st/emit! (ntf/success (tr "dashboard.restore-success-notification" name)))
-
             on-error
-            #(st/emit! (ntf/error (tr "dashboard.errors.error-on-restoring-project" name)))]
+            (fn [_cause]
+              (rx/of (ntf/error (tr "dashboard.errors.error-on-restoring-project" name))))]
 
         (rx/of (ev/event
                 {::ev/name "restore-files"
@@ -1072,5 +1057,4 @@
                (restore-files
                 {:team-id team-id
                  :ids ids
-                 :on-success on-success
                  :on-error on-error}))))))
