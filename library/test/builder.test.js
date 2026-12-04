@@ -19,6 +19,19 @@ const strokeImage = {
   width: 10, height: 10, mtype: "image/png",
 };
 
+test("addRect rejects invalid shape attributes without changing state", () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page"});
+  const before = context.getInternalState();
+
+  assert.throws(() => context.addRect({
+    x: 0, y: 0, width: 10, height: 10, hidden: "invalid",
+  }), (error) => error.code === "data-validation" &&
+    error.cause != null && error.explain.hidden != null);
+  assert.deepEqual(context.getInternalState(), before);
+});
+
 for (const [name, stroke] of [
   ["without a color source", {strokeWidth: 1}],
   ["with multiple color sources", {strokeColor: "#000000", strokeColorGradient: strokeGradient}],
@@ -58,7 +71,7 @@ test("addPath rejects an unknown stroke attribute", () => {
     ],
     strokes: [{strokeColor: "#000000", strokeCapRound: true}],
   }), (error) => error.code === "data-validation" &&
-    error.cause != null && error.explain.strokeCapRound != null);
+    error.cause != null && error.explain.strokes?.[0]?.strokeCapRound != null);
 });
 
 for (const method of ["addBoard", "addGroup", "addRect", "addCircle", "addText"]) {
@@ -72,7 +85,7 @@ for (const method of ["addBoard", "addGroup", "addRect", "addCircle", "addText"]
       x: 0, y: 0, width: 10, height: 10,
       strokes: [{strokeColor: "#000000", strokeCapRound: true}],
     }), (error) => error.code === "data-validation" &&
-      error.cause != null && error.explain.strokeCapRound != null);
+      error.cause != null && error.explain.strokes?.[0]?.strokeCapRound != null);
     assert.deepEqual(context.getInternalState(), before);
   });
 }
