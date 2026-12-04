@@ -210,8 +210,13 @@
      LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id)
     INNER JOIN project AS p ON (p.id = f.project_id)")
 
-(def sql:get-file
+(def ^:private sql:get-file-without-migrations
   (str sql:files-with-data " WHERE f.id = ?"))
+
+(def sql:get-file
+  ;; Read the payload and the migration IDs in the same statement snapshot.
+  (str "SELECT f.*, " (format fmigr/sql:applied-migrations-column "f.id")
+       " FROM (" sql:get-file-without-migrations ") AS f"))
 
 (def sql:get-file-without-data
   "SELECT f.id,
@@ -278,10 +283,10 @@
 (defn- fetch-row
   "Read the file row. With `load-data?` the file data columns come along, but
   they are not resolved nor decoded (see `attach-file-data`). With
-  `load-migrations?` the applied migrations are resolved, which is what
-  `need-migration?` expects. A skip-locked read answers nil instead of raising
-  when the row is gone. A locked data read takes the lock before reading the
-  payload."
+  `load-migrations?` the applied migrations come from the same statement
+  as the payload. A row-only read resolves them separately, after taking
+  any requested lock. A skip-locked read answers nil instead of raising
+  when the row is gone."
   [{:keys [::db/conn] :as cfg} id
    {:keys [include-deleted?
            skip-locked?
@@ -304,14 +309,16 @@
                ;; Start the payload statement only once the file is locked.
                (when (or (nil? lock)
                          (db/get-with-sql conn [(str sql:get-minimal-file lock) id] opts))
-                 (db/get-with-sql conn [sql:get-file id] opts))
+                 (let [sql (if load-migrations? sql:get-file sql:get-file-without-migrations)]
+                   (db/get-with-sql conn [sql id] opts)))
                (db/get-with-sql conn [(str sql:get-file-without-data lock) id] opts))
         file (some-> file
                      (d/update-when :features db/decode-pgarray #{})
                      (d/update-when :metadata fdata/decode-metadata))
-        file (if (and file load-migrations?)
-               (fmigr/resolve-applied-migrations cfg file)
-               file)]
+        file (cond
+               (or (nil? file) (not load-migrations?)) file
+               load-data? (fmigr/decode-applied-migrations file)
+               :else (fmigr/resolve-applied-migrations cfg file))]
 
     (or file
         (when-not (or skip-locked? (not throw-if-not-exists?))

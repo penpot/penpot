@@ -356,11 +356,13 @@
 
       (force-migration! file-id)
 
-      (with-redefs [fmigr/resolve-applied-migrations
-                    (let [orig fmigr/resolve-applied-migrations]
-                      (fn [cfg file]
-                        (let [result (orig cfg file)]
-                          (when (compare-and-set! fired? false true)
+      (with-redefs [db/get-with-sql
+                    (let [orig db/get-with-sql]
+                      (fn [conn [sql id :as query] & opts]
+                        (let [result (apply orig conn query opts)]
+                          (when (and (= sql bfc/sql:get-file)
+                                     (= id file-id)
+                                     (compare-and-set! fired? false true))
                             ;; The save commits once the read has already
                             ;; seen the pending migration. It applies the
                             ;; migration on its own and records it.
@@ -444,9 +446,8 @@
                                    :name migration-name}))))))))
 
 (t/deftest migration-read-loads-the-file-data-once
-  ;; The probe decides with a row read without data, so the migration path
-  ;; keeps a single decoded copy of the file in the heap (a large file can be
-  ;; hundreds of MB and a second copy can exhaust it).
+  ;; The probe decides before resolving or decoding its payload, so the
+  ;; migration path keeps a single decoded copy of the file in the heap.
   (let [{:keys [file-id]} (create-file!)
         reads (atom 0)]
 
@@ -543,11 +544,9 @@
     (t/is (= [bfc/sql:get-file] sqls))
     (t/is (some? (get-in file [:data :pages-index page-id])))))
 
-(t/deftest read-resolves-the-applied-migrations-once
-  ;; The common read resolves the applied migrations once. The migration path
-  ;; resolves them again on the locked re-read (it must decide on the fresh
-  ;; row) and once more after persisting (to return the applied set); no path
-  ;; resolves them twice without a reason.
+(t/deftest only-a-persisted-migration-reads-the-applied-ids-separately
+  ;; The payload SELECT includes the IDs on both the initial and locked
+  ;; reads. A separate query is needed only to return the set after writing.
   (let [{:keys [file-id]} (create-file!)
         calls (atom 0)
         read! (fn []
@@ -561,11 +560,36 @@
                               (fn [cfg] (bfc/get-file cfg file-id)))))]
 
     (read!)
-    (t/is (= 1 @calls))
+    (t/is (zero? @calls))
 
     (force-migration! file-id)
     (read!)
-    (t/is (= 3 @calls))))
+    (t/is (= 1 @calls))))
+
+(t/deftest payload-read-can-omit-migration-ids
+  (let [{:keys [file-id]} (create-file!)
+        [file sqls] (th/read-recording-sql
+                     #(bfc/get-file th/*system* file-id
+                                    :migrate? false :load-migrations? false))]
+    (t/is (some? (:data file)))
+    (t/is (not (contains? file :migrations)))
+    (t/is (= [(str bfc/sql:files-with-data " WHERE f.id = ?")] sqls))))
+
+(t/deftest payload-read-preserves-the-applied-migration-order
+  (let [{:keys [file-id]} (create-file!)]
+    (th/db-delete! :file-migration {:file-id file-id})
+    (th/db-insert! :file-migration {:file-id file-id :name "z" :created-at (ct/in-past "2h")})
+    (th/db-insert! :file-migration {:file-id file-id :name "a" :created-at (ct/in-past "1h")})
+    (let [file (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (set? (:migrations file)))
+      (t/is (= ["z" "a"] (vec (:migrations file)))))))
+
+(t/deftest payload-read-with-no-applied-migrations-returns-nil-migrations
+  (let [{:keys [file-id]} (create-file!)]
+    (th/db-delete! :file-migration {:file-id file-id})
+    (let [file (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (contains? file :migrations))
+      (t/is (nil? (:migrations file))))))
 
 (t/deftest migration-read-rereads-the-row-under-lock
   ;; The first read decides; only when a migration is pending the row is read
@@ -650,6 +674,43 @@
       (t/is (= [(str bfc/sql:get-minimal-file " FOR UPDATE of f")
                 bfc/sql:get-file]
                sqls)))))
+
+(t/deftest an-unlocked-read-pairs-the-payload-with-its-applied-migrations
+  (let [{:keys [file-id page-id] :as file} (create-file!)
+        {:keys [shape-id]} (prepare-legacy-page file)
+        path      [:data :pages-index page-id :objects shape-id :applied-tokens]
+        get-row   db/get-with-sql
+        fetched   (promise)
+        committed (promise)
+        old-id    (get-fragment-id file-id page-id)]
+    (force-migration! file-id)
+    (let [before (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
+      (t/is (= {:stroke-width "stroke.sizing"} (get-in before path)))
+      (t/is (not (contains? (:migrations before) migration-name)))
+      (with-redefs [db/get-with-sql
+                    (fn [conn [sql id :as query] & opts]
+                      (let [row (apply get-row conn query opts)]
+                        (when (and (= sql bfc/sql:get-file)
+                                   (= id file-id)
+                                   (db/read-only? conn))
+                          (deliver fetched true)
+                          (when-not (deref committed 10000 nil)
+                            (throw (ex-info "test did not commit the migration" {}))))
+                        row))]
+        (let [reader (future (bfc/get-file (assoc th/*system* ::db/read-only true)
+                                           file-id :migrate? false :realize? true))
+              writer (try
+                       (t/is (true? (deref fetched 10000 nil)))
+                       (bfc/get-file th/*system* file-id :realize? true)
+                       (finally (deliver committed true)))
+              result (deref reader 10000 ::timeout)]
+          (t/is (= "stroke.sizing" (get-in writer (conj path :stroke-width-top))))
+          (t/is (contains? (:migrations writer) migration-name))
+          (t/is (not= old-id (get-fragment-id file-id page-id)))
+          (t/is (= (:version before) (:version writer)))
+          (t/is (= (:revn before) (:revn writer)))
+          (t/is (= (get-in before path) (get-in result path)))
+          (t/is (= (:migrations before) (:migrations result))))))))
 
 (t/deftest locked-payload-read-requires-an-active-transaction
   (let [{:keys [file-id]} (create-file!)]

@@ -149,6 +149,10 @@ using postgresql:
 pg_dump -h postgres -s  > schema.sql
 ```
 
+### File data migrations
+
+`app.binfile.common/get-file` reads the stored payload and its applied migration IDs in the same PostgreSQL statement. This keeps the payload paired with the migration set that describes it, even when another reader commits a migration without changing the numeric version. If the read can persist a pending migration, it first locks the file row, then reads the payload and IDs again before deciding whether to write. Read-only requests can apply migrations in memory but do not persist them.
+
 ## Linter ##
 
 There are no watch process for the linter; you will need to execute it
