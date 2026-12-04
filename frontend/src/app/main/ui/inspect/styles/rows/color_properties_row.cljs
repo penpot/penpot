@@ -29,23 +29,25 @@
    [:color :any] ;; color object with :color, :gradient or :image
    [:format {:optional true} :string] ;; color format, e.g., "hex", "rgba", etc.
    [:token {:optional true} :any] ;; resolved token object
+   [:gradient-size {:optional true} :any] ;; {:width :height} of the shape the gradient fills
    [:copiable {:optional true} :boolean]])
 
 (defn clipboard-value
   "What copying a color row puts on the clipboard: the name of its token or
-  of its color style when it has one, its CSS declaration otherwise."
-  [{:keys [color token color-name css-term format image-url]}]
+  of its color style when it has one, its CSS declaration otherwise. A
+  gradient is relative to `gradient-size`, the size of the shape it fills."
+  [{:keys [color token color-name css-term format image-url gradient-size]}]
   (cond
     (some? token)      (:name token)
     (some? color-name) color-name
     (:color color)     (dm/str css-term ": " (uc/color->format->background color (keyword format)) ";")
-    (:gradient color)  (dm/str css-term ": " (uc/color->background color) ";")
+    (:gradient color)  (dm/str css-term ": " (uc/color->background (assoc color :size gradient-size)) ";")
     (:image color)     (dm/str css-term ": url(" image-url ") no-repeat center center / cover;")
     :else              "none"))
 
 (mf/defc color-properties-row*
   {::mf/schema schema:color-properties-row}
-  [{:keys [class term color format token]}]
+  [{:keys [class term color format token gradient-size]}]
   (let [copied* (mf/use-state false)
         copied (deref copied*)
         color-value (:color color)
@@ -89,13 +91,14 @@
         color-name (isc/use-color-name color)
 
         copiable-value (mf/use-memo
-                        (mf/deps color token color-name css-term format color-image-url)
+                        (mf/deps color token color-name css-term format color-image-url gradient-size)
                         #(clipboard-value {:color color
                                            :token token
                                            :color-name color-name
                                            :css-term css-term
                                            :format format
-                                           :image-url color-image-url}))
+                                           :image-url color-image-url
+                                           :gradient-size gradient-size}))
         copy-attr
         (mf/use-fn
          (mf/deps copied copiable-value)
