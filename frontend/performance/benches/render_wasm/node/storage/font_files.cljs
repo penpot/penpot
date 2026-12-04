@@ -14,6 +14,7 @@
    [clojure.string :as str]))
 
 (defn- get-entry-names
+  "Returns the set of filenames in directory."
   [directory]
   (try
     (set (array-seq (fs/readdirSync directory)))
@@ -23,6 +24,7 @@
         (throw cause)))))
 
 (defn- get-source
+  "Find `file` in `directories`, in order"
   [directories entries file]
   (when-not (fixtures/filename? file)
     (throw (ex-info "invalid font fixture filename" {:type ::invalid-filename :path file})))

@@ -88,18 +88,134 @@
                                                :env {"RENDER_BENCH_MODULE_URL" module-url}})))]
     (check-profile-marks (identity/check (:id build) (transit/decode-str (:stdout result))))))
 
+(defn- ^:async save-git-provenance
+  [build root bounds]
+  (let [git (await (git-provenance root bounds))]
+    (artifacts/write-manifest build (assoc-in (:manifest build) [:provenance :git] git))))
+
+(defn- run-compiler
+  [bounds command]
+  (process/run (merge bounds command
+                      {:capture-output? false
+                       :on-line (fn [line _] (log/debug line))})))
+
+(defn- renderer-command
+  [root {:keys [id renderer-dir]} {:keys [default-features? features]} facts-path]
+  (let [cwd  (path/resolve root ".." "render-wasm")
+        args (cond-> ["frontend"]
+               (not default-features?) (conj "--no-default-features")
+               (seq features) (into ["--features" (str/join "," features)]))]
+    {:command (path/join cwd "build")
+     :args args
+     :cwd cwd
+     :env {"PENPOT_WASM_PREPARED" "1"
+           "NODE_ENV" "production"
+           "BUILD_MODE" "release"
+           "VERSION_TAG" id
+           "FRONTEND_DEST" renderer-dir
+           "FRONTEND_SHARED_DEST" (path/join root "src" "app" "render_wasm" "api" "shared.js")
+           "RENDER_WASM_SHARED_ARTIFACT" (path/join renderer-dir "shared.js")
+           "RENDER_WASM_BUILD_INFO" facts-path}}))
+
+(defn- with-cargo-facts
+  [manifest selection ^js facts]
+  (let [profile  (js->clj (.-profile facts) :keywordize-keys true)
+        resolved (:features (selection/feature-selection
+                             {:features (js->clj (.-features facts))
+                              :default-features? (:default-features? selection)}))]
+    (when-not (and (= "3" (:opt_level profile))
+                   (false? (:debug_assertions profile)))
+      (throw (ex-info "Cargo did not produce an optimized renderer"
+                      {:type ::renderer-profile :profile profile})))
+    (cond-> (-> manifest
+                (update :functional assoc
+                        :features resolved
+                        :default-features? (boolean (some #{"default"} resolved)))
+                (assoc-in [:provenance :cargo-profile] profile))
+      (js/Object.hasOwn facts "environment")
+      (assoc :environment (js->clj (.-environment facts))))))
+
+(defn- ^:async compile-renderer
+  [build root selection bounds]
+  (log/info "Renderer compiling")
+  (let [facts-path (path/join (:renderer-dir build) "cargo-build.json")
+        command    (renderer-command root build selection facts-path)]
+    (await (run-compiler bounds command))
+    (let [facts    (js/JSON.parse (fs/readFileSync facts-path "utf8"))
+          manifest (with-cargo-facts (:manifest build) selection facts)]
+      (artifacts/write-manifest build manifest))))
+
+(defn- ^:async compile-modules
+  [{:keys [id dir browser-dir index-path]} root bounds]
+  (log/info "Modules compiling")
+  (await (run-compiler bounds
+                       {:command "clojure"
+                        :cwd root
+                        :args ["-M:dev:renderer-bench" "release"
+                               "bench-render-wasm-catalog" "bench-render-wasm-browser"]
+                        :env {"RENDER_BENCH_BUILD_ID" id
+                              "RENDER_BENCH_CASES_DIR" dir
+                              "RENDER_BENCH_BROWSER_DIR" browser-dir}}))
+  (fs/copyFileSync (path/join root "performance" "benches" "render_wasm" "browser" "index.html")
+                   index-path))
+
+(defn- ^:async get-case-definitions
+  [build]
+  (log/info "Validating")
+  (check-profile-marks (await (catalog/build-identity build)))
+  (await (catalog/collect build {:master-seed 42})))
+
 (defn- retain-font-assets
-  [build-ref root font-dirs definitions]
+  [build root font-dirs definitions]
   (let [assets (font-files/get-assets root font-dirs definitions)]
-    (when (seq (:fonts assets))
-      (let [provenance (font-files/get-provenance assets)]
-        (font-files/write-assets
-         (:dir @build-ref) assets
-         #(swap! build-ref
-                 (fn [build]
-                   (artifacts/write-manifest
-                    build (update (:manifest build) :provenance merge provenance))))))))
-  @build-ref)
+    (if (seq (:fonts assets))
+      (let [provenance (font-files/get-provenance assets)
+            manifest   (update (:manifest build) :provenance merge provenance)]
+        (font-files/write-assets (:dir build) assets #(artifacts/write-manifest build manifest)))
+      build)))
+
+(defn- ^:async finish-build
+  [build root bounds]
+  (await (validate-browser build root bounds))
+  (artifacts/check-files build)
+  (when (zero? (process/remaining (:deadline bounds)))
+    (throw (ex-info "preparation deadline expired" {:type :process-timeout})))
+  (log/info "  ready")
+  (artifacts/write-manifest build (assoc (:manifest build) :status :ready)))
+
+(defn- fail-preparation
+  [phase {:keys [id manifest manifest-path log-path] :as build} cause]
+  (let [cause-data     (ex-data cause)
+        context        (errors/project-context cause-data)
+        failure        (errors/evidence phase cause)
+        saved          (when (= :building (:status manifest))
+                         (attempt :catch-fatal
+                                  (artifacts/write-manifest
+                                   build (assoc manifest :status :failed :failure failure))))
+        manifest-error (when (failure? saved) (errors/message-of saved))
+        message        "renderer build preparation failed"
+        data           (cond-> (merge context
+                                      {:type ::preparation-failed
+                                       :build-id id
+                                       :phase phase
+                                       :log-path (or (:log-path cause-data) log-path)
+                                       :reason (str/join " -> " (keep :message (:cause failure)))})
+                         manifest-error (assoc :manifest-error manifest-error))]
+    (throw (if manifest-error
+             (errors/fatal-error
+              message data
+              (errors/combine [{:error cause}
+                               {:phase "storage" :operation :write-manifest
+                                :path manifest-path :error saved}]))
+             (ex-info message data cause)))))
+
+(defn- ^:async run-phase
+  "Returns the phase result or reports its failure against the supplied build."
+  [phase build run & args]
+  (try
+    (await (apply run build args))
+    (catch :default cause
+      (fail-preparation phase build cause))))
 
 (defn ^:async prepare
   "Build the renderer and the programs that run benchmarks, and save the files
@@ -107,7 +223,6 @@
 
   Pass an options map with :root set to the frontend directory. If omitted,
   the function locates that directory from the Node program's location.
-  Optional `:font-dirs` supplies additional font directories in search order.
 
   Cargo features choose which optional parts of the renderer to compile. Use
   :selection {:default-features? true :features []} to enable Cargo's defaults.
@@ -122,6 +237,8 @@
   paths after its directory, log and initial metadata file exist. This callback
   runs before compilation. Await the promise from `prepare` before using the
   compiled files.
+
+  Optional `:font-dirs` supplies additional font directories in search order.
 
   The promise resolves to a map with :id, the build's unique identifier;
   :dir, its output directory; :log-path, its compiler log; and :manifest,
@@ -138,97 +255,18 @@
     (throw (ex-info "build timeout must be a positive integer" {:type ::invalid-timeout})))
   (let [root      (or root (artifacts/frontend-root))
         selection (selection/feature-selection (or selection features))
-        deadline  (process/deadline build-timeout-ms)
-        bounds    {:deadline deadline :signal signal}
+        bounds    {:deadline (process/deadline build-timeout-ms) :signal signal}
         initial   (artifacts/create-build root selection {:git {:sha nil :dirty nil}
-                                                          :feature-selection selection})
-        build-ref (atom initial)
-        phase     (atom :storage)]
+                                                          :feature-selection selection})]
     (binding [log/*log-path* (:log-path initial)]
-      (try
-        (when on-created (on-created initial))
-        (reset! phase :provenance)
-        (let [git (await (git-provenance root bounds))]
-          (swap! build-ref #(artifacts/write-manifest % (assoc-in (:manifest %) [:provenance :git] git))))
-        (reset! phase :renderer)
-        (log/info "Renderer compiling")
-        (let [build @build-ref
-              facts-path (path/join (:renderer-dir build) "cargo-build.json")
-              args (cond-> ["frontend"]
-                     (not (:default-features? selection)) (conj "--no-default-features")
-                     (seq (:features selection)) (into ["--features" (str/join "," (:features selection))]))]
-          (await (process/run (merge bounds
-                                     {:command (path/resolve root ".." "render-wasm" "build")
-                                      :args args :cwd (path/resolve root ".." "render-wasm")
-                                      :capture-output? false :on-line (fn [line _] (log/debug line))
-                                      :env {"PENPOT_WASM_PREPARED" "1" "NODE_ENV" "production"
-                                            "BUILD_MODE" "release"
-                                            "VERSION_TAG" (:id build)
-                                            "FRONTEND_DEST" (:renderer-dir build)
-                                            "FRONTEND_SHARED_DEST" (path/join root "src" "app" "render_wasm" "api" "shared.js")
-                                            "RENDER_WASM_SHARED_ARTIFACT" (path/join (:renderer-dir build) "shared.js")
-                                            "RENDER_WASM_BUILD_INFO" facts-path}})))
-          (let [facts    (js/JSON.parse (fs/readFileSync facts-path "utf8"))
-                profile  (js->clj (.-profile facts) :keywordize-keys true)
-                resolved (:features (selection/feature-selection {:features (js->clj (.-features facts))
-                                                                  :default-features? (:default-features? selection)}))]
-            (when-not (and (= "3" (:opt_level profile))
-                           (false? (:debug_assertions profile)))
-              (throw (ex-info "Cargo did not produce an optimized renderer"
-                              {:type ::renderer-profile :profile profile})))
-            (swap! build-ref #(artifacts/write-manifest
-                               % (cond-> (-> (:manifest %)
-                                             (assoc-in [:functional :features] resolved)
-                                             (assoc-in [:functional :default-features?] (boolean (some #{"default"} resolved)))
-                                             (assoc-in [:provenance :cargo-profile] profile))
-                                   (js/Object.hasOwn facts "environment")
-                                   (assoc :environment (js->clj (.-environment facts))))))))
-        (reset! phase :cljs)
-        (log/info "Modules compiling")
-        (let [build @build-ref]
-          (await (process/run (merge bounds
-                                     {:command "clojure" :cwd root
-                                      :args ["-M:dev:renderer-bench" "release"
-                                             "bench-render-wasm-catalog" "bench-render-wasm-browser"]
-                                      :capture-output? false :on-line (fn [line _] (log/debug line))
-                                      :env {"RENDER_BENCH_BUILD_ID" (:id build)
-                                            "RENDER_BENCH_CASES_DIR" (:dir build)
-                                            "RENDER_BENCH_BROWSER_DIR" (:browser-dir build)}})))
-          (fs/copyFileSync (path/join root "performance" "benches" "render_wasm" "browser" "index.html")
-                           (:index-path build))
-          (reset! phase :identity)
-          (log/info "Validating")
-          (check-profile-marks (await (catalog/build-identity build)))
-          (let [definitions (await (catalog/collect build {:master-seed 42}))
-                _           (reset! phase :font-fixtures)
-                build       (retain-font-assets build-ref root font-dirs definitions)]
-            (reset! phase :identity)
-            (await (validate-browser build root bounds))
-            (artifacts/check-files build)
-            (when (zero? (process/remaining deadline))
-              (throw (ex-info "preparation deadline expired" {:type :process-timeout})))
-            (log/info "  ready")
-            (let [ready (artifacts/write-manifest build (assoc (:manifest build) :status :ready))]
-              (reset! build-ref ready)
-              ready)))
-        (catch :default cause
-          (let [build          @build-ref
-                context        (errors/project-context (ex-data cause))
-                failure        (errors/evidence @phase cause)
-                saved          (when (= :building (get-in build [:manifest :status]))
-                                 (attempt :catch-fatal
-                                          (artifacts/write-manifest
-                                           build (assoc (:manifest build) :status :failed :failure failure))))
-                manifest-error (when (failure? saved) (errors/message-of saved))
-                data           (cond-> (merge context
-                                              {:type ::preparation-failed :build-id (:id build)
-                                               :phase @phase :log-path (or (:log-path (ex-data cause)) (:log-path build))
-                                               :reason (str/join " -> " (keep :message (:cause failure)))})
-                                 manifest-error (assoc :manifest-error manifest-error))]
-            (throw (if manifest-error
-                     (errors/fatal-error
-                      "renderer build preparation failed" data
-                      (errors/combine [{:error cause}
-                                       {:phase "storage" :operation :write-manifest
-                                        :path (:manifest-path build) :error saved}]))
-                     (ex-info "renderer build preparation failed" data cause)))))))))
+      (when on-created
+        (try
+          (on-created initial)
+          (catch :default cause
+            (fail-preparation :storage initial cause))))
+      (let [build       (await (run-phase :provenance initial save-git-provenance root bounds))
+            build       (await (run-phase :renderer build compile-renderer root selection bounds))
+            _           (await (run-phase :cljs build compile-modules root bounds))
+            definitions (await (run-phase :identity build get-case-definitions))
+            build       (await (run-phase :font-fixtures build retain-font-assets root font-dirs definitions))]
+        (await (run-phase :identity build finish-build root bounds))))))
