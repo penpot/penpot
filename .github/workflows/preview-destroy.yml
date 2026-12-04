@@ -83,7 +83,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git rm --quiet -r "$target"
-          git commit --quiet -m ":fire: Destroy preview environment ${name}" \
+          git commit --quiet -m "chore(previews): remove ${name}" \
                               -m "Requested by ${ACTOR}"
 
           for attempt in 1 2 3; do
