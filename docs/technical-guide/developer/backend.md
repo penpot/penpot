@@ -157,6 +157,8 @@ pg_dump -h postgres -s  > schema.sql
 
 The file writer assigns each new fragment its identity from the destination file and the fragment's place in the payload. The `file_id` column records the owner, and the row metadata records either `kind: page` with a `page-id` or `kind: components` without one. File and snapshot writes reject references to identified fragments when the pointer metadata or position disagrees with the row. Moving a fragment to object storage preserves this metadata.
 
+The snapshot writer stores inline data or reuses clean pointers to live fragments. It does not write fragment bodies. It rejects a modified pointer even if the database already has that ID, because reading the snapshot would return the stored fragment rather than the edit in memory. To reuse a fragment you just published, read a fresh pointer while still holding the file row lock.
+
 `get-file-fragment` uses the row's identity to check share-link access. A link can read an older, unmarked fragment of a page it still allows, even after a save replaces that page's pointer. The file must be live, and the link cannot read a components fragment. If the row has neither identity key, the fragment must still be referenced by an allowed page in the current file. An older writer may copy identity into a pointer without saving it in the row; the backend does not infer row identity from the pointer or backfill it. Share-link requests receive the same 404 body for missing, marked and out-of-scope fragments. The success response fields, HTTP cache policy and retention stay the same.
 
 ## Linter ##

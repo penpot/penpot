@@ -598,8 +598,8 @@
 
 (defn encode-file-data
   "Validate and encode a file or snapshot root inside its write transaction.
-  Only the main writer persists new fragments. Snapshots reuse existing
-  fragments, so every pointer they publish must already have a live row."
+  Only the main writer persists modified fragments. Writers that reuse
+  fragments require clean pointers to live rows."
   [cfg file-id data & {:keys [write-fragments]}]
   (let [entries  (vec (get-pointer-entries data))
         new?     #(and write-fragments (pmap/modified? %))]
@@ -615,7 +615,13 @@
                     :file-id file-id
                     :fragment-id (pmap/get-id pointer))))
       (when (pmap/modified? pointer)
-        (get-fragment-write-content file-id pointer))
+        (if write-fragments
+          (get-fragment-write-content file-id pointer)
+          (ex/raise :type :internal
+                    :code :modified-fragment-reference
+                    :hint "cannot reuse a fragment with modified content"
+                    :file-id file-id
+                    :fragment-id (pmap/get-id pointer))))
       (when (and (new? pointer)
                  (not= (get-fragment-identity [attr page-id])
                        (select-keys (meta pointer) fragment-identity-keys)))
