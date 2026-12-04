@@ -1296,11 +1296,13 @@
   :skip-component-sync? so it does not start another sync; the resize
   itself never marks :geometry-group (it uses :ignore-touched). Keep
   per-page updated-frames layout and thumbnail clears.
-  An auto-grow text copy takes the main's width and height on each
-  geometry sync, also when its content is overridden: its size is derived,
-  not an override. The re-measure corrects it on the current page, and the
-  page-open check on other pages. Until then the viewer, exports and
-  thumbnails show the main's box."
+  An auto-grow text copy with overridden content keeps its own size on
+  sync on each axis its content sets (width for :auto-width, height for
+  both), using the grow type the copy ends with after the sync: the
+  main's size on that axis is not a change. The copy still
+  follows the main's position and other axis. When the sync changes its
+  content or size, the re-measure updates the size on the current page,
+  and the page-open check on other pages."
   [file-id changes updated-frames undo-group current-page-id objects wasm?]
   (let [remeasure-ids (when (and wasm? (some? current-page-id))
                         (sync-auto-grow-text-ids-on-page changes current-page-id objects))
