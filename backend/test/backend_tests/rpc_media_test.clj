@@ -35,6 +35,29 @@
   "An SVG that smuggles a script element inside a text node."
   "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><text>&lt;/text&gt;&lt;script&gt;alert(1)&lt;/script&gt;</text></svg>")
 
+(t/deftest media-object-from-malformed-url
+  (let [prof (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id prof)
+                                 :project-id (:default-project-id prof)})
+        out  (th/command! {::th/type :create-file-media-object-from-url
+                           ::rpc/profile-id (:id prof)
+                           :file-id (:id file)
+                           :is-local true
+                           :url "https://example.com/invalid path"})]
+    (t/is (th/ex-of-type? (:error out) :validation))
+    (t/is (th/ex-of-code? (:error out) :unable-to-download-image))))
+
+(t/deftest media-object-from-url-blocks-loopback
+  (let [prof (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id prof)
+                                 :project-id (:default-project-id prof)})
+        out  (th/command! {::th/type :create-file-media-object-from-url
+                           ::rpc/profile-id (:id prof)
+                           :file-id (:id file)
+                           :is-local true
+                           :url "http://127.0.0.1/image.png"})]
+    (t/is (th/ex-of-code? (:error out) :ssrf-blocked-target))))
+
 (t/deftest media-object-from-url
   (let [prof   (th/create-profile* 1)
         proj   (th/create-project* 1 {:profile-id (:id prof)
