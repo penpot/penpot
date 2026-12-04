@@ -246,6 +246,14 @@
     (some-> (get-stroke-data (first (:strokes shape)))
             (assoc-in [:color :size] (uc/get-gradient-size shape)))))
 
+(defn- get-border-image
+  "The border of `shape` when its stroke has a gradient: CSS cannot paint a
+  gradient with `border`, so it goes to `border-image`."
+  [shape]
+  (let [border (get-border shape)]
+    (when (some? (get-in border [:color :gradient]))
+      border)))
+
 (defn- get-border-side-width
   [shape-or-stroke index]
   (let [stroke (if (contains? shape-or-stroke :strokes)
@@ -598,6 +606,7 @@
 
     ;; Border & Background
     :border (get-border shape)
+    :border-image (get-border-image shape)
     :border-style (get-border-style shape)
     :border-width (get-border-width shape)
     :border-color (get-border-color shape)
