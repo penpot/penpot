@@ -21,6 +21,7 @@
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.tokens.propagation :as dwtp]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
@@ -28,11 +29,23 @@
    [frontend-tests.tokens.helpers.state :as tohs]
    [frontend-tests.tokens.helpers.tokens :as toht]))
 
+(def ^:private stores (atom []))
+
+(defn- setup-store
+  [file]
+  (let [store (ths/setup-store file)]
+    (swap! stores conj store)
+    store))
+
 (t/use-fixtures :each
   {:before (fn []
              (thp/reset-idmap!)
              (thw/setup-wasm-mocks!))
-   :after  thw/teardown-wasm-mocks!})
+   :after  (fn []
+             ;; Token propagation can queue thumbnail deletions beyond
+             ;; the last event this test waits for.
+             (run! rx/dispose! (first (reset-vals! stores [])))
+             (thw/teardown-wasm-mocks!))})
 
 (defn- setup-base-file
   []
@@ -80,7 +93,7 @@
     done
     (let [;; ==== Setup
           file     (setup-base-file)
-          store    (ths/setup-store file)
+          store    (setup-store file)
 
           ;; ==== Action
           events
@@ -111,7 +124,7 @@
     done
     (let [;; ==== Setup
           file     (setup-file-with-main)
-          store    (ths/setup-store file)
+          store    (setup-store file)
 
           ;; ==== Action
           events
@@ -143,7 +156,7 @@
     done
     (let [;; ==== Setup
           file     (setup-file-with-copy)
-          store    (ths/setup-store file)
+          store    (setup-store file)
 
           ;; ==== Action
           events [(dwta/apply-token {:shape-ids [(cthi/id :frame1)]
@@ -180,7 +193,7 @@
     done
     (let [;; ==== Setup
           file     (setup-file-with-copy)
-          store    (ths/setup-store file)
+          store    (setup-store file)
 
           ;; ==== Action
           events [(dwta/unapply-token {:shape-ids [(cthi/id :frame1)]
@@ -212,7 +225,7 @@
     done
     (let [;; ==== Setup
           file     (setup-file-with-copy)
-          store    (ths/setup-store file)
+          store    (setup-store file)
 
           ;; ==== Action
           events [(dwtl/set-selected-token-set-id (cthi/id :test-token-set))
@@ -251,7 +264,7 @@
     done
     (let [;; ==== Setup
           file     (setup-file-with-copy)
-          store    (ths/setup-store file)
+          store    (setup-store file)
 
           ;; ==== Action
           events [(dwta/apply-token {:shape-ids [(cthi/id :c-frame1)]
@@ -292,7 +305,7 @@
     done
     (let [;; ==== Setup
           file     (setup-file-with-copy)
-          store    (ths/setup-store file)
+          store    (setup-store file)
 
           ;; ==== Action
           events [(dwta/unapply-token {:shape-ids [(cthi/id :c-frame1)]
@@ -375,7 +388,7 @@
                     (ctht/apply-token-to-shape :frame1 "token-dimensions" [:width :height] [:width :height] 100)
                     (cthc/make-component :component1 :frame1)
                     (cthc/instantiate-component :component1 :c-frame1))
-          store (ths/setup-store file)
+          store (setup-store file)
 
           ;; ==== Action
           events [(dwtl/set-selected-token-set-id (cthi/id :test-token-set))
@@ -462,7 +475,7 @@
     done
     (let [;; ==== Setup
           file  (setup-file-with-stale-values)
-          store (ths/setup-store file)
+          store (setup-store file)
 
           ;; ==== Action
           events [(dwtp/propagate-workspace-tokens
@@ -490,7 +503,7 @@
     done
     (let [;; ==== Setup
           file  (setup-file-with-stale-values)
-          store (ths/setup-store file)
+          store (setup-store file)
 
           ;; ==== Action
           events [(dwtp/propagate-workspace-tokens)]]
@@ -530,7 +543,7 @@
     done
     (let [;; ==== Setup
           file  (setup-file-with-stale-components)
-          store (ths/setup-store file)
+          store (setup-store file)
 
           ;; ==== Action
           events [(dwl/instantiate-component (:id file)
@@ -557,7 +570,7 @@
     (let [;; ==== Setup
           file  (-> (setup-file-with-stale-components)
                     (cthc/instantiate-component :component1 :c-frame1))
-          store (ths/setup-store file)
+          store (setup-store file)
 
           ;; ==== Action
           events [(dwl/component-swap (cths/get-shape file :c-frame1)
