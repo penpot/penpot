@@ -3329,22 +3329,21 @@
     (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id})))
     (t/is (= data (get-trash-fixture-content file-id)))))
 
-(t/deftest trash-restore-accepts-legacy-pointers-without-file-id
-  (let [profile  (th/create-profile* 1)
-        file     (th/create-file* 1 {:profile-id (:id profile)
-                                     :project-id (:default-project-id profile)})
-        file-id  (:id file)
-        main     (:data (bfc/get-file th/*system* file-id :migrate? false))
-        ids      (fdata/get-used-pointer-ids main)
-        legacy   (fdata/process-pointers main #(pmap/create (pmap/get-id %) {}))
-        expected (get-trash-fixture-content file-id)]
-    (t/is (seq ids))
-    (doseq [id ids]
-      (th/db-update! :file-data {:metadata nil} {:file-id file-id :id id :type "fragment"}))
-    (th/db-update! :file-data {:data (blob/encode legacy)} {:file-id file-id :id file-id})
-    (delete-trash-fixture profile :delete-file file-id)
-    (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id})))
-    (t/is (= expected (get-trash-fixture-content file-id)))))
+(defn- assert-trash-restore-omits-invalid-pointers
+  [metadata-fn]
+  (let [{:keys [damaged] :as fixture} (prepare-mixed-trash)
+        main    (:data (bfc/get-file th/*system* damaged :migrate? false :include-deleted? true))
+        invalid (fdata/process-pointers main
+                                        #(pmap/->PointerMap (pmap/get-id %) (metadata-fn (meta %))
+                                                            {} false false))]
+    (th/db-update! :file-data {:data (blob/encode invalid)} {:file-id damaged :id damaged})
+    (assert-only-healthy-restored fixture)))
+
+(t/deftest trash-restore-omits-pointers-without-file-id
+  (assert-trash-restore-omits-invalid-pointers #(dissoc % :file-id)))
+
+(t/deftest trash-restore-omits-pointers-without-fragment-kind
+  (assert-trash-restore-omits-invalid-pointers #(dissoc % :kind)))
 
 (t/deftest get-file-stats-empty-file
   (let [profile (th/create-profile* 1 {:is-active true})

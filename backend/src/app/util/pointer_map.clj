@@ -22,13 +22,10 @@
   be regenerated, and is resposability of the hashmap user to properly
   garbage collect the unused/unreferenced objects.
 
-  The pointers created by `app.features.fdata/enable-pointer-map` carry
-  the `:file-id` of the file they belong to in their metadata: fragment
-  rows are keyed by `(file_id, id)`, so a pointer without it cannot be
-  resolved, and the loader takes both from the pointer instead of
-  relying on a per-file binding. Change pointer metadata with
-  `vary-meta`, which merges over the current map and keeps the file id;
-  `with-meta` replaces the whole metadata and drops it.
+  Persisted pointers carry the owner and fragment identity defined by
+  `schema:metadata`. The loader takes both parts of the fragment key
+  `(file_id, id)` from the pointer. `with-meta` replaces the metadata;
+  use `vary-meta` to preserve the required keys.
 
   For properly work it requires some dynamic vars binded to
   appropriate values:
@@ -49,6 +46,7 @@
   (:require
    [app.common.exceptions :as ex]
    [app.common.fressian :as fres]
+   [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.transit :as t]
    [app.common.uuid :as uuid]
@@ -71,8 +69,34 @@
 (def ^:dynamic *metadata* {})
 (def ^:dynamic *write-guard* nil)
 
-;; 2.20 only: pre-2.20 pointers can lack their owning file id.
-(def ^:dynamic *legacy-file-id* nil)
+(def schema:metadata
+  [:multi {:dispatch :kind}
+   [:page [:map
+           [:kind [:= :page]]
+           [:file-id ::sm/uuid]
+           [:page-id ::sm/uuid]
+           [:created-at ::ct/inst]]]
+   [:components [:and
+                 [:map
+                  [:kind [:= :components]]
+                  [:file-id ::sm/uuid]
+                  [:created-at ::ct/inst]]
+                 [:fn #(not (contains? % :page-id))]]]])
+
+(def ^:private valid-metadata? (sm/validator schema:metadata))
+
+(defn validate-metadata
+  [id metadata]
+  (when-not (:file-id metadata)
+    (ex/raise :type :internal
+              :code :pointer-without-file-id
+              :hint "pointer metadata has no :file-id"
+              :id id))
+  (when-not (valid-metadata? metadata)
+    (ex/raise :type :internal
+              :code :invalid-pointer-metadata
+              :hint "pointer metadata does not match the fragment schema"
+              :id id)))
 
 (declare create)
 
@@ -108,11 +132,7 @@
     (when-not *load-fn*
       (throw (UnsupportedOperationException. "load is not supported when *load-fn* is not bind")))
 
-    (when-not (:file-id mdata)
-      (ex/raise :type :internal
-                :code :pointer-without-file-id
-                :hint "pointer metadata has no :file-id"
-                :id id))
+    (validate-metadata id mdata)
 
     (when-let [data (*load-fn* (:file-id mdata) id)]
       (set! odata data))
@@ -160,9 +180,8 @@
     (or mdata {}))
 
   (withMeta [_ mdata']
-    ;; The metadata replaces the previous one, so `with-meta` drops the
-    ;; `:file-id` and the pointer becomes unresolvable; use `vary-meta` to
-    ;; change pointer metadata (it merges over the current map).
+    ;; Replacing the metadata can remove required keys. Loading and
+    ;; publication validate them; `vary-meta` preserves existing keys.
     (let [changed? (not= mdata mdata')
           ;; A fragment row never changes after it is written, so a
           ;; metadata change is a new pointer (fresh id + tracked), like
@@ -260,10 +279,8 @@
      (some-> *tracked* (swap! assoc id pmap))
      pmap))
   ([id mdata]
-   (let [mdata (if (and *legacy-file-id* (not (:file-id mdata)))
-                 (assoc mdata :file-id *legacy-file-id*)
-                 mdata)
-         pmap (PointerMap. id mdata {} false false)]
+   (validate-metadata id mdata)
+   (let [pmap (PointerMap. id mdata {} false false)]
      (some-> *tracked* (swap! assoc id pmap))
      pmap)))
 

@@ -15,7 +15,6 @@
    [app.features.file-changes :as fchanges]
    [app.storage :as sto]
    [app.util.blob :as blob]
-   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -65,7 +64,7 @@
   (let [file-id (create-file 1)
         id      (create-snapshot file-id {:label nil})
         pointer (uuid/next)
-        payload (blob/encode {:components (pmap/create pointer {})})]
+        payload (blob/encode {:components (th/fragment-pointer file-id pointer)})]
     (put-snapshot-data file-id id "db" payload)
     (index-change file-id id)
     (t/is (= [pointer] (get-fragment-ids file-id id)))))
@@ -94,8 +93,8 @@
         component-id (uuid/next)
         page-id      (uuid/next)
         page-pointer (uuid/next)
-        payload      (blob/encode {:components (pmap/create component-id {})
-                                   :pages-index {page-id (pmap/create page-pointer {})}})]
+        payload      (blob/encode {:components (th/fragment-pointer file-id component-id)
+                                   :pages-index {page-id (th/fragment-pointer file-id page-pointer page-id)}})]
     ;; The pointers do not even have fragment rows: indexing reads only
     ;; their ids, not their contents.
     (put-snapshot-data file-id change-id "db" payload :deleted-at expired-at)
@@ -110,7 +109,7 @@
 (t/deftest indexes-legacy-data-and-valid-payloads-without-pointers
   (let [file-id   (create-file 1)
         pointer   (uuid/next)
-        legacy-id (create-snapshot file-id {:data (blob/encode {:components (pmap/create pointer {})})})
+        legacy-id (create-snapshot file-id {:data (blob/encode {:components (th/fragment-pointer file-id pointer)})})
         empty-id  (create-snapshot file-id {})]
     (put-snapshot-data file-id empty-id "db" (blob/encode {}))
 
@@ -126,7 +125,7 @@
         hot-id    (create-snapshot file-id {})
         cold-id   (create-snapshot file-id {})
         pointer   (uuid/next)
-        payload   (blob/encode {:components (pmap/create pointer {})})]
+        payload   (blob/encode {:components (th/fragment-pointer file-id pointer)})]
     (put-snapshot-data file-id hot-id "db" payload)
     (put-snapshot-data file-id cold-id "db" payload)
     (index-change file-id hot-id)
@@ -200,7 +199,7 @@
         expired-at (ct/in-past "1h")
         id         (create-snapshot file-id {:deleted-at expired-at})
         pointer    (uuid/next)
-        payload    (blob/encode {:components (pmap/create pointer {})})
+        payload    (blob/encode {:components (th/fragment-pointer file-id pointer)})
         get-bytes  sto/get-object-bytes]
     (put-snapshot-data file-id id "storage" payload :deleted-at expired-at)
     ;; Interleave at the storage boundary, with actual bytes and a purge on

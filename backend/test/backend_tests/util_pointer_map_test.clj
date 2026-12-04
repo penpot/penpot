@@ -7,12 +7,16 @@
 (ns backend-tests.util-pointer-map-test
   (:require
    [app.common.fressian :as fres]
+   [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [clojure.test :as t]))
+
+(def ^:private components-metadata
+  {:file-id uuid/zero :kind :components :created-at (ct/now)})
 
 (t/deftest basic-operations
   (t/testing "assoc"
@@ -81,7 +85,7 @@
   (t/testing "tracking modifying not modified"
     (binding [pmap/*tracked* (atom {})
               pmap/*load-fn* (constantly {})]
-      (let [obj1 (pmap/create uuid/zero {:file-id uuid/zero})
+      (let [obj1 (pmap/create uuid/zero components-metadata)
             obj2 (assoc obj1 :a 1)]
         (t/is (pmap/modified? obj2))
         (t/is (not (pmap/modified? obj1)))
@@ -101,7 +105,7 @@
   (t/testing "loading"
     (binding [pmap/*tracked* (atom {})
               pmap/*load-fn* (constantly {:a 1})]
-      (let [obj1 (pmap/create uuid/zero {:file-id uuid/zero})]
+      (let [obj1 (pmap/create uuid/zero components-metadata)]
         (t/is (not (pmap/modified? obj1)))
         (t/is (= 1 (count obj1)))
         (t/is (= uuid/zero (pmap/get-id obj1)))
@@ -116,9 +120,9 @@
   (t/testing "with-meta"
     (binding [pmap/*tracked* (atom {})
               pmap/*load-fn* (constantly {})]
-      (let [obj1 (pmap/create uuid/zero {:file-id uuid/zero})
+      (let [obj1 (pmap/create uuid/zero components-metadata)
             obj2 (with-meta obj1 {:foo :bar})
-            obj3 (with-meta obj1 {:file-id uuid/zero})]
+            obj3 (with-meta obj1 components-metadata)]
         ;; A metadata change is a new pointer: fresh id and tracked, so
         ;; the fragment row is never rewritten under the same id.
         (t/is (pmap/modified? obj2))
@@ -133,7 +137,7 @@
 
   (t/testing "vary-meta keeps the file id"
     (binding [pmap/*tracked* (atom {})]
-      (let [obj1 (pmap/create uuid/zero {:file-id uuid/zero})
+      (let [obj1 (pmap/create uuid/zero components-metadata)
             obj2 (vary-meta obj1 assoc :foo :bar)]
         (t/is (= uuid/zero (:file-id (meta obj2))))
         (t/is (= :bar (:foo (meta obj2))))
@@ -154,13 +158,13 @@
                                  (swap! calls conj [file-id id])
                                  {:a 1})
                 pmap/*tracked* (atom {})]
-        (let [obj (pmap/create uuid/zero {:file-id uuid/zero})]
+        (let [obj (pmap/create uuid/zero components-metadata)]
           (t/is (= 1 (count obj)))
           (t/is (= [[uuid/zero uuid/zero]] @calls))))))
 
   (t/testing "a pointer without file id fails before asking the loader"
     (binding [pmap/*load-fn* (constantly {})]
-      (let [obj (pmap/create uuid/zero {})]
+      (let [obj (with-meta (pmap/create uuid/zero components-metadata) {})]
         (try
           (deref obj)
           (t/is false "expected a pointer-without-file-id error")
@@ -182,7 +186,7 @@
         (t/is (identical? completed (get @pmap/*tracked* (pmap/get-id pointer))))))))
 
 (t/deftest completing-metadata-refuses-a-published-pointer
-  (let [pointer (pmap/create (uuid/next) {:file-id (uuid/next)})]
+  (let [pointer (pmap/create (uuid/next) components-metadata)]
     (t/is (thrown? IllegalArgumentException (pmap/with-write-metadata pointer {})))))
 
 (t/deftest serialization-roundtrip
@@ -190,7 +194,7 @@
   ;; the `:file-id` has to survive both encodings for a pointer to be
   ;; resolvable after a read. `:created-at` is stored with millisecond
   ;; precision by the handlers, so only its presence is asserted.
-  (let [obj (binding [pmap/*metadata* {:file-id uuid/zero}
+  (let [obj (binding [pmap/*metadata* components-metadata
                       pmap/*tracked* (atom {})]
               (pmap/wrap {}))]
 
@@ -199,6 +203,7 @@
         (t/is (pmap/pointer-map? obj'))
         (t/is (= (pmap/get-id obj) (pmap/get-id obj')))
         (t/is (= uuid/zero (:file-id (meta obj'))))
+        (t/is (= :components (:kind (meta obj'))))
         (t/is (some? (:created-at (meta obj'))))))
 
     (t/testing "transit keeps the id and the metadata"
@@ -208,29 +213,37 @@
         (t/is (= uuid/zero (:file-id (meta ptr))))
         (t/is (some? (:created-at (meta ptr))))))))
 
-(t/deftest legacy-pointer-file-context-220
+(defn- decode-stored-pointer-error
+  [metadata]
   (let [file-id (uuid/next)
-        pointer-id (uuid/next)
-        encoded (blob/encode {:page (pmap/create pointer-id {})})
-        decoded (fdata/decode-file-data {} {:id file-id :data encoded})
-        pointer (get-in decoded [:data :page])]
-    (t/is (= pointer-id (pmap/get-id pointer)))
-    (t/is (= file-id (:file-id (meta pointer))))
-    (t/is (not (pmap/modified? pointer)))
-    (t/is (not (pmap/loaded? pointer)))
-    (binding [pmap/*load-fn* (fn [owner id] {:owner owner :id id})]
-      (t/is (= {:owner file-id :id pointer-id} @pointer)))))
+        ;; Bypass the pointer constructor to simulate previously stored bytes.
+        encoded (blob/encode {:components (pmap/->PointerMap (uuid/next) metadata {} false false)})]
+    (try
+      (do (fdata/decode-file-data {} {:id file-id :data encoded}) :decoded)
+      (catch clojure.lang.ExceptionInfo cause
+        (:code (ex-data cause))))))
 
-(t/deftest legacy-snapshot-pointer-file-context-220
-  (let [file-id (uuid/next)
-        snapshot-id (uuid/next)
-        encoded (blob/encode {:page (pmap/create (uuid/next) {})})
-        decoded (fdata/decode-file-data {} {:id snapshot-id :file-id file-id :data encoded})]
-    (t/is (= file-id (-> decoded :data :page meta :file-id)))))
+(t/deftest decoding-does-not-infer-a-missing-file-id
+  (t/is (= :pointer-without-file-id
+           (decode-stored-pointer-error {:kind :components :created-at (ct/now)}))))
 
-(t/deftest pointer-explicit-file-id-wins-over-legacy-context-220
-  (let [file-id (uuid/next)
-        owner-id (uuid/next)
-        encoded (blob/encode {:page (pmap/create (uuid/next) {:file-id owner-id})})
-        decoded (fdata/decode-file-data {} {:id file-id :data encoded})]
-    (t/is (= owner-id (-> decoded :data :page meta :file-id)))))
+(t/deftest decoding-rejects-a-non-uuid-owner
+  (t/is (= :invalid-pointer-metadata
+           (decode-stored-pointer-error {:file-id "file" :kind :components :created-at (ct/now)}))))
+
+(t/deftest decoding-rejects-a-missing-fragment-kind
+  (t/is (= :invalid-pointer-metadata
+           (decode-stored-pointer-error {:file-id (uuid/next) :created-at (ct/now)}))))
+
+(t/deftest decoding-rejects-a-page-without-a-page-uuid
+  (t/is (= :invalid-pointer-metadata
+           (decode-stored-pointer-error {:file-id (uuid/next) :kind :page :created-at (ct/now)}))))
+
+(t/deftest decoding-rejects-a-page-id-on-components
+  (t/is (= :invalid-pointer-metadata
+           (decode-stored-pointer-error {:file-id (uuid/next) :kind :components
+                                         :created-at (ct/now) :page-id (uuid/next)}))))
+
+(t/deftest decoding-rejects-a-missing-creation-time
+  (t/is (= :invalid-pointer-metadata
+           (decode-stored-pointer-error {:file-id (uuid/next) :kind :components}))))

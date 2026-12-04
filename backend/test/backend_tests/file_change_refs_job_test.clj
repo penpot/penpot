@@ -15,7 +15,6 @@
    [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.util.blob :as blob]
-   [app.util.pointer-map :as pmap]
    [app.worker :as wrk]
    [backend-tests.helpers :as th]
    [clojure.test :as t])
@@ -132,7 +131,7 @@
         first-id   (UUID. 0 1)
         failing-id (UUID. 0 2)
         later-id   (UUID. 0 3)
-        payload    (blob/encode {:components (pmap/create (uuid/next) {})})]
+        payload    (blob/encode {:components (th/fragment-pointer file-id (uuid/next))})]
     (doseq [id [first-id failing-id later-id]]
       (th/db-insert! :file-change {:file-id file-id :id id :kind fchanges/snapshot-kind
                                    :label "snapshot"})

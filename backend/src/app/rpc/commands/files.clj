@@ -1621,7 +1621,8 @@
                           true)))
                     (catch clojure.lang.ExceptionInfo cause
                       (when-not (contains? #{:fragment-not-found :invalid-fragment-payload
-                                             :pointer-without-file-id :foreign-snapshot-fragment
+                                             :pointer-without-file-id :invalid-pointer-metadata
+                                             :foreign-snapshot-fragment
                                              :missing-storage-object :filesystem-object-does-not-exists
                                              :truncated-blob}
                                            (:code (ex-data cause)))

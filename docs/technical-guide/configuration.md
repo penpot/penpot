@@ -1056,7 +1056,7 @@ By default, Penpot stores manually saved versions indefinitely; these can be fou
 
 Moving a file to the trash or restoring it does not change when its versions expire. An automatic version can expire while the file is in the trash, and restoring the file does not bring back an expired or deleted version. Permanent file deletion removes any versions that remain, including manually saved versions.
 
-A batch restore from the trash skips a file if its current data or a required part of that data is confirmed missing or truncated. The skipped file stays in the trash, and other recoverable files can still be restored. If storage times out or the operation is interrupted, the whole batch fails without restoring any files.
+A batch restore from the trash skips a file if required data is missing or confirmed truncated, or if a pointer has invalid metadata. The skipped file stays in the trash, and other recoverable files can still be restored. If storage times out or the operation is interrupted, the whole batch fails without restoring any files.
 
 Once the file enters permanent purge, it cannot be restored. The purge also removes its media and thumbnails, even if those rows have no deletion date of their own. This does not change when a file becomes eligible for permanent purge or remove storage objects still referenced by another file. A media or thumbnail upload that finishes after the file was deleted cannot attach its object to the file. Storage cleanup handles the object if no other reference uses it.
 

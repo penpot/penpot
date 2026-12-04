@@ -817,24 +817,19 @@
     (th/db-update! :file-data {:type "snapshot"} fragment)
     (check-rejected-restore fixture)))
 
-(t/deftest restore-resolves-a-legacy-snapshot-pointer-without-file-id
-  (let [{:keys [params snapshot fragment before]} (create-fragmented-restore-fixture)
+(t/deftest restore-rejects-a-snapshot-pointer-without-file-id
+  (let [{:keys [params snapshot fragment] :as fixture} (create-fragmented-restore-fixture)
         page-id  (first (get-in snapshot [:data :pages]))
-        expected (:data (fdata/realize th/*system* snapshot))
-        data     (assoc-in (:data snapshot) [:pages-index page-id] (pmap/create (:id fragment) {}))]
-    ;; The old writer stored no identity in the fragment row either.
-    (th/db-update! :file-data {:metadata nil} fragment)
+        data     (assoc-in (:data snapshot) [:pages-index page-id]
+                           (pmap/->PointerMap (:id fragment) {} {} false false))]
     (th/db-update! :file-data {:data (blob/encode data)}
                    {:file-id (:file-id params) :id (:id params)})
-    (t/is (nil? (:error (th/command! params))))
-    (let [restored (get-live-content (:file-id params))]
-      (t/is (= expected (:data restored)))
-      (t/is (= (inc (:revn before)) (:revn restored))))))
+    (t/is (th/ex-of-code? (check-rejected-restore fixture) :pointer-without-file-id))))
 
 (t/deftest restore-rejects-a-snapshot-pointer-owned-by-another-file
   (let [{:keys [params snapshot fragment] :as fixture} (create-fragmented-restore-fixture)
         page-id (first (get-in snapshot [:data :pages]))
-        pointer (pmap/create (:id fragment) {:file-id (uuid/random)})
+        pointer (th/fragment-pointer (uuid/random) (:id fragment) page-id)
         data    (assoc-in (:data snapshot) [:pages-index page-id] pointer)]
     (th/db-update! :file-data {:data (blob/encode data)}
                    {:file-id (:file-id params) :id (:id params)})

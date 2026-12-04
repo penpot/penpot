@@ -158,14 +158,11 @@
 
 (defn decode-file-data
   [{:keys [::trash-restore]} {:keys [data] :as file}]
-  ;; 2.20 only: supply the owner while decoding pointers written before
-  ;; pointer metadata included :file-id. Snapshot ids are not file ids.
   (cond-> file
     (bytes? data)
-    (assoc :data (binding [pmap/*legacy-file-id* (or (:file-id file) (:id file))]
-                   (if trash-restore
-                     (blob/decode-for-trash-restore data)
-                     (blob/decode data))))))
+    (assoc :data (if trash-restore
+                   (blob/decode-for-trash-restore data)
+                   (blob/decode data)))))
 
 (def ^:private sql:insert-file-data
   "INSERT INTO file_data (file_id, id, created_at, modified_at, deleted_at,
@@ -419,11 +416,9 @@
                 :file-id file-id
                 :fragment-id id))
 
-    ;; 2.20 only: nested legacy pointers belong to this fragment's file.
-    (binding [pmap/*legacy-file-id* file-id]
-      (-> (resolve-file-data cfg fragment)
-          (get :data)
-          (blob/decode)))))
+    (-> (resolve-file-data cfg fragment)
+        (get :data)
+        (blob/decode))))
 
 (defmacro with-pointers
   "Bind the fragment loader around `body`. All pointer derefs must happen
@@ -537,9 +532,8 @@
               ;; An old writer can copy identity into the pointer but not
               ;; into the row. A row without identity stays legacy.
               (when (seq identity)
-                (doseq [[path pointer] (get by-id id)]
-                  (when-not (= identity (get-fragment-identity path)
-                               (select-keys (meta pointer) fragment-identity-keys))
+                (doseq [[_ pointer] (get by-id id)]
+                  (when-not (= identity (select-keys (meta pointer) fragment-identity-keys))
                     (raise-fragment-identity-mismatch file-id pointer)))))))))))
 
 (defn- encode-root
@@ -607,13 +601,13 @@
       (when-not (or (= attr :components)
                     (and (= attr :pages-index) (uuid? page-id)))
         (pmap/reject-write pointer))
-      (let [owner (:file-id (meta pointer))]
-        (when (not= owner file-id)
-          (ex/raise :type :internal
-                    :code (if (nil? owner) :pointer-without-file-id :foreign-file-fragment)
-                    :hint "pointer does not belong to its file"
-                    :file-id file-id
-                    :fragment-id (pmap/get-id pointer))))
+      (pmap/validate-metadata (pmap/get-id pointer) (meta pointer))
+      (when (not= file-id (:file-id (meta pointer)))
+        (ex/raise :type :internal
+                  :code :foreign-file-fragment
+                  :hint "pointer does not belong to its file"
+                  :file-id file-id
+                  :fragment-id (pmap/get-id pointer)))
       (when (pmap/modified? pointer)
         (if write-fragments
           (get-fragment-write-content file-id pointer)
@@ -622,9 +616,8 @@
                     :hint "cannot reuse a fragment with modified content"
                     :file-id file-id
                     :fragment-id (pmap/get-id pointer))))
-      (when (and (new? pointer)
-                 (not= (get-fragment-identity [attr page-id])
-                       (select-keys (meta pointer) fragment-identity-keys)))
+      (when (not= (get-fragment-identity [attr page-id])
+                  (select-keys (meta pointer) fragment-identity-keys))
         (raise-fragment-identity-mismatch file-id pointer)))
     (let [encoded  (encode-root data entries)
           pointers (get-distinct-fragment-pointers file-id entries)]
@@ -683,7 +676,7 @@
             :let [owner (:file-id (meta pointer))]]
       (when (not= file-id owner)
         (ex/raise :type :internal
-                  :code (if (nil? owner) :pointer-without-file-id :foreign-snapshot-fragment)
+                  :code :foreign-snapshot-fragment
                   :hint "snapshot pointer does not belong to its file"
                   :file-id file-id
                   :fragment-id (pmap/get-id pointer))))

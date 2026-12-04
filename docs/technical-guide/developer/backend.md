@@ -155,11 +155,15 @@ pg_dump -h postgres -s  > schema.sql
 
 ### File fragment identity
 
-The file writer assigns each new fragment its identity from the destination file and the fragment's place in the payload. The `file_id` column records the owner, and the row metadata records either `kind: page` with a `page-id` or `kind: components` without one. File and snapshot writes reject references to identified fragments when the pointer metadata or position disagrees with the row. Moving a fragment to object storage preserves this metadata.
+Every persisted pointer must match `app.util.pointer-map/schema:metadata`. It requires a UUID `:file-id`, an instant `:created-at`, and either `:kind :page` with a UUID `:page-id` or `:kind :components` without `:page-id`. The backend does not infer a missing owner or accept incomplete metadata when decoding a pointer.
+
+The file writer assigns each new fragment its identity from the destination file and its position in the payload. The `file_id` column records the owner and the row metadata records the kind and, for pages, the page ID. File and snapshot writes check the pointer against its position and check the row identity when present. Moving a fragment to object storage preserves the row metadata.
 
 The snapshot writer stores inline data or reuses clean pointers to live fragments. It does not write fragment bodies. It rejects a modified pointer even if the database already has that ID, because reading the snapshot would return the stored fragment rather than the edit in memory. To reuse a fragment you just published, read a fresh pointer while still holding the file row lock.
 
 `get-file-fragment` uses the row's identity to check share-link access. A link can read an older, unmarked fragment of a page it still allows, even after a save replaces that page's pointer. The file must be live, and the link cannot read a components fragment. If the row has neither identity key, the fragment must still be referenced by an allowed page in the current file. An older writer may copy identity into a pointer without saving it in the row; the backend does not infer row identity from the pointer or backfill it. Share-link requests receive the same 404 body for missing, marked and out-of-scope fragments. The success response fields, HTTP cache policy and retention stay the same.
+
+Before upgrading, use a version that can still read old pointers to materialize any retained payloads that use them. `app.srepl.pointer-map-maintenance/retire-pointer-maps` remains available as a rollback tool: it replaces valid pointers with their inline contents in the main data and snapshots of selected active files, and clears the pointer-map features. It skips files in trash, so a completed run does not establish that their payloads are safe to upgrade. It cannot repair unsupported pointers on this version.
 
 ## Linter ##
 
@@ -175,4 +179,3 @@ You can run **clj-kondo** as-is (is included in the devenv image):
 cd penpot/backend;
 clj-kondo --lint src
 ```
-

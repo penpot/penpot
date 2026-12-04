@@ -112,17 +112,19 @@
       (t/is (contains? (:features file) "fdata/pointer-map"))
       (t/is (seq (fdata/get-used-pointer-ids (:data file)))))))
 
-(t/deftest materializes-legacy-pointers-without-file-id
+(t/deftest retirement-does-not-infer-missing-pointer-metadata
   (let [id       (create-pointer-file)
-        file     (get-file id)
-        expected (:data (fdata/realize-pointers th/*system* file))
-        data     (fdata/process-pointers (:data file) #(pmap/create (pmap/get-id %) {}))]
+        data     (fdata/process-pointers (:data (get-file id))
+                                         #(pmap/->PointerMap (pmap/get-id %) {} {} false false))
+        encoded  (blob/encode data)
+        where    {:file-id id :id id :type "main"}]
     ;; Simulate a stored legacy payload without going through the current writer.
-    (th/db-update! :file-data {:data (blob/encode data)} {:file-id id :id id :type "main"})
-    (t/is (= :materialized (materialize-file id)))
-    (let [data (:data (get-file id))]
-      (t/is (empty? (fdata/get-used-pointer-ids data)))
-      (t/is (= expected data)))))
+    (th/db-update! :file-data {:data encoded} where)
+    (let [failure (try (materialize-file id) (catch clojure.lang.ExceptionInfo cause cause))]
+      (t/is (th/ex-of-code? failure :pointer-without-file-id)))
+    (t/is (= (seq encoded) (seq (:data (th/db-get :file-data where)))))
+    (t/is (contains? (:features (bfc/get-file th/*system* id :migrate? false :decode? false))
+                     "fdata/pointer-map"))))
 
 (t/deftest skips-deleted-file-without-restoring-it
   (let [id      (create-pointer-file)

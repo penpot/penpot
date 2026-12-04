@@ -20,7 +20,6 @@
    [app.tasks.file-fragments-gc :as gc]
    [app.tasks.reconcile-file-fragments-gc :as pending]
    [app.util.blob :as blob]
-   [app.util.pointer-map :as pmap]
    [app.worker :as wrk]
    [app.worker.cron :as cron]
    [app.worker.dispatcher :as dispatcher]
@@ -65,7 +64,7 @@
   [cfg file-id fragment-id]
   (db/exec-one! cfg
                 ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ?"
-                 (blob/encode {:components (pmap/create fragment-id {})})
+                 (blob/encode {:components (th/fragment-pointer file-id fragment-id)})
                  file-id file-id]))
 
 (defn- insert-snapshot
@@ -77,7 +76,7 @@
                                 :deleted-at (ct/in-future "24h")})
   (db/insert! cfg :file-data {:file-id id :id snapshot-id
                               :type "snapshot" :backend "db"
-                              :data (blob/encode {:components (pmap/create fragment-id {})})}))
+                              :data (blob/encode {:components (th/fragment-pointer id fragment-id)})}))
 
 (defn- run-gc
   [file-id]

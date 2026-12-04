@@ -9,6 +9,7 @@
   so file-gc must keep fragments referenced by any live snapshot."
   (:require
    [app.binfile.common :as bfc]
+   [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.migrations :as fmg]
@@ -92,38 +93,21 @@
                   where file_id = ? and label is not null and revn = ?"
                 file-id revn]))
 
-(t/deftest legacy-pointers-load-and-save-220
+(t/deftest file-read-rejects-pointers-without-a-stored-owner
   (let [profile (th/create-profile* 1)
         file (th/create-file* 1 {:profile-id (:id profile)
                                  :project-id (:default-project-id profile)
                                  :is-shared false})
         file-id (:id file)
         current (bfc/get-file th/*system* file-id)
-        page-id (first (get-in current [:data :pages]))
         pointer-ids (fdata/get-used-pointer-ids (:data current))
         legacy (fdata/process-pointers (:data current)
-                                       #(pmap/create (pmap/get-id %) {}))
-        snapshot (fsnap/create! th/*system* current {:profile-id (:id profile)})]
-    ;; Legacy payloads and their fragment rows both predate fragment identity.
-    (doseq [id pointer-ids]
-      (th/db-update! :file-data {:metadata nil} {:file-id file-id :id id :type "fragment"}))
+                                       #(pmap/->PointerMap (pmap/get-id %) {} {} false false))]
+    (t/is (seq pointer-ids))
     (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'main'"
                   (blob/encode legacy) file-id file-id])
-    (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'snapshot'"
-                  (blob/encode legacy) file-id (:id snapshot)])
-    (let [loaded (bfc/get-file th/*system* file-id)
-          page (get-in loaded [:data :pages-index page-id])]
-      (t/is (= pointer-ids (fdata/get-used-pointer-ids (:data loaded))))
-      (t/is (= file-id (:file-id (meta page))))
-      (t/is (map? (fdata/with-pointers th/*system* @page))))
-    (let [loaded (fsnap/get-snapshot th/*system* file-id (:id snapshot))
-          page (get-in loaded [:data :pages-index page-id])]
-      (t/is (= file-id (:file-id (meta page))))
-      (t/is (map? (fdata/with-pointers th/*system* @page))))
-    (update-file! :profile-id (:id profile)
-                  :file-id file-id
-                  :changes (add-rect-change page-id (uuid/random)))
-    (t/is (= 1 (:revn (bfc/get-file th/*system* file-id))))))
+    (t/is (th/ex-of-code? (ex/try! (bfc/get-file th/*system* file-id :migrate? false))
+                          :pointer-without-file-id))))
 
 (defn- check-rejected-fragment-write
   [mutate-data code & [snapshot-code]]
@@ -163,13 +147,19 @@
 (t/deftest writers-reject-a-pointer-owned-by-another-file
   (check-rejected-fragment-write
    (fn [file]
-     (assoc-in file [:data :components] (pmap/create (uuid/next) {:file-id (uuid/next)})))
+     (assoc-in file [:data :components] (th/fragment-pointer (uuid/next) (uuid/next))))
    :foreign-file-fragment))
 
 (t/deftest writers-reject-a-pointer-without-an-owner
   (check-rejected-fragment-write
-   #(assoc-in % [:data :components] (pmap/create (uuid/next) {}))
+   #(assoc-in % [:data :components] (with-meta (th/fragment-pointer (:id %) (uuid/next)) {}))
    :pointer-without-file-id))
+
+(t/deftest writers-reject-components-pointer-metadata-with-a-page-id
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components]
+              (vary-meta (th/fragment-pointer (:id %) (uuid/next)) assoc :page-id (uuid/next)))
+   :invalid-pointer-metadata))
 
 (t/deftest writers-reject-a-published-page-pointer-in-components
   (check-rejected-fragment-write
@@ -211,12 +201,12 @@
 
 (t/deftest writers-reject-a-new-clean-pointer-with-no-fragment-row
   (check-rejected-fragment-write
-   #(assoc-in % [:data :components] (pmap/create (uuid/next) {:file-id (:id %)}))
+   #(assoc-in % [:data :components] (th/fragment-pointer (:id %) (uuid/next)))
    :fragment-not-found))
 
 (t/deftest writers-reject-a-clean-pointer-to-a-non-fragment-row
   (check-rejected-fragment-write
-   #(assoc-in % [:data :components] (pmap/create (:id %) {:file-id (:id %)}))
+   #(assoc-in % [:data :components] (th/fragment-pointer (:id %) (:id %)))
    :fragment-not-found))
 
 (t/deftest writers-reject-a-clean-pointer-to-a-marked-fragment
@@ -233,7 +223,7 @@
                                   (fn [cfg]
                                     (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
                                       (write cfg (assoc-in file [:data :components]
-                                                           (pmap/create fragment {:file-id file-id}))))))
+                                                           (th/fragment-pointer file-id fragment))))))
                       (catch clojure.lang.ExceptionInfo cause cause)))]
       (t/is (th/ex-of-code? (attempt bfc/update-file!) :fragment-not-found))
       (t/is (th/ex-of-code?
@@ -245,7 +235,7 @@
 (t/deftest writers-reject-a-new-fragment-without-content
   (check-rejected-fragment-write
    (fn [file]
-     (binding [pmap/*metadata* {:file-id (:id file)}]
+     (binding [pmap/*metadata* {:file-id (:id file) :kind :components}]
        (assoc-in file [:data :components] (pmap/wrap nil))))
    :invalid-fragment-payload
    :modified-fragment-reference))
@@ -254,7 +244,7 @@
   (check-rejected-fragment-write
    (fn [file]
      (let [page-id (first (get-in file [:data :pages]))]
-       (binding [pmap/*metadata* {:file-id (:id file)}]
+       (binding [pmap/*metadata* {:file-id (:id file) :kind :page :page-id page-id}]
          (assoc-in file [:data :pages-index page-id] (pmap/wrap nil)))))
    :invalid-fragment-payload
    :modified-fragment-reference))
@@ -350,7 +340,7 @@
                 (fn [cfg]
                   (fdata/with-tracked-pointers cfg
                     (let [file    (bfc/get-file cfg file-id :lock-for-update? true)
-                          pointer (pmap/create old-id {:file-id file-id})
+                          pointer (get-in file path)
                           edited  (with-redefs [uuid/next (constantly edit-id)]
                                     (assoc pointer :name "Renamed"))]
                       (bfc/update-file! cfg (assoc-in file path edited))))))
@@ -363,21 +353,19 @@
                    :metadata db/decode-json-pgobject)))
       (t/is (nil? (:metadata (th/db-get :file-data {:file-id file-id :id old-id})))))))
 
-(t/deftest writers-do-not-treat-pointer-metadata-as-legacy-row-identity
+(t/deftest writers-reuse-a-valid-pointer-without-backfilling-row-identity
   (let [profile (th/create-profile* 1)
         file-id (:id (th/create-file* 1 {:profile-id (:id profile)
                                          :project-id (:default-project-id profile)}))
         data    (:data (bfc/get-file th/*system* file-id))
         page-id (first (:pages data))
         id      (pmap/get-id (get-in data [:pages-index page-id]))
-        where   {:file-id file-id :id id}
-        pointer (pmap/create id {:file-id file-id :kind :page :page-id (uuid/next)})]
-    ;; An older writer can copy stale pointer metadata and leave the row untagged.
+        where   {:file-id file-id :id id}]
+    ;; Row identity and pointer metadata are independent.
     (th/db-update! :file-data {:metadata nil} where)
     (db/tx-run! th/*system*
                 (fn [cfg]
-                  (let [file (-> (bfc/get-file cfg file-id :lock-for-update? true)
-                                 (assoc-in [:data :pages-index page-id] pointer))]
+                  (let [file (bfc/get-file cfg file-id :lock-for-update? true)]
                     (bfc/update-file! cfg file)
                     (fsnap/create! cfg file {:profile-id (:id profile)}))))
     (t/is (nil? (:metadata (th/db-get :file-data where))))
@@ -572,7 +560,7 @@
   ;; derefed while a loader is bound; `with-pointers` binds it, and the
   ;; loader takes the file from the pointer's own metadata.
   (let [file-id (uuid/next)
-        pointer (pmap/create (uuid/next) {:file-id file-id})]
+        pointer (th/fragment-pointer file-id (uuid/next))]
     (t/is (thrown? UnsupportedOperationException (deref pointer)))
     (fdata/with-pointers th/*system*
       (try
@@ -581,7 +569,7 @@
         (catch clojure.lang.ExceptionInfo cause
           (t/is (= :fragment-not-found (:code (ex-data cause)))))))
     (t/testing "a pointer without :file-id fails before asking the loader"
-      (let [pointer (pmap/create (uuid/next) {})]
+      (let [pointer (with-meta pointer {})]
         (fdata/with-pointers th/*system*
           (try
             (deref pointer)
@@ -976,7 +964,7 @@
   ;; load — and there is nothing to load from.)
   (fdata/with-tracked
     (let [wrapped  (pmap/wrap {:a 1})
-          unloaded (pmap/create (uuid/next) {})]
+          unloaded (th/fragment-pointer (uuid/next) (uuid/next))]
       (t/is (pmap/pointer-map? wrapped))
       (t/is (pmap/pointer-map? unloaded))
       (t/is (contains? @pmap/*tracked* (pmap/get-id wrapped)))
