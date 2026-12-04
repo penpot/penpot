@@ -18,11 +18,27 @@
    [rumext.v2 :as mf])
   (:import goog.events.EventType))
 
+(def ^:private escape-handler-context
+  (mf/create-context nil))
+
+(defn use-escape-handler
+  "Register the current modal's Escape handler. Receives the keyboard event."
+  [handler]
+  (let [handler-ref (mf/use-ctx escape-handler-context)]
+    (mf/with-layout-effect [handler-ref handler]
+      (when handler-ref
+        (mf/set-ref-val! handler-ref handler)
+        (fn []
+          (when (identical? handler (mf/ref-val handler-ref))
+            (mf/set-ref-val! handler-ref nil)))))))
+
 (defn- on-esc-clicked
-  [event allow-click-outside]
+  [event allow-click-outside handler-ref]
   (when (and (k/esc? event) (not allow-click-outside))
     (dom/stop-propagation event)
-    (st/emit! (modal/hide))))
+    (if-let [handler (mf/ref-val handler-ref)]
+      (handler event)
+      (st/emit! (modal/hide)))))
 
 (defn- on-pop-state
   [event]
@@ -49,6 +65,7 @@
   {::mf/wrap [mf/memo]}
   [{:keys [data]}]
   (let [wrapper-ref    (mf/use-ref nil)
+        handler-ref    (mf/use-ref nil)
         components     (mf/deref modal/components)
 
         allow-click-outside (:allow-click-outside data)
@@ -59,7 +76,7 @@
 
         handle-keydown
         (fn [event]
-          (on-esc-clicked event allow-click-outside))]
+          (on-esc-clicked event allow-click-outside handler-ref))]
 
     (mf/with-effect [allow-click-outside]
       (let [keys [(events/listen js/window   EventType.POPSTATE    on-pop-state)
@@ -73,9 +90,10 @@
           (run! events/unlistenByKey keys))))
 
     (when-let [component (get components (:type data))]
-      [:div {:ref wrapper-ref
-             :class (stl/css :modal-wrapper)}
-       (mf/element component (:props data))])))
+      [:> (mf/provider escape-handler-context) {:value handler-ref}
+       [:div {:ref wrapper-ref
+              :class (stl/css :modal-wrapper)}
+        (mf/element component (:props data))]])))
 
 (def ^:private ref:modal
   (l/derived ::modal/modal st/state))
