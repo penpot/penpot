@@ -146,7 +146,20 @@ fi
 
 export RENDER_WASM_BUILD_INFO="${RENDER_WASM_BUILD_INFO:-$CARGO_TARGET_DIR/build-info.json}";
 
-export FRONTEND_DEST="${FRONTEND_DEST:-../frontend/resources/public/js}";
+if [ "$RENDER_TARGET" = "frontend" ] && [ "${PENPOT_VERSIONED_ASSETS:-false}" = "true" ]; then
+    if [[ ! "$VERSION_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || [[ "$VERSION_TAG" = "worker" ]]; then
+        echo "ERROR: invalid VERSION_TAG for versioned assets" >&2
+        exit 1
+    fi
+    _EXPECTED_FRONTEND_DEST="../frontend/resources/public/js/$VERSION_TAG"
+    if [ -n "${FRONTEND_DEST:-}" ] && [ "$FRONTEND_DEST" != "$_EXPECTED_FRONTEND_DEST" ]; then
+        echo "ERROR: FRONTEND_DEST does not match VERSION_TAG" >&2
+        exit 1
+    fi
+    export FRONTEND_DEST="$_EXPECTED_FRONTEND_DEST";
+else
+    export FRONTEND_DEST="${FRONTEND_DEST:-../frontend/resources/public/js}";
+fi
 export EXPORT_DEST="${EXPORT_DEST:-../exporter/resources/wasm}";
 
 export FRONTEND_SHARED_DEST="${FRONTEND_SHARED_DEST:-../frontend/src/app/render_wasm/api/shared.js}";
@@ -193,9 +206,11 @@ function copy_artifacts {
         cp -- "$SRC/render_wasm.wasm.map" "$DEST/$BUILD_NAME.wasm.map";
     fi
 
-    # Rewrite the generated JavaScript so it loads the renamed Wasm file with
-    # a version query, such as render-wasm.wasm?version=develop.
+    # Rename the generated Wasm reference; only non-versioned targets need a query.
     local WASM_URL="$BUILD_NAME.wasm?version=$VERSION_TAG";
+    if [ "$RENDER_TARGET" = "frontend" ] && [ "${PENPOT_VERSIONED_ASSETS:-false}" = "true" ]; then
+        WASM_URL="$BUILD_NAME.wasm";
+    fi
     WASM_URL=${WASM_URL//\\/\\\\};
     WASM_URL=${WASM_URL//&/\\&};
     WASM_URL=${WASM_URL//|/\\|};

@@ -17,6 +17,11 @@ import ppt from "pretty-time";
 import wpool from "workerpool";
 
 import { buildFontsPreviewSprite } from "./build-fonts-preview.js";
+import {
+  assetManifest,
+  assetPaths,
+  versionPlaygroundHtml,
+} from "./asset-paths.js";
 
 function getCoreCount() {
   return os.cpus().length;
@@ -35,6 +40,8 @@ export const BUILD_DATE = process.env.BUILD_DATE || new Date().toString();
 export const BUILD_TS = process.env.BUILD_TS || Date.now();
 export const VERSION = process.env.VERSION || "develop";
 export const VERSION_TAG = process.env.VERSION_TAG || VERSION;
+const VERSIONED_ASSETS = process.env.PENPOT_VERSIONED_ASSETS === "true";
+const ASSET_PATHS = assetPaths(VERSION_TAG, VERSIONED_ASSETS);
 
 async function findFiles(basePath, predicate, options = {}) {
   predicate =
@@ -207,7 +214,9 @@ export async function watch(baseDir, predicate, callback) {
 }
 
 export async function ensureDirectories() {
-  await fs.mkdir("./resources/public/js/worker/", { recursive: true });
+  if (!VERSIONED_ASSETS) {
+    await fs.mkdir("./resources/public/js/worker/", { recursive: true });
+  }
   await fs.mkdir("./resources/public/css/", { recursive: true });
 }
 
@@ -218,39 +227,7 @@ async function readManifestFile(resource) {
 }
 
 async function generateManifest() {
-  const index = {
-    app_main: "./js/main.js",
-    render_main: "./js/render.js",
-    rasterizer_main: "./js/rasterizer.js",
-
-    event_callbacks: "./js/event-callbacks.js?version=" + VERSION_TAG,
-    config: "./js/config.js?version=" + VERSION_TAG,
-    config_render: "./js/config-render.js?version=" + VERSION_TAG,
-    polyfills: "./js/polyfills.js?version=" + VERSION_TAG,
-    libs: "./js/libs.js?version=" + VERSION_TAG,
-    default_translations: "./js/translation.en.js?version=" + VERSION_TAG,
-
-    importmap: JSON.stringify({
-      imports: {
-        "./js/shared.js": "./js/shared.js?version=" + VERSION_TAG,
-        "./js/main.js": "./js/main.js?version=" + VERSION_TAG,
-        "./js/render.js": "./js/render.js?version=" + VERSION_TAG,
-        "./js/render-wasm.js": "./js/render-wasm.js?version=" + VERSION_TAG,
-        "./js/rasterizer.js": "./js/rasterizer.js?version=" + VERSION_TAG,
-        "./js/main-dashboard.js":
-          "./js/main-dashboard.js?version=" + VERSION_TAG,
-        "./js/main-auth.js": "./js/main-auth.js?version=" + VERSION_TAG,
-        "./js/main-viewer.js": "./js/main-viewer.js?version=" + VERSION_TAG,
-        "./js/main-settings.js": "./js/main-settings.js?version=" + VERSION_TAG,
-        "./js/main-workspace.js":
-          "./js/main-workspace.js?version=" + VERSION_TAG,
-        "./js/util-highlight.js":
-          "./js/util-highlight.js?version=" + VERSION_TAG,
-      },
-    }),
-  };
-
-  return index;
+  return assetManifest(VERSION_TAG, VERSIONED_ASSETS);
 }
 
 async function renderTemplate(path, context = {}, partials = {}) {
@@ -292,7 +269,7 @@ const markedOptions = {
 marked.use(markedOptions);
 
 export async function compileTranslations() {
-  const outputDir = "resources/public/js/";
+  const outputDir = ASSET_PATHS.outputJs;
   await fs.mkdir(outputDir, { recursive: true });
 
   const langs = [
@@ -656,14 +633,17 @@ export async function compilePolyfills() {
     result.push(content);
   }
 
-  await fs.mkdir("./resources/public/js", { recursive: true });
-  fs.writeFile("resources/public/js/polyfills.js", result.join("\n"));
+  await fs.mkdir(ASSET_PATHS.outputJs, { recursive: true });
+  await fs.writeFile(
+    ph.join(ASSET_PATHS.outputJs, "polyfills.js"),
+    result.join("\n"),
+  );
 
   // Host event-callback registry must load before config.js (see
   // index.mustache). Keep the public copy in sync with the source file.
   await fs.copyFile(
     "resources/js/event-callbacks.js",
-    "resources/public/js/event-callbacks.js",
+    ph.join(ASSET_PATHS.outputJs, "event-callbacks.js"),
   );
 
   const end = process.hrtime(start);
@@ -693,6 +673,19 @@ export async function copyWasmPlayground() {
     "resources/wasm-playground/",
     "resources/public/wasm-playground/",
   );
+  if (VERSIONED_ASSETS) {
+    const source = "resources/public/wasm-playground";
+    const dest = `resources/public/js/${VERSION_TAG}/wasm-playground`;
+    await fs.mkdir(dest, { recursive: true });
+    await fs.copyFile(`${source}/js/lib.js`, `${dest}/lib.js`);
+    for (const file of await fs.readdir(source)) {
+      if (file.endsWith(".html")) {
+        const path = ph.join(source, file);
+        const html = await fs.readFile(path, "utf8");
+        await fs.writeFile(path, versionPlaygroundHtml(html, VERSION_TAG));
+      }
+    }
+  }
 
   const end = process.hrtime(start);
   log.info("done: copy wasm playground", `(${ppt(end)})`);
