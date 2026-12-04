@@ -16,7 +16,9 @@
        - `added`: pushes a new entry on top of the undo stack
        - `stacked`: appends undo/redo changes to the last undo item under
          `:workspace-undo :items`
-       - `accumulated`: extends the current transaction with new changes
+       - `accumulated`: extends the current transaction with new changes;
+         a change that only sets attributes of the object the previous one
+         set is merged into it
 
    Undo transactions:
     - Are a way to incrementally merge incoming changes into a single
@@ -169,12 +171,97 @@
                        (assoc :selected-after selected-after))))
       (add-undo-entry state entry))))
 
+(defn- set-operations?
+  [operations]
+  (every? #(= :set (:type %)) operations))
+
+(defn- split-set-touched
+  "The leading :set-touched operation of `change` (which `pcb/update-shapes`
+   adds to every undo change) or nil, and the rest of its operations."
+  [change]
+  (let [[head & tail :as operations] (:operations change)]
+    (if (= :set-touched (:type head))
+      [head tail]
+      [nil operations])))
+
+(defn- same-target?
+  [a b]
+  (and (= :mod-obj (:type a) (:type b))
+       (= (:id a) (:id b))
+       (= (:page-id a) (:page-id b))
+       (= (:component-id a) (:component-id b))))
+
+(defn- same-flags?
+  "True when every attribute set by both `older` and `newer` operations is
+   set with the same flags."
+  [older newer]
+  (let [older (d/index-by :attr older)]
+    (every? (fn [{:keys [attr] :as op}]
+              (let [other (get older attr)]
+                (or (nil? other)
+                    (and (= (:ignore-touched op) (:ignore-touched other))
+                         (= (:ignore-geometry op) (:ignore-geometry other))))))
+            newer)))
+
+(defn- merge-redo-change
+  "`older` redo change also setting the attributes of `newer`, with the
+   values of `newer`; nil when they cannot be merged."
+  [older newer]
+  (let [older-ops (:operations older)
+        newer-ops (:operations newer)]
+    (when (and (same-target? older newer)
+               (set-operations? older-ops)
+               (set-operations? newer-ops)
+               (same-flags? older-ops newer-ops))
+      (let [newer-by-attr (d/index-by :attr newer-ops)
+            older-attrs   (into #{} (map :attr) older-ops)]
+        (assoc older :operations
+               (-> []
+                   (into (map #(get newer-by-attr (:attr %) %)) older-ops)
+                   (into (remove #(contains? older-attrs (:attr %))) newer-ops)))))))
+
+(defn- merge-undo-change
+  "`older` undo change also restoring the attributes only `newer` sets, to
+   their values from before both changes; nil when they cannot be merged."
+  [older newer]
+  (let [[older-touched older-ops] (split-set-touched older)
+        [newer-touched newer-ops] (split-set-touched newer)]
+    (when (and (same-target? older newer)
+               (= (some? older-touched) (some? newer-touched))
+               (set-operations? older-ops)
+               (set-operations? newer-ops)
+               (same-flags? older-ops newer-ops))
+      (let [older-attrs (into #{} (map :attr) older-ops)]
+        (update older :operations
+                #(into (vec %) (remove (fn [op] (contains? older-attrs (:attr op)))) newer-ops))))))
+
+(defn- merge-transaction-changes
+  "`tx` with the new change pair merged into its adjacent ones when all only set
+   attributes of one object (so typing keeps one copy of a text); nil otherwise."
+  [tx undo-changes redo-changes]
+  (when (and (= 1 (count undo-changes))
+             (= 1 (count redo-changes)))
+    (let [;; Undo changes run newest first, redo changes oldest first
+          older-undo (first (:undo-changes tx))
+          older-redo (peek (:redo-changes tx))
+          undo       (some-> older-undo (merge-undo-change (first undo-changes)))
+          redo       (some-> older-redo (merge-redo-change (first redo-changes)))]
+      (when (and (some? undo) (some? redo) (same-target? undo redo))
+        {:undo-changes (assoc (:undo-changes tx) 0 undo)
+         :redo-changes (conj (pop (:redo-changes tx)) redo)}))))
+
 (defn- accumulate-undo-entry
-  "Extends the current undo transaction with new changes."
+  "Extends the current undo transaction with new changes, merging them
+   into the previous ones when both only set attributes of the same object."
   [state {:keys [undo-changes redo-changes undo-group tags selected-before selected-after translation]}]
   (-> state
-      (update-in [:workspace-undo :transaction :undo-changes] #(into undo-changes %))
-      (update-in [:workspace-undo :transaction :redo-changes] #(into % redo-changes))
+      (update-in [:workspace-undo :transaction]
+                 (fn [tx]
+                   (if-let [merged (merge-transaction-changes tx undo-changes redo-changes)]
+                     (merge tx merged)
+                     (-> tx
+                         (update :undo-changes #(into undo-changes %))
+                         (update :redo-changes #(into % redo-changes))))))
       (update-in [:workspace-undo :transaction :translation]
                  #(and % translation))
       (cond-> (nil? (get-in state [:workspace-undo :transaction :undo-group]))
