@@ -10,6 +10,42 @@ import * as penpot  from "#self";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const strokeGradient = {
+  type: "linear", startX: 0, startY: 0, endX: 1, endY: 1, width: 1,
+  stops: [{color: "#000000", offset: 0}],
+};
+const strokeImage = {
+  id: "e6458e70-e57e-4d0c-b1ee-837c0f3b44c1",
+  width: 10, height: 10, mtype: "image/png",
+};
+
+for (const [name, stroke] of [
+  ["without a color source", {strokeWidth: 1}],
+  ["with multiple color sources", {strokeColor: "#000000", strokeColorGradient: strokeGradient}],
+]) {
+  test(`addRect rejects a stroke ${name} without changing state`, () => {
+    const context = penpot.createBuildContext();
+    context.addFile({name: "file"});
+    context.addPage({name: "page"});
+    const before = context.getInternalState();
+
+    assert.throws(() => context.addRect({
+      x: 0, y: 0, width: 10, height: 10, strokes: [stroke],
+    }), (error) => error.code === "data-validation" && error.cause != null);
+    assert.deepEqual(context.getInternalState(), before);
+  });
+}
+
+test("addRect accepts strokes with a single gradient or image source", () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const strokes = [{strokeColorGradient: strokeGradient}, {strokeImage}];
+  const id = context.addRect({x: 0, y: 0, width: 10, height: 10, strokes});
+  const shape = context.getInternalState().files[fileId].data.pagesIndex[pageId].objects[id];
+  assert.deepEqual(shape.strokes, strokes);
+});
+
 test("addPath rejects an unknown stroke attribute", () => {
   const context = penpot.createBuildContext();
   context.addFile({name: "file"});

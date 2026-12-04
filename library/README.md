@@ -45,7 +45,7 @@ const writable = Writable.toWeb(output);
 await penpot.exportStream(context, writable);
 ```
 
-Shape creation methods validate each supplied stroke and throw a `BuilderError` for unsupported attributes. To round both ends, use `strokeCapStart: "round"` and `strokeCapEnd: "round"` in the stroke; `strokeCapRound` is not supported.
+Shape creation methods validate each supplied stroke and throw a `BuilderError` for invalid strokes. Each stroke must have exactly one color source: `strokeColor`, `strokeColorGradient`, or `strokeImage`. To round both ends, use `strokeCapStart: "round"` and `strokeCapEnd: "round"` in the stroke; `strokeCapRound` is not supported.
 
 ## Developer Guide
 
