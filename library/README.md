@@ -45,6 +45,8 @@ const writable = Writable.toWeb(output);
 await penpot.exportStream(context, writable);
 ```
 
+Shape creation methods validate each supplied stroke and throw a `BuilderError` for unsupported attributes. To round both ends, use `strokeCapStart: "round"` and `strokeCapEnd: "round"` in the stroke; `strokeCapRound` is not supported.
+
 ## Developer Guide
 
 ### How to publish
@@ -77,4 +79,3 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 Copyright (c) KALEIDOS SUBSIDIARY SL
 ```
-
