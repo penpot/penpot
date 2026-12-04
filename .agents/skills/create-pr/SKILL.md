@@ -44,7 +44,7 @@ the user agrees.
 2. Decide whether the PR resolves an issue. If it does, include `Closes
    #NNNN` in the body for human readers and pass `--issue NNNN` so the
    command creates the GitHub link. If the user's invocation says `no issue`
-   / `without issue`, pass no `--issue`.
+   / `without issue` / `sin issue`, pass no `--issue` and add the `no issue required` label to the PR after creation using `gh pr edit <NUMBER> --repo penpot/penpot --add-label "no issue required"`.
 3. Run the command:
 
 ```bash
