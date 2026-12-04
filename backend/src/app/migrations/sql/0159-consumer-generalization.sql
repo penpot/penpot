@@ -25,7 +25,7 @@
 -- it free, though: the guards turn the statements into no-ops, not into
 -- lock-free ones (an ALTER still takes ACCESS EXCLUSIVE and the backfill
 -- still scans `audit_log`), so the operator registers the step in
--- `migrations` once the schema is pre-applied (step 0 of the runbook,
+-- `migrations` before applying the manual procedure (section 1.1 of the runbook,
 -- `operations/2.20.0-unified.md`).
 --
 -- The statements take the locks in the same order the audit-log producer
