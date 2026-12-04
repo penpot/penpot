@@ -111,6 +111,12 @@
             objects    (dsh/lookup-page-objects state page-id)
             ids        (->> ids (remove uuid/zero?) (filter #(contains? objects %)))
             save-undo? (not (false? save-undo?))
+            ;; A board laid out again because of a pending undo action (a
+            ;; token theme switch changed its padding) moves its children
+            ;; in that action's history entry, whatever was done since
+            undo-group (or undo-group
+                           (when save-undo?
+                             (dch/action-undo-group state (set ids))))
 
             update-positions-stream
             (if (d/not-empty? ids)
