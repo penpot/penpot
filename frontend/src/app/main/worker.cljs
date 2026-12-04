@@ -23,7 +23,9 @@
                      :config {:public-uri cf/public-uri
                               :build-data cf/build-date
                               :version cf/version
-                              :version-tag cf/version-tag}})
+                              :version-tag (if cf/versioned-assets
+                                             cf/compiled-version-tag
+                                             cf/version-tag)}})
     (set! instance worker)))
 
 (defn ask!

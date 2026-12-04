@@ -74,10 +74,13 @@
     :closure-defines {app.config/devenv-mode #shadow/env ["PENPOT_DEVENV" :as :bool :default false]}}
 
    :release
-   {:closure-defines {goog.DEBUG false
+   {:build-hooks [(asset-release/validate-release)]
+    :output-dir #shadow/env ["PENPOT_MAIN_OUTPUT_DIR" :default "resources/public/js/"]
+    :closure-defines {goog.DEBUG false
                       goog.debug.LOGGING_ENABLED true
                       app.common.data.macros/lazy-delay? true
-                      app.config/compiled-version-tag #shadow/env ["VERSION_TAG" :default "develop"]}
+                      app.config/compiled-version-tag #shadow/env ["VERSION_TAG" :default "develop"]
+                      app.config/versioned-assets #shadow/env ["PENPOT_VERSIONED_ASSETS" :as :bool :default false]}
     :compiler-options
     {:fn-invoke-direct true
      :optimizations #shadow/env ["PENPOT_BUILD_OPTIMIZATIONS" :as :keyword :default :advanced]
@@ -116,7 +119,11 @@
     :warnings {:fn-deprecated false}}
 
    :release
-   {:closure-defines {app.common.data.macros/lazy-delay? true}
+   {:build-hooks [(asset-release/validate-release)]
+    :output-dir #shadow/env ["PENPOT_WORKER_OUTPUT_DIR" :default "resources/public/js/worker/"]
+    :asset-path #shadow/env ["PENPOT_WORKER_ASSET_PATH" :default "/js/worker"]
+    :closure-defines {app.common.data.macros/lazy-delay? true
+                      app.config/versioned-assets #shadow/env ["PENPOT_VERSIONED_ASSETS" :as :bool :default false]}
     :compiler-options
     {:fn-invoke-direct true
      :optimizations #shadow/env ["PENPOT_BUILD_OPTIMIZATIONS" :as :keyword :default :advanced]

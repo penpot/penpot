@@ -3086,13 +3086,13 @@
 (defn init-wasm-module
   [module]
   (let [default-fn (unchecked-get module "default")
-        href       (cf/resolve-href "js/render-wasm.wasm")]
+        href       (cf/resolve-asset-href "js/render-wasm.wasm")]
     (default-fn #js {:locateFile (constantly href)})))
 
 (defonce module
   (delay
     (if (exists? js/dynamicImport)
-      (let [uri (cf/resolve-href "js/render-wasm.js")]
+      (let [uri (cf/resolve-asset-href "js/render-wasm.js")]
         (->> (mod/import uri)
              (p/mcat init-wasm-module)
              (p/fmap
@@ -3110,5 +3110,4 @@
    viewport mount. Idempotent: the `delay` caches its in-flight promise."
   []
   @module)
-
 
