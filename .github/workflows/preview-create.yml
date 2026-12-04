@@ -276,6 +276,7 @@ jobs:
           # the lifecycle tooling does.
           name: ${NAME}
           ref: "${GH_REF}"
+          public_uri: ${PREVIEW_PUBLIC_URI}
           build_key: ${BUILD_KEY}
           created_by: ${created_by}
           created_at: ${created_at}
