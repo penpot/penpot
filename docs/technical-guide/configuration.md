@@ -1011,6 +1011,8 @@ When upgrading from `storage-pending-gc`:
 
 __Since version 2.11.0__
 
+`PENPOT_DEFAULT_BLOB_VERSION` selects the format for new persisted blobs: `4` is the default (Fressian with Zstd); `5` uses Fressian with LZ4. The backend reads both formats regardless of the write setting and rejects versions 1–3. This setting does not select a storage backend or convert existing blobs. See the [stored-data upgrade check](/technical-guide/getting-started/docker/#check-stored-data-before-upgrading-to-a-backend-that-requires-blob-v4-or-v5).
+
 You can change the file data storage backend with `PENPOT_FILE_DATA_BACKEND` environment variable. Possible values are:
 
 - `db`: the default. Stores the file data on an specific table.

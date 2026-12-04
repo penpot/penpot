@@ -137,6 +137,18 @@
   (with-redefs [cf/read-env (constantly env)]
     (cf/read-config :default default)))
 
+(t/deftest default-blob-version-is-4
+  (t/is (= 4 (:default-blob-version (read-config {} :default cf/default)))))
+
+(t/deftest accepts-supported-blob-version-from-environment
+  (let [config (read-config {:default-blob-version "5"} :default cf/default)]
+    (t/is (= 5 (:default-blob-version config)))
+    (t/is (cf/validate-config config))))
+
+(t/deftest rejects-retired-blob-version-in-config
+  (let [config (read-config {:default-blob-version "3"} :default cf/default)]
+    (t/is (not (cf/validate-config config)))))
+
 (defn- read-config-with-warning
   "Reads the configuration and collects the warnings it emits. Logging is
   emitted asynchronously, so the record is awaited (bounded)."

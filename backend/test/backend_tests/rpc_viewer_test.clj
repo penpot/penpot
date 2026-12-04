@@ -12,13 +12,16 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.http.errors :as errors]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.viewer :as viewer]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.string :as str]
    [clojure.test :as t]
-   [datoteka.fs :as fs]))
+   [datoteka.fs :as fs]
+   [yetti.response :as-alias yres])
+  (:import java.io.IOException))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -1323,6 +1326,34 @@
     (rename-shared-page page)
     (t/is (some? (th/db-get :file-data where)))
     (t/is (th/ex-of-code? (:error (get-shared-fragment page)) :object-not-found))))
+
+(defn- assert-share-link-denies-unreadable-scope
+  [code]
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)
+        missing (:error (get-shared-fragment (assoc page :fragment-id (uuid/next))))
+        request (th/make-dummy-request)]
+    (th/db-update! :file-data {:metadata nil} {:file-id file-id :id fragment-id})
+    (with-redefs [bfc/get-file (fn [& _] (throw (ex-info "Unreadable file data" {:type :internal :code code})))
+                  fdata/resolve-file-data (fn [& _] (throw (AssertionError. "denied fragments must not resolve")))]
+      (let [result (errors/handle (:error (get-shared-fragment page)) request)]
+        (t/is (= 404 (::yres/status result)))
+        (t/is (= (errors/handle missing request) result))))))
+
+(t/deftest share-link-denies-scope-without-pointer-owner
+  (assert-share-link-denies-unreadable-scope :pointer-without-file-id))
+
+(t/deftest share-link-denies-scope-with-invalid-pointer-metadata
+  (assert-share-link-denies-unreadable-scope :invalid-pointer-metadata))
+
+(t/deftest share-link-denies-scope-with-an-unsupported-blob-version
+  (assert-share-link-denies-unreadable-scope :unsupported-blob-version))
+
+(t/deftest share-link-propagates-io-failures-while-checking-scope
+  (let [{:keys [file-id fragment-id] :as page} (create-shared-page)
+        failure (IOException. "Storage read failed")]
+    (th/db-update! :file-data {:metadata nil} {:file-id file-id :id fragment-id})
+    (with-redefs [bfc/get-file (fn [& _] (throw failure))]
+      (t/is (identical? failure (:error (get-shared-fragment page)))))))
 
 (t/deftest share-link-does-not-fall-back-for-a-fragment-with-only-a-page-id
   (let [{:keys [file-id fragment-id page-id] :as page} (create-shared-page)]

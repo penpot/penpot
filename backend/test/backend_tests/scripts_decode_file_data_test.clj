@@ -48,14 +48,19 @@
   (t/is (= 2 (dfd/sanitize 2)))
   (t/is (= 2.5 (dfd/sanitize 2.5))))
 
-(t/deftest blob-roundtrip-all-versions-to-json
-  (doseq [version [1 3 4 5]]
-    (let [data    (sample-file-data)
-          encoded (blob/encode data {:version version})
-          payload (dfd/blob->json encoded)
-          parsed  (json/decode payload)]
-      (t/is (map? parsed) (str "version " version " produces a JSON map"))
-      (t/is (= 2 (count (get parsed "pages"))) (str "version " version " keeps pages")))))
+(defn- assert-blob-roundtrip-to-json
+  [version]
+  (let [data    (sample-file-data)
+        encoded (blob/encode data {:version version})
+        parsed  (json/decode (dfd/blob->json encoded))]
+    (t/is (map? parsed))
+    (t/is (= 2 (count (get parsed "pages"))))))
+
+(t/deftest version-4-roundtrip-to-json
+  (assert-blob-roundtrip-to-json 4))
+
+(t/deftest version-5-roundtrip-to-json
+  (assert-blob-roundtrip-to-json 5))
 
 (t/deftest summary-lists-pages-in-order-with-object-counts
   (let [data    (sample-file-data)

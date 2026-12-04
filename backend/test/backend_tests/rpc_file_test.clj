@@ -38,6 +38,7 @@
    [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
+   [backend-tests.fixtures.blobs :as fixtures]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -3136,7 +3137,12 @@
 (t/deftest trash-restore-aborts-on-an-unsupported-blob-version
   (let [{:keys [damaged] :as fixture} (prepare-mixed-trash)]
     (th/db-update! :file-data {:data (byte-array [0 127 0 0 0 0])} {:file-id damaged :id damaged})
-    (assert-trash-restore-aborts fixture :unhandled)))
+    (assert-trash-restore-aborts fixture :unsupported-blob-version)))
+
+(t/deftest trash-restore-aborts-on-a-retired-blob-version
+  (let [{:keys [damaged] :as fixture} (prepare-mixed-trash)]
+    (th/db-update! :file-data {:data (fixtures/retired-blob 3)} {:file-id damaged :id damaged})
+    (assert-trash-restore-aborts fixture :unsupported-blob-version)))
 
 (t/deftest trash-restore-aborts-on-extra-bytes-after-a-complete-zstd-frame
   (let [{:keys [damaged] :as fixture} (prepare-mixed-trash)

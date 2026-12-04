@@ -266,11 +266,21 @@
 
 (defn- legacy-fragment-in-scope?
   [cfg file-id fragment-id pages]
-  (let [data (-> (bfc/get-file cfg file-id :read-only? true :throw-if-not-exists? false)
-                 :data
-                 (select-keys [:pages-index])
-                 (update :pages-index select-keys pages))]
-    (contains? (feat.fdata/get-used-pointer-ids data) fragment-id)))
+  (try
+    (let [data (-> (bfc/get-file cfg file-id :read-only? true :throw-if-not-exists? false)
+                   :data
+                   (select-keys [:pages-index])
+                   (update :pages-index select-keys pages))]
+      (contains? (feat.fdata/get-used-pointer-ids data) fragment-id))
+    (catch clojure.lang.ExceptionInfo cause
+      (let [code (:code (ex-data cause))]
+        (if (contains? #{:pointer-without-file-id :invalid-pointer-metadata :unsupported-blob-version} code)
+          (do
+            (l/wrn :hint "cannot verify share link fragment scope"
+                   :file-id file-id
+                   :code code)
+            false)
+          (throw cause))))))
 
 (defn- fragment-in-scope?
   "Check a share link against the stored identity. Untagged rows must

@@ -213,6 +213,21 @@
         (t/is (= uuid/zero (:file-id (meta ptr))))
         (t/is (some? (:created-at (meta ptr))))))))
 
+(defn- assert-pointer-blob-roundtrip
+  [version]
+  (let [id      (uuid/next)
+        pointer (pmap/create id components-metadata)
+        data    (blob/decode (blob/encode {:components pointer} {:version version}))]
+    (t/is (= #{id} (fdata/get-used-pointer-ids data)))
+    (t/is (= (update components-metadata :created-at inst-ms)
+             (update (meta (:components data)) :created-at inst-ms)))))
+
+(t/deftest version-4-blob-roundtrip-preserves-pointer-references
+  (assert-pointer-blob-roundtrip 4))
+
+(t/deftest version-5-blob-roundtrip-preserves-pointer-references
+  (assert-pointer-blob-roundtrip 5))
+
 (defn- decode-stored-pointer-error
   [metadata]
   (let [file-id (uuid/next)

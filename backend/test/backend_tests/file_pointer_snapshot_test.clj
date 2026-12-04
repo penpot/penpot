@@ -110,7 +110,7 @@
                           :pointer-without-file-id))))
 
 (defn- check-rejected-fragment-write
-  [mutate-data code & [snapshot-code]]
+  [mutate-data code & {:keys [snapshot-code prepare]}]
   (let [profile (th/create-profile* 1)
         file-id (:id (th/create-file* 1 {:profile-id (:id profile)
                                          :project-id (:default-project-id profile)}))
@@ -119,6 +119,8 @@
                         (th/db-query :file-data {:file-id file-id})))
         read-main (fn []
                     (seq (:data (bfc/get-file th/*system* file-id :migrate? false :decode? false))))
+        _         (when prepare
+                    (prepare (bfc/get-file th/*system* file-id :migrate? false)))
         before    (rows)
         main      (read-main)]
     (t/testing "writing the main file"
@@ -141,6 +143,7 @@
                                (fsnap/create! cfg (mutate-data file) {:profile-id (:id profile)}))))
                (catch clojure.lang.ExceptionInfo cause cause))
              (or snapshot-code code)))
+      (t/is (= main (read-main)))
       (t/is (empty? (th/db-query :file-change {:file-id file-id})))
       (t/is (= before (rows))))))
 
@@ -168,22 +171,26 @@
        (assoc-in file [:data :components] (get-in file [:data :pages-index page-id]))))
    :fragment-identity-mismatch))
 
-(t/deftest writers-reject-a-published-pointer-at-a-different-page-id
+(defn- set-first-page-fragment-metadata
+  [{:keys [id data]} metadata]
+  (let [page-id (first (:pages data))
+        pointer (get-in data [:pages-index page-id])]
+    (th/db-update! :file-data {:metadata metadata}
+                   {:file-id id :id (pmap/get-id pointer) :type "fragment"})))
+
+(t/deftest writers-reject-a-pointer-at-a-different-page-id-without-row-identity
   (check-rejected-fragment-write
    (fn [file]
      (let [page-id (first (get-in file [:data :pages]))]
        (assoc-in file [:data :pages-index (uuid/next)] (get-in file [:data :pages-index page-id]))))
-   :fragment-identity-mismatch))
+   :fragment-identity-mismatch
+   :prepare #(set-first-page-fragment-metadata % nil)))
 
 (t/deftest writers-reject-pointer-metadata-that-disagrees-with-the-published-row
   (check-rejected-fragment-write
-   (fn [file]
-     (let [page-id (first (get-in file [:data :pages]))
-           path    [:data :pages-index page-id]
-           pointer (get-in file path)]
-       (assoc-in file path (pmap/create (pmap/get-id pointer)
-                                        (assoc (meta pointer) :page-id (uuid/next))))))
-   :fragment-identity-mismatch))
+   identity
+   :fragment-identity-mismatch
+   :prepare #(set-first-page-fragment-metadata % (db/json {:kind :page :page-id (uuid/next)}))))
 
 (t/deftest writers-reject-a-local-pointer-in-an-invalid-position
   (check-rejected-fragment-write
@@ -238,7 +245,7 @@
      (binding [pmap/*metadata* {:file-id (:id file) :kind :components}]
        (assoc-in file [:data :components] (pmap/wrap nil))))
    :invalid-fragment-payload
-   :modified-fragment-reference))
+   :snapshot-code :modified-fragment-reference))
 
 (t/deftest writers-reject-nil-page-content-before-wrapping-objects
   (check-rejected-fragment-write
@@ -247,7 +254,7 @@
        (binding [pmap/*metadata* {:file-id (:id file) :kind :page :page-id page-id}]
          (assoc-in file [:data :pages-index page-id] (pmap/wrap nil)))))
    :invalid-fragment-payload
-   :modified-fragment-reference))
+   :snapshot-code :modified-fragment-reference))
 
 (t/deftest writer-persists-an-empty-components-map-and-snapshot-reuses-it
   (let [profile (th/create-profile* 1)

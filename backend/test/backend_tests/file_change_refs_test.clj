@@ -15,6 +15,7 @@
    [app.features.file-changes :as fchanges]
    [app.storage :as sto]
    [app.util.blob :as blob]
+   [backend-tests.fixtures.blobs :as fixtures]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -68,6 +69,14 @@
     (put-snapshot-data file-id id "db" payload)
     (index-change file-id id)
     (t/is (= [pointer] (get-fragment-ids file-id id)))))
+
+(t/deftest a-snapshot-with-a-retired-blob-version-stays-uncovered
+  (let [file-id (create-file 1)
+        id      (create-snapshot file-id {})]
+    (put-snapshot-data file-id id "db" (fixtures/retired-blob 3))
+    (t/is (th/ex-of-code? (ex/try! (index-change file-id id)) :unsupported-blob-version))
+    (t/is (nil? (get-fragment-ids file-id id)))
+    (t/is (= [id] (refs/get-missing-change-ids th/*system* file-id 10)))))
 
 (t/deftest indexes-a-revision-by-kind-even-with-a-label
   (let [file-id (create-file 1)
