@@ -15,6 +15,7 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.types.organization :as cto]
+   [app.common.types.team :as ctt]
    [app.config :as cf]
    [app.db :as db]
    [app.loggers.audit :as audit]
@@ -30,9 +31,13 @@
    [buddy.core.codecs :as bc]))
 
 
-(defn assert-is-owner [cfg profile-id team-id]
+(defn assert-is-owner
+  "Raises unless `profile-id` fully owns the team: a read-only owner works
+  in it as a viewer and cannot move it between organizations."
+  [cfg profile-id team-id]
   (let [perms (teams/get-permissions cfg profile-id team-id)]
-    (when-not (:is-owner perms)
+    (when-not (and (:is-owner perms)
+                   (not (ctt/read-only-owner? perms)))
       (ex/raise :type :validation
                 :code :insufficient-permissions))))
 
@@ -341,7 +346,14 @@
   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
         {:keys [deletable-team-ids
                 keep-default-team?
-                detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)]
+                detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)
+
+        ;; A Viewer keeps a read-only Personal Projects; leaving gives it
+        ;; back to them, but only once Nitrate accepts the removal.
+        restore-default-team?
+        (and (some? default-team-id)
+             keep-default-team?
+             (ctt/read-only-owner? (teams/get-permissions conn profile-id default-team-id)))]
 
     ;; assert that the received teams are valid, checking the different constraints
     (when-not skip-validation
@@ -371,12 +383,18 @@
       (nitrate/call cfg :remove-team-from-organization {:team-id team-id
                                                         :organization-id id}))
 
-    ;; Api call to nitrate
+    ;; Api call to nitrate. When there is editing to give back, a rejection
+    ;; raises and the whole leave rolls back, so the member stays a Viewer
+    ;; on both sides.
     (nitrate/call cfg :remove-profile-from-organization
                   {:profile-id profile-id
                    :organization-id id
                    :user-who-delete-member user-who-delete-member
-                   :deleted-by-role deleted-by-role})
+                   :deleted-by-role deleted-by-role
+                   :throw-on-error? restore-default-team?})
+
+    (when restore-default-team?
+      (teams/restore-read-only-owners conn [default-team-id]))
 
     nil))
 
@@ -668,7 +686,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-id]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
       (nitrate/assert-membership cfg profile-id organization-id)
@@ -692,7 +711,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-ids]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
 
@@ -729,7 +749,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-id]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
       (nitrate/assert-membership cfg profile-id organization-id)

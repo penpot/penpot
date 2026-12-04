@@ -131,6 +131,32 @@ test("User can open a pinned project's menu from the sidebar", async ({
     .click({ button: "right" });
 
   await expect(page.getByTestId("project-copy-link")).toBeVisible();
+  await expect(page.getByTestId("project-rename")).toBeVisible();
+  await expect(page.getByTestId("project-duplicate")).toBeVisible();
+  await expect(page.getByTestId("project-delete")).toBeVisible();
+});
+
+test("A pinned project's menu in the sidebar offers moving it to another team", async ({
+  page,
+}) => {
+  const dashboardPage = new DashboardPage(page);
+  await dashboardPage.mockRPC(
+    "get-projects?team-id=*",
+    "dashboard/get-projects-pinned.json",
+  );
+  await DashboardPage.mockRPC(
+    page,
+    "get-teams",
+    "logged-in-user/get-teams-complete.json",
+  );
+  await dashboardPage.goToDashboard();
+
+  await page
+    .getByTestId("pinned-projects")
+    .getByText("New Project 1")
+    .click({ button: "right" });
+
+  await expect(page.getByTestId("project-move-to")).toBeVisible();
 });
 
 test("User can rename a project from the options menu", async ({ page }) => {
@@ -184,4 +210,52 @@ test("The move-to submenu lists the user's other teams", async ({ page }) => {
   await expect(
     page.getByRole("menuitem", { name: "Second team" }),
   ).toBeVisible();
+});
+
+test("The move-to submenu leaves out teams the user can only view", async ({
+  page,
+}) => {
+  const dashboardPage = new DashboardPage(page);
+  await setupTwoProjects(dashboardPage);
+  await DashboardPage.mockRPC(
+    page,
+    "get-teams",
+    "logged-in-user/get-teams-move-destinations.json",
+  );
+  await dashboardPage.goToDashboard();
+
+  const row = projectRow(page, "New Project 1");
+  await row.getByTestId("project-options").click();
+  await page.getByTestId("project-move-to").click();
+
+  await expect(
+    page.getByRole("menuitem", { name: "Second team" }),
+  ).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Viewer team" })).toHaveCount(
+    0,
+  );
+});
+
+test("A rejected project move shows no success message", async ({ page }) => {
+  const dashboardPage = new DashboardPage(page);
+  await setupTwoProjects(dashboardPage);
+  await DashboardPage.mockRPC(
+    page,
+    "get-teams",
+    "logged-in-user/get-teams-complete.json",
+  );
+  await dashboardPage.mockRPC("move-project", "", { status: 500 });
+  await dashboardPage.goToDashboard();
+
+  const row = projectRow(page, "New Project 1");
+  await row.getByTestId("project-options").click();
+  await page.getByTestId("project-move-to").click();
+
+  const moveRequest = page.waitForResponse("**/api/main/methods/move-project");
+  await page.getByRole("menuitem", { name: "Second team" }).click();
+  await moveRequest;
+
+  await expect(
+    page.getByText("Your project has been moved successfully"),
+  ).toHaveCount(0);
 });

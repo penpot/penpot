@@ -562,7 +562,8 @@
         (t/is (= (:id profile-user)
                  (:user-who-delete-member @remove-profile-params)))
         (t/is (= "organization-member"
-                 (:deleted-by-role @remove-profile-params)))))))
+                 (:deleted-by-role @remove-profile-params)))
+        (t/is (false? (:throw-on-error? @remove-profile-params)))))))
 
 (t/deftest leave-organization-deletes-organization-default-team-when-empty
   (let [profile-owner   (th/create-profile* 1 {:is-active true})
@@ -631,6 +632,153 @@
           (t/is (str/starts-with? (:name team) "[Test Org] "))
           (t/is (false? (:is-default team)))
           (t/is (nil? (:deleted-at team))))))))
+
+(t/deftest leave-organization-gives-a-kept-read-only-personal-projects-back
+  ;; A Viewer keeps their Personal Projects as a read-only owner; once it
+  ;; leaves the organization with them it is theirs again.
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-user         (th/create-profile* 2 {:is-active true})
+        personal-team        (th/create-team* 97 {:profile-id (:id profile-user)})
+        project              (th/create-project* 97 {:profile-id (:id profile-user)
+                                                     :team-id (:id personal-team)})
+        _                    (th/create-file* 97 {:profile-id (:id profile-user)
+                                                  :project-id (:id project)})
+        _                    (th/db-update! :team-profile-rel
+                                            {:is-owner true :is-admin false :can-edit false}
+                                            {:team-id (:id personal-team) :profile-id (:id profile-user)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id    organization-id
+                              :organization-name  "Test Org"
+                              :owner-id           (:id profile-owner)
+                              :your-penpot-teams  [(:id personal-team)]
+                              :organization-teams [])]
+    (with-redefs [nitrate/call (nitrate-call-mock organization-summary)]
+      (let [out (th/command! {::th/type        :leave-organization
+                              ::rpc/profile-id (:id profile-user)
+                              :id              organization-id
+                              :name            "Test Org"
+                              :default-team-id (:id personal-team)
+                              :teams-to-delete []
+                              :teams-to-leave  []})]
+        (t/is (th/success? out))
+        (t/is (= {:is-owner true :is-admin true :can-edit true :can-read true}
+                 (teams/get-permissions th/*pool* (:id profile-user) (:id personal-team))))))))
+
+(t/deftest leave-organization-keeps-a-read-only-personal-projects-when-nitrate-rejects-it
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-user         (th/create-profile* 2 {:is-active true})
+        personal-team        (th/create-team* 97 {:profile-id (:id profile-user)})
+        project              (th/create-project* 97 {:profile-id (:id profile-user)
+                                                     :team-id (:id personal-team)})
+        _                    (th/create-file* 97 {:profile-id (:id profile-user)
+                                                  :project-id (:id project)})
+        _                    (th/db-update! :team-profile-rel
+                                            {:is-owner true :is-admin false :can-edit false}
+                                            {:team-id (:id personal-team) :profile-id (:id profile-user)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id    organization-id
+                              :organization-name  "Test Org"
+                              :owner-id           (:id profile-owner)
+                              :your-penpot-teams  [(:id personal-team)]
+                              :organization-teams [])
+        call-mock            (nitrate-call-mock organization-summary)
+        rejecting-mock       (fn [cfg method params]
+                               (if (= :remove-profile-from-organization method)
+                                 (when (:throw-on-error? params)
+                                   (ex/raise :type :nitrate-http-error
+                                             :status 403
+                                             :hint "nitrate HTTP 403"))
+                                 (call-mock cfg method params)))]
+    (with-redefs [nitrate/call rejecting-mock]
+      (let [out (th/command! {::th/type        :leave-organization
+                              ::rpc/profile-id (:id profile-user)
+                              :id              organization-id
+                              :name            "Test Org"
+                              :default-team-id (:id personal-team)
+                              :teams-to-delete []
+                              :teams-to-leave  []})]
+        (t/is (not (th/success? out)))
+        (t/is (= {:is-owner true :is-admin false :can-edit false :can-read true}
+                 (teams/get-permissions th/*pool* (:id profile-user) (:id personal-team))))
+        (let [team (th/db-get :team {:id (:id personal-team)})]
+          (t/is (= (:name personal-team) (:name team))))))))
+
+(t/deftest leave-organization-of-an-editor-goes-on-when-nitrate-rejects-it
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-user         (th/create-profile* 2 {:is-active true})
+        personal-team        (th/create-team* 97 {:profile-id (:id profile-user)})
+        project              (th/create-project* 97 {:profile-id (:id profile-user)
+                                                     :team-id (:id personal-team)})
+        _                    (th/create-file* 97 {:profile-id (:id profile-user)
+                                                  :project-id (:id project)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id    organization-id
+                              :organization-name  "Test Org"
+                              :owner-id           (:id profile-owner)
+                              :your-penpot-teams  [(:id personal-team)]
+                              :organization-teams [])
+        call-mock            (nitrate-call-mock organization-summary)
+        rejecting-mock       (fn [cfg method params]
+                               (if (= :remove-profile-from-organization method)
+                                 (when (:throw-on-error? params)
+                                   (ex/raise :type :nitrate-http-error
+                                             :status 403
+                                             :hint "nitrate HTTP 403"))
+                                 (call-mock cfg method params)))]
+    (with-redefs [nitrate/call rejecting-mock]
+      (let [out (th/command! {::th/type        :leave-organization
+                              ::rpc/profile-id (:id profile-user)
+                              :id              organization-id
+                              :name            "Test Org"
+                              :default-team-id (:id personal-team)
+                              :teams-to-delete []
+                              :teams-to-leave  []})]
+        (t/is (th/success? out))
+        (let [team (th/db-get :team {:id (:id personal-team)})]
+          (t/is (str/starts-with? (:name team) "[Test Org] ")))))))
+
+(t/deftest leave-organization-deletes-the-empty-personal-projects-of-a-read-only-owner
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-user         (th/create-profile* 2 {:is-active true})
+        personal-team        (th/create-team* 98 {:profile-id (:id profile-user)})
+        _                    (th/db-update! :team-profile-rel
+                                            {:is-owner true :is-admin false :can-edit false}
+                                            {:team-id (:id personal-team) :profile-id (:id profile-user)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id    organization-id
+                              :organization-name  "Test Org"
+                              :owner-id           (:id profile-owner)
+                              :your-penpot-teams  [(:id personal-team)]
+                              :organization-teams [])]
+    (with-redefs [nitrate/call (nitrate-call-mock organization-summary)]
+      (let [out (th/command! {::th/type        :leave-organization
+                              ::rpc/profile-id (:id profile-user)
+                              :id              organization-id
+                              :name            "Test Org"
+                              :default-team-id (:id personal-team)
+                              :teams-to-delete []
+                              :teams-to-leave  []})]
+        (t/is (th/success? out))
+        (t/is (some? (:deleted-at (th/db-get :team {:id (:id personal-team)}
+                                             {::db/remove-deleted false}))))))))
+
+(t/deftest add-team-to-organization-refuses-a-read-only-owner
+  (let [profile (th/create-profile* 1 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id profile)})
+        _       (th/db-update! :team-profile-rel
+                               {:is-owner true :is-admin false :can-edit false}
+                               {:team-id (:id team) :profile-id (:id profile)})
+        out     (with-redefs [nitrate/call (constantly nil)]
+                  (th/command! {::th/type        :add-team-to-organization
+                                ::rpc/profile-id (:id profile)
+                                :team-id         (:id team)
+                                :organization-id (uuid/random)}))]
+    (t/is (not (th/success? out)))
+    (t/is (= :insufficient-permissions (th/ex-code (:error out))))))
 
 (t/deftest leave-organization-with-teams-to-delete
   (let [profile-owner  (th/create-profile* 1 {:is-active true})

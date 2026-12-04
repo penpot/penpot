@@ -13,6 +13,8 @@
    [app.main.data.exports.files :as fexp]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
+   [app.main.data.team :as dtm]
+   [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.main.store :as st]
@@ -103,6 +105,15 @@
         multi?           (> file-count 1)
 
         current-team-id  (mf/use-ctx ctx/current-team-id)
+
+        ;; The menu only lists files of the current team. A Viewer in an
+        ;; organization owns their Personal Projects but can't edit
+        ;; them: they can still delete files, also from the trash, but
+        ;; can't restore them.
+        permissions      (mf/deref refs/permissions)
+        can-delete       (dtm/can-delete-content? permissions)
+        can-recover      (true? (:can-edit permissions))
+
         teams*           (mf/use-state nil)
         teams            (deref teams*)
 
@@ -261,10 +272,12 @@
     (cond
       can-restore
       [:*
-       [:> menu-item* {:id "restore-file" :on-action on-restore-immediately}
-        (tr "dashboard.file-menu.restore-files-option" (i18n/c file-count))]
-       [:> menu-item* {:id "delete-file" :on-action on-delete-immediately}
-        (tr "dashboard.file-menu.delete-files-permanently-option" (i18n/c file-count))]]
+       (when can-recover
+         [:> menu-item* {:id "restore-file" :on-action on-restore-immediately}
+          (tr "dashboard.file-menu.restore-files-option" (i18n/c file-count))])
+       (when can-delete
+         [:> menu-item* {:id "delete-file" :on-action on-delete-immediately}
+          (tr "dashboard.file-menu.delete-files-permanently-option" (i18n/c file-count))])]
 
       multi?
       [:*
@@ -290,7 +303,7 @@
          [:> menu-item* {:id "file-unpublish-multi" :on-action on-del-shared}
           (tr "labels.unpublish-multi-files" file-count)])
 
-       (when (and (not is-lib-page?) can-edit)
+       (when (and (not is-lib-page?) can-delete)
          [:*
           [:> menu-separator*]
           [:> menu-item* {:id "file-delete-multi" :on-action on-delete}
@@ -339,7 +352,7 @@
        [:> menu-item* {:id "download-binary-file" :on-action on-export-binary-files}
         (tr "dashboard.download-binary-file")]
 
-       (when (and (not is-lib-page?) (not is-search-page?) can-edit)
+       (when (and (not is-lib-page?) (not is-search-page?) can-delete)
          [:*
           [:> menu-separator*]
           [:> menu-item* {:id "file-delete" :on-action on-delete}

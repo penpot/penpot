@@ -205,6 +205,9 @@
   (dm/assert! (contains? ctt/valid-roles role))
 
   (ptk/reify ::change-team-role
+    IDeref
+    (-deref [_] {:team-id team-id})
+
     ptk/WatchEvent
     (watch [_ state _]
       (let [current-team-id (:current-team-id state)]
@@ -222,6 +225,27 @@
       (let [permissions (get ctt/permissions-for-role role)]
         ;; The session's own permissions follow the team it is in; a
         ;; change to any other team only updates that team's entry
+        (cond-> (d/update-in-when state [:teams team-id :permissions] merge permissions)
+          (= team-id (:current-team-id state))
+          (-> (update :permissions merge permissions)
+              (update-in [:team :permissions] merge permissions)))))))
+
+(defn change-team-permissions
+  "Applies the exact permission flags pushed by the backend for a team,
+  as when an organization makes its Viewer's Personal Projects read-only
+  or gives editing back. It shows no message: the dashboard explains the
+  read-only state itself."
+  [{:keys [team-id permissions]}]
+  (dm/assert! (uuid? team-id))
+  (dm/assert! (map? permissions))
+
+  (ptk/reify ::change-team-permissions
+    IDeref
+    (-deref [_] {:team-id team-id})
+
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [permissions (select-keys permissions [:is-owner :is-admin :can-edit])]
         (cond-> (d/update-in-when state [:teams team-id :permissions] merge permissions)
           (= team-id (:current-team-id state))
           (-> (update :permissions merge permissions)

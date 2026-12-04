@@ -29,6 +29,7 @@
    [app.loggers.audit :as audit]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
+   [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
    [app.rpc :as rpc]
    [app.rpc.commands.auth :as auth]
@@ -443,7 +444,9 @@ RETURNING id, deleted_at;")
              (when (seq teams-to-prefix)
                (db/exec! conn [sql:prefix-teams-name-and-unset-default
                                organization-prefix
-                               (db/create-array conn "uuid" teams-to-prefix)]))
+                               (db/create-array conn "uuid" teams-to-prefix)])
+               ;; Without the organization nobody is a Viewer in it.
+               (teams/restore-read-only-owners conn teams-to-prefix))
 
              ;; Empty imported Personal Projects teams disappear entirely.
              (soft-delete-teams! cfg teams-to-delete)
@@ -942,7 +945,10 @@ RETURNING id, deleted_at;")
    ;; Optional so an older Nitrate keeps working; its events then reach
    ;; the organization the team is in when they are archived.
    [:organization-id {:optional true} ::sm/uuid]
-   [:team-ids [:vector ::sm/uuid]]])
+   [:team-ids [:vector ::sm/uuid]]
+   ;; The member's Personal Projects team in the organization. Optional so
+   ;; an older Nitrate keeps working; then that team stays as it was.
+   [:default-team-id {:optional true} ::sm/uuid]])
 
 (def ^:private schema:set-organization-member-viewer-result
   [:map
@@ -952,24 +958,96 @@ RETURNING id, deleted_at;")
               [:name ::sm/text]
               [:photo-url {:optional true} ::sm/uri]]]]])
 
+(def ^:private sql:get-member-team-flags-for-update
+  "SELECT tpr.is_owner, tpr.is_admin, tpr.can_edit
+     FROM team_profile_rel AS tpr
+     JOIN team AS t ON t.id = tpr.team_id
+    WHERE tpr.team_id = ?
+      AND tpr.profile_id = ?
+      AND t.deleted_at IS NULL
+      FOR UPDATE OF tpr")
+
+(defn- update-default-team-flags
+  "Sets the membership flags of `profile-id` in its Personal Projects team
+  `team-id` to `flags` when `change?` holds for the current ones, and
+  tells the member's sessions the permissions they get once the change
+  commits. Does nothing when the profile is not a member of the team."
+  [{:keys [::db/conn ::mbus/msgbus] :as cfg} profile-id team-id change? flags]
+  (let [current (db/exec-one! conn [sql:get-member-team-flags-for-update team-id profile-id])]
+    (when (and (some? current) (change? current))
+      (db/update! conn :team-profile-rel
+                  flags
+                  {:team-id team-id :profile-id profile-id})
+      (db/after-commit
+       (fn []
+         (mbus/pub! msgbus
+                    :topic profile-id
+                    :message {:type :team-permissions-change
+                              :topic profile-id
+                              :team-id team-id
+                              :permissions (ctt/derive-role-flags [flags])})))
+      (notifications/notify-permissions-changed cfg profile-id))))
+
+(defn- full-owner-row?
+  [{:keys [is-owner] :as flags}]
+  (and (true? is-owner)
+       (not (ctt/read-only-owner? flags))))
+
 (sv/defmethod ::set-organization-member-viewer
   "Limits a member of an organization to viewer in every team of the
   organization: their team roles drop to viewer, the teams they own pass
   to the organization owner and their pending editor or admin team
   invitations become viewer invitations. Answers the teams whose
-  ownership moved."
+  ownership moved.
+
+  The member keeps owning their Personal Projects team
+  (`default-team-id`), as a read-only owner: viewer rules, but they can
+  still delete its projects and files."
   {::doc/added "2.20"
    ::rpc/allowed-shared-keys allowed-shared-key-ids
    ::sm/params schema:set-organization-member-viewer-params
    ::sm/result schema:set-organization-member-viewer-result
    ::db/transaction true
    ::nitrate/sso false}
-  [cfg params]
-  {:transferred-teams
-   (mapv (fn [{:keys [id name photo-id]}]
-           (cond-> {:id id :name name}
-             photo-id (assoc :photo-url (files/resolve-public-uri photo-id))))
-         (teams/limit-member-to-viewer cfg params))})
+  [cfg {:keys [profile-id team-ids default-team-id] :as params}]
+  (let [;; The Personal Projects team is never handed to the
+        ;; organization owner, even if it comes in `team-ids`.
+        team-ids    (cond->> team-ids
+                      (some? default-team-id) (filterv #(not= default-team-id %)))
+        owned-teams (teams/limit-member-to-viewer cfg (assoc params :team-ids team-ids))]
+    (when (some? default-team-id)
+      (update-default-team-flags cfg profile-id default-team-id
+                                 full-owner-row?
+                                 ctt/read-only-owner-flags))
+    {:transferred-teams
+     (mapv (fn [{:keys [id name photo-id]}]
+             (cond-> {:id id :name name}
+               photo-id (assoc :photo-url (files/resolve-public-uri photo-id))))
+           owned-teams)}))
+
+;; API: set-organization-member-editor
+
+(def ^:private schema:set-organization-member-editor-params
+  [:map
+   [:profile-id ::sm/uuid]
+   [:organization-id ::sm/uuid]
+   [:default-team-id ::sm/uuid]])
+
+(sv/defmethod ::set-organization-member-editor
+  "Gives a member who stops being a Viewer of an organization full
+  ownership of their Personal Projects team (`default-team-id`) back.
+  Their roles in the other teams of the organization stay as they are.
+  Does nothing when the member is not a read-only owner of that team."
+  {::doc/added "3.0"
+   ::rpc/allowed-shared-keys allowed-shared-key-ids
+   ::sm/params schema:set-organization-member-editor-params
+   ::db/transaction true
+   ::nitrate/sso false}
+  [cfg {:keys [profile-id default-team-id]}]
+  (update-default-team-flags cfg profile-id default-team-id
+                             ctt/read-only-owner?
+                             (get ctt/permissions-for-role :owner))
+  nil)
 
 ;; API: send-renewal-email
 

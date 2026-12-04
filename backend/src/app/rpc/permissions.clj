@@ -65,6 +65,17 @@
     ([perms] (:can-edit perms))
     ([conn & args] (check (apply qfn conn args)))))
 
+(defn make-deletion-predicate-fn
+  "A factory for deletion permission predicate functions. Deleting needs
+  edition, except for a read-only owner (see
+  `app.common.types.team/read-only-owner?`), who can still delete the
+  projects and files of the team they own."
+  [qfn]
+  (assert (fn? qfn) "expected a function")
+  (fn check
+    ([perms] (or (:can-edit perms) (:is-owner perms)))
+    ([conn & args] (check (apply qfn conn args)))))
+
 (defn make-read-predicate-fn
   "A simple factory for read permission predicate functions."
   [qfn]

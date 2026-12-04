@@ -11,6 +11,7 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.team :as ctt]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
@@ -52,17 +53,11 @@
 
 (defn- get-permissions
   [conn profile-id project-id]
-  (let [rows     (db/exec! conn [sql:project-permissions
-                                 project-id profile-id
-                                 project-id profile-id])
-        is-owner (boolean (some :is-owner rows))
-        is-admin (boolean (some :is-admin rows))
-        can-edit (boolean (some :can-edit rows))]
+  (let [rows (db/exec! conn [sql:project-permissions
+                             project-id profile-id
+                             project-id profile-id])]
     (when (seq rows)
-      {:is-owner is-owner
-       :is-admin (or is-owner is-admin)
-       :can-edit (or is-owner is-admin can-edit)
-       :can-read true})))
+      (assoc (ctt/derive-role-flags rows) :can-read true))))
 
 (defn- get-read-permissions
   [cfg profile-id project-id]
@@ -75,8 +70,14 @@
 (def has-read-permissions?
   (perms/make-read-predicate-fn get-read-permissions))
 
+(def has-delete-permissions?
+  (perms/make-deletion-predicate-fn get-permissions))
+
 (def check-edition-permissions!
   (perms/make-check-fn has-edit-permissions?))
+
+(def check-delete-permissions
+  (perms/make-check-fn has-delete-permissions?))
 
 (def check-read-permissions!
   (perms/make-check-fn has-read-permissions?))
@@ -137,6 +138,9 @@
   (dm/with-open [conn (db/open pool)]
     (get-all-projects conn profile-id)))
 
+;; Only the projects the profile can edit. A read-only owner team row
+;; denies it even when a project row grants it (see
+;; `app.common.types.team/derive-role-flags`).
 (def sql:all-projects
   "select p1.*, t.name as team_name, t.is_default as is_default_team
      from project as p1
@@ -146,7 +150,10 @@
                     where tpr.profile_id = ?
                       and (tpr.can_edit = true or
                            tpr.is_owner = true or
-                           tpr.is_admin = true))
+                           tpr.is_admin = true)
+                      and not (tpr.is_owner is true and
+                               tpr.is_admin is false and
+                               tpr.can_edit is false))
       and t.deleted_at is null
       and p1.deleted_at is null
    union
@@ -160,7 +167,10 @@
                       and exists (select 1
                                     from team_profile_rel as tpr
                                    where tpr.team_id = p.team_id
-                                     and tpr.profile_id = ppr.profile_id)
+                                     and tpr.profile_id = ppr.profile_id
+                                     and not (tpr.is_owner is true and
+                                              tpr.is_admin is false and
+                                              tpr.can_edit is false))
                       and (ppr.can_edit = true or
                            ppr.is_owner = true or
                            ppr.is_admin = true))
@@ -321,7 +331,7 @@
    ::webhooks/event? true
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
-  (check-edition-permissions! conn profile-id id)
+  (check-delete-permissions conn profile-id id)
   (let [team    (teams/get-team conn
                                 :profile-id profile-id
                                 :project-id id)
