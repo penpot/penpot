@@ -29,7 +29,9 @@
    [app.loggers.audit.consumers :as consumers]
    [app.metrics :as mtx]
    [app.setup :as-alias setup]
-   [integrant.core :as ig]))
+   [integrant.core :as ig])
+  (:import
+   java.net.http.HttpTimeoutException))
 
 (defn- generate-uri
   "Joins relative path segments to the Nexus backend URI, same shape
@@ -65,7 +67,7 @@
   "POST events to Nexus. Returns the number of events sent; throws on
   transport failure or non-204 refusal, carrying the attempted count
   as :events in the error data so the caller records the failure.
-  No metrics or logs here: the loop reports the aborted pass."
+  A timeout logs a warning and signals the loop to retry."
   [cfg events]
   (let [uri    (::uri cfg)
         n      (count events)
@@ -80,20 +82,29 @@
                 :body body}
         resp   (try
                  (http/req cfg params {:skip-ssrf-check? true})
+                 (catch HttpTimeoutException cause
+                   (l/wrn :hint "nexus audit request timed out, retrying after the pause"
+                          :events n
+                          :cause cause)
+                   (ex/raise :type ::consumers/retry
+                             :code :nexus-send-failed
+                             :hint "unable to send events to nexus"
+                             :cause cause
+                             :events n))
                  (catch Throwable cause
-                   (throw (ex/raise :type :internal
-                                    :code :nexus-send-failed
-                                    :hint "unable to send events to nexus"
-                                    :cause cause
-                                    :events n))))]
+                   (ex/raise :type :internal
+                             :code :nexus-send-failed
+                             :hint "unable to send events to nexus"
+                             :cause cause
+                             :events n)))]
     (if (= (:status resp) 204)
       n
-      (throw (ex/raise :type :internal
-                       :code :consumer-chunk-refused
-                       :hint "nexus refused archive chunk"
-                       :resp-status (:status resp)
-                       :resp-body (truncate-body (:body resp) 500)
-                       :events n)))))
+      (ex/raise :type :internal
+                :code :consumer-chunk-refused
+                :hint "nexus refused archive chunk"
+                :resp-status (:status resp)
+                :resp-body (truncate-body (:body resp) 500)
+                :events n))))
 
 (defn- process-chunk
   "Send one chunk of the stream to Nexus. The telemetry shadows count as

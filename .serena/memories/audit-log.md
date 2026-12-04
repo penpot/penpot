@@ -111,6 +111,7 @@ The GC reads cursors again for each batch but does not serialize deletion with r
 ### What to watch
 
 - `penpot_audit_consumer_lag_events` counts visible rows after a consumer's cursor, capped at 10,000. It includes rows that the consumer will filter; it is not a count of undelivered requests.
+- Nexus HTTP timeouts log a warning and raise `:app.loggers.audit.consumers/retry`: the chunk rolls back and the loop retries after its normal pause without an error log. Other failures still log at error level. Failed-pass and failed-event counters count the attempts. The lag gauge updates on a successful pass and can be stale during sustained failures; monitor failed passes too.
 - Pass outcomes distinguish a failed pass from `busy` (another instance holds the lock). Some `busy` is normal with several workers; sustained `busy` with no successful passes warrants checking the lock holder. `skipped` rows were filtered by the destination, not lost.
 - `penpot_audit_consumer_discarded_total{reason="gc"}` counts all committed deletions. The `purged stale telemetry events` warning counts **age-based deletions**, not confirmed missed deliveries.
 
