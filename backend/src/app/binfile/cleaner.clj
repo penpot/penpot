@@ -122,6 +122,23 @@
       (fix-legacy-flex-dir)
       (fix-svg-transform)))
 
+(defn clean-v3-shape-post-decode
+  "Apply v3 import compatibility repairs after decoding."
+  [shape]
+  (-> shape
+      (clean-shape-post-decode)
+      (d/update-when :strokes
+                     (fn [strokes]
+                       (mapv (fn [stroke]
+                               (if (true? (:stroke-cap-round stroke))
+                                 (cond-> (dissoc stroke :stroke-cap-round)
+                                   (not (contains? stroke :stroke-cap-start))
+                                   (assoc :stroke-cap-start :round)
+                                   (not (contains? stroke :stroke-cap-end))
+                                   (assoc :stroke-cap-end :round))
+                                 stroke))
+                             strokes)))))
+
 (defn- fix-container
   [container]
   (-> container

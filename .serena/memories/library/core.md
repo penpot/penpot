@@ -13,6 +13,7 @@
 
 - The JS build context wraps an atom and implements `IDeref`; `getInternalState` exposes the CLJ state converted to JS.
 - Public methods decode JS objects through the JSON transformer before calling common builder functions. Exceptions become JS `BuilderError` objects with enumerable `cause` and an `explain` getter for Malli explain data.
+- Shape creation validates each decoded stroke against the closed stroke-attrs schema before mutating builder state; unknown keys raise `BuilderError`. Rounded ends use `strokeCapStart` and `strokeCapEnd`, not `strokeCapRound`.
 - `create-build-context` can store an optional `referer`, later written into the export manifest.
 - The builder is stateful: call `addFile` before `addPage`. `addPage` resets the frame/group stack to the root and clears page-local naming state when the page closes.
 - `addBoard` and `addGroup` push onto the parent stack; matching close calls pop it. `closeGroup` requires at least one child and recalculates group geometry. Masked groups use the first child as mask and copy its geometry.
