@@ -280,7 +280,6 @@
         canvas-ref        (mf/use-ref nil)
         text-editor-ref   (mf/use-ref nil)
         last-vern-ref     (mf/use-ref nil)
-        last-page-id-ref  (mf/use-ref nil)
 
         ;; WASM grid overlay was visible last run (`hover-grid?` true). Used so `clear-grid`
         ;; runs only when hiding the overlay.
@@ -482,7 +481,8 @@
         transition-image (mf/deref wasm.api/transition-image*)]
 
     ;; Canvas / WebGL lifetime follows the open file, not the current page.
-    ;; Page switches reload shapes via `initialize-viewport` on the same context.
+    ;; Page switches and vern bumps reuse the same context; vern resets the
+    ;; shapes pool via `initialize-viewport` `:force-reset?`.
     (with-wasm-effect [file-id]
       (when-let [canvas (mf/ref-val canvas-ref)]
         (let [timeout-id-ref   (volatile! nil)
@@ -523,7 +523,6 @@
                       (show-unavailable)))))]
           (reset! canvas-init? false)
           (reset! initialized? false)
-          (mf/set-ref-val! last-page-id-ref nil)
           (->> @wasm.api/module
                (p/fmap (fn [ready?]
                          (when ready?
@@ -567,38 +566,29 @@
 
     (with-wasm-effect [@canvas-init? page-id vern]
       (when (and @canvas-init? (some? page-id))
-        (let [prev-page-id (mf/ref-val last-page-id-ref)
-              prev-vern    (mf/ref-val last-vern-ref)
-              kind         (shapes-reload-kind @initialized? page-id prev-page-id vern prev-vern)
-              on-shapes-ready
-              (fn []
-                (wasm.api/arm-page-transition-end!)
-                (st/emit! (dw/update-page-position-data)))]
-          (mf/set-ref-val! last-page-id-ref page-id)
+        (let [prev-vern       (mf/ref-val last-vern-ref)
+              first-load?     (not @initialized?)
+              vern-changed?   (and (some? vern)
+                                   (some? prev-vern)
+                                   (not= vern prev-vern))
+              force-reset?    (or first-load? vern-changed?)
+              ;; Transition end is armed inside `initialize-viewport` together
+              ;; with post-paint preload so background pool switches cannot
+              ;; cancel the first reveal frame.
+              on-shapes-ready (fn []
+                                (st/emit! (dw/update-page-position-data)))]
           (mf/set-ref-val! last-vern-ref vern)
-          (case kind
-            :initial
-            (do
-              ;; Initial file open uses the same transition workflow as page
-              ;; switches, but with a solid background-color blurred placeholder.
-              (wasm.api/start-initial-load-transition! background)
-              (wasm.api/initialize-viewport base-objects zoom vbox
-                                            :background background
-                                            :on-shapes-ready on-shapes-ready)
-              (reset! initialized? true))
-
-            :page
-            ;; Sitemap already started the blur transition; reload shapes on the
-            ;; existing WebGL context and arm the reveal when they are ready.
-            (wasm.api/initialize-viewport base-objects zoom vbox
-                                          :background background
-                                          :on-shapes-ready on-shapes-ready)
-
-            :vern
-            (wasm.api/initialize-viewport base-objects zoom vbox
-                                          :background background)
-
-            nil))))
+          (when first-load?
+            ;; Initial file open uses the same transition workflow as page switches,
+            ;; but with a solid background-color blurred placeholder.
+            (wasm.api/start-initial-load-transition! background))
+          (wasm.api/initialize-viewport base-objects zoom vbox
+                                        :background background
+                                        :page-id page-id
+                                        :force-reset? force-reset?
+                                        :on-shapes-ready on-shapes-ready)
+          (when first-load?
+            (reset! initialized? true)))))
 
     (mf/with-effect [focus]
       (when (and @canvas-init? @initialized?)

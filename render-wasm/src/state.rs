@@ -24,7 +24,13 @@ use crate::{get_render_state, get_resources, has_render_state, tiles};
 pub(crate) struct State {
     pub current_id: Option<Uuid>,
     pub current_browser: u8,
+    /// Shapes pool for the active page. All existing FFI shape ops target this.
     pub shapes: ShapesPool,
+    /// Inactive pages parked while another page is active. Shape ids are only
+    /// unique within a page (page duplicate may reuse ids), so each page keeps
+    /// its own pool — including its own `uuid/zero` root.
+    pub page_pools: HashMap<Uuid, ShapesPool>,
+    pub active_page_id: Option<Uuid>,
     pub saved_shapes: Option<ShapesPool>,
     /// True while the first bulk load of shapes is in progress.
     pub loading: bool,
@@ -38,6 +44,8 @@ impl State {
             current_id: None,
             current_browser: 0,
             shapes: ShapesPool::new(),
+            page_pools: HashMap::new(),
+            active_page_id: None,
             saved_shapes: None,
             loading: false,
             pdf_export: None,
@@ -64,6 +72,51 @@ impl State {
             "Tried to end temp objects but not content to be restored is present".to_string(),
         ))?;
         Ok(())
+    }
+
+    /// Drop every page pool (active + parked). Used on file leave / vern reset.
+    pub fn clear_page_pools(&mut self) {
+        self.page_pools.clear();
+        self.shapes = ShapesPool::new();
+        self.active_page_id = None;
+        self.current_id = None;
+    }
+
+    /// Make `page_id` the active shapes pool. Parks the previous active pool
+    /// (if any) so duplicate shape ids across pages do not collide.
+    ///
+    /// When `for_display` is true, hard-reset page render caches (tiles, atlas,
+    /// cache canvas): shape ids are page-scoped and may collide across pages,
+    /// and a shallow invalidate would leave the previous page visible on
+    /// pan/zoom. Background preload passes false so a temporary
+    /// activate/restore leaves the on-screen page's tiles intact.
+    pub fn set_active_page(&mut self, page_id: Uuid, for_display: bool) {
+        if self.active_page_id == Some(page_id) {
+            return;
+        }
+
+        if let Some(old_id) = self.active_page_id {
+            let parked = std::mem::take(&mut self.shapes);
+            self.page_pools.insert(old_id, parked);
+        }
+
+        self.shapes = self
+            .page_pools
+            .remove(&page_id)
+            .unwrap_or_else(ShapesPool::new);
+        self.active_page_id = Some(page_id);
+        self.current_id = None;
+
+        if for_display && has_render_state() {
+            // `invalidate_tile_cache` keeps the cache canvas / DocAtlas for
+            // same-page zoom previews. After a page switch those still hold
+            // the previous page, so pan/zoom would flash old tiles — wipe them.
+            get_render_state().reset_page_caches();
+        }
+    }
+
+    pub fn has_page_pool(&self, page_id: &Uuid) -> bool {
+        self.active_page_id.as_ref() == Some(page_id) || self.page_pools.contains_key(page_id)
     }
 
     pub fn render_from_cache(&mut self) {
@@ -217,6 +270,21 @@ impl State {
 
     pub fn init_shapes_pool(&mut self, capacity: usize) {
         self.shapes.initialize(capacity);
+    }
+
+    /// Ensure a pool exists for `page_id` and initialize its capacity without
+    /// changing which page is active (used before background preload upload).
+    pub fn ensure_page_pool(&mut self, page_id: Uuid, capacity: usize) {
+        if self.active_page_id == Some(page_id) {
+            if self.shapes.len() == 0 {
+                self.shapes.initialize(capacity);
+            }
+            return;
+        }
+        let pool = self.page_pools.entry(page_id).or_insert_with(ShapesPool::new);
+        if pool.len() == 0 {
+            pool.initialize(capacity);
+        }
     }
 
     pub fn use_shape(&mut self, id: Uuid) {
@@ -430,5 +498,58 @@ impl State {
             .get(&id)
             .map(|shape| shape.extrect(&self.shapes, 1.0));
         get_render_state().mark_touched_with_prev(id, prev);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page_a() -> Uuid {
+        Uuid::from_u64_pair(1, 0)
+    }
+
+    fn page_b() -> Uuid {
+        Uuid::from_u64_pair(2, 0)
+    }
+
+    fn shape_id() -> Uuid {
+        // Same id on both pages — the historical page-duplicate case.
+        Uuid::from_u64_pair(0, 9)
+    }
+
+    #[test]
+    fn set_active_page_isolates_duplicate_shape_ids() {
+        let mut state = State::new();
+        let shared = shape_id();
+
+        state.set_active_page(page_a(), false);
+        state.use_shape(shared);
+        state.current_shape_mut().unwrap().opacity = 0.25;
+
+        state.set_active_page(page_b(), false);
+        assert!(!state.has_shape(shared));
+        state.use_shape(shared);
+        state.current_shape_mut().unwrap().opacity = 0.75;
+
+        state.set_active_page(page_a(), false);
+        assert!((state.shapes.get(&shared).unwrap().opacity - 0.25).abs() < f32::EPSILON);
+
+        state.set_active_page(page_b(), false);
+        assert!((state.shapes.get(&shared).unwrap().opacity - 0.75).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn clear_page_pools_drops_active_and_parked() {
+        let mut state = State::new();
+        state.set_active_page(page_a(), false);
+        state.use_shape(shape_id());
+        state.set_active_page(page_b(), false);
+        state.use_shape(shape_id());
+
+        state.clear_page_pools();
+        assert!(state.active_page_id.is_none());
+        assert!(state.page_pools.is_empty());
+        assert!(!state.has_shape(shape_id()));
     }
 }
