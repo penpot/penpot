@@ -124,3 +124,98 @@
                               :branch-id branch-id})]
         (t/is (= :merged (-> out :result :status)))
         (t/is (not (contains? (:result out) :stale-layouts)))))))
+
+;; --- a text whose words and geometry come from different sides
+
+(defn- content
+  [text]
+  {:type "root"
+   :children [{:type "paragraph-set"
+               :children [{:type "paragraph"
+                           :children [{:text text :font-size "14"}]}]}]})
+
+(defn- position-data
+  [text]
+  [{:x 0 :y 0 :width (* 7 (count text)) :height 17 :text text :fills []}])
+
+(defn- text-setup*
+  "A file holding a text, and a branch of it."
+  []
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        page-id (-> (th/command! {::th/type :get-file
+                                  ::rpc/profile-id (:id profile)
+                                  :id (:id file)})
+                    :result :data :pages first)
+        text-id (uuid/random)]
+    (update-file* profile (:id file)
+                  [{:type :add-obj :page-id page-id :id text-id
+                    :parent-id uuid/zero :frame-id uuid/zero
+                    :obj (cts/setup-shape {:id text-id :name "T" :type :text
+                                           :x 0 :y 0 :width 100 :height 20
+                                           :content (content "Hello")
+                                           :position-data (position-data "Hello")
+                                           :parent-id uuid/zero :frame-id uuid/zero})}])
+    (let [branch (:result (th/command! {::th/type :create-file-branch
+                                        ::rpc/profile-id (:id profile)
+                                        :file-id (:id file)
+                                        :name "text"}))]
+      {:profile profile :file file :page-id page-id :text-id text-id
+       :branch-id (:id branch) :branch-file-id (:branch-file-id branch)})))
+
+(defn- resize
+  "The change giving the text `text-id` the width `width`, with the
+  geometry caches the editor writes along."
+  [page-id text-id width]
+  (let [shape (cts/setup-shape {:id text-id :type :text :x 0 :y 0 :width width :height 20})]
+    {:type :mod-obj :page-id page-id :id text-id
+     :operations [{:type :set :attr :width :val width}
+                  {:type :set :attr :selrect :val (:selrect shape)}
+                  {:type :set :attr :points :val (:points shape)}
+                  {:type :set :attr :proportion :val (:proportion shape)}]}))
+
+(t/deftest an-update-names-the-text-a-split-resolution-leaves-stale
+  ;; main rewrites the text, the branch makes it narrower, and the
+  ;; designer keeps main's words in the branch's box: the words were
+  ;; measured for main's box, so the editor has to measure them again
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file page-id text-id branch-id branch-file-id]} (text-setup*)]
+      (update-file* profile (:id file)
+                    [{:type :mod-obj :page-id page-id :id text-id
+                      :operations [{:type :set :attr :content :val (content "Hello world")}
+                                   {:type :set :attr :position-data :val (position-data "Hello world")}]}])
+      (update-file* profile branch-file-id [(resize page-id text-id 40)])
+      (let [out      (th/command! {::th/type :update-file-branch-from-source
+                                   ::rpc/profile-id (:id profile)
+                                   :branch-id branch-id})
+            conflict (first (-> out :result :conflicts))
+            ;; main's words, the branch's geometry
+            split    (into {}
+                           (map (fn [k] [k (if (= :content k) :source :branch)]))
+                           (keys (:changed-attrs conflict)))
+            _        (t/is (= :conflicts (-> out :result :status)))
+            _        (t/is (contains? split :content))
+            out      (th/command! {::th/type :update-file-branch-from-source
+                                   ::rpc/profile-id (:id profile)
+                                   :branch-id branch-id
+                                   :resolutions {text-id split}})]
+        (t/is (nil? (:error out)))
+        (t/is (= :updated (-> out :result :status)))
+        (t/is (= {page-id [text-id]} (-> out :result :stale-texts)))))))
+
+(t/deftest an-update-that-keeps-a-text-whole-answers-without-the-key
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file page-id text-id branch-id branch-file-id]} (text-setup*)]
+      (update-file* profile (:id file)
+                    [{:type :mod-obj :page-id page-id :id text-id
+                      :operations [{:type :set :attr :content :val (content "Hello world")}
+                                   {:type :set :attr :position-data :val (position-data "Hello world")}]}])
+      (update-file* profile branch-file-id [(resize page-id text-id 40)])
+      (let [out (th/command! {::th/type :update-file-branch-from-source
+                              ::rpc/profile-id (:id profile)
+                              :branch-id branch-id
+                              :resolutions {text-id :source}})]
+        (t/is (nil? (:error out)))
+        (t/is (= :updated (-> out :result :status)))
+        (t/is (not (contains? (:result out) :stale-texts)))))))

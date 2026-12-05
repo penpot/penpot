@@ -1849,7 +1849,12 @@
   changes apply, the copies of every local component whose main they
   changed are synced on the branch, in the branch's id space
   (`bm/sync-copies`), before the squash records the branch's net. The
-  answer carries `:stale-layouts` as a merge's does."
+  answer carries `:stale-layouts` as a merge's does, and `:stale-texts`,
+  a map from page id to text ids, when a per-attr resolution took a
+  text's content from one side and its resized, rotated, or flipped
+  geometry from the other (`bm/compute-changes`): the backend cannot
+  measure text, and names them for the editor to measure again. Only
+  the update takes per-attr resolutions, so only its answer names them."
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:update-file-branch-from-source
@@ -1999,7 +2004,7 @@
                ;; branch, the same assignment compute-changes runs with here, so
                ;; it can be reused for the unsupported-kinds gate without
                ;; re-diffing.
-               (let [{:keys [changes unsupported stale-layouts]}
+               (let [{:keys [changes unsupported stale-layouts stale-texts]}
                      (bm/compute-changes base-data branch-cmp source-raw
                                          (or inverted {})
                                          merge-summary
@@ -2163,7 +2168,8 @@
                                               :revn (:revn updated)}})
 
                            (audited (cond-> {:status :updated :revn (:revn updated) :repaired fixed}
-                                      (seq stale-layouts) (assoc :stale-layouts stale-layouts))
+                                      (seq stale-layouts) (assoc :stale-layouts stale-layouts)
+                                      (seq stale-texts)   (assoc :stale-texts stale-texts))
                                     tpoint :update-from-source)))))))))))))))
 
 ;; --- COMMAND: undo-file-branch-update

@@ -216,3 +216,39 @@
                                               :x 80 :y 0 :width 30 :height 30})
             left   (bm/change-key {:kind :shape :page-id page-id :id branch-child})]
         (t/is (= {page-id [flex-id]} (:stale-layouts (merged base base branch {} #{left}))))))))
+
+(t/deftest a-merge-names-the-texts-it-leaves-stale
+  ;; the source rewrites the text and the resolution takes the words
+  ;; from the source and the geometry from the branch: the words were
+  ;; measured for the source's box, so unless the branch only moved the
+  ;; text, the merged text needs measuring again
+  (let [base   (text-base)
+        source (set-attrs base text-id {:content (content "Hello world")
+                                        :position-data (position-data "Hello world" 0 0)})
+        split  {text-id {:content :source :x :branch :y :branch :width :branch :height :branch
+                         :rotation :branch :transform :branch :transform-inverse :branch}}]
+    (t/testing "the branch resizes the text"
+      (let [branch (-> (reshape base text-id {:width 40})
+                       (set-attrs text-id {:position-data (position-data "Hello" 0 0)}))]
+        (t/is (= {page-id [text-id]} (:stale-texts (merged base source branch split))))))
+    (t/testing "the branch rotates the text"
+      (let [branch (-> (reshape base text-id {:rotation 30})
+                       (set-attrs text-id {:position-data (position-data "Hello" 0 0)}))]
+        (t/is (= {page-id [text-id]} (:stale-texts (merged base source branch split))))))
+    (t/testing "an auto-height text grows with the words from the other side"
+      (let [base   (set-attrs base text-id {:grow-type :auto-height})
+            source (-> (set-attrs base text-id {:content (content "Hello world")
+                                                :position-data (position-data "Hello world" 0 0)})
+                       (reshape text-id {:height 40}))
+            branch (-> (reshape base text-id {:x 50 :y 20})
+                       (set-attrs text-id {:position-data (position-data "Hello" 50 20)}))]
+        (t/is (= {page-id [text-id]} (:stale-texts (merged base source branch split))))))
+    (t/testing "the branch only moves the text"
+      (let [branch (-> (reshape base text-id {:x 50 :y 20})
+                       (set-attrs text-id {:position-data (position-data "Hello" 50 20)}))]
+        (t/is (empty? (:stale-texts (merged base source branch split))))))
+    (t/testing "the words and the geometry come from the same side"
+      (let [branch (-> (reshape base text-id {:width 40})
+                       (set-attrs text-id {:position-data (position-data "Hello" 0 0)}))]
+        (t/is (empty? (:stale-texts (merged base source branch {text-id :source}))))
+        (t/is (empty? (:stale-texts (merged base source branch {text-id :branch}))))))))
