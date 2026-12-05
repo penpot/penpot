@@ -4,7 +4,9 @@
    [app.common.data :as d]
    [app.common.files.tokens :as cfo]
    [app.common.types.tokens-lib :as ctob]
+   [app.config :as cf]
    [app.main.data.modal :as modal]
+   [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
@@ -18,11 +20,21 @@
    [rumext.v2 :as mf]))
 
 (mf/defc rename-node-form*
-  [{:keys [new-node-name node active-tokens tokens-tree variant on-close on-submit]}]
-  (let [make-schema #(cfo/make-node-token-schema active-tokens tokens-tree node)
+  [{:keys [new-node-name node type set-id active-tokens tokens-tree variant on-close on-submit]}]
+  (let [tokenscript? (contains? cf/flags :tokenscript)
+        duplicate?   (= variant "duplicate")
+        tokens-lib   (mf/deref refs/tokens-lib)
+
+        ;; With tokenscript the new names of a renamed group are checked
+        ;; against every set, like a renamed token's; a copy against its
+        ;; set alone. The sets a remap of the references reaches are
+        ;; picked in the remapping modal.
+        make-schema #(if tokenscript?
+                       (cfo/make-group-name-schema tokens-lib set-id type node duplicate?)
+                       (cfo/make-node-token-schema active-tokens tokens-tree node))
 
         schema
-        (mf/with-memo [active-tokens]
+        (mf/with-memo [active-tokens tokens-lib]
           (make-schema))
 
         initial (mf/with-memo [node new-node-name]
@@ -44,7 +56,9 @@
         hint-path (mf/with-memo [@form node]
                     (let [new-name (get-in @form [:clean-data :name])
                           path (str (:path node))
-                          new-path (str/replace path (:name node) new-name)]
+                          new-path (if tokenscript?
+                                     (ctob/rename-path node new-name)
+                                     (str/replace path (:name node) new-name))]
                       (if (get-in @form [:touched :name])
                         new-path
                         path)))]
@@ -78,7 +92,7 @@
 (mf/defc rename-node-modal
   {::mf/register modal/components
    ::mf/register-as :tokens/rename-node}
-  [{:keys [new-node-name node tokens-in-active-set on-rename variant]}]
+  [{:keys [new-node-name node type set-id tokens-in-active-set on-rename variant]}]
 
   (let [variant (d/nilv variant "rename") ;; "rename" or "duplicate"
 
@@ -116,6 +130,8 @@
                         :icon i/close}]
       [:> rename-node-form* {:new-node-name new-node-name
                              :node node
+                             :type type
+                             :set-id set-id
                              :variant variant
                              :active-tokens tokens-in-active-set
                              :tokens-tree tokens-tree-in-selected-set
