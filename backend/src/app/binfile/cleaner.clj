@@ -13,6 +13,9 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gsh]
    [app.common.math :as mth]
+   [app.common.schema :as sm]
+   [app.common.types.color :as clr]
+   [app.common.types.fills :as types.fills]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]))
 
@@ -124,6 +127,30 @@
       (dissoc shape :position-data)
       shape)))
 
+(def ^:private valid-fill-attrs?
+  ;; Validate every attribute without enforcing the single-kind rule.
+  (sm/validator types.fills/schema:fill-attrs))
+
+(defn- fix-mixed-fill
+  [fill]
+  (if (and (map? fill)
+           (contains? fill :fill-color)
+           (contains? fill :fill-color-gradient)
+           (not (contains? fill :fill-image)))
+    (if (clr/empty-gradient? (:fill-color-gradient fill))
+      (let [solid (dissoc fill :fill-color-gradient)]
+        (if (valid-fill-attrs? solid) solid fill))
+      (if (valid-fill-attrs? fill)
+        (dissoc fill :fill-color)
+        fill))
+    fill))
+
+(defn- fix-mixed-fills
+  [{:keys [fills] :as shape}]
+  (if (vector? fills)
+    (assoc shape :fills (mapv fix-mixed-fill fills))
+    shape))
+
 (defn- coherent-rect?
   [{:keys [x y width height x1 y1 x2 y2] :as rect}]
   (and (grc/valid-rect? rect)
@@ -195,6 +222,7 @@
   [shape]
   (-> shape
       (clean-shape-post-decode)
+      (fix-mixed-fills)
       (fix-text-position-data)
       (fix-group-points)
       (d/update-when :strokes
