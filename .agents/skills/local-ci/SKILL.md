@@ -38,7 +38,8 @@ With no task flags it runs three tasks per module, in order: **lint**, **test**,
 | `--exclude MOD` | Skip one module (repeatable) |
 | `--lint` / `--no-lint` | Run only lint / drop lint |
 | `--test` / `--no-test` | Run only tests / drop tests |
-| `--postgres-version N` | Select PostgreSQL major for managed backend tests (default 18) |
+| `--isolated` | Run backend tests with a disposable PostgreSQL instance |
+| `--postgres-version N` | Select PostgreSQL major for isolated backend tests (default 18) |
 | `--fmt` / `--no-fmt` | Run only format check / drop it |
 | `--build` / `--no-build` | Run only the production build / drop it |
 | `--fix` | Format files instead of checking (other tasks unaffected) |
@@ -98,7 +99,7 @@ log path.
 ## Gotchas
 
 - Run from the repo root.
-- Backend CI uses a one-shot managed PostgreSQL instance; select 16 with `./scripts/ci --test --postgres-version 16 backend`, or use the default 18. Server binaries must be installed and the caller must not be root. See `mem:backend/testing` for named reuse, cleanup, and shared Redis and `/tmp/penpot` concurrency limits.
+- Backend CI uses the configured test environment by default. Prefer `./scripts/ci --test --isolated backend` for a one-shot managed PostgreSQL instance; add `--postgres-version 16` to select 16 instead of 18. Server binaries must be installed and the caller must not be root. See `mem:backend/testing` for named reuse, cleanup, and shared Redis and `/tmp/penpot` concurrency limits.
 - Test tasks are long-running (backend runs `clojure -M:dev:test`); give
   the bash call a generous timeout (10–20 minutes) instead of letting it
   time out mid-run.

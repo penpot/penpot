@@ -3,6 +3,7 @@
 
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,7 +19,7 @@ def function(name):
 
 
 class DevenvTestConfiguration(unittest.TestCase):
-    def test_workspace_overrides_preserve_redis_without_a_database_uri(self):
+    def test_workspace_overrides_include_test_database_and_redis(self):
         code = "\n".join(
             [
                 "PENPOT_INSTANCE_PORT_STRIDE=10000",
@@ -33,30 +34,95 @@ class DevenvTestConfiguration(unittest.TestCase):
                 "PENPOT_PORT_BASE_MDTS=3001",
                 "PENPOT_PORT_BASE_STORYBOOK=3002",
                 function("instance-port"),
+                function("instance-test-db-name"),
                 function("instance-test-redis-db"),
                 function("instance-env-overrides"),
                 'instance-env-overrides "$1"',
             ]
         )
-        for workspace, redis in [("ws0", 6), ("ws2", 8)]:
+        for workspace, redis, database in [
+            ("ws0", 6, "penpot_test"),
+            ("ws2", 8, "penpot_test_ws2"),
+        ]:
             with self.subTest(workspace=workspace):
                 output = subprocess.check_output(
                     ["bash", "-c", code, "test", workspace], text=True
                 )
                 self.assertIn(f"PENPOT_TEST_REDIS_URI=redis://valkey/{redis}\n", output)
-                self.assertNotIn("PENPOT_TEST_DATABASE_URI=", output)
+                self.assertIn(
+                    f"PENPOT_TEST_DATABASE_URI=postgresql://postgres/{database}\n",
+                    output,
+                )
 
-    def test_start_instance_does_not_create_test_database(self):
-        self.assertNotIn("ensure-instance-test-database", function("start-instance"))
+    def test_test_database_creation_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "databases"
+            code = "\n".join(
+                [
+                    "set -e",
+                    'infra-compose() { echo fake-postgres; }',
+                    """docker() {
+                        local sql="${@: -1}"
+                        if [[ "$sql" == SELECT* ]]; then
+                            local name="${sql%\\'}"
+                            name="${name##*\\'}"
+                            if [[ -f "$STATE" ]] && command grep -Fxq "$name" "$STATE"; then
+                                echo 1
+                            fi
+                        elif [[ "$sql" == CREATE* ]]; then
+                            local name="${sql#*\\\"}"
+                            name="${name%\\\"}"
+                            echo "$name" >> "$STATE"
+                        else
+                            return 1
+                        fi
+                    }""",
+                    function("instance-test-db-name"),
+                    function("ensure-instance-test-database"),
+                    "ensure-instance-test-database ws0",
+                    "ensure-instance-test-database ws2",
+                    "ensure-instance-test-database ws2",
+                ]
+            )
+            subprocess.run(
+                ["bash", "-c", code],
+                env={"STATE": str(state)},
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                state.read_text().splitlines(), ["penpot_test", "penpot_test_ws2"]
+            )
 
-    def test_compose_only_injects_redis(self):
+    def test_missing_postgres_container_fails(self):
+        code = "\n".join(
+            [
+                "infra-compose() { :; }",
+                function("instance-test-db-name"),
+                function("ensure-instance-test-database"),
+                "ensure-instance-test-database ws2",
+            ]
+        )
+        result = subprocess.run(["bash", "-c", code], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("postgres container not found", result.stderr)
+
+    def test_start_instance_creates_test_database_before_container(self):
+        start = function("start-instance")
+        self.assertLess(
+            start.index('ensure-instance-test-database "$instance"'),
+            start.index('instance-compose "$instance" up -d main'),
+        )
+
+    def test_compose_injects_database_and_redis(self):
         compose = (ROOT / "docker/devenv/docker-compose.main.yml").read_text()
-        self.assertNotIn("PENPOT_TEST_DATABASE_URI", compose)
+        self.assertIn("PENPOT_TEST_DATABASE_URI=${PENPOT_TEST_DATABASE_URI}", compose)
         self.assertIn("PENPOT_TEST_REDIS_URI=${PENPOT_TEST_REDIS_URI}", compose)
 
-    def test_new_shared_cluster_does_not_create_a_test_database(self):
+    def test_new_shared_cluster_creates_default_test_database(self):
         sql = (ROOT / "docker/devenv/files/postgresql_init.sql").read_text()
-        self.assertNotIn("penpot_test", sql)
+        self.assertIn("CREATE DATABASE penpot_test;", sql)
         self.assertIn("CREATE DATABASE penpot_nexus;", sql)
 
 

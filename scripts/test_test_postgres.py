@@ -286,6 +286,19 @@ class RunTests(unittest.TestCase):
 
 
 class LifecycleAdditionalSafetyTests(LifecycleFixture):
+    def test_initdb_skips_disk_synchronization(self):
+        with mock.patch.object(manager, "invoke", return_value=1) as invoke:
+            with self.assertRaisesRegex(ValueError, "initdb failed"):
+                manager.start_instance(self.root, "fast-init", "18", {"initdb": "/unused"})
+        self.assertIn("--no-sync", invoke.call_args.args[0])
+
+    def test_initdb_disables_checksums_only_when_option_is_supported(self):
+        for version, expected in (("16", False), ("18", True)):
+            with self.subTest(version=version), mock.patch.object(manager, "invoke", return_value=1) as invoke:
+                with self.assertRaisesRegex(ValueError, "initdb failed"):
+                    manager.start_instance(self.root, "fast-init-" + version, version, {"initdb": "/unused"})
+                self.assertEqual("--no-data-checksums" in invoke.call_args.args[0], expected)
+
     def test_startup_failure_keeps_identity_of_surviving_server_child(self):
         # A detached postmaster exits after forking a child that retains stdin.
         parent = subprocess.Popen(
@@ -617,11 +630,15 @@ class RealPostgresTests(unittest.TestCase):
                              'CREATE EXTENSION "uuid-ossp"; '
                              "SELECT current_setting('server_version_num'), "
                              "current_setting('fsync'), current_setting('synchronous_commit'), "
-                             "current_setting('full_page_writes'), uuid_generate_v4() IS NOT NULL;"],
+                             "current_setting('full_page_writes'), current_setting('autovacuum'), "
+                             "current_setting('wal_level'), current_setting('max_wal_senders'), "
+                             "current_setting('checkpoint_timeout'), current_setting('max_wal_size'), "
+                             "current_setting('data_checksums'), "
+                             "uuid_generate_v4() IS NOT NULL;"],
                             env=env, text=True, capture_output=True, check=True,
                         )
                         self.assertIn(f"{version}0", query.stdout)
-                        self.assertIn("|off|off|off|t", query.stdout)
+                        self.assertIn("|off|off|off|off|minimal|0|15min|2GB|off|t", query.stdout)
                     self.assertNotEqual(
                         manager.read_metadata(root / "instances/pg16", "pg16")["port"],
                         manager.read_metadata(root / "instances/pg18", "pg18")["port"],

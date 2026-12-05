@@ -281,7 +281,9 @@ def start_instance(root, name, version, binaries=None, lock_fd=None):
         socket_dir.mkdir(mode=0o700)
         data = instance / "data"
         initdb = [binaries["initdb"], "-D", data, "-U", "penpot",
-                  "--auth=scram-sha-256", "--pwfile", password_file]
+                  "--auth=scram-sha-256", "--pwfile", password_file, "--no-sync"]
+        if int(version) >= 18:
+            initdb.append("--no-data-checksums")
         if invoke(initdb, log, lock_fd=lock_fd):
             raise ValueError(f"initdb failed; inspect {log}; cleanup is available")
         for attempt in range(10):
@@ -297,7 +299,9 @@ def start_instance(root, name, version, binaries=None, lock_fd=None):
                      "-c", "listen_addresses=127.0.0.1", "-c", f"port={port}",
                      "-c", f"unix_socket_directories={socket_dir}",
                      "-c", "fsync=off", "-c", "synchronous_commit=off",
-                     "-c", "full_page_writes=off"],
+                     "-c", "full_page_writes=off", "-c", "autovacuum=off",
+                     "-c", "wal_level=minimal", "-c", "max_wal_senders=0",
+                     "-c", "checkpoint_timeout=15min", "-c", "max_wal_size=2GB"],
                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                     env=clean_environment(), start_new_session=True,
                 )
