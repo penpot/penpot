@@ -15,7 +15,6 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.page :as ctp]
-   [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.changes :as dch]
@@ -70,8 +69,11 @@
   (ptk/reify ::initialize-page*
     ptk/UpdateEvent
     (update [_ state]
-      (let [state (dsh/update-page state file-id page-id #(update % :objects ctst/start-page-index))
-            page  (dsh/lookup-page state file-id page-id)
+      ;; Skip `ctst/start-page-index`: eager `::index-frames` forced a full
+      ;; ObjectsMap walk (and kept realized frames in meta). `get-frames`
+      ;; walks keys on demand; commits still refresh a lazy index via
+      ;; `update-object-indices`.
+      (let [page  (dsh/lookup-page state file-id page-id)
             local (or (get-page-cache state file-id page-id) default-workspace-local)]
 
         (-> state
