@@ -17,6 +17,7 @@
    [app.common.schema.generators :as sg]
    [app.common.time :as ct]
    [app.common.transit :as t]
+   [app.common.types.objects-map :as omap]
    [app.common.types.token :as cto]
    [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
@@ -561,8 +562,7 @@
 
 (defn- not-repeated-ids
   [sets]
-  ;; TODO: this check will not be necessary after refactoring the internal structure of TokensLib
-  ;; since we'll use a map of sets indexed by id. Thus, it should be removed.
+  ;; A library keeps its sets by id, so `make-tokens-lib` takes each id once.
   (let [ids  (->> (tree-seq d/ordered-map? vals sets)
                   (filter (partial instance? TokenSet))
                   (map get-id))
@@ -917,8 +917,6 @@
 ;; === Tokens Lib
 
 (declare make-tokens-lib)
-(declare ^:private check-tokens-lib-map)
-(declare ^:private valid-tokens-lib-map?)
 
 (defprotocol ITokensLib
   "A library of tokens, sets and themes."
@@ -940,11 +938,115 @@
 (declare read-multi-set-dtcg)
 (declare export-dtcg-json)
 
-(deftype TokensLib [sets themes active-themes]
+(defn- set-ids
+  "The ids of the sets under a node of the set tree, in order."
+  [node]
+  (->> (tree-seq d/ordered-map? vals node)
+       (filter uuid?)))
+
+(defn- resolve-set-tree
+  "The set tree with every set in the place of its id."
+  [tree sets]
+  (d/update-vals tree (fn [node]
+                        (cond
+                          (uuid? node) (get sets node)
+                          (map? node)  (resolve-set-tree node sets)
+                          :else        node))))
+
+(defn- reid-repeated
+  "Gives a set that repeats the id of another one an id of its own and
+  leaves the rest of it as it is. The id is worked out from the set's
+  id and name, skipping the ids `taken?` reports, so a stored library
+  reads as the same sets every time, also before it is saved again."
+  [token-set taken?]
+  (let [high (bit-and (hash (str (get-id token-set))) 0x7fffffff)
+        low  (bit-and (hash (get-name token-set)) 0x7fffffff)
+        id   (->> (iterate inc low)
+                  (map #(uuid/custom high %))
+                  (remove taken?)
+                  (first))]
+    (map->token-set (assoc (datafy token-set) :id id))))
+
+(defn- without-replaced
+  "`sets` without the sets under `node`, a part of the set tree that is
+  about to be replaced. The sets `moving` there stay."
+  [sets node moving]
+  (reduce dissoc sets (remove (set moving) (set-ids node))))
+
+(defn- split-set-tree
+  "Takes the sets out of the tree a library is built from and leaves
+  their ids in their place. A set that repeats the id of an earlier one
+  gets an id of its own."
+  [tree]
+  (let [sets  (volatile! {})
+        split (fn split [node]
+                (cond
+                  (token-set? node)
+                  (let [node (cond-> node
+                               (contains? @sets (get-id node))
+                               (reid-repeated #(contains? @sets %)))]
+                    (vswap! sets assoc (get-id node) node)
+                    (get-id node))
+
+                  (map? node)
+                  (d/update-vals node split)
+
+                  :else
+                  node))
+        tree  (split tree)]
+    [tree @sets]))
+
+(def ^:private schema:set-tree
+  [:schema {:registry {::tree-node
+                       [:or ::sm/uuid
+                        [:and
+                         [:map-of :string [:ref ::tree-node]]
+                         [:fn d/ordered-map?]]]}}
+   [:and
+    [:map-of :string [:ref ::tree-node]]
+    [:fn d/ordered-map?]]])
+
+(defn- sets-of-tree?
+  "True if the set tree names each set of `sets` once and no other, and
+  each set is kept under its own id. The sets of an ObjectsMap are not
+  read to check them: they were valid when they were written."
+  [{:keys [tree sets]}]
+  (let [ids (set-ids tree)]
+    (and (map? sets)
+         (= (count ids) (count sets))
+         (= (set ids) (set (keys sets)))
+         (or (omap/objects-map? sets)
+             (every? (fn [[id token-set]]
+                       (and (token-set? token-set)
+                            (= id (get-id token-set))))
+                     sets)))))
+
+(def ^:private schema:tokens-lib-internals
+  "The data a TokensLib holds"
+  [:and
+   [:map {:title "TokensLib"}
+    [:tree schema:set-tree]
+    [:themes schema:token-themes]
+    [:active-themes schema:active-themes]]
+   [:fn sets-of-tree?]])
+
+(def ^:private valid-tokens-lib-internals?
+  (sm/lazy-validator schema:tokens-lib-internals))
+
+(def ^:private check-tokens-lib-internals
+  (sm/check-fn schema:tokens-lib-internals :hint "invalid tokens-lib sets or themes"))
+
+;; The sets are kept by id, apart from the tree that orders and groups
+;; them, which only has their ids. For a file with the
+;; `fdata/tokens-objects-map` feature they are in an ObjectsMap, like the
+;; objects of a page: each set stays the text it is stored and sent as
+;; until it is read, and a set that was not changed is written back as
+;; that text.
+(deftype TokensLib [tree sets themes active-themes]
   ;; This is to convert the TokensLib to a plain map, for debugging or unit tests.
   cp/Datafiable
   (datafy [_]
-    {:sets sets
+    {:sets (resolve-set-tree tree sets)
      :themes themes
      :active-themes active-themes})
 
@@ -968,8 +1070,18 @@
   ;;    Prefixed set final name or pfname: a final name with prefix \"S-some-set\".
   (add-set [_ token-set]
     (assert (token-set? token-set) "expected valid token-set")
-    (let [path (get-set-prefixed-path token-set)]
-      (TokensLib. (d/oassoc-in sets path token-set)
+    (let [path      (get-set-prefixed-path token-set)
+          prev      (get-in tree path)
+          ;; Sets are kept by id: one that comes with the id of a set
+          ;; at another path gets a new id instead of replacing it.
+          token-set (cond-> token-set
+                      (and (contains? sets (get-id token-set))
+                           (not= prev (get-id token-set)))
+                      (reid-repeated #(and (contains? sets %) (not= prev %))))
+          id        (get-id token-set)]
+      (TokensLib. (d/oassoc-in tree path id)
+                  (-> (cond-> sets (uuid? prev) (dissoc prev))
+                      (assoc id token-set))
                   themes
                   active-themes)))
 
@@ -980,15 +1092,27 @@
           prefixed-full-path (set-name->prefixed-full-path name)]
       (if set
         (let [set' (f set)
+              ;; The set stays under its own id, also when `f` changes it.
+              set' (cond-> set'
+                     (and (not= id (get-id set'))
+                          (contains? sets (get-id set')))
+                     (reid-repeated #(contains? sets %)))
+              id'  (get-id set')
               name' (get-name set')
               prefixed-full-path' (get-set-prefixed-path set')]
           (if (= name name')
-            (TokensLib. (d/oassoc-in sets prefixed-full-path set')
+            (TokensLib. (cond-> tree
+                          (not= id id') (d/oassoc-in prefixed-full-path id'))
+                        (-> sets (dissoc id) (assoc id' set'))
                         themes
                         active-themes)
-            (TokensLib. (-> sets
-                            (d/oassoc-in-before prefixed-full-path prefixed-full-path' set')
+            (TokensLib. (-> tree
+                            (d/oassoc-in-before prefixed-full-path prefixed-full-path' id')
                             (d/dissoc-in prefixed-full-path))
+                        (-> sets
+                            (without-replaced (get-in tree prefixed-full-path') [id])
+                            (dissoc id)
+                            (assoc id' set'))
                         (walk/postwalk
                          (fn [form]
                            (if (instance? TokenTheme form)
@@ -1003,7 +1127,8 @@
     (let [set           (get-set this id)
           set-name      (get-name set)
           prefixed-path (set-name->prefixed-full-path set-name)]
-      (TokensLib. (d/dissoc-in sets prefixed-path)
+      (TokensLib. (d/dissoc-in tree prefixed-path)
+                  (dissoc sets id)
                   (walk/postwalk
                    (fn [form]
                      (if (instance? TokenTheme form)
@@ -1014,7 +1139,8 @@
 
   (move-set [_ from-path to-path before-path before-group?]
     (let [prefixed-from-path (set-full-path->set-prefixed-full-path from-path)
-          prev-set (get-in sets prefixed-from-path)]
+          id       (get-in tree prefixed-from-path)
+          prev-set (when (uuid? id) (get sets id))]
       (if (instance? TokenSet prev-set)
         (let [prefixed-to-path
               (set-full-path->set-prefixed-full-path to-path)
@@ -1031,19 +1157,23 @@
               reorder?
               (= prefixed-from-path prefixed-to-path)
 
-              sets'
+              tree'
               (if reorder?
-                (d/oreorder-before sets
+                (d/oreorder-before tree
                                    (into [] (butlast prefixed-from-path))
                                    (last prefixed-from-path)
-                                   set
+                                   id
                                    (last prefixed-before-path))
                 (-> (if before-path
-                      (d/oassoc-in-before sets prefixed-before-path prefixed-to-path set)
-                      (d/oassoc-in sets prefixed-to-path set))
+                      (d/oassoc-in-before tree prefixed-before-path prefixed-to-path id)
+                      (d/oassoc-in tree prefixed-to-path id))
                     (d/dissoc-in prefixed-from-path)))]
 
-          (TokensLib. sets'
+          (TokensLib. tree'
+                      (-> (cond-> sets
+                            (not reorder?)
+                            (without-replaced (get-in tree prefixed-to-path) [id]))
+                          (assoc id set))
                       (if reorder?
                         themes
                         (walk/postwalk
@@ -1053,11 +1183,11 @@
                              form))
                          themes))
                       active-themes))
-        (TokensLib. sets themes active-themes))))
+        (TokensLib. tree sets themes active-themes))))
 
   (move-set-group [this from-path to-path before-path before-group?]
     (let [prefixed-from-path (set-group-path->set-group-prefixed-path from-path)
-          prev-set-group (get-in sets prefixed-from-path)]
+          prev-set-group (get-in tree prefixed-from-path)]
       (if prev-set-group
         (let [from-path-str (join-set-path from-path)
               to-path-str (join-set-path to-path)
@@ -1067,24 +1197,27 @@
                                        (set-group-path->set-group-prefixed-path before-path)
                                        (set-full-path->set-prefixed-full-path before-path)))
               reorder? (= prefixed-from-path prefixed-to-path)
-              sets'
+              tree'
               (if reorder?
-                (d/oreorder-before sets
+                (d/oreorder-before tree
                                    (into [] (butlast prefixed-from-path))
                                    (last prefixed-from-path)
                                    prev-set-group
                                    (last prefixed-before-path))
                 (-> (if before-path
-                      (d/oassoc-in-before sets prefixed-before-path prefixed-to-path prev-set-group)
-                      (d/oassoc-in sets prefixed-to-path prev-set-group))
-                    (d/dissoc-in prefixed-from-path)
-                    (d/oupdate-in prefixed-to-path (fn [sets]
-                                                     (walk/prewalk
-                                                      (fn [form]
-                                                        (if (token-set? form)
-                                                          (rename form (str to-path-str (str/strip-prefix (get-name form) from-path-str)))
-                                                          form))
-                                                      sets)))))
+                      (d/oassoc-in-before tree prefixed-before-path prefixed-to-path prev-set-group)
+                      (d/oassoc-in tree prefixed-to-path prev-set-group))
+                    (d/dissoc-in prefixed-from-path)))
+              sets'
+              (if reorder?
+                sets
+                (reduce (fn [sets id]
+                          (let [set (get sets id)]
+                            (assoc sets id (rename set (str to-path-str (str/strip-prefix (get-name set) from-path-str))))))
+                        (without-replaced sets
+                                          (get-in tree prefixed-to-path)
+                                          (set-ids prev-set-group))
+                        (set-ids prev-set-group)))
               themes' (if reorder?
                         themes
                         (let [rename-sets-map (->> (get-sets-at-path this from-path)
@@ -1097,23 +1230,23 @@
                                (update form :sets #(set (replace rename-sets-map %)))
                                form))
                            themes)))]
-          (TokensLib. sets'
+          (TokensLib. tree'
+                      sets'
                       themes'
                       active-themes))
-        (TokensLib. sets themes active-themes))))
+        (TokensLib. tree sets themes active-themes))))
 
   (get-set-tree [_]
-    sets)
+    (resolve-set-tree tree sets))
 
   (get-sets [_]
-    (->> (tree-seq d/ordered-map? vals sets)
-         (filter (partial instance? TokenSet))))
+    (map #(get sets %) (set-ids tree)))
 
   (get-sets-at-path [_ path-vec]
     (some->> (map add-set-path-group-prefix path-vec)
-             (get-in sets)
-             (tree-seq d/ordered-map? vals)
-             (filter (partial instance? TokenSet))))
+             (get-in tree)
+             (set-ids)
+             (map #(get sets %))))
 
   (rename-set-group [this path path-fname]
     (let [from-path-str (join-set-path path)
@@ -1129,23 +1262,24 @@
   (get-set-names [this]
     (map get-name (get-sets this)))
 
-  (set-count [this]
-    (count (get-sets this)))
+  (set-count [_]
+    (count sets))
 
-  (get-set [this id]
+  (get-set [_ id]
     (assert (uuid? id) "expected uuid for `id`")
-    (some #(when (= (get-id %) id) %)  ;; TODO: this will be made in an efficient way when
-          (get-sets this)))            ;;       we refactor the tokens lib internal structure
+    (get sets id))
 
   (get-set-by-name [_ name]
     (assert (string? name) "expected string for `name`")
-    (let [path (set-name->prefixed-full-path name)]
-      (get-in sets path)))
+    (let [id (get-in tree (set-name->prefixed-full-path name))]
+      (when (uuid? id)
+        (get sets id))))
 
   ITokenThemes
   (add-theme [_ token-theme]
     (let [token-theme (check-token-theme token-theme)]
-      (TokensLib. sets
+      (TokensLib. tree
+                  sets
                   (update themes (:group token-theme) d/oassoc (:name token-theme) token-theme)
                   active-themes)))
 
@@ -1162,7 +1296,8 @@
                 same-group? (= group group')
                 same-name?  (= name name')
                 same-path?  (and same-group? same-name?)]
-            (TokensLib. sets
+            (TokensLib. tree
+                        sets
                         (if same-path?
                           (update themes group' assoc name' theme')
                           (-> themes
@@ -1177,7 +1312,8 @@
     (let [theme (get-theme this id)
           [group name] [(:group theme) (:name theme)]]
       (if theme
-        (TokensLib. sets
+        (TokensLib. tree
+                    sets
                     (d/dissoc-in themes [group name])
                     (disj active-themes (join-theme-path group name false)))
         this)))
@@ -1218,16 +1354,16 @@
 
   ITokensLib
   (empty-lib? [this]
-    (and (empty? sets)
+    (and (empty? tree)
          (or (empty? themes)
              (and (= (theme-count this) 1)
                   (get-theme this hidden-theme-id)))))
 
   (set-path-exists? [_ set-path]
-    (some? (get-in sets (set-full-path->set-prefixed-full-path set-path))))
+    (some? (get-in tree (set-full-path->set-prefixed-full-path set-path))))
 
   (set-group-path-exists? [_ set-path]
-    (some? (get-in sets (set-group-path->set-group-prefixed-path set-path))))
+    (some? (get-in tree (set-group-path->set-group-prefixed-path set-path))))
 
   (add-token [this set-id token]
     (update-set this set-id #(add-token- % token)))
@@ -1250,7 +1386,8 @@
 
   (toggle-set-in-theme [this theme-id set-name]
     (if-let [theme (get-theme this theme-id)]
-      (TokensLib. sets
+      (TokensLib. tree
+                  sets
                   (d/oupdate-in themes [(:group theme) (:name theme)]
                                 #(toggle-set % set-name))
                   active-themes)
@@ -1276,11 +1413,17 @@
     active-themes)
 
   IValidation
-  (valid? [this]
-    (valid-tokens-lib-map? (datafy this)))
+  (valid? [_]
+    (valid-tokens-lib-internals? {:tree tree
+                                  :sets sets
+                                  :themes themes
+                                  :active-themes active-themes}))
 
   (check [this]
-    (check-tokens-lib-map (datafy this))
+    (check-tokens-lib-internals {:tree tree
+                                 :sets sets
+                                 :themes themes
+                                 :active-themes active-themes})
     this))
 
 (defmethod pp/simple-dispatch TokensLib
@@ -1311,14 +1454,11 @@
      (-clj->js [this] (clj->js (datafy this)))))
 
 (def ^:private schema:tokens-lib-map
-  "Internal data structure schema"
+  "What `make-tokens-lib` takes: the set tree with the sets in it"
   [:map {:title "TokensLib"}
    [:sets schema:token-sets]
    [:themes schema:token-themes]
    [:active-themes schema:active-themes]])
-
-(def ^:private valid-tokens-lib-map?
-  (sm/lazy-validator schema:tokens-lib-map))
 
 (def ^:private check-tokens-lib-map
   (sm/check-fn schema:tokens-lib-map :hint "invalid tokens-lib internal data structure"))
@@ -1352,7 +1492,17 @@
   validation; it is used for create new instances from trusted
   sources"
   [& {:keys [sets themes active-themes]}]
-  (TokensLib. sets themes active-themes))
+  (let [[tree sets] (split-set-tree sets)]
+    (TokensLib. tree sets themes active-themes)))
+
+(defn wrap-sets
+  "The library with its sets in an ObjectsMap, as a file with the
+  `fdata/tokens-objects-map` feature stores it."
+  [^TokensLib lib]
+  (let [sets (.-sets lib)]
+    (if (omap/objects-map? sets)
+      lib
+      (TokensLib. (.-tree lib) (omap/wrap sets) (.-themes lib) (.-active-themes lib)))))
 
 (defn make-tokens-lib
   "Make a new instance of TokensLib from a map and validates the input"
@@ -1624,7 +1774,8 @@
                                     (remove hidden-theme?)
                                     (map get-theme-path))
                               (get-themes library))]
-        (TokensLib. (.-sets ^TokensLib library)
+        (TokensLib. (.-tree ^TokensLib library)
+                    (.-sets ^TokensLib library)
                     (.-themes ^TokensLib library)
                     (-> (set/difference (.-active-themes ^TokensLib library) group-paths)
                         (conj (get-theme-path theme)))))
@@ -1717,7 +1868,7 @@
   data (without any case transformation). Used as schema decoder and
   in the SDK."
   [data]
-  (if (instance? TokensLib data)
+  (if (tokens-lib? data)
     data
     (let [data (if (string? data)
                  (json/decode data :key-fn identity)
@@ -1774,7 +1925,7 @@
   "Active theme paths and set names from the lib's own active themes,
   for printing and serialization without a TokensStatus."
   [tokens-lib]
-  (let [active-themes (.-active-themes ^TokensLib tokens-lib)]
+  (let [active-themes (get-legacy-active-themes tokens-lib)]
     [(disj active-themes hidden-theme-path)
      (into #{}
            (comp (filter #(contains? active-themes (get-theme-path %)))
@@ -1844,11 +1995,32 @@
 ;; Serialization used for communicate data in transit between backend
 ;; and the frontend
 
+(defn- tokens-lib->transit
+  "A library with its sets in an ObjectsMap is sent as it is held, so
+  its sets travel as the text they are stored as."
+  [^TokensLib lib]
+  (if (omap/objects-map? (.-sets lib))
+    {:tree (.-tree lib)
+     :sets (.-sets lib)
+     :themes (.-themes lib)
+     :active-themes (.-active-themes lib)}
+    (datafy lib)))
+
+(defn- transit->tokens-lib
+  "The backend reads every set of a library a client sends and checks
+  it; the frontend reads each set of a library from the backend when it
+  is first used."
+  [{:keys [tree sets themes active-themes] :as data}]
+  (if (some? tree)
+    #?(:clj  (check (TokensLib. tree (into {} sets) themes active-themes))
+       :cljs (TokensLib. tree sets themes active-themes))
+    (make-tokens-lib data)))
+
 (t/add-handlers!
  {:id "penpot/tokens-lib"
   :class TokensLib
-  :wfn datafy
-  :rfn #(make-tokens-lib %)}
+  :wfn tokens-lib->transit
+  :rfn transit->tokens-lib}
 
  {:id "penpot/token-set"
   :class TokenSet
@@ -2092,11 +2264,23 @@
 
 #?(:clj
    (defn- write-tokens-lib
-     [n w ^TokensLib o]
-     (fres/write-tag! w n 3)
-     (fres/write-object! w (.-sets o))
-     (fres/write-object! w (.-themes o))
-     (fres/write-object! w (.-active-themes o))))
+     "A library with its sets in an ObjectsMap is written as it is held
+     (v1.5), so the sets that were not read go out as the text they came
+     in as. Any other library is written with the sets in the tree
+     (v1.4), which a backend without the feature reads."
+     [_ w ^TokensLib o]
+     (if (omap/objects-map? (.-sets o))
+       (do
+         (fres/write-tag! w "penpot/tokens-lib/v1.5" 4)
+         (fres/write-object! w (.-tree o))
+         (fres/write-object! w (.-sets o))
+         (fres/write-object! w (.-themes o))
+         (fres/write-object! w (.-active-themes o)))
+       (do
+         (fres/write-tag! w "penpot/tokens-lib/v1.4" 3)
+         (fres/write-object! w (resolve-set-tree (.-tree o) (.-sets o)))
+         (fres/write-object! w (.-themes o))
+         (fres/write-object! w (.-active-themes o))))))
 
 #?(:clj
    (defn- read-tokens-lib
@@ -2104,7 +2288,18 @@
      (let [sets          (fres/read-object! r)
            themes        (fres/read-object! r)
            active-themes (fres/read-object! r)]
-       (->TokensLib sets themes active-themes))))
+       (map->tokens-lib {:sets sets
+                         :themes themes
+                         :active-themes active-themes}))))
+
+#?(:clj
+   (defn- read-tokens-lib-v1-5
+     [r]
+     (let [tree          (fres/read-object! r)
+           sets          (fres/read-object! r)
+           themes        (fres/read-object! r)
+           active-themes (fres/read-object! r)]
+       (TokensLib. tree sets themes active-themes))))
 
 #?(:clj
    (fres/add-handlers!
@@ -2149,8 +2344,11 @@
     {:name "penpot/tokens-lib/v1.3"
      :rfn read-tokens-lib-v1-3}
 
-    ;; CURRENT TOKENS LIB READER & WRITTER
+    ;; CURRENT TOKENS LIB READERS & WRITTER
     {:name "penpot/tokens-lib/v1.4"
      :class TokensLib
      :wfn write-tokens-lib
-     :rfn read-tokens-lib}))
+     :rfn read-tokens-lib}
+
+    {:name "penpot/tokens-lib/v1.5"
+     :rfn read-tokens-lib-v1-5}))
