@@ -109,6 +109,11 @@
   overflow: hidden;
   min-block-size: var(--sp-xxxl);
   padding-block-start: var(--sp-xs);
+
+  // Stays at the top of the list while its tokens scroll under it
+  position: sticky;
+  inset-block-start: 0;
+  background-color: var(--color-background-primary);
 }
 
 .set-title-btn {
