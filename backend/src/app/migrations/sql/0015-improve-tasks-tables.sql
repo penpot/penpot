@@ -1,7 +1,7 @@
 DROP TABLE IF EXISTS task;
 
 CREATE TABLE task (
-  id uuid DEFAULT uuid_generate_v4(),
+  id uuid DEFAULT gen_random_uuid(),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   modified_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   completed_at timestamptz NULL DEFAULT NULL,
@@ -34,4 +34,3 @@ ALTER TABLE task
   ALTER COLUMN props SET STORAGE external,
   ALTER COLUMN status SET STORAGE external,
   ALTER COLUMN error SET STORAGE external;
-

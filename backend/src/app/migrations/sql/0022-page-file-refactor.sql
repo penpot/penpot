@@ -3,7 +3,7 @@ ALTER TABLE file
   ADD COLUMN data bytea NULL;
 
 CREATE TABLE file_change (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   file_id uuid NOT NULL REFERENCES file(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   session_id uuid NULL DEFAULT NULL,
@@ -45,4 +45,3 @@ $pagechange$ LANGUAGE plpgsql;
 CREATE TRIGGER file_on_update_tgr
 BEFORE UPDATE ON file
    FOR EACH ROW EXECUTE PROCEDURE handle_file_update();
-

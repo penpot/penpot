@@ -530,8 +530,6 @@ RUN set -ex; \
         for bin in initdb pg_ctl postgres createdb psql; do \
             test -x "/usr/lib/postgresql/${version}/bin/${bin}"; \
         done; \
-        test -f "/usr/share/postgresql/${version}/extension/uuid-ossp.control"; \
-        test -f "/usr/lib/postgresql/${version}/lib/uuid-ossp.so"; \
     done; \
     rm /usr/sbin/policy-rc.d; \
     if [ -e /usr/sbin/policy-rc.d.saved ]; then mv /usr/sbin/policy-rc.d.saved /usr/sbin/policy-rc.d; fi; \
