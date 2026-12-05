@@ -428,6 +428,7 @@ RUN set -ex; \
       woff-tools \
       woff2 \
       python3-tabulate \
+      python3-yaml \
       fontforge \
       \
       xvfb \
