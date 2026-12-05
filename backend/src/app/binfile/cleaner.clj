@@ -16,6 +16,7 @@
    [app.common.schema :as sm]
    [app.common.types.color :as clr]
    [app.common.types.fills :as types.fills]
+   [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.common.types.shape.shadow :as ctss]
    [app.common.uuid :as uuid]))
@@ -293,6 +294,12 @@
       ;; Remove possible `nil` keys on objects
       (d/update-when :objects dissoc nil)
       (d/update-when :objects d/update-vals clean-shape-post-decode)))
+
+(defn clean-page-flows
+  "Normalize flows on assembled pages in both binfile formats."
+  [file recover-legacy?]
+  (d/update-in-when file [:data :pages-index] d/update-vals
+                    #(ctp/normalize-page-flows % recover-legacy?)))
 
 (defn clean-file
   [file & {:as _opts}]

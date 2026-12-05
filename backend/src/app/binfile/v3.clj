@@ -16,7 +16,7 @@
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.helpers :as cfh]
-   [app.common.files.migrations :as-alias fmg]
+   [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
    [app.common.json :as json]
    [app.common.logging :as l]
@@ -49,6 +49,7 @@
    java.io.FilterInputStream
    java.io.InputStream
    java.io.OutputStreamWriter
+   java.io.StringReader
    java.lang.AutoCloseable
    java.util.zip.ZipEntry
    java.util.zip.ZipFile
@@ -895,17 +896,61 @@
                {})
        (not-empty)))
 
+(defn- get-last-raw-field
+  [object field]
+  (-> (reduce-kv (fn [[position :as current] key candidate]
+                   (if (and (= field (json/read-kebab-key key))
+                            (> (first candidate) position))
+                     candidate
+                     current))
+                 [0 nil]
+                 object)
+      (second)))
+
+(defn- check-raw-page-flow-keys
+  [text canonical?]
+  (let [position (volatile! 0)
+        ;; Retain the original keys and mark source fields in textual order
+        ;; so the raw lookup selects the same value as the normal parser.
+        page     (json/read (StringReader. text)
+                            :value-fn (fn [key value]
+                                        (if (#{:flows :options} (json/read-kebab-key key))
+                                          [(vswap! position inc) value]
+                                          value)))
+        source   (if canonical? page (get-last-raw-field page :options))]
+    (doseq [flow (get-last-raw-field source :flows)
+            :when (map? flow)]
+      (ctp/check-flow-keys (keys flow)))))
+
+(defn- read-page-entry
+  [cfg input entry id recover-legacy?]
+  (let [text    (with-open [^AutoCloseable reader (zip-entry-reader cfg input entry)]
+                  (slurp reader))
+        decoded (-> (json/read (StringReader. text) :key-fn json/read-kebab-key)
+                    (decode-page))
+        ;; Remove options before checking the ID, as for the normal page read.
+        ;; This also rejects non-object metadata instead of skipping it.
+        page    (dissoc decoded :options)]
+    (when (= id (:id page))
+      (let [canonical?     (contains? page :flows)
+            options        (:options decoded)
+            legacy-options (when (and recover-legacy? (not canonical?) (map? options))
+                             (select-keys options [:flows]))
+            flows          (if canonical? (:flows page) (:flows legacy-options))]
+        (when (and (vector? flows) (seq flows))
+          (check-raw-page-flow-keys text canonical?))
+        (cond-> page
+          (seq legacy-options) (assoc :options legacy-options))))))
+
 (defn- read-file-pages
-  [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
+  [{:keys [::bfc/input ::entries-index] :as cfg} file-id recover-legacy?]
   (let [entries (get-in entries-index [:pages (str file-id)])]
     (->> (d/enumerate entries)
          (keep (fn [[index {:keys [id entry]}]]
-                 (let [page (->> (read-entry cfg input entry)
-                                 (decode-page))
-                       page (dissoc page :options)]
+                 (let [page (read-page-entry cfg input entry id recover-legacy?)]
                    (tap-progress cfg {:section :page :id id :file-id file-id
                                       :current (inc index) :total (count entries)})
-                   (when (= id (:id page))
+                   (when page
                      (let [objects (read-file-shapes cfg file-id id)
                            objects (cond-> objects
                                      (not (cfh/root? (get objects uuid/zero)))
@@ -933,7 +978,7 @@
        (not-empty)))
 
 (defn- read-file-data
-  [cfg file-id tokens-source]
+  [cfg file-id tokens-source recover-legacy?]
   (let [colors               (read-file-colors cfg file-id)
         typographies         (read-file-typographies cfg file-id)
         tokens-lib           (read-file-tokens-lib cfg file-id)
@@ -944,7 +989,7 @@
         tokens-status        (read-file-tokens-status cfg file-id effective-tokens-lib)
         components           (read-file-components cfg file-id)
         plugin-data          (read-file-plugin-data cfg file-id)
-        pages                (read-file-pages cfg file-id)]
+        pages                (read-file-pages cfg file-id recover-legacy?)]
     {:pages (-> pages keys vec)
      :pages-index (into {} pages)
      :colors colors
@@ -958,11 +1003,12 @@
   [{:keys [::db/conn ::bfc/project-id ::manifest] :as cfg}
    {file-id :id file-name :name}
    position]
-  (let [cfg        (with-outer-counter cfg :files position)
-        file-id'   (bfc/lookup-index file-id)
-        file       (read-file cfg file-id)
-        media      (read-file-media cfg file-id)
-        thumbnails (read-file-thumbnails cfg file-id)]
+  (let [cfg             (with-outer-counter cfg :files position)
+        file-id'        (bfc/lookup-index file-id)
+        file            (read-file cfg file-id)
+        recover-legacy? (fmg/legacy-page-flows-pending? file)
+        media           (read-file-media cfg file-id)
+        thumbnails      (read-file-thumbnails cfg file-id)]
 
     (l/dbg :hint "processing file"
            :id (str file-id')
@@ -1015,7 +1061,7 @@
         (db/insert! conn :file-tagged-object-thumbnail params
                     ::db/on-conflict-do-nothing? true)))
 
-    (let [data (-> (read-file-data cfg file-id (:tokens-source file))
+    (let [data (-> (read-file-data cfg file-id (:tokens-source file) recover-legacy?)
                    (d/without-nils)
                    (assoc :id file-id')
                    (cond-> (:options file)
@@ -1032,7 +1078,8 @@
                                      {:generated-by (get manifest :generated-by)
                                       :referer (or (get manifest :referer) (get manifest :refer))}))
                    (dissoc :options)
-                   (dissoc :tokens-source))
+                   (dissoc :tokens-source)
+                   (bfl/clean-page-flows recover-legacy?))
           file  (bfc/process-file cfg file)
           file  (ctf/check-file file)]
 

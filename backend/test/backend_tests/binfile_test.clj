@@ -13,9 +13,12 @@
    [app.common.data :as d]
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
    [app.common.geom.matrix :as gmt]
+   [app.common.logic.shapes :as cls]
+   [app.common.test-helpers.files :as thf]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -4317,6 +4320,542 @@
         (doseq [file-id result]
           (t/is (not (contains? (bfc/get-libraries th/*system* [file-id])
                                 file-id))))))))
+
+(def ^:private flow-migration "0041-normalize-page-flows")
+(def ^:private flow-page-id (uuid/custom 1 1))
+(def ^:private flow-board-ids (mapv #(uuid/custom 3 %) (range 1 10)))
+(def ^:private legacy-page-flows
+  (mapv (fn [n board-id]
+          {:id (uuid/custom 4 (- 10 n))
+           :name (str "Start → " n)
+           :starting-frame board-id})
+        (range 1 10)
+        flow-board-ids))
+
+(defn- prepare-flow-file
+  [profile & [idx]]
+  (let [file (prepare-simple-file profile (or idx 1))]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes
+                  (mapv (fn [board-id]
+                          {:type :add-obj
+                           :page-id flow-page-id
+                           :id board-id
+                           :parent-id uuid/zero
+                           :frame-id uuid/zero
+                           :components-v2 true
+                           :obj (cts/setup-shape
+                                 {:id board-id
+                                  :name "Board"
+                                  :frame-id uuid/zero
+                                  :parent-id uuid/zero
+                                  :hide-in-viewer (= board-id (first flow-board-ids))
+                                  :type :frame})})
+                        flow-board-ids))
+    (bfc/get-file th/*system* (:id file) :realize? true)))
+
+(defn- flow->json
+  [{:keys [id name starting-frame]}]
+  {"id" (str id) "name" name "startingFrame" (str starting-frame)})
+
+(defn- get-persisted-import
+  [file-id]
+  (bfc/get-file th/*system* file-id :migrate? false :realize? true))
+
+(defn- flow-import-cfg
+  [profile path]
+  (assoc th/*system*
+         ::bfc/project-id (:default-project-id profile)
+         ::bfc/team-id (:default-team-id profile)
+         ::bfc/profile-id (:id profile)
+         ::bfc/input path))
+
+(defn- prepare-v3-flow-bundle
+  [profile update-page-json & {:keys [file preceding-file legacy-55-pending update-file-json
+                                      update-preceding-page-json]
+                               :or {update-file-json identity}}]
+  (let [file         (or file (prepare-flow-file profile))
+        file-entry   (str "files/" (:id file) ".json")
+        page-entry   #(str "files/" (:id %) "/pages/" flow-page-id ".json")
+        page-updates (cond-> {(page-entry file) update-page-json}
+                       update-preceding-page-json
+                       (assoc (page-entry preceding-file) update-preceding-page-json))
+        source       (export-file file :preceding-file-id (:id preceding-file))
+        output       (tmp/tempfile :suffix ".zip")]
+    (with-open [zin  (ZipFile. (fs/file source))
+                zout (ZipOutputStream. (io/output-stream output))]
+      (doseq [^ZipEntry entry (enumeration-seq (.entries zin))]
+        (let [name (.getName entry)]
+          (.putNextEntry zout (ZipEntry. name))
+          (with-open [input (.getInputStream zin entry)]
+            (cond
+              (= name file-entry)
+              (let [migrations (cond-> fmg/available-migrations
+                                 legacy-55-pending (disj "legacy-55"))
+                    data       (-> (json/read-str (slurp input :encoding "UTF-8"))
+                                   (assoc "migrations" (vec migrations))
+                                   (update-file-json))]
+                (.write zout (.getBytes (json/write-str data) "UTF-8")))
+
+              (contains? page-updates name)
+              (let [^String page ((get page-updates name) (slurp input :encoding "UTF-8"))]
+                (.write zout (.getBytes page "UTF-8")))
+
+              :else
+              (io/copy input zout)))
+          (.closeEntry zout))))
+    {:source-file file :path output :cfg (flow-import-cfg profile output)}))
+
+(defn- add-page-json-fields
+  [fields]
+  (fn [page-json]
+    (json/write-str (merge (json/read-str page-json) fields) :escape-unicode false)))
+
+(defn- prepare-v1-flow-bundle
+  [profile page-fields & {:keys [file preceding-file legacy-55-pending update-file-metadata]}]
+  (let [file      (or file (prepare-flow-file profile))
+        file-id   (:id file)
+        output    (tmp/tempfile :suffix ".penpot")
+        write-obj v1/write-obj!]
+    ;; Save malformed data directly to exercise the real Fressian writer and reader.
+    (when (seq page-fields)
+      (let [data (update-in (:data file) [:pages-index flow-page-id] merge page-fields)]
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (bfc/update-file! cfg file :data data :migrations fmg/available-migrations)))))
+    (when preceding-file
+      (th/link-file-to-library* {:file-id (:id preceding-file) :library-id file-id}))
+    (let [cfg (assoc th/*system*
+                     ::bfc/file-ids #{(or (:id preceding-file) file-id)}
+                     ::bfc/include-libraries (some? preceding-file))]
+      (if (or legacy-55-pending update-file-metadata)
+        ;; Change only the serialized fixture, after the exporter has read the
+        ;; current file. Otherwise the exporter would try to migrate it first.
+        (with-redefs [v1/write-obj!
+                      (fn [output value]
+                        (write-obj output (if (= file-id (:id value))
+                                            (cond-> value
+                                              legacy-55-pending (update :migrations disj "legacy-55")
+                                              update-file-metadata (update-file-metadata))
+                                            value)))]
+          (v1/export-files! cfg output))
+        (v1/export-files! cfg output)))
+    {:source-file file :cfg (flow-import-cfg profile output)}))
+
+(defn- assert-imported-flows
+  [source-file imported-file expected-flows]
+  (let [page     (get-in imported-file [:data :pages-index flow-page-id])
+        objects  (:objects page)
+        other-id (uuid/custom 1 2)
+        other    (get-in imported-file [:data :pages-index other-id])]
+    (t/is (contains? (:migrations imported-file) flow-migration))
+    (t/is (= (mapv (juxt :id identity) expected-flows) (vec (:flows page))))
+    (t/is (= (get-in source-file [:data :pages]) (get-in imported-file [:data :pages])))
+    (t/is (= {:id other-id :name "test 2"} (select-keys other [:id :name])))
+    (t/is (not (contains? other :flows)))
+    (t/is (every? #(= :frame (:type (get objects %))) flow-board-ids))
+    (t/is (true? (get-in objects [(first flow-board-ids) :hide-in-viewer])))
+    (t/is (not (contains? (:options page) :flows)))))
+
+(defn- prepare-flow-file-after-deletion
+  [profile delete-changes]
+  (let [file (prepare-flow-file profile)
+        flow (first legacy-page-flows)
+        path [:data :pages-index flow-page-id]
+        file (-> file
+                 (assoc-in (conj path :flows) {(:id flow) flow})
+                 (assoc-in (into path [:options :flows]) [flow]))
+        page (get-in file path)
+        file (thf/apply-changes file (delete-changes file page flow))]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (bfc/update-file! cfg file :migrations fmg/available-migrations)))
+    (get-persisted-import (:id file))))
+
+(defn- delete-last-flow
+  [_file page flow]
+  (-> (pcb/empty-changes nil (:id page))
+      (pcb/with-page page)
+      (pcb/set-flow (:id flow) nil)))
+
+(defn- delete-flow-board
+  [file page flow]
+  (let [[_ changes] (cls/generate-delete-shapes (pcb/empty-changes nil (:id page))
+                                                (:data file) page (:objects page)
+                                                #{(:starting-frame flow)} {})]
+    changes))
+
+(defn- assert-deleted-flow-page
+  [file board-present? legacy-flows]
+  (let [page     (get-in file [:data :pages-index flow-page-id])
+        board-id (first flow-board-ids)]
+    (t/is (= flow-page-id (:id page)))
+    (t/is (not (contains? page :flows)))
+    (if board-present?
+      (t/is (= :frame (get-in page [:objects board-id :type])))
+      (t/is (not (contains? (:objects page) board-id))))
+    (t/is (= legacy-flows (get-in page [:options :flows])))))
+
+(defn- legacy-flow-page-json
+  [flows]
+  (add-page-json-fields {"options" {"flows" (mapv flow->json flows)}}))
+
+(t/deftest import-v3-does-not-restore-the-last-deleted-flow
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-last-flow)
+        flows   (get-in file [:data :pages-index flow-page-id :options :flows])]
+    (assert-deleted-flow-page file true [(first legacy-page-flows)])
+    (let [{:keys [cfg]} (prepare-v3-flow-bundle profile (legacy-flow-page-json flows) :file file)
+          imported      (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+      (assert-deleted-flow-page imported true nil))))
+
+(t/deftest import-v3-does-not-restore-a-flow-whose-board-was-deleted
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-flow-board)
+        flows   (get-in file [:data :pages-index flow-page-id :options :flows])]
+    (assert-deleted-flow-page file false [(first legacy-page-flows)])
+    (let [{:keys [cfg]} (prepare-v3-flow-bundle profile (legacy-flow-page-json flows) :file file)
+          imported      (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+      (assert-deleted-flow-page imported false nil))))
+
+(t/deftest import-v1-does-not-restore-the-last-deleted-flow
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-last-flow)
+        flows   [(first legacy-page-flows)]]
+    (assert-deleted-flow-page file true flows)
+    (let [{:keys [cfg]} (prepare-v1-flow-bundle profile {} :file file)
+          imported      (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+      (assert-deleted-flow-page imported true flows))))
+
+(t/deftest import-v1-does-not-restore-a-flow-whose-board-was-deleted
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-flow-board)
+        flows   [(first legacy-page-flows)]]
+    (assert-deleted-flow-page file false flows)
+    (let [{:keys [cfg]} (prepare-v1-flow-bundle profile {} :file file)
+          imported      (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+      (assert-deleted-flow-page imported false flows))))
+
+(t/deftest import-v3-repairs-ordered-page-flows-with-migration-already-applied
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields {"flows" (mapv flow->json legacy-page-flows)}))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v3-does-not-skip-page-metadata-that-is-not-an-object
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg]} (prepare-v3-flow-bundle profile (constantly "[]"))]
+    (t/is (thrown? Exception (v3/import-files! cfg)))))
+
+(t/deftest import-v1-repairs-ordered-page-flows-with-migration-already-applied
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile {:flows legacy-page-flows})
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v1-keeps-unrelated-page-options
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile {:options {:flows legacy-page-flows
+                                                   :background "#112233"}}
+                                :legacy-55-pending true)
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)
+    (t/is (= {:background "#112233"}
+             (get-in imported [:data :pages-index flow-page-id :options])))))
+
+(t/deftest import-v1-recovers-legacy-flows-from-the-data-version-with-an-empty-migration-set
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile {:options {:flows legacy-page-flows}}
+                                :update-file-metadata #(-> %
+                                                           (dissoc :version)
+                                                           (assoc :migrations #{})
+                                                           (assoc-in [:data :version] 54)))
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v1-leaves-legacy-flows-inactive-with-file-version-55-and-no-migration-set
+  (let [profile (th/create-profile* 1)
+        flows   [(first legacy-page-flows)]
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:options {:flows flows}}
+                                :update-file-metadata #(-> %
+                                                           (assoc :version 55)
+                                                           (dissoc :migrations)
+                                                           (assoc-in [:data :version] 54)))
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-deleted-flow-page imported true flows)))
+
+(t/deftest import-v1-prefers-the-migration-set-over-an-older-file-version
+  (let [profile (th/create-profile* 1)
+        flows   [(first legacy-page-flows)]
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:options {:flows flows}}
+                                :update-file-metadata #(assoc % :version 54))
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-deleted-flow-page imported true flows)))
+
+(t/deftest import-v1-uses-each-files-migration-history-within-one-package
+  (let [profile      (th/create-profile* 1)
+        legacy-file  (prepare-flow-file profile 2)
+        current-file (prepare-flow-file-after-deletion profile delete-last-flow)
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:options {:flows legacy-page-flows}}
+                                :file legacy-file
+                                :preceding-file current-file
+                                :legacy-55-pending true)
+        files        (into {} (map (juxt :name identity))
+                           (map get-persisted-import (:file-ids (v1/import-files! cfg))))]
+    (t/is (= #{(:name legacy-file) (:name current-file)} (set (keys files))))
+    (assert-imported-flows legacy-file (get files (:name legacy-file)) legacy-page-flows)
+    (assert-deleted-flow-page (get files (:name current-file)) true [(first legacy-page-flows)])))
+
+(t/deftest import-v1-prefers-canonical-page-flows
+  (let [profile   (th/create-profile* 1)
+        canonical [(first legacy-page-flows)]
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile
+                                {:flows canonical
+                                 :options {:flows [(second legacy-page-flows)]}})
+        imported  (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported canonical)
+    (t/is (not (contains? (get-in imported [:data :pages-index flow-page-id]) :options)))))
+
+(t/deftest import-v1-preserves-pages-without-flows
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]} (prepare-v1-flow-bundle profile {})
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))
+        path     [:data :pages-index flow-page-id]]
+    (t/is (= (get-in source-file [:data :pages]) (get-in imported [:data :pages])))
+    (t/is (= (get-in source-file path) (get-in imported path)))
+    (t/is (not (contains? (get-in imported path) :flows)))))
+
+(t/deftest import-v3-recovers-legacy-flows-from-normalized-option-keys
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"Options" {"Flows" (mapv flow->json legacy-page-flows)
+                                             "background" "#112233"}})
+                                :legacy-55-pending true)
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)
+    (t/is (not (contains? (get-in imported [:data :pages-index flow-page-id]) :options)))))
+
+(t/deftest import-v3-recovers-legacy-flows-from-file-version-54-with-no-migration-set
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile (legacy-flow-page-json legacy-page-flows)
+                                :update-file-json #(-> % (assoc "version" 54) (dissoc "migrations")))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v3-leaves-legacy-flows-inactive-with-file-version-55-and-an-empty-migration-set
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (legacy-flow-page-json legacy-page-flows)
+                                :update-file-json #(assoc % "version" 55 "migrations" []))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-deleted-flow-page imported true nil)))
+
+(t/deftest import-v3-uses-each-files-migration-history-within-one-package
+  (let [profile      (th/create-profile* 1)
+        current-file (prepare-flow-file-after-deletion profile delete-last-flow)
+        legacy-file  (prepare-flow-file profile 2)
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (legacy-flow-page-json legacy-page-flows)
+                                :file legacy-file
+                                :preceding-file current-file
+                                :update-preceding-page-json (legacy-flow-page-json [(first legacy-page-flows)])
+                                :legacy-55-pending true)
+        files        (into {} (map (juxt :name identity))
+                           (map get-persisted-import (:file-ids (v3/import-files! cfg))))]
+    (t/is (= #{(:name legacy-file) (:name current-file)} (set (keys files))))
+    (assert-imported-flows legacy-file (get files (:name legacy-file)) legacy-page-flows)
+    (assert-deleted-flow-page (get files (:name current-file)) true nil)))
+
+(defn- flow-with-both-frame-aliases
+  [flow]
+  (assoc (flow->json flow) "starting-frame" (str (second flow-board-ids))))
+
+(t/deftest import-v3-prefers-the-migration-set-and-ignores-ambiguous-inactive-legacy-flows
+  (let [profile (th/create-profile* 1)
+        flow    (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"options" {"flows" [flow]}})
+                                :update-file-json #(assoc % "version" 54))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-deleted-flow-page imported true nil)))
+
+(t/deftest import-v3-ignores-ambiguous-legacy-flows-when-canonical-flows-exist
+  (let [profile   (th/create-profile* 1)
+        canonical [(first legacy-page-flows)]
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"Flows" (mapv flow->json canonical)
+                                  "options" {"flows" [(flow-with-both-frame-aliases
+                                                       (first legacy-page-flows))]}})
+                                :legacy-55-pending true)
+        imported  (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported canonical)))
+
+(defn- assert-invalid-flow-import-rolls-back
+  [importer cfg reason]
+  (let [files  (fn [] (into #{} (map :id)
+                            (db/query th/*system* :file {:project-id (::bfc/project-id cfg)})))
+        before (files)
+        error  (try
+                 (importer cfg)
+                 nil
+                 (catch clojure.lang.ExceptionInfo cause
+                   (ex-data cause)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (= :flows (:field error)))
+    (t/is (= reason (:reason error)))
+    (t/is (= before (files)))))
+
+(t/deftest import-v3-rejects-duplicate-flow-id-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (first legacy-page-flows)
+        {:keys [cfg path]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"flows" [(flow->json flow)
+                                           (flow->json (assoc (second legacy-page-flows) :id (:id flow)))]})
+                                :preceding-file first-file)]
+    (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :duplicate-flow-id)))
+
+(t/deftest import-v3-rejects-missing-flow-board-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"flows" [(flow->json flow)]})
+                                :preceding-file first-file)]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :invalid-starting-frame)))
+
+(t/deftest import-v1-rejects-invalid-flows-without-legacy-copy-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:flows [flow]} :preceding-file first-file)]
+    (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-starting-frame)))
+
+(t/deftest import-v1-rejects-invalid-canonical-flows-even-with-legacy-55-pending
+  (let [profile (th/create-profile* 1)
+        invalid (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile
+                                {:flows [invalid] :options {:flows [(second legacy-page-flows)]}}
+                                :legacy-55-pending true)]
+    (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-starting-frame)))
+
+(t/deftest import-v3-rejects-null-canonical-flows-instead-of-using-legacy-copy
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"flows" nil
+                                  "options" {"flows" (mapv flow->json legacy-page-flows)}})
+                                :legacy-55-pending true)]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :invalid-flow-list)))
+
+(t/deftest import-v3-rejects-ambiguous-field-in-page-flows
+  (let [profile (th/create-profile* 1)
+        flow    (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"flows" [flow]}))]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :ambiguous-flow-keys)))
+
+(t/deftest import-v3-rejects-ambiguous-field-in-capitalized-page-flows
+  (let [profile (th/create-profile* 1)
+        flow    (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"Flows" [flow]}))]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :ambiguous-flow-keys)))
+
+(t/deftest import-v3-rejects-ambiguous-field-in-effective-legacy-flows
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"Options" {"Flows" [flow]}})
+                                :preceding-file first-file
+                                :legacy-55-pending true)]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :ambiguous-flow-keys)))
+
+(t/deftest import-v3-checks-only-the-last-textual-alias-for-legacy-options
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        add-legacy-options
+        (fn [page]
+          (str (subs page 0 (dec (count page)))
+               ",\"options\":{\"flows\":" (json/write-str [(flow->json flow)]) "}"
+               ",\"Options\":{\"flows\":" (json/write-str [(flow-with-both-frame-aliases flow)]) "}"
+               ",\"options\":{\"flows\":" (json/write-str [(flow->json flow)])
+               ",\"Flows\":" (json/write-str [(flow-with-both-frame-aliases flow)])
+               ",\"flows\":" (json/write-str [(flow->json flow)]) "}}"))
+        {:keys [cfg source-file]} (prepare-v3-flow-bundle profile add-legacy-options :legacy-55-pending true)
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported [flow])))
+
+(defn- import-v3-flow-map
+  [profile flow-id flow-json]
+  (let [{:keys [cfg]} (prepare-v3-flow-bundle profile
+                                              (add-page-json-fields {"flows" {(str flow-id) flow-json}}))
+        imported      (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (get-in imported [:data :pages-index flow-page-id :flows])))
+
+(t/deftest import-v3-canonical-flow-map-keeps-last-kebab-case-field
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        start   (second flow-board-ids)
+        value   (array-map "id" (str (:id flow)) "name" (:name flow)
+                           "startingFrame" (str (:starting-frame flow)) "starting-frame" (str start))]
+    (t/is (= {(:id flow) (assoc flow :starting-frame start)}
+             (import-v3-flow-map profile (:id flow) value)))))
+
+(t/deftest import-v3-canonical-flow-map-keeps-last-camel-case-field
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        start   (second flow-board-ids)
+        value   (array-map "id" (str (:id flow)) "name" (:name flow)
+                           "starting-frame" (str (:starting-frame flow)) "startingFrame" (str start))]
+    (t/is (= {(:id flow) (assoc flow :starting-frame start)}
+             (import-v3-flow-map profile (:id flow) value)))))
+
+(t/deftest import-v3-canonical-flow-map-keeps-the-key-when-it-differs-from-the-flow-id
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        map-key (uuid/custom 4 10)]
+    (t/is (= {map-key flow}
+             (import-v3-flow-map profile map-key (flow->json flow))))))
+
+(t/deftest import-v3-canonical-flow-map-keeps-a-flow-with-a-missing-board
+  (let [profile (th/create-profile* 1)
+        flow    (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))]
+    (t/is (= {(:id flow) flow}
+             (import-v3-flow-map profile (:id flow) (flow->json flow))))))
+
+(t/deftest import-v3-legacy-page-flows-charge-text-budget-once
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg path source-file]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"flows" (mapv flow->json legacy-page-flows)}))
+        size    (reduce + (text-entries-sizes path))
+        result  (v3/import-files! (assoc cfg ::bfc/import-max-text-total-size size))
+        saved   (get-persisted-import (first (:file-ids result)))
+        error   (try-import-files! (assoc cfg ::bfc/import-max-text-total-size (dec size)))]
+    (assert-imported-flows source-file saved legacy-page-flows)
+    (t/is (= :binfile-text-total-too-large (:code error)))
+    (t/is (= (dec size) (:max error)))))
 
 (t/deftest export-multi-file-includes-package-relations
   (let [profile          (th/create-profile* 1)
