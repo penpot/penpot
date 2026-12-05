@@ -145,10 +145,31 @@
         fill))
     fill))
 
-(defn- fix-mixed-fills
+(def ^:private valid-gradient-without-stops?
+  (sm/validator (sm/dissoc-key clr/schema:gradient :stops)))
+
+(defn- removable-empty-gradient-fill?
+  [fill]
+  (let [gradient (:fill-color-gradient fill)
+        stops    (:stops gradient)]
+    (and (map? fill)
+         (map? gradient)
+         (vector? stops)
+         (empty? stops)
+         (not (contains? fill :fill-color))
+         (not (contains? fill :fill-image))
+         (not (contains? fill :fill-color-ref-id))
+         (not (contains? fill :fill-color-ref-file))
+         ;; Missing colors must be the only defect in the fill.
+         (valid-fill-attrs? (dissoc fill :fill-color-gradient))
+         (valid-gradient-without-stops? (dissoc gradient :stops)))))
+
+(defn- fix-v3-fills
   [{:keys [fills] :as shape}]
   (if (vector? fills)
-    (assoc shape :fills (mapv fix-mixed-fill fills))
+    (assoc shape :fills (into [] (comp (map fix-mixed-fill)
+                                       (remove removable-empty-gradient-fill?))
+                              fills))
     shape))
 
 (defn- coherent-rect?
@@ -222,7 +243,7 @@
   [shape]
   (-> shape
       (clean-shape-post-decode)
-      (fix-mixed-fills)
+      (fix-v3-fills)
       (fix-text-position-data)
       (fix-group-points)
       (d/update-when :strokes
