@@ -1044,8 +1044,13 @@
     (t/is (= via-0005 via-0042) "0042 runs the same conversion as 0005")
     (t/is (contains? (set before-6) "0005-deprecate-image-type")
           "0005 keeps its original position")
-    (t/is (= "0042-deprecate-image-type" (peek ms))
-          "0042 stays last")))
+    (t/is (contains? (set (take-while #(not= "0042-deprecate-image-type" %) ms))
+                     "0040-repair-collapsed-layout-children")
+          "0042 follows 0040")
+    (t/is (contains? (set (take-while #(not= "0043-normalize-page-flows" %) ms))
+                     "0042-deprecate-image-type")
+          "0043 follows 0042")
+    (t/is (contains? (set ms) "0043-normalize-page-flows"))))
 
 (t/deftest migration-0042-upgrades-file-from-before-0005
   (let [shape-id  (uuid/next)

@@ -53,6 +53,29 @@ For shape validation errors, `BuilderError.explain` identifies fields within the
 
 This check only guards `closeGroup()`: catching the error and exporting without fixing the group can still include the open, empty group in the archive. Export does not validate all builder state.
 
+`addPage()` accepts an optional `flows` value. Pass a plain JavaScript object keyed by UUID, with a plain object as each value. Both the outer object and its entries must have `Object.prototype` as their immediate prototype.
+
+Each entry's key must match its `id`, and each `startingFrame` must refer to a different board on that page. Generate the board IDs before adding the page, then use those IDs when adding the boards:
+
+```js
+const boardId = context.genId();
+const flowId = context.genId();
+
+context.addPage({
+  name: "Prototype",
+  flows: {
+    [flowId]: {id: flowId, name: "Start", startingFrame: boardId},
+  },
+});
+context.addBoard({id: boardId, name: "Home", x: 0, y: 0, width: 400, height: 300});
+context.closeBoard();
+context.closePage();
+```
+
+Older versions ignored `flows`. If you previously passed an array or `null`, omit `flows` or pass a valid object instead. `addPage()` now throws a `BuilderError` for invalid flow input before changing builder state.
+
+The export methods check that each flow starts on a different board on its own page before writing the archive, even if the page is still open. If that check fails, they reject with a `BuilderError`. This is not a full validation of the file.
+
 ## Developer Guide
 
 ### How to publish

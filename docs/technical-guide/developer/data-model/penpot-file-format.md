@@ -202,10 +202,19 @@ Each page is stored at `files/{file-id}/pages/{page-id}.json`.
 | `id` | UUID | Yes | Page identifier |
 | `name` | string | Yes | Page name |
 | `index` | integer | No | Page order in the file |
-| `options` | object | No | Page options (guides, etc.) |
 | `background` | string | No | Background color (hex) |
-| `flows` | object | No | Prototype flows |
+| `flows` | object | No | Prototype flows keyed by their UUIDs |
 | `guides` | object | No | Ruler guides |
+
+When writing a file, give each flow an `id` that matches its key, a `name`, and a `startingFrame` UUID for its starting board on the same page. Use `flows` on the page, not `options.flows`. For compatibility, v3 import does not check key-to-`id` equality or board references for flows already stored as an object.
+
+V3 import can convert a list in page-level `flows` without changing its order or destinations. Each entry must have a distinct flow ID and start on a distinct board on the same page. If page-level `flows` is present, it takes precedence even if invalid. If it is absent, Penpot recovers a list from `options.flows` only when the file's migration history shows that `legacy-55` was still pending. The importer uses the migration IDs from the file, not the manifest. If the file has no migration IDs, it uses the file's numeric version: 54 is before `legacy-55`, and 55 already includes it. A leftover copy from a migrated file does not restore deleted flows.
+
+The binary v1 importer applies the same recovery to the decoded data and preserves other legacy page options, as does the migration for saved files. V3 still discards those other options.
+
+If Penpot cannot convert the selected list, import fails rather than dropping a flow or changing its starting board. For files already saved in Penpot, the migration leaves the stored data unchanged if it cannot convert the list.
+
+The viewer uses page-level `flows` to pick the first navigable starting board when the link does not specify a board or index. A viewer loaded before this change can open the first board instead after Penpot removes the legacy copy. During an upgrade, reload the viewer to use the new behavior. A rollback does not restore the copy; links with an explicit board or index still work.
 
 ### Shapes
 

@@ -238,6 +238,8 @@
 (defn add-page
   [state params]
   (let [page   (-> (types.page/make-empty-page params)
+                   (cond-> (contains? params :flows)
+                     (assoc :flows (:flows params)))
                    (types.page/check-page))
         change {:type :add-page
                 :page page}]
