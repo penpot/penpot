@@ -26,6 +26,8 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.tokens :as cfo]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes :as gsh]
    [app.common.logic.libraries :as cll]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
@@ -2652,26 +2654,85 @@
        (into [] (comp (remove (fn [[k _]] (contains? structural-set-attrs k)))
                       (map (fn [[k {:keys [branch]}]] {:type :set :attr k :val branch}))))))
 
+(def ^:private shape-geometry-group
+  "The attrs a per-attr resolution takes from one side together: the
+  geometry attrs and what derives from them (the caches and
+  `:proportion`). Taking `:x` from one side and `:width` from the other
+  writes a shape neither side drew, with caches that agree with neither."
+  (into shape-geometry-attrs [:proportion :selrect :points]))
+
+(defn- coupled-sides
+  "Side per attr that differs between the STRIPPED source and branch
+  shapes `t` and `o` under the per-attr resolution `res`, with each
+  derived attr moved to the side of the attrs it derives from. The
+  geometry group (`shape-geometry-group`) resolves as one: from the
+  branch when the resolution takes any of its attrs from the branch,
+  from the source otherwise. A text's `:position-data` follows its
+  `:content`, or the geometry when both sides hold the same content."
+  [t o res]
+  (let [diff      (shallow-attr-diff t o)
+        sides     (into {} (map (fn [k] [k (attr-side res k)])) (keys diff))
+        geom      (filter shape-geometry-group (keys diff))
+        geom-side (when (seq geom)
+                    (if (some #(= :branch (get sides %)) geom) :branch :source))
+        sides     (reduce #(assoc %1 %2 geom-side) sides geom)
+        pd-side   (or (get sides :content) geom-side)]
+    (cond-> sides
+      (and (some? pd-side) (contains? diff :position-data))
+      (assoc :position-data pd-side))))
+
+(defn- resolved-position-data
+  "`:position-data` of a text whose attrs come from the sides `sides`
+  (see `coupled-sides`): the layout of the side its content comes from.
+  When the geometry comes from the other side and differs from it only
+  by a move, the layout moves along, as the editor moves it; any other
+  geometry change needs a text layout, which the merge cannot run."
+  [t-full o-full sides]
+  (let [content-side (get sides :position-data)
+        geom         (filter shape-geometry-group (keys sides))
+        geom-side    (some sides geom)
+        from         (if (= :branch content-side) o-full t-full)
+        to           (if (= :branch geom-side) o-full t-full)
+        pd           (:position-data from)]
+    (if (and (some? geom-side)
+             (not= content-side geom-side)
+             (every? #{:x :y} geom)
+             (number? (:x from)) (number? (:y from))
+             (number? (:x to)) (number? (:y to)))
+      (gsh/move-position-data pd (gpt/point (- (:x to) (:x from)) (- (:y to) (:y from))))
+      pd)))
+
 (defn- shape-resolved-ops
   "`:set` ops for a per-attr conflict resolution: the classification attrs
   (stripped maps) the user resolved to `:branch`, valued from the FULL
-  branch shape; when a geometry attr is taken, the geometry caches
-  (`:selrect`/`:points`) are appended from the branch shape so position and
-  caches stay consistent."
+  branch shape, with each derived attr kept with the attrs it derives
+  from (see `coupled-sides`). When the geometry comes from the branch,
+  the geometry caches (`:selrect`/`:points`) are appended from the branch
+  shape so position and caches stay consistent. A text's
+  `:position-data` is written whenever its resolved value (see
+  `resolved-position-data`) differs from the source's."
   [t-stripped o-stripped t-full o-full res]
-  (let [chosen (into []
-                     (keep (fn [[k _]]
-                             (when (and (= :branch (attr-side res k))
+  (let [sides  (coupled-sides t-stripped o-stripped res)
+        chosen (into []
+                     (keep (fn [[k side]]
+                             (when (and (= :branch side)
+                                        (not= :position-data k)
                                         (not (contains? structural-set-attrs k)))
                                k)))
-                     (shallow-attr-diff t-stripped o-stripped))
-        ops    (mapv (fn [k] {:type :set :attr k :val (get o-full k)}) chosen)]
-    (if (some shape-geometry-attrs chosen)
-      (into ops
-            (keep (fn [k]
-                    (when (not= (get t-full k) (get o-full k))
-                      {:type :set :attr k :val (get o-full k)})))
-            [:selrect :points])
+                     sides)
+        ops    (mapv (fn [k] {:type :set :attr k :val (get o-full k)}) chosen)
+        ops    (if (some shape-geometry-attrs chosen)
+                 (into ops
+                       (keep (fn [k]
+                               (when (not= (get t-full k) (get o-full k))
+                                 {:type :set :attr k :val (get o-full k)})))
+                       [:selrect :points])
+                 ops)
+        pd     (when (contains? sides :position-data)
+                 (resolved-position-data t-full o-full sides))]
+    (if (and (contains? sides :position-data)
+             (not= pd (:position-data t-full)))
+      (conj ops {:type :set :attr :position-data :val pd})
       ops)))
 
 (defn- page-move-changes

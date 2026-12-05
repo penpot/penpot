@@ -24,6 +24,7 @@
    [common-tests.files-branch-merge-copy-override-test]
    [common-tests.files-branch-merge-crossed-moves-test]
    [common-tests.files-branch-merge-cycles-test]
+   [common-tests.files-branch-merge-derived-values-test]
    [common-tests.files-branch-merge-move-into-deleted-test]
    [common-tests.files-branch-merge-page-ids-test]
    [common-tests.files-branch-merge-test]
@@ -163,6 +164,7 @@
    'common-tests.files-branch-merge-copy-override-test
    'common-tests.files-branch-merge-crossed-moves-test
    'common-tests.files-branch-merge-cycles-test
+   'common-tests.files-branch-merge-derived-values-test
    'common-tests.files-branch-merge-move-into-deleted-test
    'common-tests.files-branch-merge-page-ids-test
    'common-tests.files-branch-merge-test
