@@ -62,6 +62,71 @@
     (t/is (= shape (get-in (cleaner/clean-file file)
                            [:data :pages-index :page :objects :shape])))))
 
+(t/deftest repairs-outside-stroke-alignment
+  (let [shape {:type :circle
+               :strokes [{:stroke-color "#123456" :stroke-width 2 :stroke-alignment :outside}]}
+        expected (assoc-in shape [:strokes 0 :stroke-alignment] :outer)
+        cleaned (clean-v3 shape)]
+    (t/is (= expected cleaned))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest repairs-alignment-and-caps-together
+  (let [shape {:type :path
+               :strokes [{:stroke-color "#000000" :stroke-alignment :outside
+                          :stroke-cap-round true :stroke-cap-start :square}
+                         {:stroke-color "#123456" :stroke-alignment :inner}]}
+        expected {:type :path
+                  :strokes [{:stroke-color "#000000" :stroke-alignment :outer
+                             :stroke-cap-start :square :stroke-cap-end :round}
+                            {:stroke-color "#123456" :stroke-alignment :inner}]}]
+    (t/is (= expected (clean-v3 shape)))))
+
+(t/deftest preserves-valid-stroke-alignment
+  (let [shape {:strokes [{:stroke-alignment :center}
+                         {:stroke-alignment :inner}
+                         {:stroke-alignment :outer}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-absent-stroke-alignment
+  (let [shape {:strokes [{:stroke-width 1}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-nil-stroke-alignment
+  (let [shape {:strokes [{:stroke-alignment nil}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-undecoded-string-alignment
+  (let [shape {:strokes [{:stroke-alignment "outside"}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-unknown-stroke-alignment
+  (let [shape {:strokes [{:stroke-alignment :unexpected}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-malformed-stroke-behavior
+  (let [shape {:strokes [nil "invalid"]}]
+    (t/is (= (cleaner/clean-shape-post-decode shape) (clean-v3 shape)))))
+
+(t/deftest preserves-extra-invalid-stroke-key
+  (let [shape {:strokes [{:stroke-alignment :outside :unknown true}]}
+        cleaned (clean-v3 shape)]
+    (t/is (= :outer (get-in cleaned [:strokes 0 :stroke-alignment])))
+    (t/is (= true (get-in cleaned [:strokes 0 :unknown])))
+    (t/is (not ((sm/validator cts/schema:stroke-attrs) (get-in cleaned [:strokes 0]))))))
+
+(t/deftest decodes-outside-alignment-before-cleaning
+  (let [raw (cjson/read-str "{\"type\":\"circle\",\"strokes\":[{\"strokeColor\":\"#000000\",\"strokeAlignment\":\"outside\"}]}"
+                            :key-fn json/read-kebab-key)
+        decoded (v3/decode-shape raw)]
+    (t/is (= :outside (get-in decoded [:strokes 0 :stroke-alignment])))
+    (t/is (= :outer (get-in (clean-v3 decoded) [:strokes 0 :stroke-alignment])))))
+
+(t/deftest file-gc-cleaner-does-not-repair-outside-alignment
+  (let [shape {:strokes [{:stroke-alignment :outside}]}
+        file {:data {:pages-index {:page {:objects {:shape shape}}}}}]
+    (t/is (= shape (get-in (cleaner/clean-file file)
+                           [:data :pages-index :page :objects :shape])))))
+
 (def ^:private text-fragment
   {:x 0 :y 0 :width 10 :height 10 :text "Hello" :fills []})
 
