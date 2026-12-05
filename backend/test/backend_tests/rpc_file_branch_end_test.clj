@@ -163,3 +163,49 @@
                                         :branch-id (:id branch)}))))
       (t/is (contains? #{:branch-not-found :branch-not-open}
                        (th/ex-code (:error (end* profile branch))))))))
+
+;; --- The job that ends idle, fully applied branches
+
+(defn- applied-branch*
+  "A new file of `profile` with a branch an apply took whole into it."
+  [profile n name]
+  (let [file   (th/create-file* n {:profile-id (:id profile)
+                                   :project-id (:default-project-id profile)})
+        branch (create-branch* profile (:id file) name)]
+    (add-color* profile (:branch-file-id branch) (uuid/random))
+    (t/is (= :applied (-> (apply* profile branch) :result :status)))
+    {:file file :branch branch}))
+
+(defn- set-untouched-since
+  [branch at]
+  (th/db-update! :file {:modified-at at} {:id (:branch-file-id branch)})
+  (th/db-update! :file-branch {:updated-at at} {:id (:id branch)}))
+
+(t/deftest the-job-ends-only-idle-fully-applied-branches-without-open-tasks
+  (with-redefs [cf/flags (flags)]
+    (let [profile  (th/create-profile* 1 {:is-active true})
+          long-ago (ct/in-past {:days 100})
+          idle     (applied-branch* profile 1 "idle")
+          tasked   (applied-branch* profile 2 "tasked")
+          edited   (applied-branch* profile 3 "edited")
+          recent   (applied-branch* profile 4 "recent")
+          task     (create-task* profile (-> tasked :branch :branch-file-id) (page-of (:file tasked))
+                                 "Still to check")]
+      (add-color* profile (-> edited :branch :branch-file-id) (uuid/random))
+      (run! #(set-untouched-since (:branch %) long-ago) [idle tasked edited])
+
+      (t/is (= {:processed 1} (th/run-task! :end-idle-branches {})))
+
+      (t/testing "the idle branch ends as a merge, in nobody's name"
+        (let [row (th/db-get :file-branch {:id (-> idle :branch :id)} {::db/remove-deleted false})
+              bf  (th/db-get :file {:id (-> idle :branch :branch-file-id)} {::db/remove-deleted false})]
+          (t/is (= "merged" (:status row)))
+          (t/is (nil? (:merged-by row)))
+          (t/is (some? (:deleted-at bf)))))
+
+      (t/testing "the others stay open"
+        (doseq [{:keys [branch]} [tasked edited recent]]
+          (let [row (th/db-get :file-branch {:id (:id branch)})]
+            (t/is (= "open" (:status row)) (:name branch))))
+        (t/is (= (-> tasked :branch :branch-file-id)
+                 (:file-id (th/db-get :file-task {:id (:id task)}))))))))

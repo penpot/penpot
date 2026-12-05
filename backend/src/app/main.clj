@@ -670,6 +670,7 @@
     :telemetry             (ig/ref :app.tasks.telemetry/job-def)
     :session-gc            (ig/ref ::session/job-def)
     :file-gc-scheduler     (ig/ref :app.tasks.file-gc-scheduler/job-def)
+    :end-idle-branches     (ig/ref :app.tasks.end-idle-branches/job-def)
     :audit-log-gc          (ig/ref :app.loggers.audit.gc/job-def)}
 
    ::jobs/request-pool
@@ -761,6 +762,12 @@
 
    :app.tasks.file-gc-scheduler/job-def
    {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.end-idle-branches/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)
+    ::mbus/msgbus (ig/ref ::mbus/msgbus)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
    :app.loggers.audit.gc/job-def
@@ -885,6 +892,10 @@
 
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}
+
+         (when (contains? cf/flags :branching)
+           {:cron #penpot/cron "0 0 3 * * ?" ;; daily
+            :job :end-idle-branches})
 
          (when (contains? cf/flags :audit-log-gc)
            {:cron #penpot/cron "45 */5 * * * ?" ;; every 5m
