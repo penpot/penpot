@@ -10,6 +10,12 @@ pub static DEFAULT_EMOJI_FONT: &str = "noto-color-emoji";
 const DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../fonts/sourcesanspro-regular.ttf");
 const UI_FONT_BYTES: &[u8] = include_bytes!("../fonts/WorkSans-Numeric.ttf");
 
+/// Empties Skia's global glyph cache. Its entries keep their typefaces (and font
+/// bytes) alive after the `FontStore` that loaded them is dropped.
+pub fn release_font_caches() {
+    skia::graphics::purge_font_cache();
+}
+
 pub fn default_font() -> String {
     let family = FontFamily::new(default_font_uuid(), 400, FontStyle::Normal);
     format!("{}", family)
