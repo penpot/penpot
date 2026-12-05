@@ -2,6 +2,8 @@
 
 Migration [`0163-require-file-change-kind`](../backend/src/app/migrations/sql/0163-require-file-change-kind.sql) makes the history kind mandatory. A snapshot has `kind = 1`; a revision has `kind = 2`. `label` names a row but does not classify it. The migration fills only missing kinds using the old label rule, keeps the existing value check, adds `NOT NULL` without a default, updates the column comment, and replaces the quota index. It does not change history deadlines, payloads, or fragment references.
 
+If you use the [unified 2.21.0 runbook for large instances](2.21.0-unified.md), follow its phase order and marker instructions. It uses the SQL here but pre-registers `0163` while blocking the new build from starting. On the standalone manual route, register `0163` only at the end, in the cutover transaction.
+
 ## Choose a route
 
 Both routes must pass [the history check](#check-history-before-either-route) before running `0163` or starting the new backend.
@@ -34,7 +36,7 @@ SELECT to_regclass('migrations') AS migrations_table,
        to_regclass('file_change_legacy') AS legacy_copy;
 ```
 
-On an existing installation, check the target build's migration registry and query the recent markers. If `0163` is already recorded, verify the final state in section 5 instead of restarting the procedure. A marker with missing effects requires investigation.
+On an existing installation, check the target build's migration registry and query the recent markers. If `0163` is already recorded, verify the final state in section 5 instead of restarting the standalone procedure. When following the unified runbook, a known pre-registration is expected during preparation; use its resume instructions. Investigate any unexplained marker before proceeding.
 
 ```sql
 -- runbook: markers
@@ -226,7 +228,7 @@ Use `column-state` to verify the exact check and `convalidated = true` on the pa
 
 ## 5. Cut over and register the migration
 
-Stop and drain all old readers and writers, including any workers in progress, and keep backend starts disabled until verification after commit. If serving through replicas, keep new traffic away from them until they have replayed the cutover. Before taking the cutover lock, verify the proof check, absence of pending nulls from sections 2 and 4, and both index trees. Run the next four SQL blocks **on the same connection in the same transaction**, in order. Do not leave the transaction open while investigating unexpected output. Prepare the commands and expectations ahead of time so the locks stay brief.
+Stop and drain all old readers and writers, including any workers in progress, and keep backend starts disabled until verification after commit. If serving through replicas, keep new traffic away from them until they have replayed the cutover. Before taking the cutover lock, verify the proof check, absence of pending nulls from sections 2 and 4, and both index trees. On the standalone route, run the next four SQL blocks **on the same connection in the same transaction**, in order. If you pre-registered `0163` for the unified upgrade, use the first three blocks and follow [its cutover instructions](2.21.0-unified.md#phase-3--complete-the-short-cutover). Do not leave the transaction open while investigating unexpected output. Prepare the commands and expectations ahead of time so the locks stay brief.
 
 ```sql
 -- runbook: cutover-ddl
@@ -291,7 +293,7 @@ SELECT p.index_id AS parent_index, t.relid AS table_name, i.indexrelid::regclass
  ORDER BY p.index_id::text, t.level, t.relid::text;
 ```
 
-**Only after all checks pass**, record the exact registered step and commit. Do not use `ON CONFLICT` to silence an unexpected marker. Hand-marking skips the entire automatic migration, so the marker belongs in the same transaction as the final DDL.
+**Standalone route only:** Once all checks pass, record the exact registered step and commit. Do not use `ON CONFLICT` to silence an unexpected marker. Hand-marking skips the entire automatic migration, so on this route the marker belongs in the same transaction as the final DDL.
 
 ```sql
 -- runbook: cutover-marker
@@ -299,9 +301,9 @@ INSERT INTO migrations (module, step) VALUES ('main', '0163-require-file-change-
 COMMIT;
 ```
 
-If any lock cannot be acquired, a statement times out, or verification fails, `ROLLBACK`. `lock_timeout` limits each lock wait and `statement_timeout` limits each statement; neither bounds the whole window. Monitor elapsed time separately and cancel or roll back if the window is exceeded. From a second session, `pg_blocking_pids(<cutover_pid>)` and `pg_stat_activity` can identify a waiting session's blockers; investigate rather than terminating them by default. Do not start a backend against a partly prepared schema. For an uncertain commit outcome, reconnect and check both the marker and catalog. On ordinary rollback, the old index, temporary index and validated check are still present, `kind` is still nullable, and the marker is absent; retry the cutover after resolving the cause.
+If any lock cannot be acquired, a statement times out, or verification fails, `ROLLBACK`. `lock_timeout` limits each lock wait and `statement_timeout` limits each statement; neither bounds the whole window. Monitor elapsed time separately and cancel or roll back if the window is exceeded. From a second session, `pg_blocking_pids(<cutover_pid>)` and `pg_stat_activity` can identify a waiting session's blockers; investigate rather than terminating them by default. Do not start a backend against a partly prepared schema. For an uncertain commit outcome, reconnect and check both the marker and catalog. On ordinary rollback, the old index, temporary index and validated check are still present, `kind` is still nullable, and the marker is absent on the standalone route but remains if pre-registered. Retry the cutover after resolving the cause.
 
-After commit, recheck `markers`, `column-state`, and `index-tree` before starting the new build. In rehearsal, force an error **after** the marker `INSERT` but before `COMMIT` and verify that neither the cutover nor the marker persisted. Then run a successful cutover and confirm the migration runner skips `0163` because of its marker and still applies any other pending steps normally. Compare the state with the automatic upgrade, including rejection of omitted/`NULL` kinds and values outside the check. Use isolated test data for those write checks.
+After commit, recheck `markers`, `column-state`, and `index-tree` before starting the new build. In a standalone rehearsal, force an error **after** the marker `INSERT` but before `COMMIT` and verify that neither the cutover nor the marker persisted. Then run a successful cutover and confirm the migration runner skips `0163` because of its marker and still applies any other pending steps normally. Compare the state with the automatic upgrade, including rejection of omitted/`NULL` kinds and values outside the check. Use isolated test data for those write checks.
 
 ## Compatibility and rollback
 

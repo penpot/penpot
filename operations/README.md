@@ -16,3 +16,4 @@ not grow with procedures that nobody will run again.
 | [Partition `file_change` by `file_id`](2.20.0-file-change-partition.md) | 2.20.0 |
 | [Unified 2.20.0 upgrade](2.20.0-unified.md) | 2.20.0 |
 | [Check file history and require `file_change.kind`](file-change-kind.md) | Migration `0163` |
+| [Unified 2.21.0 upgrade for large instances](2.21.0-unified.md) | 2.21.0 (in progress) |

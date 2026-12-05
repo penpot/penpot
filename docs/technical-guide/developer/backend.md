@@ -124,10 +124,7 @@ never `INITIALLY DEFERRED`: the immediate check fires inside the transaction
 that catches the violation and retries; the deferred one fires at commit,
 outside the catch.
 
-The runbook ends by verifying the end state (column, pending rows, index and
-constraint shape) and marking the migration step as applied
-(`INSERT INTO migrations (module, step) ...`), so the body does not run at
-startup. The marker is the only thing that skips the migration.
+The marker in `migrations` is what makes the runner skip a step. A standalone procedure normally records it after verifying the column, pending rows, index and constraints. A unified release runbook may pre-register a step before doing the work only if it can block every new backend, worker and migration runner until the full schema is verified. A pre-registered marker alone does not prove that the work ran.
 
 A backfill that removes a key an old reader uses (for example a JSONB pointer
 that the previous GC scans) must run with the old code stopped. Otherwise the
@@ -158,7 +155,7 @@ pg_dump -h postgres -s  > schema.sql
 
 Both snapshot quotas use the partial index `file_change__user_snapshots__idx` on `(file_id)`, with `kind = 1 AND created_by = 'user' AND deleted_at IS NULL`. `objects-gc` signals `file-snapshots-purged` only for files whose snapshot history it deletes, whether or not the snapshot has a label. Revision deletion and payload-only purge do not signal a snapshot purge.
 
-Migration `0163-require-file-change-kind` fills missing kinds using the old label rule before enforcing `NOT NULL`. If `0158` already partitioned the history, [check the assigned kinds before either upgrade route](https://github.com/penpot/penpot/blob/develop/operations/file-change-kind.md#check-history-before-either-route). Stop if any kind disagrees with the old label rule without explanation, even if the table is small enough for the automatic migration. Stop builds that omit `kind`; they cannot write after the upgrade. Old readers that still use `label` also need to stop before the cutover. The runbook covers timing, locks and rollback for both routes. Retiring pointer maps does not undo this schema change.
+Migration `0163-require-file-change-kind` fills missing kinds using the old label rule before enforcing `NOT NULL`. If `0158` already partitioned the history, [check the assigned kinds before either upgrade route](https://github.com/penpot/penpot/blob/develop/operations/file-change-kind.md#check-history-before-either-route). Stop if any kind disagrees with the old label rule without explanation, even if the table is small enough for the automatic migration. Stop builds that omit `kind`; they cannot write after the upgrade. Old readers that still use `label` also need to stop before the cutover. For the phased procedure on large instances, see the [unified 2.21.0 runbook](https://github.com/penpot/penpot/blob/develop/operations/2.21.0-unified.md). Retiring pointer maps does not undo this schema change.
 
 ### File fragment identity
 
