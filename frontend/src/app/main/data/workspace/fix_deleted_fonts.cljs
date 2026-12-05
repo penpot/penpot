@@ -6,115 +6,104 @@
 
 (ns app.main.data.workspace.fix-deleted-fonts
   (:require
-   [app.common.files.helpers :as cfh]
-   [app.common.types.text :as txt]
    [app.main.data.changes :as dwc]
    [app.main.data.helpers :as dsh]
+   [app.main.features :as features]
    [app.main.fonts :as fonts]
+   [app.main.store :as st]
+   [app.main.worker :as mw]
+   [app.render-wasm.api :as-alias wasm.api]
+   [app.worker.fix-deleted-fonts :as wff]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
-;; This event will update the file so the texts with non existing
-;; custom fonts try to be fixed. This can happen when:
+;; Remap texts/typographies whose custom font-id is gone but whose
+;; family still exists. Typical causes:
 ;;
-;; - Exporting/importing files to different teams or penpot instances
-;; - Moving files from one team to another in the same instance
-;; - Custom fonts are explicitly deleted in the team area
+;; - Exporting/importing files across teams or instances
+;; - Moving files between teams
+;; - Custom fonts deleted in the team area
+;;
+;; With WASM, page scans run on the worker after the first paint
+;; (`::wasm.api/page-painted`) so opening a large page does not block
+;; the switch by realizing ObjectsMap on the Window. Any resulting
+;; `:content` commit updates WASM the usual way. Without WASM, the
+;; worker scan starts as soon as the page is initialized. Library
+;; typographies stay on main.
 
-(defn- index-fonts-by-family
-  [fonts]
-  (reduce-kv (fn [index id font]
-               (let [family (:family font)]
-                 (if (contains? index family)
-                   index
-                   (assoc index family id))))
-             {}
-             fonts))
+;; Session memo: scan each page once per session.
+(defonce ^:private fixed-pages-ref (atom #{}))
 
-(defn- has-invalid-font-family?
-  [fonts node]
-  (and (some? (:font-family node))
-       (nil? (get fonts (:font-id node)))))
+(defn clear-fixed-pages-state
+  "Drop the session memo of pages already scanned for deleted fonts.
+  Intended for tests."
+  []
+  (reset! fixed-pages-ref #{}))
 
-(defn- fixable-font?
-  [fonts families node]
-  (and (has-invalid-font-family? fonts node)
-       (contains? families (:font-family node))))
+(defn page-needs-deleted-fonts-scan?
+  [file-id page-id]
+  (not (contains? @fixed-pages-ref [file-id page-id])))
 
-(defn- fix-deleted-font
-  [families node]
-  (assoc node :font-id (get families (:font-family node))))
+(defn mark-page-deleted-fonts-scanned
+  [file-id page-id]
+  (swap! fixed-pages-ref conj [file-id page-id]))
 
-(defn- generate-page-changes
-  [{:keys [objects id]}]
-  (let [fonts    (deref fonts/fontsdb)
-        families (index-fonts-by-family fonts)
-        fixable? (partial fixable-font? fonts families)]
-    (reduce-kv (fn [changes shape-id shape]
-                 (let [content (:content shape)]
-                   (if (and (cfh/text-shape? shape)
-                            (some (partial has-invalid-font-family? fonts)
-                                  (txt/node-seq txt/is-text-node? content))
-                            (some fixable? (txt/node-seq txt/is-node? content)))
-                     (conj changes {:type :mod-obj
-                                    :id shape-id
-                                    :page-id id
-                                    :operations [{:type :set
-                                                  :attr :content
-                                                  :val (txt/transform-nodes
-                                                        fixable?
-                                                        (partial fix-deleted-font families)
-                                                        content)}
-                                                 {:type :set
-                                                  :attr :position-data
-                                                  :val nil}]})
-                     changes)))
-               []
-               objects)))
+(defn- fonts-snapshot
+  []
+  (wff/fonts-snapshot (deref fonts/fontsdb)))
 
-(defn- generate-library-changes
-  [fdata]
-  (let [fonts    (deref fonts/fontsdb)
-        families (index-fonts-by-family fonts)]
-    (reduce-kv (fn [changes _ typography]
-                 (if (fixable-font? fonts families typography)
-                   (conj changes {:type :mod-typography
-                                  :typography (fix-deleted-font families typography)})
-                   changes))
-               []
-               (:typographies fdata))))
+(defn- commit-deleted-font-fixes
+  [origin changes]
+  (when (not-empty changes)
+    (dwc/commit-changes
+     {:origin origin
+      :redo-changes changes
+      :undo-changes []
+      :save-undo? false
+      ;; After paint, push remapped text content into WASM normally.
+      :ignore-wasm? false})))
+
+(defn- ask-worker-page-fixes
+  [it file-id page-id]
+  (let [page (dsh/lookup-page @st/state file-id page-id)]
+    (if-not page
+      (rx/empty)
+      (->> (mw/ask! {:cmd :fonts/fix-deleted-page
+                     :page page
+                     :fonts (fonts-snapshot)})
+           (rx/mapcat
+            (fn [result]
+              (if-let [event (commit-deleted-font-fixes it (:changes result))]
+                (rx/of event)
+                (rx/empty))))))))
+
+(defn fix-deleted-fonts-for-page
+  "Ask the worker to scan the page for deleted fonts. With WASM, waits
+  for the first paint so geometry upload/reveal is not contested."
+  [file-id page-id]
+  (ptk/reify ::fix-deleted-fonts-for-page
+    ptk/WatchEvent
+    (watch [it state stream]
+      (when (page-needs-deleted-fonts-scan? file-id page-id)
+        (let [scan (fn []
+                     (mark-page-deleted-fonts-scanned file-id page-id)
+                     (ask-worker-page-fixes it file-id page-id))]
+          (if (features/active-feature? state "render-wasm/v1")
+            (->> stream
+                 (rx/filter (ptk/type? ::wasm.api/page-painted))
+                 (rx/filter #(= page-id (deref %)))
+                 (rx/take 1)
+                 (rx/mapcat (fn [_] (scan))))
+            (scan)))))))
 
 (defn fix-deleted-fonts-for-local-library
   "Looks the file local library for deleted fonts and emit changes if
-  invalid but fixable typographyes found."
+  invalid but fixable typographies found."
   [file-id]
   (ptk/reify ::fix-deleted-fonts-for-local-library
     ptk/WatchEvent
     (watch [it state _]
-      (let [fdata (dsh/lookup-file-data state file-id)]
-        (when-let [changes (-> (generate-library-changes fdata)
-                               (not-empty))]
-          (rx/of (dwc/commit-changes
-                  {:origin it
-                   :redo-changes changes
-                   :undo-changes []
-                   :save-undo? false
-                   :ignore-wasm? true})))))))
-
-;; FIXME: would be nice to not execute this code twice per page in the
-;; same working session, maybe some local memoization can improve that
-
-(defn fix-deleted-fonts-for-page
-  [file-id page-id]
-  (ptk/reify ::fix-deleted-fonts-for-page
-    ptk/WatchEvent
-    (watch [it state _]
-      (let [page (dsh/lookup-page state file-id page-id)]
-        (when-let [changes (-> (generate-page-changes page)
-                               (not-empty))]
-          (rx/of (dwc/commit-changes
-                  {:origin it
-                   :redo-changes changes
-                   :undo-changes []
-                   :save-undo? false
-                   :ignore-wasm? true})))))))
+      (let [fdata   (dsh/lookup-file-data state file-id)
+            changes (wff/generate-library-changes fdata (deref fonts/fontsdb))]
+        (when-let [event (commit-deleted-font-fixes it changes)]
+          (rx/of event))))))
