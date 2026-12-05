@@ -140,13 +140,16 @@
       (d/update-when :strokes
                      (fn [strokes]
                        (mapv (fn [stroke]
-                               (if (true? (:stroke-cap-round stroke))
-                                 (cond-> (dissoc stroke :stroke-cap-round)
-                                   (not (contains? stroke :stroke-cap-start))
-                                   (assoc :stroke-cap-start :round)
-                                   (not (contains? stroke :stroke-cap-end))
-                                   (assoc :stroke-cap-end :round))
-                                 stroke))
+                               (let [stroke (cond-> stroke
+                                              (= :outside (:stroke-alignment stroke))
+                                              (assoc :stroke-alignment :outer))]
+                                 (if (true? (:stroke-cap-round stroke))
+                                   (cond-> (dissoc stroke :stroke-cap-round)
+                                     (not (contains? stroke :stroke-cap-start))
+                                     (assoc :stroke-cap-start :round)
+                                     (not (contains? stroke :stroke-cap-end))
+                                     (assoc :stroke-cap-end :round))
+                                   stroke)))
                              strokes)))))
 
 (defn- fix-container
