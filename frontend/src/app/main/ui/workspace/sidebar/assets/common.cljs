@@ -416,13 +416,23 @@
                                 (or (= library-id current-file-id)
                                     (some? (get libraries library-id)))))
 
-        restorable-copies   (->> copies
-                                 (filter #(nil? (find-component % false)))
-                                 (filter #(local-or-exists %)))
+        dangling-copies     (filter #(nil? (find-component % false)) copies)
+
+        restorable-copies   (filter local-or-exists dangling-copies)
+
+        ;; A selection only gets the actions that every component in it
+        ;; allows. Mains and copies share none, and a broken copy nested
+        ;; in another copy has none at all.
+        no-common-actions?  (or (and (some ctk/main-instance? shapes) (seq copies))
+                                (some #(ctn/has-any-copy-parent? objects %) dangling-copies))
 
         touched-not-dangling (filter #(and (cfh/component-touched? objects (:id %))
                                            (find-component % false)) copies)
-        can-reset-overrides? (seq touched-not-dangling)
+        can-reset-overrides? (and (seq touched-not-dangling)
+                                  (empty? dangling-copies))
+
+        can-restore?        (and (seq restorable-copies)
+                                 (= (count restorable-copies) (count copies)))
 
 
         ;; For when it's only one shape
@@ -555,7 +565,7 @@
               (ts/schedule 1000 #(do-show-component nil true)))))
 
         menu-entries [(when (or (and (not multi) (or variant-container? main-instance?))
-                                (and multi same-variant?))
+                                (and multi same-variant? (empty? dangling-copies)))
                         {:title (tr "workspace.shape.menu.show-in-assets")
                          :action do-show-in-assets})
                       (when (and (not multi) main-instance? local-component? lacks-annotation?)
@@ -570,7 +580,7 @@
                       (when can-reset-overrides?
                         {:title (tr "workspace.shape.menu.reset-overrides")
                          :action do-reset-component})
-                      (when (seq restorable-copies)
+                      (when can-restore?
                         {:title
                          (if restorable-variants?
                            (tr "workspace.shape.menu.restore-variant")
@@ -589,4 +599,5 @@
                       (when (and same-variant? main-instance? variant-id for-design-tab?)
                         {:title (tr "workspace.shape.menu.add-variant-property")
                          :action do-add-new-property})]]
-    (filter (complement nil?) menu-entries)))
+    (when-not no-common-actions?
+      (filter (complement nil?) menu-entries))))
