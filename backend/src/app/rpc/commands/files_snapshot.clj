@@ -38,7 +38,9 @@
   [cfg {:keys [::rpc/profile-id file-id] :as params}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (files/check-read-permissions! cfg profile-id file-id)
-                 (fsnap/get-visible-snapshots conn file-id))))
+                 (->> (fsnap/get-visible-snapshots conn file-id)
+                      (mapv (fn [snapshot]
+                              (update snapshot :label #(or % ""))))))))
 
 ;; --- COMMAND QUERY: get-file-snapshot
 

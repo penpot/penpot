@@ -235,17 +235,12 @@
        SELECT * FROM snapshots3;"))
 
 (defn get-visible-snapshots
-  "Return a list of snapshots fecheable from the API, it has a limited
-  set of fields and applies big but safe limits over all available
-  snapshots. It return a ordered vector by the snapshot date of
-  creation."
+  "Return a limited vector of visible snapshots without payloads.
+  Preserve stored labels, including nil."
   [cfg file-id]
   (let [now (ct/now)]
     (->> (db/exec! cfg [sql:get-visible-snapshots file-id now])
-         (mapv (fn [row]
-                 (-> row
-                     (decode-snapshot)
-                     (update :label #(or % ""))))))))
+         (mapv decode-snapshot))))
 
 (def ^:private schema:decoded-file
   [:map {:title "DecodedFile"}

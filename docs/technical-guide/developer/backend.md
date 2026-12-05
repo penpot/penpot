@@ -158,7 +158,7 @@ pg_dump -h postgres -s  > schema.sql
 
 Both snapshot quotas use the partial index `file_change__user_snapshots__idx` on `(file_id)`, with `kind = 1 AND created_by = 'user' AND deleted_at IS NULL`. `objects-gc` signals `file-snapshots-purged` only for files whose snapshot history it deletes, whether or not the snapshot has a label. Revision deletion and payload-only purge do not signal a snapshot purge.
 
-Migration `0163-require-file-change-kind` fills missing kinds using the old label rule before enforcing `NOT NULL`. Stop builds that omit `kind`; they cannot write after the upgrade. Old readers that still use `label` also need to stop before the cutover. For a large partitioned table, see the [file history kind upgrade runbook](https://github.com/penpot/penpot/blob/develop/operations/file-change-kind.md) for timing, lock, verification and rollback requirements. Retiring pointer maps does not undo this schema change.
+Migration `0163-require-file-change-kind` fills missing kinds using the old label rule before enforcing `NOT NULL`. If `0158` already partitioned the history, [check the assigned kinds before either upgrade route](https://github.com/penpot/penpot/blob/develop/operations/file-change-kind.md#check-history-before-either-route). Stop if any kind disagrees with the old label rule without explanation, even if the table is small enough for the automatic migration. Stop builds that omit `kind`; they cannot write after the upgrade. Old readers that still use `label` also need to stop before the cutover. The runbook covers timing, locks and rollback for both routes. Retiring pointer maps does not undo this schema change.
 
 ### File fragment identity
 

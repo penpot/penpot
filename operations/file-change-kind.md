@@ -4,14 +4,16 @@ Migration [`0163-require-file-change-kind`](../backend/src/app/migrations/sql/01
 
 ## Choose a route
 
-- **Automatic:** Use a stop-start upgrade if a rehearsal with representative data shows that the backfill, `SET NOT NULL` scan, and non-concurrent index build fit the window. The migration runner executes all pending steps in one transaction and holds their locks until commit. The backend pool usually has a five-minute `statement_timeout`; check the actual setting and measure the work. Do not add a marker by hand on this route.
-- **Manual:** For larger tables, use the procedure below to backfill in batches and build the index on each partition before a scheduled cutover. It still needs a window: the final DDL takes `ACCESS EXCLUSIVE` locks, which also block readers. Do not start the new backend before the schema is ready.
+Both routes must pass [the history check](#check-history-before-either-route) before running `0163` or starting the new backend.
+
+- **Automatic:** Use a stop-start upgrade if a rehearsal with representative data shows that the backfill, `SET NOT NULL` scan, and non-concurrent index build fit the window. The migration runner executes all pending steps in one transaction and holds their locks until commit. The backend pool usually has a five-minute `statement_timeout`; check the actual setting and measure the work. Drain and stop old readers and writers, then complete the history check before starting the backend that runs `0163`. Do not add a marker by hand on this route.
+- **Manual:** For larger tables, pass the history check, then follow sections 1–5 to backfill in batches and build the index on each partition before a scheduled cutover. It still needs a window: the final DDL takes `ACCESS EXCLUSIVE` locks, which also block readers. Do not start the new backend before the schema is ready.
 
 The manual route assumes PostgreSQL 15 or later, an already partitioned canonical `file_change`, a verified backup and point-in-time recovery, and one operator coordinating all schema changes and backend starts. Rehearse in an isolated PostgreSQL 18 test schema first. Use PostgreSQL 15 too if an isolated test instance is available. Test timings on representative data separately; fixture timings do not size a maintenance window.
 
-## 1. Pre-flight
+## Check history before either route
 
-Use plain SQL on the writable primary with the role that owns `file_change` and its partitions and can insert into `migrations`. Check the database, server version, schema, role, and relation ownership in each session. Set `search_path` to the Penpot schema rather than letting an unqualified name resolve to a different table. The examples assume the `public` schema and owner `penpot`; replace both where needed.
+Use plain SQL on the writable primary. Check the database, server version, schema and role in each session. Set `search_path` to the Penpot schema so unqualified names resolve to the right tables. The examples assume schema `public` and role `penpot`; replace both where needed. The manual route needs the role that owns `file_change` and its partitions and can insert into `migrations`.
 
 ```sql
 -- runbook: session
@@ -21,7 +23,18 @@ SELECT current_database(), current_schema(), current_user,
        current_setting('server_version'), pg_is_in_recovery();
 ```
 
-Check the target build's migration registry. All steps before `0163` must already be applied on the manual route, including both `0158` and both `0159` steps. The following lists the recent markers. `0163` must not be present for a new run. If it is present, verify the final state in section 5 instead of restarting this procedure; a marker with missing effects requires investigation.
+Check which tables exist before querying the migration history or partitions:
+
+```sql
+-- runbook: layout-state
+SELECT to_regclass('migrations') AS migrations_table,
+       to_regclass('file_change') AS history_table,
+       pg_get_partkeydef(to_regclass('file_change')) AS partition_key,
+       to_regclass('file_change_new') AS unfinished_copy,
+       to_regclass('file_change_legacy') AS legacy_copy;
+```
+
+On an existing installation, check the target build's migration registry and query the recent markers. If `0163` is already recorded, verify the final state in section 5 instead of restarting the procedure. A marker with missing effects requires investigation.
 
 ```sql
 -- runbook: markers
@@ -31,14 +44,16 @@ SELECT step
  ORDER BY step;
 ```
 
-The `0158-partition-file-change` marker is **not proof of cutover**: the [manual partitioning procedure](2.20.0-file-change-partition.md) records it before copying. Confirm the cutover and final delta from the deployment record, and that nothing still reads or writes the old table OID, including prepared statements. If the old copy remains, it must be frozen as `file_change_legacy`; do not change it. Stop if `file_change` is still the old table, if a shadow `file_change_new` remains, or if the cutover is uncertain. Do not run this backfill while the `0158` delta copy still relies on `updated_at`.
+Choose the check that matches the actual schema:
+
+- **Fresh schema:** If this is a new installation with no existing history, use the automatic route. Skip the marker query and the history inventory.
+- **`0158-partition-file-change` is still pending:** If the marker is absent, `file_change` is still unpartitioned, and no manual copy or cutover is in progress, there are no assigned kinds from `0158` to compare. Do not run `inventory` against that layout. If all pending work fits the window, use the automatic route with old readers and writers stopped: `0158` classifies the rows by the old rule before `0163` runs. Otherwise complete [the partitioning procedure](2.20.0-file-change-partition.md) first, then return here and check the partitioned history.
+- **`0158-partition-file-change` has completed:** Verify the canonical layout below and run the inventory on **all 16 partitions** before either route can proceed. For a prior manual partitioning, confirm the final delta and cutover in the deployment record. Nothing may still read or write the old table, including through prepared statements; any remaining `file_change_legacy` copy must stay frozen.
+
+The `0158-partition-file-change` marker alone is **not proof of cutover**: the manual procedure records it before copying. Stop if the marker is present but `file_change` is still unpartitioned, a shadow `file_change_new` remains, or the cutover is uncertain. Do not run the backfill while a `0158` delta copy still relies on `updated_at`.
 
 ```sql
 -- runbook: layout
-SELECT pg_get_partkeydef('file_change'::regclass) AS partition_key,
-       to_regclass('file_change_new') AS unfinished_copy,
-       to_regclass('file_change_legacy') AS legacy_copy;
-
 SELECT t.relid, t.parentrelid, t.isleaf, t.level,
        pg_get_userbyid(c.relowner) AS owner,
        pg_get_expr(c.relpartbound, c.oid) AS partition_bound,
@@ -52,11 +67,9 @@ SELECT pg_get_constraintdef(oid) AS primary_key
  WHERE conrelid = 'file_change'::regclass AND contype = 'p';
 ```
 
-Expect `HASH (file_id)`, a primary key of `(file_id, id)`, and 16 direct leaves at modulus 16, remainders 0 to 15. Before writing, also run `column-state` and `index-tree` from section 5: expect nullable `smallint` with no default and the validated `file_change_kind_check` enforcing `kind IN (1, 2)` on the parent and leaves. The current `file_change__user_snapshots__idx` and its 16 attached indexes must be valid and use `(file_id) WHERE label IS NOT NULL AND created_by = 'user' AND deleted_at IS NULL`.
+Expect `HASH (file_id)`, a primary key of `(file_id, id)`, and 16 direct leaves at modulus 16, remainders 0 to 15.
 
-Review every writer (web processes, workers, cron, scripts and SREPL) and stop or upgrade any that can omit `kind` before the backfill. Use the existing compatible build for any service that stays up during preparation, not the build that includes `0163`. Plan to drain readers that still classify by `label` before the cutover, including read replicas, `file-gc`, `objects-gc`, snapshot deletion handlers, and manual reads. Removing a backend from `/readyz` only drains ingress; it does not stop workers or guarantee that requests or jobs have finished. Prevent automatic restarts of incompatible processes and concurrent migration runners.
-
-Inventory nulls and disagreements before changing anything. Use one leaf at a time, replacing `file_change_00` with each leaf from `layout`. Count all physical history rows, including marked rows and rows for files in trash. A disagreement is a **non-null** `kind` that differs from the old label rule. Stop the rollout if any disagreement is unexplained: investigate it separately, without rewriting the existing kind. Neither the backfill nor the readers infer kinds from payloads, changes or dates.
+Inventory nulls and disagreements before changing anything. Use one leaf at a time, replacing `file_change_00` with each leaf from `layout`. Count all physical history rows, including marked rows and rows for files in trash. A disagreement is a **non-null** `kind` that differs from the old label rule. **Stop either route if any disagreement is unexplained.** Investigate it without starting the new backend, manually recording `0163`, or rewriting the existing kind. A nonzero `missing_kind` count is not a disagreement: the automatic migration or the manual backfill fills those rows only. Neither the backfill nor the readers infer kinds from payloads, changes or dates.
 
 ```sql
 -- runbook: inventory
@@ -66,6 +79,14 @@ SELECT count(*) FILTER (WHERE kind IS NULL) AS missing_kind,
          AS disagrees_with_label
   FROM ONLY file_change_00;
 ```
+
+On the manual route, you may run the inventory while the existing service is up only if the writers that remain active cannot add a disagreement. If a writer could have invalidated the inventory, stop it and repeat the inventory before the cutover, outside the exclusive lock. For both routes, drain the old readers and writers before switching criteria. Include web processes, readers using replicas, workers such as `file-gc` and `objects-gc`, snapshot deletion handlers, cron, scripts and SREPL. Removing a backend from `/readyz` drains ingress only; it does not stop workers or wait for requests and jobs to finish. Prevent automatic restarts and concurrent migration runners.
+
+## 1. Verify the manual route prerequisites
+
+All steps before `0163` must already be applied, including both `0158` and both `0159` steps. Before writing, run `column-state` and `index-tree` from section 5: expect nullable `smallint` with no default and the validated `file_change_kind_check` enforcing `kind IN (1, 2)` on the parent and leaves. The current `file_change__user_snapshots__idx` and its 16 attached indexes must be valid and use `(file_id) WHERE label IS NOT NULL AND created_by = 'user' AND deleted_at IS NULL`.
+
+Before the backfill, stop or upgrade any writer that can omit `kind`. Any service still running during preparation must use a compatible build that precedes `0163`. Do not start the new build to do the preparation.
 
 ## 2. Backfill in batches
 

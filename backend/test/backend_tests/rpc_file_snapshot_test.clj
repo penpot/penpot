@@ -81,6 +81,10 @@
       (t/is (nil? error))
       (t/is (= [{:id (:id snap) :label ""}] (mapv #(select-keys % [:id :label]) result)))
       (t/is (not (contains? (first result) :kind))))
+    (let [[row :as rows] (fsnap/get-visible-snapshots th/*system* (:file-id snap))]
+      (t/is (= 1 (count rows)))
+      (t/is (= (:id snap) (:id row)))
+      (t/is (nil? (:label row))))
     (t/is (nil? (:label (th/db-get :file-change where))))
     (t/is (empty? (search-snapshots (:file-id snap) "")))))
 
