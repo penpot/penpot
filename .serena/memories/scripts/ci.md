@@ -26,7 +26,7 @@ Run from the repo root:
 ./scripts/ci --build MODULE             # production build only
 ./scripts/ci --all --no-test            # lint + fmt on all modules
 ./scripts/ci --lint frontend            # lint only
-./scripts/ci --test --postgres-version 16 backend # managed backend test on PG16
+./scripts/ci --test --isolated --postgres-version 16 backend # isolated backend test on PG16
 ./scripts/ci --fix --no-test frontend   # format files, skip tests
 ./scripts/ci --paren-repair --all       # fix delimiters in all Clojure modules
 ./scripts/ci --dry-run --all            # preview what would run
@@ -39,7 +39,7 @@ Flags:
 
 - Default tasks: `lint`, `test`, `fmt` (format check; `--fix` formats instead). Build is **not** in the default set.
 - `--lint` / `--test` / `--fmt` / `--build` run one task only; `--no-lint` / `--no-test` / `--no-fmt` / `--no-build` drop one task from the default set.
-- Backend test uses `scripts/test-postgres` in one-shot mode, default PostgreSQL 18; `--postgres-version 16` selects 16. Requires installed versioned server binaries and a non-root user. The runner tries to clean up on success, failure and interruption, and reports cleanup failure; see `mem:backend/testing` for concurrency limits, diagnostics and recovery. GitHub Actions instead uses an explicitly configured external service.
+- Backend tests use the existing test environment by default. Recommend `--isolated` to run them via `scripts/test-postgres` in one-shot mode, with PostgreSQL 18 by default; add `--postgres-version 16` to select 16. `--postgres-version` requires `--isolated`. Isolated mode requires installed versioned server binaries and a non-root user. The runner tries to clean up on success, failure and interruption, and reports cleanup failure; see `mem:backend/testing` for concurrency limits, diagnostics and recovery. GitHub Actions uses an explicitly configured external service.
 - `--paren-repair` runs only the delimiter repair — it wraps `scripts/paren-repair` over each module's Clojure/CLJS sources; see `mem:scripts/paren-repair`.
 - For routine implementation checks, select only the needed module and task (for example, `./scripts/ci --lint backend`); use the module's focused test command for changed behavior. The no-task-flags form runs the full task set and is reserved for plan completion or an explicit full-CI request.
 - `--all` selects every module; `--exclude MOD` drops one (repeatable).
@@ -108,6 +108,6 @@ produce deployable artifacts.
   `--dry-run`; it also checks library's format check and fix commands and executes no real build.
 - Library formatting uses its `check-fmt` and `fmt` package scripts, not the `:clj` suffixed names used by other modules.
 - Exports `PENPOT_FLAGS` with `enable-backend-asserts` appended to any existing value, so backend test runs compile in and exercise precondition asserts; see `mem:backend/testing`.
-- Test and build tasks are long-running (backend: managed `clojure -M:dev:test`; frontend build: ~2 min warm); use a generous timeout when calling it from an agent shell.
+- Test and build tasks are long-running (backend: `clojure -M:dev:test`; frontend build: ~2 min warm); use a generous timeout when calling it from an agent shell.
 - Skill entry point: `.agents/skills/local-ci/SKILL.md`.
 - Testing principles and output discipline: `mem:testing`.

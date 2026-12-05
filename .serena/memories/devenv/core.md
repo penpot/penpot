@@ -1,6 +1,6 @@
 # Devenv startup and configuration
 
-Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Parallel instances share PostgreSQL, RustFS and Valkey; each has its own `main` container, source checkout and tmux session. The main database (`penpot`) and S3 bucket (`penpot`) are shared. Runtime Valkey DB is N and test DB is `6+N`; Pub/Sub is not isolated by DB number. Backend PostgreSQL tests use managed disposable clusters, not a workspace DB; see `mem:backend/testing`.
+Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Parallel instances share PostgreSQL, RustFS and Valkey; each has its own `main` container, source checkout and tmux session. The main database (`penpot`) and S3 bucket (`penpot`) are shared. Each workspace has a backend test database on the shared PostgreSQL cluster; runtime Valkey DB is N and test DB is `6+N`, while Pub/Sub is not isolated by DB number. Backend tests can instead use managed disposable PostgreSQL clusters; see `mem:backend/testing`.
 
 ## Compose project layout
 
@@ -12,7 +12,7 @@ Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Par
 ## Source-of-truth files
 
 - `docker/devenv/defaults.env`: ws0 baseline — container/volume names, runtime env, published host ports, tmux defaults. `manage.sh` aborts if unreadable.
-- `instance-env-overrides` computes per-workspace overrides (container/volume names, host ports offset `10000·N`, `PENPOT_PUBLIC_URI`, `PENPOT_REDIS_URI`, `PENPOT_TEST_REDIS_URI`) for every workspace and `instance-compose` injects them at compose time. No test PostgreSQL URI is injected and existing shared test databases are untouched.
+- `instance-env-overrides` computes per-workspace overrides (container/volume names, host ports offset `10000·N`, `PENPOT_PUBLIC_URI`, `PENPOT_REDIS_URI`, `PENPOT_TEST_DATABASE_URI`, `PENPOT_TEST_REDIS_URI`) for every workspace and `instance-compose` injects them at compose time. The test DB is `penpot_test` on ws0 and `penpot_test_wsN` on wsN; `ensure-instance-test-database` creates it if absent when starting a workspace, and backend migrations run on first use.
 - `backend/scripts/_env`: backend-internal only — secret keys, `PENPOT_FLAGS` (with `enable-backend-worker` gated on `PENPOT_BACKEND_WORKER`), `JAVA_OPTS`, `setup_s3_bucket()`. Never duplicates `defaults.env`.
 - Frontend admin-console is off and demo users are on by default in devenv: `docker-compose.main.yml` sets `PENPOT_DEVENV=true`, which makes `app.config` (`goog-define devenv-mode`) prepend `disable-admin-console` and `enable-demo-users` ahead of the user `config.js` flags; flags parse in order and user flags win, so `enable-admin-console` or `disable-demo-users` in `frontend/resources/public/js/config.js` overrides these defaults. Outside devenv (prod builds) the defaults are unset, so admin-console stays on and demo users stay off, matching `flags/default`. The backend `_env` also adds `disable-admin-console` and `enable-demo-users`, and keeps `enable-nexus` commented out, so both cursor consumers are off in devenv: `cf/audit-persist?` is false and no full audit rows are written (telemetry is disabled there too). Uncomment `enable-nexus` in `_env` when integration testing the consumer.
 - Compose files use pure `${VAR}` substitution; missing var = compose fails.

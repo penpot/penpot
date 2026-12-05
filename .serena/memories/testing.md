@@ -164,7 +164,7 @@ When running CLJS/JS tests (frontend, common):
 - After `build:test` has been run once, you can invoke the runner directly: `node target/tests/test.js [--focus ...] [--log-level ...]`.
 
 When running JVM tests (backend, common):
-- Use `clojure -M:dev:test` (no pnpm wrapper). For backend DB tests, run it through `scripts/test-postgres` or set an explicit isolated test DB URI; see `mem:backend/testing`.
+- Use `clojure -M:dev:test` (no pnpm wrapper). Backend DB tests can run through `scripts/test-postgres` for cluster isolation or directly with the configured test DB; see `mem:backend/testing` and verify the target.
 - Same file-piping rule applies.
 
 ## Verification Checklist

@@ -80,15 +80,16 @@
                      ~@extra]
          ~@body))))
 
-;; Test database configuration must come from the penpot-test environment.
+;; Test environment variables override these fallback values.
 (def default
-  {:redis-uri "redis://valkey/1"
+  {:database-uri "postgresql://postgres/penpot_test"
+   :redis-uri "redis://valkey/1"
    :auto-file-snapshot-every 1
    :file-data-backend "db"})
 
 (def config
   (cf/read-config :prefix "penpot-test"
-                  :default (merge (dissoc cf/default :database-uri) default)))
+                  :default (merge cf/default default)))
 
 (def default-flags
   [:enable-secure-session-cookies
@@ -138,9 +139,6 @@
 
 (defn init-system
   [next]
-  (when (str/blank? (some-> (:database-uri config) str))
-    (throw (ex-info "Set PENPOT_TEST_DATABASE_URI or run tests with scripts/test-postgres."
-                    {:type :missing-test-database-uri})))
   (let [templates [{:id "test"
                     :name "test"
                     :file-uri "test"

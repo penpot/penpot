@@ -627,6 +627,6 @@
 - Run managed backend tests and `scripts/ci` from the repository root; the manager runs the test command in `backend/`. See `mem:backend/testing` for prerequisites, named reuse and concurrency limits.
 - Run focused parity tests with `./scripts/test-postgres run -- clojure -M:dev:test --focus backend-tests.graph-sync-parity-test`.
 - Run focused binder tests with `./scripts/test-postgres run -- clojure -M:dev:test --focus backend-tests.graph-binder-gate-test`.
-- At plan completion, run the full backend test suite from the repository root with `./scripts/ci backend --test`; during implementation, use the focused tests above unless the user explicitly requests the full suite.
+- At plan completion, run the full backend test suite from the repository root with `./scripts/ci backend --test --isolated`; during implementation, use the focused tests above unless the user explicitly requests the full suite.
 - From `backend/`, examine Clojure formatting with `pnpm run check-fmt:clj` and run backend Clojure lint with `pnpm run lint:clj`.
 - Write test output to a file before reading or filtering it.

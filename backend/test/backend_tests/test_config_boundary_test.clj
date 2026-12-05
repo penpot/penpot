@@ -12,8 +12,25 @@
    [environ.core :refer [env]]
    [integrant.core :as ig]))
 
-(t/deftest test-database-uri-comes-only-from-test-environment
-  (is (= (:penpot-test-database-uri env) (some-> (:database-uri th/config) str))))
+(t/deftest test-database-uri-falls-back-to-legacy-default
+  (with-redefs [env {}]
+    (let [config (cf/read-config :prefix "penpot-test"
+                                 :default (merge cf/default th/default))]
+      (is (= "postgresql://postgres/penpot_test" (str (:database-uri config)))))))
+
+(t/deftest test-database-environment-overrides-defaults
+  (with-redefs [env {:penpot-test-database-uri "postgresql://example/test"
+                     :penpot-test-database-username "test-user"
+                     :penpot-test-database-password "test-password"}]
+    (let [config (cf/read-config :prefix "penpot-test"
+                                 :default (merge cf/default th/default))]
+      (is (= "postgresql://example/test" (str (:database-uri config))))
+      (is (= "test-user" (:database-username config)))
+      (is (= "test-password" (:database-password config))))))
+
+(t/deftest test-database-uri-uses-environment-or-default
+  (is (= (or (:penpot-test-database-uri env) (:database-uri th/default))
+         (some-> (:database-uri th/config) str))))
 
 (t/deftest explicit-test-credentials-are-preserved
   (is (= (or (:penpot-test-database-username env) (:database-username cf/default))
@@ -26,14 +43,8 @@
                 ig/load-namespaces (fn [_] (throw (ex-info "system started" {})))]
     (is (= :ran (th/init-config (constantly :ran))))))
 
-(t/deftest system-fixture-rejects-missing-test-database
+(t/deftest system-fixture-does-not-reject-missing-test-database-early
   (with-redefs [th/config (dissoc th/config :database-uri)
                 ig/load-namespaces (fn [_] (throw (ex-info "system started" {})))]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"scripts/test-postgres"
-                          (th/init-system (constantly :ran))))))
-
-(t/deftest system-fixture-rejects-blank-test-database
-  (with-redefs [th/config (assoc th/config :database-uri "")
-                ig/load-namespaces (fn [_] (throw (ex-info "system started" {})))]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"PENPOT_TEST_DATABASE_URI"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"system started"
                           (th/init-system (constantly :ran))))))
