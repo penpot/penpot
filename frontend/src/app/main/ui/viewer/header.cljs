@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
+   [app.config :as cf]
    [app.main.data.modal :as modal]
    [app.main.data.shortcuts :as scd]
    [app.main.data.viewer :as dv]
@@ -37,7 +38,8 @@
 
 (def ^:private share-modal-open-ref
   (l/derived (fn [state]
-               (= :share-link (dm/get-in state [::modal/modal :type])))
+               (contains? #{:share-link :share-link-crud}
+                          (dm/get-in state [::modal/modal :type])))
              st/state))
 
 (defn open-login-dialog
@@ -160,7 +162,10 @@
         (mf/use-fn
          (mf/deps page file)
          (fn []
-           (modal/show! :share-link {:page page :file file})
+           (modal/show! (if (contains? cf/flags :shared-links)
+                          :share-link-crud
+                          :share-link)
+                        {:page page :file file})
            (modal/disallow-click-outside!)))
 
         toggle-share-dialog
