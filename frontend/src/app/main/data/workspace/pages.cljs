@@ -77,7 +77,9 @@
   (ptk/reify ::initialize-page*
     ptk/UpdateEvent
     (update [_ state]
-      (let [state (dsh/update-page state file-id page-id #(update % :objects ctst/start-page-index))
+      ;; Lazy: the first `get-frames` builds the index.
+      (let [state (dsh/update-page state file-id page-id
+                                   #(update % :objects ctst/update-page-index))
             page  (dsh/lookup-page state file-id page-id)
             local (or (get-page-cache state file-id page-id) default-workspace-local)]
 

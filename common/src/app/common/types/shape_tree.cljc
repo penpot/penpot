@@ -367,10 +367,6 @@
                 (map identity)
                 (remove :hide-in-viewer))))))
 
-(defn start-page-index
-  [objects]
-  (with-meta objects {::index-frames (into [] (get-frames objects {:ignore-index? true}))}))
-
 (defn update-page-index
   "Lazy, so pages that are not open are not decoded. The index reads
   from the returned objects, so decoded shapes are shared with them."
