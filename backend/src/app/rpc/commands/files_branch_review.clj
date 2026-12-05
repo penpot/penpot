@@ -387,12 +387,11 @@
                                              :target-name (:name target-row)
                                              :reviewers reviewers})
 
-               (vswap! messages conj
-                       {:topic target-id
-                        :message {:type :branch-review-created
-                                  :file-id target-id
-                                  :review-id review-id
-                                  :profile-id profile-id}})
+               (vswap! messages into
+                       (fbranch/review-messages target-id branch-file-id
+                                                {:type :branch-review-created
+                                                 :review-id review-id
+                                                 :profile-id profile-id}))
 
                {:id review-id
                 :file-branch-id branch-id
@@ -729,12 +728,11 @@
                                                :target-name (:target-name row)
                                                :reviewers added})))))
 
-         (vswap! messages conj
-                 {:topic (:target-file-id review)
-                  :message {:type :branch-review-updated
-                            :file-id (:target-file-id review)
-                            :review-id id
-                            :profile-id profile-id}})
+         (vswap! messages into
+                 (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                          {:type :branch-review-updated
+                                           :review-id id
+                                           :profile-id profile-id}))
 
          {:id id
           :title (or title (:title review))
@@ -795,13 +793,12 @@
                      {:review-id id :profile-id profile-id}
                      {::db/return-keys false})
 
-         (vswap! messages conj
-                 {:topic (:target-file-id review)
-                  :message {:type :branch-review-verdict-submitted
-                            :file-id (:target-file-id review)
-                            :review-id id
-                            :profile-id profile-id
-                            :verdict verdict}})
+         (vswap! messages into
+                 (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                          {:type :branch-review-verdict-submitted
+                                           :review-id id
+                                           :profile-id profile-id
+                                           :verdict verdict}))
 
          {:id id
           :profile-id profile-id
@@ -845,12 +842,11 @@
                      {:id id}
                      {::db/return-keys false})
 
-         (vswap! messages conj
-                 {:topic (:target-file-id review)
-                  :message {:type :branch-review-closed
-                            :file-id (:target-file-id review)
-                            :review-id id
-                            :profile-id profile-id}})
+         (vswap! messages into
+                 (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                          {:type :branch-review-closed
+                                           :review-id id
+                                           :profile-id profile-id}))
 
          {:id id :status "closed"})))))
 
@@ -919,12 +915,11 @@
                        {:id id}
                        {::db/return-keys false})
 
-           (vswap! messages conj
-                   {:topic (:target-file-id review)
-                    :message {:type :branch-review-updated
-                              :file-id (:target-file-id review)
-                              :review-id id
-                              :profile-id profile-id}})
+           (vswap! messages into
+                   (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                            {:type :branch-review-updated
+                                             :review-id id
+                                             :profile-id profile-id}))
 
            {:id id :status "open"}))))))
 

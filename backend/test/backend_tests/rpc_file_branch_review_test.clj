@@ -760,15 +760,22 @@
                       (first cases)]
             (let [seen (atom [])
                   out  (with-redefs [mbus/pub!
-                                     (fn [_ & {:keys [message]}]
-                                       (swap! seen conj {:message message
+                                     (fn [_ & {:keys [topic message]}]
+                                       (swap! seen conj {:topic topic
+                                                         :message message
                                                          :row (view (:review-id message))}))]
                          (th/command! (merge {::th/type type
                                               ::rpc/profile-id (actors actor)}
                                              (params review-id))))]
               (t/is (nil? (:error out)) (str label " runs"))
               (let [{:keys [message row]} (first @seen)]
-                (t/is (= 1 (count @seen)) (str label " publishes once"))
+                ;; the target's clients, and the branch file's, where a
+                ;; reviewer in the review sandbox sits
+                (t/is (= [[(:id file) (:id file)] [bfid bfid]]
+                         (mapv (juxt :topic (comp :file-id :message)) @seen))
+                      (str label " publishes once to each side"))
+                (t/is (apply = (map #(dissoc (:message %) :file-id) @seen))
+                      (str label " tells both sides the same"))
                 (t/is (= message-type (:type message)) (str label " message type"))
                 (t/is (= (expected (:review-id message)) row)
                       (str label " publishes only after the commit")))
@@ -1271,3 +1278,61 @@
                                          ::rpc/profile-id (:id stranger)
                                          :file-id (:branch-file-id branch)
                                          :review-id (:id review)})))))))
+
+;; --- The review sandbox hears the branch's review closing
+
+(defn- review-closings
+  "Run `command` on a branch with an open review and return the
+  `:branch-review-closed` messages it published, with the review and
+  the branch."
+  [command]
+  (let [author (th/create-profile* 1 {:is-active true})
+        file   (th/create-file* 1 {:profile-id (:id author)
+                                   :project-id (:default-project-id author)})
+        branch (create-branch* author file "feature")
+        review (:result (create-review* author (:id branch) {}))
+        seen   (atom [])
+        out    (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                         (swap! seen conj {:topic topic :message message}))]
+                 (th/command! {::th/type command
+                               ::rpc/profile-id (:id author)
+                               :branch-id (:id branch)}))]
+    {:out out
+     :author author
+     :file file
+     :branch branch
+     :review review
+     :closings (filterv #(= :branch-review-closed (-> % :message :type)) @seen)}))
+
+(defn- closing-messages
+  "The `:branch-review-closed` message of `review` for the clients of
+  the target and for those of the branch file."
+  [{:keys [author file branch review]}]
+  [{:topic (:id file)
+    :message {:type :branch-review-closed
+              :file-id (:id file)
+              :review-id (:id review)
+              :profile-id (:id author)}}
+   {:topic (:branch-file-id branch)
+    :message {:type :branch-review-closed
+              :file-id (:branch-file-id branch)
+              :review-id (:id review)
+              :profile-id (:id author)}}])
+
+(t/deftest archiving-a-branch-announces-the-review-it-closes
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [out closings] :as run} (review-closings :archive-file-branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= (closing-messages run) closings)))))
+
+(t/deftest deleting-a-branch-announces-the-review-it-closes
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [out closings] :as run} (review-closings :delete-file-branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= (closing-messages run) closings)))))
+
+(t/deftest detaching-a-branch-announces-the-review-it-closes
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [out closings] :as run} (review-closings :detach-file-branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= (closing-messages run) closings)))))

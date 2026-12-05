@@ -455,6 +455,27 @@
                   {::db/return-keys false}))
     (mapv :id reviews)))
 
+(defn review-messages
+  "The messages that tell the clients of both sides of a review about
+  `message`: those of the target file, and those of the branch file,
+  where a reviewer in the review sandbox sits. Each copy names the file
+  of its topic. Shared with the review commands
+  (`app.rpc.commands.files-branch-review`)."
+  [target-file-id branch-file-id message]
+  [{:topic target-file-id :message (assoc message :file-id target-file-id)}
+   {:topic branch-file-id :message (assoc message :file-id branch-file-id)}])
+
+(defn- review-closed-messages
+  "The messages that announce the closing of `review-ids`, the reviews of
+  `branch` that `profile-id` closed."
+  [{:keys [source-file-id branch-file-id]} profile-id review-ids]
+  (into []
+        (mapcat #(review-messages source-file-id branch-file-id
+                                  {:type :branch-review-closed
+                                   :review-id %
+                                   :profile-id profile-id}))
+        review-ids))
+
 ;; --- Helpers: branch deletion (shared by delete-file-branch and merge)
 
 (defn- delete-branch!
@@ -2345,18 +2366,21 @@
    ::sm/params schema:detach-file-branch
    ::climit/id [[:detach-file-branch/by-profile ::rpc/profile-id]
                 [:detach-file-branch/global]]}
-  [cfg {:keys [::rpc/profile-id branch-id]}]
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::rpc/profile-id branch-id]}]
   (check-branching-enabled!)
   (let [tpoint         (ct/tpoint)
         branch-file-id (:branch-file-id (db/get* cfg :file-branch {:id branch-id}
-                                                 {::db/remove-deleted false}))]
+                                                 {::db/remove-deleted false}))
+        messages       (volatile! [])]
     (when (nil? branch-file-id)
       (ex/raise :type :not-found
                 :code :branch-not-found
                 :branch-id branch-id))
     (files/check-edition-permissions! cfg profile-id branch-file-id)
-    (db/tx-run!
+    (tx-run-notify!
      cfg
+     msgbus
+     messages
      (fn [{:keys [::db/conn] :as cfg}]
        ;; the advisory lock every save on this file takes: a concurrent
        ;; branch save must not land between the derive and the persist, or
@@ -2427,9 +2451,11 @@
 
                    ;; a review over a file that is no longer a branch has
                    ;; nothing left to review
-                   (close-branch-reviews cfg branch
-                                         {:profile-id profile-id
-                                          :status "closed"})
+                   (vswap! messages into
+                           (review-closed-messages branch profile-id
+                                                   (close-branch-reviews cfg branch
+                                                                         {:profile-id profile-id
+                                                                          :status "closed"})))
 
                    ;; nothing derives from the base any more, so the pin goes
                    (release-base-snapshot! cfg branch (ct/in-future delay))
@@ -2769,36 +2795,43 @@
 (sv/defmethod ::archive-file-branch
   "Archive (hide from the default list) or restore a branch."
   {::doc/added "2.16"
-   ::sm/params schema:archive-file-branch
-   ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id branch-id archived]}]
+   ::sm/params schema:archive-file-branch}
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::rpc/profile-id branch-id archived]}]
   (check-branching-enabled!)
-  (let [tpoint (ct/tpoint)
-        branch (db/get* conn :file-branch {:id branch-id})]
+  (let [tpoint   (ct/tpoint)
+        branch   (db/get* cfg :file-branch {:id branch-id})
+        messages (volatile! [])]
     (when (nil? branch)
       (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
     (files/check-edition-permissions! cfg profile-id (:branch-file-id branch))
-    ;; Serialize against a merge of the same branch (which locks the
-    ;; branch file) and re-read the row under the lock: the branch may
-    ;; be merged and gone by now.
-    (db/xact-lock! conn (:branch-file-id branch))
-    (let [branch (db/get* conn :file-branch {:id branch-id})]
-      (when (nil? branch)
-        (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
-      (when (= "merged" (:status branch))
-        (ex/raise :type :validation :code :branch-merged :branch-id branch-id))
-      (let [status (if (false? archived) "open" "archived")]
-        (db/update! conn :file-branch
-                    {:status status :updated-at (ct/now)}
-                    {:id branch-id}
-                    {::db/return-keys false})
-        ;; archiving hides the branch from the default flow, so its open
-        ;; review has no reason to stay open either
-        (when (= "archived" status)
-          (close-branch-reviews cfg branch {:profile-id profile-id
-                                            :status "closed"}))
-        (audited {:id branch-id :status status} tpoint
-                 (if (false? archived) :restore-branch :archive-branch))))))
+    (tx-run-notify!
+     cfg
+     msgbus
+     messages
+     (fn [{:keys [::db/conn] :as cfg}]
+       ;; Serialize against a merge of the same branch (which locks the
+       ;; branch file) and re-read the row under the lock: the branch may
+       ;; be merged and gone by now.
+       (db/xact-lock! conn (:branch-file-id branch))
+       (let [branch (db/get* conn :file-branch {:id branch-id})]
+         (when (nil? branch)
+           (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
+         (when (= "merged" (:status branch))
+           (ex/raise :type :validation :code :branch-merged :branch-id branch-id))
+         (let [status (if (false? archived) "open" "archived")]
+           (db/update! conn :file-branch
+                       {:status status :updated-at (ct/now)}
+                       {:id branch-id}
+                       {::db/return-keys false})
+           ;; archiving hides the branch from the default flow, so its open
+           ;; review has no reason to stay open either
+           (when (= "archived" status)
+             (vswap! messages into
+                     (review-closed-messages branch profile-id
+                                             (close-branch-reviews cfg branch {:profile-id profile-id
+                                                                               :status "closed"}))))
+           (audited {:id branch-id :status status} tpoint
+                    (if (false? archived) :restore-branch :archive-branch))))))))
 
 ;; --- COMMAND: delete-file-branch
 
@@ -2834,6 +2867,12 @@
        (let [branch (db/get* conn :file-branch {:id branch-id})]
          (when (nil? branch)
            (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
+         ;; the open review closes here rather than inside the deletion
+         ;; (which a merge shares), so the delete announces it
+         (vswap! messages into
+                 (review-closed-messages branch profile-id
+                                         (close-branch-reviews cfg branch {:profile-id profile-id
+                                                                           :status "closed"})))
          ;; no `:status` here: a delete keeps the status the row carries
          ;; (deleting a kept merged branch must not rewrite "merged")
          (vswap! messages conj
