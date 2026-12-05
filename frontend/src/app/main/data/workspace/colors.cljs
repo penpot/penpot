@@ -1080,23 +1080,19 @@
      (update [_ state]
        (update state :colorpicker
                (fn [{:keys [editing-stop stops] :as state}]
-                 (if (> (count stops) 2)
-                   (let [delete-index (or index editing-stop 0)
-                         delete-stop  (get stops delete-index)
-                         stops (into [] (remove #(= delete-stop %)) stops)
+                 (let [editing-stop (or editing-stop 0)
+                       delete-index (or index editing-stop)]
+                   (if (and (> (count stops) 2)
+                            (integer? delete-index)
+                            (d/in-range? (count stops) delete-index))
+                     (let [stops        (d/remove-at-index stops delete-index)
+                           editing-stop (cond
+                                          (< editing-stop delete-index) editing-stop
+                                          (> editing-stop delete-index) (dec editing-stop)
+                                          :else (dec (count stops)))]
+                       (assoc state :editing-stop editing-stop :stops stops))
 
-                         editing-stop
-                         (cond
-                           (< editing-stop delete-index) editing-stop
-                           (> editing-stop delete-index) (dec editing-stop)
-                           (>= (count stops) editing-stop) (dec (count stops))
-                           :else editing-stop)]
-                     (-> state
-                         (assoc :editing-stop editing-stop)
-                         (assoc :stops stops)))
-
-                   ;; Cannot delete
-                   state)))))))
+                     state))))))))
 
 (defn update-colorpicker-color
   [changes add-recent?]

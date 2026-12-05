@@ -353,3 +353,81 @@
         file {:data {:pages-index {:page {:objects {:shape shape}}}}}]
     (t/is (= shape (get-in (cleaner/clean-file file)
                            [:data :pages-index :page :objects :shape])))))
+
+(def ^:private fill-gradient
+  {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1 :width 1
+   :stops [{:color "#123456" :offset 0} {:color "#abcdef" :offset 1}]})
+
+(t/deftest prefers-valid-gradient-over-solid-in-mixed-fills
+  (let [gradient-fill {:fill-color-gradient fill-gradient :fill-opacity 0.5
+                       :fill-color-ref-id (random-uuid) :fill-color-ref-file (random-uuid)}
+        solid-fill    {:fill-color "#abcdef"}
+        shape         {:type :rect :fills [solid-fill (assoc gradient-fill :fill-color "#123456")]}
+        cleaned       (clean-v3 shape)]
+    (t/is (= (assoc shape :fills [solid-fill gradient-fill]) cleaned))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest keeps-solid-when-mixed-gradient-is-nil
+  (let [solid {:fill-color "#123456" :fill-opacity 0.5}]
+    (t/is (= {:fills [solid]}
+             (clean-v3 {:fills [(assoc solid :fill-color-gradient nil)]})))))
+
+(t/deftest keeps-solid-when-mixed-gradient-is-an-empty-map
+  (let [solid {:fill-color "#123456"}]
+    (t/is (= {:fills [solid]}
+             (clean-v3 {:fills [(assoc solid :fill-color-gradient {})]})))))
+
+(t/deftest keeps-solid-when-mixed-gradient-has-explicitly-empty-stops
+  (let [solid    {:fill-color "#123456"}
+        gradient (assoc fill-gradient :stops [])]
+    (t/is (= {:fills [solid]}
+             (clean-v3 {:fills [(assoc solid :fill-color-gradient gradient)]})))))
+
+(t/deftest preserves-mixed-fill-with-invalid-solid
+  (let [shape {:fills [{:fill-color "invalid" :fill-color-gradient fill-gradient}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-invalid-solid-with-empty-gradient
+  (let [shape {:fills [{:fill-color nil :fill-color-gradient {}}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-mixed-fill-with-invalid-opacity
+  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient fill-gradient :fill-opacity 2}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-mixed-fill-with-unknown-attribute-and-empty-gradient
+  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient nil :unknown true}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-mixed-fill-with-invalid-nonempty-gradient
+  (let [gradient (assoc-in fill-gradient [:stops 0 :color] "invalid")
+        shape    {:fills [{:fill-color "#123456" :fill-color-gradient gradient}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-mixed-fill-with-nonempty-gradient-missing-stops
+  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient (dissoc fill-gradient :stops)}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-mixed-fill-with-malformed-stops
+  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient {:stops nil}}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-mixed-fill-with-fill-image-key
+  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient fill-gradient :fill-image nil}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-empty-gradient-without-solid
+  (let [shape {:fills [{:fill-color-gradient (assoc fill-gradient :stops [])}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-nested-text-fills
+  (let [fills [{:fill-color "#123456" :fill-color-gradient fill-gradient}]
+        shape {:type :text
+               :content {:fills fills}
+               :position-data [(assoc text-fragment :fills fills)]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest file-gc-cleaner-does-not-repair-mixed-fills
+  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient fill-gradient}]}
+        file  {:data {:pages-index {:page {:objects {:shape shape}}}}}]
+    (t/is (= file (cleaner/clean-file file)))))
