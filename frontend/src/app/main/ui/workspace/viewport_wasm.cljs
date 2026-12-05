@@ -573,19 +573,27 @@
                                             ;; The target page's shapes are now loaded; arm
                                             ;; the transition so the next full frame (the one
                                             ;; that actually shows this page) removes the blur.
+                                            ;; Position-data waits for `::page-painted` so
+                                            ;; WASM text layout does not contest the reveal.
                                             (wasm.api/arm-page-transition-end!)
-                                            (st/emit! (dw/update-page-position-data))))
+                                            (st/emit! (dw/schedule-page-position-data
+                                                       file-id page-id))))
             (reset! initialized? true))
 
           (when (and (some? vern) (not= vern (mf/ref-val last-vern-ref)))
             ;; Version restore / preview reload the same page-id without a
-            ;; page transition, so paint would never fire. Emit page-painted
-            ;; once shapes are in WASM so post-load work (deleted-font scan)
-            ;; does not race `_init_shapes_pool` / text upload.
+            ;; page transition, so paint would never fire. Schedule
+            ;; position-data first so its watch is subscribed, then emit
+            ;; page-painted once shapes are in WASM. Post-load work
+            ;; (deleted-font scan, text layout) must not race
+            ;; `_init_shapes_pool` / text upload.
             (wasm.api/initialize-viewport base-objects zoom vbox
                                           :background background
                                           :on-shapes-ready
-                                          #(wasm.api/emit-page-painted page-id))
+                                          (fn []
+                                            (st/emit! (dw/schedule-page-position-data
+                                                       file-id page-id))
+                                            (wasm.api/emit-page-painted page-id)))
             (mf/set-ref-val! last-vern-ref vern)))))
 
     (mf/with-effect [focus]
