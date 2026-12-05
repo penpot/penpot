@@ -8,11 +8,14 @@
   (:require
    [app.common.data :as d]
    [app.common.files.changes-builder :as pcb]
+   [app.common.test-helpers.compositions :as cthc]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
+   [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
+   [app.main.data.helpers :as dsh]
    [app.main.data.workspace.pages :as dwpg]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -185,3 +188,33 @@
     (t/is (= [] (await (rename-page-events store page-id name))))
     (t/is (= [:app.main.data.changes/commit-changes]
              (map ptk/type (await (rename-page-events store page-id "Renamed")))))))
+
+;; ---------------------------------------------------------------------------
+;; Page open installs a lazy frame index (not eager start-page-index).
+;; ---------------------------------------------------------------------------
+
+(t/deftest initialize-page-installs-lazy-frame-index
+  (let [file     (-> (cthf/sample-file :file1 :page-label :page1)
+                     (cthc/add-frame :frame1))
+        file-id  (:id file)
+        page-id  (cthi/id :page1)
+        frame-id (cthi/id :frame1)
+        store    (ths/setup-store file)
+        ;; Drop any index left by helpers so init is what installs it.
+        state    (dsh/update-page @store file-id page-id
+                                  (fn [page]
+                                    (update page :objects
+                                            vary-meta dissoc ::ctst/index-frames)))
+        state'   (ptk/update (#'dwpg/initialize-page* file-id page-id) state)
+        objects  (:objects (dsh/lookup-page state' file-id page-id))
+        index    (-> objects meta ::ctst/index-frames)]
+    (t/is (some? index)
+          "page open attaches ::index-frames")
+    (t/is (not (vector? index))
+          "index is lazy, not an eager realized vector")
+    (t/is (not (realized? index))
+          "lazy index is not forced during initialize-page*")
+    (t/is (some #(= frame-id (:id %)) (ctst/get-frames objects))
+          "get-frames still returns page frames")
+    (t/is (realized? index)
+          "first get-frames realizes the lazy index")))
