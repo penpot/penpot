@@ -213,10 +213,7 @@ their rendering backend.
 
 ### Shared state and workers
 
-All instances share one Penpot database and one RustFS bucket; users, teams,
-files, and MCP tokens are visible from every instance. Per-instance Valkey
-keeps msgbus Pub/Sub channels (collab broadcasts, team-org notifications,
-file-summary cache, rate-limit counters) isolated.
+All instances share one Penpot database, one RustFS bucket and one Valkey service; users, teams, files, and MCP tokens are visible from every instance. Each workspace uses a different Valkey database for keys, but Valkey Pub/Sub channels are shared across databases.
 
 Background workers (`enable-backend-worker`) run only on ws0 — ws1+ overlays
 disable it. ws1+ RPC handlers still enqueue jobs into the shared Postgres
@@ -239,7 +236,7 @@ into separate compose projects per runtime instance:
 - `docker/devenv/docker-compose.infra.yml` (Postgres, RustFS, Valkey, mailer,
   LDAP)
   runs under the compose project `penpotdev-infra`.
-- `docker/devenv/docker-compose.main.yml` (one main container + its Valkey)
+- `docker/devenv/docker-compose.main.yml` (one main container)
   runs once per runtime instance under `penpotdev-ws0`, `penpotdev-ws1`, ….
 - Both projects join the external Docker network `penpot_shared`, created
   idempotently by `manage.sh`.
@@ -367,6 +364,37 @@ This process does not start automatically.
 
 
 ### Backend
+
+#### Backend tests
+
+From the repository root inside the devenv, use `scripts/test-postgres` to run backend tests against a disposable local PostgreSQL cluster. The image provides PostgreSQL 16 and 18 server binaries; 18 is the default. Outside the image, install the requested major's server binaries under `/usr/lib/postgresql/<major>/bin`. Run as a non-root user: PostgreSQL cannot start as root.
+
+For one focused run, the manager creates an instance and attempts to remove it after the command, including on failure or interruption:
+
+```bash
+./scripts/test-postgres run --version 16 -- clojure -M:dev:test --focus backend-tests.db-test
+```
+
+For several sequential runs, create a named instance and stop it when finished:
+
+```bash
+./scripts/test-postgres start --name my-plan --version 18
+./scripts/test-postgres status --name my-plan
+./scripts/test-postgres run --name my-plan -- clojure -M:dev:test --focus backend-tests.db-test
+./scripts/test-postgres stop --name my-plan
+```
+
+The child command runs from `backend/`. The manager supplies its database URI and private credentials, preserves `PENPOT_TEST_REDIS_URI` and enables backend assertions. Do not print or share its credentials. A named instance retains its migrations; if a branch changes migrations incompatibly, stop it and start a fresh instance.
+
+For local backend CI, `./scripts/ci --test backend` creates a one-shot PostgreSQL 18 instance; use `./scripts/ci --test --postgres-version 16 backend` for PostgreSQL 16. The production SQL compatibility floor remains PostgreSQL 15. These disposable clusters disable durability settings, so they cannot validate durability, crash recovery or representative performance.
+
+Managed runs sharing a runtime filesystem take a lock to prevent concurrent use of shared Redis and `/tmp/penpot`. This does not protect against unmanaged tests or runs in separate containers or filesystems that share those resources. Do not run backend suites concurrently unless those resources are isolated. Descendants that close inherited lock descriptors must not outlive the test command.
+
+Use `./scripts/test-postgres list` to inspect instances. If a crash, SIGKILL or disk error leaves an instance behind, inspect its status and the log under `/tmp/penpot-test-postgres-<uid>/instances/`. `./scripts/test-postgres cleanup --name my-plan` removes a verified dead instance; it refuses a live, busy or uncertain instance. Use `stop` for a verified live instance and inspect uncertain ownership manually. Do not remove lock files or delete arbitrary directories.
+
+Devenv no longer creates or configures a shared PostgreSQL test database. A DB-backed direct test requires an explicit `PENPOT_TEST_DATABASE_URI` and appropriate credentials; GitHub Actions supplies these for its PostgreSQL 17 service. DB-free tests do not require a database. `scripts/psql --test` uses its own `PENPOT_DB_*` configuration, and `scripts/recreate-test-db` uses `PENPOT_TEST_DATABASE_*` with its own defaults; neither automatically selects a managed instance. The latter drops and recreates its selected external database, so verify the target before using it. Neither tool is the normal managed cleanup path.
+
+#### Backend development process
 
 The backend related process is located in the tmux **window 4**, and
 you can go directly to it using <code class="language-bash">ctrl+b 4</code> shortcut.
