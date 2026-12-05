@@ -848,15 +848,22 @@
                       (first cases)]
             (let [seen (atom [])
                   out  (with-redefs [mbus/pub!
-                                     (fn [_ & {:keys [message]}]
-                                       (swap! seen conj {:message message
+                                     (fn [_ & {:keys [topic message]}]
+                                       (swap! seen conj {:topic topic
+                                                         :message message
                                                          :row (view (:review-id message))}))]
                          (th/command! (merge {::th/type type
                                               ::rpc/profile-id (actors actor)}
                                              (params review-id))))]
               (t/is (nil? (:error out)) (str label " runs"))
               (let [{:keys [message row]} (first @seen)]
-                (t/is (= 1 (count @seen)) (str label " publishes once"))
+                ;; the target's clients, and the branch file's, where a
+                ;; reviewer in the review sandbox sits
+                (t/is (= [[(:id file) (:id file)] [bfid bfid]]
+                         (mapv (juxt :topic (comp :file-id :message)) @seen))
+                      (str label " publishes once to each side"))
+                (t/is (apply = (map #(dissoc (:message %) :file-id) @seen))
+                      (str label " tells both sides the same"))
                 (t/is (= message-type (:type message)) (str label " message type"))
                 (t/is (= (expected (:review-id message)) row)
                       (str label " publishes only after the commit")))
@@ -1169,3 +1176,251 @@
         (t/is (= 1 (count (:sessions result))))
         (t/is (= (revn-of branch-file-id)
                  (-> result :sessions first :revn)))))))
+
+;; --- What a removed reviewer said
+
+(defn- setup-two-reviewers
+  "A review of a branch with two editors of the team as its reviewers."
+  []
+  (let [author     (th/create-profile* 1 {:is-active true})
+        reviewer-1 (th/create-profile* 2 {:is-active true})
+        reviewer-2 (th/create-profile* 3 {:is-active true})
+        team-id    (:default-team-id author)
+        file       (th/create-file* 1 {:profile-id (:id author)
+                                       :project-id (:default-project-id author)})]
+    (doseq [profile [reviewer-1 reviewer-2]]
+      (th/create-team-role* {:team-id team-id
+                             :profile-id (:id profile)
+                             :role :editor}))
+    (let [branch (create-branch* author file "feature")
+          review (:result (create-review* author (:id branch)
+                                          {:reviewers [(:id reviewer-1) (:id reviewer-2)]}))]
+      {:author author :reviewer-1 reviewer-1 :reviewer-2 reviewer-2
+       :team-id team-id :file file :branch branch :review review})))
+
+(defn- set-reviewers*
+  [profile review-id reviewers]
+  (th/command! {::th/type :update-branch-review-info
+                ::rpc/profile-id (:id profile)
+                :id review-id
+                :reviewers (mapv :id reviewers)}))
+
+(defn- get-review*
+  [profile review-id]
+  (:result (th/command! {::th/type :get-branch-review
+                         ::rpc/profile-id (:id profile)
+                         :id review-id})))
+
+(t/deftest a-removed-reviewer-keeps-their-verdict-and-comment
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [author reviewer-1 reviewer-2 team-id review]} (setup-two-reviewers)]
+      (th/command! {::th/type :submit-branch-review-verdict
+                    ::rpc/profile-id (:id reviewer-1)
+                    :id (:id review)
+                    :verdict "changes-requested"
+                    :comment "the second color is off-brand"})
+      (t/is (nil? (:error (set-reviewers* author (:id review) [reviewer-2]))))
+
+      (let [row (get-review* author (:id review))]
+        (t/testing "the removed reviewer leaves the reviewers and the aggregate"
+          (t/is (= [(:id reviewer-2)] (mapv :profile-id (:reviews row))))
+          (t/is (= "pending" (:overall-verdict row))))
+
+        (t/testing "what the removed reviewer said survives on the review"
+          (t/is (= [{:profile-id (:id reviewer-1)
+                     :verdict "changes-requested"
+                     :comment "the second color is off-brand"}]
+                   (mapv #(select-keys % [:profile-id :verdict :comment])
+                         (:removed-reviews row))))
+          (t/is (some? (-> row :removed-reviews first :removed-at)))))
+
+      (t/testing "the removed reviewer is no longer asked for a verdict"
+        (t/is (= [] (->> (th/command! {::th/type :get-profile-review-requests
+                                       ::rpc/profile-id (:id reviewer-1)
+                                       :team-id team-id})
+                         :result
+                         (mapv :id)))))
+
+      (t/testing "the removed reviewer can no longer submit"
+        (let [out (th/command! {::th/type :submit-branch-review-verdict
+                                ::rpc/profile-id (:id reviewer-1)
+                                :id (:id review)
+                                :verdict "approved"})]
+          (t/is (= :not-a-reviewer (-> out :error ex-data :code))))))))
+
+(t/deftest a-removed-reviewer-who-said-nothing-leaves-no-trace
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [author reviewer-2 review]} (setup-two-reviewers)]
+      (t/is (nil? (:error (set-reviewers* author (:id review) [reviewer-2]))))
+      (t/is (= [] (:removed-reviews (get-review* author (:id review))))))))
+
+(t/deftest a-re-added-reviewer-starts-pending-with-their-comment
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [author reviewer-1 reviewer-2 review]} (setup-two-reviewers)]
+      (th/command! {::th/type :submit-branch-review-verdict
+                    ::rpc/profile-id (:id reviewer-1)
+                    :id (:id review)
+                    :verdict "approved"
+                    :comment "ship it"})
+      (set-reviewers* author (:id review) [reviewer-2])
+      (t/is (nil? (:error (set-reviewers* author (:id review) [reviewer-1 reviewer-2]))))
+      (let [row  (get-review* author (:id review))
+            back (d/seek #(= (:id reviewer-1) (:profile-id %)) (:reviews row))]
+        (t/is (= #{(:id reviewer-1) (:id reviewer-2)} (into #{} (map :profile-id) (:reviews row))))
+        (t/is (nil? (:verdict back)))
+        (t/is (= "ship it" (:comment back)))
+        (t/is (= [] (:removed-reviews row)))))))
+
+;; --- Review request emails
+
+(t/deftest review-request-emails-honour-the-comment-email-preference
+  (with-redefs [cf/flags (pr-flags)]
+    (let [author  (th/create-profile* 1 {:is-active true})
+          quiet   (th/create-profile* 2 {:is-active true})
+          willing (th/create-profile* 3 {:is-active true})
+          late    (th/create-profile* 4 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id author)
+                                      :project-id (:default-project-id author)})
+          sent    (atom [])]
+      (doseq [profile [quiet willing late]]
+        (th/create-team-role* {:team-id (:default-team-id author)
+                               :profile-id (:id profile)
+                               :role :editor}))
+      (doseq [profile [quiet late]]
+        (th/db-update! :profile
+                       {:props (db/tjson {:notifications {:email-comments :none}})}
+                       {:id (:id profile)}))
+      (with-redefs [eml/send-template (fn [_ params] (swap! sent conj (:to params)))]
+        (let [branch (create-branch* author file "feature")
+              review (:result (create-review* author (:id branch)
+                                              {:reviewers [(:id quiet) (:id willing)]}))]
+          (t/testing "creating the review mails only the reviewer who accepts comment emails"
+            (t/is (= [(:email willing)] @sent)))
+
+          (t/testing "adding a reviewer who refuses comment emails mails nobody"
+            (reset! sent [])
+            (t/is (nil? (:error (set-reviewers* author (:id review) [quiet willing late]))))
+            (t/is (= [] @sent))))))))
+
+;; --- Permissions before status
+
+(defn- setup-stranger-review
+  "A review by `author`, closed when `closed` is set, and a profile
+  outside the author's team."
+  [closed]
+  (let [author   (th/create-profile* 1 {:is-active true})
+        stranger (th/create-profile* 2 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id author)
+                                     :project-id (:default-project-id author)})
+        branch   (create-branch* author file "feature")
+        review   (:result (create-review* author (:id branch) {}))]
+    (when closed
+      (th/command! {::th/type :close-branch-review
+                    ::rpc/profile-id (:id author)
+                    :id (:id review)}))
+    {:stranger stranger :branch branch :review review}))
+
+(defn- error-code
+  [out]
+  (-> out :error ex-data :code))
+
+(t/deftest a-stranger-editing-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :update-branch-review-info
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)
+                                         :title "hijacked"})))))))
+
+(t/deftest a-stranger-judging-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :submit-branch-review-verdict
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)
+                                         :verdict "approved"})))))))
+
+(t/deftest a-stranger-closing-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :close-branch-review
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)})))))))
+
+(t/deftest a-stranger-reopening-an-open-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review false)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :reopen-branch-review
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)})))))))
+
+(t/deftest a-stranger-viewing-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger branch review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :get-view-only-bundle
+                                         ::rpc/profile-id (:id stranger)
+                                         :file-id (:branch-file-id branch)
+                                         :review-id (:id review)})))))))
+
+;; --- The review sandbox hears the branch's review closing
+
+(defn- review-closings
+  "Run `command` on a branch with an open review and return the
+  `:branch-review-closed` messages it published, with the review and
+  the branch."
+  [command]
+  (let [author (th/create-profile* 1 {:is-active true})
+        file   (th/create-file* 1 {:profile-id (:id author)
+                                   :project-id (:default-project-id author)})
+        branch (create-branch* author file "feature")
+        review (:result (create-review* author (:id branch) {}))
+        seen   (atom [])
+        out    (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                         (swap! seen conj {:topic topic :message message}))]
+                 (th/command! {::th/type command
+                               ::rpc/profile-id (:id author)
+                               :branch-id (:id branch)}))]
+    {:out out
+     :author author
+     :file file
+     :branch branch
+     :review review
+     :closings (filterv #(= :branch-review-closed (-> % :message :type)) @seen)}))
+
+(defn- closing-messages
+  "The `:branch-review-closed` message of `review` for the clients of
+  the target and for those of the branch file."
+  [{:keys [author file branch review]}]
+  [{:topic (:id file)
+    :message {:type :branch-review-closed
+              :file-id (:id file)
+              :review-id (:id review)
+              :profile-id (:id author)}}
+   {:topic (:branch-file-id branch)
+    :message {:type :branch-review-closed
+              :file-id (:branch-file-id branch)
+              :review-id (:id review)
+              :profile-id (:id author)}}])
+
+(t/deftest archiving-a-branch-announces-the-review-it-closes
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [out closings] :as run} (review-closings :archive-file-branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= (closing-messages run) closings)))))
+
+(t/deftest deleting-a-branch-announces-the-review-it-closes
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [out closings] :as run} (review-closings :delete-file-branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= (closing-messages run) closings)))))
+
+(t/deftest detaching-a-branch-announces-the-review-it-closes
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [out closings] :as run} (review-closings :detach-file-branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= (closing-messages run) closings)))))

@@ -138,7 +138,8 @@
           r.verdict,
           r.verdict_revn,
           r.comment,
-          r.updated_at
+          r.updated_at,
+          r.removed_at
      FROM file_branch_reviewer AS r
      JOIN profile AS p ON (p.id = r.profile_id)
     WHERE r.review_id = ANY(?)
@@ -148,7 +149,7 @@
   "{review-id -> [reviewer ...]} for the given branch reviews, each
   reviewer annotated with `:stale` (verdict issued over an earlier revn
   of the branch file: the branch was saved since). A NULL verdict is a
-  pending reviewer."
+  pending reviewer. A reviewer the author removed carries `:removed-at`."
   [cfg reviews]
   (if (empty? reviews)
     {}
@@ -177,9 +178,9 @@
 
 (defn- decorate-branch-review
   "Attach the derived attributes the UI needs: the reviewers (+ aggregate
-  `overall-verdict`) and entity-level ahead/behind/conflicts counts
-  against the target (only for open reviews, gated like the branches
-  listing).
+  `overall-verdict`), the removed reviewers whose verdict or comment the
+  review keeps, and entity-level ahead/behind/conflicts counts against
+  the target (only for open reviews, gated like the branches listing).
 
   The row carries the review's two sides as the SQL of the edge aliases
   them (`source-file-id` the branch file, `target-file-id` the target),
@@ -192,7 +193,9 @@
   opened."
   [cfg target-data reviews-map counts-map {:keys [id status file-branch-id source-file-id target-file-id]
                                            :as row}]
-  (let [reviews (get reviews-map id [])
+  (let [all     (get reviews-map id [])
+        reviews (remove :removed-at all)
+        removed (filter :removed-at all)
         open?   (= "open" status)
         [ahead behind conflicts]
         (if open?
@@ -203,7 +206,8 @@
                                              :branch-file-id source-file-id))
           [0 0 0])]
     (-> row
-        (assoc :reviews (mapv #(dissoc % :review-id) reviews))
+        (assoc :reviews (mapv #(dissoc % :review-id :removed-at) reviews))
+        (assoc :removed-reviews (mapv #(dissoc % :review-id) removed))
         (assoc :overall-verdict (overall-verdict reviews))
         (assoc :ahead ahead :behind behind :conflicts conflicts)
         ;; the comments and tasks of the review, for its overview
@@ -229,10 +233,18 @@
                                      :team-id team-id
                                      :review-id id})]))
 
+(defn- review-request-email?
+  "Whether a review request reaches the profile with `props` by email. A
+  request names its reviewer as a mention names its person, so it
+  follows the same comment email choice: `:none` refuses it, and the
+  rest (an absent setting counts as `:partial`) admit it."
+  [props]
+  (not= :none (-> props :notifications :email-comments)))
+
 (defn- send-review-request-emails!
   "Notify `reviewers` (profile ids) that `actor-id` requested their review
   on the branch review. Follows the same in-transaction outbox pattern as
-  the comment emails."
+  the comment emails, and skips a reviewer who refuses comment emails."
   [{:keys [::db/conn] :as cfg} {:keys [title description] :as review} {:keys [team-id actor-id branch-name target-name reviewers]}]
   (when (seq reviewers)
     (let [users (->> (teams/get-users+props conn team-id)
@@ -241,7 +253,8 @@
           actor (get users actor-id)
           route (str/join [branch-name " → " target-name])
           url   (format-branch-review-url review team-id)]
-      (doseq [reviewer-id reviewers]
+      (doseq [reviewer-id reviewers
+              :when (review-request-email? (get-in users [reviewer-id :props]))]
         (when-let [{:keys [fullname email]} (get users reviewer-id)]
           (eml/send-template
            cfg
@@ -375,12 +388,11 @@
                                              :target-name (:name target-row)
                                              :reviewers reviewers})
 
-               (vswap! messages conj
-                       {:topic target-id
-                        :message {:type :branch-review-created
-                                  :file-id target-id
-                                  :review-id review-id
-                                  :profile-id profile-id}})
+               (vswap! messages into
+                       (fbranch/review-messages target-id branch-file-id
+                                                {:type :branch-review-created
+                                                 :review-id review-id
+                                                 :profile-id profile-id}))
 
                {:id review-id
                 :file-branch-id branch-id
@@ -635,7 +647,8 @@
    [:title {:optional true} [:string {:max 250}]]
    [:description {:optional true} [:string {:max 4000}]]
    ;; full replacement of the reviewer set; added reviewers start as
-   ;; pending, removed ones lose their row (their comments remain)
+   ;; pending, and a removed one who had said something (a verdict or a
+   ;; comment) keeps the row, marked removed, so what they said stays
    [:reviewers {:optional true} [:vector ::sm/uuid]]])
 
 (sv/defmethod ::update-branch-review-info
@@ -651,11 +664,11 @@
               :code :invalid-branch-review-title
               :hint "the branch review title cannot be blank"))
   (let [review (get-branch-review* cfg id)]
+    (check-author-or-admin! cfg profile-id review)
     (when (not= "open" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-open
                 :review-id id))
-    (check-author-or-admin! cfg profile-id review)
 
     (let [team-id   (perms/get-team-id-for-file cfg (:target-file-id review))
           reviewers (some->> reviewers
@@ -674,20 +687,40 @@
                      {::db/return-keys false})
 
          (when (some? reviewers)
-           (let [current (->> (db/query conn :file-branch-reviewer
-                                        {:review-id id})
-                              (into #{} (map :profile-id)))
+           (let [rows    (db/query conn :file-branch-reviewer {:review-id id})
+                 current (into #{} (comp (remove :removed-at) (map :profile-id)) rows)
+                 removed (into #{} (comp (filter :removed-at) (map :profile-id)) rows)
                  wanted  (set reviewers)
-                 added   (vec (remove current wanted))]
+                 added   (vec (remove current wanted))
+                 ts      (ct/now)]
              (doseq [reviewer-id added]
-               (db/insert! conn :file-branch-reviewer
-                           {:review-id id
-                            :profile-id reviewer-id}
-                           {::db/return-keys false}))
-             (doseq [reviewer-id (remove wanted current)]
-               (db/delete! conn :file-branch-reviewer
-                           {:review-id id
-                            :profile-id reviewer-id}))
+               (if (contains? removed reviewer-id)
+                 ;; back as pending; the comment they left stays theirs
+                 (db/update! conn :file-branch-reviewer
+                             {:removed-at nil
+                              :verdict nil
+                              :verdict-revn nil
+                              :updated-at ts}
+                             {:review-id id
+                              :profile-id reviewer-id}
+                             {::db/return-keys false})
+                 (db/insert! conn :file-branch-reviewer
+                             {:review-id id
+                              :profile-id reviewer-id}
+                             {::db/return-keys false})))
+             (doseq [{:keys [profile-id verdict comment]} rows
+                     :when (and (contains? current profile-id)
+                                (not (contains? wanted profile-id)))]
+               (if (or (some? verdict) (not (str/blank? comment)))
+                 (db/update! conn :file-branch-reviewer
+                             {:removed-at ts
+                              :updated-at ts}
+                             {:review-id id
+                              :profile-id profile-id}
+                             {::db/return-keys false})
+                 (db/delete! conn :file-branch-reviewer
+                             {:review-id id
+                              :profile-id profile-id})))
              (when (seq added)
                (let [row (get-branch-review* conn id)]
                  (send-review-request-emails! cfg row
@@ -697,12 +730,11 @@
                                                :target-name (:target-name row)
                                                :reviewers added})))))
 
-         (vswap! messages conj
-                 {:topic (:target-file-id review)
-                  :message {:type :branch-review-updated
-                            :file-id (:target-file-id review)
-                            :review-id id
-                            :profile-id profile-id}})
+         (vswap! messages into
+                 (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                          {:type :branch-review-updated
+                                           :review-id id
+                                           :profile-id profile-id}))
 
          {:id id
           :title (or title (:title review))
@@ -733,11 +765,11 @@
   (check-branch-reviews-enabled!)
   (let [review   (get-branch-review* cfg id)
         messages (volatile! [])]
+    (files/check-read-permissions! cfg profile-id (:target-file-id review))
     (when (not= "open" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-open
                 :review-id id))
-    (files/check-read-permissions! cfg profile-id (:target-file-id review))
 
     (fbranch/tx-run-notify!
      cfg
@@ -749,7 +781,7 @@
              verdict-revn (when (some? verdict)
                             (:revn (db/get conn :file {:id (:source-file-id review)}
                                            {:columns [:revn]})))]
-         (when-not reviewer
+         (when (or (nil? reviewer) (some? (:removed-at reviewer)))
            (ex/raise :type :validation
                      :code :not-a-reviewer
                      :hint "only assigned reviewers can submit a verdict"
@@ -763,13 +795,12 @@
                      {:review-id id :profile-id profile-id}
                      {::db/return-keys false})
 
-         (vswap! messages conj
-                 {:topic (:target-file-id review)
-                  :message {:type :branch-review-verdict-submitted
-                            :file-id (:target-file-id review)
-                            :review-id id
-                            :profile-id profile-id
-                            :verdict verdict}})
+         (vswap! messages into
+                 (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                          {:type :branch-review-verdict-submitted
+                                           :review-id id
+                                           :profile-id profile-id
+                                           :verdict verdict}))
 
          {:id id
           :profile-id profile-id
@@ -793,11 +824,11 @@
   (check-branch-reviews-enabled!)
   (let [review   (get-branch-review* cfg id)
         messages (volatile! [])]
+    (check-author-or-admin! cfg profile-id review)
     (when (not= "open" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-open
                 :review-id id))
-    (check-author-or-admin! cfg profile-id review)
 
     (fbranch/tx-run-notify!
      cfg
@@ -813,12 +844,11 @@
                      {:id id}
                      {::db/return-keys false})
 
-         (vswap! messages conj
-                 {:topic (:target-file-id review)
-                  :message {:type :branch-review-closed
-                            :file-id (:target-file-id review)
-                            :review-id id
-                            :profile-id profile-id}})
+         (vswap! messages into
+                 (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                          {:type :branch-review-closed
+                                           :review-id id
+                                           :profile-id profile-id}))
 
          {:id id :status "closed"})))))
 
@@ -839,12 +869,12 @@
   (check-branch-reviews-enabled!)
   (let [review   (get-branch-review* cfg id)
         messages (volatile! [])]
+    (check-author-or-admin! cfg profile-id review)
     (when (not= "closed" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-closed
                 :hint "only closed branch reviews can be reopened"
                 :review-id id))
-    (check-author-or-admin! cfg profile-id review)
 
     (let [branch (db/get* cfg :file-branch {:id (:file-branch-id review)})]
       (when (or (nil? branch)
@@ -887,12 +917,11 @@
                        {:id id}
                        {::db/return-keys false})
 
-           (vswap! messages conj
-                   {:topic (:target-file-id review)
-                    :message {:type :branch-review-updated
-                              :file-id (:target-file-id review)
-                              :review-id id
-                              :profile-id profile-id}})
+           (vswap! messages into
+                   (fbranch/review-messages (:target-file-id review) (:source-file-id review)
+                                            {:type :branch-review-updated
+                                             :review-id id
+                                             :profile-id profile-id}))
 
            {:id id :status "open"}))))))
 
@@ -919,6 +948,7 @@
      JOIN file AS sf ON (sf.id = fb.source_file_id)
      JOIN project AS p ON (p.id = sf.project_id)
     WHERE v.profile_id = ?
+      AND v.removed_at IS NULL
       AND p.team_id = ?
       AND r.status = 'open'
       AND r.deleted_at IS NULL

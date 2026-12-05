@@ -614,7 +614,10 @@
     :fn (mg/resource "app/migrations/sql/0821-mod-file-branch-add-update-undo.sql")}
 
    {:name "0822-mod-file-branch-review-add-applied"
-    :fn (mg/resource "app/migrations/sql/0822-mod-file-branch-review-add-applied.sql")}])
+    :fn (mg/resource "app/migrations/sql/0822-mod-file-branch-review-add-applied.sql")}
+
+   {:name "0823-mod-file-branch-reviewer-add-removed-at"
+    :fn (mg/resource "app/migrations/sql/0823-mod-file-branch-reviewer-add-removed-at.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

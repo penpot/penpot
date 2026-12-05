@@ -106,7 +106,8 @@
                            "working on it as an ordinary file")
                 :operation operation
                 :limit max-pages
-                :actual pages))
+                :actual pages
+                :objects shapes))
 
     (when (> shapes max-shapes)
       (ex/raise :type :restriction
@@ -116,7 +117,8 @@
                            "working on it as an ordinary file")
                 :operation operation
                 :limit max-shapes
-                :actual shapes))
+                :actual shapes
+                :objects shapes))
     file))
 
 (defn- check-oplog-depth-limit!
@@ -184,6 +186,34 @@
                          :branch-outcome outcome
                          :branch-duration-ms duration}
                   (seq extra) (merge extra))))))
+
+(defn- refused
+  "The `::audit/refusal` of the branch command `operation`
+  (`app.rpc/wrap-refusals`): a size or depth gate (a `:restriction` that
+  names its `:limit`) or the concurrency limiter refusing the command
+  becomes the props of its audit event, logged as an operation that ran
+  is. Any other error is no refusal, and answers nil."
+  [operation]
+  (fn [cause duration]
+    (let [{:keys [type code limit actual objects limit-id permits reason]} (ex-data cause)]
+      (when (or (= :concurrency-limit type)
+                (and (= :restriction type) (some? limit)))
+        (let [operation (name operation)
+              code      (some-> code name)]
+          (l/inf :hint "branch operation" :operation operation
+                 :outcome "refused"
+                 :duration duration
+                 :code code)
+          (cond-> {:branch-operation operation
+                   :branch-outcome "refused"
+                   :branch-duration-ms duration
+                   :branch-refusal-code code}
+            (some? limit)    (assoc :branch-limit limit)
+            (some? permits)  (assoc :branch-limit permits)
+            (some? actual)   (assoc :branch-actual actual)
+            (some? objects)  (assoc :branch-object-count objects)
+            (some? limit-id) (assoc :branch-limit-id limit-id)
+            (some? reason)   (assoc :branch-refusal-reason reason)))))))
 
 ;; --- Helpers: media pairing
 ;;
@@ -457,6 +487,27 @@
                   {::db/return-keys false}))
     (mapv :id reviews)))
 
+(defn review-messages
+  "The messages that tell the clients of both sides of a review about
+  `message`: those of the target file, and those of the branch file,
+  where a reviewer in the review sandbox sits. Each copy names the file
+  of its topic. Shared with the review commands
+  (`app.rpc.commands.files-branch-review`)."
+  [target-file-id branch-file-id message]
+  [{:topic target-file-id :message (assoc message :file-id target-file-id)}
+   {:topic branch-file-id :message (assoc message :file-id branch-file-id)}])
+
+(defn- review-closed-messages
+  "The messages that announce the closing of `review-ids`, the reviews of
+  `branch` that `profile-id` closed."
+  [{:keys [source-file-id branch-file-id]} profile-id review-ids]
+  (into []
+        (mapcat #(review-messages source-file-id branch-file-id
+                                  {:type :branch-review-closed
+                                   :review-id %
+                                   :profile-id profile-id}))
+        review-ids))
+
 ;; --- Helpers: branch deletion (shared by delete-file-branch and merge)
 
 (defn- delete-branch!
@@ -647,6 +698,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:create-file-branch
+   ::audit/refusal (refused :create-branch)
    ::climit/id [[:create-file-branch/by-profile ::rpc/profile-id]
                 [:create-file-branch/global]]}
   [cfg {:keys [::rpc/profile-id file-id name description]}]
@@ -1052,6 +1104,7 @@
   arrive warm."
   {::doc/added "2.16"
    ::sm/params schema:get-file-branches
+   ::audit/refusal (refused :list-branches)
    ::climit/id [[:get-file-branches/global]]}
   [cfg {:keys [::rpc/profile-id file-id include-archived]}]
   (check-branching-enabled!)
@@ -1118,6 +1171,7 @@
   upgrade since the branch was cut does not read as a change on any side."
   {::doc/added "2.16"
    ::sm/params schema:get-file-branch-diff
+   ::audit/refusal (refused :compare)
    ::climit/id [[:get-file-branch-diff/global]]
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id branch-id direction]}]
@@ -1221,6 +1275,20 @@
                :changes (blob/encode (vec changes))}
               {::db/return-keys false}))
 
+(defn- validation-report
+  "What the user is told of validation `errors`: per error the code and
+  the shape it names, by id and name, on its page. A shape broken twice
+  the same way is named once."
+  [errors]
+  (into []
+        (comp (map (fn [{:keys [code page-id shape-id shape]}]
+                     (cond-> {:code code}
+                       (some? page-id)       (assoc :page-id page-id)
+                       (some? shape-id)      (assoc :shape-id shape-id)
+                       (some? (:name shape)) (assoc :shape-name (:name shape)))))
+              (distinct))
+        errors))
+
 (defn- integrate-into-source
   "Write `changes` (the branch's work, in the source's id space) into the
   source: a safety snapshot of the source as it was, the changes applied
@@ -1243,15 +1311,16 @@
   broken after the repair raises `:merge-result-invalid` and the caller's
   transaction rolls back.
 
-  Returns `{:file merged :repair repair :sync sync :synced components
-  :fresh-map copied}`: the source as written, realized, the repair and
-  the sync changes the write added on top of `changes`, in the source's
-  id space, the ids of the local components whose copies the write
-  synced, and the part of `fresh-map` whose rows the write copied. An
-  apply repairs the branch it keeps by itself when `repair` is not
-  empty, syncs `components` there with the branch's own overrides, and
-  pairs the branch with the source on `copied` only. Must run inside the
-  transaction, under the source's lock."
+  Returns `{:file merged :repair repair :repaired report :sync sync
+  :synced components :fresh-map copied}`: the source as written,
+  realized, the repair and the sync changes the write added on top of
+  `changes`, in the source's id space, what the repair fixed (as
+  `validation-report` names it), the ids of the local components whose
+  copies the write synced, and the part of `fresh-map` whose rows the
+  write copied. An apply repairs the branch it keeps by itself when
+  `repair` is not empty, syncs `components` there with the branch's own
+  overrides, and pairs the branch with the source on `copied` only. Must
+  run inside the transaction, under the source's lock."
   [{:keys [::db/conn] :as cfg}
    {:keys [source-id source-stored source-file changes fresh-map new-media
            label deleted-at profile-id session-id ts]}]
@@ -1275,6 +1344,7 @@
             repair  (if errors
                       (cfr/repair-file applied libs errors)
                       [])
+            fixed   (validation-report errors)
             merged  (cond-> applied
                       (seq repair)
                       (update :data cpc/process-changes repair))
@@ -1318,6 +1388,7 @@
 
         {:file merged
          :repair repair
+         :repaired fixed
          :sync sync
          :synced components
          :fresh-map copied}))))
@@ -1471,6 +1542,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:merge-file-branch
+   ::audit/refusal (refused :merge)
    ::climit/id [[:merge-file-branch/by-profile ::rpc/profile-id]
                 [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
@@ -1585,7 +1657,8 @@
                ;; the branch without touching the source.
                (let [ts (ct/now)]
                  (finish-branch! ts (:data source-file))
-                 (audited {:status :merged :revn (:revn source-file) :source-file-id source-id}
+                 (audited {:status :merged :revn (:revn source-file) :source-file-id source-id
+                           :repaired []}
                           tpoint :merge))
 
                :else
@@ -1593,7 +1666,7 @@
                      delay (ldel/get-deletion-delay team)
                      ts    (ct/now)
 
-                     {merged :file}
+                     {merged :file fixed :repaired}
                      (integrate-into-source cfg {:source-id source-id
                                                  :source-stored source-stored
                                                  :source-file source-file
@@ -1614,7 +1687,8 @@
                                     :session-id session-id
                                     :revn (:revn merged)}})
 
-                 (audited (cond-> {:status :merged :revn (:revn merged) :source-file-id source-id}
+                 (audited (cond-> {:status :merged :revn (:revn merged) :source-file-id source-id
+                                   :repaired fixed}
                             (seq stale-layouts) (assoc :stale-layouts stale-layouts))
                           tpoint :merge))))))))))
 
@@ -1779,6 +1853,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:update-file-branch-from-source
+   ::audit/refusal (refused :update-from-source)
    ::climit/id [[:update-file-branch-from-source/by-profile ::rpc/profile-id]
                 [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
@@ -1970,7 +2045,8 @@
                                             :deleted-at (ct/in-future delay)
                                             :ts ts})
                      (record-update-undo conn branch (:revn branch-file))
-                     (audited {:status :updated :revn (:revn branch-file)} tpoint :update-from-source))
+                     (audited {:status :updated :revn (:revn branch-file) :repaired []}
+                              tpoint :update-from-source))
 
                    :else
                    (let [ts (ct/now)]
@@ -2004,6 +2080,7 @@
                                repair  (if errors
                                          (cfr/repair-file written libs errors)
                                          [])
+                               fixed   (validation-report errors)
                                updated (cond-> written
                                          (seq repair)
                                          (update :data cpc/process-changes repair))
@@ -2085,7 +2162,7 @@
                                               :session-id session-id
                                               :revn (:revn updated)}})
 
-                           (audited (cond-> {:status :updated :revn (:revn updated)}
+                           (audited (cond-> {:status :updated :revn (:revn updated) :repaired fixed}
                                       (seq stale-layouts) (assoc :stale-layouts stale-layouts))
                                     tpoint :update-from-source)))))))))))))))
 
@@ -2147,6 +2224,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:undo-file-branch-update
+   ::audit/refusal (refused :undo-update)
    ::climit/id [[:update-file-branch-from-source/by-profile ::rpc/profile-id]
                 [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
@@ -2430,6 +2508,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:apply-file-branch
+   ::audit/refusal (refused :apply)
    ::climit/id [[:apply-file-branch/by-profile ::rpc/profile-id]
                 [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
@@ -2498,7 +2577,7 @@
                      deleted-at (ct/in-future (ldel/get-deletion-delay team))
                      ts         (ct/now)
 
-                     {merged :file copied :fresh-map :keys [repair sync synced]}
+                     {merged :file copied :fresh-map fixed :repaired :keys [repair sync synced]}
                      (integrate-into-source cfg {:source-id source-id
                                                  :source-stored source-stored
                                                  :source-file source-file
@@ -2538,12 +2617,11 @@
                                                                         :comment comment
                                                                         :branch-revn branch-revn
                                                                         :ts ts})]
-                   (vswap! messages conj
-                           {:topic source-id
-                            :message {:type :branch-review-created
-                                      :file-id source-id
-                                      :review-id review-id
-                                      :profile-id profile-id}}))
+                   (vswap! messages into
+                           (review-messages source-id branch-file-id
+                                            {:type :branch-review-created
+                                             :review-id review-id
+                                             :profile-id profile-id})))
 
                  (record-merge conn branch {:kind "apply"
                                             :profile-id profile-id
@@ -2557,15 +2635,11 @@
                  ;; session previewing the review sits on the branch
                  ;; file, which hears nothing else when its revn did
                  ;; not move, so it is told on the branch's topic
-                 (doseq [review-id (close-branch-reviews cfg branch {:profile-id profile-id
-                                                                     :status "applied"
-                                                                     :left-out-count (left-out-count summary excluded)})]
-                   (vswap! messages conj
-                           {:topic branch-file-id
-                            :message {:type :branch-review-closed
-                                      :file-id branch-file-id
-                                      :review-id review-id
-                                      :profile-id profile-id}}))
+                 (vswap! messages into
+                         (review-closed-messages branch profile-id
+                                                 (close-branch-reviews cfg branch {:profile-id profile-id
+                                                                                   :status "applied"
+                                                                                   :left-out-count (left-out-count summary excluded)})))
 
                  (vswap! messages conj
                          {:topic source-id
@@ -2585,7 +2659,8 @@
                  (audited (cond-> {:status :applied
                                    :revn (:revn merged)
                                    :branch-revn branch-revn
-                                   :source-file-id source-id}
+                                   :source-file-id source-id
+                                   :repaired fixed}
                             (seq stale-layouts) (assoc :stale-layouts stale-layouts))
                           tpoint :apply))))))))))
 
@@ -2613,20 +2688,24 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:detach-file-branch
+   ::audit/refusal (refused :detach)
    ::climit/id [[:detach-file-branch/by-profile ::rpc/profile-id]
                 [:detach-file-branch/global]]}
-  [cfg {:keys [::rpc/profile-id branch-id]}]
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::rpc/profile-id branch-id]}]
   (check-branching-enabled!)
   (let [tpoint         (ct/tpoint)
         branch-file-id (:branch-file-id (db/get* cfg :file-branch {:id branch-id}
-                                                 {::db/remove-deleted false}))]
+                                                 {::db/remove-deleted false}))
+        messages       (volatile! [])]
     (when (nil? branch-file-id)
       (ex/raise :type :not-found
                 :code :branch-not-found
                 :branch-id branch-id))
     (files/check-edition-permissions! cfg profile-id branch-file-id)
-    (db/tx-run!
+    (tx-run-notify!
      cfg
+     msgbus
+     messages
      (fn [{:keys [::db/conn] :as cfg}]
        ;; the advisory lock every save on this file takes: a concurrent
        ;; branch save must not land between the derive and the persist, or
@@ -2635,7 +2714,8 @@
 
        (let [branch (db/get* conn :file-branch {:id branch-id})]
          (if (nil? branch)
-           (audited {:status :detached :file-id branch-file-id :changed false}
+           (audited {:status :detached :file-id branch-file-id :changed false
+                     :repaired [] :unrepaired []}
                     tpoint :detach)
            (let [file  (bfc/get-file cfg branch-file-id :realize? true)
                  team  (teams/get-team conn :profile-id profile-id :file-id branch-file-id)
@@ -2656,6 +2736,7 @@
 
                        libs   (bfc/get-resolved-file-libraries cfg file)
                        errors (not-empty (cfv/validate-file file libs))
+                       found  (validation-report errors)
                        repair (if errors
                                 (cfr/repair-file file libs errors)
                                 [])
@@ -2665,9 +2746,10 @@
 
                        ;; the exit door never strands a user: the repaired
                        ;; result goes back to the validator, and whatever
-                       ;; stays broken is logged, never refused
+                       ;; stays broken is logged and answered, never refused
                        errors (when errors
-                                (not-empty (cfv/validate-file file libs)))]
+                                (not-empty (cfv/validate-file file libs)))
+                       left   (validation-report errors)]
 
                    (when errors
                      (l/wrn :hint "detached file still has validation errors"
@@ -2697,9 +2779,11 @@
 
                    ;; a review over a file that is no longer a branch has
                    ;; nothing left to review
-                   (close-branch-reviews cfg branch
-                                         {:profile-id profile-id
-                                          :status "closed"})
+                   (vswap! messages into
+                           (review-closed-messages branch profile-id
+                                                   (close-branch-reviews cfg branch
+                                                                         {:profile-id profile-id
+                                                                          :status "closed"})))
 
                    ;; nothing derives from the base any more, so the pin goes
                    (release-base-snapshot! cfg branch (ct/in-future delay))
@@ -2718,7 +2802,9 @@
                     {:status :detached
                      :file-id branch-file-id
                      :changed true
-                     :revn (:revn file)}
+                     :revn (:revn file)
+                     :repaired (filterv (complement (set left)) found)
+                     :unrepaired left}
                     tpoint :detach)))))))))))
 
 ;; --- COMMAND QUERY: get-file-branch-info
@@ -3049,36 +3135,43 @@
 (sv/defmethod ::archive-file-branch
   "Archive (hide from the default list) or restore a branch."
   {::doc/added "2.16"
-   ::sm/params schema:archive-file-branch
-   ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id branch-id archived]}]
+   ::sm/params schema:archive-file-branch}
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::rpc/profile-id branch-id archived]}]
   (check-branching-enabled!)
-  (let [tpoint (ct/tpoint)
-        branch (db/get* conn :file-branch {:id branch-id})]
+  (let [tpoint   (ct/tpoint)
+        branch   (db/get* cfg :file-branch {:id branch-id})
+        messages (volatile! [])]
     (when (nil? branch)
       (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
     (files/check-edition-permissions! cfg profile-id (:branch-file-id branch))
-    ;; Serialize against a merge of the same branch (which locks the
-    ;; branch file) and re-read the row under the lock: the branch may
-    ;; be merged and gone by now.
-    (db/xact-lock! conn (:branch-file-id branch))
-    (let [branch (db/get* conn :file-branch {:id branch-id})]
-      (when (nil? branch)
-        (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
-      (when (= "merged" (:status branch))
-        (ex/raise :type :validation :code :branch-merged :branch-id branch-id))
-      (let [status (if (false? archived) "open" "archived")]
-        (db/update! conn :file-branch
-                    {:status status :updated-at (ct/now)}
-                    {:id branch-id}
-                    {::db/return-keys false})
-        ;; archiving hides the branch from the default flow, so its open
-        ;; review has no reason to stay open either
-        (when (= "archived" status)
-          (close-branch-reviews cfg branch {:profile-id profile-id
-                                            :status "closed"}))
-        (audited {:id branch-id :status status} tpoint
-                 (if (false? archived) :restore-branch :archive-branch))))))
+    (tx-run-notify!
+     cfg
+     msgbus
+     messages
+     (fn [{:keys [::db/conn] :as cfg}]
+       ;; Serialize against a merge of the same branch (which locks the
+       ;; branch file) and re-read the row under the lock: the branch may
+       ;; be merged and gone by now.
+       (db/xact-lock! conn (:branch-file-id branch))
+       (let [branch (db/get* conn :file-branch {:id branch-id})]
+         (when (nil? branch)
+           (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
+         (when (= "merged" (:status branch))
+           (ex/raise :type :validation :code :branch-merged :branch-id branch-id))
+         (let [status (if (false? archived) "open" "archived")]
+           (db/update! conn :file-branch
+                       {:status status :updated-at (ct/now)}
+                       {:id branch-id}
+                       {::db/return-keys false})
+           ;; archiving hides the branch from the default flow, so its open
+           ;; review has no reason to stay open either
+           (when (= "archived" status)
+             (vswap! messages into
+                     (review-closed-messages branch profile-id
+                                             (close-branch-reviews cfg branch {:profile-id profile-id
+                                                                               :status "closed"}))))
+           (audited {:id branch-id :status status} tpoint
+                    (if (false? archived) :restore-branch :archive-branch))))))))
 
 ;; --- COMMAND: delete-file-branch
 
@@ -3114,6 +3207,12 @@
        (let [branch (db/get* conn :file-branch {:id branch-id})]
          (when (nil? branch)
            (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
+         ;; the open review closes here rather than inside the deletion
+         ;; (which a merge shares), so the delete announces it
+         (vswap! messages into
+                 (review-closed-messages branch profile-id
+                                         (close-branch-reviews cfg branch {:profile-id profile-id
+                                                                           :status "closed"})))
          ;; no `:status` here: a delete keeps the status the row carries
          ;; (deleting a kept merged branch must not rewrite "merged")
          (vswap! messages conj
@@ -3268,6 +3367,12 @@
 
              :else
              (do
+               ;; the open review closes here, as `delete-file-branch`
+               ;; closes it, so the end announces it
+               (vswap! messages into
+                       (review-closed-messages branch profile-id
+                                               (close-branch-reviews cfg branch {:profile-id profile-id
+                                                                                 :status "closed"})))
                ;; no `:status`: a delete keeps the status the row carries
                (vswap! messages conj
                        (delete-branch! cfg branch {:profile-id profile-id
@@ -3296,6 +3401,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:end-file-branch
+   ::audit/refusal (refused :end)
    ::climit/id [[:file-branch-integration/global]]}
   [cfg {:keys [::rpc/profile-id ::rpc/session-id branch-id notify-assignees]}]
   (check-branching-enabled!)

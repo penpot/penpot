@@ -23,6 +23,7 @@
    [app.http.security :as sec]
    [app.http.session :as session]
    [app.loggers.audit :as audit]
+   [app.loggers.webhooks :as-alias webhooks]
    [app.main :as-alias main]
    [app.metrics :as mtx]
    [app.msgbus :as-alias mbus]
@@ -240,6 +241,36 @@
       f)
     f))
 
+(defn- wrap-refusals
+  "Record the refusals of a method whose metadata names an
+  `::audit/refusal` function. Every `ExceptionInfo` the method raises,
+  the concurrency limiter's included, goes to that function with the
+  milliseconds the call took. When the function answers props, the error
+  is a refusal, and the props go to the audit log as the method's event,
+  which no webhook hears. The error is raised on unchanged either way: a
+  failure to record it is logged and never replaces it."
+  [_ f mdata]
+  (if-let [refusal (::audit/refusal mdata)]
+    (fn [cfg params]
+      (let [tpoint (ct/tpoint)]
+        (try
+          (f cfg params)
+          (catch clojure.lang.ExceptionInfo cause
+            (when-let [props (refusal cause (inst-ms (tpoint)))]
+              (when (or cf/webhooks-enabled?
+                        cf/audit-persist?
+                        cf/telemetry-enabled?)
+                (try
+                  (let [event (audit/prepare-rpc-event cfg mdata params
+                                                       (with-meta {} {::audit/props props}))]
+                    (audit/submit cfg (assoc event ::webhooks/event? false)))
+                  (catch Throwable audit-cause
+                    (l/err :hint "unable to record a refusal"
+                           :name (::sv/name mdata)
+                           :cause audit-cause)))))
+            (throw cause)))))
+    f))
+
 (defn- wrap-params-validation
   [_ f mdata]
   (if-let [schema (::sm/params mdata)]
@@ -368,6 +399,7 @@
     (climit/wrap cfg $ mdata)
     (wrap-metrics cfg $ mdata)
     (rlimit/wrap cfg $ mdata)
+    (wrap-refusals cfg $ mdata)
     (wrap-audit cfg $ mdata)
     (wrap-nitrate-sso cfg $ mdata)
     (wrap-params-validation cfg $ mdata)

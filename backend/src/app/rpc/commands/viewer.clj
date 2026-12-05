@@ -308,8 +308,9 @@
   "Resolve the viewer permissions of `review-id`: taken from the review's
   TARGET file (share-links do not apply here) with edition stripped, so
   the viewer plays the live branch file read-only. Refuses when the
-  review is not open or its branch file is not `file-id`. Both sides come
-  from the branch edge, which is the only place they live."
+  review is not open or its branch file is not `file-id`, and says that
+  it is not open only to a caller who may read the target. Both sides
+  come from the branch edge, which is the only place they live."
   [system profile-id file-id review-id]
   (fbr/check-branch-reviews-enabled!)
   (let [review (db/exec-one! system [sql:get-branch-review-for-viewer review-id])]
@@ -319,13 +320,13 @@
                 :code :branch-review-not-found
                 :hint "unable to find the branch review with the provided id"
                 :review-id review-id))
-    (when (not= "open" (:status review))
-      (ex/raise :type :validation
-                :code :branch-review-not-open
-                :hint "the review viewer only exists while the branch review is open"
-                :review-id review-id))
-    (some-> (perms/get-file-read-permissions system profile-id (:target-file-id review))
-            (assoc :can-edit false :is-admin false :is-owner false))))
+    (when-let [perms (perms/get-file-read-permissions system profile-id (:target-file-id review))]
+      (when (not= "open" (:status review))
+        (ex/raise :type :validation
+                  :code :branch-review-not-open
+                  :hint "the review viewer only exists while the branch review is open"
+                  :review-id review-id))
+      (assoc perms :can-edit false :is-admin false :is-owner false))))
 
 (def schema:get-view-only-bundle
   [:map {:title "get-view-only-bundle"}
