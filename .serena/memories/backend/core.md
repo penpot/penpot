@@ -51,6 +51,8 @@ Database migrations live in `backend/src/app/migrations/`; pure SQL migrations a
 
 Migrations must stay within PostgreSQL 15 syntax: the official docker images (`docker/images/docker-compose.yaml`) pin `postgres:15`, so anything newer breaks those deployments (`SET STORAGE DEFAULT` is PostgreSQL 16, for instance). The documented floor is >=15.
 
+Fresh databases do not require `uuid-ossp`: migrations use PostgreSQL's built-in `gen_random_uuid()` and a literal zero UUID. Existing installations keep the extension; migration 0152 replaces legacy UUID defaults but does not drop it. A partially migrated database may retain extension-dependent defaults until 0152, and external dependencies or rollback to an older Penpot version may still need the extension.
+
 For interactive PostgreSQL access with correct dev defaults, use `scripts/psql`; to dump the current DDL schema, use `scripts/db-schema` (see `mem:scripts/psql`).
 
 For deeper details on transaction semantics, advisory locks, Transit vs JSON helpers, and dev/test DB URLs: `mem:backend/subtleties`.
