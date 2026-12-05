@@ -282,6 +282,8 @@ Optional attributes available on all shapes:
 | `appliedTokens` | object | Applied design tokens |
 | `pluginData` | object | Plugin-specific data |
 
+Each `shadow` entry requires an `id` (a UUID or `null`) and a `hidden` boolean. When importing a v3 file, Penpot can fill in these fields on page and component shapes if the rest of the shadow is valid. It assigns a new UUID if `id` is missing and sets `hidden` to `false` if `hidden` is missing. This repair does not replace fields that are already present or remove the shadow.
+
 #### Type-Specific Attributes
 
 **Frame**

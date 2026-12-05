@@ -45,6 +45,14 @@ const writable = Writable.toWeb(output);
 await penpot.exportStream(context, writable);
 ```
 
+Shape creation methods initialize and validate each shape and throw a `BuilderError` when it fails the shape schema. This does not validate the whole file. Each stroke must have exactly one color source: `strokeColor`, `strokeColorGradient`, or `strokeImage`. To round both ends, use `strokeCapStart: "round"` and `strokeCapEnd: "round"` in the stroke; `strokeCapRound` is not supported.
+
+For shape validation errors, `BuilderError.explain` identifies fields within the shape; stroke errors appear under `strokes` at the corresponding index.
+
+`closeGroup()` requires at least one existing child, including for masked groups. Closing an empty group now throws a `BuilderError` with type `validation` and code `empty-children`, including in release builds. The builder state and parent stack remain unchanged, so callers can add a child and retry. This is a compatibility change for callers that previously closed empty groups. A masked group uses its first child as the mask.
+
+This check only guards `closeGroup()`: catching the error and exporting without fixing the group can still include the open, empty group in the archive. Export does not validate all builder state.
+
 ## Developer Guide
 
 ### How to publish
@@ -77,4 +85,3 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 Copyright (c) KALEIDOS SUBSIDIARY SL
 ```
-

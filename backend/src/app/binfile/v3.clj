@@ -807,7 +807,7 @@
           (d/update-when component :objects
                          (fn [objects]
                            (reduce-kv (fn [objects id shape]
-                                        (assoc objects id (bfl/clean-shape-post-decode shape)))
+                                        (assoc objects id (bfl/clean-v3-shape-post-decode shape)))
                                       objects
                                       objects))))
         clean-component-pre-decode
@@ -888,7 +888,7 @@
                  (let [object (->> (read-entry cfg input entry)
                                    (bfl/clean-shape-pre-decode)
                                    (decode-shape)
-                                   (bfl/clean-shape-post-decode))]
+                                   (bfl/clean-v3-shape-post-decode))]
                    (if (= id (:id object))
                      (assoc result id object)
                      result)))
@@ -1035,6 +1035,11 @@
                    (dissoc :tokens-source))
           file  (bfc/process-file cfg file)
           file  (ctf/check-file file)]
+
+      ;; The file schema checks component objects only as maps.
+      (doseq [component (vals (get-in file [:data :components]))
+              shape (vals (:objects component))]
+        (cts/check-shape-gradients shape))
 
       (bfm/register-pending-migrations! cfg file)
       (bfc/save-file! cfg file)

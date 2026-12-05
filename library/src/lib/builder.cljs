@@ -143,8 +143,11 @@
 
     :closeGroup
     (fn []
-      (swap! state fb/close-group)
-      nil)
+      (try
+        (swap! state fb/close-group)
+        nil
+        (catch :default cause
+          (handle-exception cause))))
 
     :addBool
     (fn [params]

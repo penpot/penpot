@@ -10,7 +10,14 @@
   (:require
    [app.common.data :as d]
    [app.common.geom.matrix :as gmt]
+   [app.common.geom.rect :as grc]
+   [app.common.geom.shapes.common :as gsh]
+   [app.common.math :as mth]
+   [app.common.schema :as sm]
+   [app.common.types.color :as clr]
+   [app.common.types.fills :as types.fills]
    [app.common.types.shape :as cts]
+   [app.common.types.shape.shadow :as ctss]
    [app.common.uuid :as uuid]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -112,6 +119,135 @@
   [shape]
   (d/update-when shape :svg-transform gmt/coerce))
 
+(defn- fix-text-position-data
+  [shape]
+  (let [position-data (:position-data shape)]
+    (if (and (= :text (:type shape))
+             (vector? position-data)
+             (some #(and (map? %) (not (contains? % :fills))) position-data))
+      (dissoc shape :position-data)
+      shape)))
+
+(def ^:private valid-fill-attrs?
+  ;; Validate every attribute without enforcing the single-kind rule.
+  (sm/validator types.fills/schema:fill-attrs))
+
+(defn- fix-mixed-fill
+  [fill]
+  (if (and (map? fill)
+           (contains? fill :fill-color)
+           (contains? fill :fill-color-gradient)
+           (not (contains? fill :fill-image)))
+    (if (clr/empty-gradient? (:fill-color-gradient fill))
+      (let [solid (dissoc fill :fill-color-gradient)]
+        (if (valid-fill-attrs? solid) solid fill))
+      (if (valid-fill-attrs? fill)
+        (dissoc fill :fill-color)
+        fill))
+    fill))
+
+(def ^:private valid-gradient-without-stops?
+  (sm/validator (sm/dissoc-key clr/schema:gradient :stops)))
+
+(defn- removable-empty-gradient-fill?
+  [fill]
+  (let [gradient (:fill-color-gradient fill)
+        stops    (:stops gradient)]
+    (and (map? fill)
+         (map? gradient)
+         (vector? stops)
+         (empty? stops)
+         (not (contains? fill :fill-color))
+         (not (contains? fill :fill-image))
+         (not (contains? fill :fill-color-ref-id))
+         (not (contains? fill :fill-color-ref-file))
+         ;; Missing colors must be the only defect in the fill.
+         (valid-fill-attrs? (dissoc fill :fill-color-gradient))
+         (valid-gradient-without-stops? (dissoc gradient :stops)))))
+
+(defn- fix-v3-fills
+  [{:keys [fills] :as shape}]
+  (if (vector? fills)
+    (assoc shape :fills (into [] (comp (map fix-mixed-fill)
+                                       (remove removable-empty-gradient-fill?))
+                              fills))
+    shape))
+
+(defn- complete-shadow-fields
+  [shadow]
+  (if (and (map? shadow)
+           (not (and (contains? shadow :id) (contains? shadow :hidden))))
+    (let [candidate (cond-> shadow
+                      (not (contains? shadow :id))
+                      (assoc :id (uuid/next))
+
+                      (not (contains? shadow :hidden))
+                      (assoc :hidden false))]
+      (if (ctss/valid-shadow? candidate) candidate shadow))
+    shadow))
+
+(defn- fix-v3-shadows
+  [{:keys [shadow] :as shape}]
+  (if (vector? shadow)
+    (assoc shape :shadow (mapv complete-shadow-fields shadow))
+    shape))
+
+(defn- coherent-rect?
+  [{:keys [x y width height x1 y1 x2 y2] :as rect}]
+  (and (grc/valid-rect? rect)
+       (every? mth/finite? [x y width height x1 y1 x2 y2])
+       (not (neg? width))
+       (not (neg? height))
+       (mth/close? x x1)
+       (mth/close? y y1)
+       (mth/close? (+ x width) x2)
+       (mth/close? (+ y height) y2)))
+
+(defn- inverse-pair?
+  [transform inverse]
+  (and (gmt/valid-matrix? transform)
+       (gmt/valid-matrix? inverse)
+       (every? mth/finite? (mapcat #(vals (select-keys % [:a :b :c :d :e :f]))
+                                   [transform inverse]))
+       (some? (gmt/inverse transform))
+       (mth/close-map? (into {} (gmt/multiply transform inverse))
+                       (into {} (gmt/matrix)))
+       (mth/close-map? (into {} (gmt/multiply inverse transform))
+                       (into {} (gmt/matrix)))))
+
+(defn- coherent-shape-geometry?
+  [{:keys [x y width height selrect]}]
+  (and (every? mth/finite? [x y width height])
+       (mth/close? x (:x selrect))
+       (mth/close? y (:y selrect))
+       (mth/close? width (:width selrect))
+       (mth/close? height (:height selrect))))
+
+(defn- preserved-center?
+  [center transform]
+  (let [transformed (first (gsh/transform-points [center] center transform))]
+    (and (every? mth/finite? [(:x center) (:y center) (:x transformed) (:y transformed)])
+         (mth/close? (:x center) (:x transformed))
+         (mth/close? (:y center) (:y transformed)))))
+
+(defn- fix-group-points
+  [{:keys [type points selrect transform transform-inverse] :as shape}]
+  (if (and (= type :group) (nil? points))
+    (try
+      (if (and (coherent-rect? selrect)
+               (coherent-shape-geometry? shape)
+               (inverse-pair? transform transform-inverse))
+        (let [center (grc/rect->center selrect)
+              points (gsh/transform-points (grc/rect->points selrect) center transform)]
+          (if (and (= 4 (count points))
+                   (preserved-center? center transform)
+                   (every? #(and (mth/finite? (:x %)) (mth/finite? (:y %))) points))
+            (assoc shape :points points)
+            shape))
+        shape)
+      (catch Exception _ shape))
+    shape))
+
 (defn clean-shape-post-decode
   "A shape procesor that expected to be executed after schema decoding
   process but before validation."
@@ -121,6 +257,35 @@
       (fix-root-shape)
       (fix-legacy-flex-dir)
       (fix-svg-transform)))
+
+(defn clean-v3-shape-post-decode
+  "Apply v3 import compatibility repairs after decoding."
+  [shape]
+  (-> shape
+      (clean-shape-post-decode)
+      (fix-v3-shadows)
+      (fix-v3-fills)
+      (fix-text-position-data)
+      (fix-group-points)
+      (d/update-when :strokes
+                     (fn [strokes]
+                       (mapv (fn [stroke]
+                               (let [stroke (cond-> stroke
+                                              (= :outside (:stroke-alignment stroke))
+                                              (assoc :stroke-alignment :outer))
+                                     stroke (if (true? (:stroke-cap-round stroke))
+                                              (cond-> (dissoc stroke :stroke-cap-round)
+                                                (not (contains? stroke :stroke-cap-start))
+                                                (assoc :stroke-cap-start :round)
+                                                (not (contains? stroke :stroke-cap-end))
+                                                (assoc :stroke-cap-end :round))
+                                              stroke)]
+                                 (cond-> stroke
+                                   (= :butt (:stroke-cap-start stroke))
+                                   (dissoc :stroke-cap-start)
+                                   (= :butt (:stroke-cap-end stroke))
+                                   (dissoc :stroke-cap-end))))
+                             strokes)))))
 
 (defn- fix-container
   [container]
