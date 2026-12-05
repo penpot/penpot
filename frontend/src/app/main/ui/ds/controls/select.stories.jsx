@@ -82,3 +82,17 @@ export const OnlyWithIcons = {
     variant: variants[2],
   },
 };
+
+const OptionHoverPreview = (args) => {
+  const [hovered, setHovered] = React.useState(null);
+  return (
+    <div>
+      <Select {...args} onOptionHover={setHovered} />
+      <p>Hovered option: {hovered ?? "none"}</p>
+    </div>
+  );
+};
+
+export const OptionHover = {
+  render: (args) => <OptionHoverPreview {...args} />,
+};
