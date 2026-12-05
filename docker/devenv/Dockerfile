@@ -112,7 +112,7 @@ RUN set -eux; \
 
 FROM base AS setup-caddy
 
-ENV CADDY_VERSION=2.11.7
+ENV CADDY_VERSION=2.11.9
 
 RUN set -eux; \
     ARCH="$(dpkg --print-architecture)"; \
@@ -144,7 +144,7 @@ RUN set -eux; \
 FROM base AS setup-jvm
 
 # https://clojure.org/releases/tools
-ENV CLOJURE_VERSION=1.12.5.1664
+ENV CLOJURE_VERSION=1.12.8.1686
 
 RUN set -eux; \
     ARCH="$(dpkg --print-architecture)"; \
@@ -226,13 +226,13 @@ RUN set -eux; \
 
 FROM base AS setup-utils
 
-ENV CLJKONDO_VERSION=2026.10.20 \
-    BABASHKA_VERSION=1.13.226 \
+ENV CLJKONDO_VERSION=2026.12.01 \
+    BABASHKA_VERSION=1.13.230 \
     CLJFMT_VERSION=0.16.6 \
-    PIXI_VERSION=0.83.0 \
-    GITHUB_CLI_VERSION=2.103.0 \
-    AWS_CLI_VERSION=2.38.5 \
-    UV_VERSION=0.13.5 \
+    PIXI_VERSION=0.86.0 \
+    GITHUB_CLI_VERSION=2.106.1 \
+    AWS_CLI_VERSION=2.43.3 \
+    UV_VERSION=0.13.13 \
     UV_TOOL_DIR=/opt/uv/tools \
     UV_TOOL_BIN_DIR=/opt/utils/bin \
     UV_PYTHON_INSTALL_DIR=/opt/uv/python \
@@ -349,11 +349,11 @@ RUN set -ex; \
     case "${ARCH}" in \
        aarch64|arm64) \
          BINARY_ARCH="aarch64"; \
-         BINARY_SHA256="07711a936e9d271045ab937d2c2c5390c25f419e4ba9e25adb9e996031e3f6be"; \
+         BINARY_SHA256="e73c277e4e1f3e374092915ab9eaff6622578fae64ea4bb27dbdf073acf20ca7"; \
          ;; \
        amd64|x86_64) \
          BINARY_ARCH="x86_64"; \
-         BINARY_SHA256="5def7d1b7e55d892f9a381bb2cb2081a685712464be0d36d5d706af0ac48d0d3"; \
+         BINARY_SHA256="9308a3d27aa5f34985ed59ff79bfd29b5378d407eee9d507f86e8f8da5a17919"; \
          ;; \
        *) \
          echo "Unsupported arch: ${ARCH}"; \
@@ -523,7 +523,8 @@ RUN set -ex; \
         esac; \
     done; \
     update-rc.d postgresql disable; \
-    deb-systemd-helper disable postgresql.service; \
+    install -d /etc/systemd/system; \
+    ln -sf /dev/null /etc/systemd/system/postgresql.service; \
     test -z "$(pg_lsclusters --no-header)"; \
     for version in 16 18; do \
         for bin in initdb pg_ctl postgres createdb psql; do \
