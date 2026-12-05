@@ -26,11 +26,14 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.tokens :as cfo]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes :as gsh]
    [app.common.logic.libraries :as cll]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.file :as ctf]
    [app.common.types.pages-list :as ctpl]
+   [app.common.types.shape.layout :as ctl]
    [app.common.types.token :as ctt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
@@ -2652,26 +2655,85 @@
        (into [] (comp (remove (fn [[k _]] (contains? structural-set-attrs k)))
                       (map (fn [[k {:keys [branch]}]] {:type :set :attr k :val branch}))))))
 
+(def ^:private shape-geometry-group
+  "The attrs a per-attr resolution takes from one side together: the
+  geometry attrs and what derives from them (the caches and
+  `:proportion`). Taking `:x` from one side and `:width` from the other
+  writes a shape neither side drew, with caches that agree with neither."
+  (into shape-geometry-attrs [:proportion :selrect :points]))
+
+(defn- coupled-sides
+  "Side per attr that differs between the STRIPPED source and branch
+  shapes `t` and `o` under the per-attr resolution `res`, with each
+  derived attr moved to the side of the attrs it derives from. The
+  geometry group (`shape-geometry-group`) resolves as one: from the
+  branch when the resolution takes any of its attrs from the branch,
+  from the source otherwise. A text's `:position-data` follows its
+  `:content`, or the geometry when both sides hold the same content."
+  [t o res]
+  (let [diff      (shallow-attr-diff t o)
+        sides     (into {} (map (fn [k] [k (attr-side res k)])) (keys diff))
+        geom      (filter shape-geometry-group (keys diff))
+        geom-side (when (seq geom)
+                    (if (some #(= :branch (get sides %)) geom) :branch :source))
+        sides     (reduce #(assoc %1 %2 geom-side) sides geom)
+        pd-side   (or (get sides :content) geom-side)]
+    (cond-> sides
+      (and (some? pd-side) (contains? diff :position-data))
+      (assoc :position-data pd-side))))
+
+(defn- resolved-position-data
+  "`:position-data` of a text whose attrs come from the sides `sides`
+  (see `coupled-sides`): the layout of the side its content comes from.
+  When the geometry comes from the other side and differs from it only
+  by a move, the layout moves along, as the editor moves it; any other
+  geometry change needs a text layout, which the merge cannot run."
+  [t-full o-full sides]
+  (let [content-side (get sides :position-data)
+        geom         (filter shape-geometry-group (keys sides))
+        geom-side    (some sides geom)
+        from         (if (= :branch content-side) o-full t-full)
+        to           (if (= :branch geom-side) o-full t-full)
+        pd           (:position-data from)]
+    (if (and (some? geom-side)
+             (not= content-side geom-side)
+             (every? #{:x :y} geom)
+             (number? (:x from)) (number? (:y from))
+             (number? (:x to)) (number? (:y to)))
+      (gsh/move-position-data pd (gpt/point (- (:x to) (:x from)) (- (:y to) (:y from))))
+      pd)))
+
 (defn- shape-resolved-ops
   "`:set` ops for a per-attr conflict resolution: the classification attrs
   (stripped maps) the user resolved to `:branch`, valued from the FULL
-  branch shape; when a geometry attr is taken, the geometry caches
-  (`:selrect`/`:points`) are appended from the branch shape so position and
-  caches stay consistent."
+  branch shape, with each derived attr kept with the attrs it derives
+  from (see `coupled-sides`). When the geometry comes from the branch,
+  the geometry caches (`:selrect`/`:points`) are appended from the branch
+  shape so position and caches stay consistent. A text's
+  `:position-data` is written whenever its resolved value (see
+  `resolved-position-data`) differs from the source's."
   [t-stripped o-stripped t-full o-full res]
-  (let [chosen (into []
-                     (keep (fn [[k _]]
-                             (when (and (= :branch (attr-side res k))
+  (let [sides  (coupled-sides t-stripped o-stripped res)
+        chosen (into []
+                     (keep (fn [[k side]]
+                             (when (and (= :branch side)
+                                        (not= :position-data k)
                                         (not (contains? structural-set-attrs k)))
                                k)))
-                     (shallow-attr-diff t-stripped o-stripped))
-        ops    (mapv (fn [k] {:type :set :attr k :val (get o-full k)}) chosen)]
-    (if (some shape-geometry-attrs chosen)
-      (into ops
-            (keep (fn [k]
-                    (when (not= (get t-full k) (get o-full k))
-                      {:type :set :attr k :val (get o-full k)})))
-            [:selrect :points])
+                     sides)
+        ops    (mapv (fn [k] {:type :set :attr k :val (get o-full k)}) chosen)
+        ops    (if (some shape-geometry-attrs chosen)
+                 (into ops
+                       (keep (fn [k]
+                               (when (not= (get t-full k) (get o-full k))
+                                 {:type :set :attr k :val (get o-full k)})))
+                       [:selrect :points])
+                 ops)
+        pd     (when (contains? sides :position-data)
+                 (resolved-position-data t-full o-full sides))]
+    (if (and (contains? sides :position-data)
+             (not= pd (:position-data t-full)))
+      (conj ops {:type :set :attr :position-data :val pd})
       ops)))
 
 (defn- page-move-changes
@@ -2868,6 +2930,65 @@
                :index index :shapes (vec shapes) :ignore-touched true}))
        (vec)))
 
+(defn- written-shape-ids
+  "Ids of the shapes the page's `changes` write, and of the parents they
+  add a shape to, take one from, or delete one from, as the target `to`
+  has them."
+  [to changes]
+  (into #{}
+        (comp (mapcat (fn [{:keys [type id parent-id shapes]}]
+                        (case type
+                          (:mod-obj :del-obj) [id (:parent-id (get to id))]
+                          :add-obj            [id parent-id]
+                          :mov-objects        (into [parent-id]
+                                                    (mapcat (fn [sid] [sid (:parent-id (get to sid))]))
+                                                    shapes)
+                          nil)))
+              (remove nil?))
+        changes))
+
+(defn- subtree-touched?
+  "True when the side holding the objects `so` (stripped: `sso`) changed
+  a shape of the subtree of `id`, as that side or the base `bo`
+  (stripped: `sbo`) has it: added it, deleted it, edited it, or gave it
+  other children."
+  [bo sbo so sso id]
+  (some (fn [sid]
+          (or (not= (:shapes (get bo sid)) (:shapes (get so sid)))
+              (let [b (get sbo sid) s (get sso sid)]
+                (and (not= b s) (not= (strip-nil-attrs b) (strip-nil-attrs s))))))
+        (into (set (subtree-ids so id)) (subtree-ids bo id))))
+
+(defn- stale-containers
+  "The groups, booleans, and layouts above the shapes the page's
+  `changes` write whose subtree both sides changed, or whose subtree, on
+  either side, holds a shape the exclusion left at the target's value
+  (`kept`). Each side's derived values (group bounds, a boolean's path,
+  a layout's child positions) then describe that side's children and
+  not the merged ones. A container only one side changed under keeps
+  that side's values, which the merge carries along with the children.
+
+  Returns `{:groups [ids..] :layouts [ids..]}`, each sorted."
+  [bo to oo sbo sto soo kept changes]
+  (let [shape-of   (fn [id] (or (get to id) (get oo id)))
+        candidates (into #{}
+                         (mapcat (fn [id]
+                                   (cons id (concat (cfh/get-parent-ids to id)
+                                                    (cfh/get-parent-ids oo id)))))
+                         (written-shape-ids to changes))
+        container? (fn [id]
+                     (let [shape (shape-of id)]
+                       (or (cfh/group-shape? shape) (cfh/bool-shape? shape) (ctl/any-layout? shape))))
+        stale?     (fn [id]
+                     (and (or (subtree-touched? bo sbo to sto id)
+                              (some kept (subtree-ids to id))
+                              (some kept (subtree-ids oo id)))
+                          (subtree-touched? bo sbo oo soo id)))
+        stale      (into [] (comp (filter container?) (filter stale?)) candidates)
+        layout?    (fn [id] (ctl/any-layout? (shape-of id)))]
+    {:groups  (vec (sort (remove layout? stale)))
+     :layouts (vec (sort (filter layout? stale)))}))
+
 (defn- page-shape-changes
   "Changes for one page's shapes under `dir`, with the tree-shape
   policies (`tree-modes`) applied on top of `flat-changes`:
@@ -2878,9 +2999,14 @@
   evacuations, add/mod/del, moves: a relocation may depend on a new
   container and a move on a new parent, and a shape moved out of a
   container the merge deletes must leave it before the delete.
-  Returns `{:changes [...] :unsupported #{entries..}}`: the `:refuse`
-  alternatives report `:shape-orphan` entries naming the container
-  instead of a placement the merge cannot honour.
+  Returns `{:changes [...] :unsupported #{entries..} :stale-layouts
+  [ids..]}`: the `:refuse` alternatives report `:shape-orphan` entries
+  naming the container instead of a placement the merge cannot honour.
+  The groups and booleans whose subtree both sides changed (see
+  `stale-containers`) get their bounds derived again by a closing
+  `:reg-objects`. The layouts in the same case are named in
+  `:stale-layouts`, because the JVM cannot lay out a flex frame: the
+  editor has to reflow them.
 
   `excluded` is the merge's exclusion set (see `change-key`). The ids it
   names get no change at all, and an excluded creation carries its whole
@@ -3190,10 +3316,15 @@
                    :label (entity-label :shape (get to f))
                    :policy :addition-under-deleted-parent
                    :shapes (into [] (remove #(contains? bo %)) (rest (preorder-ids to f)))})
-                dropped-roots)))]
-    {:changes (into (vec (concat reorder-changes expand-changes evacuate-changes mod-del))
-                    (concat add-changes move-changes))
-     :unsupported (into #{} refused)}))
+                dropped-roots)))
+
+        changes (into (vec (concat reorder-changes expand-changes evacuate-changes mod-del))
+                      (concat add-changes move-changes))
+        {:keys [groups layouts]} (stale-containers bo to oo sbo sto soo own-drop changes)]
+    {:changes       (cond-> changes
+                      (seq groups) (conj {:type :reg-objects :page-id page-id :shapes groups}))
+     :unsupported   (into #{} refused)
+     :stale-layouts layouts}))
 
 (defn- page-resolutions
   "Function from a page id to the resolutions the page-local flat passes
@@ -3228,11 +3359,15 @@
   only for those `resolutions` selects `:branch` (the caller must ensure
   no conflict remains unresolved before applying).
 
-  Returns `{:changes [..] :unsupported #{kinds..}}`. When `:unsupported`
-  is non-empty the caller must refuse the merge: `:page-attrs` (the
-  residual page attrs no pass handles) is untranslatable, the shape
-  pass reports its `:refuse` policy refusals there too, and so does
-  `compute-merge` for a cycle the merge would close.
+  Returns `{:changes [..] :unsupported #{kinds..} :stale-layouts {page-id
+  [ids..]}}`. When `:unsupported` is non-empty the caller must refuse
+  the merge: `:page-attrs` (the residual page attrs no pass handles) is
+  untranslatable, the shape pass reports its `:refuse` policy refusals
+  there too, and so does `compute-merge` for a cycle the merge would
+  close. `:stale-layouts` names, per page, the flex and grid layouts
+  whose children both sides changed: the merge cannot lay them out, so
+  their child positions describe one side until an editor reflows them
+  (see `page-shape-changes`).
 
   The 5-arity accepts the `compute-merge` summary the caller usually
   already computed (for the conflict gate), so the full three-way diff is
@@ -3613,7 +3748,11 @@
                                 (filterv some? source-changes)
                                 set-presence set-rename-changes set-order-changes
                                 token-vals themes
-                                active-changes))})))
+                                active-changes))
+      :stale-layouts (into {}
+                           (keep (fn [[pid {:keys [stale-layouts]}]]
+                                   (when (seq stale-layouts) [pid stale-layouts])))
+                           (map vector common-pages shapes-res))})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; COPIES FOLLOW THE INTEGRATED COMPONENTS

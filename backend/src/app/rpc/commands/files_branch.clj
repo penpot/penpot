@@ -1462,7 +1462,12 @@
   (`bm/sync-copies`), all of it validated and logged in one `file_change`
   row. The merge is recorded with its `comment` (`file_branch_merge`),
   the open tasks move into the source, and the branch and its file are
-  deleted. Open clients are notified via msgbus after the commit."
+  deleted. Open clients are notified via msgbus after the commit.
+
+  The answer carries `:stale-layouts`, a map from page id to frame ids,
+  when the merge left flex or grid layouts with children laid out by one
+  side only (`bm/compute-changes`): the backend cannot lay them out, and
+  names them for the editor to reflow."
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:merge-file-branch
@@ -1562,7 +1567,7 @@
                        :code :nothing-to-merge
                        :hint "select at least one change to merge"))
 
-           (let [{:keys [changes unsupported]}
+           (let [{:keys [changes unsupported stale-layouts]}
                  (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
              (cond
                (seq unsupported)
@@ -1609,7 +1614,8 @@
                                     :session-id session-id
                                     :revn (:revn merged)}})
 
-                 (audited {:status :merged :revn (:revn merged) :source-file-id source-id}
+                 (audited (cond-> {:status :merged :revn (:revn merged) :source-file-id source-id}
+                            (seq stale-layouts) (assoc :stale-layouts stale-layouts))
                           tpoint :merge))))))))))
 
 ;; --- COMMAND: update-file-branch-from-source
@@ -1768,7 +1774,8 @@
   Copies follow the integrated components as in a merge: after the source's
   changes apply, the copies of every local component whose main they
   changed are synced on the branch, in the branch's id space
-  (`bm/sync-copies`), before the squash records the branch's net."
+  (`bm/sync-copies`), before the squash records the branch's net. The
+  answer carries `:stale-layouts` as a merge's does."
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:update-file-branch-from-source
@@ -1917,7 +1924,7 @@
                ;; branch, the same assignment compute-changes runs with here, so
                ;; it can be reused for the unsupported-kinds gate without
                ;; re-diffing.
-               (let [{:keys [changes unsupported]}
+               (let [{:keys [changes unsupported stale-layouts]}
                      (bm/compute-changes base-data branch-cmp source-raw
                                          (or inverted {})
                                          merge-summary
@@ -2078,7 +2085,8 @@
                                               :session-id session-id
                                               :revn (:revn updated)}})
 
-                           (audited {:status :updated :revn (:revn updated)}
+                           (audited (cond-> {:status :updated :revn (:revn updated)}
+                                      (seq stale-layouts) (assoc :stale-layouts stale-layouts))
                                     tpoint :update-from-source)))))))))))))))
 
 ;; --- COMMAND: undo-file-branch-update
@@ -2417,7 +2425,8 @@
   Returns `{:status :applied}` with the source's revn and the branch's: the
   branch revn moves only when the source's repair had to be replayed on
   the branch or the branch's own copy sync changed something, and only
-  then are its clients told to reload."
+  then are its clients told to reload. The answer carries
+  `:stale-layouts` as a merge's does."
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:apply-file-branch
@@ -2468,7 +2477,7 @@
                        :code :nothing-to-merge
                        :hint "select at least one change to merge"))
 
-           (let [{:keys [changes unsupported]}
+           (let [{:keys [changes unsupported stale-layouts]}
                  (bm/compute-changes base-data (:data source-file) branch-data {} summary excluded)]
 
              ;; unlike a merge, which closes the branch, an apply of
@@ -2573,10 +2582,11 @@
                                       :session-id session-id
                                       :revn branch-revn}}))
 
-                 (audited {:status :applied
-                           :revn (:revn merged)
-                           :branch-revn branch-revn
-                           :source-file-id source-id}
+                 (audited (cond-> {:status :applied
+                                   :revn (:revn merged)
+                                   :branch-revn branch-revn
+                                   :source-file-id source-id}
+                            (seq stale-layouts) (assoc :stale-layouts stale-layouts))
                           tpoint :apply))))))))))
 
 ;; --- COMMAND: detach-file-branch
