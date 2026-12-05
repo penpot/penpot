@@ -84,19 +84,18 @@
 (defn- write-span-fills
   [offset dview fills]
   (let [new-ofset (reduce (fn [offset fill]
-                            (let [opacity  (get fill :fill-opacity 1.0)
-                                  color    (get fill :fill-color)
-                                  gradient (get fill :fill-color-gradient)
-                                  image    (get fill :fill-image)]
-                              (cond
-                                (some? color)
-                                (types.fills.impl/write-solid-fill offset dview opacity color)
+                            (let [opacity (get fill :fill-opacity 1.0)]
+                              (case (types.fills.impl/get-fill-source fill)
+                                :solid
+                                (types.fills.impl/write-solid-fill offset dview opacity (:fill-color fill))
 
-                                (some? gradient)
-                                (types.fills.impl/write-gradient-fill offset dview opacity gradient)
+                                :gradient
+                                (types.fills.impl/write-gradient-fill offset dview opacity (:fill-color-gradient fill))
 
-                                (some? image)
-                                (types.fills.impl/write-image-fill offset dview opacity image))))
+                                :image
+                                (types.fills.impl/write-image-fill offset dview opacity (:fill-image fill))
+
+                                nil)))
                           offset
                           fills)
         padding-fills (max 0 (- MAX-TEXT-FILLS (count fills)))]
@@ -190,12 +189,16 @@
         text-buffer   (encode-text text)
         text-size     (mem/size text-buffer)
         total-size    (+ 4 metadata-size text-size)
-        offset        (mem/alloc total-size)
-        heapu8        (mem/get-heap-u8)
-        dview         (mem/get-data-view)]
-    (-> offset
-        (mem/write-u32 dview num-spans)
-        (write-paragraph dview paragraph)
-        (write-spans dview spans paragraph normalize-font-id)
-        (mem/write-buffer heapu8 text-buffer))
+        offset        (mem/alloc total-size)]
+    (try
+      (let [heapu8 (mem/get-heap-u8)
+            dview  (mem/get-data-view)]
+        (-> offset
+            (mem/write-u32 dview num-spans)
+            (write-paragraph dview paragraph)
+            (write-spans dview spans paragraph normalize-font-id)
+            (mem/write-buffer heapu8 text-buffer)))
+      (catch :default cause
+        (mem/free)
+        (throw cause)))
     (h/call wasm/internal-module "_set_shape_text_content")))

@@ -6,6 +6,7 @@
 - `#[wasm_error]` clears the error code on entry. Recoverable errors set code `0x01`, critical errors/panics set `0x02`, free the byte buffer, then panic so the CLJS bridge can catch and inspect `_read_error_code`.
 - The frontend bridge maps `0x01` to `:non-blocking` and `0x02` to `:panic` in ex-data (`:type :wasm-error`). Check actual bridge code if changing names; older comments/docs may use different labels.
 - WASM byte transfer is a single global slot. A caller that receives a pointer result must read and free it before another byte payload is written; errors free the slot via `#[wasm_error]`.
+- If host serialization fails after allocating a WASM upload buffer but before the receiving WASM call consumes it, the host must free the slot. Batch uploads, text spans and individual strokes handle that path; otherwise the next upload fails with `Bytes already allocated`.
 
 ## Shape pool and loading
 
