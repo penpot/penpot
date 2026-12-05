@@ -440,17 +440,19 @@
 (defn- close-branch-reviews
   "Close (or mark merged) any open review of `branch`, for a branch that
   merges, goes, is archived, is applied, or stops being a branch. The
-  review row itself is kept as history. Returns the ids of the reviews
-  it closed. Must run inside a transaction."
-  [{:keys [::db/conn]} {:keys [id]} {:keys [profile-id status]}]
+  review row itself is kept as history. An apply passes the count of the
+  changes it left out, stored on the review it closes. Returns the ids
+  of the reviews it closed. Must run inside a transaction."
+  [{:keys [::db/conn]} {:keys [id]} {:keys [profile-id status left-out-count]}]
   (let [reviews (db/exec! conn [sql:get-open-branch-reviews id])
         ts      (ct/now)]
     (doseq [review reviews]
       (db/update! conn :file-branch-review
-                  {:status (or status "closed")
-                   :closed-at ts
-                   :closed-by profile-id
-                   :updated-at ts}
+                  (cond-> {:status (or status "closed")
+                           :closed-at ts
+                           :closed-by profile-id
+                           :updated-at ts}
+                    (some? left-out-count) (assoc :left-out-count left-out-count))
                   {:id (:id review)}
                   {::db/return-keys false}))
     (mapv :id reviews)))
@@ -2149,6 +2151,49 @@
                              :ts ts}))
     (:revn file)))
 
+(defn- left-out-count
+  "How many change entries of `summary` the user left out of an apply:
+  the entries `excluded` names, settled copies not counted."
+  [summary excluded]
+  (->> (:changes summary)
+       (remove bm/settled?)
+       (filter #(contains? excluded (bm/change-key %)))
+       (count)))
+
+(defn- record-apply-review
+  "Make sure the apply of `branch` has a review to close: every apply
+  closes exactly one, so the reviews of the source read as its
+  changelog. The open review is read under the locks the apply holds, so
+  a review somebody opened between the dialog and the apply is the one
+  it closes. A branch with none gets a review here, which the same apply
+  closes: the apply message is its title (the branch name without one),
+  and the person applying is its author and its only reviewer, with an
+  approval at `branch-revn`, the branch revn the apply leaves. Returns
+  the id of the review it created, or nil."
+  [conn {:keys [id source-file-id name]} {:keys [profile-id comment branch-revn ts]}]
+  (when-not (db/exec-one! conn [sql:get-open-branch-reviews id])
+    (let [family    (db/get conn :file {:id source-file-id}
+                            {::sql/columns [:family-id]
+                             ::db/remove-deleted false})
+          review-id (uuid/next)]
+      (db/insert! conn :file-branch-review
+                  {:id review-id
+                   :created-at ts
+                   :updated-at ts
+                   :file-branch-id id
+                   :family-id (:family-id family)
+                   :title (if (str/blank? comment) name (str/trim comment))
+                   :created-by profile-id
+                   :status "open"}
+                  {::db/return-keys false})
+      (db/insert! conn :file-branch-reviewer
+                  {:review-id review-id
+                   :profile-id profile-id
+                   :verdict "approved"
+                   :verdict-revn branch-revn}
+                  {::db/return-keys false})
+      review-id)))
+
 (sv/defmethod ::apply-file-branch
   "Apply a branch to its source file and keep the branch open.
 
@@ -2163,8 +2208,10 @@
   branch is rebased onto the new source (`rebase-branch-onto-source`):
   the source becomes its merge base and its op log holds only what was
   left out. The integration is recorded with `kind` \"apply\"
-  (`file_branch_merge`), an open design review of the branch ends as
-  merged, and the tasks stay on the branch.
+  (`file_branch_merge`), and the tasks stay on the branch. The apply
+  closes one design review as applied, with the count of the changes it
+  left out: the open review of the branch, or one it records for itself
+  (`record-apply-review`).
 
   Returns `{:status :applied}` with the source's revn and the branch's: the
   branch revn moves only when the source's repair had to be replayed on
@@ -2277,6 +2324,17 @@
                                                      :deleted-at deleted-at
                                                      :ts ts})]
 
+                 (when-let [review-id (record-apply-review conn branch {:profile-id profile-id
+                                                                        :comment comment
+                                                                        :branch-revn branch-revn
+                                                                        :ts ts})]
+                   (vswap! messages conj
+                           {:topic source-id
+                            :message {:type :branch-review-created
+                                      :file-id source-id
+                                      :review-id review-id
+                                      :profile-id profile-id}}))
+
                  (record-merge conn branch {:kind "apply"
                                             :profile-id profile-id
                                             :comment comment
@@ -2290,7 +2348,8 @@
                  ;; file, which hears nothing else when its revn did
                  ;; not move, so it is told on the branch's topic
                  (doseq [review-id (close-branch-reviews cfg branch {:profile-id profile-id
-                                                                     :status "merged"})]
+                                                                     :status "applied"
+                                                                     :left-out-count (left-out-count summary excluded)})]
                    (vswap! messages conj
                            {:topic branch-file-id
                             :message {:type :branch-review-closed

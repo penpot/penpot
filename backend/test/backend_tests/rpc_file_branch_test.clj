@@ -4121,11 +4121,12 @@
 
         (t/is (= :applied (-> (apply-branch* profile (:id branch)) :result :status)))
         ;; the source's clients reload; the branch did not move, so its clients
-        ;; hear nothing
-        (let [[{:keys [topic message source-revn]} :as all] @seen]
-          (t/is (= 1 (count all)))
+        ;; get no reload (the review the apply records and closes is
+        ;; announced apart)
+        (let [reloads (filterv #(= :file-merged (-> % :message :type)) @seen)
+              [{:keys [topic source-revn message]}] reloads]
+          (t/is (= 1 (count reloads)))
           (t/is (= (:id file) topic))
-          (t/is (= :file-merged (:type message)))
           (t/is (= (:revn message) source-revn)))))))
 
 (t/deftest apply-serializes-against-a-concurrent-delete
