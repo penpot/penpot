@@ -13,6 +13,7 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.rpc.commands.files :as files]
@@ -64,7 +65,7 @@
   (db/update! conn :file-change
               {:deleted-at deleted-at
                :updated-at (ct/now)}
-              {:id id :file-id file-id}
+              {:id id :file-id file-id :kind fchanges/snapshot-kind}
               {::db/return-keys false})
 
   (db/update! conn :file-data

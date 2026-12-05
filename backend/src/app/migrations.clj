@@ -553,7 +553,10 @@
     :fn (mg/resource "app/migrations/sql/0161-add-file-deletion-state.sql")}
 
    {:name "0162-add-file-fragment-gc-pending"
-    :fn (mg/resource "app/migrations/sql/0162-add-file-fragment-gc-pending.sql")}])
+    :fn (mg/resource "app/migrations/sql/0162-add-file-fragment-gc-pending.sql")}
+
+   {:name "0163-require-file-change-kind"
+    :fn (mg/resource "app/migrations/sql/0163-require-file-change-kind.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

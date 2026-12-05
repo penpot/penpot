@@ -15,6 +15,7 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
    [app.system :as sys]))
 
@@ -98,6 +99,7 @@
             (SELECT fc.id
                FROM file_change AS fc
               WHERE fc.label = ?
+                AND fc.kind = ?
                 AND fc.file_id = f.id
               ORDER BY fc.created_at DESC
               LIMIT 1) AS id
@@ -110,7 +112,7 @@
   "Get a seq parirs of file-id and snapshot-id for a set of files
    and specified label"
   [conn file-ids label]
-  (db/exec! conn [sql:snapshots-with-file label
+  (db/exec! conn [sql:snapshots-with-file label fchanges/snapshot-kind
                   (db/create-array conn "uuid" file-ids)]))
 
 (defn take-team-snapshot!

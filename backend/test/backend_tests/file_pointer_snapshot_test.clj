@@ -20,6 +20,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
    [app.rpc :as-alias rpc]
    [app.util.blob :as blob]
@@ -90,8 +91,8 @@
 (defn- snapshots-by-revn
   [file-id revn]
   (th/db-exec! ["select id, label, revn from file_change
-                  where file_id = ? and label is not null and revn = ?"
-                file-id revn]))
+                  where file_id = ? and kind = ? and revn = ?"
+                file-id fchanges/snapshot-kind revn]))
 
 (t/deftest file-read-rejects-pointers-without-a-stored-owner
   (let [profile (th/create-profile* 1)
@@ -494,6 +495,7 @@
             orphan  (first (remove #(contains? new-ids %) old-ids))]
         (t/is (some? orphan))
 
+        (th/db-update! :file-change {:label nil} {:file-id file-id :kind fchanges/snapshot-kind})
         (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
         (t/is (nil? (:deleted-at (first (filter #(= orphan (:id %))
                                                 (fragment-rows file-id))))))
@@ -502,8 +504,8 @@
         ;; share the orphan, so release all of them through the real
         ;; path: delete! submits a :delete-object job per snapshot that
         ;; marks both its file_change and its file_data rows as deleted.
-        (doseq [{:keys [id]} (filter #(some? (:label %))
-                                     (th/db-query :file-change {:file-id file-id}))]
+        (doseq [{:keys [id]} (th/db-query :file-change {:file-id file-id
+                                                        :kind fchanges/snapshot-kind})]
           (fsnap/delete! th/*system* {:id id
                                       :file-id file-id
                                       :deleted-at (ct/minus (ct/now) {:hours 1})}))

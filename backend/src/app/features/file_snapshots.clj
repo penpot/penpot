@@ -47,7 +47,7 @@
      LEFT JOIN file_data AS fd ON (fd.file_id = c.file_id
                                    AND fd.id = c.id
                                    AND fd.type = 'snapshot')
-    WHERE c.label IS NOT NULL")
+     WHERE c.kind = 1")
 
 ;; `:migrations` is an ordered set everywhere (see `common.types.file`),
 ;; and `need-migration?`/`migrate` use set semantics on it: the pgarray
@@ -157,7 +157,7 @@
 
 (def ^:private sql:lock-snapshot
   "SELECT id FROM file_change
-    WHERE file_id = ? AND id = ? AND label IS NOT NULL")
+     WHERE file_id = ? AND id = ? AND kind = 1")
 
 (def ^:private sql:lock-snapshot-payload
   "SELECT type, deleted_at FROM file_data
@@ -242,7 +242,10 @@
   [cfg file-id]
   (let [now (ct/now)]
     (->> (db/exec! cfg [sql:get-visible-snapshots file-id now])
-         (mapv decode-snapshot))))
+         (mapv (fn [row]
+                 (-> row
+                     (decode-snapshot)
+                     (update :label #(or % ""))))))))
 
 (def ^:private schema:decoded-file
   [:map {:title "DecodedFile"}
@@ -401,7 +404,7 @@
                              ;; The partition runbook uses this watermark.
                              :updated-at now
                              :deleted-at nil}
-                            where
+                            (assoc where :kind fchanges/snapshot-kind)
                             {::db/return-keys false})]
       (db/update! cfg :file-data
                   {:deleted-at nil
@@ -527,7 +530,7 @@
   (db/update! cfg :file-change
               {:deleted-at deleted-at
                :updated-at (ct/now)}
-              {:id id :file-id file-id}
+              {:id id :file-id file-id :kind fchanges/snapshot-kind}
               {::db/return-keys false})
   true)
 
@@ -541,7 +544,7 @@
   (-> (db/update! conn :file-change
                   {:locked-by profile-id
                    :updated-at (ct/now)}
-                  {:id id :file-id file-id}
+                  {:id id :file-id file-id :kind fchanges/snapshot-kind}
                   {::db/return-keys false})
       (db/get-update-count)
       (pos?)))
@@ -553,7 +556,7 @@
   (-> (db/update! conn :file-change
                   {:locked-by nil
                    :updated-at (ct/now)}
-                  {:id id :file-id file-id}
+                  {:id id :file-id file-id :kind fchanges/snapshot-kind}
                   {::db/return-keys false})
       (db/get-update-count)
       (pos?)))

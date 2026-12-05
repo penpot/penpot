@@ -500,22 +500,23 @@
 (t/deftest materializes-deleted-snapshot-without-changing-deletion-date
   (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)
         deleted (ct/in-past {:days 1})]
-    (th/db-update! :file-change {:deleted-at deleted} {:file-id file-id :id snapshot-id})
+    (th/db-update! :file-change {:deleted-at deleted :label nil} {:file-id file-id :id snapshot-id})
     (th/db-update! :file-data {:deleted-at deleted} {:file-id file-id :id snapshot-id})
     (let [before (get-snapshot-data file-id snapshot-id)
           date   (:deleted-at (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
                                       {::db/remove-deleted false ::db/check-deleted false}))]
       (maintenance/retire-pointer-maps th/*system*)
-      (let [row (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
-                        {::db/remove-deleted false ::db/check-deleted false})]
+      (let [row  (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
+                         {::db/remove-deleted false ::db/check-deleted false})
+            snap (db/tx-run! th/*system*
+                             #(fsnap/reduce-snapshots % file-id
+                                                      (filter (fn [snap] (= snapshot-id (:id snap))))
+                                                      (completing (fn [_ snap] snap))
+                                                      nil))]
         (t/is (= date (:deleted-at row)))
         (t/is (= (:data before) (:data (get-snapshot-data file-id snapshot-id))))
-        (t/is (empty? (fdata/get-used-pointer-ids
-                       (:data (db/tx-run! th/*system*
-                                          #(fsnap/reduce-snapshots % file-id
-                                                                   (filter (fn [snap] (= snapshot-id (:id snap))))
-                                                                   (completing (fn [_ snap] snap))
-                                                                   nil))))))))))
+        (t/is (= snapshot-id (:id snap)))
+        (t/is (empty? (fdata/get-used-pointer-ids (:data snap))))))))
 
 (t/deftest snapshot-promotion-waits-for-maintenance-write
   (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)

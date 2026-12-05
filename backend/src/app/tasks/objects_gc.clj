@@ -14,6 +14,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.storage :as sto]
@@ -767,7 +768,7 @@
                            :history))
 
 (def ^:private sql:delete-file-change
-  "DELETE FROM file_change WHERE file_id = ? AND id = ? RETURNING label")
+  "DELETE FROM file_change WHERE file_id = ? AND id = ? RETURNING kind")
 
 (defn- submit-snapshot-purge-event
   [cfg file-ids]
@@ -801,7 +802,7 @@
                                   (if-let [deleted (db/exec-one! conn [sql:delete-file-change file-id id])]
                                     [(inc total)
                                      (cond-> file-ids
-                                       (some? (:label deleted)) (conj file-id))]
+                                       (= fchanges/snapshot-kind (:kind deleted)) (conj file-id))]
                                     acc))
                                 [0 #{}]
                                 locked)]

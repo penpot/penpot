@@ -5,12 +5,9 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.features.file-changes
-  "The kinds of the rows of the `file_change` table.
+  "`file_change.kind` identifies a snapshot or a revision. The label is a name, not a type.
 
-  A snapshot is the state of a file at a point: it has a label and its
-  data lives in `file_data` (old `legacy-db` payloads live in
-  `file_change.data`). A revision is the delta of a save: it has
-  no label and it holds the changes.")
+  A snapshot stores the state of a file at a point in time. Its payload lives in `file_data`, but readers still accept old `legacy-db` payloads in `file_change.data`. A revision holds the changes from a save.")
 
 (def snapshot-kind
   "The kind of a snapshot row."

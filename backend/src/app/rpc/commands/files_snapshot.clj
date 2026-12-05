@@ -222,7 +222,8 @@
                                                  :file-id file-id
                                                  :vern vern
                                                  :created-at (:created-at snapshot)}
-                                          (= "user" (:created-by snapshot))
+                                          (and (= "user" (:created-by snapshot))
+                                               (some? (:label snapshot)))
                                           (assoc :label (:label snapshot))))
                     nil)))))
 

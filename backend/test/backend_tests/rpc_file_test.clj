@@ -24,6 +24,7 @@
    [app.db :as db]
    [app.db.sql :as sql]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.http :as http]
    [app.jobs :as-alias jobs]
    [app.loggers.audit :as audit]
@@ -418,7 +419,8 @@
 
       ;; Delete all snapshots
       (th/db-exec! ["update file_data set deleted_at = now() where file_id = ? and type = 'snapshot'" (:id file)])
-      (th/db-exec! ["update file_change set deleted_at = now() where file_id = ? and label is not null" (:id file)])
+      (th/db-exec! ["update file_change set deleted_at = now() where file_id = ? and kind = ?"
+                    (:id file) fchanges/snapshot-kind])
       (th/db-exec! ["update file set has_media_trimmed = false where id = ?" (:id file)])
 
       (let [res (th/run-task! :objects-gc {})]
@@ -4171,9 +4173,8 @@
         props      (get-in (meta result) [:app.loggers.audit/replace-props])
         change-id  (:file-change-id props)
         rows       (th/db-query :file-change {:file-id (:id file)})
-        ;; The save writes two change rows: the change itself (no
-        ;; label) and the snapshot of the previous state (with one).
-        changes    (remove :label rows)]
+        ;; The save writes a revision and a snapshot of the previous state.
+        changes    (filter #(= fchanges/revision-kind (:kind %)) rows)]
     ;; The event points at the change row of this save.
     (t/is (= 1 (count changes)))
     (t/is (= (:id (first changes)) change-id))

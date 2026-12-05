@@ -87,14 +87,6 @@
     (index-change file-id id)
     (t/is (= [] (get-fragment-ids file-id id)))))
 
-(t/deftest a-change-without-kind-stays-uncovered
-  (let [file-id (create-file 1)
-        id      (uuid/next)]
-    (th/db-insert! :file-change (change-key file-id id))
-    (t/is (= :invalid-file-change-kind
-             (:code (ex-data (ex/try! (index-change file-id id))))))
-    (t/is (= [id] (refs/get-missing-change-ids th/*system* file-id 10)))))
-
 (t/deftest indexes-a-marked-snapshot-without-loading-fragments
   (let [file-id      (create-file 1)
         expired-at   (ct/in-past "1h")

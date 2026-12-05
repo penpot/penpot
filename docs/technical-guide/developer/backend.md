@@ -113,10 +113,7 @@ with `CREATE INDEX CONCURRENTLY` on its own (never inside a transaction block).
 A partitioned table cannot take `CREATE INDEX CONCURRENTLY` on the parent: build
 the index on each partition, create the parent index with
 `CREATE INDEX ... ON ONLY`, and attach every partition with
-`ALTER INDEX ... ATTACH PARTITION`. An interrupted concurrent build leaves the
-index `INVALID`: drop it and retry. `CREATE INDEX IF NOT EXISTS` matches the
-name, not the definition, so the runbook verifies `pg_index.indisvalid`, that
-the index has no predicate or expression, and that every partition is attached.
+`ALTER INDEX ... ATTACH PARTITION`. An interrupted concurrent build can leave the index `INVALID`: verify its state before dropping it and retrying. `CREATE INDEX IF NOT EXISTS` matches the name, not the definition. The runbook checks `pg_index.indisvalid`, the expected index definition, including the predicate on a partial index, and that each partition has an attached, valid index.
 
 A validated foreign key is the other expensive DDL: `ADD FOREIGN KEY` runs as an
 `ALTER TABLE`, so it takes `ACCESS EXCLUSIVE` on the referencing table and
@@ -152,6 +149,16 @@ pg_dump -h postgres -s  > schema.sql
 ### File data migrations
 
 `app.binfile.common/get-file` reads the stored payload and its applied migration IDs in the same PostgreSQL statement. This keeps the payload paired with the migration set that describes it, even when another reader commits a migration without changing the numeric version. If the read can persist a pending migration, it first locks the file row, then reads the payload and IDs again before deciding whether to write. Read-only requests can apply migrations in memory but do not persist them.
+
+### File history kinds
+
+`file_change.kind` is a required `smallint` with no default: `1` identifies a snapshot and `2` identifies a revision. Use `kind` to select, count or modify snapshots, not `label`. The label remains a display name or a lookup key when searching snapshots by name. Snapshot payloads use `file_data.type = 'snapshot'`; readers still accept legacy snapshot data in `file_change.data` when the canonical payload row is absent.
+
+`get-file-snapshots` returns an empty string for a snapshot whose stored label is `NULL`. This is only a list response: it does not change the stored value or make the snapshot searchable by an empty name. Rename and pin requests still require a non-empty name. When restoring an unnamed snapshot, the `file-restored` notification carries its creation time and omits the label, so the notice uses the date. Named user snapshots still supply their stored name; system snapshots still use the date.
+
+Both snapshot quotas use the partial index `file_change__user_snapshots__idx` on `(file_id)`, with `kind = 1 AND created_by = 'user' AND deleted_at IS NULL`. `objects-gc` signals `file-snapshots-purged` only for files whose snapshot history it deletes, whether or not the snapshot has a label. Revision deletion and payload-only purge do not signal a snapshot purge.
+
+Migration `0163-require-file-change-kind` fills missing kinds using the old label rule before enforcing `NOT NULL`. Stop builds that omit `kind`; they cannot write after the upgrade. Old readers that still use `label` also need to stop before the cutover. For a large partitioned table, see the [file history kind upgrade runbook](https://github.com/penpot/penpot/blob/develop/operations/file-change-kind.md) for timing, lock, verification and rollback requirements. Retiring pointer maps does not undo this schema change.
 
 ### File fragment identity
 

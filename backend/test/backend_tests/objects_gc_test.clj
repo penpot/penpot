@@ -175,7 +175,7 @@
         (t/is (= 1 (count events)))
         (t/is (= {:file-ids [file-id]} (-> events first :props db/decode-transit-pgobject)))))))
 
-(t/deftest only-deleted-labelled-history-contributes-to-the-purge-event
+(t/deftest only-deleted-snapshots-contribute-to-the-purge-event
   (th/with-audit-config (conj cf/flags :file-snapshots-purged-audit)
     [audit/submit submit-audit]
     (let [profile (th/create-profile* 1)
@@ -185,21 +185,27 @@
                                       :project-id (:default-project-id profile)})
           expired (ct/in-past "1h")
           props   {:file-id (:id file) :deleted-at expired}
-          legacy  (th/db-insert! :file-change (assoc props :label "legacy snapshot"))
+          unnamed (th/db-insert! :file-change (assoc props :kind fchanges/snapshot-kind))
           current (th/db-insert! :file-change (assoc props :label "snapshot"
                                                      :kind fchanges/snapshot-kind))
           later   (th/db-insert! :file-change (assoc props :label "not due"
+                                                     :kind fchanges/snapshot-kind
                                                      :deleted-at (ct/in-future "1h")))
           rev     (th/db-insert! :file-change {:file-id (:id other)
                                                :kind fchanges/revision-kind
+                                               :label "revision"
                                                :deleted-at expired})]
       (th/run-task! :objects-gc)
-      (t/is (nil? (th/db-get :file-change (select-keys legacy [:id :file-id]) {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file-change (select-keys unnamed [:id :file-id]) {::db/remove-deleted false})))
       (t/is (nil? (th/db-get :file-change (select-keys current [:id :file-id]) {::db/remove-deleted false})))
       (t/is (nil? (th/db-get :file-change (select-keys rev [:id :file-id]) {::db/remove-deleted false})))
       (t/is (some? (th/db-get :file-change (select-keys later [:id :file-id]) {::db/remove-deleted false})))
-      (t/is (= [{:file-ids [(:id file)]}]
-               (mapv (comp db/decode-transit-pgobject :props) (get-snapshot-purge-events)))))))
+      (let [events (get-snapshot-purge-events)]
+        (t/is (= [{:file-ids [(:id file)]}]
+                 (mapv (comp db/decode-transit-pgobject :props) events)))
+        (t/is (= ["worker"] (mapv :source events)))
+        (t/is (= ["objects-gc"]
+                 (mapv (comp :initiator db/decode-transit-pgobject :context) events)))))))
 
 (t/deftest purging-a-snapshot-payload-with-history-left-does-not-emit-a-purge-event
   (th/with-audit-config (conj cf/flags :file-snapshots-purged-audit)
@@ -222,22 +228,27 @@
       (t/is (empty? (get-snapshot-purge-events))))))
 
 (t/deftest final-file-purge-removes-history-with-no-deadline
-  (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T16:00:00Z"))]
-    (let [profile  (th/create-profile* 1)
-          file     (th/create-file* 1 {:profile-id (:id profile)
-                                       :project-id (:default-project-id profile)})
-          file-id  (:id file)
-          snapshot (fsnap/create! th/*system* (bfc/get-file th/*system* file-id)
-                                  {:profile-id (:id profile) :created-by "user"})
-          revision (th/db-insert! :file-change {:file-id file-id :kind fchanges/revision-kind})
-          refs     {:file-id file-id}]
-      (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-past {:hours 1})})
-      (t/is (some? (th/db-get :file-change (assoc refs :id (:id snapshot)))))
-      (t/is (some? (th/db-get :file-change (assoc refs :id (:id revision)))))
-      (th/run-task! :objects-gc {:chunk-size 1})
-      (t/is (nil? (find-file file-id)))
-      (t/is (empty? (th/db-query :file-data refs)))
-      (t/is (empty? (th/db-query :file-change refs))))))
+  (th/with-audit-config (conj cf/flags :file-snapshots-purged-audit)
+    [audit/submit submit-audit]
+    (binding [ct/*clock* (ct/fixed-clock (ct/inst "2026-12-03T16:00:00Z"))]
+      (let [profile  (th/create-profile* 1)
+            file     (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)})
+            file-id  (:id file)
+            snapshot (fsnap/create! th/*system* (bfc/get-file th/*system* file-id)
+                                    {:profile-id (:id profile) :created-by "user"})
+            revision (th/db-insert! :file-change {:file-id file-id :kind fchanges/revision-kind})
+            refs     {:file-id file-id}]
+        (th/db-update! :file-change {:label nil} (assoc refs :id (:id snapshot)))
+        (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-past {:hours 1})})
+        (t/is (some? (th/db-get :file-change (assoc refs :id (:id snapshot)))))
+        (t/is (some? (th/db-get :file-change (assoc refs :id (:id revision)))))
+        (th/run-task! :objects-gc {:chunk-size 1})
+        (t/is (nil? (find-file file-id)))
+        (t/is (empty? (th/db-query :file-data refs)))
+        (t/is (empty? (th/db-query :file-change refs)))
+        (t/is (= [{:file-ids [file-id]}]
+                 (mapv (comp db/decode-transit-pgobject :props) (get-snapshot-purge-events))))))))
 
 (t/deftest deletes-the-pending-file-changes
   ;; The pending file changes are locked per file, with a constant `file_id`,

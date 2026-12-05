@@ -21,10 +21,12 @@
    [app.db :as db]
    [app.db.sql :as sql]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
    [app.http :as http]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
+   [app.srepl.helpers :as srepl]
    [app.storage :as sto]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -51,6 +53,98 @@
     ;; (th/print-result! out)
     (t/is (nil? (:error out)))
     (:result out)))
+
+(defn- create-snapshot-context
+  [options]
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        params  {:file-id (:id file) ::rpc/profile-id (:id profile)}
+        snap    (fsnap/create! th/*system* (bfc/get-file th/*system* (:id file))
+                               (merge {:profile-id (:id profile) :created-by "user"}
+                                      options))]
+    [(assoc params :id (:id snap)) snap]))
+
+(defn- search-snapshots
+  [file-id label]
+  (db/run! th/*system*
+           (fn [{:keys [::db/conn]}]
+             (srepl/search-file-snapshots conn [file-id] label))))
+
+(t/deftest unnamed-snapshot-is-listed-with-an-empty-label
+  (let [[params snap] (create-snapshot-context {:label "Version"})
+        where         (select-keys params [:file-id :id])
+        list-versions #(th/command! (assoc (dissoc params :id) ::th/type :get-file-snapshots))]
+    (th/db-update! :file-change {:label nil} where)
+
+    (let [{:keys [error result]} (list-versions)]
+      (t/is (nil? error))
+      (t/is (= [{:id (:id snap) :label ""}] (mapv #(select-keys % [:id :label]) result)))
+      (t/is (not (contains? (first result) :kind))))
+    (t/is (nil? (:label (th/db-get :file-change where))))
+    (t/is (empty? (search-snapshots (:file-id snap) "")))))
+
+(t/deftest unnamed-snapshot-can-be-renamed-but-not-to-an-empty-label
+  (let [[params _] (create-snapshot-context {:label "Version"})
+        where      (select-keys params [:file-id :id])
+        rename     #(th/command! (assoc params ::th/type :update-file-snapshot :label %))]
+    (th/db-update! :file-change {:label nil} where)
+    (t/is (not (th/success? (rename ""))))
+    (t/is (nil? (:label (th/db-get :file-change where))))
+    (t/is (true? (:result (rename "New name"))))
+    (t/is (= "New name" (:label (th/db-get :file-change where))))))
+
+(t/deftest snapshot-search-skips-a-newer-revision-with-the-same-label
+  (let [[params snap] (create-snapshot-context {:label "Version"})
+        file-id       (:file-id params)
+        revision      (th/db-insert! :file-change {:file-id file-id
+                                                   :kind fchanges/revision-kind
+                                                   :label "Version"
+                                                   :created-by "user"
+                                                   :created-at (ct/in-future "1h")})]
+    (t/is (= [{:file-id file-id :id (:id snap)}]
+             (search-snapshots file-id "Version")))
+    (t/is (= [(:id snap)]
+             (->> (th/command! (assoc (dissoc params :id) ::th/type :get-file-snapshots))
+                  :result
+                  (mapv :id))))
+    (t/is (th/ex-of-code?
+           (:error (th/command! (assoc params ::th/type :get-file-snapshot :id (:id revision))))
+           :snapshot-not-found))))
+
+(defn- restore-and-get-message
+  [params]
+  (let [messages (atom [])
+        result   (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                                           (swap! messages conj message))]
+                   (th/command! (assoc params ::th/type :restore-file-snapshot)))]
+    (t/is (nil? (:error result)))
+    (first (filter #(= :file-restored (:type %)) @messages))))
+
+(t/deftest restoring-an-unnamed-user-snapshot-notifies-peers-with-its-date
+  (let [[params _] (create-snapshot-context {:label "Version"})
+        where      (select-keys params [:file-id :id])]
+    (th/db-update! :file-change {:label nil} where)
+    (t/is (th/success? (th/command! (assoc params ::th/type :get-file-snapshot))))
+    (let [row (th/db-get :file-change where)
+          msg (restore-and-get-message params)]
+      (t/is (= (:created-at row) (:created-at msg)))
+      (t/is (not (contains? msg :label)))
+      (t/is (nil? (:label (th/db-get :file-change where)))))))
+
+(t/deftest restoring-a-system-snapshot-notifies-peers-without-its-label
+  (let [[params _] (create-snapshot-context {:created-by "system" :label "System version"})
+        msg        (restore-and-get-message params)]
+    (t/is (ct/inst? (:created-at msg)))
+    (t/is (not (contains? msg :label)))))
+
+(t/deftest deleting-a-snapshot-marks-its-payload-even-without-history
+  (let [[params _] (create-snapshot-context {:label "Version"})
+        where      (select-keys params [:file-id :id])
+        deleted-at (ct/inst (inst-ms (ct/in-future "1h")))]
+    (th/db-force-delete :file-change where)
+    (th/run-task! :delete-object (assoc where :object :snapshot :deleted-at deleted-at))
+    (t/is (= deleted-at (:deleted-at (th/db-get :file-data where {::db/remove-deleted false}))))))
 
 (t/deftest snapshots-crud
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -206,7 +300,7 @@
     ;; Single labeled snapshot here, but order explicitly so a
     ;; future edit adding more snapshots cannot pick the wrong one.
     (let [snap-id (->> (th/db-query :file-change {:file-id file-id} {:order-by [:created-at]})
-                       (filter #(some? (:label %)))
+                       (filter #(= fchanges/snapshot-kind (:kind %)))
                        (first)
                        (:id))
           _       (t/is (uuid? snap-id))
@@ -774,7 +868,7 @@
         backup  (->> (th/db-query :file-change {:file-id file-id
                                                 :revn (:revn before)
                                                 :created-by "system"})
-                     (filter :label)
+                     (filter #(= fchanges/snapshot-kind (:kind %)))
                      (first)
                      (:id))
         file    (th/db-get :file {:id file-id})]
@@ -871,7 +965,7 @@
   (let [{:keys [params]} (create-fragmented-restore-fixture)
         file-id        (:file-id params)
         system-version (->> (th/db-query :file-change {:file-id file-id :created-by "system"})
-                            (filter :label)
+                            (filter #(= fchanges/snapshot-kind (:kind %)))
                             (first))
         snapshot       {:file-id file-id :id (:id system-version)}
         update-file    bfc/update-file!
@@ -1095,7 +1189,7 @@
                   :changes [{:type :add-page :name "b" :id (uuid/random)}])
 
     (let [snapshot (->> (th/db-query :file-change {:file-id file-id})
-                        (filter #(and (some? (:label %))
+                        (filter #(and (= fchanges/snapshot-kind (:kind %))
                                       (= 1 (:revn %))))
                         (first))
           snapshot-id (:id snapshot)
@@ -1139,7 +1233,7 @@
 
     ;; Nothing was persisted by the preview.
     (let [snapshot-id (:id (->> (th/db-query :file-change {:file-id file-id})
-                                (filter #(and (some? (:label %))
+                                (filter #(and (= fchanges/snapshot-kind (:kind %))
                                               (= 1 (:revn %))))
                                 (first)))
           stored      (fdata/realize th/*system*
@@ -1414,7 +1508,7 @@
 
     (t/testing "the revision carries the changes and not the features"
       (let [rows     (th/db-query :file-change {:file-id (:id file)})
-            revision (first (filter #(nil? (:label %)) rows))]
+            revision (first (filter #(= fchanges/revision-kind (:kind %)) rows))]
 
         (t/is (some? revision))
         (t/is (some? (:changes revision)))
@@ -1453,7 +1547,7 @@
 
     (t/testing "the revision is a revision"
       (let [rows     (th/db-query :file-change {:file-id (:id file)})
-            revision (first (filter #(nil? (:label %)) rows))]
+            revision (first (filter :changes rows))]
 
         (t/is (some? revision))
         (t/is (= 2 (:kind revision)))))
