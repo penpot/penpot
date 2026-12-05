@@ -12,7 +12,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.loggers.audit :as audit]
-   [app.rpc :as-alias rpc]
+   [app.rpc :as rpc]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [promesa.exec.bulkhead :as pbh]))
