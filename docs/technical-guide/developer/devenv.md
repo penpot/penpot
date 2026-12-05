@@ -38,19 +38,20 @@ This will do the following:
 
 1. Pull the latest devenv image from dockerhub.
 2. Start all the containers in the background.
-3. Attach the terminal to the **devenv** container and execute the tmux session.
+3. Create a detached tmux session in the **devenv** container.
 4. The tmux session automatically starts all the necessary services.
+
+To attach immediately, add `--attach` to `run-devenv`. To work with several repositories in one directory, see [Workdir mode](#workdir-mode).
 
 This is an incomplete list of devenv related subcommands found on
 manage.sh script:
 
 ```bash
-./manage.sh build-devenv --local            # builds the local devenv docker image
-./manage.sh start-devenv                    # brings up the shared infra + ws0 in background
+./manage.sh build-devenv                    # builds the local devenv docker image
 ./manage.sh run-devenv --attach             # bring up main devenv instance and attach to its tmux session
 ./manage.sh run-devenv --agentic --attach   # bring up main devenv instance in agentic mode and attach tmux
 ./manage.sh attach-devenv                   # re-attaches to the tmux session of a running instance
-./manage.sh stop-devenv                     # stops one instance (or --all); infra stops with the last
+./manage.sh stop-devenv                     # stops ws0; add --all to stop all instances and infra
 ./manage.sh drop-devenv                     # removes containers (data volumes preserved)
 ```
 
@@ -166,17 +167,22 @@ container (same UID mapping as the source tree). Opencode's own state
 (sessions, `auth.json`) lives in `~/.local/share/opencode`, which stays in
 the container's data volume regardless of this flag.
 
-### Additional working directory
+### Workdir mode
 
-`run-devenv --workdir DIR` mounts an existing host directory at `~/workdir` in the container. This gives the container access to multiple repositories without placing them inside the Penpot checkout:
+`run-devenv --workdir DIR` selects an alternative ws0 mode, not another workspace. The directory must already contain a Penpot checkout at `DIR/penpot-0`. Run `manage.sh` from the root of that checkout:
 
 ```bash
+cd ~/workdir/penpot-0
 ./manage.sh run-devenv --workdir ~/workdir
+# Or enable MCP and Serena:
+./manage.sh run-devenv --agentic --workdir ~/workdir
 ```
 
-For example, `~/workdir` may contain `penpot-1`, `penpot-2`, `nitrate`, and `prodops`. The mount is read-write, so processes in the container can modify those host files. Host permissions still apply.
+Run only one of these startup commands at a time. In agentic mode, configure `frontend/resources/public/js/config.js` in `penpot-0` as described in the [agentic guide](../agentic-devenv/). Without `--agentic`, the agentic setup is not required.
 
-This option does not change the active Penpot checkout: the application still starts from `~/penpot`, selected by the existing workspace rules. It does not copy, move, or synchronize the additional repositories. The mount applies only to the instance started with the option; stop and restart that instance to change it. Without the option, the existing setup is unchanged.
+The container mounts `DIR` at `/home/penpot/workdir` and the active `DIR/penpot-0` checkout at `/home/penpot/penpot`; the checkout is visible through both paths. Sibling repositories such as `nitrate` and `prodops` are available under `/home/penpot/workdir`. Both mounts are read-write, subject to host permissions, and are not an isolation boundary. The command does not copy, move, or synchronize repositories. The active checkout must have a `.git` directory inside `DIR`; linked Git worktrees, which use a `.git` file, are not supported. Symlinks to files outside the mounted directory may not work inside the container.
+
+Do not combine `--workdir` with `--ws` (including `--ws 0`) or `--sync`. This mode uses the existing ws0 project, ports, test database, and user volume; it cannot run alongside normal ws0. The usual ws0 `attach-devenv`, `log-devenv`, `stop-devenv`, and `drop-devenv` commands apply. Stop and restart ws0 to change its mounts. Without `--workdir`, normal workspace selection and synchronization remain unchanged.
 
 ### NVIDIA GPU access
 
