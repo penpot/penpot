@@ -384,54 +384,70 @@
         (rx/of (dws/select-shapes frames-id)
                dwz/zoom-to-selected-shape)))))
 
-;; FIXME: rename to `fetch-file`
+(defn- file-load-result
+  [load-id result-s]
+  (ptk/reify ::file-load-result
+    ptk/WatchEvent
+    (watch [_ state _]
+      ;; A response can already be in the store input when a new load
+      ;; starts. Only publish a current bundle or report a current error.
+      (when (= load-id (::file-load-id state))
+        result-s))))
+
 (defn- fetch-bundle
   "Multi-stage file bundle fetch coordinator"
-  [file-id features]
+  [team-id file-id load-id]
   (ptk/reify ::fetch-bundle
     ptk/WatchEvent
-    (watch [_ _ stream]
-      (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
-
-      (let [stopper-s (rx/filter (ptk/type? ::finalize-workspace) stream)]
-        (->> (rx/zip (rp/cmd! :get-file {:id file-id :features features})
-                     (get-file-object-thumbnails file-id))
-             (rx/take 1)
-             (rx/mapcat
-              (fn [[file thumbnails]]
-                (->> (resolve-file file)
-                     (rx/map (fn [file]
-                               (log/trace :hint "file resolved" :file-id file-id)
-                               {:file file
-                                :file-id file-id
-                                :features features
-                                :thumbnails thumbnails})))))
-             (rx/map bundle-fetched)
-             (rx/take-until stopper-s))))))
+    (watch [_ state stream]
+      (when (= load-id (::file-load-id state))
+        (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
+        (let [features  (features/get-enabled-features state team-id)
+              stopper-s (rx/filter #(or (ptk/type? ::initialize-workspace %)
+                                        (ptk/type? ::initialize-file %)
+                                        (ptk/type? ::finalize-workspace %))
+                                   stream)]
+          (->> (rx/defer #(rx/zip (rp/cmd! :get-file {:id file-id :features features})
+                                  (get-file-object-thumbnails file-id)))
+               (rx/take 1)
+               (rx/mapcat
+                (fn [[file thumbnails]]
+                  (->> (resolve-file file)
+                       (rx/map (fn [file]
+                                 (log/trace :hint "file resolved" :file-id file-id)
+                                 (bundle-fetched {:file file
+                                                  :file-id file-id
+                                                  :features features
+                                                  :thumbnails thumbnails}))))))
+               (rx/map #(file-load-result load-id (rx/of %)))
+               (rx/catch #(rx/of (file-load-result load-id (rx/throw %))))
+               (rx/take-until stopper-s)))))))
 
 (defn initialize-file
   [team-id file-id]
   (assert (uuid? team-id) "expected valud uuid for `team-id`")
   (assert (uuid? file-id) "expected valud uuid for `file-id`")
 
-  (ptk/reify ::initialize-file
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [features (features/get-enabled-features state team-id)]
+  (let [load-id (uuid/next)]
+    (ptk/reify ::initialize-file
+      ptk/UpdateEvent
+      (update [_ state]
+        (assoc state ::file-load-id load-id))
+
+      ptk/WatchEvent
+      (watch [_ _ _]
         (log/dbg :hint "initialize-file"
                  :team-id (dm/str team-id)
                  :file-id (dm/str file-id))
-        (rx/of (fetch-bundle file-id features))))))
+        (rx/of (fetch-bundle team-id file-id load-id))))))
 
-(defn initialize-workspace
-  [team-id file-id]
-  (assert (uuid? team-id) "expected valud uuid for `team-id`")
-  (assert (uuid? file-id) "expected valud uuid for `file-id`")
-
+(defn- initialize-workspace*
+  [team-id file-id load-id]
   (ptk/reify ::initialize-workspace
     ptk/UpdateEvent
     (update [_ state]
       (-> state
+          (assoc ::file-load-id load-id)
           (assoc :recent-colors (:recent-colors storage/user))
           (assoc :recent-fonts (:recent-fonts storage/user))
           (assoc :current-file-id file-id)
@@ -481,7 +497,7 @@
 
                 ;; Once the essential data is fetched, lets proceed to
                 ;; fetch the file bundle
-                (rx/of (initialize-file team-id file-id)))
+                (rx/of (fetch-bundle team-id file-id load-id)))
 
                (->> stream
                     (rx/filter (ptk/type? ::bundle-fetched))
@@ -628,6 +644,12 @@
       (let [name (dm/str "workspace-" file-id)]
         (unchecked-set ug/global "name" name)))))
 
+(defn initialize-workspace
+  [team-id file-id]
+  (assert (uuid? team-id) "expected valud uuid for `team-id`")
+  (assert (uuid? file-id) "expected valud uuid for `file-id`")
+  (initialize-workspace* team-id file-id (uuid/next)))
+
 (defn finalize-workspace
   [_team-id file-id]
   (ptk/reify ::finalize-workspace
@@ -636,6 +658,7 @@
       (-> state
           ;; FIXME: revisit
           (dissoc
+           ::file-load-id
            :current-file-id
            :workspace-editor-state
            :workspace-wasm-editor-styles

@@ -122,6 +122,16 @@ This will fetch the latest images. When you do <code class="language-bash">docke
     It is strongly recommended to update the Penpot version in small increments, rather than updating between two distant versions.
 </p>
 
+#### Check stored data before upgrading to a backend that requires blob v4 or v5
+
+The new backend cannot read blobs in versions 1–3 or pointers whose metadata does not match the [pointer schema](/technical-guide/developer/backend/#file-fragment-identity). Check both before starting it. This applies even when pointer maps are disabled: an older blob can contain inline data only.
+
+1. Identify the current build and a compatible build or conversion procedure for each format the installation still uses. Confirm that it can read the actual data on an isolated copy of the database and object storage. A build that can recover a missing owner from an old Fressian pointer is not necessarily able to resolve pointers in Transit blobs. If the database still needs an older data migration, such as `0023-adapt-old-pages-and-files`, complete that upgrade step with a compatible build first.
+2. Use an external inventory to check every payload the backend can still read: the main data of active and recoverable trashed files, retained snapshots even if the file has no pointer-map feature, required fragments, and retained change blobs. Check `file_data`, the `file.data` and `file_change.data` fallbacks, `file_change.changes`, and the objects referenced by those rows in object storage. Include soft-deleted snapshots that readers or maintenance can still reach.
+3. Check the blob version and validate the stored pointers. In PostgreSQL, `encode(substring(data FROM 1 FOR 2), 'hex')` identifies the blob version (`0004` or `0005`); for object storage, read the same two bytes from the object. A header check is not a payload check. Decode the required data to check the pointer schema without filling in missing metadata. Record the scope, counts by source and format, incompatibilities, and payloads that could not be verified. An unreadable or unverified payload is not a pass.
+4. If conversion is needed, rehearse it on the copy with the compatible build or procedure. Preserve file and snapshot contents, revisions, and retention deadlines, then repeat both checks. `retire-pointer-maps` remains a rollback tool for valid pointers; it skips trashed files and its counts do not cover all retained payloads. Do not use those counts as proof that the upgrade is safe.
+5. Drain in-flight requests, then stop old backends, workers, and manual jobs that can write these payloads. If the initial inventory ran with writers active, repeat it or verify every change since that inventory after the writers stop. Archive the final result with the builds checked. Start the new backend and workers only when there are no incompatible or unverified payloads. If you cannot verify or convert any required data, stop the upgrade.
+
 #### Upgrade to 2.20
 
 The backend now requires a stable master key and fails to start without one. Keep your existing `PENPOT_SECRET_KEY` when you upgrade. If you do not have a stable key, configure one before upgrading; setting a new key can invalidate existing sessions, invitations, and other tokens.

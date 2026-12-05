@@ -36,9 +36,12 @@
   [{:keys [::db/conn ::sto/storage]} backend-id ids]
   (let [ids-array (db/create-array conn "uuid" ids)
         total     (-> (db/exec-one! conn [sql:delete-sobjects ids-array])
-                      (db/get-update-count))]
-    (-> (impl/resolve-backend storage backend-id)
-        (impl/del-objects-in-bulk ids))
+                      (db/get-update-count))
+        failed    (-> (impl/resolve-backend storage backend-id)
+                      (impl/del-objects-in-bulk ids))]
+    (when (seq failed)
+      (throw (ex-info "physical storage deletion failed"
+                      {:backend backend-id :failed-ids failed})))
 
     (doseq [id ids]
       (l/dbg :hint "permanently delete storage object"
@@ -52,9 +55,9 @@
 
 (defn- process-chunk-deletion
   "Deletes the locked rows of one chunk, grouped by backend. Runs inside the
-  caller's transaction: any failure here aborts it, so the whole chunk is
-  rolled back (nothing is deleted and the locks are released) and skipped by
-  the caller. Returns a map of backend id to deleted row count."
+  caller's transaction: any failure aborts it, so the database keeps the
+  whole chunk for the next run, even if some blobs have already been removed.
+  Returns a map of backend id to deleted row count."
   [tx rows]
   (->> (group-by-backend rows)
        (map (fn [[backend-id ids]]
@@ -136,7 +139,7 @@
   being written, see the status lifecycle) stay untouched even when already
   marked as deleted.
 
-  A chunk that fails aborts its transaction: nothing of the chunk is deleted,
+  A chunk that fails aborts its transaction: no row deletion is committed,
   its locks are released, and it is logged and skipped. A chunk blocked by a
   foreign key (SQLState 23503) keeps its log at error level with a hint and the
   constraint and table the database reports, and is retried on the next run;
@@ -183,7 +186,7 @@
                                        :constraint (.getConstraint ^org.postgresql.util.ServerErrorMessage serr)
                                        :table (.getTable ^org.postgresql.util.ServerErrorMessage serr)
                                        :cause cause)
-                                (l/err :hint "unexpected error on chunk deletion"
+                                (l/err :hint "storage chunk deletion failed; the next run will retry"
                                        :ids (map :id rows)
                                        :cause cause))
                               [rows {}])))))]

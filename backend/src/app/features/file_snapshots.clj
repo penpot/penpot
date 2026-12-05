@@ -22,7 +22,6 @@
    [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.storage :as sto]
-   [app.util.blob :as blob]
    [cuerdas.core :as str]))
 
 (def sql:snapshots
@@ -48,7 +47,7 @@
      LEFT JOIN file_data AS fd ON (fd.file_id = c.file_id
                                    AND fd.id = c.id
                                    AND fd.type = 'snapshot')
-    WHERE c.label IS NOT NULL")
+     WHERE c.kind = 1")
 
 ;; `:migrations` is an ordered set everywhere (see `common.types.file`),
 ;; and `need-migration?`/`migrate` use set semantics on it: the pgarray
@@ -107,8 +106,16 @@
   (str "WITH snapshots AS (" sql:snapshots ")"
        "SELECT " sql:snapshot-columns
        " FROM snapshots AS c
-         WHERE c.file_id = ?
-           AND c.id = ? " sql:snapshot-visible))
+          WHERE c.file_id = ?
+            AND c.id = ? " sql:snapshot-visible))
+
+(defn- reject-snapshot-not-found
+  [file-id snapshot-id]
+  (ex/raise :type :not-found
+            :code :snapshot-not-found
+            :hint "unable to find snapshot with the provided id"
+            :snapshot-id snapshot-id
+            :file-id file-id))
 
 (defn get-minimal-snapshot
   "Get the minimal snapshot info (without the data blob). The query filters
@@ -121,17 +128,21 @@
                              {::db/remove-deleted false
                               ::db/throw-if-not-exists false})
             (decode-snapshot))
-        (ex/raise :type :not-found
-                  :code :snapshot-not-found
-                  :hint "unable to find snapshot with the provided id"
-                  :snapshot-id snapshot-id
-                  :file-id file-id))))
+        (reject-snapshot-not-found file-id snapshot-id))))
 
 (def ^:private sql:get-snapshot
   (str sql:snapshots
        " AND c.file_id = ?
-         AND c.id = ? "
+          AND c.id = ? "
        sql:snapshot-visible))
+
+(defn- decode-snapshot-with-data
+  [cfg row]
+  (some->> row
+           (decode-snapshot)
+           (fdata/resolve-file-data cfg)
+           (fdata/decode-file-data cfg)
+           (bfc/file->response)))
 
 (defn get-snapshot
   "Get a fully decoded snapshot for read-only preview or restoration.
@@ -139,14 +150,58 @@
   no snapshot with that id. The internal storage pointer of the row is not
   part of the result."
   [cfg file-id snapshot-id]
-  (let [now (ct/now)]
-    (some->> (db/get-with-sql cfg [sql:get-snapshot file-id snapshot-id now]
-                              {::db/remove-deleted false
-                               ::db/throw-if-not-exists false})
-             (decode-snapshot)
-             (fdata/resolve-file-data cfg)
-             (fdata/decode-file-data cfg)
-             (bfc/file->response))))
+  (let [row (db/get-with-sql cfg [sql:get-snapshot file-id snapshot-id (ct/now)]
+                             {::db/remove-deleted false
+                              ::db/throw-if-not-exists false})]
+    (decode-snapshot-with-data cfg row)))
+
+(def ^:private sql:lock-snapshot
+  "SELECT id FROM file_change
+     WHERE file_id = ? AND id = ? AND kind = 1")
+
+(def ^:private sql:lock-snapshot-payload
+  "SELECT type, deleted_at FROM file_data
+    WHERE file_id = ? AND id = ?")
+
+(defn- reject-snapshot-without-data
+  [file-id snapshot]
+  (ex/raise :type :internal
+            :code :snapshot-without-data
+            :hint "snapshot has no readable data"
+            :label (:label snapshot)
+            :file-id file-id))
+
+(defn- get-locked-snapshot
+  "Read a snapshot under the file lock. Pinning holds write locks and cannot
+  extend a deadline once the snapshot is eligible for GC."
+  [cfg file-id snapshot-id mode]
+  (let [pin? (identical? mode :pin)
+        lock (if pin? " FOR NO KEY UPDATE" " FOR SHARE")]
+    ;; Independent snapshot deletion writes history before its payload.
+    ;; Read visibility and data in a fresh statement after both row locks.
+    (when-not (db/exec-one! cfg [(str sql:lock-snapshot lock) file-id snapshot-id])
+      (reject-snapshot-not-found file-id snapshot-id))
+    (let [payload (db/exec-one! cfg [(str sql:lock-snapshot-payload lock) file-id snapshot-id])
+          now     (ct/now)
+          row     (db/exec-one! cfg [sql:get-snapshot file-id snapshot-id now])
+          expiry  (:deleted-at payload)]
+      (when (or (nil? row)
+                (and pin?
+                     (or (some-> (:deleted-at row) (ct/is-before-or-equal? now))
+                         (some-> expiry (ct/is-before-or-equal? now)))))
+        (reject-snapshot-not-found file-id snapshot-id))
+      ;; A system snapshot can carry its own future expiry. If no payload
+      ;; row was locked, only read the legacy data in locked file_change.
+      (when (and payload
+                 (or (not= "snapshot" (:type payload))
+                     (and expiry
+                          (or (not= "system" (:created-by row))
+                              (ct/is-before? expiry now)))))
+        (reject-snapshot-without-data file-id row))
+      (let [snapshot (decode-snapshot-with-data cfg (if payload row (assoc row :backend "legacy-db")))]
+        (when-not (map? (:data snapshot))
+          (reject-snapshot-without-data file-id snapshot))
+        snapshot))))
 
 (def ^:private sql:get-visible-snapshots
   (str "WITH "
@@ -180,10 +235,8 @@
        SELECT * FROM snapshots3;"))
 
 (defn get-visible-snapshots
-  "Return a list of snapshots fecheable from the API, it has a limited
-  set of fields and applies big but safe limits over all available
-  snapshots. It return a ordered vector by the snapshot date of
-  creation."
+  "Return a limited vector of visible snapshots without payloads.
+  Preserve stored labels, including nil."
   [cfg file-id]
   (let [now (ct/now)]
     (->> (db/exec! cfg [sql:get-visible-snapshots file-id now])
@@ -240,9 +293,8 @@
 (def ^:private check-create-params
   (sm/check-fn schema:create-params))
 
-(defn create!
-  "Create a file snapshot; expects a non-encoded file"
-  [cfg file & {:as params}]
+(defn- create-snapshot
+  [cfg file params]
   (let [{:keys [label created-by deleted-at profile-id session-id]}
         (check-create-params params)
 
@@ -283,7 +335,10 @@
           (assoc :deleted-at deleted-at)
 
           :always
-          (check-snapshot))]
+          (check-snapshot))
+
+        data
+        (fdata/encode-file-data cfg (:id file) (:data file))]
 
     (db/insert! cfg :file-change
                 (-> snapshot
@@ -301,11 +356,17 @@
                     :file-id (:id file)
                     :type "snapshot"
                     :storage-object-id nil
-                    :data (blob/encode (:data file))
+                    :data data
                     :created-at created-at
                     :deleted-at deleted-at})
 
     snapshot))
+
+(defn create!
+  "Create a snapshot from a decoded file. Join the caller's transaction
+  when present so the checks, metadata and payload commit together."
+  [cfg file & {:as params}]
+  (db/tx-run! cfg create-snapshot file params))
 
 (def ^:private schema:update-params
   [:map {:title "SnapshotUpdateParams"}
@@ -318,47 +379,47 @@
   (sm/check-fn schema:update-params))
 
 (defn update!
+  "Pin or rename a readable snapshot in the caller's transaction."
   [cfg params]
 
-  (let [{:keys [id file-id label modified-at]}
-        (check-update-params params)
+  (let [{:keys [id file-id label modified-at]} (check-update-params params)]
+    ;; Pinning never updates the file row. A shared lock still excludes a
+    ;; restore, save or file deletion, but not a pin on another snapshot.
+    (bfc/get-file cfg file-id
+                  :load-data? false
+                  :load-migrations? false
+                  :lock-for-share? true)
+    (get-locked-snapshot cfg file-id id :pin)
 
-        modified-at
-        (or modified-at (ct/now))]
-
-    (db/update! cfg :file-data
-                {:deleted-at nil
-                 :modified-at modified-at}
-                {:file-id file-id
-                 :id id
-                 :type "snapshot"}
-                {::db/return-keys false})
-
-    (-> (db/update! cfg :file-change
-                    {:label label
-                     :created-by "user"
-                     ;; the partition runbook uses updated_at as the
-                     ;; watermark of its delta passes: a rename has to move
-                     ;; it, unlike file_data.modified_at above
-                     :updated-at (ct/now)
-                     :deleted-at nil}
-                    {:file-id file-id
-                     :id id}
-                    {::db/return-keys false})
-        (db/get-update-count)
-        (pos?))))
+    (let [now   (ct/now)
+          where {:file-id file-id :id id}
+          res   (db/update! cfg :file-change
+                            {:label label
+                             :created-by "user"
+                             ;; The partition runbook uses this watermark.
+                             :updated-at now
+                             :deleted-at nil}
+                            (assoc where :kind fchanges/snapshot-kind)
+                            {::db/return-keys false})]
+      (db/update! cfg :file-data
+                  {:deleted-at nil
+                   :modified-at (or modified-at now)}
+                  (assoc where :type "snapshot")
+                  {::db/return-keys false})
+      (pos? (db/get-update-count res)))))
 
 (defn restore!
+  "Restore a snapshot inside the caller's transaction. Reject damaged snapshots
+  before publishing their data or references."
   [{:keys [::db/conn] :as cfg} file-id snapshot-id]
-  (let [lock-sql (str sql:get-minimal-file " FOR UPDATE OF f SKIP LOCKED")
-        row      (db/exec-one! conn [lock-sql file-id])]
-
-    (when-not row
+  (let [lock-sql (str bfc/sql:get-minimal-file " FOR UPDATE OF f SKIP LOCKED")]
+    (when-not (db/exec-one! conn [lock-sql file-id])
       (ex/raise :type :conflict
                 :code :file-locked
                 :hint "the file is currently locked by another operation, retry later"))
 
-    (let [file (d/update-when row :metadata fdata/decode-metadata)
+    (let [file (-> (db/exec-one! conn [sql:get-minimal-file file-id])
+                   (d/update-when :metadata fdata/decode-metadata))
           vern (rand-int Integer/MAX_VALUE)
 
           ;; We reuse the main connection here for storage operations
@@ -368,21 +429,9 @@
           (sto/resolve cfg ::db/reuse-conn true)
 
           snapshot
-          (get-snapshot cfg file-id snapshot-id)]
+          (get-locked-snapshot cfg file-id snapshot-id :restore)]
 
-      (when-not snapshot
-        (ex/raise :type :not-found
-                  :code :snapshot-not-found
-                  :hint "unable to find snapshot with the provided id"
-                  :snapshot-id snapshot-id
-                  :file-id file-id))
-
-      (when-not (:data snapshot)
-        (ex/raise :type :internal
-                  :code :snapshot-without-data
-                  :hint "snapshot has no data"
-                  :label (:label snapshot)
-                  :file-id file-id))
+      (fdata/validate-restore-fragments cfg file-id (:data snapshot))
 
       (let [;; If the snapshot has applied migrations stored, we reuse
             ;; them, if not, we take a safest set of migrations as
@@ -476,7 +525,7 @@
   (db/update! cfg :file-change
               {:deleted-at deleted-at
                :updated-at (ct/now)}
-              {:id id :file-id file-id}
+              {:id id :file-id file-id :kind fchanges/snapshot-kind}
               {::db/return-keys false})
   true)
 
@@ -490,7 +539,7 @@
   (-> (db/update! conn :file-change
                   {:locked-by profile-id
                    :updated-at (ct/now)}
-                  {:id id :file-id file-id}
+                  {:id id :file-id file-id :kind fchanges/snapshot-kind}
                   {::db/return-keys false})
       (db/get-update-count)
       (pos?)))
@@ -502,7 +551,7 @@
   (-> (db/update! conn :file-change
                   {:locked-by nil
                    :updated-at (ct/now)}
-                  {:id id :file-id file-id}
+                  {:id id :file-id file-id :kind fchanges/snapshot-kind}
                   {::db/return-keys false})
       (db/get-update-count)
       (pos?)))

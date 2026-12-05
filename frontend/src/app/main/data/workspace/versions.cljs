@@ -141,29 +141,32 @@
           (update :workspace-global dissoc :read-only? :preview-id)))))
 
 (defn- initialize-version
-  []
+  [file-id]
   (ptk/reify ::initialize-version
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [page-id (:current-page-id state)
-            file-id (:current-file-id state)
-            team-id (:current-team-id state)]
+      (when (= file-id (:current-file-id state))
+        (let [page-id   (:current-page-id state)
+              team-id   (:current-team-id state)
+              stopper-s (rx/filter (ptk/type? ::dw/finalize-workspace) stream)]
 
-        (rx/merge
-         (->> stream
-              (rx/filter (ptk/type? ::dw/bundle-fetched))
-              (rx/take 1)
-              ;; Keep historical content read-only until the restored file
-              ;; has loaded, including when saving or loading fails.
-              (rx/mapcat #(rx/of (clear-preview-state)
-                                 (dwpg/initialize-page file-id page-id))))
+          (rx/merge
+           (->> stream
+                (rx/filter #(and (ptk/type? ::dw/bundle-fetched %)
+                                 (= file-id (:file-id @%))))
+                (rx/take 1)
+                (rx/take-until stopper-s)
+                ;; Keep historical content read-only until the restored file loads.
+                (rx/mapcat #(rx/of (clear-preview-state)
+                                   (dwpg/initialize-page file-id page-id))))
 
-         (rx/of (ntf/hide :tag :restore-dialog)
-                (dw/initialize-file team-id file-id)))))
+           (rx/of (ntf/hide :tag :restore-dialog)
+                  (dw/initialize-file team-id file-id))))))
 
     ptk/EffectEvent
-    (effect [_ _ _]
-      (th/clear-queue!))))
+    (effect [_ state _]
+      (when (= file-id (:current-file-id state))
+        (th/clear-queue!)))))
 
 (defn delete-version
   [id]
@@ -236,18 +239,17 @@
 
   No-op when there is no preview to exit (no backup stored), so it is
   safe to call from the restore dialog dismiss action even when the
-  restore was triggered directly without entering preview first."
-  []
-  (ptk/reify ::exit-preview
-    ptk/WatchEvent
-    (watch [_ state _]
-      ;; Ensure we are actually in preview mode. Otherwise there
-      ;; is no backup to restore and wasm crashes
-      (when (dm/get-in state [:workspace-versions :backup])
-        (let [file-id (:current-file-id state)
-              page-id (:current-page-id state)]
-          (rx/of (exit-preview-cleanup)
-                 (dwpg/initialize-page file-id page-id)))))))
+  restore was triggered directly without entering preview first. When
+  given a file ID, leave other files' previews alone."
+  ([] (exit-preview nil))
+  ([file-id]
+   (ptk/reify ::exit-preview
+     ptk/WatchEvent
+     (watch [_ {:keys [current-file-id current-page-id] :as state} _]
+       (when (and (or (nil? file-id) (= file-id current-file-id))
+                  (dm/get-in state [:workspace-versions :backup]))
+         (rx/of (exit-preview-cleanup)
+                (dwpg/initialize-page current-file-id current-page-id)))))))
 
 (defn- restore-version
   [id]
@@ -262,9 +264,9 @@
 
          (->> (dwp/wait-persisted-or-error)
               (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
-              (rx/map #(initialize-version))
+              (rx/map #(initialize-version file-id))
               (rx/catch (fn [cause]
-                          (rx/concat (rx/of (exit-preview))
+                          (rx/concat (rx/of (exit-preview file-id))
                                      (rx/throw cause))))))))))
 
 (defn enter-restore
@@ -442,7 +444,7 @@
 
             (->> (dwp/wait-persisted-or-error)
                  (rx/mapcat #(rp/cmd! :restore-file-snapshot {:file-id file-id :id id}))
-                 (rx/map #(initialize-version)))
+                 (rx/map #(initialize-version file-id)))
 
             (->> (rx/of 1)
                  (rx/tap resolve)
@@ -451,7 +453,7 @@
            ;; Restore the live file before rejecting the plugin promise.
            (rx/catch (fn [error]
                        (rx/concat
-                        (rx/of (exit-preview))
+                        (rx/of (exit-preview file-id))
                         (->> (rx/of error)
                              (rx/observe-on :async)
                              (rx/tap reject)

@@ -53,8 +53,9 @@
   (let [id       #uuid "00000000-0000-0000-0000-000000000001"
         fragment #uuid "00000000-0000-0000-0000-000000000002"
         instant  (java.time.Instant/parse "2026-01-02T03:04:05Z")
+        metadata {:file-id id :kind :page :page-id id :created-at instant}
         change   {:type :mod-obj :page-id id
-                  :objects {id {:fragment (pmap/create fragment {})}}}
+                  :objects {id {:fragment (pmap/create fragment metadata)}}}
         encode   (cnegot/resolve-encoder :json)]
     (doseq [type [:file-change :library-change]]
       (let [message {:type type :file-id id :revn 3
@@ -65,5 +66,6 @@
         (t/is (= (str instant) (get result "modifiedAt")))
         (t/is (= "mod-obj" (get-in result ["changes" 0 "type"])))
         (t/is (= (str id) (get-in result ["changes" 0 "pageId"])))
-        (t/is (= [(str fragment) {}]
+        (t/is (= [(str fragment) {"fileId" (str id) "kind" "page"
+                                  "pageId" (str id) "createdAt" (str instant)}]
                  (get-in result ["changes" 0 "objects" (str id) "fragment"])))))))

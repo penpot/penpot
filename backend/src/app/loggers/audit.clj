@@ -602,7 +602,7 @@
 
         ;; Resolve the team locally when the event carries a project or file
         ;; id, so the consumers do not need to join production tables.
-        ;; Reads are excluded: their events carry no consumer state.
+        ;; Reads are excluded: get-file already carries the ID its consumer needs.
         props        (enrich-team-id cfg event-name props)
 
         context      (-> (::context resultm)

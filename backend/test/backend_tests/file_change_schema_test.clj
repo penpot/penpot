@@ -8,7 +8,9 @@
   (:require
    [app.db :as db]
    [backend-tests.helpers :as th]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import
+   java.sql.SQLException))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -66,7 +68,7 @@
                                       ORDER BY indexname"])
                 (mapv :name)))))
 
-(t/deftest file-change-keeps-the-data-column-and-a-kind-column
+(t/deftest file-change-keeps-the-legacy-payload-column
   ;; The `data` column is kept: the `legacy-db` backend reads old payloads
   ;; from it (migration 0157 moved the existing blobs). The dead
   ;; `data_ref_id`/`data_backend` columns stay gone: no code read them since
@@ -83,33 +85,69 @@
                                      FROM pg_attribute
                                     WHERE attrelid = 'file_change'::regclass
                                       AND attname = 'data'"])
-                (mapv :type))))
-  ;; Nullable on purpose: a rollback to the previous version inserts
-  ;; without `kind` and has to keep writing (migration 0158).
-  (t/is (false? (query "SELECT attnotnull AS notnull
-                          FROM pg_attribute
-                         WHERE attrelid = 'file_change'::regclass
-                           AND attname = 'kind'"))))
+                (mapv :type)))))
 
-(t/deftest inserting-a-row-without-a-kind-succeeds
-  ;; The column is nullable on purpose: the previous version inserts without
-  ;; it, and a rollback to that version has to keep writing. The backfill of
-  ;; a later NOT NULL migration turns these NULLs into 1/2.
+(t/deftest kind-is-a-required-smallint-without-a-default-on-the-parent-and-partitions
+  (let [tables (cons "file_change" (partition-names))
+        rows   (db/exec! th/*pool* ["SELECT c.relname AS table_name,
+                                          format_type(a.atttypid, a.atttypmod) AS type,
+                                          a.attnotnull AS required,
+                                          a.atthasdef AS has_default
+                                     FROM pg_partition_tree('file_change') t
+                                     JOIN pg_class c ON c.oid = t.relid
+                                     JOIN pg_attribute a ON a.attrelid = c.oid
+                                    WHERE a.attname = 'kind'
+                                    ORDER BY c.relname"])]
+    (t/is (= (mapv (fn [table] {:table-name table
+                                :type "smallint"
+                                :required true
+                                :has-default false})
+                   tables)
+             rows)))
+  (t/is (= "The kind of the row: 1 is a snapshot and 2 is a revision. The label is not used to distinguish them."
+           (query "SELECT col_description(attrelid, attnum) AS comment
+                     FROM pg_attribute
+                    WHERE attrelid = 'file_change'::regclass
+                      AND attname = 'kind'"))))
+
+(t/deftest user-snapshot-index-uses-kind-on-the-parent-and-all-attached-partitions
+  (let [tables (cons "file_change" (partition-names))
+        rows   (db/exec! th/*pool* ["SELECT c.relname AS table_name,
+                                          i.indisvalid AS valid,
+                                          i.indnatts AS columns,
+                                          pg_get_indexdef(i.indexrelid, 1, false) AS key,
+                                          pg_get_expr(i.indpred, i.indrelid) AS predicate
+                                     FROM pg_partition_tree(to_regclass('file_change__user_snapshots__idx')) t
+                                     JOIN pg_index i ON i.indexrelid = t.relid
+                                     JOIN pg_class c ON c.oid = i.indrelid
+                                    ORDER BY c.relname"])]
+    (t/is (= (mapv (fn [table] {:table-name table
+                                :valid true
+                                :columns 1
+                                :key "file_id"
+                                :predicate "((kind = 1) AND (created_by = 'user'::text) AND (deleted_at IS NULL))"})
+                   tables)
+             rows))))
+
+(defn- insert-sql-state
+  [sql]
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})]
-    (db/exec! th/*pool* ["INSERT INTO file_change (file_id, id)
-                             VALUES (?, gen_random_uuid())"
-                         (:id file)])
-    (t/is (nil? (query "SELECT kind AS k
-                          FROM file_change
-                         WHERE file_id = ?" (:id file))))))
+    (try
+      (db/exec! th/*pool* [sql (:id file)])
+      nil
+      (catch SQLException cause
+        (.getSQLState cause)))))
+
+(t/deftest inserting-a-row-without-a-kind-fails
+  (t/is (= "23502" (insert-sql-state "INSERT INTO file_change (file_id)
+                                          VALUES (?)"))))
+
+(t/deftest inserting-a-row-with-a-null-kind-fails
+  (t/is (= "23502" (insert-sql-state "INSERT INTO file_change (file_id, kind)
+                                          VALUES (?, NULL)"))))
 
 (t/deftest inserting-a-row-with-an-unknown-kind-fails
-  (let [profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)})]
-    (t/is (thrown? java.sql.SQLException
-                   (db/exec! th/*pool* ["INSERT INTO file_change (file_id, id, kind)
-                                           VALUES (?, gen_random_uuid(), 3)"
-                                        (:id file)])))))
+  (t/is (= "23514" (insert-sql-state "INSERT INTO file_change (file_id, kind)
+                                          VALUES (?, 3)"))))

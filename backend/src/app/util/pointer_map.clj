@@ -22,13 +22,10 @@
   be regenerated, and is resposability of the hashmap user to properly
   garbage collect the unused/unreferenced objects.
 
-  The pointers created by `app.features.fdata/enable-pointer-map` carry
-  the `:file-id` of the file they belong to in their metadata: fragment
-  rows are keyed by `(file_id, id)`, so a pointer without it cannot be
-  resolved, and the loader takes both from the pointer instead of
-  relying on a per-file binding. Change pointer metadata with
-  `vary-meta`, which merges over the current map and keeps the file id;
-  `with-meta` replaces the whole metadata and drops it.
+  Persisted pointers carry the owner and fragment identity defined by
+  `schema:metadata`. The loader takes both parts of the fragment key
+  `(file_id, id)` from the pointer. `with-meta` replaces the metadata;
+  use `vary-meta` to preserve the required keys.
 
   For properly work it requires some dynamic vars binded to
   appropriate values:
@@ -40,8 +37,8 @@
 
   - *tracked*: when you instantiate an object or modify it, it is updated
     on the atom (holding a hashmap) binded to this var; if no binding is
-    available, no tracking is performed. Tracking is needed for finally
-    persist to external storage all modified objects.
+    available, no tracking is performed. The tracker can contain pointers
+    discarded by later edits; it does not determine what gets persisted.
 
   - *metadata*: extra metadata attached to every pointer created while
     it is binded; it is how the current file id reaches `wrap`."
@@ -49,6 +46,7 @@
   (:require
    [app.common.exceptions :as ex]
    [app.common.fressian :as fres]
+   [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.transit :as t]
    [app.common.uuid :as uuid]
@@ -69,8 +67,36 @@
 (def ^:dynamic *load-fn* nil)
 (def ^:dynamic *tracked* nil)
 (def ^:dynamic *metadata* {})
-;; 2.20 only: pre-2.20 pointers can lack their owning file id.
-(def ^:dynamic *legacy-file-id* nil)
+(def ^:dynamic *write-guard* nil)
+
+(def schema:metadata
+  [:multi {:dispatch :kind}
+   [:page [:map
+           [:kind [:= :page]]
+           [:file-id ::sm/uuid]
+           [:page-id ::sm/uuid]
+           [:created-at ::ct/inst]]]
+   [:components [:and
+                 [:map
+                  [:kind [:= :components]]
+                  [:file-id ::sm/uuid]
+                  [:created-at ::ct/inst]]
+                 [:fn #(not (contains? % :page-id))]]]])
+
+(def ^:private valid-metadata? (sm/validator schema:metadata))
+
+(defn validate-metadata
+  [id metadata]
+  (when-not (:file-id metadata)
+    (ex/raise :type :internal
+              :code :pointer-without-file-id
+              :hint "pointer metadata has no :file-id"
+              :id id))
+  (when-not (valid-metadata? metadata)
+    (ex/raise :type :internal
+              :code :invalid-pointer-metadata
+              :hint "pointer metadata does not match the fragment schema"
+              :id id)))
 
 (declare create)
 
@@ -85,6 +111,7 @@
   (load! [_])
   (modified? [_])
   (loaded? [_])
+  (get-write-content [_] "Return raw fragment content, without the reader's empty-map fallback.")
   (clone [_]))
 
 (deftype PointerMap [id mdata
@@ -105,11 +132,7 @@
     (when-not *load-fn*
       (throw (UnsupportedOperationException. "load is not supported when *load-fn* is not bind")))
 
-    (when-not (:file-id mdata)
-      (ex/raise :type :internal
-                :code :pointer-without-file-id
-                :hint "pointer metadata has no :file-id"
-                :id id))
+    (validate-metadata id mdata)
 
     (when-let [data (*load-fn* (:file-id mdata) id)]
       (set! odata data))
@@ -121,6 +144,10 @@
   (modified? [_] modified?)
   (loaded? [_] loaded?)
   (get-id [_] id)
+
+  (get-write-content [this]
+    (when-not loaded? (load! this))
+    odata)
 
   (clone [this]
     (when-not loaded? (load! this))
@@ -153,9 +180,8 @@
     (or mdata {}))
 
   (withMeta [_ mdata']
-    ;; The metadata replaces the previous one, so `with-meta` drops the
-    ;; `:file-id` and the pointer becomes unresolvable; use `vary-meta` to
-    ;; change pointer metadata (it merges over the current map).
+    ;; Replacing the metadata can remove required keys. Loading and
+    ;; publication validate them; `vary-meta` preserves existing keys.
     (let [changed? (not= mdata mdata')
           ;; A fragment row never changes after it is written, so a
           ;; metadata change is a new pointer (fresh id + tracked), like
@@ -253,16 +279,28 @@
      (some-> *tracked* (swap! assoc id pmap))
      pmap))
   ([id mdata]
-   (let [mdata (if (and *legacy-file-id* (not (:file-id mdata)))
-                 (assoc mdata :file-id *legacy-file-id*)
-                 mdata)
-         pmap (PointerMap. id mdata {} false false)]
+   (validate-metadata id mdata)
+   (let [pmap (PointerMap. id mdata {} false false)]
      (some-> *tracked* (swap! assoc id pmap))
      pmap)))
 
 (defn pointer-map?
   [o]
   (instance? PointerMap o))
+
+(defn with-write-metadata
+  "Complete an unpublished pointer's metadata without changing its ID.
+  Only a modified pointer with content in memory can use this path;
+  `with-meta` retains its separate semantics for arbitrary metadata changes."
+  [pointer metadata]
+  (when-not (and (modified? pointer) (loaded? pointer))
+    (throw (IllegalArgumentException. "expected a modified and loaded pointer")))
+  (if (= metadata (meta pointer))
+    pointer
+    (let [id      (get-id pointer)
+          pointer (PointerMap. id metadata (get-write-content pointer) true true)]
+      (some-> *tracked* (swap! assoc id pointer))
+      pointer)))
 
 (defn wrap
   [data]
@@ -282,10 +320,18 @@
       (some-> *tracked* (swap! assoc id pmap))
       pmap)))
 
+(defn reject-write
+  [pointer]
+  (ex/raise :type :internal
+            :code :invalid-fragment-position
+            :hint "pointer is outside a file fragment position"
+            :fragment-id (get-id pointer)))
+
 (fres/add-handlers!
  {:name "penpot/pointer-map/v1"
   :class PointerMap
   :wfn (fn [n w o]
+         (when *write-guard* (*write-guard* o))
          (fres/write-tag! w n 3)
          (let [id (get-id o)]
            (fres/write-int! w (uuid/get-word-high id))
@@ -310,5 +356,5 @@
  {:id "penpot/pointer"
   :class PointerMap
   :wfn (fn [val]
+         (when *write-guard* (*write-guard* val))
          [(get-id val) (meta val)])})
-

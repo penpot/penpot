@@ -10,6 +10,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-changes :as fchanges]
    [app.http :as http]
    [app.jobs :as jobs]
    [app.rpc :as-alias rpc]
@@ -517,8 +518,16 @@
                                       :project-id (:id project)
                                       :is-shared false})]
 
-      (check-snapshot-ok profile file "version1")
-      (check-snapshot-ok profile file "version2")
+      (th/db-insert! :file-change {:file-id (:id file) :label "Revision"
+                                   :kind fchanges/revision-kind :created-by "user"})
+      (th/db-insert! :file-change {:file-id (:id file) :label "System version"
+                                   :kind fchanges/snapshot-kind})
+      (th/db-insert! :file-change {:file-id (:id file) :label "Deleted version"
+                                   :kind fchanges/snapshot-kind :created-by "user"
+                                   :deleted-at (ct/now)})
+      (let [snapshot (:result (check-snapshot-ok profile file "version1"))]
+        (check-snapshot-ok profile file "version2")
+        (th/db-update! :file-change {:label nil} (select-keys snapshot [:file-id :id])))
       (check-snapshot-ko profile file "version3" "snapshots-per-file"))))
 
 (t/deftest snapshots-per-team-quote
@@ -538,9 +547,12 @@
                                       :is-shared false})]
 
       ;; the quota adds up the versions of every file of the team
-      (check-snapshot-ok profile file-1 "version1")
-      (check-snapshot-ok profile file-2 "version2")
-      (check-snapshot-ok profile file-1 "version3")
+      (th/db-insert! :file-change {:file-id (:id file-2) :label "Revision"
+                                   :kind fchanges/revision-kind :created-by "user"})
+      (let [snapshot (:result (check-snapshot-ok profile file-1 "version1"))]
+        (check-snapshot-ok profile file-2 "version2")
+        (check-snapshot-ok profile file-1 "version3")
+        (th/db-update! :file-change {:label nil} (select-keys snapshot [:file-id :id])))
       (check-snapshot-ko profile file-2 "version4" "snapshots-per-team"))))
 
 (t/deftest snapshots-quote-freed-on-delete
@@ -644,4 +656,3 @@
           (t/is (nil? (check! cfg ::quotes/export-jobs-per-profile (:id future))))
           (insert! (:id future) "export-assets" "new")
           (t/is (some? (error cfg ::quotes/export-jobs-per-profile (:id future)))))))))
-

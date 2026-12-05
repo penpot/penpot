@@ -17,6 +17,7 @@
    [app.features.file-snapshots :as fsnap]
    [app.rpc :as-alias rpc]
    [app.srepl.pointer-map-maintenance :as maintenance]
+   [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -111,21 +112,19 @@
       (t/is (contains? (:features file) "fdata/pointer-map"))
       (t/is (seq (fdata/get-used-pointer-ids (:data file)))))))
 
-(t/deftest materializes-legacy-pointers-without-file-id
-  (let [id (create-pointer-file)]
-    (db/tx-run! th/*system*
-                (fn [cfg]
-                  (let [file   (bfc/get-file cfg id :migrate? false)
-                        legacy (fn [value]
-                                 (if (pmap/pointer-map? value)
-                                   (pmap/create (pmap/get-id value) {})
-                                   value))
-                        data   (fdata/process-pointers (:data file) legacy)]
-                    (bfc/update-file! cfg (-> file
-                                              (assoc :data data)
-                                              (update :features disj "fdata/objects-map"))))))
-    (t/is (= :materialized (materialize-file id)))
-    (t/is (empty? (fdata/get-used-pointer-ids (:data (get-file id)))))))
+(t/deftest retirement-does-not-infer-missing-pointer-metadata
+  (let [id       (create-pointer-file)
+        data     (fdata/process-pointers (:data (get-file id))
+                                         #(pmap/->PointerMap (pmap/get-id %) {} {} false false))
+        encoded  (blob/encode data)
+        where    {:file-id id :id id :type "main"}]
+    ;; Simulate a stored legacy payload without going through the current writer.
+    (th/db-update! :file-data {:data encoded} where)
+    (let [failure (try (materialize-file id) (catch clojure.lang.ExceptionInfo cause cause))]
+      (t/is (th/ex-of-code? failure :pointer-without-file-id)))
+    (t/is (= (seq encoded) (seq (:data (th/db-get :file-data where)))))
+    (t/is (contains? (:features (bfc/get-file th/*system* id :migrate? false :decode? false))
+                     "fdata/pointer-map"))))
 
 (t/deftest skips-deleted-file-without-restoring-it
   (let [id      (create-pointer-file)
@@ -501,22 +500,23 @@
 (t/deftest materializes-deleted-snapshot-without-changing-deletion-date
   (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)
         deleted (ct/in-past {:days 1})]
-    (th/db-update! :file-change {:deleted-at deleted} {:file-id file-id :id snapshot-id})
+    (th/db-update! :file-change {:deleted-at deleted :label nil} {:file-id file-id :id snapshot-id})
     (th/db-update! :file-data {:deleted-at deleted} {:file-id file-id :id snapshot-id})
     (let [before (get-snapshot-data file-id snapshot-id)
           date   (:deleted-at (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
                                       {::db/remove-deleted false ::db/check-deleted false}))]
       (maintenance/retire-pointer-maps th/*system*)
-      (let [row (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
-                        {::db/remove-deleted false ::db/check-deleted false})]
+      (let [row  (db/get th/*pool* :file-data {:file-id file-id :id snapshot-id}
+                         {::db/remove-deleted false ::db/check-deleted false})
+            snap (db/tx-run! th/*system*
+                             #(fsnap/reduce-snapshots % file-id
+                                                      (filter (fn [snap] (= snapshot-id (:id snap))))
+                                                      (completing (fn [_ snap] snap))
+                                                      nil))]
         (t/is (= date (:deleted-at row)))
         (t/is (= (:data before) (:data (get-snapshot-data file-id snapshot-id))))
-        (t/is (empty? (fdata/get-used-pointer-ids
-                       (:data (db/tx-run! th/*system*
-                                          #(fsnap/reduce-snapshots % file-id
-                                                                   (filter (fn [snap] (= snapshot-id (:id snap))))
-                                                                   (completing (fn [_ snap] snap))
-                                                                   nil))))))))))
+        (t/is (= snapshot-id (:id snap)))
+        (t/is (empty? (fdata/get-used-pointer-ids (:data snap))))))))
 
 (t/deftest snapshot-promotion-waits-for-maintenance-write
   (let [{:keys [file-id snapshot-id]} (create-pointer-snapshot)

@@ -7,16 +7,14 @@
 (ns backend-tests.file-change-retention-test
   "Retention of `file_change` rows through the file lifecycle.
 
-  A file has two kinds of row. Durable history: the snapshots, which a restore
-  brings back. And ephemeral revisions: the xlog of an edit, born already
+  A file has two kinds of row. Durable history: snapshots. And transient
+  revisions: the xlog of an edit, born already
   scheduled for deletion one hour later, which nobody needs once the sessions
   that were going to read them are gone. The `kind` column tells them apart.
 
   The invariant under test is that a deletion date is assigned once and never
   moved: restoring a file must not unmark a revision, and deleting a file must
-  not push a revision's date out to the trash lifetime. When either happens the
-  revision becomes invisible to `objects-gc`, which only looks at rows that
-  carry a date, and it stays in the table for ever."
+  not push a revision's date out to the trash lifetime."
   (:require
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
@@ -48,11 +46,8 @@
                                  :project-id (:default-project-id profile)})]))
 
 (defn- insert-change
-  "Inserts a `file_change` row directly, so the test builds the exact shape it
-  needs. The row class is decided by what the caller passes: a revision carries
-  only `changes`, a snapshot carries `label`, and a legacy payload row carries
-  `data` without a label. Returns the new row id."
-  [file-id {:keys [label data changes created-at deleted-at created-by]}]
+  "Inserts a `file_change` row of the specified kind and returns its id."
+  [file-id {:keys [kind label data changes created-at deleted-at created-by]}]
   (let [created-at (or created-at (ct/now))
         id         (uuid/next)]
     (th/db-insert! :file-change
@@ -65,7 +60,7 @@
                     :version    0
                     :created-by (or created-by "system")
                     :label      label
-                    :kind       (if label fchanges/snapshot-kind fchanges/revision-kind)
+                    :kind       kind
                     :data       data
                     :changes    changes}
                    {::db/return-keys false})
@@ -75,7 +70,8 @@
   "A revision exactly as the `update-file` flow writes it: no label, no data and
   `changes` filled, already scheduled for deletion one hour after creation."
   [file-id created-at]
-  (insert-change file-id {:created-at created-at
+  (insert-change file-id {:kind       fchanges/revision-kind
+                          :created-at created-at
                           :changes    (blob/encode {:foo "bar"})
                           :deleted-at (ct/plus created-at revision-lifetime)}))
 
@@ -103,12 +99,14 @@
           revision-id (insert-revision file-id old-at)
           revision-at (:deleted-at (find-change revision-id))
 
-          snapshot-id (insert-change file-id {:created-at old-at
+          snapshot-id (insert-change file-id {:kind       fchanges/snapshot-kind
+                                              :created-at old-at
                                               :created-by "user"
                                               :label      "a snapshot"
                                               :deleted-at trash-at})
 
-          legacy-id   (insert-change file-id {:created-at old-at
+          legacy-id   (insert-change file-id {:kind       fchanges/revision-kind
+                                              :created-at old-at
                                               :data       (blob/encode {:legacy true})
                                               :deleted-at trash-at})]
 
@@ -117,8 +115,8 @@
       (t/testing "the revision keeps the schedule it was born with"
         (t/is (= revision-at (:deleted-at (find-change revision-id)))))
 
-      (t/testing "the snapshot comes back"
-        (t/is (nil? (:deleted-at (find-change snapshot-id)))))
+      (t/testing "restore does not revive a marked snapshot"
+        (t/is (= trash-at (:deleted-at (find-change snapshot-id)))))
 
       (t/testing "the legacy payload row keeps its date"
         (t/is (= trash-at (:deleted-at (find-change legacy-id))))))))
@@ -134,11 +132,13 @@
           revision-id (insert-revision file-id old-at)
           revision-at (:deleted-at (find-change revision-id))
 
-          snapshot-id (insert-change file-id {:created-at old-at
+          snapshot-id (insert-change file-id {:kind       fchanges/snapshot-kind
+                                              :created-at old-at
                                               :created-by "user"
                                               :label      "a snapshot"})
 
-          system-id   (insert-change file-id {:created-at old-at
+          system-id   (insert-change file-id {:kind       fchanges/snapshot-kind
+                                              :created-at old-at
                                               :label      "internal/snapshot/1"
                                               :deleted-at system-at})]
 
@@ -149,25 +149,22 @@
       (t/testing "the revision keeps the schedule it was born with"
         (t/is (= revision-at (:deleted-at (find-change revision-id)))))
 
-      (t/testing "the snapshot takes the file's deletion date"
-        (t/is (= (:deleted-at (find-file file-id))
-                 (:deleted-at (find-change snapshot-id)))))
+      (t/testing "the snapshot does not take the file's deletion date"
+        (t/is (some? (:deleted-at (find-file file-id))))
+        (t/is (nil? (:deleted-at (find-change snapshot-id)))))
 
       (t/testing "the system snapshot keeps the date it already had"
         (t/is (= system-at (:deleted-at (find-change system-id))))))))
 
 (t/deftest updating-a-snapshot-cannot-reach-a-revision
-  ;; The snapshot paths clear the deletion mark of the row they touch, which is
-  ;; only legitimate for durable history. They reach a row through
-  ;; `sql:snapshots`, which filters `label IS NOT NULL`, and a revision never
-  ;; carries one. This test pins that: the row has to keep the date it was born
-  ;; with, and the RPC has to reject the id. If a future change loosens that
-  ;; read filter, this goes red instead of the revision losing its date in
-  ;; silence.
+  ;; An otherwise visible row cannot be pinned or renamed as a snapshot
+  ;; just because it has a label.
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (insert-revision file-id (ct/in-past {:hours 2}))
+          revision-id    (insert-revision file-id test-now)
+          where          {:file-id file-id :id revision-id}
+          _              (th/db-update! :file-change {:label "Revision"} where)
           revision-at    (:deleted-at (find-change revision-id))
 
           out (th/command! {::th/type :update-file-snapshot
@@ -178,10 +175,22 @@
 
       (t/testing "the RPC rejects the id"
         (t/is (th/ex-info? (:error out)))
-        (t/is (= :not-found (:type (ex-data (:error out))))))
+        (t/is (th/ex-of-code? (:error out) :snapshot-not-found)))
 
       (t/testing "and the revision keeps the date it was born with"
-        (t/is (= revision-at (:deleted-at (find-change revision-id))))))))
+        (t/is (= revision-at (:deleted-at (find-change revision-id))))
+        (t/is (= "Revision" (:label (find-change revision-id))))))))
+
+(t/deftest deleting-a-snapshot-does-not-mark-a-revision
+  (let [[_ file] (create-file 1)
+        file-id  (:id file)
+        revision (insert-revision file-id (ct/now))
+        before   (:deleted-at (find-change revision))]
+    (th/run-task! :delete-object {:object :snapshot
+                                  :file-id file-id
+                                  :id revision
+                                  :deleted-at (ct/in-future "3h")})
+    (t/is (= before (:deleted-at (find-change revision))))))
 
 (t/deftest a-deleted-then-restored-file-does-not-leak-its-revisions
   ;; The lifecycle that leaked 358,517 rows in production: a file is edited, it

@@ -26,8 +26,8 @@
    [app.common.time :as ct]
    [app.common.transit :as t]
    [app.common.types.file :as ctf]
-   [app.common.uuid :as uuid]
    [app.common.uri :as u]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.main :as main]
@@ -145,20 +145,10 @@
 ;; (defn compression-bench
 ;;   [data]
 ;;   (let [humanize (fn [v] (hum/filesize v :binary true :format " %.4f "))
-;;         v1 (time (humanize (alength (blob/encode data {:version 1}))))
-;;         v3 (time (humanize (alength (blob/encode data {:version 3}))))
 ;;         v4 (time (humanize (alength (blob/encode data {:version 4}))))
-;;         v5 (time (humanize (alength (blob/encode data {:version 5}))))
-;;         v6 (time (humanize (alength (blob/encode data {:version 6}))))
-;;         ]
+;;         v5 (time (humanize (alength (blob/encode data {:version 5}))))]
 ;;     (print-table
-;;      [{
-;;        :v1 v1
-;;        :v3 v3
-;;        :v4 v4
-;;        :v5 v5
-;;        :v6 v6
-;;        }])))
+;;      [{:v4 v4 :v5 v5}])))
 
 (defn calculate-frames
   [{:keys [data]}]

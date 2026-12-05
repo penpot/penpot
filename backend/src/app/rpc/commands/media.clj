@@ -79,26 +79,15 @@
     ;;                     ::quotes/profile-id profile-id
     ;;                     ::quotes/team-id    team-id
     ;;                     ::quotes/incr       (:size content)})
-    (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
-                   ;; We get the minimal file for proper checking if
-                   ;; file is not already deleted
-                   (let [_      (files/get-minimal-file conn file-id)
-                         mobj   (create-file-media-object cfg params)]
-
-                     (db/update! conn :file
-                                 {:modified-at (ct/now)
-                                  :has-media-trimmed false}
-                                 {:id file-id}
-                                 {::db/return-keys false})
-
-                     (with-meta mobj
-                       {::audit/replace-props
-                        {:name (:name params)
-                         :file-id file-id
-                         :team-id team-id
-                         :is-local (:is-local params)
-                         :size (:size content)
-                         :mtype (:mtype content)}}))))))
+    (files/get-minimal-file cfg file-id)
+    (with-meta (create-file-media-object cfg params)
+      {::audit/replace-props
+       {:name (:name params)
+        :file-id file-id
+        :team-id team-id
+        :is-local (:is-local params)
+        :size (:size content)
+        :mtype (:mtype content)}})))
 
 (defn- big-enough-for-thumbnail?
   "Checks if the provided image info is big enough for
@@ -121,19 +110,8 @@
        on conflict (id) do update set created_at=file_media_object.created_at
        returning *")
 
-;; NOTE: the following function executes without a transaction, this
-;; means that if something fails in the middle of this function, it
-;; will probably leave leaked/unreferenced objects in the database and
-;; probably in the storage layer. For handle possible object leakage,
-;; we create all media objects marked as touched, this ensures that if
-;; something fails, all leaked (already created storage objects) will
-;; be eventually marked as deleted by the touched-gc task.
-;;
-;; The touched-gc task, performs periodic analysis of all touched
-;; storage objects and check references of it. This is the reason why
-;; `reference` metadata exists: it indicates the name of the table
-;; witch holds the reference to storage object (it some kind of
-;; inverse, soft referential integrity).
+;; Uploads are committed independently of the file reference. Mark new
+;; objects as touched so storage GC can collect them if publication fails.
 
 (defn- process-main-image
   [info]
@@ -173,7 +151,7 @@
       (assoc ::image (process-main-image info)))))
 
 (defn- create-file-media-object
-  [{:keys [::sto/storage ::db/conn] :as cfg}
+  [{:keys [::sto/storage] :as cfg}
    {:keys [id file-id is-local name content from-url? from-chunks?]}]
 
   (let [tpoint (ct/tpoint)
@@ -209,14 +187,25 @@
              :origin origin
              :elapsed (ct/format-duration elapsed))
 
-      (db/exec-one! conn [sql:create-file-media-object
-                          id
-                          file-id is-local name
-                          (:id image)
-                          (:id thumb)
-                          (:width result)
-                          (:height result)
-                          (:mtype result)]))))
+      (db/tx-run! cfg
+                  (fn [{:keys [::db/conn]}]
+                    ;; The deletion cascade takes the same file lock.
+                    ;; Do not hold it while processing or uploading bytes.
+                    (files/get-minimal-file conn file-id ::db/for-update true)
+                    (let [mobj (db/exec-one! conn [sql:create-file-media-object
+                                                   id
+                                                   file-id is-local name
+                                                   (:id image)
+                                                   (:id thumb)
+                                                   (:width result)
+                                                   (:height result)
+                                                   (:mtype result)])]
+                      (db/update! conn :file
+                                  {:modified-at (ct/now)
+                                   :has-media-trimmed false}
+                                  {:id file-id}
+                                  {::db/return-keys false})
+                      mobj))))))
 
 ;; --- Create File Media Object (from URL)
 
@@ -237,18 +226,8 @@
    ::sm/params schema:create-file-media-object-from-url}
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
   (files/check-edition-permissions! pool profile-id file-id)
-  ;; We get the minimal file for proper checking if file is not
-  ;; already deleted
-  (let [_    (files/get-minimal-file cfg file-id)
-        mobj (create-file-media-object-from-url cfg (assoc params :profile-id profile-id))]
-
-    (db/update! pool :file
-                {:modified-at (ct/now)
-                 :has-media-trimmed false}
-                {:id file-id}
-                {::db/return-keys false})
-
-    mobj))
+  (files/get-minimal-file cfg file-id)
+  (create-file-media-object-from-url cfg (assoc params :profile-id profile-id)))
 
 (defn- create-file-media-object-from-url
   [cfg {:keys [url name] :as params}]
@@ -257,7 +236,7 @@
                     (assoc :from-url? true)
                     (assoc :content content)
                     (assoc :name (d/nilv name "unknown")))]
-    (db/run! cfg create-file-media-object params)))
+    (create-file-media-object cfg params)))
 
 
 ;; --- Clone File Media object (Upload and create from url)
@@ -565,7 +544,7 @@
   (files/check-edition-permissions! pool profile-id file-id)
 
   (db/tx-run! cfg
-              (fn [{:keys [::db/conn] :as cfg}]
+              (fn [cfg]
                 (let [content (assemble-chunks cfg profile-id session-id)
                       content (-> content
                                   (assoc :filename (str "upload:" name))
@@ -576,16 +555,9 @@
                                                                    :from-chunks? true
                                                                    :content content))]
 
-                  (db/update! conn :file
-                              {:modified-at      (ct/now)
-                               :has-media-trimmed false}
-                              {:id file-id}
-                              {::db/return-keys false})
-
                   (with-meta mobj
                     {::audit/replace-props
                      {:name      name
                       :file-id   file-id
                       :is-local  is-local
                       :mtype     mtype}})))))
-

@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.srepl.pointer-map-maintenance
-  "Transactional pointer-map retirement for the 2.20 rollout."
+  "Transactional pointer-map retirement for operational rollback."
   (:require
    [app.binfile.common :as bfc]
    [app.common.files.migrations :as fmg]

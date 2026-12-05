@@ -790,16 +790,15 @@
     :deleted))
 
 (defn restore-file!
-  "Mark a file and all related objects as not deleted"
+  "Restore a file unless final purge has started."
   [file-id]
   (let [file-id (h/parse-uuid file-id)]
     (db/tx-run! sys/system
                 (fn [{:keys [::db/conn] :as system}]
-                  (when-let [file (db/get* system :file
-                                           {:id file-id}
-                                           {::db/remove-deleted false
-                                            ::sql/columns [:id :name :project-id]})]
-                    (let [team-id (first (audit/get-team-ids
+                  (when (seq (#'files/restore-files conn [file-id]))
+                    (let [file    (db/get* system :file {:id file-id}
+                                           {::sql/columns [:id :name :project-id]})
+                          team-id (first (audit/get-team-ids
                                           system
                                           {:project-ids [(:project-id file)]}))]
                       (audit/insert system
@@ -809,9 +808,7 @@
                                               (some? team-id) (assoc :team-id team-id))
                                      :context {:triggered-by "srepl"
                                                :cause "explicit call to restore-file!"}}))
-
-                    (#'files/restore-files conn [file-id]))
-                  :restored))))
+                    :restored)))))
 
 (defn delete-project!
   "Mark a project for deletion"

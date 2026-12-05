@@ -9,6 +9,7 @@
   so file-gc must keep fragments referenced by any live snapshot."
   (:require
    [app.binfile.common :as bfc]
+   [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.migrations :as fmg]
@@ -19,6 +20,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
    [app.rpc :as-alias rpc]
    [app.util.blob :as blob]
@@ -31,17 +33,18 @@
 (t/use-fixtures :each th/database-reset)
 
 (defn- update-file!
-  [& {:keys [profile-id file-id changes revn features]
+  [& {:keys [profile-id file-id changes changes-with-metadata revn features]
       :or {revn 0
            features cfeat/supported-features}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features features
-                :changes changes}
+  (let [params (cond-> {::th/type :update-file
+                        ::rpc/profile-id profile-id
+                        :id file-id
+                        :session-id (uuid/random)
+                        :revn revn
+                        :vern 0
+                        :features features}
+                 changes (assoc :changes changes)
+                 changes-with-metadata (assoc :changes-with-metadata changes-with-metadata))
         out    (th/command! params)]
     (t/is (nil? (:error out)))
     (:result out)))
@@ -88,39 +91,315 @@
 (defn- snapshots-by-revn
   [file-id revn]
   (th/db-exec! ["select id, label, revn from file_change
-                  where file_id = ? and label is not null and revn = ?"
-                file-id revn]))
+                  where file_id = ? and kind = ? and revn = ?"
+                file-id fchanges/snapshot-kind revn]))
 
-(t/deftest legacy-pointers-load-and-save-220
+(t/deftest file-read-rejects-pointers-without-a-stored-owner
   (let [profile (th/create-profile* 1)
         file (th/create-file* 1 {:profile-id (:id profile)
                                  :project-id (:default-project-id profile)
                                  :is-shared false})
         file-id (:id file)
         current (bfc/get-file th/*system* file-id)
-        page-id (first (get-in current [:data :pages]))
         pointer-ids (fdata/get-used-pointer-ids (:data current))
         legacy (fdata/process-pointers (:data current)
-                                       #(pmap/create (pmap/get-id %) {}))
-        snapshot (fsnap/create! th/*system* current {:profile-id (:id profile)})]
-    ;; Store the old representation without changing its fragment rows.
+                                       #(pmap/->PointerMap (pmap/get-id %) {} {} false false))]
+    (t/is (seq pointer-ids))
     (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'main'"
                   (blob/encode legacy) file-id file-id])
-    (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'snapshot'"
-                  (blob/encode legacy) file-id (:id snapshot)])
-    (let [loaded (bfc/get-file th/*system* file-id)
-          page (get-in loaded [:data :pages-index page-id])]
-      (t/is (= pointer-ids (fdata/get-used-pointer-ids (:data loaded))))
-      (t/is (= file-id (:file-id (meta page))))
-      (t/is (map? (fdata/with-pointers th/*system* @page))))
-    (let [loaded (fsnap/get-snapshot th/*system* file-id (:id snapshot))
-          page (get-in loaded [:data :pages-index page-id])]
-      (t/is (= file-id (:file-id (meta page))))
-      (t/is (map? (fdata/with-pointers th/*system* @page))))
-    (update-file! :profile-id (:id profile)
-                  :file-id file-id
-                  :changes (add-rect-change page-id (uuid/random)))
-    (t/is (= 1 (:revn (bfc/get-file th/*system* file-id))))))
+    (t/is (th/ex-of-code? (ex/try! (bfc/get-file th/*system* file-id :migrate? false))
+                          :pointer-without-file-id))))
+
+(defn- check-rejected-fragment-write
+  [mutate-data code & {:keys [snapshot-code prepare]}]
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        rows    (fn []
+                  (into #{} (map (juxt :id :type))
+                        (th/db-query :file-data {:file-id file-id})))
+        read-main (fn []
+                    (seq (:data (bfc/get-file th/*system* file-id :migrate? false :decode? false))))
+        _         (when prepare
+                    (prepare (bfc/get-file th/*system* file-id :migrate? false)))
+        before    (rows)
+        main      (read-main)]
+    (t/testing "writing the main file"
+      (t/is (th/ex-of-code?
+             (try
+               (db/tx-run! th/*system*
+                           (fn [cfg]
+                             (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                               (bfc/update-file! cfg (mutate-data file)))))
+               (catch clojure.lang.ExceptionInfo cause cause))
+             code))
+      (t/is (= main (read-main)))
+      (t/is (= before (rows))))
+    (t/testing "writing a snapshot"
+      (t/is (th/ex-of-code?
+             (try
+               (db/tx-run! th/*system*
+                           (fn [cfg]
+                             (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                               (fsnap/create! cfg (mutate-data file) {:profile-id (:id profile)}))))
+               (catch clojure.lang.ExceptionInfo cause cause))
+             (or snapshot-code code)))
+      (t/is (= main (read-main)))
+      (t/is (empty? (th/db-query :file-change {:file-id file-id})))
+      (t/is (= before (rows))))))
+
+(t/deftest writers-reject-a-pointer-owned-by-another-file
+  (check-rejected-fragment-write
+   (fn [file]
+     (assoc-in file [:data :components] (th/fragment-pointer (uuid/next) (uuid/next))))
+   :foreign-file-fragment))
+
+(t/deftest writers-reject-a-pointer-without-an-owner
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components] (with-meta (th/fragment-pointer (:id %) (uuid/next)) {}))
+   :pointer-without-file-id))
+
+(t/deftest writers-reject-components-pointer-metadata-with-a-page-id
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components]
+              (vary-meta (th/fragment-pointer (:id %) (uuid/next)) assoc :page-id (uuid/next)))
+   :invalid-pointer-metadata))
+
+(t/deftest writers-reject-a-published-page-pointer-in-components
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :components] (get-in file [:data :pages-index page-id]))))
+   :fragment-identity-mismatch))
+
+(defn- set-first-page-fragment-metadata
+  [{:keys [id data]} metadata]
+  (let [page-id (first (:pages data))
+        pointer (get-in data [:pages-index page-id])]
+    (th/db-update! :file-data {:metadata metadata}
+                   {:file-id id :id (pmap/get-id pointer) :type "fragment"})))
+
+(t/deftest writers-reject-a-pointer-at-a-different-page-id-without-row-identity
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :pages-index (uuid/next)] (get-in file [:data :pages-index page-id]))))
+   :fragment-identity-mismatch
+   :prepare #(set-first-page-fragment-metadata % nil)))
+
+(t/deftest writers-reject-pointer-metadata-that-disagrees-with-the-published-row
+  (check-rejected-fragment-write
+   identity
+   :fragment-identity-mismatch
+   :prepare #(set-first-page-fragment-metadata % (db/json {:kind :page :page-id (uuid/next)}))))
+
+(t/deftest writers-reject-a-local-pointer-in-an-invalid-position
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :colors] (get-in file [:data :pages-index page-id]))))
+   :invalid-fragment-position))
+
+(t/deftest writers-reject-a-pointer-nested-outside-the-supported-positions
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (assoc-in file [:data :options :nested] (get-in file [:data :pages-index page-id]))))
+   :invalid-fragment-position))
+
+(t/deftest writers-reject-a-new-clean-pointer-with-no-fragment-row
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components] (th/fragment-pointer (:id %) (uuid/next)))
+   :fragment-not-found))
+
+(t/deftest writers-reject-a-clean-pointer-to-a-non-fragment-row
+  (check-rejected-fragment-write
+   #(assoc-in % [:data :components] (th/fragment-pointer (:id %) (:id %)))
+   :fragment-not-found))
+
+(t/deftest writers-reject-a-clean-pointer-to-a-marked-fragment
+  (let [profile  (th/create-profile* 1)
+        file-id  (:id (th/create-file* 1 {:profile-id (:id profile)
+                                          :project-id (:default-project-id profile)}))
+        fragment (uuid/next)]
+    (th/db-insert! :file-data {:file-id file-id :id fragment :type "fragment"
+                               :backend "db" :data (blob/encode {})
+                               :deleted-at (ct/in-future {:days 1})})
+    (let [attempt (fn [write]
+                    (try
+                      (db/tx-run! th/*system*
+                                  (fn [cfg]
+                                    (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                                      (write cfg (assoc-in file [:data :components]
+                                                           (th/fragment-pointer file-id fragment))))))
+                      (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (th/ex-of-code? (attempt bfc/update-file!) :fragment-not-found))
+      (t/is (th/ex-of-code?
+             (attempt #(fsnap/create! %1 %2 {:profile-id (:id profile)}))
+             :fragment-not-found))
+      (t/is (nil? (get-in (bfc/get-file th/*system* file-id :migrate? false) [:data :components])))
+      (t/is (empty? (th/db-query :file-change {:file-id file-id}))))))
+
+(t/deftest writers-reject-a-new-fragment-without-content
+  (check-rejected-fragment-write
+   (fn [file]
+     (binding [pmap/*metadata* {:file-id (:id file) :kind :components}]
+       (assoc-in file [:data :components] (pmap/wrap nil))))
+   :invalid-fragment-payload
+   :snapshot-code :modified-fragment-reference))
+
+(t/deftest writers-reject-nil-page-content-before-wrapping-objects
+  (check-rejected-fragment-write
+   (fn [file]
+     (let [page-id (first (get-in file [:data :pages]))]
+       (binding [pmap/*metadata* {:file-id (:id file) :kind :page :page-id page-id}]
+         (assoc-in file [:data :pages-index page-id] (pmap/wrap nil)))))
+   :invalid-fragment-payload
+   :snapshot-code :modified-fragment-reference))
+
+(t/deftest writer-persists-an-empty-components-map-and-snapshot-reuses-it
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [file       (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
+                        components (with-meta {} {:kind :page :page-id (uuid/next)
+                                                  :file-id (uuid/next)})]
+                    (bfc/update-file! cfg (assoc-in file [:data :components] components)))))
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [file     (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
+                        pointer  (get-in file [:data :components])
+                        snapshot (fsnap/create! cfg file {:profile-id (:id profile)})
+                        stored   (fsnap/get-snapshot cfg file-id (:id snapshot))]
+                    (t/is (pmap/pointer-map? pointer))
+                    (t/is (= {:file-id file-id :kind :components}
+                             (select-keys (meta pointer) [:file-id :kind :page-id])))
+                    (t/is (= {:kind "components"}
+                             (-> (th/db-get :file-data {:file-id file-id :id (pmap/get-id pointer)})
+                                 :metadata
+                                 db/decode-json-pgobject)))
+                    (t/is (= (pmap/get-id pointer)
+                             (pmap/get-id (get-in stored [:data :components]))))
+                    (t/is (= {} (fdata/load-pointer cfg file-id (pmap/get-id pointer)))))))))
+
+(t/deftest snapshot-rejects-modified-content-with-an-already-published-fragment-id
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        page-id (first (get-in (bfc/get-file th/*system* file-id) [:data :pages]))
+        path    [:data :pages-index page-id]
+        pointer (db/tx-run! th/*system*
+                            (fn [cfg]
+                              (fdata/with-pointers cfg
+                                (let [file    (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
+                                      pointer (assoc (get-in file path) :name "Published page")]
+                                  (bfc/update-file! cfg (assoc-in file path pointer))
+                                  pointer))))
+        id      (pmap/get-id pointer)
+        edit    (assoc pointer :name "Edited only in memory")
+        where   {:file-id file-id :id id :type "fragment"}
+        bytes   #(vec (:data (th/db-get :file-data where)))
+        before  (bytes)
+        _       (t/is (= "Published page" (:name (blob/decode (byte-array before)))))
+        _       (t/is (pmap/modified? edit))
+        _       (t/is (= id (pmap/get-id edit)))
+        result  (try
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (let [file (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)]
+                                  (t/is (= id (pmap/get-id (get-in file path))))
+                                  (fsnap/create! cfg (assoc-in file path edit) {:profile-id (:id profile)}))))
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (th/ex-of-code? result :modified-fragment-reference))
+    (when (map? result)
+      ;; If publication succeeds, compare with what the caller submitted.
+      (let [snapshot (fsnap/get-snapshot th/*system* file-id (:id result))
+            page     (get-in (fdata/realize th/*system* snapshot) path)]
+        (t/is (= (:name edit) (:name page)))))
+    (t/is (= before (bytes)))
+    (t/is (empty? (th/db-query :file-change {:file-id file-id})))
+    (t/is (empty? (th/db-query :file-data {:file-id file-id :type "snapshot"})))
+
+    (t/testing "a fresh reference can reuse the fragment without loading its body"
+      (with-redefs [fdata/load-pointer (fn [& _] (throw (ex-info "Unexpected fragment load" {})))]
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (let [file     (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
+                            clean    (get-in file path)
+                            snapshot (fsnap/create! cfg file {:profile-id (:id profile)})
+                            stored   (fsnap/get-snapshot cfg file-id (:id snapshot))]
+                        (t/is (not (pmap/modified? clean)))
+                        (t/is (not (pmap/loaded? clean)))
+                        (t/is (= id (pmap/get-id (get-in stored path)))))))))))
+
+(t/deftest editing-a-legacy-fragment-adds-identity-without-changing-the-new-id
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        data    (:data (bfc/get-file th/*system* file-id))
+        page-id (first (:pages data))
+        path    [:data :pages-index page-id]
+        old-id  (pmap/get-id (get-in data [:pages-index page-id]))
+        edit-id (uuid/next)]
+    (th/db-update! :file-data {:metadata nil} {:file-id file-id :id old-id})
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (fdata/with-tracked-pointers cfg
+                    (let [file    (bfc/get-file cfg file-id :lock-for-update? true)
+                          pointer (get-in file path)
+                          edited  (with-redefs [uuid/next (constantly edit-id)]
+                                    (assoc pointer :name "Renamed"))]
+                      (bfc/update-file! cfg (assoc-in file path edited))))))
+    (let [current (get-in (bfc/get-file th/*system* file-id) path)]
+      (t/is (= edit-id (pmap/get-id current)))
+      (t/is (= {:kind :page :page-id page-id :file-id file-id}
+               (select-keys (meta current) [:kind :page-id :file-id])))
+      (t/is (= {:kind "page" :page-id (str page-id)}
+               (-> (th/db-get :file-data {:file-id file-id :id edit-id})
+                   :metadata db/decode-json-pgobject)))
+      (t/is (nil? (:metadata (th/db-get :file-data {:file-id file-id :id old-id})))))))
+
+(t/deftest writers-reuse-a-valid-pointer-without-backfilling-row-identity
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        data    (:data (bfc/get-file th/*system* file-id))
+        page-id (first (:pages data))
+        id      (pmap/get-id (get-in data [:pages-index page-id]))
+        where   {:file-id file-id :id id}]
+    ;; Row identity and pointer metadata are independent.
+    (th/db-update! :file-data {:metadata nil} where)
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [file (bfc/get-file cfg file-id :lock-for-update? true)]
+                    (bfc/update-file! cfg file)
+                    (fsnap/create! cfg file {:profile-id (:id profile)}))))
+    (t/is (nil? (:metadata (th/db-get :file-data where))))
+    (t/is (= id (get (page-pointer-ids file-id) page-id)))
+    (t/is (= 1 (count (th/db-query :file-change {:file-id file-id}))))))
+
+(t/deftest duplicate-file-writes-own-fragments
+  (let [profile (th/create-profile* 1)
+        source  (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        out     (th/command! {::th/type :duplicate-file
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id source)})
+        file-id (get-in out [:result :id])
+        data    (:data (bfc/get-file th/*system* file-id :migrate? false))
+        pointer (get-in data [:pages-index (first (:pages data))])]
+    (t/is (nil? (:error out)))
+    (t/is (not= (:id source) file-id))
+    (t/is (pmap/pointer-map? pointer))
+    (t/is (= {:file-id file-id :kind :page :page-id (first (:pages data))}
+             (select-keys (meta pointer) [:file-id :kind :page-id])))
+    (t/is (= {:kind "page" :page-id (str (first (:pages data)))}
+             (-> (th/db-get :file-data {:file-id file-id :id (pmap/get-id pointer)})
+                 :metadata db/decode-json-pgobject)))
+    (t/is (= #{(pmap/get-id pointer)} (live-fragment-ids file-id)))
+    (t/is (not (contains? (live-fragment-ids (:id source)) (pmap/get-id pointer))))))
 
 (t/deftest snapshot-shares-fragments-without-duplicates
   (let [profile (th/create-profile* 1)
@@ -216,6 +495,7 @@
             orphan  (first (remove #(contains? new-ids %) old-ids))]
         (t/is (some? orphan))
 
+        (th/db-update! :file-change {:label nil} {:file-id file-id :kind fchanges/snapshot-kind})
         (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
         (t/is (nil? (:deleted-at (first (filter #(= orphan (:id %))
                                                 (fragment-rows file-id))))))
@@ -224,8 +504,8 @@
         ;; share the orphan, so release all of them through the real
         ;; path: delete! submits a :delete-object job per snapshot that
         ;; marks both its file_change and its file_data rows as deleted.
-        (doseq [{:keys [id]} (filter #(some? (:label %))
-                                     (th/db-query :file-change {:file-id file-id}))]
+        (doseq [{:keys [id]} (th/db-query :file-change {:file-id file-id
+                                                        :kind fchanges/snapshot-kind})]
           (fsnap/delete! th/*system* {:id id
                                       :file-id file-id
                                       :deleted-at (ct/minus (ct/now) {:hours 1})}))
@@ -289,7 +569,7 @@
   ;; derefed while a loader is bound; `with-pointers` binds it, and the
   ;; loader takes the file from the pointer's own metadata.
   (let [file-id (uuid/next)
-        pointer (pmap/create (uuid/next) {:file-id file-id})]
+        pointer (th/fragment-pointer file-id (uuid/next))]
     (t/is (thrown? UnsupportedOperationException (deref pointer)))
     (fdata/with-pointers th/*system*
       (try
@@ -298,7 +578,7 @@
         (catch clojure.lang.ExceptionInfo cause
           (t/is (= :fragment-not-found (:code (ex-data cause)))))))
     (t/testing "a pointer without :file-id fails before asking the loader"
-      (let [pointer (pmap/create (uuid/next) {})]
+      (let [pointer (with-meta pointer {})]
         (fdata/with-pointers th/*system*
           (try
             (deref pointer)
@@ -405,6 +685,73 @@
       (t/is (= (:revn original) (:revn current)))
       (t/is (= (fdata/get-used-pointer-ids (:data original))
                (fdata/get-used-pointer-ids (:data current)))))))
+
+(def ^:private stroke-token-migration
+  "0031-migrate-stroke-width-token-attr")
+
+(defn- create-user-snapshot
+  [profile-id file-id]
+  (let [out (th/command! {::th/type :create-file-snapshot
+                          ::rpc/profile-id profile-id
+                          :file-id file-id
+                          :label "Before restore"})]
+    (t/is (nil? (:error out)))
+    (get-in out [:result :id])))
+
+(defn- prepare-stroke-token-migration
+  [profile-id file-id]
+  (let [page-id  (first (get-in (bfc/get-file th/*system* file-id) [:data :pages]))
+        shape-id (uuid/next)
+        change   (-> (first (add-rect-change page-id shape-id))
+                     (update :obj assoc :applied-tokens {:stroke-width "token"}))]
+    (update-file! :profile-id profile-id :file-id file-id :changes [change])
+    (th/db-delete! :file-migration {:file-id file-id :name stroke-token-migration})
+    (let [file (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
+      (t/is (fmg/need-migration? file))
+      (t/is (= {:stroke-width "token"}
+               (get-in file [:data :pages-index page-id :objects shape-id :applied-tokens])))
+      {:page-id page-id :shape-id shape-id :revn (:revn file)})))
+
+(defn- get-snapshot-stroke-tokens
+  [file-id snapshot-id page-id shape-id]
+  (let [snapshot (fsnap/get-snapshot th/*system* file-id snapshot-id)]
+    (t/is (contains? (:migrations snapshot) stroke-token-migration))
+    (get-in (fdata/realize th/*system* snapshot)
+            [:data :pages-index page-id :objects shape-id :applied-tokens])))
+
+(t/deftest user-snapshot-keeps-content-from-a-migration-that-rewrites-a-page
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        {:keys [page-id shape-id]} (prepare-stroke-token-migration (:id profile) file-id)
+        old-id  (get (page-pointer-ids file-id :migrate? false) page-id)
+        snap-id (create-user-snapshot (:id profile) file-id)
+        new-id  (get (page-pointer-ids file-id :migrate? false) page-id)
+        tokens  (get-snapshot-stroke-tokens file-id snap-id page-id shape-id)]
+    (t/is (uuid? new-id))
+    (t/is (not= old-id new-id))
+    (t/is (= tokens (get-in (fragment-objects file-id new-id) [shape-id :applied-tokens])))
+    (t/is (= "token" (:stroke-width-top tokens)))
+    (t/is (not (contains? tokens :stroke-width)))))
+
+(t/deftest restore-backup-keeps-content-from-a-migration-that-rewrites-a-page
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        target  (create-user-snapshot (:id profile) file-id)
+        {:keys [page-id shape-id revn]} (prepare-stroke-token-migration (:id profile) file-id)
+        out     (th/command! {::th/type :restore-file-snapshot
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id
+                              :id target})
+        [backup :as backups] (snapshots-by-revn file-id revn)
+        tokens  (get-snapshot-stroke-tokens file-id (:id backup) page-id shape-id)
+        live    (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
+    (t/is (nil? (:error out)))
+    (t/is (= 1 (count backups)))
+    (t/is (= "token" (:stroke-width-top tokens)))
+    (t/is (not (contains? tokens :stroke-width)))
+    (t/is (nil? (get-in live [:data :pages-index page-id :objects shape-id])))))
 
 (t/deftest migrating-save-keeps-snapshot-on-pre-save-content
   ;; A save that triggers a file migration must attach the automatic
@@ -626,7 +973,7 @@
   ;; load — and there is nothing to load from.)
   (fdata/with-tracked
     (let [wrapped  (pmap/wrap {:a 1})
-          unloaded (pmap/create (uuid/next) {})]
+          unloaded (th/fragment-pointer (uuid/next) (uuid/next))]
       (t/is (pmap/pointer-map? wrapped))
       (t/is (pmap/pointer-map? unloaded))
       (t/is (contains? @pmap/*tracked* (pmap/get-id wrapped)))
@@ -717,6 +1064,71 @@
           live (live-fragment-ids file-id)]
       (t/is (pos? (count used)))
       (t/is (every? live used)))))
+
+(defn- check-save-fragment-delta
+  [{:keys [snapshot partial]}]
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        file-id     (:id file)
+        untouched   (first (get-in file [:data :pages]))
+        removed     (uuid/next)
+        edited      (uuid/next)
+        kept-shape  (uuid/next)
+        changes     [(first (add-rect-change removed (uuid/next)))
+                     {:type :del-page :id removed}
+                     (first (add-rect-change edited kept-shape))]
+        rejected-id (uuid/next)]
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :changes [{:type :add-page :name "Removed" :id removed}
+                            {:type :add-page :name "Edited" :id edited}])
+    (let [before       (into #{} (map :id) (fragment-rows file-id))
+          main-before  (:data (bfc/get-file th/*system* file-id :migrate? false))
+          refs-before  (fdata/get-used-pointer-ids main-before)
+          args         {:profile-id (:id profile) :file-id file-id :revn 1}
+          result       (with-redefs [cf/flags (cond-> (disj cf/flags :auto-file-snapshot)
+                                                snapshot (conj :auto-file-snapshot))]
+                         (if partial
+                           (update-file!
+                            (assoc args :changes-with-metadata
+                                   [{:commit-id (uuid/next) :changes changes}
+                                    {:commit-id rejected-id
+                                     :changes [(first (add-rect-change untouched (uuid/next)))
+                                               ;; :add-page does not accept both forms at once.
+                                               {:type :add-page :id (uuid/next) :name "Invalid"
+                                                :page {:id (uuid/next) :name "Invalid" :objects {}}}]}]))
+                           (update-file! (assoc args :changes changes))))
+          main-after   (:data (bfc/get-file th/*system* file-id :migrate? false))
+          snapshot-ids (mapv :id (snapshots-by-revn file-id 1))
+          snap-refs    (into #{}
+                             (mapcat (fn [id]
+                                       (->> (fsnap/get-snapshot th/*system* file-id id)
+                                            :data
+                                            fdata/get-used-pointer-ids)))
+                             snapshot-ids)
+          refs         (into (fdata/get-used-pointer-ids main-after) snap-refs)
+          after        (into #{} (map :id) (fragment-rows file-id))
+          kept-id      (pmap/get-id (get-in main-after [:pages-index edited]))]
+      (t/is (= (when partial [rejected-id]) (get-in result [:rejected :commit-ids])))
+      (t/is (= #{untouched edited} (set (keys (:pages-index main-after)))))
+      (t/is (= (pmap/get-id (get-in main-before [:pages-index untouched]))
+               (pmap/get-id (get-in main-after [:pages-index untouched]))))
+      (t/is (not (contains? before kept-id)))
+      (t/is (contains? (fragment-objects file-id kept-id) kept-shape))
+      (t/is (= (if snapshot 1 0) (count snapshot-ids)))
+      (t/is (= (if snapshot refs-before #{}) snap-refs))
+      (t/is (= (set/difference refs before) (set/difference after before))
+            "Every new row must be referenced by the published file or snapshot"))))
+
+(t/deftest save-skips-discarded-fragments-without-auto-snapshot
+  (check-save-fragment-delta {:snapshot false}))
+
+(t/deftest save-skips-discarded-fragments-with-auto-snapshot
+  (check-save-fragment-delta {:snapshot true}))
+
+(t/deftest partial-save-skips-discarded-fragments-from-the-accepted-prefix
+  (check-save-fragment-delta {:snapshot true :partial true}))
 
 (t/deftest save-keeps-untouched-page-fragments
   ;; A save must not rewrite the fragments of pages it does not touch,
@@ -910,9 +1322,9 @@
         (t/is (some? (get ids page-1)))
         (t/is (some? (get ids page-3)))))))
 
-(t/deftest restore-does-not-load-shared-pages
-  ;; Restoring a snapshot reuses the shared fragments; encoding the
-  ;; restored file must not load the pages it does not change.
+(t/deftest restore-validates-shared-pages-without-rewriting-them
+  ;; A system snapshot has its own expiry. Verify its page bytes in storage
+  ;; without dereferencing or replacing the pointers during encoding.
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
@@ -927,26 +1339,37 @@
                   :changes [{:type :add-page :name "b" :id page-2}
                             (first (add-rect-change page-2 (uuid/random)))])
 
-    (let [f1        (bfc/get-file th/*system* file-id)
-          snap      (fsnap/create! th/*system* f1 {:profile-id (:id profile)})
-          page-2-id (get (page-pointer-ids file-id) page-2)]
+    (let [f1       (bfc/get-file th/*system* file-id)
+          snap     (fsnap/create! th/*system* f1 {:profile-id (:id profile)})
+          page-ids (page-pointer-ids file-id)]
 
       (update-file! :profile-id (:id profile)
                     :file-id file-id
                     :revn 1
                     :changes (add-rect-change page-1 (uuid/random)))
 
-      (let [loads (atom 0)
-            load  fdata/load-pointer]
-        (with-redefs [fdata/load-pointer
+      (let [offloaded (th/run-task! :offload-file-data {:file-id file-id})
+            reads     (atom #{})
+            loads     (atom 0)
+            load      fdata/load-pointer
+            resolve   fdata/resolve-file-data]
+        (t/is (pos? (:offloaded offloaded)))
+        (t/is (every? #(= "storage" (:backend %)) (fragment-rows file-id)))
+        (t/is (ct/is-before? (ct/now) (:deleted-at snap)))
+        (with-redefs [fdata/resolve-file-data
+                      (fn [cfg row]
+                        (swap! reads conj (:id row))
+                        (resolve cfg row))
+                      fdata/load-pointer
                       (fn [cfg file-id id]
                         (swap! loads inc)
                         (load cfg file-id id))]
           (db/tx-run! th/*system*
                       (fn [cfg] (fsnap/restore! cfg file-id (:id snap)))))
 
+        (t/is (every? @reads (vals page-ids)))
         (t/is (zero? @loads))
-        (t/is (= page-2-id (get (page-pointer-ids file-id) page-2)))))))
+        (t/is (= page-ids (page-pointer-ids file-id)))))))
 
 (t/deftest migration-keeps-unchanged-page-fragments
   ;; Applying a pending migration on read keeps the fragment ids of the
@@ -1067,6 +1490,11 @@
           (t/is (not= (get ids-before page-b) (get ids-after page-b)))
           (t/is (not= (get ids-before page-c) (get ids-after page-c)))
           (t/is (some? snapshot) "the save should keep its pre-migration snapshot")
+          (t/is (= (get ids-before page-b)
+                   (pmap/get-id (get-in snapshot-data [:pages-index page-b]))))
+          (t/is (= {:stroke-width "token"}
+                   (get-in (fragment-objects file-id (get ids-before page-b))
+                           [shape-b :applied-tokens])))
 
           ;; Every newly written fragment must be referenced by the saved
           ;; main file or this save's snapshot. An unreferenced migration

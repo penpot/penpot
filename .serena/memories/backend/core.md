@@ -28,7 +28,7 @@ JVM Clojure backend. Start in `app.main` for Integrant wiring, `app.rpc.commands
 ## RPC and DB conventions
 
 - Read RPC names start with `get-`. Return plain maps/vectors or raise structured `app.common.exceptions`. See the adjacent command and tests for schema and permission patterns.
-- `db/get*` and `db/query` do not take column names as trailing args. To include logically deleted rows, pass `{::db/remove-deleted false}` as the single options map. For SQL membership use `ANY(?)` with `db/create-array`; a vector in the where-map is not `IN`.
+- `db/get*` and `db/query` do not take column names as trailing args. `db/get*` excludes logically deleted rows by default; pass `{::db/remove-deleted false}` to include them. `db/query` does not omit them: filter `deleted_at` explicitly when needed. For SQL membership use `ANY(?)` with `db/create-array`; a vector in the where-map is not `IN`.
 - SQL migrations must work on PostgreSQL 15 even if devenv runs a newer version; for example, `SET STORAGE DEFAULT` requires PostgreSQL 16. For shared-env SQL access or a DDL dump, see `mem:scripts/psql`.
 - A table with `deletion_protection__tgr` must be deleted through the owning GC or an explicit transaction-local opt-out; it protects cross-table cleanup that a bare `DELETE` bypasses. Tests use `th/db-force-delete`.
 - Stream large reads with `db/plan` inside `db/tx-run!`: without a transaction PostgreSQL JDBC ignores fetch size. A row is a view over the result set: copy the needed values inside the reducer before buffering. Use `reduce`/`transduce`, not `sequence`; use separate transactions for chunks that must commit while the scan holds its connection.

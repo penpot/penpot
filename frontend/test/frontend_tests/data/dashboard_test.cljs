@@ -16,8 +16,10 @@
    [app.main.data.websocket :as dws]
    [app.main.repo :as rp]
    [app.main.router :as rt]
+   [app.main.store :as st]
    [app.util.clipboard :as clipboard]
    [app.util.i18n :as i18n]
+   [app.util.sse :as sse]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [cuerdas.core :as str]
@@ -389,3 +391,99 @@
     (t/is (= :error (:level notification)))
     (t/is (= (i18n/tr "errors.generic") (:content notification)))
     (t/is (= ntf/default-timeout (:timeout notification)))))
+
+(defn- ^:async get-restore-events
+  [target file-names response]
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        files      (into {} (map (fn [name] [(uuid/next) {:name name :project-id project-id}])) file-names)
+        ids        (set (keys files))
+        state      {:deleted-files files}
+        action     (case target
+                     :files (dd/restore-files-immediately {:team-id team-id :ids ids})
+                     :project (dd/restore-project-immediately {:id project-id :team-id team-id :name "Project"}))
+        events     (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (t/is (= ::sse/restore-deleted-team-files cmd))
+                             (t/is (= {:team-id team-id :ids ids} params))
+                             (->> (response ids) (rx/observe-on :async))))
+        i18n/tr (fn
+                  ([key] key)
+                  ([key & args] (str key ": " (pr-str (vec args)))))
+        st/emit! (fn
+                   ([] nil)
+                   ([_] nil))}
+       (await (async/observe (->> (ptk/watch action state (rx/empty))
+                                  (rx/filter (ptk/type? ::dd/restore-files))
+                                  (rx/mapcat #(ptk/watch % state (rx/empty))))
+                             :on-next #(swap! events conj %)))))
+    @events))
+
+(defn- restore-end
+  [restored-ids]
+  (rx/of #js {:type "end" :data restored-ids}))
+
+(defn- get-notifications
+  [events]
+  (into []
+        (comp (filter (ptk/type? ::ntf/show))
+              (map #(select-keys (:notification (ptk/update % {})) [:content :level])))
+        events))
+
+(defn- assert-restore-finished
+  [events]
+  (t/is (= {::dcm/initialize-progress 1
+            ::dcm/clear-progress 1
+            ::dd/fetch-projects 1
+            ::dd/fetch-deleted-files 1
+            ::ntf/show 1}
+           (frequencies (map ptk/type events))))
+  (t/is (= [{:content "dashboard.restore-finished-notification" :level :info}]
+           (get-notifications events))))
+
+(t/deftest ^:async restoring-one-file-shows-a-neutral-notice
+  (assert-restore-finished (await (get-restore-events :files ["File"] restore-end))))
+
+(t/deftest ^:async restoring-all-requested-files-shows-a-neutral-notice
+  (assert-restore-finished (await (get-restore-events :files ["First" "Second"] restore-end))))
+
+(t/deftest ^:async restoring-only-some-files-shows-the-same-notice
+  (assert-restore-finished (await (get-restore-events :files ["First" "Second"] #(restore-end #{(first %)})))))
+
+(t/deftest ^:async restoring-no-files-shows-the-same-notice
+  (assert-restore-finished (await (get-restore-events :files ["File"] (constantly (restore-end #{}))))))
+
+(t/deftest ^:async restoring-only-some-project-files-shows-a-neutral-notice
+  (assert-restore-finished (await (get-restore-events :project ["First" "Second"] #(restore-end #{(first %)})))))
+
+(t/deftest ^:async restoring-no-project-files-shows-the-same-notice
+  (assert-restore-finished (await (get-restore-events :project ["File"] (constantly (restore-end #{}))))))
+
+(defn- restore-error
+  [_]
+  (rx/throw (ex-info "Restore failed" {:type :server-error})))
+
+(defn- assert-restore-error
+  [events content]
+  (t/is (= {::dcm/initialize-progress 1 ::dcm/clear-progress 1 ::ntf/show 1}
+           (frequencies (map ptk/type events))))
+  (t/is (= [{:content content :level :error}] (get-notifications events))))
+
+(t/deftest ^:async a-file-restore-error-still-names-the-file
+  (assert-restore-error (await (get-restore-events :files ["File"] restore-error))
+                        "dashboard.errors.error-on-restore-file: [\"File\"]"))
+
+(t/deftest ^:async a-bulk-restore-error-keeps-its-own-message
+  (assert-restore-error (await (get-restore-events :files ["First" "Second"] restore-error))
+                        "dashboard.errors.error-on-restore-files"))
+
+(t/deftest ^:async a-project-restore-error-clears-progress-and-names-the-project
+  (assert-restore-error (await (get-restore-events :project ["File"] restore-error))
+                        "dashboard.errors.error-on-restoring-project: [\"Project\"]"))
+
+(t/deftest ^:async a-restore-stream-without-an-end-event-shows-no-completion-notice
+  (let [events (await (get-restore-events :files ["File"]
+                                          (fn [_] (rx/of #js {:type "progress" :data {:index 1 :total 1}}))))]
+    (t/is (= [::dcm/initialize-progress ::dcm/update-progress] (mapv ptk/type events)))))

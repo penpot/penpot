@@ -25,11 +25,13 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
    [app.http.errors :as http-errors]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.binfile :as binfile]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :as stt]
    [clojure.data.json :as json]
@@ -582,6 +584,41 @@
       (t/is (every? uuid? (:file-ids result)))
       ;; No external libraries in simple case - resolution should be empty
       (t/is (= {} (:resolution result))))))
+
+(t/deftest import-binfile-v3-writes-own-fragments-with-pointer-map
+  (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+    (let [profile (th/create-profile* 1)
+          source  (prepare-simple-file profile)
+          output  (tmp/tempfile :suffix ".zip")]
+      (v3/export-files! (assoc th/*system*
+                               ::bfc/file-ids #{(:id source)}
+                               ::bfc/export-type :detach-libraries
+                               ::bfc/output (io/output-stream output)))
+      (let [cfg      (bfc/import-cfg th/*system*
+                                     {:project-id (:default-project-id profile)
+                                      :profile-id (:id profile)
+                                      :team {:id (:default-team-id profile)}
+                                      :input output})
+            result   (v3/import-files! cfg)
+            file-id  (first (:file-ids result))
+            data     (:data (bfc/get-file th/*system* file-id :migrate? false))
+            pointers (vals (:pages-index data))
+            ids      (fdata/get-used-pointer-ids data)
+            rows     (fn [id]
+                       (into #{} (map :id)
+                             (th/db-query :file-data {:file-id id :type "fragment"})))]
+        (t/is (not= (:id source) file-id))
+        (t/is (= 3 (count pointers)))
+        (t/is (every? pmap/pointer-map? pointers))
+        (t/is (= #{file-id} (into #{} (map (comp :file-id meta)) pointers)))
+        (t/is (every? (fn [[page-id pointer]]
+                        (and (= {:kind :page :page-id page-id} (select-keys (meta pointer) [:kind :page-id]))
+                             (= {:kind "page" :page-id (str page-id)}
+                                (-> (th/db-get :file-data {:file-id file-id :id (pmap/get-id pointer)})
+                                    :metadata db/decode-json-pgobject))))
+                      (:pages-index data)))
+        (t/is (= ids (rows file-id)))
+        (t/is (not-any? (rows (:id source)) ids))))))
 
 (t/deftest export-binfile-preserves-public-uri-subpath
   (let [profile (th/create-profile* 1)

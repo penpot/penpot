@@ -47,10 +47,11 @@
    [app.storage :as-alias sto]
    [app.storage.fs :as-alias sto.fs]
    [app.storage.gc-deleted :as-alias sto.gc-deleted]
+   [app.storage.gc-pending :as-alias sto.gc-pending]
    [app.storage.gc-touched :as-alias sto.gc-touched]
-   [app.storage.pending-gc :as-alias sto.pending-gc]
    [app.storage.s3 :as-alias sto.s3]
    [app.system :as sys]
+   [app.tasks.reconcile-file-fragments-gc :as fragments-reconcile]
    [app.util.cron]
    [app.worker :as-alias wrk]
    [app.worker.executor]
@@ -659,13 +660,17 @@
     :run-webhook           (ig/ref ::webhooks/run-webhook-job-def)
     :process-webhook-event (ig/ref ::webhooks/process-webhook-event-job-def)
     :file-gc               (ig/ref :app.tasks.file-gc/job-def)
+    :file-fragments-gc     (ig/ref :app.tasks.file-fragments-gc/job-def)
+    :reconcile-file-fragments-gc (ig/ref ::fragments-reconcile/job-def)
+    :index-file-change-refs (ig/ref :app.tasks.index-file-change-refs/job-def)
+    :index-file-change-refs-scheduler (ig/ref :app.tasks.index-file-change-refs-scheduler/job-def)
     :offload-file-data     (ig/ref :app.tasks.offload-file-data/job-def)
     :objects-gc            (ig/ref :app.tasks.objects-gc/job-def)
     :export-binfile        (ig/ref :app.tasks.export-binfile/job-def)
     :import-binfile        (ig/ref :app.tasks.import-binfile/job-def)
     :storage-gc-deleted    (ig/ref ::sto.gc-deleted/job-def)
     :storage-gc-touched    (ig/ref ::sto.gc-touched/job-def)
-    :storage-pending-gc    (ig/ref ::sto.pending-gc/job-def)
+    :storage-gc-pending    (ig/ref ::sto.gc-pending/job-def)
     :jobs-gc               (ig/ref :app.jobs.gc/job-def)
     :telemetry             (ig/ref :app.tasks.telemetry/job-def)
     :session-gc            (ig/ref ::session/job-def)
@@ -740,7 +745,7 @@
    {::db/pool     (ig/ref ::db/pool)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
-   :app.storage.pending-gc/job-def
+   :app.storage.gc-pending/job-def
    {::db/pool     (ig/ref ::db/pool)
     ::sto/storage (ig/ref ::sto/storage)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
@@ -760,6 +765,23 @@
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
    :app.tasks.file-gc-scheduler/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.file-fragments-gc/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   ::fragments-reconcile/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.index-file-change-refs/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.index-file-change-refs-scheduler/job-def
    {::db/pool     (ig/ref ::db/pool)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
@@ -875,7 +897,7 @@
           :job :storage-gc-touched}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-          :job :storage-pending-gc}
+          :job :storage-gc-pending}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :jobs-gc}
@@ -885,6 +907,10 @@
 
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}
+
+         (when (fragments-reconcile/enabled?)
+           {:cron #penpot/cron "0 * * * * ?"
+            :job :reconcile-file-fragments-gc})
 
          (when (contains? cf/flags :audit-log-gc)
            {:cron #penpot/cron "45 */5 * * * ?" ;; every 5m
@@ -957,6 +983,11 @@
    {::db/pool            (ig/ref ::db/pool)
     :app.nitrate/client  (ig/ref :app.nitrate/client)
     ::mtx/metrics        (ig/ref ::mtx/metrics)}
+
+   :app.loggers.audit.consumers.file-change/consumer
+   {::db/pool     (ig/ref ::db/pool)
+    ::jobs/defs   (ig/ref ::jobs/defs)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
 
    :app.loggers.audit.consumers.telemetry/consumer
    {::db/pool            (ig/ref ::db/pool)
