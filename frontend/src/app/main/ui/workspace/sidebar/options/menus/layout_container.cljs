@@ -23,10 +23,10 @@
    [app.main.ui.components.dropdown :refer [dropdown]]
    [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.formats :as fmt]
    [app.main.ui.hooks :as h]
@@ -930,6 +930,12 @@
     :fixed   (fmt/format-pixels value)
     value))
 
+(def ^:private track-unit-options
+  [{:id "flex" :label "FR"}
+   {:id "auto" :label "AUTO"}
+   {:id "fixed" :label "PX"}
+   {:id "percent" :label "%"}])
+
 (mf/defc grid-track-info
   {::mf/props :obj}
   [{:keys [is-column
@@ -960,6 +966,12 @@
          (mf/deps type hover-track index)
          (fn []
            (hover-track type index false)))
+
+        handle-change-unit
+        (mf/use-fn
+         (mf/deps set-column-type type index)
+         (fn [id]
+           (set-column-type type index (keyword id))))
 
         handle-select-track
         (mf/use-fn
@@ -1006,13 +1018,10 @@
                                             :is-disabled (= :auto (:type column))}]]
 
       [:div {:class (stl/css :track-info-unit)}
-       [:& select {:class (stl/css :track-info-unit-selector)
-                   :default-value (:type column)
-                   :options [{:value :flex :label "FR"}
-                             {:value :auto :label "AUTO"}
-                             {:value :fixed :label "PX"}
-                             {:value :percent :label "%"}]
-                   :on-change #(set-column-type type index %)}]]]
+       [:> select* {:class (stl/css :track-info-unit-selector)
+                    :default-selected (name (:type column))
+                    :options track-unit-options
+                    :on-change handle-change-unit}]]]
 
      [:> icon-button* {:variant "ghost"
                        :aria-label (tr "workspace.shape.menu.delete")
