@@ -147,3 +147,64 @@
                                               {rect-id {:x :source :width :source :proportion :source}})))
                       rect-id)]
         (t/is (= (geometry (get (objects source) rect-id)) (geometry rect)))))))
+
+;; --- A merged document carries current derived values
+
+(def ^:private group-id (uuid/custom 7 41))
+(def ^:private child-a (uuid/custom 7 42))
+(def ^:private child-b (uuid/custom 7 43))
+
+(defn- group-base
+  []
+  (-> (empty-data)
+      (add-shape nil {:id group-id :type :group :name "G" :x 0 :y 0 :width 30 :height 10})
+      (add-shape group-id {:id child-a :type :rect :name "A" :x 0 :y 0 :width 10 :height 10})
+      (add-shape group-id {:id child-b :type :rect :name "B" :x 20 :y 0 :width 10 :height 10})
+      (cfc/process-changes [{:type :reg-objects :page-id page-id :shapes [child-a]}])))
+
+(defn- rederived
+  "Shape `id` of `data` with its group bounds derived again from its
+  children."
+  [data id]
+  (get (objects (cfc/process-changes data [{:type :reg-objects :page-id page-id :shapes [id]}])) id))
+
+(t/deftest a-group-takes-the-bounds-of-its-merged-children
+  ;; each side moves one child out of the group's old bounds, so the
+  ;; group's bounds conflict and neither side's describes both children
+  (let [base   (group-base)
+        source (reshape base child-a {:x -30})
+        branch (reshape base child-b {:x 60})]
+    (doseq [res [:source :branch]]
+      (t/testing (str "group conflict resolved to " res)
+        (let [data  (:data (merged base source branch {group-id res}))
+              group (get (objects data) group-id)]
+          (t/is (= [-30 60] [(:x (get (objects data) child-a)) (:x (get (objects data) child-b))]))
+          (t/is (= (geometry (rederived data group-id)) (geometry group)))
+          (t/is (== -30 (:x group)))
+          (t/is (== 100 (:width group))))))))
+
+(def ^:private flex-id (uuid/custom 7 51))
+(def ^:private flex-child (uuid/custom 7 52))
+(def ^:private source-child (uuid/custom 7 53))
+(def ^:private branch-child (uuid/custom 7 54))
+
+(defn- flex-base
+  []
+  (-> (empty-data)
+      (add-shape nil {:id flex-id :type :frame :name "F" :x 0 :y 0 :width 200 :height 50
+                      :layout :flex :layout-flex-dir :row
+                      :layout-gap {:row-gap 0 :column-gap 10}})
+      (add-shape flex-id {:id flex-child :type :rect :name "C1" :x 0 :y 0 :width 30 :height 30})))
+
+(t/deftest a-merge-names-the-layouts-it-leaves-stale
+  ;; each side adds a child to the same flex frame and lays it out after
+  ;; the existing one: the merged frame holds both at the same place
+  (let [base   (flex-base)
+        source (add-shape base flex-id {:id source-child :type :rect :name "S"
+                                        :x 40 :y 0 :width 30 :height 30})
+        branch (add-shape base flex-id {:id branch-child :type :rect :name "B"
+                                        :x 40 :y 0 :width 30 :height 30})]
+    (t/testing "children both sides added"
+      (t/is (= {page-id [flex-id]} (:stale-layouts (merged base source branch {})))))
+    (t/testing "only the branch changed the layout's children"
+      (t/is (empty? (:stale-layouts (merged base base branch {})))))))
