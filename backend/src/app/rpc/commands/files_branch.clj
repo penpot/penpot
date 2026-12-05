@@ -2900,4 +2900,191 @@
                                              :session-id session-id}))
          (audited {:status :deleted} tpoint :delete-branch))))))
 
+;; --- COMMAND: end-file-branch
+;;
+;; Ending a branch is one command, and the branch's state decides what it
+;; does: with nothing left to apply it ends as a merge ends it, and with
+;; changes main lacks it is deleted as `delete-file-branch` deletes it.
+;; `merge-file-branch` and `delete-file-branch` stay until the interface
+;; stops calling them.
+
+(def ^:private sql:get-open-branch-tasks
+  "SELECT id, title, status, assignee_id
+     FROM file_task
+    WHERE file_id = ?
+      AND deleted_at IS NULL
+      AND NOT (status = ANY(?))
+    ORDER BY created_at ASC")
+
+(defn- read-branch-to-end
+  "Lock and read what decides how `branch` ends. Must run inside the
+  transaction, so an edit saved after the user saw the offer is read
+  here. Both files are locked as an integration locks them, and the
+  branch is read again under the locks and must still be open. The
+  branch's own changes are compared with its base in the source's id
+  space, bounded to the pages its log touched, as the compare panel
+  compares them. A source that moved since the base does not matter: an
+  end writes nothing into it.
+
+  Returns `{:branch :source-data :base-data :branch-data :left
+  :open-tasks}`: `left` holds the change entries main lacks, and
+  `open-tasks` the tasks of the branch file that are not closed."
+  [{:keys [::db/conn] :as cfg} {:keys [id source-file-id branch-file-id]}]
+  (run! (partial db/xact-lock! conn) (sort [source-file-id branch-file-id]))
+  (let [branch      (get-open-branch conn id)
+        _           (check-oplog-depth-limit! (bfc/get-branch-oplog-depth cfg branch-file-id)
+                                              branch-file-id
+                                              :end)
+        log         (branch-log cfg branch-file-id)
+        branch-file (bfc/get-file cfg branch-file-id
+                                  :realize? true :include-base-data? true)
+        base-data   (branch-base-data cfg source-file-id branch-file)
+        [source-file _] (comparison-source cfg source-file-id branch-file base-data)
+        _           (check-file-size-limits! source-file :end)
+        branch-data (bm/remap-refs (:data branch-file)
+                                   (branch-id-map cfg branch-file-id source-file-id))
+        summary     (bm/compute-merge base-data (:data source-file) branch-data :branch->source
+                                      (when-let [pages (affected-pages log)]
+                                        {:only-pages pages}))
+        closed      (db/create-array conn "text" (vec ftask/closed-statuses))]
+    {:branch      branch
+     :source-data (:data source-file)
+     :base-data   base-data
+     :branch-data branch-data
+     :left        (into [] (remove bm/settled?) (concat (:changes summary) (:conflicts summary)))
+     :open-tasks  (db/exec! conn [sql:get-open-branch-tasks branch-file-id closed])}))
+
+(defn- end-applied-branch
+  "End `branch`, which holds nothing main lacks, as `merge-file-branch`
+  ends a branch after its write: record the merge, move to the source
+  the threads with an open task and those written outside a review,
+  with their tasks, re-parent the child branches to the source, mark the
+  branch merged, close its open review as merged, and delete the branch
+  file with the team's deletion delay. `actor-id` is who the records
+  name, and `profile-id` whose team settings the deletion reads. Must
+  run inside the transaction of `read-branch-to-end`. Returns the moved
+  tasks."
+  [{:keys [::db/conn] :as cfg}
+   {:keys [id source-file-id branch-file-id] :as branch}
+   {:keys [profile-id actor-id session-id notify-assignees source-data branch-data base-data
+           messages]}]
+  (check-source-open conn source-file-id)
+  (let [ts       (ct/now)
+        merge-id (record-merge conn branch {:kind "merge"
+                                            :profile-id actor-id
+                                            :created-at ts})
+        moved    (ftask/move-branch-tasks cfg {:branch-file-id branch-file-id
+                                               :target-id source-file-id
+                                               :merge-id merge-id
+                                               :branch-name (:name branch)
+                                               :profile-id actor-id
+                                               :notify-assignees notify-assignees
+                                               :merged-data source-data
+                                               :branch-data branch-data
+                                               :base-data base-data})]
+    (when (seq moved)
+      (vswap! messages conj
+              {:topic source-file-id
+               :message (ftask/tasks-change-message
+                         conn {:file-id source-file-id
+                               :profile-id actor-id
+                               :session-id session-id
+                               :task-ids (map :id moved)})}))
+    (reparent-child-branches conn branch-file-id source-file-id)
+    (db/update! conn :file-branch
+                {:status "merged"
+                 :merged-at ts
+                 :merged-by actor-id
+                 :updated-at ts}
+                {:id id}
+                {::db/return-keys false})
+    (close-branch-reviews cfg branch {:profile-id actor-id
+                                      :status "merged"})
+    (vswap! messages conj
+            (delete-branch! cfg branch {:profile-id profile-id
+                                        :session-id session-id}))
+    moved))
+
+(defn end-branch
+  "End `branch` in one transaction, as its state decides
+  (`read-branch-to-end`). With no change main lacks, it ends as a merge
+  ends it (`end-applied-branch`) and answers `{:status :merged}` with the
+  ids of the tasks it moved. Otherwise it is deleted as
+  `delete-file-branch` deletes it, its open tasks with it, and the answer
+  `{:status :deleted}` names the changes and the open tasks that go.
+
+  `profile-id` is whose team settings the deletion reads, and `actor-id`
+  who the records name: the same person for a user, nobody for the job
+  that ends idle branches. With `idle-only` set, as the job sets it, a
+  branch with a change main lacks or with an open task is kept and the
+  answer is `{:status :kept}`. The messages of the end are published
+  once the transaction has committed."
+  [{:keys [::mbus/msgbus] :as cfg} branch
+   {:keys [profile-id actor-id session-id notify-assignees idle-only]}]
+  (let [messages (volatile! [])]
+    (bp/with-policies
+      (tx-run-notify!
+       cfg
+       msgbus
+       messages
+       (fn [cfg]
+         (let [{:keys [branch left open-tasks] :as read} (read-branch-to-end cfg branch)]
+           (cond
+             (and idle-only (or (seq left) (seq open-tasks)))
+             {:status :kept}
+
+             (empty? left)
+             (let [moved (end-applied-branch cfg branch
+                                             (assoc read
+                                                    :profile-id profile-id
+                                                    :actor-id actor-id
+                                                    :session-id session-id
+                                                    :notify-assignees notify-assignees
+                                                    :messages messages))]
+               {:status :merged
+                :source-file-id (:source-file-id branch)
+                :moved-task-ids (mapv :id moved)})
+
+             :else
+             (do
+               ;; no `:status`: a delete keeps the status the row carries
+               (vswap! messages conj
+                       (delete-branch! cfg branch {:profile-id profile-id
+                                                   :session-id session-id}))
+               {:status :deleted
+                :changes left
+                :open-tasks open-tasks}))))))))
+
+(def ^:private schema:end-file-branch
+  [:map {:title "end-file-branch"}
+   [:branch-id ::sm/uuid]
+   ;; tell the assignees of the open tasks a merge-like end moves to the
+   ;; source, by email, as `merge-file-branch` does
+   [:notify-assignees {:optional true} ::sm/boolean]])
+
+(sv/defmethod ::end-file-branch
+  "End an open branch, as its state decides (`end-branch`): with nothing
+  left to apply it ends as a merge ends it, so nothing is lost, and with
+  changes main lacks it is deleted and the answer names the changes and
+  the open tasks that went. The decision is taken inside the
+  transaction, under the locks of both files, so an edit saved after the
+  user saw the offer turns the end into a delete that names it.
+
+  Needs edition permissions on the source and on the branch file, the
+  first for a merge-like end and the second for a delete."
+  {::doc/added "2.16"
+   ::webhooks/event? true
+   ::sm/params schema:end-file-branch
+   ::climit/id [[:file-branch-integration/global]]}
+  [cfg {:keys [::rpc/profile-id ::rpc/session-id branch-id notify-assignees]}]
+  (check-branching-enabled!)
+  (let [tpoint (ct/tpoint)
+        branch (get-open-branch cfg branch-id)]
+    (files/check-edition-permissions! cfg profile-id (:source-file-id branch))
+    (files/check-edition-permissions! cfg profile-id (:branch-file-id branch))
+    (-> (end-branch cfg branch {:profile-id profile-id
+                                :actor-id profile-id
+                                :session-id session-id
+                                :notify-assignees notify-assignees})
+        (audited tpoint :end-branch))))
 
