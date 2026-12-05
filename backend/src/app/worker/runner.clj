@@ -203,8 +203,9 @@
 
           :else
           (do
-            (l/err :hint "unhandled exception on job"
+            (l/err :hint (str "unhandled exception on job " (:name job))
                    ::l/context (assoc (cf/logging-context) :params (job-report job))
+                   :name (:name job)
                    :tenant tenant
                    :cause cause)
             ;; Unknown job names and invalid params never heal by retrying
