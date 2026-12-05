@@ -16,11 +16,11 @@
 
   A preparation owns one renderer lifetime: the instantiated module, canvas,
   WebGL2 context, uploaded snapshot and command context. It loads the module,
-  creates graphics, builds and uploads the scene, runs the preparation callback
-  once, and then renders an initial Full frame unless the case declares
-  `:preparation {:render :none}`. Fresh cases prepare once per attempt. Reused
-  cases prepare once and carry the returned view and command context into later
-  attempts.
+  creates graphics, builds and uploads the scene, lays out saved text, finalizes
+  the view, and runs the preparation callback once. It then renders an initial
+  Full frame unless the case declares `:preparation {:render :none}`. Fresh
+  cases prepare once per attempt. Reused cases prepare once and carry the
+  returned view and command context into later attempts.
 
   Execution has up to three phases: preparation, main and reset. Main runs the
   case's `run!` function. Reset follows each successful main execution. A
@@ -61,16 +61,21 @@
   (:require-macros
    [app.common.exceptions :as ex])
   (:require
+   [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
+   [app.common.render-wasm.api.fonts :as font-api]
    [app.common.render-wasm.api.modifiers :as modifiers]
    [app.common.render-wasm.api.props :as props]
    [app.common.render-wasm.api.select :as wselect]
+   [app.common.render-wasm.api.text :as text-api]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.serialize-shape :as serialize-shape]
    [app.common.render-wasm.serializers :as sr]
+   [app.common.render-wasm.text-content :as text-content]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.schema :as sm]
    [app.common.transit :as t]
+   [app.common.uuid :as uuid]
    ;; bind the enum table from the prepared renderer build's `shared.js` so
    ;; a missing `shared.js` fails the compile. A stale or mismatched one throws
    ;; at load
@@ -87,8 +92,10 @@
    [benches.render-wasm.report.summarize :as summary]
    [benches.render-wasm.result :as result]
    [benches.render-wasm.runtime.commands :as commands]
+   [benches.render-wasm.runtime.fonts :as fonts]
    [benches.render-wasm.runtime.protocol :as protocol]
    [benches.render-wasm.runtime.scene :as scene]
+   [benches.render-wasm.runtime.text :as text]
    [benches.render-wasm.snapshot :as snapshot]))
 
 ;; Forward decls
@@ -137,9 +144,9 @@
     deadline-ms: deadline in milliseconds on the `now` clock.
 
   Returns:
-    Functions for clocks, frames, rendering, the camera and modifiers.
-    `:check` rejects work after the owner is superseded, the
-    WebGL context is lost or the deadline passes."
+    Functions for clocks, frames, rendering, the camera, modifiers and text
+    layout. `:check` rejects work after the owner is superseded, the WebGL
+    context is lost or the deadline passes."
   [epoch deadline-ms]
   {:now               now
    ;; rAF scheduling
@@ -169,7 +176,9 @@
    :modifier-end     modifiers/set-modifiers-end
    :propagate-modifiers modifiers/propagate-modifiers
    :apply-modifier-preview modifiers/set-modifiers
-   :set-base-geometry set-base-geometry})
+   :set-base-geometry set-base-geometry
+   :layout-text-for   text-api/update-layout-for
+   :upload-font       font-api/store})
 
 
 ;; Monotonic owner generation. Async continuations capture the current epoch
@@ -715,7 +724,7 @@
     graphics: graphics map to extend.
 
   Returns:
-    `graphics` with `:snapshot`, `:fingerprint` and `:ordered`.
+    `graphics` with the snapshot, fingerprint, ordered shapes and text shapes.
 
   Throws:
     The stale marker when `epoch` is no longer current. Other scene
@@ -723,58 +732,64 @@
   [epoch scene case-desc graphics]
   (guard-current! epoch "scene-build")
   (try
-    (let [snapshot (scene/build scene case-desc)]
+    (let [snapshot    (scene/build scene case-desc)
+          ordered     (snapshot/upload-order snapshot)
+          text-shapes (filterv cfh/text-shape? ordered)]
       (assoc graphics
              :snapshot snapshot
              :fingerprint (fingerprint/fingerprint snapshot)
-             :ordered (snapshot/upload-order snapshot)))
+             :ordered ordered
+             :text-shapes text-shapes
+             :text-ids (mapv :id text-shapes)))
     (catch :default cause
       (if (errors/stale? cause)
         (throw cause)
         (throw (phase-error "scene-build" "scene build failed" cause))))))
 
+(defn- write-saved-text
+  "Uploads saved paragraphs and returns the elapsed duration in milliseconds."
+  [shapes]
+  (let [start (now)]
+    (doseq [{:keys [id content]} shapes]
+      (wselect/use-shape id)
+      (text-api/clear)
+      (text-api/set-vertical-align (:vertical-align content))
+      (text-content/write-content content {}))
+    (- (now) start)))
+
 (defn- upload-scene!
-  "Sets the initial view and uploads prepared shapes inside the upload timer.
-
-  The timer covers view setup, pool initialization, the loading lifecycle and
-  batch serialization. The loading lifecycle ends even when serialization
-  fails.
-
-  Args:
-    epoch: owner epoch checked before uploading.
-    case-desc: collected case descriptor whose `:view` sets the camera.
-    graphics: prepared graphics map with `:snapshot` and `:ordered`.
-
-  Returns:
-    `graphics` with `:upload-ms`, the upload duration in milliseconds, and
-    `:view`, the camera view that was set.
-
-  Throws:
-    The stale marker when `epoch` is no longer current. Other upload failures
-    throw an exception with phase `upload`."
-  [epoch case-desc graphics]
+  "Uploads the prepared shapes and returns graphics with the initial view and
+  upload timings. The upload interval starts before setting the view and ends
+  when bulk loading ends. For text scenes, the saved-text subduration covers
+  shape selection, text clearing, alignment and paragraph writes."
+  [epoch case-desc available {:keys [ordered snapshot text-shapes] :as graphics}]
   (guard-current! epoch "upload")
   (try
-    (let [u0   (now)
-          view (:view case-desc)]
+    (let [view (:view case-desc)
+          u0   (now)]
       (h/call wasm/internal-module "_set_view"
               (:scale view) (- (:x view)) (- (:y view)))
-      (h/call wasm/internal-module "_init_shapes_pool"
-              (count (:objects (:snapshot graphics))))
+      (h/call wasm/internal-module "_init_shapes_pool" (count (:objects snapshot)))
       (h/call wasm/internal-module "_begin_loading")
-      (let [uploaded (attempt :catch-fatal
-                              (serialize-shape/serialize-shapes-batch
-                               (:ordered graphics)
-                               {:include-layout? true
-                                :include-fills-strokes? true})
-                              nil)
-            ended    (attempt :catch-fatal (h/call wasm/internal-module "_end_loading") nil)]
-        (when (or uploaded ended)
+      (let [batch-error (attempt :catch-fatal
+                                 (serialize-shape/serialize-shapes-batch
+                                  ordered {:include-layout? true
+                                           :include-fills-strokes? true})
+                                 nil)
+            saved-text  (when (and (nil? batch-error) (seq text-shapes))
+                          (attempt :catch-fatal (write-saved-text text-shapes)))
+            end-error   (attempt :catch-fatal (h/call wasm/internal-module "_end_loading") nil)
+            upload-ms   (- (now) u0)
+            text-error  (when (failure? saved-text) saved-text)
+            text-timing (when (number? saved-text) {:saved-text-upload-ms saved-text})]
+        (when text-timing
+          (vswap! available merge text-timing))
+        (when (or batch-error text-error end-error)
           (throw (errors/combine
-                  [{:phase "upload" :operation :serialize-shapes :error uploaded}
-                   {:phase "upload" :operation :end-loading :error ended}]))))
-      (h/call wasm/internal-module "_set_view_end")
-      (assoc graphics :upload-ms (- (now) u0) :view view))
+                  [{:phase "upload" :operation :serialize-shapes :error batch-error}
+                   {:phase "upload" :operation :write-saved-text :error text-error}
+                   {:phase "upload" :operation :end-loading :error end-error}])))
+        (merge graphics text-timing {:upload-ms upload-ms :view view})))
     (catch :default cause
       (if (errors/stale? cause)
         (throw cause)
@@ -795,7 +810,8 @@
     Portable identity data, graphics facts, raw phase blocks and setup
     diagnostics."
   [id case-desc effective-graphics graphics phases]
-  (let [{:keys [module-ms graphics-ms upload-ms snapshot fingerprint setup-render]} graphics]
+  (let [{:keys [module-ms graphics-ms upload-ms saved-text-upload-ms
+                snapshot fingerprint setup-render]} graphics]
     {:preparation-id id
      :case-id (:id case-desc)
      :phases phases
@@ -804,6 +820,7 @@
      :diagnostics (cond-> {:module-init-ms module-ms :graphics-init-ms graphics-ms
                            :upload-ms upload-ms
                            :scene {:shapes (count (:objects snapshot)) :seed (:scene-seed case-desc)}}
+                    (some? saved-text-upload-ms) (assoc :saved-text-upload-ms saved-text-upload-ms)
                     setup-render (assoc :setup-render setup-render))}))
 
 (defn- command-context
@@ -823,29 +840,60 @@
    :view (:view graphics)
    :hooks hooks})
 
+(defn- ^:async fetch-font
+  [file]
+  (let [url          (str "/fonts/" (js/encodeURIComponent file))
+        ^js response (await (.fetch js/window url))]
+    (when-not (.-ok response)
+      (throw (ex-info (str "font fixture " file " returned HTTP " (.-status response))
+                      {:type ::font-fetch-failed :path file})))
+    (.arrayBuffer response)))
+
+(defn- ^:async register-initial-fonts
+  [rtx fixtures]
+  (loop [rtx rtx
+         remaining (seq fixtures)]
+    (if-let [{:keys [file family-id weight style]} (first remaining)]
+      (let [check (get-in rtx [:hooks :check])
+            face  {:family-id (uuid/get-u32 family-id)
+                   :weight weight
+                   :style (sr/translate-font-style (name style))}]
+        (check)
+        (let [bytes (await (fetch-font file))]
+          (check)
+          (when (font-api/registered? face)
+            (throw (ex-info (str "font fixture face is already registered: " file)
+                            {:type ::font-already-registered :path file})))
+          (let [rtx (await (fonts/upload* rtx face bytes))]
+            (check)
+            (when-not (font-api/registered? face)
+              (throw (ex-info (str "renderer did not register font fixture: " file)
+                              {:type ::font-registration-failed :path file})))
+            (recur rtx (next remaining)))))
+      rtx)))
+
 (defn- ^:async prepare-initial-view
-  "Runs the preparation callback, then renders the initial Full frame.
-
-  Args:
-    callback: function from a command context to the next context or a
-      Promise.
-    render-mode: `:none` skips the initial render; every other value renders.
-    setup-render: volatile that receives the drain trace when rendering runs.
-    rtx: command context passed to the callback.
-
-  Returns:
-    A Promise of the callback's resulting context. The drain uses that
-    context's hooks, starts with flags 0 and records its traces and durations
-    in `setup-render`. A callback or drain failure rejects the Promise."
-  [callback render-mode setup-render rtx]
-  (let [rtx (await (callback rtx))]
-    (when-not (= :none render-mode)
-      (let [hooks (:hooks rtx)]
-        (vreset! setup-render
-                 (await (protocol/drain hooks {:flags 0
-                                               :origin ((:now hooks))
-                                               :immediate false})))))
-    rtx))
+  "Registers initial fonts, lays out saved text and finalizes the view before
+  the preparation callback.
+  Returns a Promise of the callback's context and records the initial Full
+  render trace when the case requests that render."
+  [text-ids callback render-mode setup-render rtx]
+  (let [rtx   (if (seq text-ids)
+                (let [fixtures (get-in rtx [:case :params :font-fixtures])
+                      rtx      (if (seq fixtures) (await (register-initial-fonts rtx fixtures)) rtx)]
+                  (await (text/layout* rtx text-ids)))
+                rtx)
+        hooks (:hooks rtx)]
+    ((:check hooks))
+    ((:set-view-end hooks))
+    (let [rtx (await (callback rtx))]
+      (when-not (= :none render-mode)
+        (let [hooks (:hooks rtx)]
+          (vreset! setup-render
+                   (await (protocol/drain hooks {:flags 0
+                                                 :origin ((:now hooks))
+                                                 :immediate false})))))
+      rtx)))
 
 (defn- ^:async prepare-context
   "Runs the preparation phase and attaches its context to `graphics`.
@@ -869,7 +917,8 @@
         render-mode  (get-in case-desc [:preparation :render])
         context      (command-context case-desc (:hooks owner) graphics)
         context      (await (run-phase :preparation preparation-id context
-                                       (partial prepare-initial-view callback render-mode setup-render)
+                                       (partial prepare-initial-view (:text-ids graphics)
+                                                callback render-mode setup-render)
                                        phases))]
     (assoc graphics :context context :setup-render @setup-render)))
 
@@ -917,8 +966,8 @@
 (defn- record-setup
   "Records setup facts for partial failure evidence and returns `graphics`.
 
-  The stored keys are `:module-ms`, `:graphics-ms`, `:fingerprint` and
-  `:upload-ms` when present.
+  Stores the available initialization timings, scene fingerprint, and upload
+  timings.
 
   Args:
     available: volatile map that receives the available setup facts.
@@ -927,7 +976,8 @@
   Returns:
     `graphics`, unchanged."
   [available graphics]
-  (vreset! available (select-keys graphics [:module-ms :graphics-ms :fingerprint :upload-ms]))
+  (vreset! available (select-keys graphics [:module-ms :graphics-ms :fingerprint
+                                            :upload-ms :saved-text-upload-ms]))
   graphics)
 
 (defn- preparation-failure
@@ -984,7 +1034,7 @@
                           (prepare-scene epoch scene case-desc)
                           (record-setup available))
             graphics (->> graphics
-                          (upload-scene! epoch case-desc)
+                          (upload-scene! epoch case-desc available)
                           (record-setup available))
             graphics (await (prepare-context preparation phases graphics))]
         (complete-preparation preparation phases graphics))

@@ -10,6 +10,7 @@
   Matching case identifiers select default pairs; explicit pairs only select
   cases. Permissions acknowledge recorded differences without hiding them."
   (:require
+   [benches.render-wasm.font-fixtures :as fixtures]
    [benches.render-wasm.report.analysis :as analysis]
    [benches.render-wasm.report.summarize :as summary]
    [benches.render-wasm.result :as result]
@@ -55,6 +56,31 @@
   "Selects scene identity and generation inputs, separate from execution."
   [definition]
   (select-keys definition [:scene :scene-seed :params]))
+
+(defn- get-font-evidence
+  [run definition]
+  (let [digests (get-in run [:metadata :build :provenance :font-digests])]
+    (into {}
+          (map (fn [file]
+                 (let [digest (get digests file)]
+                   [file (when (fixtures/digest? digest) digest)])))
+          (fixtures/get-filenames definition))))
+
+(defn- scene-differences
+  [baseline candidate bdef cdef]
+  (let [bfonts   (get-font-evidence baseline bdef)
+        cfonts   (get-font-evidence candidate cdef)
+        missing  (into #{} (keep (fn [[file digest]] (when (nil? digest) file)))
+                       (concat bfonts cfonts))
+        settings (fn [definition fonts]
+                   (let [digests (reduce dissoc fonts missing)]
+                     (cond-> (scene-settings definition)
+                       (seq digests) (assoc :font-digests digests))))]
+    (keep identity
+          [(difference :scene (settings bdef bfonts) (settings cdef cfonts))
+           (when (seq missing)
+             {:field [:font-digests :incomplete-evidence]
+              :baseline bfonts :candidate cfonts :waived? false})])))
 
 (defn- execution-settings
   "Selects view, context and preparation settings for execution compatibility."
@@ -123,9 +149,9 @@
         cross-browser (cross-browser? baseline candidate)]
     (vec
      (concat
+      (scene-differences baseline candidate bdef cdef)
       (keep identity
-            [(difference :scene (scene-settings bdef) (scene-settings cdef))
-             (difference :execution (execution-settings bdef) (execution-settings cdef))
+            [(difference :execution (execution-settings bdef) (execution-settings cdef))
              (difference :environment (get-runtime baseline cross-browser)
                          (get-runtime candidate cross-browser))
              (when cross-browser
