@@ -367,3 +367,73 @@
         style (sts/generate-text-styles shape node)]
     (is (= "linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
            (.-background style)))))
+
+;; --- Radial gradient fills ----------------------------------------------
+
+(defn- radial-gradient
+  "A radial gradient centered on `center`, with one radius from `center` to
+  `end` and the other one `width` times as long (relative to the box)."
+  [[start-x start-y] [end-x end-y] width]
+  {:type :radial :width width
+   :start-x start-x :start-y start-y
+   :end-x end-x :end-y end-y
+   :stops red-to-blue})
+
+(defn- radial-background
+  "The CSS background of a `width` x `height` rect filled with `gradient`."
+  [[width height] gradient]
+  (let [pid   (uuid/next)
+        cid   (uuid/next)
+        shape (child cid pid
+                     :selrect (grc/make-rect 0 0 width height)
+                     :points (pts 0 0 width height)
+                     :fills [{:fill-color-gradient gradient}])]
+    (css/get-css-value (objects (frame pid) shape) shape :background)))
+
+(deftest radial-gradient-css-fills-the-shape-by-default
+  (is (= "radial-gradient(ellipse 50% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [200 100] (radial-gradient [0.5 0.5] [0.5 1] 1)))))
+
+(deftest radial-gradient-css-keeps-the-center-and-the-size
+  (is (= "radial-gradient(ellipse 12.5% 25% at 25% 25%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [200 100] (radial-gradient [0.25 0.25] [0.25 0.5] 0.5)))))
+
+(deftest radial-gradient-css-keeps-a-horizontal-ellipse
+  (is (= "radial-gradient(ellipse 50% 25% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [1 0.5] 0.5)))))
+
+(deftest radial-gradient-css-turns-a-rotated-ellipse-to-the-closest-axis
+  (is (= "radial-gradient(ellipse 31.62% 15.81% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [0.8 0.6] 0.5)))))
+
+(deftest radial-gradient-css-without-points-is-centered
+  (is (= "radial-gradient(ellipse 50% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (uc/gradient->css {:type :radial :stops red-to-blue}
+                           {:width 200 :height 100}))))
+
+;; --- Gradient strokes ---------------------------------------------------
+
+(defn- stroked-shape
+  [stroke]
+  (let [pid   (uuid/next)
+        cid   (uuid/next)
+        shape (child cid pid
+                     :selrect (grc/make-rect 0 0 100 100)
+                     :points (pts 0 0 100 100)
+                     :strokes [(merge {:stroke-width 2
+                                       :stroke-style :solid
+                                       :stroke-alignment :inner
+                                       :stroke-opacity 1}
+                                      stroke)])]
+    [(objects (frame pid) shape) shape]))
+
+(deftest gradient-stroke-css-uses-a-border-image
+  (let [[objs shape] (stroked-shape {:stroke-color-gradient
+                                     (linear-gradient [0 0.5] [1 0.5] red-to-blue)})]
+    (is (= "2px solid transparent" (css/get-css-value objs shape :border)))
+    (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%) 1"
+           (css/get-css-value objs shape :border-image)))))
+
+(deftest solid-stroke-css-has-no-border-image
+  (let [[objs shape] (stroked-shape {:stroke-color "#ff0000"})]
+    (is (nil? (css/get-css-value objs shape :border-image)))))

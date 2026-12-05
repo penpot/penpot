@@ -78,6 +78,7 @@ body {
    :transform
    :background
    :border
+   :border-image
    :border-block-start-width
    :border-inline-end-width
    :border-block-end-width
