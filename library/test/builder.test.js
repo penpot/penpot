@@ -312,6 +312,226 @@ test("create context with file and page", () => {
   assert.equal(rootShape.id, "00000000-0000-0000-0000-000000000000");
 });
 
+async function readExportedPage(bytes, fileId, pageId) {
+  const reader = new ZipReader(new Uint8ArrayReader(bytes));
+  try {
+    const entries = await reader.getEntries();
+    const entry = entries.find(({filename}) => filename === `files/${fileId}/pages/${pageId}.json`);
+    assert.ok(entry);
+    return JSON.parse(await entry.getData(new TextWriter()));
+  } finally {
+    await reader.close();
+  }
+}
+
+function isFlowValidationError(error) {
+  return error instanceof penpot.BuilderError &&
+    error.code === "data-validation" && error.cause != null;
+}
+
+const flowId = "0ebf5244-faca-43bd-83ac-66b0677e59c4";
+const secondFlowId = "c5fdc5e4-5d6c-4660-8114-9be466ae63f9";
+const boardId = "f0da0857-929c-4d7a-9cfe-326b24963012";
+const secondBoardId = "2e904e6d-d63d-4ae6-a22f-616e4f2af3ca";
+const flow = {id: flowId, name: "From the start", startingFrame: boardId};
+
+test("addPage preserves a valid flow map and exports it after adding the boards", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const secondFlow = {id: secondFlowId, name: "From the end", startingFrame: secondBoardId};
+  const pageId = context.addPage({name: "page", flows: {
+    [flowId.toUpperCase()]: flow,
+    [secondFlowId]: {id: secondFlowId, name: secondFlow.name, "starting-frame": secondBoardId},
+  }});
+
+  const expected = {[flowId]: flow, [secondFlowId]: secondFlow};
+  assert.deepEqual(context.getInternalState().files[fileId].data.pagesIndex[pageId].flows, expected);
+
+  context.addBoard({id: boardId});
+  context.closeBoard();
+  context.addBoard({id: secondBoardId});
+  context.closeBoard();
+
+  const page = await readExportedPage(await penpot.exportAsBytes(context), fileId, pageId);
+  assert.deepEqual(page.flows, expected);
+});
+
+test("export preserves an empty flow map and does not add omitted flows", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const emptyPageId = context.addPage({name: "Empty", flows: {}});
+  context.closePage();
+  const omittedPageId = context.addPage({name: "Omitted"});
+  const bytes = await penpot.exportAsBytes(context);
+
+  const emptyPage = await readExportedPage(bytes, fileId, emptyPageId);
+  const omittedPage = await readExportedPage(bytes, fileId, omittedPageId);
+  assert.deepEqual(emptyPage.flows, {});
+  assert.equal(Object.hasOwn(omittedPage, "flows"), false);
+});
+
+test("addPage rejects two spellings of the flows parameter without changing state", () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  const before = context.getInternalState();
+
+  assert.throws(() => context.addPage({
+    name: "Ambiguous",
+    flows: {[flowId]: flow},
+    Flows: {[flowId]: {...flow, startingFrame: secondBoardId}},
+  }), isFlowValidationError);
+  assert.deepEqual(context.getInternalState(), before);
+});
+
+test("addPage rejects non-plain flow entries without changing state", () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "Current"});
+  const before = context.getInternalState();
+  const entry = Object.assign(Object.create({}), flow, {"starting-frame": secondBoardId});
+
+  assert.throws(() => context.addPage({
+    name: "Next",
+    flows: {[flowId]: entry},
+  }), isFlowValidationError);
+  assert.deepEqual(context.getInternalState(), before);
+});
+
+for (const [name, flows] of [
+  ["a flow list", [flow]],
+  ["a null flow map", null],
+  ["a flow without a name", {[flowId]: {id: flowId, startingFrame: boardId}}],
+  ["a flow ID that differs from its key", {[secondFlowId]: flow}],
+  ["two flow keys that normalize to the same UUID", {
+    [flowId]: flow,
+    [flowId.toUpperCase()]: {...flow, startingFrame: secondBoardId},
+  }],
+  ["two spellings of the same flow field", {
+    [flowId]: {...flow, "starting-frame": secondBoardId},
+  }],
+]) {
+  test(`addPage rejects ${name} synchronously without changing state`, () => {
+    const context = penpot.createBuildContext();
+    context.addFile({name: "file"});
+    context.addPage({name: "Current"});
+    context.addBoard({id: boardId});
+    context.closeBoard();
+    context.addBoard({id: secondBoardId});
+    const before = context.getInternalState();
+
+    assert.throws(() => context.addPage({name: "Next", flows}), isFlowValidationError);
+    assert.deepEqual(context.getInternalState(), before);
+  });
+}
+
+test("exportAsBytes rejects a missing flow board on an open page and allows retrying", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "Open", flows: {[flowId]: flow}});
+
+  const result = penpot.exportAsBytes(context);
+  assert.equal(typeof result.then, "function");
+  await assert.rejects(result, isFlowValidationError);
+
+  context.addBoard({id: boardId});
+  const page = await readExportedPage(await penpot.exportAsBytes(context), fileId, pageId);
+  assert.deepEqual(page.flows, {[flowId]: flow});
+});
+
+test("export rejects a flow board on another page", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "First", flows: {[flowId]: flow}});
+  context.closePage();
+  context.addPage({name: "Second"});
+  context.addBoard({id: boardId});
+
+  await assert.rejects(penpot.exportAsBytes(context), isFlowValidationError);
+});
+
+test("export rejects a flow targeting the root", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page", flows: {
+    [flowId]: {...flow, startingFrame: "00000000-0000-0000-0000-000000000000"},
+  }});
+
+  await assert.rejects(penpot.exportAsBytes(context), isFlowValidationError);
+});
+
+test("export rejects a flow targeting a shape that is not a board", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page", flows: {[flowId]: flow}});
+  context.addRect({id: boardId, x: 0, y: 0, width: 10, height: 10});
+
+  await assert.rejects(penpot.exportAsBytes(context), isFlowValidationError);
+});
+
+test("export rejects two flows targeting the same board", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page", flows: {
+    [flowId]: flow,
+    [secondFlowId]: {...flow, id: secondFlowId, name: "Same board"},
+  }});
+  context.addBoard({id: boardId});
+
+  await assert.rejects(penpot.exportAsBytes(context), isFlowValidationError);
+});
+
+test("exportAsBlob rejects invalid flows in a file that is no longer current", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "First"});
+  context.addPage({name: "page", flows: {[flowId]: flow}});
+  context.closeFile();
+  context.addFile({name: "Second"});
+  context.addPage({name: "page"});
+
+  const result = penpot.exportAsBlob(context);
+  assert.equal(typeof result.then, "function");
+  await assert.rejects(result, isFlowValidationError);
+});
+
+test("exportStream reports no progress and writes no bytes when a flow is invalid", async () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page", flows: {[flowId]: flow}});
+  const progress = [];
+  let writtenBytes = 0;
+  const stream = new WritableStream({
+    write(chunk) { writtenBytes += chunk.byteLength; },
+  });
+
+  const result = penpot.exportStream(context, stream, {
+    onProgress: ({path}) => progress.push(path),
+  });
+  assert.equal(typeof result.then, "function");
+  await assert.rejects(result, isFlowValidationError);
+  assert.equal(writtenBytes, 0);
+  assert.deepEqual(progress, []);
+  assert.equal(stream.locked, false);
+});
+
+test("export ignores mutations made after capturing the validated flow snapshot", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const keptPageId = context.addPage({name: "Kept", flows: {[flowId]: flow}});
+  context.addBoard({id: boardId});
+  context.closeBoard();
+  context.closePage();
+  const paths = [];
+
+  const result = penpot.exportAsBytes(context, {
+    onProgress: ({path}) => paths.push(path),
+  });
+  const addedPageId = context.addPage({name: "Added later", flows: {[flowId]: flow}});
+  const page = await readExportedPage(await result, fileId, keptPageId);
+
+  assert.deepEqual(page.flows, {[flowId]: flow});
+  assert.equal(paths.includes(`files/${fileId}/pages/${addedPageId}.json`), false);
+});
+
 test("create context with color", () => {
   const context = penpot.createBuildContext();
 

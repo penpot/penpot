@@ -6,11 +6,15 @@
 
 (ns frontend-tests.data.viewer-test
   (:require
+   [app.common.data :as d]
    [app.common.uuid :as uuid]
    [app.main.data.viewer :as dv]
    [app.main.router :as rt]
+   [app.util.browser-history :as bhistory]
    [beicon.v2.core :as rx]
-   [cljs.test :as t]
+   [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 (def ^:private page-id
@@ -201,3 +205,76 @@
                                (route-without-page-id))
           navigations (filter #(= :app.main.router/navigate (ptk/type %)) events)]
       (t/is (empty? navigations)))))
+
+(def ^:private first-board (uuid/custom 4 1))
+(def ^:private second-board (uuid/custom 4 2))
+(def ^:private third-board (uuid/custom 4 3))
+(def ^:private hidden-board (uuid/custom 4 4))
+(def ^:private missing-board (uuid/custom 4 5))
+
+(defn- make-flow
+  [frame-id]
+  {:id (uuid/next) :name "Prototype flow" :starting-frame frame-id})
+
+(defn- bundle-with-flows
+  [starting-frames legacy-start]
+  (let [boards  [hidden-board third-board second-board first-board]
+        objects (into {uuid/zero {:id uuid/zero :type :frame :shapes boards}}
+                      (map (fn [id]
+                             [id {:id id :type :frame :parent-id uuid/zero
+                                  :hide-in-viewer (= id hidden-board)}]))
+                      boards)
+        page    (cond-> {:objects objects}
+                  (some? starting-frames)
+                  (assoc :flows (into (d/ordered-map)
+                                      (map (comp (juxt :id identity) make-flow))
+                                      starting-frames))
+
+                  (some? legacy-start)
+                  (assoc :options {:flows [(make-flow legacy-start)]}))]
+    (assoc-in (minimal-bundle [page-id]) [:file :data :pages-index page-id] page)))
+
+(defn- ^:async get-initial-frame-index
+  [bundle params]
+  (let [routes #{:viewer}
+        query  (assoc params :page-id (str page-id))
+        route  (rt/match routes (rt/resolve routes :viewer query))
+        store  (ptk/store {:state {:router routes :route route}
+                           :on-error #(t/is false (str %))})
+        token  (atom nil)]
+    (await
+     (mock/with-mocks*
+       {bhistory/set-token! (mock/stub (fn [_ value] (reset! token value)))}
+       (ptk/emit! store (dv/bundle-fetched bundle))
+       (await (async/wait-for #(some? @token) "the viewer route receives a frame index"))))
+    (some-> (rt/match routes @token) :query-params :index parse-long)))
+
+(t/deftest ^:async opens-first-canonical-flow-instead-of-legacy-flow
+  (let [bundle (bundle-with-flows [third-board first-board] second-board)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 2 index))))
+
+(t/deftest ^:async skips-hidden-and-missing-flow-starts
+  (let [bundle (bundle-with-flows [hidden-board missing-board second-board] nil)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 1 index))))
+
+(t/deftest ^:async opens-index-zero-when-all-canonical-flow-starts-are-unavailable
+  (let [bundle (bundle-with-flows [hidden-board missing-board] second-board)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 0 index))))
+
+(t/deftest ^:async opens-index-zero-when-only-a-legacy-flow-exists
+  (let [bundle (bundle-with-flows nil second-board)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 0 index))))
+
+(t/deftest ^:async opens-explicit-frame-id-over-index-and-flow
+  (let [bundle (bundle-with-flows [third-board] nil)
+        index  (await (get-initial-frame-index bundle {:frame-id (str second-board) :index "0"}))]
+    (t/is (= 1 index))))
+
+(t/deftest ^:async opens-explicit-index-over-flow
+  (let [bundle (bundle-with-flows [third-board] nil)
+        index  (await (get-initial-frame-index bundle {:index "1"}))]
+    (t/is (= 1 index))))
