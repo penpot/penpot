@@ -18,21 +18,31 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.selection :as dws]
+   [app.main.data.workspace.thumbnails :as dwth]
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.state :as tohs]
-   [frontend-tests.tokens.helpers.tokens :as toht]))
+   [frontend-tests.tokens.helpers.tokens :as toht]
+   [potok.v2.core :as ptk]))
+
+(def ^:private clear-thumbnail dwth/clear-thumbnail)
 
 (t/use-fixtures :each
   {:before (fn []
              (thp/reset-idmap!)
+             ;; These tests verify token propagation, not delayed thumbnail deletes.
+             (set! dwth/clear-thumbnail
+                   (mock/stub (fn [& _] (ptk/data-event ::thumbnail-invalidated nil))))
              (thw/setup-wasm-mocks!))
-   :after  thw/teardown-wasm-mocks!})
+   :after  (fn []
+             (set! dwth/clear-thumbnail clear-thumbnail)
+             (thw/teardown-wasm-mocks!))})
 
 (defn- setup-base-file
   []
