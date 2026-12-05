@@ -137,7 +137,8 @@
           r.verdict,
           r.verdict_revn,
           r.comment,
-          r.updated_at
+          r.updated_at,
+          r.removed_at
      FROM file_branch_reviewer AS r
      JOIN profile AS p ON (p.id = r.profile_id)
     WHERE r.review_id = ANY(?)
@@ -147,7 +148,7 @@
   "{review-id -> [reviewer ...]} for the given branch reviews, each
   reviewer annotated with `:stale` (verdict issued over an earlier revn
   of the branch file: the branch was saved since). A NULL verdict is a
-  pending reviewer."
+  pending reviewer. A reviewer the author removed carries `:removed-at`."
   [cfg reviews]
   (if (empty? reviews)
     {}
@@ -176,9 +177,9 @@
 
 (defn- decorate-branch-review
   "Attach the derived attributes the UI needs: the reviewers (+ aggregate
-  `overall-verdict`) and entity-level ahead/behind/conflicts counts
-  against the target (only for open reviews, gated like the branches
-  listing).
+  `overall-verdict`), the removed reviewers whose verdict or comment the
+  review keeps, and entity-level ahead/behind/conflicts counts against
+  the target (only for open reviews, gated like the branches listing).
 
   The row carries the review's two sides as the SQL of the edge aliases
   them (`source-file-id` the branch file, `target-file-id` the target),
@@ -191,7 +192,9 @@
   opened."
   [cfg target-data reviews-map counts-map {:keys [id status file-branch-id source-file-id target-file-id]
                                            :as row}]
-  (let [reviews (get reviews-map id [])
+  (let [all     (get reviews-map id [])
+        reviews (remove :removed-at all)
+        removed (filter :removed-at all)
         open?   (= "open" status)
         [ahead behind conflicts]
         (if open?
@@ -202,7 +205,8 @@
                                              :branch-file-id source-file-id))
           [0 0 0])]
     (-> row
-        (assoc :reviews (mapv #(dissoc % :review-id) reviews))
+        (assoc :reviews (mapv #(dissoc % :review-id :removed-at) reviews))
+        (assoc :removed-reviews (mapv #(dissoc % :review-id) removed))
         (assoc :overall-verdict (overall-verdict reviews))
         (assoc :ahead ahead :behind behind :conflicts conflicts)
         ;; the comments and tasks of the review, for its overview
@@ -633,7 +637,8 @@
    [:title {:optional true} [:string {:max 250}]]
    [:description {:optional true} [:string {:max 4000}]]
    ;; full replacement of the reviewer set; added reviewers start as
-   ;; pending, removed ones lose their row (their comments remain)
+   ;; pending, and a removed one who had said something (a verdict or a
+   ;; comment) keeps the row, marked removed, so what they said stays
    [:reviewers {:optional true} [:vector ::sm/uuid]]])
 
 (sv/defmethod ::update-branch-review-info
@@ -672,20 +677,40 @@
                      {::db/return-keys false})
 
          (when (some? reviewers)
-           (let [current (->> (db/query conn :file-branch-reviewer
-                                        {:review-id id})
-                              (into #{} (map :profile-id)))
+           (let [rows    (db/query conn :file-branch-reviewer {:review-id id})
+                 current (into #{} (comp (remove :removed-at) (map :profile-id)) rows)
+                 removed (into #{} (comp (filter :removed-at) (map :profile-id)) rows)
                  wanted  (set reviewers)
-                 added   (vec (remove current wanted))]
+                 added   (vec (remove current wanted))
+                 ts      (ct/now)]
              (doseq [reviewer-id added]
-               (db/insert! conn :file-branch-reviewer
-                           {:review-id id
-                            :profile-id reviewer-id}
-                           {::db/return-keys false}))
-             (doseq [reviewer-id (remove wanted current)]
-               (db/delete! conn :file-branch-reviewer
-                           {:review-id id
-                            :profile-id reviewer-id}))
+               (if (contains? removed reviewer-id)
+                 ;; back as pending; the comment they left stays theirs
+                 (db/update! conn :file-branch-reviewer
+                             {:removed-at nil
+                              :verdict nil
+                              :verdict-revn nil
+                              :updated-at ts}
+                             {:review-id id
+                              :profile-id reviewer-id}
+                             {::db/return-keys false})
+                 (db/insert! conn :file-branch-reviewer
+                             {:review-id id
+                              :profile-id reviewer-id}
+                             {::db/return-keys false})))
+             (doseq [{:keys [profile-id verdict comment]} rows
+                     :when (and (contains? current profile-id)
+                                (not (contains? wanted profile-id)))]
+               (if (or (some? verdict) (not (str/blank? comment)))
+                 (db/update! conn :file-branch-reviewer
+                             {:removed-at ts
+                              :updated-at ts}
+                             {:review-id id
+                              :profile-id profile-id}
+                             {::db/return-keys false})
+                 (db/delete! conn :file-branch-reviewer
+                             {:review-id id
+                              :profile-id profile-id})))
              (when (seq added)
                (let [row (get-branch-review* conn id)]
                  (send-review-request-emails! cfg row
@@ -747,7 +772,7 @@
              verdict-revn (when (some? verdict)
                             (:revn (db/get conn :file {:id (:source-file-id review)}
                                            {:columns [:revn]})))]
-         (when-not reviewer
+         (when (or (nil? reviewer) (some? (:removed-at reviewer)))
            (ex/raise :type :validation
                      :code :not-a-reviewer
                      :hint "only assigned reviewers can submit a verdict"
@@ -917,6 +942,7 @@
      JOIN file AS sf ON (sf.id = fb.source_file_id)
      JOIN project AS p ON (p.id = sf.project_id)
     WHERE v.profile_id = ?
+      AND v.removed_at IS NULL
       AND p.team_id = ?
       AND r.status = 'open'
       AND r.deleted_at IS NULL

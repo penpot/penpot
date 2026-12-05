@@ -1081,3 +1081,97 @@
         (t/is (= 1 (count (:sessions result))))
         (t/is (= (revn-of branch-file-id)
                  (-> result :sessions first :revn)))))))
+
+;; --- What a removed reviewer said
+
+(defn- setup-two-reviewers
+  "A review of a branch with two editors of the team as its reviewers."
+  []
+  (let [author     (th/create-profile* 1 {:is-active true})
+        reviewer-1 (th/create-profile* 2 {:is-active true})
+        reviewer-2 (th/create-profile* 3 {:is-active true})
+        team-id    (:default-team-id author)
+        file       (th/create-file* 1 {:profile-id (:id author)
+                                       :project-id (:default-project-id author)})]
+    (doseq [profile [reviewer-1 reviewer-2]]
+      (th/create-team-role* {:team-id team-id
+                             :profile-id (:id profile)
+                             :role :editor}))
+    (let [branch (create-branch* author file "feature")
+          review (:result (create-review* author (:id branch)
+                                          {:reviewers [(:id reviewer-1) (:id reviewer-2)]}))]
+      {:author author :reviewer-1 reviewer-1 :reviewer-2 reviewer-2
+       :team-id team-id :file file :branch branch :review review})))
+
+(defn- set-reviewers*
+  [profile review-id reviewers]
+  (th/command! {::th/type :update-branch-review-info
+                ::rpc/profile-id (:id profile)
+                :id review-id
+                :reviewers (mapv :id reviewers)}))
+
+(defn- get-review*
+  [profile review-id]
+  (:result (th/command! {::th/type :get-branch-review
+                         ::rpc/profile-id (:id profile)
+                         :id review-id})))
+
+(t/deftest a-removed-reviewer-keeps-their-verdict-and-comment
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [author reviewer-1 reviewer-2 team-id review]} (setup-two-reviewers)]
+      (th/command! {::th/type :submit-branch-review-verdict
+                    ::rpc/profile-id (:id reviewer-1)
+                    :id (:id review)
+                    :verdict "changes-requested"
+                    :comment "the second color is off-brand"})
+      (t/is (nil? (:error (set-reviewers* author (:id review) [reviewer-2]))))
+
+      (let [row (get-review* author (:id review))]
+        (t/testing "the removed reviewer leaves the reviewers and the aggregate"
+          (t/is (= [(:id reviewer-2)] (mapv :profile-id (:reviews row))))
+          (t/is (= "pending" (:overall-verdict row))))
+
+        (t/testing "what the removed reviewer said survives on the review"
+          (t/is (= [{:profile-id (:id reviewer-1)
+                     :verdict "changes-requested"
+                     :comment "the second color is off-brand"}]
+                   (mapv #(select-keys % [:profile-id :verdict :comment])
+                         (:removed-reviews row))))
+          (t/is (some? (-> row :removed-reviews first :removed-at)))))
+
+      (t/testing "the removed reviewer is no longer asked for a verdict"
+        (t/is (= [] (->> (th/command! {::th/type :get-profile-review-requests
+                                       ::rpc/profile-id (:id reviewer-1)
+                                       :team-id team-id})
+                         :result
+                         (mapv :id)))))
+
+      (t/testing "the removed reviewer can no longer submit"
+        (let [out (th/command! {::th/type :submit-branch-review-verdict
+                                ::rpc/profile-id (:id reviewer-1)
+                                :id (:id review)
+                                :verdict "approved"})]
+          (t/is (= :not-a-reviewer (-> out :error ex-data :code))))))))
+
+(t/deftest a-removed-reviewer-who-said-nothing-leaves-no-trace
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [author reviewer-2 review]} (setup-two-reviewers)]
+      (t/is (nil? (:error (set-reviewers* author (:id review) [reviewer-2]))))
+      (t/is (= [] (:removed-reviews (get-review* author (:id review))))))))
+
+(t/deftest a-re-added-reviewer-starts-pending-with-their-comment
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [author reviewer-1 reviewer-2 review]} (setup-two-reviewers)]
+      (th/command! {::th/type :submit-branch-review-verdict
+                    ::rpc/profile-id (:id reviewer-1)
+                    :id (:id review)
+                    :verdict "approved"
+                    :comment "ship it"})
+      (set-reviewers* author (:id review) [reviewer-2])
+      (t/is (nil? (:error (set-reviewers* author (:id review) [reviewer-1 reviewer-2]))))
+      (let [row  (get-review* author (:id review))
+            back (d/seek #(= (:id reviewer-1) (:profile-id %)) (:reviews row))]
+        (t/is (= #{(:id reviewer-1) (:id reviewer-2)} (into #{} (map :profile-id) (:reviews row))))
+        (t/is (nil? (:verdict back)))
+        (t/is (= "ship it" (:comment back)))
+        (t/is (= [] (:removed-reviews row)))))))
