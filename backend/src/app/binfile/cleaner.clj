@@ -17,6 +17,7 @@
    [app.common.types.color :as clr]
    [app.common.types.fills :as types.fills]
    [app.common.types.shape :as cts]
+   [app.common.types.shape.shadow :as ctss]
    [app.common.uuid :as uuid]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -172,6 +173,25 @@
                               fills))
     shape))
 
+(defn- complete-shadow-fields
+  [shadow]
+  (if (and (map? shadow)
+           (not (and (contains? shadow :id) (contains? shadow :hidden))))
+    (let [candidate (cond-> shadow
+                      (not (contains? shadow :id))
+                      (assoc :id (uuid/next))
+
+                      (not (contains? shadow :hidden))
+                      (assoc :hidden false))]
+      (if (ctss/valid-shadow? candidate) candidate shadow))
+    shadow))
+
+(defn- fix-v3-shadows
+  [{:keys [shadow] :as shape}]
+  (if (vector? shadow)
+    (assoc shape :shadow (mapv complete-shadow-fields shadow))
+    shape))
+
 (defn- coherent-rect?
   [{:keys [x y width height x1 y1 x2 y2] :as rect}]
   (and (grc/valid-rect? rect)
@@ -243,6 +263,7 @@
   [shape]
   (-> shape
       (clean-shape-post-decode)
+      (fix-v3-shadows)
       (fix-v3-fills)
       (fix-text-position-data)
       (fix-group-points)
