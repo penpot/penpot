@@ -270,7 +270,7 @@
             (.closeEntry zout)))))))
 
 (defn- add-stroke-to-bundle
-  [src dst file-id page-id shape-id component-id value]
+  [src dst file-id page-id shape-id component-id stroke]
   (let [shape-entry (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
         component-entry (str "files/" file-id "/components/" component-id ".json")]
     (with-open [zin (ZipFile. (fs/file src))
@@ -278,8 +278,7 @@
       (let [shape (-> (.getInputStream zin (.getEntry zin shape-entry))
                       (slurp :encoding "UTF-8")
                       (json/read-str)
-                      (assoc "strokes" [{"strokeWidth" 1 "strokeColor" "#000000"
-                                         "strokeCapRound" value}]))]
+                      (assoc "strokes" [stroke]))]
         (doseq [entry (enumeration-seq (.entries zin))]
           (let [name (.getName ^ZipEntry entry)]
             (.putNextEntry zout (ZipEntry. name))
@@ -298,8 +297,8 @@
                 (io/copy input zout)))
             (.closeEntry zout)))))))
 
-(defn- prepare-stroke-bundle
-  [profile value]
+(defn- prepare-stroke-map-bundle
+  [profile stroke]
   (let [file (prepare-simple-file profile)
         page-id (uuid/custom 1 1)
         shape-id (uuid/custom 2 1)
@@ -312,8 +311,71 @@
                              :path ""
                              :main-instance-id shape-id
                              :main-instance-page page-id}])
-    (add-stroke-to-bundle (export-file file) output (:id file) page-id shape-id component-id value)
+    (add-stroke-to-bundle (export-file file) output (:id file) page-id shape-id component-id stroke)
     {:path output :page-id page-id :shape-id shape-id :component-id component-id}))
+
+(defn- prepare-stroke-bundle
+  [profile value]
+  (prepare-stroke-map-bundle profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                      "strokeCapRound" value}))
+
+(defn- get-project-file-data
+  [project-id]
+  (into {}
+        (map (fn [{:keys [id]}]
+               [id (:data (bfc/get-file th/*system* id {:realize? true}))]))
+        (db/query th/*system* :file {:project-id project-id})))
+
+(defn- import-invalid-stroke
+  [profile stroke]
+  (let [{:keys [path]} (prepare-stroke-map-bundle profile stroke)
+        project-id     (:default-project-id profile)
+        before         (get-project-file-data project-id)
+        error          (try
+                         (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                           (db/tx-run! th/*system*
+                                       (fn [cfg]
+                                         (v3/import-files! (assoc cfg
+                                                                  ::bfc/project-id project-id
+                                                                  ::bfc/team-id (:default-team-id profile)
+                                                                  ::bfc/profile-id (:id profile)
+                                                                  ::bfc/input path)))))
+                         nil
+                         (catch Exception e (ex-data e)))
+        after          (get-project-file-data project-id)]
+    (t/is (= :data-validation (:code error)))
+    (t/is (= before after))
+    error))
+
+(t/deftest import-v3-repairs-outside-alignment-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]}
+        (prepare-stroke-map-bundle profile {"strokeWidth" 2 "strokeColor" "#123456"
+                                            "strokeAlignment" "outside"})
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-stroke (get-in data [:pages-index page-id :objects shape-id :strokes 0])
+        component-stroke (get-in data [:components component-id :objects shape-id :strokes 0])]
+    (t/is (= 1 (count ids)))
+    (t/is (= {:stroke-width 2 :stroke-color "#123456" :stroke-alignment :outer}
+             page-stroke))
+    (t/is (= page-stroke component-stroke))))
+
+(t/deftest import-v3-rejects-other-invalid-alignment-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeAlignment" "invalid"})]
+    (t/is (some #(= :stroke-alignment (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
+
+(t/deftest import-v3-rejects-outside-with-unknown-stroke-key-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeAlignment" "outside"
+                                              "strokeUnknown" true})]
+    (t/is (some #(= :stroke-unknown (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
 
 (t/deftest import-v3-repairs-page-and-component-strokes
   (let [profile (th/create-profile* 1)
