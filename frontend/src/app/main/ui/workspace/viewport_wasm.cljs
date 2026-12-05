@@ -561,8 +561,11 @@
                                             ;; The target page's shapes are now loaded; arm
                                             ;; the transition so the next full frame (the one
                                             ;; that actually shows this page) removes the blur.
+                                            ;; Position-data waits for `::page-painted` so
+                                            ;; WASM text layout does not contest the reveal.
                                             (wasm.api/arm-page-transition-end!)
-                                            (st/emit! (dw/update-page-position-data))))
+                                            (st/emit! (dw/schedule-page-position-data
+                                                       file-id page-id))))
             (reset! initialized? true))
 
           (when (and (some? vern) (not= vern (mf/ref-val last-vern-ref)))
