@@ -347,6 +347,36 @@
     (t/is (= before after))
     error))
 
+(t/deftest import-v3-removes-butt-caps-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]}
+        (prepare-stroke-map-bundle profile {"strokeWidth" 2 "strokeColor" "#123456"
+                                            "strokeCapStart" "butt"
+                                            "strokeCapEnd" "butt"})
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-stroke (get-in data [:pages-index page-id :objects shape-id :strokes 0])
+        component-stroke (get-in data [:components component-id :objects shape-id :strokes 0])]
+    (t/is (= 1 (count ids)))
+    (t/is (= {:stroke-width 2 :stroke-color "#123456"} page-stroke))
+    (t/is (= page-stroke component-stroke))))
+
+(t/deftest import-v3-rejects-other-invalid-cap-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeCapStart" "invalid"})]
+    (t/is (some #(= :stroke-cap-start (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
+
+(t/deftest import-v3-rejects-butt-with-unknown-stroke-key-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeCapStart" "butt"
+                                              "strokeUnknown" true})]
+    (t/is (some #(= :stroke-unknown (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
+
 (t/deftest import-v3-repairs-outside-alignment-in-page-and-component
   (let [profile (th/create-profile* 1)
         {:keys [path page-id shape-id component-id]}
