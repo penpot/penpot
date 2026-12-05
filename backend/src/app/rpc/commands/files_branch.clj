@@ -106,7 +106,8 @@
                            "working on it as an ordinary file")
                 :operation operation
                 :limit max-pages
-                :actual pages))
+                :actual pages
+                :objects shapes))
 
     (when (> shapes max-shapes)
       (ex/raise :type :restriction
@@ -116,7 +117,8 @@
                            "working on it as an ordinary file")
                 :operation operation
                 :limit max-shapes
-                :actual shapes))
+                :actual shapes
+                :objects shapes))
     file))
 
 (defn- check-oplog-depth-limit!
@@ -184,6 +186,34 @@
                          :branch-outcome outcome
                          :branch-duration-ms duration}
                   (seq extra) (merge extra))))))
+
+(defn- refused
+  "The `::audit/refusal` of the branch command `operation`
+  (`app.rpc/wrap-refusals`): a size or depth gate (a `:restriction` that
+  names its `:limit`) or the concurrency limiter refusing the command
+  becomes the props of its audit event, logged as an operation that ran
+  is. Any other error is no refusal, and answers nil."
+  [operation]
+  (fn [cause duration]
+    (let [{:keys [type code limit actual objects limit-id permits reason]} (ex-data cause)]
+      (when (or (= :concurrency-limit type)
+                (and (= :restriction type) (some? limit)))
+        (let [operation (name operation)
+              code      (some-> code name)]
+          (l/inf :hint "branch operation" :operation operation
+                 :outcome "refused"
+                 :duration duration
+                 :code code)
+          (cond-> {:branch-operation operation
+                   :branch-outcome "refused"
+                   :branch-duration-ms duration
+                   :branch-refusal-code code}
+            (some? limit)    (assoc :branch-limit limit)
+            (some? permits)  (assoc :branch-limit permits)
+            (some? actual)   (assoc :branch-actual actual)
+            (some? objects)  (assoc :branch-object-count objects)
+            (some? limit-id) (assoc :branch-limit-id limit-id)
+            (some? reason)   (assoc :branch-refusal-reason reason)))))))
 
 ;; --- Helpers: media pairing
 ;;
@@ -666,6 +696,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:create-file-branch
+   ::audit/refusal (refused :create-branch)
    ::climit/id [[:create-file-branch/by-profile ::rpc/profile-id]
                 [:create-file-branch/global]]}
   [cfg {:keys [::rpc/profile-id file-id name description]}]
@@ -1071,6 +1102,7 @@
   arrive warm."
   {::doc/added "2.16"
    ::sm/params schema:get-file-branches
+   ::audit/refusal (refused :list-branches)
    ::climit/id [[:get-file-branches/global]]}
   [cfg {:keys [::rpc/profile-id file-id include-archived]}]
   (check-branching-enabled!)
@@ -1137,6 +1169,7 @@
   upgrade since the branch was cut does not read as a change on any side."
   {::doc/added "2.16"
    ::sm/params schema:get-file-branch-diff
+   ::audit/refusal (refused :compare)
    ::climit/id [[:get-file-branch-diff/global]]
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id branch-id direction]}]
@@ -1502,6 +1535,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:merge-file-branch
+   ::audit/refusal (refused :merge)
    ::climit/id [[:merge-file-branch/by-profile ::rpc/profile-id]
                 [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
@@ -1766,6 +1800,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:update-file-branch-from-source
+   ::audit/refusal (refused :update-from-source)
    ::climit/id [[:update-file-branch-from-source/by-profile ::rpc/profile-id]
                 [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
@@ -2215,6 +2250,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:apply-file-branch
+   ::audit/refusal (refused :apply)
    ::climit/id [[:apply-file-branch/by-profile ::rpc/profile-id]
                 [:file-branch-integration/global]]}
   [{:keys [::mbus/msgbus] :as cfg}
@@ -2386,6 +2422,7 @@
   {::doc/added "2.16"
    ::webhooks/event? true
    ::sm/params schema:detach-file-branch
+   ::audit/refusal (refused :detach)
    ::climit/id [[:detach-file-branch/by-profile ::rpc/profile-id]
                 [:detach-file-branch/global]]}
   [{:keys [::mbus/msgbus] :as cfg} {:keys [::rpc/profile-id branch-id]}]

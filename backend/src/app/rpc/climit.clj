@@ -311,6 +311,10 @@
               (ex/raise :type :concurrency-limit
                         :code code
                         :hint "concurrency limit reached"
+                        :limit-id limit-name
+                        :permits (:permits limit)
+                        :queue-max (:queue-max limit)
+                        :reason reason
                         :cause cause))
             (throw cause))))
 
