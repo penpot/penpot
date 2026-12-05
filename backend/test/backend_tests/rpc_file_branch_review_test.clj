@@ -518,9 +518,10 @@
                              :profile-id (:id author)}}]
                  (filterv #(= (:branch-file-id branch) (:topic %)) @seen))))
 
-      (t/testing "the review ends as merged"
+      (t/testing "the review ends as applied, with nothing left out"
         (let [[row] (th/db-query :file-branch-review {:id (:id pr)})]
-          (t/is (= "merged" (:status row)))
+          (t/is (= "applied" (:status row)))
+          (t/is (= 0 (:left-out-count row)))
           (t/is (some? (:closed-at row)))))
 
       (t/testing "the record of the apply names the review"
@@ -535,6 +536,93 @@
         (let [out (create-review* author (:id branch) {:title "second round"})]
           (t/is (nil? (:error out)))
           (t/is (= "open" (-> out :result :status))))))))
+
+(t/deftest a-partial-apply-closes-the-open-review-and-counts-what-it-left-out
+  (with-redefs [cf/flags (pr-flags)]
+    (let [author  (th/create-profile* 1 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id author)
+                                      :project-id (:default-project-id author)})
+          branch  (create-branch* author file "partial")
+          keep-id (uuid/random)
+          drop-id (uuid/random)
+          color   (fn [id name]
+                    {:type :add-color :color {:id id :name name :color "#00ff00" :opacity 1}})
+          _       (apply-change* author (:branch-file-id branch) (color keep-id "Keep"))
+          _       (apply-change* author (:branch-file-id branch) (color drop-id "Later"))
+          ;; opened after the user saw the dialog: the apply closes this
+          ;; one instead of recording its own
+          pr      (:result (create-review* author (:id branch) {}))
+          out     (th/command! {::th/type :apply-file-branch
+                                ::rpc/profile-id (:id author)
+                                :branch-id (:id branch)
+                                :excluded #{(bm/change-key {:kind :color :id drop-id})}})]
+      (t/is (nil? (:error out)))
+      (let [rows (th/db-query :file-branch-review {:file-branch-id (:id branch)})]
+        (t/is (= [(:id pr)] (mapv :id rows)))
+        (t/is (= "applied" (:status (first rows))))
+        (t/is (= 1 (:left-out-count (first rows)))))
+      (let [listed (:result (th/command! {::th/type :get-file-branch-reviews
+                                          ::rpc/profile-id (:id author)
+                                          :file-id (:id file)
+                                          :include-closed true}))]
+        (t/is (= [["applied" 1]] (mapv (juxt :status :left-out-count) listed)))))))
+
+(t/deftest an-apply-without-a-review-records-one
+  (with-redefs [cf/flags (pr-flags)]
+    (let [author (th/create-profile* 1 {:is-active true})
+          file   (th/create-file* 1 {:profile-id (:id author)
+                                     :project-id (:default-project-id author)})
+          branch (create-branch* author file "direct")
+          _      (add-color* author (:branch-file-id branch) "Brand")
+          seen   (atom [])
+          out    (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                           (swap! seen conj {:topic topic :message message}))]
+                   (th/command! {::th/type :apply-file-branch
+                                 ::rpc/profile-id (:id author)
+                                 :branch-id (:id branch)
+                                 :comment "  Ship the brand colour  "}))
+          [row :as rows] (th/db-query :file-branch-review {:file-branch-id (:id branch)})]
+      (t/is (nil? (:error out)))
+      (t/is (= 1 (count rows)))
+
+      (t/testing "the review is closed as applied under the apply message"
+        (t/is (= "applied" (:status row)))
+        (t/is (= "Ship the brand colour" (:title row)))
+        (t/is (= (:id author) (:created-by row)))
+        (t/is (= (:id author) (:closed-by row)))
+        (t/is (= 0 (:left-out-count row))))
+
+      (t/testing "the person applying is its only reviewer, approving the applied revision"
+        (let [branch-revn (-> out :result :branch-revn)]
+          (t/is (= [[(:id author) "approved" branch-revn]]
+                   (mapv (juxt :profile-id :verdict :verdict-revn)
+                         (th/db-query :file-branch-reviewer {:review-id (:id row)}))))))
+
+      (t/testing "the record of the apply names it"
+        (t/is (= [(:id row)]
+                 (mapv :review-id (th/db-query :file-branch-merge {:file-branch-id (:id branch)})))))
+
+      (t/testing "sessions on main hear of the new review"
+        (t/is (some #(= {:topic (:id file)
+                         :message {:type :branch-review-created
+                                   :file-id (:id file)
+                                   :review-id (:id row)
+                                   :profile-id (:id author)}}
+                        %)
+                    @seen))))))
+
+(t/deftest an-apply-without-a-message-titles-its-review-with-the-branch-name
+  (with-redefs [cf/flags (pr-flags)]
+    (let [author (th/create-profile* 1 {:is-active true})
+          file   (th/create-file* 1 {:profile-id (:id author)
+                                     :project-id (:default-project-id author)})
+          branch (create-branch* author file "untitled-apply")]
+      (add-color* author (:branch-file-id branch) "Brand")
+      (t/is (nil? (:error (th/command! {::th/type :apply-file-branch
+                                        ::rpc/profile-id (:id author)
+                                        :branch-id (:id branch)}))))
+      (t/is (= ["untitled-apply"]
+               (mapv :title (th/db-query :file-branch-review {:file-branch-id (:id branch)})))))))
 
 (t/deftest create-serializes-against-a-concurrent-merge
   ;; the create must re-read the branch under the advisory lock: a merge

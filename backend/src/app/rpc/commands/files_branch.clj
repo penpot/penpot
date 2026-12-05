@@ -440,17 +440,19 @@
 (defn- close-branch-reviews
   "Close (or mark merged) any open review of `branch`, for a branch that
   merges, goes, is archived, is applied, or stops being a branch. The
-  review row itself is kept as history. Returns the ids of the reviews
-  it closed. Must run inside a transaction."
-  [{:keys [::db/conn]} {:keys [id]} {:keys [profile-id status]}]
+  review row itself is kept as history. An apply passes the count of the
+  changes it left out, stored on the review it closes. Returns the ids
+  of the reviews it closed. Must run inside a transaction."
+  [{:keys [::db/conn]} {:keys [id]} {:keys [profile-id status left-out-count]}]
   (let [reviews (db/exec! conn [sql:get-open-branch-reviews id])
         ts      (ct/now)]
     (doseq [review reviews]
       (db/update! conn :file-branch-review
-                  {:status (or status "closed")
-                   :closed-at ts
-                   :closed-by profile-id
-                   :updated-at ts}
+                  (cond-> {:status (or status "closed")
+                           :closed-at ts
+                           :closed-by profile-id
+                           :updated-at ts}
+                    (some? left-out-count) (assoc :left-out-count left-out-count))
                   {:id (:id review)}
                   {::db/return-keys false}))
     (mapv :id reviews)))
@@ -2350,6 +2352,49 @@
                              :ts ts}))
     (:revn file)))
 
+(defn- left-out-count
+  "How many change entries of `summary` the user left out of an apply:
+  the entries `excluded` names, settled copies not counted."
+  [summary excluded]
+  (->> (:changes summary)
+       (remove bm/settled?)
+       (filter #(contains? excluded (bm/change-key %)))
+       (count)))
+
+(defn- record-apply-review
+  "Make sure the apply of `branch` has a review to close: every apply
+  closes exactly one, so the reviews of the source read as its
+  changelog. The open review is read under the locks the apply holds, so
+  a review somebody opened between the dialog and the apply is the one
+  it closes. A branch with none gets a review here, which the same apply
+  closes: the apply message is its title (the branch name without one),
+  and the person applying is its author and its only reviewer, with an
+  approval at `branch-revn`, the branch revn the apply leaves. Returns
+  the id of the review it created, or nil."
+  [conn {:keys [id source-file-id name]} {:keys [profile-id comment branch-revn ts]}]
+  (when-not (db/exec-one! conn [sql:get-open-branch-reviews id])
+    (let [family    (db/get conn :file {:id source-file-id}
+                            {::sql/columns [:family-id]
+                             ::db/remove-deleted false})
+          review-id (uuid/next)]
+      (db/insert! conn :file-branch-review
+                  {:id review-id
+                   :created-at ts
+                   :updated-at ts
+                   :file-branch-id id
+                   :family-id (:family-id family)
+                   :title (if (str/blank? comment) name (str/trim comment))
+                   :created-by profile-id
+                   :status "open"}
+                  {::db/return-keys false})
+      (db/insert! conn :file-branch-reviewer
+                  {:review-id review-id
+                   :profile-id profile-id
+                   :verdict "approved"
+                   :verdict-revn branch-revn}
+                  {::db/return-keys false})
+      review-id)))
+
 (sv/defmethod ::apply-file-branch
   "Apply a branch to its source file and keep the branch open.
 
@@ -2364,8 +2409,10 @@
   branch is rebased onto the new source (`rebase-branch-onto-source`):
   the source becomes its merge base and its op log holds only what was
   left out. The integration is recorded with `kind` \"apply\"
-  (`file_branch_merge`), an open design review of the branch ends as
-  merged, and the tasks stay on the branch.
+  (`file_branch_merge`), and the tasks stay on the branch. The apply
+  closes one design review as applied, with the count of the changes it
+  left out: the open review of the branch, or one it records for itself
+  (`record-apply-review`).
 
   Returns `{:status :applied}` with the source's revn and the branch's: the
   branch revn moves only when the source's repair had to be replayed on
@@ -2478,6 +2525,17 @@
                                                      :deleted-at deleted-at
                                                      :ts ts})]
 
+                 (when-let [review-id (record-apply-review conn branch {:profile-id profile-id
+                                                                        :comment comment
+                                                                        :branch-revn branch-revn
+                                                                        :ts ts})]
+                   (vswap! messages conj
+                           {:topic source-id
+                            :message {:type :branch-review-created
+                                      :file-id source-id
+                                      :review-id review-id
+                                      :profile-id profile-id}}))
+
                  (record-merge conn branch {:kind "apply"
                                             :profile-id profile-id
                                             :comment comment
@@ -2491,7 +2549,8 @@
                  ;; file, which hears nothing else when its revn did
                  ;; not move, so it is told on the branch's topic
                  (doseq [review-id (close-branch-reviews cfg branch {:profile-id profile-id
-                                                                     :status "merged"})]
+                                                                     :status "applied"
+                                                                     :left-out-count (left-out-count summary excluded)})]
                    (vswap! messages conj
                            {:topic branch-file-id
                             :message {:type :branch-review-closed
@@ -3052,4 +3111,191 @@
                                              :session-id session-id}))
          (audited {:status :deleted} tpoint :delete-branch))))))
 
+;; --- COMMAND: end-file-branch
+;;
+;; Ending a branch is one command, and the branch's state decides what it
+;; does: with nothing left to apply it ends as a merge ends it, and with
+;; changes main lacks it is deleted as `delete-file-branch` deletes it.
+;; `merge-file-branch` and `delete-file-branch` stay until the interface
+;; stops calling them.
+
+(def ^:private sql:get-open-branch-tasks
+  "SELECT id, title, status, assignee_id
+     FROM file_task
+    WHERE file_id = ?
+      AND deleted_at IS NULL
+      AND NOT (status = ANY(?))
+    ORDER BY created_at ASC")
+
+(defn- read-branch-to-end
+  "Lock and read what decides how `branch` ends. Must run inside the
+  transaction, so an edit saved after the user saw the offer is read
+  here. Both files are locked as an integration locks them, and the
+  branch is read again under the locks and must still be open. The
+  branch's own changes are compared with its base in the source's id
+  space, bounded to the pages its log touched, as the compare panel
+  compares them. A source that moved since the base does not matter: an
+  end writes nothing into it.
+
+  Returns `{:branch :source-data :base-data :branch-data :left
+  :open-tasks}`: `left` holds the change entries main lacks, and
+  `open-tasks` the tasks of the branch file that are not closed."
+  [{:keys [::db/conn] :as cfg} {:keys [id source-file-id branch-file-id]}]
+  (run! (partial db/xact-lock! conn) (sort [source-file-id branch-file-id]))
+  (let [branch      (get-open-branch conn id)
+        _           (check-oplog-depth-limit! (bfc/get-branch-oplog-depth cfg branch-file-id)
+                                              branch-file-id
+                                              :end)
+        log         (branch-log cfg branch-file-id)
+        branch-file (bfc/get-file cfg branch-file-id
+                                  :realize? true :include-base-data? true)
+        base-data   (branch-base-data cfg source-file-id branch-file)
+        [source-file _] (comparison-source cfg source-file-id branch-file base-data)
+        _           (check-file-size-limits! source-file :end)
+        branch-data (bm/remap-refs (:data branch-file)
+                                   (branch-id-map cfg branch-file-id source-file-id))
+        summary     (bm/compute-merge base-data (:data source-file) branch-data :branch->source
+                                      (when-let [pages (affected-pages log)]
+                                        {:only-pages pages}))
+        closed      (db/create-array conn "text" (vec ftask/closed-statuses))]
+    {:branch      branch
+     :source-data (:data source-file)
+     :base-data   base-data
+     :branch-data branch-data
+     :left        (into [] (remove bm/settled?) (concat (:changes summary) (:conflicts summary)))
+     :open-tasks  (db/exec! conn [sql:get-open-branch-tasks branch-file-id closed])}))
+
+(defn- end-applied-branch
+  "End `branch`, which holds nothing main lacks, as `merge-file-branch`
+  ends a branch after its write: record the merge, move to the source
+  the threads with an open task and those written outside a review,
+  with their tasks, re-parent the child branches to the source, mark the
+  branch merged, close its open review as merged, and delete the branch
+  file with the team's deletion delay. `actor-id` is who the records
+  name, and `profile-id` whose team settings the deletion reads. Must
+  run inside the transaction of `read-branch-to-end`. Returns the moved
+  tasks."
+  [{:keys [::db/conn] :as cfg}
+   {:keys [id source-file-id branch-file-id] :as branch}
+   {:keys [profile-id actor-id session-id notify-assignees source-data branch-data base-data
+           messages]}]
+  (check-source-open conn source-file-id)
+  (let [ts       (ct/now)
+        merge-id (record-merge conn branch {:kind "merge"
+                                            :profile-id actor-id
+                                            :created-at ts})
+        moved    (ftask/move-branch-tasks cfg {:branch-file-id branch-file-id
+                                               :target-id source-file-id
+                                               :merge-id merge-id
+                                               :branch-name (:name branch)
+                                               :profile-id actor-id
+                                               :notify-assignees notify-assignees
+                                               :merged-data source-data
+                                               :branch-data branch-data
+                                               :base-data base-data})]
+    (when (seq moved)
+      (vswap! messages conj
+              {:topic source-file-id
+               :message (ftask/tasks-change-message
+                         conn {:file-id source-file-id
+                               :profile-id actor-id
+                               :session-id session-id
+                               :task-ids (map :id moved)})}))
+    (reparent-child-branches conn branch-file-id source-file-id)
+    (db/update! conn :file-branch
+                {:status "merged"
+                 :merged-at ts
+                 :merged-by actor-id
+                 :updated-at ts}
+                {:id id}
+                {::db/return-keys false})
+    (close-branch-reviews cfg branch {:profile-id actor-id
+                                      :status "merged"})
+    (vswap! messages conj
+            (delete-branch! cfg branch {:profile-id profile-id
+                                        :session-id session-id}))
+    moved))
+
+(defn end-branch
+  "End `branch` in one transaction, as its state decides
+  (`read-branch-to-end`). With no change main lacks, it ends as a merge
+  ends it (`end-applied-branch`) and answers `{:status :merged}` with the
+  ids of the tasks it moved. Otherwise it is deleted as
+  `delete-file-branch` deletes it, its open tasks with it, and the answer
+  `{:status :deleted}` names the changes and the open tasks that go.
+
+  `profile-id` is whose team settings the deletion reads, and `actor-id`
+  who the records name: the same person for a user, nobody for the job
+  that ends idle branches. With `idle-only` set, as the job sets it, a
+  branch with a change main lacks or with an open task is kept and the
+  answer is `{:status :kept}`. The messages of the end are published
+  once the transaction has committed."
+  [{:keys [::mbus/msgbus] :as cfg} branch
+   {:keys [profile-id actor-id session-id notify-assignees idle-only]}]
+  (let [messages (volatile! [])]
+    (bp/with-policies
+      (tx-run-notify!
+       cfg
+       msgbus
+       messages
+       (fn [cfg]
+         (let [{:keys [branch left open-tasks] :as read} (read-branch-to-end cfg branch)]
+           (cond
+             (and idle-only (or (seq left) (seq open-tasks)))
+             {:status :kept}
+
+             (empty? left)
+             (let [moved (end-applied-branch cfg branch
+                                             (assoc read
+                                                    :profile-id profile-id
+                                                    :actor-id actor-id
+                                                    :session-id session-id
+                                                    :notify-assignees notify-assignees
+                                                    :messages messages))]
+               {:status :merged
+                :source-file-id (:source-file-id branch)
+                :moved-task-ids (mapv :id moved)})
+
+             :else
+             (do
+               ;; no `:status`: a delete keeps the status the row carries
+               (vswap! messages conj
+                       (delete-branch! cfg branch {:profile-id profile-id
+                                                   :session-id session-id}))
+               {:status :deleted
+                :changes left
+                :open-tasks open-tasks}))))))))
+
+(def ^:private schema:end-file-branch
+  [:map {:title "end-file-branch"}
+   [:branch-id ::sm/uuid]
+   ;; tell the assignees of the open tasks a merge-like end moves to the
+   ;; source, by email, as `merge-file-branch` does
+   [:notify-assignees {:optional true} ::sm/boolean]])
+
+(sv/defmethod ::end-file-branch
+  "End an open branch, as its state decides (`end-branch`): with nothing
+  left to apply it ends as a merge ends it, so nothing is lost, and with
+  changes main lacks it is deleted and the answer names the changes and
+  the open tasks that went. The decision is taken inside the
+  transaction, under the locks of both files, so an edit saved after the
+  user saw the offer turns the end into a delete that names it.
+
+  Needs edition permissions on the source and on the branch file, the
+  first for a merge-like end and the second for a delete."
+  {::doc/added "2.16"
+   ::webhooks/event? true
+   ::sm/params schema:end-file-branch
+   ::climit/id [[:file-branch-integration/global]]}
+  [cfg {:keys [::rpc/profile-id ::rpc/session-id branch-id notify-assignees]}]
+  (check-branching-enabled!)
+  (let [tpoint (ct/tpoint)
+        branch (get-open-branch cfg branch-id)]
+    (files/check-edition-permissions! cfg profile-id (:source-file-id branch))
+    (files/check-edition-permissions! cfg profile-id (:branch-file-id branch))
+    (-> (end-branch cfg branch {:profile-id profile-id
+                                :actor-id profile-id
+                                :session-id session-id
+                                :notify-assignees notify-assignees})
+        (audited tpoint :end-branch))))
 

@@ -637,6 +637,7 @@
      LEFT JOIN file_library_agg AS fla ON (fla.file_id = f.id)
     WHERE f.is_shared = true
       AND f.deleted_at IS NULL
+      AND f.is_branch IS FALSE
       AND p.deleted_at IS NULL
       AND p.team_id = ?
     ORDER BY f.modified_at DESC")
@@ -1133,7 +1134,14 @@
 (defn- set-file-shared
   [{:keys [::db/conn] :as cfg} {:keys [profile-id id] :as params}]
   (check-edition-permissions! conn profile-id id)
-  (let [file (db/get-by-id conn :file id {:columns [:id :name :is-shared]})
+  (let [file (db/get-by-id conn :file id {:columns [:id :name :is-shared :is-branch]})
+        ;; a branch is a draft of its source and dies with its merge, so
+        ;; publishing it would leave the files that use it with dangling
+        ;; links; withdrawing one published before this check stays open
+        _    (when (and (:is-branch file) (true? (:is-shared params)))
+               (ex/raise :type :validation
+                         :code :branch-file-cant-be-shared
+                         :hint "a branch file can't be shared as a library"))
         file (cond
                (and (true? (:is-shared file))
                     (false? (:is-shared params)))

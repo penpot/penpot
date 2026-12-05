@@ -1,0 +1,211 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns backend-tests.rpc-file-branch-end-test
+  "Ending a branch: `end-file-branch`, which ends a branch with nothing
+  left to apply as a merge ends it and deletes any other, and the job
+  that ends an idle, fully applied branch by itself."
+  (:require
+   [app.common.features :as cfeat]
+   [app.common.geom.point :as gpt]
+   [app.common.time :as ct]
+   [app.common.uuid :as uuid]
+   [app.config :as cf]
+   [app.db :as db]
+   [app.rpc :as-alias rpc]
+   [backend-tests.helpers :as th]
+   [clojure.test :as t]))
+
+(t/use-fixtures :once th/state-init)
+(t/use-fixtures :each th/database-reset)
+
+(defn- flags
+  []
+  (conj cf/flags :branching :branch-stacking))
+
+(defn- add-color*
+  [profile file-id color-id]
+  (let [f (th/db-get :file {:id file-id})]
+    (th/command! {::th/type :update-file
+                  ::rpc/profile-id (:id profile)
+                  :id file-id
+                  :session-id (uuid/random)
+                  :revn (:revn f)
+                  :vern (:vern f)
+                  :features cfeat/supported-features
+                  :changes [{:type :add-color
+                             :color {:id color-id :name "C" :color "#123456" :opacity 1}}]})))
+
+(defn- create-branch*
+  [profile file-id name]
+  (:result (th/command! {::th/type :create-file-branch
+                         ::rpc/profile-id (:id profile)
+                         :file-id file-id
+                         :name name})))
+
+(defn- create-task*
+  [profile file-id page-id title]
+  (:result (th/command! {::th/type :create-task
+                         ::rpc/profile-id (:id profile)
+                         :file-id file-id
+                         :page-id page-id
+                         :frame-id uuid/zero
+                         :position (gpt/point 0)
+                         :title title})))
+
+(defn- colors-of
+  [profile file-id]
+  (-> (th/command! {::th/type :get-file
+                    ::rpc/profile-id (:id profile)
+                    :id file-id})
+      :result :data :colors keys set))
+
+(defn- page-of
+  [file]
+  (first (get-in file [:data :pages])))
+
+(defn- setup*
+  "A file and a branch of it holding one color the file lacks."
+  [name]
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        branch   (create-branch* profile (:id file) name)
+        color-id (uuid/random)]
+    (add-color* profile (:branch-file-id branch) color-id)
+    {:profile profile :file file :branch branch :color-id color-id}))
+
+(defn- apply*
+  [profile branch]
+  (th/command! {::th/type :apply-file-branch
+                ::rpc/profile-id (:id profile)
+                :branch-id (:id branch)}))
+
+(defn- end*
+  [profile branch]
+  (th/command! {::th/type :end-file-branch
+                ::rpc/profile-id (:id profile)
+                :branch-id (:id branch)}))
+
+(t/deftest ending-a-fully-applied-branch-ends-it-as-a-merge
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [profile file branch]} (setup* "applied")
+          task  (create-task* profile (:branch-file-id branch) (page-of file) "Check the contrast")
+          child (create-branch* profile (:branch-file-id branch) "child")
+          _     (t/is (= :applied (-> (apply* profile branch) :result :status)))
+          out   (end* profile branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= :merged (-> out :result :status)))
+      (t/is (= [(:id task)] (-> out :result :moved-task-ids)))
+
+      (t/testing "the branch ends as merged and its file goes after the deletion delay"
+        (let [row (th/db-get :file-branch {:id (:id branch)} {::db/remove-deleted false})
+              bf  (th/db-get :file {:id (:branch-file-id branch)} {::db/remove-deleted false})]
+          (t/is (= "merged" (:status row)))
+          (t/is (ct/is-after? (:deleted-at bf) (ct/now)))
+          (t/is (= ["apply" "merge"]
+                   (mapv :kind (sort-by :created-at (th/db-query :file-branch-merge {:file-branch-id (:id branch)})))))))
+
+      (t/testing "the open task moves to main"
+        (t/is (= (:id file) (:file-id (th/db-get :file-task {:id (:id task)})))))
+
+      (t/testing "the child branch moves to main"
+        (t/is (= (:id file) (:source-file-id (th/db-get :file-branch {:id (:id child)}))))))))
+
+(t/deftest ending-a-branch-with-changes-not-in-main-deletes-it
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [profile file branch color-id]} (setup* "unapplied")
+          task (create-task* profile (:branch-file-id branch) (page-of file) "Pick a colour")
+          out  (end* profile branch)]
+      (t/is (nil? (:error out)))
+      (t/is (= :deleted (-> out :result :status)))
+
+      (t/testing "the answer names what goes"
+        (t/is (= [color-id] (mapv :id (-> out :result :changes))))
+        (t/is (= [[(:id task) "Pick a colour" "open"]]
+                 (mapv (juxt :id :title :status) (-> out :result :open-tasks)))))
+
+      (t/testing "the branch is deleted as a delete does, and nothing reaches main"
+        (let [row (th/db-get :file-branch {:id (:id branch)} {::db/remove-deleted false})]
+          (t/is (= "open" (:status row)))
+          (t/is (some? (:deleted-at row))))
+        (t/is (empty? (th/db-query :file-branch-merge {:file-branch-id (:id branch)})))
+        (t/is (= (:branch-file-id branch) (:file-id (th/db-get :file-task {:id (:id task)}))))
+        (t/is (not (contains? (colors-of profile (:id file)) color-id)))))))
+
+(t/deftest the-end-decides-inside-its-transaction
+  ;; the dialog saw a fully applied branch, but an edit lands before the
+  ;; end takes its locks: the end must see the edit and delete, naming it
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [profile branch]} (setup* "raced")
+          late-id   (uuid/random)
+          _         (t/is (= :applied (-> (apply* profile branch) :result :status)))
+          orig-lock db/xact-lock!
+          edited    (atom false)
+          out       (with-redefs [db/xact-lock!
+                                  (fn [conn id]
+                                    (when (compare-and-set! edited false true)
+                                      (t/is (nil? (:error (add-color* profile (:branch-file-id branch) late-id)))))
+                                    (orig-lock conn id))]
+                      (end* profile branch))]
+      (t/is (true? @edited))
+      (t/is (= :deleted (-> out :result :status)))
+      (t/is (= [late-id] (mapv :id (-> out :result :changes)))))))
+
+(t/deftest ending-refuses-a-branch-that-is-gone
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [profile branch]} (setup* "gone")]
+      (t/is (nil? (:error (th/command! {::th/type :delete-file-branch
+                                        ::rpc/profile-id (:id profile)
+                                        :branch-id (:id branch)}))))
+      (t/is (contains? #{:branch-not-found :branch-not-open}
+                       (th/ex-code (:error (end* profile branch))))))))
+
+;; --- The job that ends idle, fully applied branches
+
+(defn- applied-branch*
+  "A new file of `profile` with a branch an apply took whole into it."
+  [profile n name]
+  (let [file   (th/create-file* n {:profile-id (:id profile)
+                                   :project-id (:default-project-id profile)})
+        branch (create-branch* profile (:id file) name)]
+    (add-color* profile (:branch-file-id branch) (uuid/random))
+    (t/is (= :applied (-> (apply* profile branch) :result :status)))
+    {:file file :branch branch}))
+
+(defn- set-untouched-since
+  [branch at]
+  (th/db-update! :file {:modified-at at} {:id (:branch-file-id branch)})
+  (th/db-update! :file-branch {:updated-at at} {:id (:id branch)}))
+
+(t/deftest the-job-ends-only-idle-fully-applied-branches-without-open-tasks
+  (with-redefs [cf/flags (flags)]
+    (let [profile  (th/create-profile* 1 {:is-active true})
+          long-ago (ct/in-past {:days 100})
+          idle     (applied-branch* profile 1 "idle")
+          tasked   (applied-branch* profile 2 "tasked")
+          edited   (applied-branch* profile 3 "edited")
+          recent   (applied-branch* profile 4 "recent")
+          task     (create-task* profile (-> tasked :branch :branch-file-id) (page-of (:file tasked))
+                                 "Still to check")]
+      (add-color* profile (-> edited :branch :branch-file-id) (uuid/random))
+      (run! #(set-untouched-since (:branch %) long-ago) [idle tasked edited])
+
+      (t/is (= {:processed 1} (th/run-task! :end-idle-branches {})))
+
+      (t/testing "the idle branch ends as a merge, in nobody's name"
+        (let [row (th/db-get :file-branch {:id (-> idle :branch :id)} {::db/remove-deleted false})
+              bf  (th/db-get :file {:id (-> idle :branch :branch-file-id)} {::db/remove-deleted false})]
+          (t/is (= "merged" (:status row)))
+          (t/is (nil? (:merged-by row)))
+          (t/is (some? (:deleted-at bf)))))
+
+      (t/testing "the others stay open"
+        (doseq [{:keys [branch]} [tasked edited recent]]
+          (let [row (th/db-get :file-branch {:id (:id branch)})]
+            (t/is (= "open" (:status row)) (:name branch))))
+        (t/is (= (-> tasked :branch :branch-file-id)
+                 (:file-id (th/db-get :file-task {:id (:id task)}))))))))
