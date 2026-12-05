@@ -663,11 +663,11 @@
               :code :invalid-branch-review-title
               :hint "the branch review title cannot be blank"))
   (let [review (get-branch-review* cfg id)]
+    (check-author-or-admin! cfg profile-id review)
     (when (not= "open" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-open
                 :review-id id))
-    (check-author-or-admin! cfg profile-id review)
 
     (let [team-id   (perms/get-team-id-for-file cfg (:target-file-id review))
           reviewers (some->> reviewers
@@ -765,11 +765,11 @@
   (check-branch-reviews-enabled!)
   (let [review   (get-branch-review* cfg id)
         messages (volatile! [])]
+    (files/check-read-permissions! cfg profile-id (:target-file-id review))
     (when (not= "open" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-open
                 :review-id id))
-    (files/check-read-permissions! cfg profile-id (:target-file-id review))
 
     (fbranch/tx-run-notify!
      cfg
@@ -825,11 +825,11 @@
   (check-branch-reviews-enabled!)
   (let [review   (get-branch-review* cfg id)
         messages (volatile! [])]
+    (check-author-or-admin! cfg profile-id review)
     (when (not= "open" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-open
                 :review-id id))
-    (check-author-or-admin! cfg profile-id review)
 
     (fbranch/tx-run-notify!
      cfg
@@ -871,12 +871,12 @@
   (check-branch-reviews-enabled!)
   (let [review   (get-branch-review* cfg id)
         messages (volatile! [])]
+    (check-author-or-admin! cfg profile-id review)
     (when (not= "closed" (:status review))
       (ex/raise :type :validation
                 :code :branch-review-not-closed
                 :hint "only closed branch reviews can be reopened"
                 :review-id id))
-    (check-author-or-admin! cfg profile-id review)
 
     (let [branch (db/get* cfg :file-branch {:id (:file-branch-id review)})]
       (when (or (nil? branch)

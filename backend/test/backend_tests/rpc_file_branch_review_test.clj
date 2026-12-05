@@ -1206,3 +1206,68 @@
             (reset! sent [])
             (t/is (nil? (:error (set-reviewers* author (:id review) [quiet willing late]))))
             (t/is (= [] @sent))))))))
+
+;; --- Permissions before status
+
+(defn- setup-stranger-review
+  "A review by `author`, closed when `closed` is set, and a profile
+  outside the author's team."
+  [closed]
+  (let [author   (th/create-profile* 1 {:is-active true})
+        stranger (th/create-profile* 2 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id author)
+                                     :project-id (:default-project-id author)})
+        branch   (create-branch* author file "feature")
+        review   (:result (create-review* author (:id branch) {}))]
+    (when closed
+      (th/command! {::th/type :close-branch-review
+                    ::rpc/profile-id (:id author)
+                    :id (:id review)}))
+    {:stranger stranger :branch branch :review review}))
+
+(defn- error-code
+  [out]
+  (-> out :error ex-data :code))
+
+(t/deftest a-stranger-editing-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :update-branch-review-info
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)
+                                         :title "hijacked"})))))))
+
+(t/deftest a-stranger-judging-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :submit-branch-review-verdict
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)
+                                         :verdict "approved"})))))))
+
+(t/deftest a-stranger-closing-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :close-branch-review
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)})))))))
+
+(t/deftest a-stranger-reopening-an-open-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger review]} (setup-stranger-review false)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :reopen-branch-review
+                                         ::rpc/profile-id (:id stranger)
+                                         :id (:id review)})))))))
+
+(t/deftest a-stranger-viewing-a-closed-review-learns-nothing
+  (with-redefs [cf/flags (pr-flags)]
+    (let [{:keys [stranger branch review]} (setup-stranger-review true)]
+      (t/is (= :object-not-found
+               (error-code (th/command! {::th/type :get-view-only-bundle
+                                         ::rpc/profile-id (:id stranger)
+                                         :file-id (:branch-file-id branch)
+                                         :review-id (:id review)})))))))
