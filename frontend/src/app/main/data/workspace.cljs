@@ -441,6 +441,8 @@
 
     ptk/WatchEvent
     (watch [_ state stream]
+      ;; Fresh deleted-font scan memo for this file open (also covers reload).
+      (fdf/clear-fixed-pages-state)
       (let [;; A reload starts a new `initialize-workspace`, which replaces these streams
             stoper-s     (rx/filter #(or (ptk/type? ::finalize-workspace %)
                                          (ptk/type? ::initialize-workspace %))
@@ -652,6 +654,9 @@
     ptk/WatchEvent
     (watch [_ state _]
       (t/clear-uuid-cache)
+      ;; Drop deleted-font page memo so the next open can remap after a
+      ;; font upload that landed while this file was closed.
+      (fdf/clear-fixed-pages-state)
       (let [project-id (:current-project-id state)]
         (rx/of (dwn/finalize file-id)
                (dpj/finalize-project project-id)

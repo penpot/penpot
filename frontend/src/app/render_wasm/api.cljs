@@ -154,7 +154,11 @@
   ;; Keyboard/wheel may have moved workspace-local while WASM was frozen.
   (when (and (initialized?) @viewport-dirty-during-transition?)
     (reset! viewport-dirty-during-transition? false)
-    (sync-workspace-local-viewport! @st/state)))
+    (sync-workspace-local-viewport! @st/state))
+  ;; First full tile pass for this page is on screen; page-open work that
+  ;; must not race upload (deleted-font scan) can start now.
+  (when-let [page-id (:current-page-id @st/state)]
+    (st/emit! (ptk/data-event ::page-painted page-id))))
 
 (defn- set-transition-tiles-complete-handler!
   "Installs a tiles-complete handler bound to the current transition epoch.
