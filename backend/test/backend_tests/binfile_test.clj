@@ -478,6 +478,80 @@
    (assoc empty-gradient-fill-json "fillColorRefId" (str (uuid/custom 8 1)))
    :stops))
 
+(def ^:private shadow-json
+  {"style" "drop-shadow" "color" {"color" "#123456" "opacity" 0.4}
+   "offsetX" 1 "offsetY" 2 "blur" 5 "spread" 3})
+
+(def ^:private shadow-attrs
+  {:style :drop-shadow :color {:color "#123456" :opacity 0.4}
+   :offset-x 1 :offset-y 2 :blur 5 :spread 3})
+
+(def ^:private shape-attrs-to-preserve
+  [:id :type :name :x :y :width :height :points :selrect :transform :fills :strokes])
+
+(defn- assert-shadow-color-migration-applied
+  [{:keys [path source-file-id]}]
+  (let [entry (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+    (t/is (some #{"0015-clean-shadow-color"} (get entry "migrations")))))
+
+(t/deftest import-v3-completes-page-shadow-fields
+  (let [profile    (th/create-profile* 1)
+        shadow-id  (uuid/custom 8 1)
+        shadows    [shadow-json
+                    (assoc shadow-json "style" "inner-shadow" "hidden" false)
+                    (assoc shadow-json "id" (str shadow-id) "hidden" true)]
+        bundle     (prepare-shape-attr-bundle profile "shadow" shadows)
+        {:keys [path source-file-id page-id shape-id]} bundle
+        shape-path [:data :pages-index page-id :objects shape-id]
+        source     (get-in (bfc/get-file th/*system* source-file-id {:realize? true :migrate? false}) shape-path)]
+    (assert-shadow-color-migration-applied bundle)
+    (let [ids      (import-bundle profile path)
+          imported (get-in (bfc/get-file th/*system* (first ids) {:realize? true :migrate? false}) shape-path)
+          shadows  (:shadow imported)
+          [id-1 id-2 id-3] (map :id shadows)]
+      (t/is (= 1 (count ids)))
+      (t/is (= (select-keys source shape-attrs-to-preserve)
+               (select-keys imported shape-attrs-to-preserve)))
+      (t/is (every? uuid? [id-1 id-2]))
+      (t/is (distinct? id-1 id-2 id-3))
+      (t/is (= [(assoc shadow-attrs :id id-1 :hidden false)
+                (assoc shadow-attrs :id id-2 :style :inner-shadow :hidden false)
+                (assoc shadow-attrs :id shadow-id :hidden true)]
+               shadows)))))
+
+(t/deftest import-v3-completes-shadow-fields-in-component-only
+  (let [profile    (th/create-profile* 1)
+        bundle     (prepare-shape-attr-bundle profile "shadow" [shadow-json] :component-only true)
+        {:keys [path source-file-id page-id shape-id component-id]} bundle
+        shape-path [:data :pages-index page-id :objects shape-id]
+        source     (get-in (bfc/get-file th/*system* source-file-id {:realize? true :migrate? false}) shape-path)]
+    (assert-shadow-color-migration-applied bundle)
+    (let [ids        (import-bundle profile path)
+          file       (bfc/get-file th/*system* (first ids) {:realize? true :migrate? false})
+          page-shape (get-in file shape-path)
+          [shadow :as shadows] (get-in file [:data :components component-id :objects shape-id :shadow])]
+      (t/is (= 1 (count ids)))
+      (t/is (= (select-keys source shape-attrs-to-preserve)
+               (select-keys page-shape shape-attrs-to-preserve)))
+      (t/is (not (contains? page-shape :shadow)))
+      (t/is (uuid? (:id shadow)))
+      (t/is (= [(assoc shadow-attrs :id (:id shadow) :hidden false)] shadows)))))
+
+(t/deftest import-v3-rejects-explicit-null-shadow-visibility-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        bundle     (prepare-shape-attr-bundle profile "shadow" [(assoc shadow-json "hidden" nil)])
+        before     (get-project-file-data project-id)]
+    (assert-shadow-color-migration-applied bundle)
+    (let [error (try
+                  (import-bundle profile (:path bundle))
+                  nil
+                  (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (t/is (= :data-validation (:code error)))
+      (t/is (some #(= [:shadow 0 :hidden] (drop 4 (:in %)))
+                  (get-in error [:app.common.schema/explain :errors])))
+      (t/is (= before (get-project-file-data project-id))))))
+
 (defn- prepare-group-bundle
   [profile mode]
   (let [file         (prepare-simple-file profile)
