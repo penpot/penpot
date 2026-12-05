@@ -142,14 +142,19 @@
                        (mapv (fn [stroke]
                                (let [stroke (cond-> stroke
                                               (= :outside (:stroke-alignment stroke))
-                                              (assoc :stroke-alignment :outer))]
-                                 (if (true? (:stroke-cap-round stroke))
-                                   (cond-> (dissoc stroke :stroke-cap-round)
-                                     (not (contains? stroke :stroke-cap-start))
-                                     (assoc :stroke-cap-start :round)
-                                     (not (contains? stroke :stroke-cap-end))
-                                     (assoc :stroke-cap-end :round))
-                                   stroke)))
+                                              (assoc :stroke-alignment :outer))
+                                     stroke (if (true? (:stroke-cap-round stroke))
+                                              (cond-> (dissoc stroke :stroke-cap-round)
+                                                (not (contains? stroke :stroke-cap-start))
+                                                (assoc :stroke-cap-start :round)
+                                                (not (contains? stroke :stroke-cap-end))
+                                                (assoc :stroke-cap-end :round))
+                                              stroke)]
+                                 (cond-> stroke
+                                   (= :butt (:stroke-cap-start stroke))
+                                   (dissoc :stroke-cap-start)
+                                   (= :butt (:stroke-cap-end stroke))
+                                   (dissoc :stroke-cap-end))))
                              strokes)))))
 
 (defn- fix-container

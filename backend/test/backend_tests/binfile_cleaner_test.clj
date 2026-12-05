@@ -127,6 +127,71 @@
     (t/is (= shape (get-in (cleaner/clean-file file)
                            [:data :pages-index :page :objects :shape])))))
 
+(t/deftest removes-both-butt-caps
+  (let [shape {:type :path
+               :strokes [{:stroke-color "#123456" :stroke-cap-start :butt :stroke-cap-end :butt}
+                         {:stroke-color "#000000" :stroke-cap-start :round}]}
+        expected {:type :path
+                  :strokes [{:stroke-color "#123456"}
+                            {:stroke-color "#000000" :stroke-cap-start :round}]}
+        cleaned (clean-v3 shape)]
+    (t/is (= expected cleaned))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest removes-butt-start-preserving-end-marker
+  (let [shape {:strokes [{:stroke-cap-start :butt :stroke-cap-end :line-arrow}]}]
+    (t/is (= {:strokes [{:stroke-cap-end :line-arrow}]} (clean-v3 shape)))))
+
+(t/deftest removes-butt-end-preserving-start-cap
+  (let [shape {:strokes [{:stroke-cap-start :square :stroke-cap-end :butt}]}]
+    (t/is (= {:strokes [{:stroke-cap-start :square}]} (clean-v3 shape)))))
+
+(t/deftest respects-explicit-butt-before-repairing-round-caps
+  (let [shape {:strokes [{:stroke-cap-start :butt :stroke-cap-round true}]}]
+    (t/is (= {:strokes [{:stroke-cap-end :round}]} (clean-v3 shape)))))
+
+(t/deftest removes-both-butt-caps-after-repairing-round
+  (let [shape {:strokes [{:stroke-cap-start :butt :stroke-cap-end :butt :stroke-cap-round true}]}]
+    (t/is (= {:strokes [{}]} (clean-v3 shape)))))
+
+(t/deftest preserves-explicit-nil-when-repairing-butt-and-round
+  (let [shape {:strokes [{:stroke-cap-start nil :stroke-cap-end :butt :stroke-cap-round true}]}]
+    (t/is (= {:strokes [{:stroke-cap-start nil}]} (clean-v3 shape)))))
+
+(t/deftest preserves-explicit-nil-caps
+  (let [shape {:strokes [{:stroke-cap-start nil :stroke-cap-end nil}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-unsupported-non-butt-caps
+  (let [shape {:strokes [{:stroke-cap-start :unknown :stroke-cap-end "butt"}]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-malformed-strokes-when-repairing-butt
+  (let [shape {:strokes [nil "invalid"]}]
+    (t/is (= (cleaner/clean-shape-post-decode shape) (clean-v3 shape)))))
+
+(t/deftest preserves-other-invalid-stroke-keys-when-removing-butt
+  (let [shape {:strokes [{:stroke-cap-start :butt :unknown true}]}
+        cleaned (clean-v3 shape)]
+    (t/is (= {:strokes [{:unknown true}]} cleaned))
+    (t/is (not ((sm/validator cts/schema:stroke-attrs) (get-in cleaned [:strokes 0]))))))
+
+(t/deftest decodes-butt-caps-before-cleaning
+  (let [raw (cjson/read-str "{\"type\":\"path\",\"strokes\":[{\"strokeColor\":\"#000000\",\"strokeCapStart\":\"butt\",\"strokeCapEnd\":\"butt\"}]}"
+                            :key-fn json/read-kebab-key)
+        decoded (v3/decode-shape raw)
+        cleaned (clean-v3 decoded)]
+    (t/is (= :butt (get-in decoded [:strokes 0 :stroke-cap-start])))
+    (t/is (= :butt (get-in decoded [:strokes 0 :stroke-cap-end])))
+    (t/is (not (contains? (get-in cleaned [:strokes 0]) :stroke-cap-start)))
+    (t/is (not (contains? (get-in cleaned [:strokes 0]) :stroke-cap-end)))))
+
+(t/deftest file-gc-cleaner-does-not-remove-butt-caps
+  (let [shape {:strokes [{:stroke-cap-start :butt :stroke-cap-end :butt}]}
+        file {:data {:pages-index {:page {:objects {:shape shape}}}}}]
+    (t/is (= shape (get-in (cleaner/clean-file file)
+                           [:data :pages-index :page :objects :shape])))))
+
 (def ^:private text-fragment
   {:x 0 :y 0 :width 10 :height 10 :text "Hello" :fills []})
 
