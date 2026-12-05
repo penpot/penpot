@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- Fix `closeGroup()` producing invalid geometry for empty groups. It now throws a `BuilderError` without changing the builder state.
+
 ## 1.4.0
 
 - Update deps and build it with penpot 2.20.0

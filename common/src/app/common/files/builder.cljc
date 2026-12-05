@@ -310,7 +310,11 @@
                       (into [] (keep (partial get-shape state)))
                       (not-empty))]
 
-    (assert (some? children) "group expect to have at least 1 children")
+    (when-not children
+      (ex/raise :type :validation
+                :code :empty-children
+                :hint "expected a group with at least one shape"
+                :group-id group-id))
 
     (let [state (if (:masked-group group)
                   (let [mask  (first children)

@@ -8,7 +8,10 @@
   (:require
    [app.binfile.cleaner :as cleaner]
    [app.binfile.v3 :as v3]
+   [app.common.geom.matrix :as gmt]
+   [app.common.geom.rect :as grc]
    [app.common.json :as json]
+   [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.types.shape :as cts]
    [app.common.types.shape.text :as ctst]
@@ -18,6 +21,104 @@
 (defn- clean-v3
   [shape]
   (cleaner/clean-v3-shape-post-decode shape))
+
+(t/deftest repairs-group-points-from-saved-geometry
+  (let [shape {:type :group :name "group" :shapes []
+               :x 10.0 :y 20.0 :width 30.0 :height 40.0
+               :selrect (grc/make-rect 10.0 20.0 30.0 40.0)
+               :transform (gmt/matrix)
+               :transform-inverse (gmt/matrix)
+               :points nil}
+        cleaned (clean-v3 shape)]
+    (t/is (= (grc/rect->points (:selrect shape)) (:points cleaned)))
+    (t/is (= (dissoc shape :points) (dissoc cleaned :points)))))
+
+(defn- group-with-geometry
+  []
+  {:type :group :name "nested" :shapes [:child] :masked-group true
+   :x 0 :y 0 :width 10 :height 20
+   :selrect (grc/make-rect 0 0 10 20)
+   :transform (gmt/matrix)
+   :transform-inverse (gmt/matrix)})
+
+(t/deftest repairs-transformed-masked-group
+  (let [transform (gmt/matrix 0 1 -1 0 0 0)
+        shape (assoc (group-with-geometry) :transform transform
+                     :transform-inverse (gmt/inverse transform))
+        points (:points (clean-v3 shape))]
+    (t/is (= [[15.0 5.0] [15.0 15.0] [-5.0 15.0] [-5.0 5.0]]
+             (mapv (juxt :x :y) points)))
+    (t/is (= shape (dissoc (clean-v3 shape) :points)))))
+
+(t/deftest repairs-skewed-and-flipped-group
+  (let [transform (gmt/matrix -1.0 0.0 0.5 1.0 0.0 0.0)
+        shape (assoc (group-with-geometry) :transform transform
+                     :transform-inverse (gmt/inverse transform))
+        expected (:points (cts/setup-rect shape))
+        actual (:points (clean-v3 shape))]
+    (t/is (= 4 (count actual)))
+    (t/is (every? true? (map (fn [a b]
+                               (and (mth/close? (:x a) (:x b))
+                                    (mth/close? (:y a) (:y b))))
+                             expected actual)))))
+
+(t/deftest repairs-flat-geometry-using-minimum-corners
+  (let [rect (assoc (grc/make-rect 0.0 0.0 10.0 20.0) :width 0.0 :x2 0.0)
+        shape (assoc (group-with-geometry) :selrect rect :width 0)]
+    (t/is (= (grc/rect->points rect) (:points (clean-v3 shape))))))
+
+(t/deftest preserves-unrecoverable-group-geometry
+  (let [shape (group-with-geometry)]
+    (t/is (= (dissoc shape :selrect) (clean-v3 (dissoc shape :selrect))))
+    (t/is (= (dissoc shape :transform) (clean-v3 (dissoc shape :transform))))
+    (t/is (= (assoc-in shape [:selrect :x2] 99)
+             (clean-v3 (assoc-in shape [:selrect :x2] 99))))
+    (t/is (= (assoc shape :transform-inverse (gmt/matrix 0 0 0 0 0 0))
+             (clean-v3 (assoc shape :transform-inverse (gmt/matrix 0 0 0 0 0 0)))))
+    (t/is (= (assoc-in shape [:selrect :width] ##Inf)
+             (clean-v3 (assoc-in shape [:selrect :width] ##Inf))))
+    (t/is (= (assoc shape :transform (gmt/matrix 0 0 0 0 0 0))
+             (clean-v3 (assoc shape :transform (gmt/matrix 0 0 0 0 0 0)))))
+    (t/is (= (assoc shape :points [])
+             (clean-v3 (assoc shape :points []))))
+    (t/is (= (assoc shape :type :rect)
+             (clean-v3 (assoc shape :type :rect))))))
+
+(t/deftest repairs-nearly-equal-shape-geometry
+  (let [shape (assoc (group-with-geometry) :x 0.0005)]
+    (t/is (= 4 (count (:points (clean-v3 shape)))))))
+
+(t/deftest preserves-inconsistent-shape-geometry
+  (let [shape (assoc (group-with-geometry) :x 0.01)]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-missing-shape-geometry
+  (let [shape (dissoc (group-with-geometry) :height)]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-group-when-inverse-transforms-displace-center
+  (let [transform (gmt/matrix 1 0 0 1 1000 -250)
+        shape (assoc (group-with-geometry) :transform transform
+                     :transform-inverse (gmt/inverse transform))]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest repairs-group-within-center-tolerance
+  (let [transform (gmt/matrix 1 0 0 1 0.0005 -0.0005)
+        shape (assoc (group-with-geometry) :transform transform
+                     :transform-inverse (gmt/inverse transform))]
+    (t/is (= 4 (count (:points (clean-v3 shape)))))))
+
+(t/deftest preserves-group-outside-center-tolerance
+  (let [transform (gmt/matrix 1 0 0 1 0 0.0011)
+        shape (assoc (group-with-geometry) :transform transform
+                     :transform-inverse (gmt/inverse transform))]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest file-gc-does-not-repair-group-points
+  (let [shape (group-with-geometry)
+        file {:data {:pages-index {:page {:objects {:shape shape}}}}}]
+    (t/is (= shape (get-in (cleaner/clean-file file)
+                           [:data :pages-index :page :objects :shape])))))
 
 (t/deftest repairs-strokes-without-overwriting-explicit-caps
   (let [shape {:type :path
