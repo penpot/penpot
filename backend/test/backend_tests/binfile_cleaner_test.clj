@@ -14,13 +14,69 @@
    [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.types.shape :as cts]
+   [app.common.types.shape.shadow :as ctss]
    [app.common.types.shape.text :as ctst]
+   [app.common.uuid :as uuid]
    [clojure.data.json :as cjson]
    [clojure.test :as t]))
 
 (defn- clean-v3
   [shape]
   (cleaner/clean-v3-shape-post-decode shape))
+
+(def ^:private shadow-attrs
+  {:style :drop-shadow
+   :color {:color "#123456" :opacity 0.4
+           :ref-id (uuid/custom 8 1) :ref-file (uuid/custom 8 2)}
+   :offset-x 1 :offset-y 2 :blur 5 :spread 3})
+
+(t/deftest completes-missing-shadow-fields-with-distinct-identifiers
+  (let [shadows [shadow-attrs (assoc shadow-attrs :style :inner-shadow)]
+        cleaned (clean-v3 {:type :rect :shadow shadows})
+        actual  (:shadow cleaned)
+        ids     (mapv :id actual)]
+    (t/is (= (mapv #(assoc % :hidden false) shadows)
+             (mapv #(dissoc % :id) actual)))
+    (t/is (every? ctss/valid-shadow? actual))
+    (t/is (every? uuid? ids))
+    (t/is (apply distinct? ids))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest completes-shadow-visibility-without-overwriting-explicit-ids
+  (let [shadows [(assoc shadow-attrs :id (uuid/custom 8 3))
+                 (assoc shadow-attrs :id nil)]
+        actual  (:shadow (clean-v3 {:shadow shadows}))]
+    (t/is (= (mapv #(assoc % :hidden false) shadows) actual))))
+
+(t/deftest completes-shadow-identifiers-without-overwriting-explicit-visibility
+  (let [shadows [(assoc shadow-attrs :hidden true)
+                 (assoc shadow-attrs :hidden false)]
+        actual  (:shadow (clean-v3 {:shadow shadows}))]
+    (t/is (= shadows (mapv #(dissoc % :id) actual)))
+    (t/is (every? (comp uuid? :id) actual))))
+
+(t/deftest preserves-valid-shadows-with-complete-attributes
+  (let [shape {:shadow [(assoc shadow-attrs :id (uuid/custom 8 3) :hidden true)
+                        (assoc shadow-attrs :id nil :hidden false)]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-invalid-shadows
+  (let [shape {:shadow [nil "invalid"
+                        (assoc shadow-attrs :hidden nil)
+                        (assoc shadow-attrs :id :invalid)
+                        (assoc shadow-attrs :blur -1)]}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest does-not-add-shadow-attribute-to-shapes-without-shadows
+  (let [shape {:type :rect}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest shared-and-file-gc-cleaners-do-not-complete-shadow-fields
+  (let [shape {:shadow [shadow-attrs]}
+        path  [:data :pages-index :page :objects :shape]
+        file  (assoc-in {} path shape)]
+    (t/is (= shape (cleaner/clean-shape-post-decode shape)))
+    (t/is (= shape (get-in (cleaner/clean-file file) path)))))
 
 (t/deftest repairs-group-points-from-saved-geometry
   (let [shape {:type :group :name "group" :shapes []
