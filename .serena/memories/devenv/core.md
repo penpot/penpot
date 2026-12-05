@@ -7,6 +7,7 @@ Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Par
 - `penpotdev-infra`: shared `postgres`, `rustfs`, `valkey`, `mailer`, `ldap`. File: `docker-compose.infra.yml`.
 - `penpotdev-wsN` (N=0,1,…): per-instance `main` only. File: `docker-compose.main.yml`. ws0 (a.k.a. `main`) binds `$PWD`; ws1+ bind clones at `${PENPOT_WORKSPACES_DIR}/wsN/` (default `${XDG_DATA_HOME:-~/.local/share}/penpot-devenv/workspaces/`, or the former `~/.penpot/penpot_workspaces/` when it already exists), maintained by the developer.
 - Optional overlay `docker-compose.opencode.yml`: added by `instance-compose` as an extra `-f` only when `PENPOT_OPENCODE_CONFIG_DIR` is set (i.e. `run-devenv --opencode-config-dir DIR` ran in this process). Bind-mounts the host dir at `/home/penpot/.config/opencode` (`:z`). Flag-only, per-call; not read from ambient env. Parser `parse-opencode-config-dir` absolutizes (`~`, realpath) because compose resolves relative bind sources against the compose file's dir. Only instances brought up with the flag get the mount.
+- Optional `run-devenv --workdir DIR` mounts an existing host directory read-write at `/home/penpot/workdir` for that instance. It does not change the active checkout mounted at `/home/penpot/penpot`, copy repositories, or change workspace synchronization; changing the mount requires restarting the instance. Without the flag the existing setup is unchanged.
 - All projects join external network `penpot_shared`. Created idempotently by `ensure-devenv-network`, never removed by lifecycle commands.
 
 ## Source-of-truth files
@@ -30,9 +31,9 @@ Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Par
 
 ## Worker policy
 
-Backend workers run only on ws0. `_env` gates `enable-backend-worker` on `PENPOT_BACKEND_WORKER`; ws1+ inject it as false. Workers are fire-and-forget from the RPC's point of view: `jobs/submit` inserts a row into the shared Postgres `job` table and returns. A job with an owner profile publishes `:job-event` on that profile's msgbus topic after the commit; workspaces share Valkey Pub/Sub even with distinct DB numbers. The reason for "ws0 only" is avoiding multi-instance worker races; details in `mem:prod-infra/core`.
+`_env` enables `enable-backend-worker` by default unless `PENPOT_BACKEND_WORKER=false`; the current Compose configuration does not set it to false for ws1+, so every workspace runs workers by default. Workers are fire-and-forget from the RPC's point of view: `jobs/submit` inserts a row into the shared Postgres `job` table and returns. A job with an owner profile publishes `:job-event` on that profile's msgbus topic after the commit; workspaces share Valkey Pub/Sub even with distinct DB numbers. Cron deduplication across instances is best-effort; see `mem:prod-infra/core`.
 
-Each workspace is independent and can be started/stopped in any order. Shared infra (Postgres, RustFS, etc.) is shut down only when no instances remain running.
+Each workspace can be started/stopped independently. Stopping ws1+ leaves shared infra running even when it is the last instance; stopping ws0 also stops infra if no ws1+ is running. `--all` stops all instances and infra.
 
 ## Port layout
 
@@ -51,7 +52,7 @@ Everything else (frontend dev, backend API, exporter, storybook, REPLs, plugin d
 
 ## Tmux + MCP routing
 
-`docker/devenv/files/start-tmux.sh` is session-level idempotent. Reads `PENPOT_TMUX_ATTACH`. If the session exists it attaches or exits; otherwise creates 4 base windows (frontend watch / storybook / exporter / backend) plus `mcp` (when `enable-mcp` in `PENPOT_FLAGS`) and `serena` (when `SERENA_ENABLED=true`). `run-devenv --agentic` always sets both env vars. The legacy `run-devenv` alias doesn't, hence its 4-window-only session. To switch from a legacy session to agentic, `stop-devenv` then `run-devenv --agentic` — the conditional windows are only added at session create time.
+`docker/devenv/files/start-tmux.sh` is session-level idempotent. Reads `PENPOT_TMUX_ATTACH`. If the session exists it attaches or exits; otherwise creates 4 base windows (frontend watch / storybook / exporter / backend) plus `mcp` (when `enable-mcp` in `PENPOT_FLAGS`) and `serena` (when `SERENA_ENABLED=true`). `run-devenv --agentic` sets both env vars; without `--agentic` it starts the base windows. To switch an existing non-agentic session to agentic, `stop-devenv` then `run-devenv --agentic` — the conditional windows are only added at session create time.
 
 MCP plugin routing is same-origin: frontend uses `<public-uri>/mcp/ws`, per-instance nginx proxies to MCP port 4401 in-container. For the plugin↔MCP server wiring (how the browser plugin discovers the URL, the in-memory connection registry, why DB-mediated routing isn't needed), see `mem:mcp/core`.
 
@@ -70,12 +71,10 @@ No `--delete` on the working-tree pass: gitignored caches in the workspace survi
 
 ## CLI surface
 
-- `run-devenv --agentic [--ws main|0|wsN|N] [--sync] [--serena-context CTX] [--opencode-config-dir DIR]`: bring one instance up. Agentic only — MCP and Serena windows are always created. Default target main. Errors out if the target is already running. `--sync` is rejected on main; on ws1+ it's optional (forced only when the workspace dir does not exist yet). `--opencode-config-dir DIR` bind-mounts DIR at `~/.config/opencode` in-container via the optional overlay above; mount applies at container creation, so changing it requires stop + re-run.
-- `stop-devenv [--ws main|0|wsN|N] [--all]`: stop instances. Flags mutually exclusive. `--ws N` stops just that workspace. `--ws 0` or no flag stops ws0; shared infra shuts down only if no other instances remain. `--all` stops every ws highest-first then ws0, then infra.
-- `run-devenv`: legacy alias, ws0 non-agentic attached.
-- `attach-devenv [--ws main|0|wsN|N]`: pure attach. Fails fast if instance/session missing.
-- `run-devenv-shell [--instance 0|wsN|N] [cmd...]`: bash in target instance. (`--instance` flag not yet renamed to `--ws`.)
-- `start-devenv` / `log-devenv` / `drop-devenv`: legacy paths around ws0 + shared infra. `drop-devenv` never removes volumes.
+- `run-devenv [--agentic] [--ws N] [--sync] [--attach] [--serena-context CTX] [--opencode-config-dir DIR] [--workdir DIR]`: bring one instance up; N is a non-negative integer within the configured limit, default 0. `--agentic` enables MCP and Serena; `--attach` attaches after startup. Errors out if the target is already running. `--sync` is rejected on ws0; on ws1+ it is optional (forced only when the workspace dir does not exist yet). Optional mounts apply at container creation.
+- `stop-devenv [--ws N] [--all]`: stop instances. Flags mutually exclusive. `--ws N` for N>=1 stops just that workspace and leaves infra running. `--ws 0` or no flag stops ws0; shared infra stops only if no ws1+ instances remain. `--all` stops every ws highest-first then ws0, then infra.
+- `attach-devenv [--ws N]`: pure attach. Fails fast if instance/session missing.
+- `log-devenv [--ws N]`: tail a workspace's Compose logs. `drop-devenv` follows the stop CLI and never removes volumes.
 
 `exporter/scripts/run` and `wait-and-start.sh` source `backend/scripts/_env` then `_env.local` if present.
 

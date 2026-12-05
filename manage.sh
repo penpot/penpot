@@ -265,6 +265,10 @@ function check-devenv-gpu-support {
     fi
 }
 
+# Ignore ambient values; only run-devenv's dynamically scoped option enables
+# the workdir overlay.
+unset devenv_workdir
+
 function instance-compose {
     local instance="$1"; shift
     local source_path
@@ -287,6 +291,11 @@ function instance-compose {
         compose_files+=(-f docker/devenv/docker-compose.opencode.yml)
         opencode_env=("PENPOT_OPENCODE_CONFIG_DIR=${PENPOT_OPENCODE_CONFIG_DIR}")
     fi
+    local -a workdir_env=()
+    if [[ -n "${devenv_workdir:-}" ]]; then
+        compose_files+=(-f docker/devenv/docker-compose.workdir.yml)
+        workdir_env=("PENPOT_WORKDIR=${devenv_workdir}")
+    fi
     # Bash dynamic scope exposes run-devenv's local option here.
     if [[ "${devenv_gpu:-false}" == "true" ]]; then
         compose_files+=(-f docker/devenv/docker-compose.gpu.yml)
@@ -297,6 +306,7 @@ function instance-compose {
         PENPOT_SOURCE_PATH="$source_path" \
         DEVENV_TAG="$DEVENV_TAG" \
         "${opencode_env[@]}" \
+        "${workdir_env[@]}" \
         "${overrides[@]}" \
         docker compose -p "penpotdev-${instance}" \
             --env-file "$DEVENV_DEFAULTS_FILE" \
@@ -634,7 +644,7 @@ function create-devenv {
 }
 
 # Stop instances. Each workspace is independent and can be stopped in any
-# order. Shared infra is shut down only when no instances remain running.
+# order. Stopping ws1+ leaves shared infra running.
 # Flags are mutually exclusive.
 #
 #   --ws N (N>=1)  stop just that workspace. Leaves ws0 and infra alone.
@@ -800,6 +810,22 @@ function parse-opencode-config-dir {
     echo "$abs"
 }
 
+# Resolve a host work directory before Compose interprets the bind source.
+function parse-workdir {
+    local raw="$1"
+    if [[ -z "$raw" ]]; then
+        echo "Invalid --workdir: value is empty." >&2
+        return 1
+    fi
+    raw="${raw/#\~/$HOME}"
+    local abs
+    if ! abs=$(realpath -e "$raw" 2>/dev/null) || [[ ! -d "$abs" ]]; then
+        echo "Invalid --workdir: '$raw' is not an existing directory." >&2
+        return 1
+    fi
+    echo "$abs"
+}
+
 
 # Bring a single instance up: compose up + detached tmux start. When agentic
 # is true (the default) the tmux session gets MCP + Serena enabled; when false
@@ -913,6 +939,7 @@ function run-devenv {
     local git_user_name=""
     local git_user_email=""
     local opencode_config_dir=""
+    local devenv_workdir=""
     local -a extra_env_args=()
 
     while [[ $# -gt 0 ]]; do
@@ -931,6 +958,8 @@ function run-devenv {
                 serena_context="$2"; shift 2;;
             --opencode-config-dir)
                 opencode_config_dir="$(parse-opencode-config-dir "$2")" || return 1; shift 2;;
+            --workdir)
+                devenv_workdir="$(parse-workdir "${2:-}")" || return 1; shift 2;;
             --git-user-name)
                 git_user_name="$2"; shift 2;;
             --git-user-email)
@@ -940,7 +969,7 @@ function run-devenv {
             -e*)
                 extra_env_args+=(-e "${1#-e}"); shift;;
             -h|--help)
-                echo "Usage: run-devenv [--ws N] [--sync] [--attach] [--agentic] [--gpu] [--serena-context CTX] [--opencode-config-dir DIR] [--git-user-name NAME] [--git-user-email EMAIL] [-e KEY=VAL]"
+                echo "Usage: run-devenv [--ws N] [--sync] [--attach] [--agentic] [--gpu] [--serena-context CTX] [--opencode-config-dir DIR] [--workdir DIR] [--git-user-name NAME] [--git-user-email EMAIL] [-e KEY=VAL]"
                 echo "  Bring a single workspace up."
                 echo "  --ws N                target workspace (default: 0)."
                 echo "  --sync                re-seed the wsN clone from the live repo (forbidden on ws0)."
@@ -951,6 +980,7 @@ function run-devenv {
                 echo "  --opencode-config-dir DIR  bind-mount DIR at ~/.config/opencode inside the"
                 echo "                        container (personal agents/prompts/skills kept in a"
                 echo "                        separate repo). Applied at container creation."
+                echo "  --workdir DIR         bind-mount DIR at /home/penpot/workdir at container creation."
                 echo "  --git-user-name NAME  git author name inside the container (default: host git config)."
                 echo "  --git-user-email EMAIL  git author email inside the container."
                 echo "  -e KEY=VAL            forward env var to docker exec on attach."
@@ -1030,6 +1060,9 @@ function run-devenv {
     if [[ -n "$opencode_config_dir" ]]; then
         echo "[$target] mounting personal opencode config: $opencode_config_dir -> ~/.config/opencode"
         export PENPOT_OPENCODE_CONFIG_DIR="$opencode_config_dir"
+    fi
+    if [[ -n "$devenv_workdir" ]]; then
+        echo "[$target] mounting workdir: $devenv_workdir -> /home/penpot/workdir"
     fi
 
     echo "Starting $target..."
@@ -1555,6 +1588,8 @@ function usage {
     echo "                                                           ~/.config/opencode (personal opencode"
     echo "                                                           agents/prompts/skills kept outside this"
     echo "                                                           repo; applied at container creation)."
+    echo "                                     --workdir DIR         bind-mount DIR at /home/penpot/workdir"
+    echo "                                                           (applied at container creation)."
     echo "                                     -e KEY=VAL            forwarded to 'docker exec' on attach."
     echo "                                     --git-user-name NAME / --git-user-email EMAIL"
     echo "                                                           identity wired into the container's git config"
@@ -1562,7 +1597,7 @@ function usage {
     echo "                                                           honouring per-repo local overrides; see"
     echo "                                                           devenv.md > 'Git identity inside the container')."
     echo "- create-devenv                    Create ws0 + shared-infra compose services without starting them."
-    echo "- stop-devenv                      Stop one or more workspaces. Shared infra stops when no instances remain."
+    echo "- stop-devenv                      Stop one or more workspaces."
     echo "                                   Options: --ws N (stop wsN) | (no flag) (stop ws0; shared infra only"
     echo "                                            if no other ws is running) | --all (stop every wsN highest"
     echo "                                            first, then ws0 + infra)."
@@ -1632,10 +1667,10 @@ case $1 in
         ;;
 
     run-devenv)
-        run-devenv ${@:2}
+        run-devenv "${@:2}"
         ;;
     run-devenv-agentic)
-        run-devenv --agentic ${@:2}
+        run-devenv --agentic "${@:2}"
         ;;
     attach-devenv)
         attach-devenv ${@:2}

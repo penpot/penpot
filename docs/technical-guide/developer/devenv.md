@@ -97,8 +97,7 @@ link to `.agents/skills`. A workspace that already has that path keeps what it
 has. No `CLAUDE.md` is created, because Claude Code reads `AGENTS.md` itself
 in a project that has none.
 
-Stopping is equally flexible — each workspace is independent. Shared infra
-stops only when no instances remain running:
+Each workspace can be stopped independently. Stopping ws1+ leaves shared infra running, even when it was the last instance. Stopping ws0 stops shared infra only when no ws1+ instances are running; `--all` stops it unconditionally:
 
 ```bash
 ./manage.sh stop-devenv --ws 1           # stops ws1; ws0 + infra stay up
@@ -116,10 +115,9 @@ Host ports are offset by `10000 × N`:
 
 Container-internal ports stay fixed. Target a specific instance with
 `--ws N` on `attach-devenv`, `run-devenv`, `stop-devenv`,
-`start-coding-agent`, `run-devenv-shell`, and `isolated-shell`. `--ws`
+`start-coding-agent`, and `log-devenv`. `--ws`
 accepts a **non-negative integer only** — `--ws main` or `--ws ws1` is
-rejected, keeping the flag shape uniform across commands. `run-devenv` is
-ws0-only and takes no workspace flag. `run-devenv` also accepts
+rejected, keeping the flag shape uniform across commands. `run-devenv` defaults to ws0 and accepts `--ws N` for other workspaces. It also accepts
 `--serena-context CTX` (used together with `--agentic`), `--gpu` to enable
 hardware rendering in Chromium (e.g. for benchmarks), and `--git-user-name NAME` 
 / `--git-user-email EMAIL` (see below).
@@ -168,6 +166,18 @@ container (same UID mapping as the source tree). Opencode's own state
 (sessions, `auth.json`) lives in `~/.local/share/opencode`, which stays in
 the container's data volume regardless of this flag.
 
+### Additional working directory
+
+`run-devenv --workdir DIR` mounts an existing host directory at `~/workdir` in the container. This gives the container access to multiple repositories without placing them inside the Penpot checkout:
+
+```bash
+./manage.sh run-devenv --workdir ~/workdir
+```
+
+For example, `~/workdir` may contain `penpot-1`, `penpot-2`, `nitrate`, and `prodops`. The mount is read-write, so processes in the container can modify those host files. Host permissions still apply.
+
+This option does not change the active Penpot checkout: the application still starts from `~/penpot`, selected by the existing workspace rules. It does not copy, move, or synchronize the additional repositories. The mount applies only to the instance started with the option; stop and restart that instance to change it. Without the option, the existing setup is unchanged.
+
 ### NVIDIA GPU access
 
 On Linux, `run-devenv --gpu` grants the selected container access to NVIDIA
@@ -215,18 +225,9 @@ their rendering backend.
 
 All instances share one Penpot database, one RustFS bucket and one Valkey service; users, teams, files, and MCP tokens are visible from every instance. Each workspace uses a different Valkey database for keys, but Valkey Pub/Sub channels are shared across databases.
 
-Background workers (`enable-backend-worker`) run only on ws0 — ws1+ overlays
-disable it. ws1+ RPC handlers still enqueue jobs into the shared Postgres
-`job` table; ws0's dispatcher claims them via `FOR UPDATE SKIP LOCKED` and
-runs them against the shared DB and RustFS. Workers are fire-and-forget:
-`jobs/submit` inserts a row and returns; RPC handlers never wait on
-completion. The "ws0 only" policy avoids multi-instance worker races (cron
-dedup is best-effort across instances; the dedupe and exclusivity of
-`jobs/submit` are resolved by unique indexes, so the submits themselves do
-not race).
+Background workers (`enable-backend-worker`) are enabled by default in every workspace; the current Compose configuration does not disable them for ws1+. Workers in different instances can therefore process jobs from the shared PostgreSQL `job` table. `jobs/submit` inserts a row and returns without waiting for completion. Cron deduplication across instances is best-effort, so do not assume that running workers in multiple workspaces provides complete isolation.
 
-Each workspace is independent and can be started and stopped in any order.
-Shared infrastructure shuts down only when no instances remain running.
+Each workspace can be started and stopped independently; the shutdown rules for shared infrastructure are described above.
 
 ### Upgrading from a pre-parallel devenv
 

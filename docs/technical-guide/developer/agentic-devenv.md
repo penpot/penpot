@@ -56,7 +56,7 @@ Serena, Playwright) and supports a launcher that wires them into your AI client.
 
 6. **Shut down workspaces** with `./manage.sh stop-devenv`, either one by one or all at once.
    Each workspace is independent and can be stopped in any order.
-   Shared infrastructure will be cleaned up when the last workspace is stopped.
+   Stopping ws1+ leaves shared infrastructure running, even if it was the last workspace. Stopping ws0 also stops the infrastructure if no ws1+ workspaces remain; `./manage.sh stop-devenv --all` stops all workspaces and the infrastructure.
 
 Optional: watch Serena's activity in its dashboard
 (<http://localhost:14182> for ws0, <http://localhost:24182> for ws1, etc.).
