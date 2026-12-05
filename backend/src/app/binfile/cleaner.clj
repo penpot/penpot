@@ -10,6 +10,9 @@
   (:require
    [app.common.data :as d]
    [app.common.geom.matrix :as gmt]
+   [app.common.geom.rect :as grc]
+   [app.common.geom.shapes.common :as gsh]
+   [app.common.math :as mth]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]))
 
@@ -121,6 +124,62 @@
       (dissoc shape :position-data)
       shape)))
 
+(defn- coherent-rect?
+  [{:keys [x y width height x1 y1 x2 y2] :as rect}]
+  (and (grc/valid-rect? rect)
+       (every? mth/finite? [x y width height x1 y1 x2 y2])
+       (not (neg? width))
+       (not (neg? height))
+       (mth/close? x x1)
+       (mth/close? y y1)
+       (mth/close? (+ x width) x2)
+       (mth/close? (+ y height) y2)))
+
+(defn- inverse-pair?
+  [transform inverse]
+  (and (gmt/valid-matrix? transform)
+       (gmt/valid-matrix? inverse)
+       (every? mth/finite? (mapcat #(vals (select-keys % [:a :b :c :d :e :f]))
+                                   [transform inverse]))
+       (some? (gmt/inverse transform))
+       (mth/close-map? (into {} (gmt/multiply transform inverse))
+                       (into {} (gmt/matrix)))
+       (mth/close-map? (into {} (gmt/multiply inverse transform))
+                       (into {} (gmt/matrix)))))
+
+(defn- coherent-shape-geometry?
+  [{:keys [x y width height selrect]}]
+  (and (every? mth/finite? [x y width height])
+       (mth/close? x (:x selrect))
+       (mth/close? y (:y selrect))
+       (mth/close? width (:width selrect))
+       (mth/close? height (:height selrect))))
+
+(defn- preserved-center?
+  [center transform]
+  (let [transformed (first (gsh/transform-points [center] center transform))]
+    (and (every? mth/finite? [(:x center) (:y center) (:x transformed) (:y transformed)])
+         (mth/close? (:x center) (:x transformed))
+         (mth/close? (:y center) (:y transformed)))))
+
+(defn- fix-group-points
+  [{:keys [type points selrect transform transform-inverse] :as shape}]
+  (if (and (= type :group) (nil? points))
+    (try
+      (if (and (coherent-rect? selrect)
+               (coherent-shape-geometry? shape)
+               (inverse-pair? transform transform-inverse))
+        (let [center (grc/rect->center selrect)
+              points (gsh/transform-points (grc/rect->points selrect) center transform)]
+          (if (and (= 4 (count points))
+                   (preserved-center? center transform)
+                   (every? #(and (mth/finite? (:x %)) (mth/finite? (:y %))) points))
+            (assoc shape :points points)
+            shape))
+        shape)
+      (catch Exception _ shape))
+    shape))
+
 (defn clean-shape-post-decode
   "A shape procesor that expected to be executed after schema decoding
   process but before validation."
@@ -137,6 +196,7 @@
   (-> shape
       (clean-shape-post-decode)
       (fix-text-position-data)
+      (fix-group-points)
       (d/update-when :strokes
                      (fn [strokes]
                        (mapv (fn [stroke]
