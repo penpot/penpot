@@ -2411,7 +2411,8 @@
 
        (let [branch (db/get* conn :file-branch {:id branch-id})]
          (if (nil? branch)
-           (audited {:status :detached :file-id branch-file-id :changed false}
+           (audited {:status :detached :file-id branch-file-id :changed false
+                     :repaired [] :unrepaired []}
                     tpoint :detach)
            (let [file  (bfc/get-file cfg branch-file-id :realize? true)
                  team  (teams/get-team conn :profile-id profile-id :file-id branch-file-id)
@@ -2432,6 +2433,7 @@
 
                        libs   (bfc/get-resolved-file-libraries cfg file)
                        errors (not-empty (cfv/validate-file file libs))
+                       found  (validation-report errors)
                        repair (if errors
                                 (cfr/repair-file file libs errors)
                                 [])
@@ -2441,9 +2443,10 @@
 
                        ;; the exit door never strands a user: the repaired
                        ;; result goes back to the validator, and whatever
-                       ;; stays broken is logged, never refused
+                       ;; stays broken is logged and answered, never refused
                        errors (when errors
-                                (not-empty (cfv/validate-file file libs)))]
+                                (not-empty (cfv/validate-file file libs)))
+                       left   (validation-report errors)]
 
                    (when errors
                      (l/wrn :hint "detached file still has validation errors"
@@ -2496,7 +2499,9 @@
                     {:status :detached
                      :file-id branch-file-id
                      :changed true
-                     :revn (:revn file)}
+                     :revn (:revn file)
+                     :repaired (filterv (complement (set left)) found)
+                     :unrepaired left}
                     tpoint :detach)))))))))))
 
 ;; --- COMMAND QUERY: get-file-branch-info

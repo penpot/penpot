@@ -716,3 +716,57 @@
       (let [out (merge-branch ctx)]
         (t/is (nil? (:error out)))
         (t/is (= [] (-> out :result :repaired)))))))
+
+;; --- a detach says what the validator still refuses
+
+(defn- detach-branch
+  [{:keys [profile branch-id]}]
+  (th/command! {::th/type :detach-file-branch
+                ::rpc/profile-id (:id profile)
+                :branch-id branch-id}))
+
+(defn- broken
+  "A validation error of the shape `id`, named `name`, on `page-id`."
+  [file page-id code id name]
+  {:code code
+   :hint "broken for the test"
+   :file-id (:id file)
+   :page-id page-id
+   :shape-id id
+   :shape {:id id :name name}})
+
+(t/deftest a-detach-names-the-error-its-repair-could-not-fix
+  ;; the validator keeps refusing the copy and the repair changes
+  ;; nothing: the file is detached anyway, and the answer names the copy
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [page-id copy-id] :as ctx} (setup 1)]
+      (with-redefs [cfv/validate-file
+                    (fn [file _libs]
+                      [(broken file page-id :ref-shape-not-found copy-id "Button")])
+                    cfr/repair-file (fn [_file _libs _errors] [])]
+        (let [out (detach-branch ctx)]
+          (t/is (nil? (:error out)))
+          (t/is (= :detached (-> out :result :status)))
+          (t/is (= [] (-> out :result :repaired)))
+          (t/is (= [{:code :ref-shape-not-found
+                     :page-id page-id
+                     :shape-id copy-id
+                     :shape-name "Button"}]
+                   (-> out :result :unrepaired))))))))
+
+(t/deftest a-detach-tells-what-it-repaired-from-what-it-could-not
+  ;; two shapes are broken and the repair fixes the main only
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [page-id mi-id copy-id] :as ctx} (setup 1)
+          calls (atom 0)]
+      (with-redefs [cfv/validate-file
+                    (fn [file _libs]
+                      (if (= 1 (swap! calls inc))
+                        [(broken file page-id :invalid-main-instance mi-id "Button")
+                         (broken file page-id :ref-shape-not-found copy-id "Button")]
+                        [(broken file page-id :ref-shape-not-found copy-id "Button")]))
+                    cfr/repair-file (fn [_file _libs _errors] [])]
+        (let [out (detach-branch ctx)]
+          (t/is (nil? (:error out)))
+          (t/is (= [mi-id] (mapv :shape-id (-> out :result :repaired))))
+          (t/is (= [copy-id] (mapv :shape-id (-> out :result :unrepaired)))))))))
