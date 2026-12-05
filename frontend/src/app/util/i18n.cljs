@@ -127,9 +127,15 @@
   [data]
   (set-translations cf/default-language data))
 
+(defn- translation-path
+  [locale versioned? tag]
+  (str "./translation." locale ".js"
+       (when-not versioned?
+         (str "?version=" tag))))
+
 (defn- load
   [locale]
-  (let [path (str "./translation." locale ".js?version=" cf/version-tag)]
+  (let [path (translation-path locale cf/versioned-assets cf/version-tag)]
     (->> (mod/import path)
          (p/fmap (fn [result] (unchecked-get result "default")))
          (p/fnly (fn [data cause]

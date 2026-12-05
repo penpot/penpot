@@ -76,7 +76,7 @@ declare -A FMT_FIX_CMD=(
 )
 
 declare -A BUILD_CMD=(
-  [frontend]="NODE_ENV=production pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets"
+  [frontend]='export NODE_ENV=production PENPOT_VERSIONED_ASSETS=true VERSION_TAG="ci-$(date +%s)"; pnpm run build:wasm && pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets'
   [backend]="clojure -T:build jar"
   [common]=""
   [render-wasm]="./build"

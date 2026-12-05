@@ -21,7 +21,7 @@
   :dev
   {:extra-paths ["dev"]
    :extra-deps
-   {thheller/shadow-cljs {:mvn/version "3.2.1"}
+   {thheller/shadow-cljs {:mvn/version "3.5.15"}
     com.bhauman/rebel-readline {:mvn/version "0.1.5"}
     org.clojure/tools.namespace {:mvn/version "1.5.0"}
     criterium/criterium {:mvn/version "0.4.6"}}}
