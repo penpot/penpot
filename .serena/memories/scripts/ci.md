@@ -1,9 +1,6 @@
 # CI (scripts/ci)
 
-`scripts/ci` runs CI-style checks — lint, tests, format — and, on request,
-the production build of each module, for one or more monorepo modules, and
-prints a per-task summary. It is the local equivalent of CI; use it to
-verify changes before declaring work done.
+`scripts/ci` runs CI-style checks — lint, tests, format — and, on request, the production build of each module, for one or more monorepo modules, and prints a per-task summary. It is the local equivalent of CI.
 
 It also exports `PENPOT_FLAGS` with `enable-backend-asserts` appended (keeping
 whatever the caller already set), which is what puts `clojure.core/assert`
@@ -13,14 +10,10 @@ assertion is compiled out. GitHub Actions sets the same flag.
 
 ## When to use
 
-- After implementing or fixing code in a module: run its checks before
-  finishing (AGENTS.md: run the applicable lint and format checks).
-- When `common/` changed: validate its consumers too (frontend, backend,
-  exporter; see the dependency graph in `mem:critical-info`).
-- Pass every module you touched, `common` included: the backend `lint:clj`
-  lints `../common/src` with clj-kondo but does not run `cljfmt` over it, so
-  a `common/` formatting error only shows in the `common:fmt` task (its own
-  `check-fmt:clj`), which is what CI runs.
+- During implementation, run focused tests and applicable lint and format checks for the changed code.
+- Run the full task set for each affected module at the end of a plan, or whenever the user explicitly asks for full CI. Do not run it after each plan task or for ordinary implementation work.
+- When `common/` changed: run focused checks for affected consumers too (frontend, backend, exporter; see the dependency graph in `mem:critical-info`), and include them in final full module CI.
+- For a full task-set run, pass every affected module, `common` included: the backend `lint:clj` lints `../common/src` with clj-kondo but does not run `cljfmt` over it, so a `common/` formatting error only shows in the `common:fmt` task (its own `check-fmt:clj`), which is what CI runs.
 - To fix formatting across a module (`--fix`) or repair delimiters
   (`--paren-repair`) before linting.
 
@@ -29,10 +22,11 @@ assertion is compiled out. GitHub Actions sets the same flag.
 Run from the repo root:
 
 ```bash
-./scripts/ci MODULE...                  # lint + test + fmt per module
+./scripts/ci MODULE...                  # full task set: lint + test + fmt
 ./scripts/ci --build MODULE             # production build only
 ./scripts/ci --all --no-test            # lint + fmt on all modules
 ./scripts/ci --lint frontend            # lint only
+./scripts/ci --test --isolated --postgres-version 16 backend # isolated backend test on PG16
 ./scripts/ci --fix --no-test frontend   # format files, skip tests
 ./scripts/ci --paren-repair --all       # fix delimiters in all Clojure modules
 ./scripts/ci --dry-run --all            # preview what would run
@@ -43,13 +37,11 @@ media-processor`.
 
 Flags:
 
-- Default tasks: `lint`, `test`, `fmt` (format check; `--fix` formats
-  instead). Build is **not** in the default set.
-- `--lint` / `--test` / `--fmt` / `--build` run one task only; `--no-lint` /
-  `--no-test` / `--no-fmt` / `--no-build` drop one task from the default set.
-- `--paren-repair` runs only the delimiter repair — it wraps
-  `scripts/paren-repair` over each module's Clojure/CLJS sources; see
-  `mem:scripts/paren-repair`.
+- Default tasks: `lint`, `test`, `fmt` (format check; `--fix` formats instead). Build is **not** in the default set.
+- `--lint` / `--test` / `--fmt` / `--build` run one task only; `--no-lint` / `--no-test` / `--no-fmt` / `--no-build` drop one task from the default set.
+- Backend tests use the existing test environment by default. Recommend `--isolated` to run them via `scripts/test-postgres` in one-shot mode, with PostgreSQL 18 by default; add `--postgres-version 16` to select 16. `--postgres-version` requires `--isolated`. Isolated mode requires installed versioned server binaries and a non-root user. The runner tries to clean up on success, failure and interruption, and reports cleanup failure; see `mem:backend/testing` for concurrency limits, diagnostics and recovery. GitHub Actions uses an explicitly configured external service.
+- `--paren-repair` runs only the delimiter repair — it wraps `scripts/paren-repair` over each module's Clojure/CLJS sources; see `mem:scripts/paren-repair`.
+- For routine implementation checks, select only the needed module and task (for example, `./scripts/ci --lint backend`); use the module's focused test command for changed behavior. The no-task-flags form runs the full task set and is reserved for plan completion or an explicit full-CI request.
 - `--all` selects every module; `--exclude MOD` drops one (repeatable).
 - `--fail-fast` stops at the first failure; `--quiet` suppresses failure
   output; `--dry-run` prints commands without running; `--clean` removes
@@ -115,11 +107,7 @@ produce deployable artifacts.
   flag wiring, one build command per module and the help text through
   `--dry-run`; it also checks library's format check and fix commands and executes no real build.
 - Library formatting uses its `check-fmt` and `fmt` package scripts, not the `:clj` suffixed names used by other modules.
-- Exports `PENPOT_FLAGS` with `enable-backend-asserts` appended to any
-  existing value, so backend test runs compile in and exercise
-  precondition asserts; see `mem:backend/testing`.
-- Test and build tasks are long-running (backend: `clojure -M:dev:test`;
-  frontend build: ~2 min warm); use a generous timeout when calling it from
-  an agent shell.
+- Exports `PENPOT_FLAGS` with `enable-backend-asserts` appended to any existing value, so backend test runs compile in and exercise precondition asserts; see `mem:backend/testing`.
+- Test and build tasks are long-running (backend: `clojure -M:dev:test`; frontend build: ~2 min warm); use a generous timeout when calling it from an agent shell.
 - Skill entry point: `.agents/skills/local-ci/SKILL.md`.
 - Testing principles and output discipline: `mem:testing`.

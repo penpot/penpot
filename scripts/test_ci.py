@@ -11,10 +11,13 @@ help text, the dry-run mode (which must execute and write nothing), and the
 default task list staying free of build.
 """
 
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -98,6 +101,130 @@ class BuildTaskTests(unittest.TestCase):
         run_ci("--build", "--dry-run", "mcp")
 
         self.assertEqual(before, log_snapshot())
+
+
+class BackendPostgresTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ci checkout ")
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        (self.root / "scripts").mkdir()
+        (self.root / "backend").mkdir()
+        (self.root / "bin").mkdir()
+        shutil.copy2(CI, self.root / "scripts" / "ci")
+        self.runner = self.root / "scripts" / "test-postgres"
+        fake = ('#!/bin/sh\nprintf "cwd=%s\\nargs=%s\\nuri=%s\\nuser=%s\\npassword=%s\\nredis=%s\\nflags=%s\\n" '
+                '"$PWD" "$*" "$PENPOT_TEST_DATABASE_URI" "$PENPOT_TEST_DATABASE_USERNAME" '
+                '"$PENPOT_TEST_DATABASE_PASSWORD" "$PENPOT_TEST_REDIS_URI" "$PENPOT_FLAGS"\n'
+                'exit "${FAKE_EXIT:-0}"\n')
+        self.runner.write_text(fake)
+        self.runner.chmod(0o755)
+        clojure = self.root / "bin" / "clojure"
+        clojure.write_text(fake)
+        clojure.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
+                    "PENPOT_TEST_DATABASE_URI": "postgresql://external/test",
+                    "PENPOT_TEST_DATABASE_USERNAME": "external-user",
+                    "PENPOT_TEST_DATABASE_PASSWORD": "external-password",
+                    "PENPOT_TEST_REDIS_URI": "redis://external/6",
+                    "PENPOT_FLAGS": "existing-flag"}
+
+    def run_copy(self, *args):
+        return subprocess.run(
+            [str(self.root / "scripts" / "ci"), *args],
+            cwd=self.root, capture_output=True, text=True, env=self.env,
+        )
+
+    def test_default_uses_direct_command_and_preserves_environment(self):
+        proc = self.run_copy("--test", "backend")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        log = (self.root / ".ci-logs" / "backend-test.log").read_text()
+        self.assertIn(f"cwd={self.root / 'backend'}", log)
+        self.assertIn("args=-M:dev:test", log)
+        self.assertIn("uri=postgresql://external/test", log)
+        self.assertIn("user=external-user", log)
+        self.assertIn("password=external-password", log)
+        self.assertIn("redis=redis://external/6", log)
+        self.assertIn("flags=existing-flag", log)
+        self.assertIn("enable-backend-asserts", log)
+
+    def test_isolated_default_version_and_environment(self):
+        proc = self.run_copy("--test", "--isolated", "backend")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        log = (self.root / ".ci-logs" / "backend-test.log").read_text()
+        self.assertIn(f"cwd={self.root / 'backend'}", log)
+        self.assertIn("args=run --version 18 -- clojure -M:dev:test", log)
+        self.assertIn("redis=redis://external/6", log)
+        self.assertIn("enable-backend-asserts", log)
+
+    def test_selected_version(self):
+        proc = self.run_copy("--test", "--postgres-version", "16", "--isolated", "backend")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        log = (self.root / ".ci-logs" / "backend-test.log").read_text()
+        self.assertIn("args=run --version 16 -- clojure -M:dev:test", log)
+
+    def test_failure_retains_log_and_fails_task(self):
+        self.runner.write_text("#!/bin/sh\necho 'manager or child failure'\nexit 7\n")
+        proc = self.run_copy("--test", "--isolated", "backend")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("backend:test", proc.stdout)
+        self.assertIn("manager or child failure",
+                      (self.root / ".ci-logs" / "backend-test.log").read_text())
+
+    def test_dry_run_does_not_execute_runner_or_change_logs(self):
+        logs = self.root / ".ci-logs"
+        logs.mkdir()
+        sentinel = logs / "backend-test.log"
+        sentinel.write_text("unchanged")
+        before = sentinel.stat().st_mtime_ns
+        proc = self.run_copy("--test", "--isolated", "--dry-run", "backend")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("../scripts/test-postgres run --version 18 -- clojure -M:dev:test",
+                      proc.stdout)
+        self.assertEqual(sentinel.read_text(), "unchanged")
+        self.assertEqual(sentinel.stat().st_mtime_ns, before)
+
+    def test_default_dry_run_shows_direct_command(self):
+        proc = self.run_copy("--test", "--dry-run", "backend")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("test: would run 'clojure -M:dev:test' in backend/", proc.stdout)
+        self.assertNotIn("test-postgres", proc.stdout)
+        self.assertFalse((self.root / ".ci-logs").exists())
+
+    def test_invalid_version_is_rejected_without_executing_shell(self):
+        marker = self.root / "injected"
+        proc = self.run_copy("--test", "--isolated", "--postgres-version",
+                             f"18; touch '{marker}'", "backend")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--postgres-version", proc.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / ".ci-logs").exists())
+
+    def test_missing_version_is_rejected(self):
+        proc = self.run_copy("--postgres-version")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--postgres-version", proc.stderr)
+
+    def test_version_without_isolated_is_rejected(self):
+        proc = self.run_copy("--test", "--postgres-version", "16", "backend")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--isolated", proc.stderr)
+        self.assertFalse((self.root / ".ci-logs").exists())
+
+    def test_help_documents_version(self):
+        proc = self.run_copy("--help")
+        self.assertIn("--postgres-version", proc.stdout)
+        self.assertIn("--isolated", proc.stdout)
+        self.assertIn("default: 18", proc.stdout)
+
+    def test_version_does_not_change_other_module_or_task_selection(self):
+        proc = self.run_copy("--test", "--isolated", "--postgres-version", "16",
+                             "--dry-run", "common")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("clojure -M:dev:test && pnpm run test:quiet", proc.stdout)
+        self.assertNotIn("test-postgres", proc.stdout)
+        self.assertNotIn("lint: would run", proc.stdout)
+        self.assertNotIn("fmt: would run", proc.stdout)
 
 
 class LibraryFormatTests(unittest.TestCase):

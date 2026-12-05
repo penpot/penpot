@@ -83,7 +83,9 @@ export CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD);
 export IMAGEMAGICK_VERSION=7.1.2-32
 
 # Safe directory to avoid ownership errors with Git
-git config --global --add safe.directory /home/penpot/penpot || true
+if [[ "${1:-}" != "run-devenv" && "${1:-}" != "run-devenv-agentic" ]]; then
+    git config --global --add safe.directory /home/penpot/penpot || true
+fi
 
 # Set default java options
 export JAVA_OPTS=${JAVA_OPTS:-"-Xmx1000m -Xms50m"};
@@ -265,11 +267,15 @@ function check-devenv-gpu-support {
     fi
 }
 
+# Ignore ambient values; only run-devenv's dynamically scoped option enables
+# the workdir overlay.
+unset devenv_workdir
+
 function instance-compose {
     local instance="$1"; shift
     local source_path
     if [[ "$instance" == "ws0" ]]; then
-        source_path="$PWD"
+        source_path="${devenv_checkout:-$PWD}"
     else
         source_path="$(workspace-path "$instance")"
     fi
@@ -287,6 +293,11 @@ function instance-compose {
         compose_files+=(-f docker/devenv/docker-compose.opencode.yml)
         opencode_env=("PENPOT_OPENCODE_CONFIG_DIR=${PENPOT_OPENCODE_CONFIG_DIR}")
     fi
+    local -a workdir_env=()
+    if [[ -n "${devenv_workdir:-}" ]]; then
+        compose_files+=(-f docker/devenv/docker-compose.workdir.yml)
+        workdir_env=("PENPOT_WORKDIR=${devenv_workdir}")
+    fi
     # Bash dynamic scope exposes run-devenv's local option here.
     if [[ "${devenv_gpu:-false}" == "true" ]]; then
         compose_files+=(-f docker/devenv/docker-compose.gpu.yml)
@@ -297,6 +308,7 @@ function instance-compose {
         PENPOT_SOURCE_PATH="$source_path" \
         DEVENV_TAG="$DEVENV_TAG" \
         "${opencode_env[@]}" \
+        "${workdir_env[@]}" \
         "${overrides[@]}" \
         docker compose -p "penpotdev-${instance}" \
             --env-file "$DEVENV_DEFAULTS_FILE" \
@@ -634,7 +646,7 @@ function create-devenv {
 }
 
 # Stop instances. Each workspace is independent and can be stopped in any
-# order. Shared infra is shut down only when no instances remain running.
+# order. Stopping ws1+ leaves shared infra running.
 # Flags are mutually exclusive.
 #
 #   --ws N (N>=1)  stop just that workspace. Leaves ws0 and infra alone.
@@ -800,6 +812,22 @@ function parse-opencode-config-dir {
     echo "$abs"
 }
 
+# Resolve a host work directory before Compose interprets the bind source.
+function parse-workdir {
+    local raw="$1"
+    if [[ -z "$raw" ]]; then
+        echo "Invalid --workdir: value is empty." >&2
+        return 1
+    fi
+    raw="${raw/#\~/$HOME}"
+    local abs
+    if ! abs=$(realpath -e "$raw" 2>/dev/null) || [[ ! -d "$abs" ]]; then
+        echo "Invalid --workdir: '$raw' is not an existing directory." >&2
+        return 1
+    fi
+    echo "$abs"
+}
+
 
 # Bring a single instance up: compose up + detached tmux start. When agentic
 # is true (the default) the tmux session gets MCP + Serena enabled; when false
@@ -905,6 +933,7 @@ function print-instance-info {
 # Supports --ws for parallel workspace targets; ws0 is the default.
 function run-devenv {
     local target="ws0"
+    local ws_explicit=false
     local do_sync=false
     local do_attach=false
     local agentic=false
@@ -913,12 +942,14 @@ function run-devenv {
     local git_user_name=""
     local git_user_email=""
     local opencode_config_dir=""
+    local devenv_workdir=""
+    local devenv_checkout=""
     local -a extra_env_args=()
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --ws)
-                target="$(parse-ws-integer "$2")" || return 1; shift 2;;
+                target="$(parse-ws-integer "${2:-}")" || return 1; ws_explicit=true; shift 2;;
             --sync)
                 do_sync=true; shift;;
             --agentic)
@@ -931,6 +962,8 @@ function run-devenv {
                 serena_context="$2"; shift 2;;
             --opencode-config-dir)
                 opencode_config_dir="$(parse-opencode-config-dir "$2")" || return 1; shift 2;;
+            --workdir)
+                devenv_workdir="$(parse-workdir "${2:-}")" || return 1; shift 2;;
             --git-user-name)
                 git_user_name="$2"; shift 2;;
             --git-user-email)
@@ -940,7 +973,7 @@ function run-devenv {
             -e*)
                 extra_env_args+=(-e "${1#-e}"); shift;;
             -h|--help)
-                echo "Usage: run-devenv [--ws N] [--sync] [--attach] [--agentic] [--gpu] [--serena-context CTX] [--opencode-config-dir DIR] [--git-user-name NAME] [--git-user-email EMAIL] [-e KEY=VAL]"
+                echo "Usage: run-devenv [--ws N] [--sync] [--attach] [--agentic] [--gpu] [--serena-context CTX] [--opencode-config-dir DIR] [--workdir DIR] [--git-user-name NAME] [--git-user-email EMAIL] [-e KEY=VAL]"
                 echo "  Bring a single workspace up."
                 echo "  --ws N                target workspace (default: 0)."
                 echo "  --sync                re-seed the wsN clone from the live repo (forbidden on ws0)."
@@ -951,6 +984,11 @@ function run-devenv {
                 echo "  --opencode-config-dir DIR  bind-mount DIR at ~/.config/opencode inside the"
                 echo "                        container (personal agents/prompts/skills kept in a"
                 echo "                        separate repo). Applied at container creation."
+                echo "  --workdir DIR         use DIR/penpot-0 as the active checkout (ws0)."
+                echo "                        Run from its root; DIR and the checkout must exist."
+                echo "                        Mount DIR at /home/penpot/workdir and the checkout"
+                echo "                        at /home/penpot/penpot. Cannot combine with --ws or --sync."
+                echo "                        Checkout and Git metadata must stay inside DIR."
                 echo "  --git-user-name NAME  git author name inside the container (default: host git config)."
                 echo "  --git-user-email EMAIL  git author email inside the container."
                 echo "  -e KEY=VAL            forward env var to docker exec on attach."
@@ -961,10 +999,61 @@ function run-devenv {
         esac
     done
 
+    if [[ -n "$devenv_workdir" ]]; then
+        if [[ "$ws_explicit" == "true" || "$do_sync" == "true" ]]; then
+            echo "run-devenv: --workdir cannot be combined with --ws or --sync." >&2
+            return 1
+        fi
+        local git_root git_dir git_common
+        if ! devenv_checkout=$(realpath -e "$devenv_workdir/penpot-0" 2>/dev/null) ||
+            [[ ! -d "$devenv_checkout" ]]; then
+            echo "run-devenv: --workdir requires an existing checkout at DIR/penpot-0." >&2
+            return 1
+        fi
+        if [[ "$devenv_checkout" != "${devenv_workdir%/}/"* ]]; then
+            echo "run-devenv: DIR/penpot-0 must resolve inside the workdir mount." >&2
+            return 1
+        fi
+        if [[ "$(pwd -P)" != "$devenv_checkout" ]]; then
+            echo "run-devenv: invoke this command from the DIR/penpot-0 checkout root." >&2
+            return 1
+        fi
+        if [[ -f "$devenv_checkout/.git" ]]; then
+            echo "run-devenv: --workdir does not support Git worktrees or checkouts with a .git file; use a standalone checkout." >&2
+            return 1
+        fi
+        if
+            ! git_root=$(git -C "$devenv_checkout" rev-parse --show-toplevel 2>/dev/null) ||
+            [[ "$(realpath -e "$git_root" 2>/dev/null)" != "$devenv_checkout" ]] ||
+            [[ ! -f "$devenv_checkout/manage.sh" || ! -f "$devenv_checkout/docker/devenv/docker-compose.main.yml" || ! -f "$devenv_checkout/docker/devenv/docker-compose.infra.yml" || ! -f "$devenv_checkout/docker/devenv/docker-compose.workdir.yml" || ! -f "$devenv_checkout/docker/devenv/defaults.env" || ! -d "$devenv_checkout/frontend" || ! -d "$devenv_checkout/backend" || ! -d "$devenv_checkout/.devenv" ]]; then
+            echo "run-devenv: DIR/penpot-0 is not a valid Penpot checkout with devenv files." >&2
+            return 1
+        fi
+        if ! git_dir=$(git -C "$devenv_checkout" rev-parse --absolute-git-dir 2>/dev/null) ||
+            ! git_common=$(git -C "$devenv_checkout" rev-parse --git-common-dir 2>/dev/null) ||
+            ! git_dir=$(realpath -e "$git_dir" 2>/dev/null); then
+            echo "run-devenv: cannot resolve checkout Git metadata." >&2
+            return 1
+        fi
+        if [[ "$git_common" != /* ]]; then
+            git_common="$devenv_checkout/$git_common"
+        fi
+        if ! git_common=$(realpath -e "$git_common" 2>/dev/null); then
+            echo "run-devenv: cannot resolve checkout Git metadata." >&2
+            return 1
+        fi
+        if [[ "$git_dir" != "${devenv_workdir%/}/"* || "$git_common" != "${devenv_workdir%/}/"* ]]; then
+            echo "run-devenv: checkout Git metadata must be inside the workdir mount." >&2
+            return 1
+        fi
+    fi
+
     if [[ "$target" == "ws0" && "$do_sync" == "true" ]]; then
         echo "run-devenv: --sync is not allowed on main (ws0)." >&2
         return 1
     fi
+
+    git config --global --add safe.directory /home/penpot/penpot || true
 
     # Pre-flight: config.js must exist for agentic mode. The file is gitignored;
     # without it the frontend never sets 'enable-mcp', so the agent can't drive
@@ -1031,6 +1120,9 @@ function run-devenv {
         echo "[$target] mounting personal opencode config: $opencode_config_dir -> ~/.config/opencode"
         export PENPOT_OPENCODE_CONFIG_DIR="$opencode_config_dir"
     fi
+    if [[ -n "$devenv_workdir" ]]; then
+        echo "[$target] mounting workdir: $devenv_workdir -> /home/penpot/workdir"
+    fi
 
     echo "Starting $target..."
     start-instance "$target" "$serena_context" "$git_user_name" "$git_user_email" "$agentic"
@@ -1053,6 +1145,64 @@ function run-devenv {
             "${extra_env_args[@]}" \
             "$container" sudo -EH -u penpot tmux attach -t penpot
     fi
+}
+
+function select-agent-workdir {
+    if [[ "$instance" == "ws0" ]]; then
+        local container inspection discovered_workspace
+        container=$(devenv-main-container "$instance")
+        if [[ -z "$container" ]] || ! inspection=$(docker inspect -f '{"labels":{{json .Config.Labels}},"mounts":{{json .Mounts}}}' "$container" 2>/dev/null); then
+            echo "start-coding-agent: cannot inspect labels and mounts for $instance." >&2
+            return 1
+        fi
+        if ! discovered_workspace=$(python3 -c '
+import json
+import os
+import sys
+
+try:
+    inspection = json.loads(sys.argv[1])
+    if not isinstance(inspection, dict) or "labels" not in inspection or "mounts" not in inspection:
+        raise ValueError("missing labels or mounts")
+    labels = inspection["labels"]
+    if labels is None:
+        labels = {}
+    if not isinstance(labels, dict):
+        raise ValueError("invalid labels")
+    marker = labels.get("com.penpot.devenv.workdir")
+    if "com.penpot.devenv.workdir" in labels and marker != "true":
+        raise ValueError("invalid workdir label")
+    mounts = inspection["mounts"]
+    if not isinstance(mounts, list) or not all(isinstance(m, dict) for m in mounts):
+        raise ValueError("invalid mount list")
+    source = [m for m in mounts if m.get("Destination") == "/home/penpot/penpot"]
+    workdir = [m for m in mounts if m.get("Destination") == "/home/penpot/workdir"]
+    if len(source) != 1 or len(workdir) > 1:
+        raise ValueError("missing or ambiguous mounts")
+    if marker == "true" and not workdir:
+        raise ValueError("workdir label present but workdir mount missing")
+    if source[0].get("Type") != "bind" or not isinstance(source[0].get("Source"), str) or not os.path.isabs(source[0]["Source"]):
+        raise ValueError("invalid checkout mount")
+    if workdir:
+        wd = workdir[0]
+        if wd.get("Type") != "bind" or not isinstance(wd.get("Source"), str) or not os.path.isabs(wd["Source"]):
+            raise ValueError("invalid workdir mount")
+        root = os.path.realpath(wd["Source"])
+        checkout = os.path.realpath(source[0]["Source"])
+        if (not os.path.isdir(root) or not os.path.isdir(checkout)
+                or os.path.commonpath([root, checkout]) != root or checkout == root
+                or checkout != os.path.realpath(os.path.join(root, "penpot-0"))):
+            raise ValueError("inaccessible or mismatched workdir checkout")
+        print(checkout)
+except (ValueError, TypeError, OSError) as exc:
+    print("start-coding-agent: invalid container mounts: " + str(exc), file=sys.stderr)
+    sys.exit(1)
+' "$inspection"); then
+            return 1
+        fi
+        [[ -n "$discovered_workspace" ]] && workspace="$discovered_workspace"
+    fi
+    return 0
 }
 
 function attach-devenv {
@@ -1181,6 +1331,8 @@ function start-coding-agent {
         echo "Start it first with './manage.sh run-devenv${ws_flag} --agentic'." >&2
         return 1
     fi
+
+    select-agent-workdir || return 1
 
     # Per-client binary + config path (relative to the workspace dir so the
     # launch line in error messages and `exec` is short and stable). Codex has
@@ -1555,6 +1707,12 @@ function usage {
     echo "                                                           ~/.config/opencode (personal opencode"
     echo "                                                           agents/prompts/skills kept outside this"
     echo "                                                           repo; applied at container creation)."
+    echo "                                     --workdir DIR         use DIR/penpot-0 as the active ws0 checkout."
+    echo "                                                           Run from that existing checkout's root."
+    echo "                                                           Checkout and Git metadata must stay inside DIR;"
+    echo "                                                           cannot combine with --ws or --sync."
+    echo "                                                           Mount DIR at /home/penpot/workdir and its"
+    echo "                                                           checkout at /home/penpot/penpot."
     echo "                                     -e KEY=VAL            forwarded to 'docker exec' on attach."
     echo "                                     --git-user-name NAME / --git-user-email EMAIL"
     echo "                                                           identity wired into the container's git config"
@@ -1562,7 +1720,7 @@ function usage {
     echo "                                                           honouring per-repo local overrides; see"
     echo "                                                           devenv.md > 'Git identity inside the container')."
     echo "- create-devenv                    Create ws0 + shared-infra compose services without starting them."
-    echo "- stop-devenv                      Stop one or more workspaces. Shared infra stops when no instances remain."
+    echo "- stop-devenv                      Stop one or more workspaces."
     echo "                                   Options: --ws N (stop wsN) | (no flag) (stop ws0; shared infra only"
     echo "                                            if no other ws is running) | --all (stop every wsN highest"
     echo "                                            first, then ws0 + infra)."
@@ -1632,10 +1790,10 @@ case $1 in
         ;;
 
     run-devenv)
-        run-devenv ${@:2}
+        run-devenv "${@:2}"
         ;;
     run-devenv-agentic)
-        run-devenv --agentic ${@:2}
+        run-devenv --agentic "${@:2}"
         ;;
     attach-devenv)
         attach-devenv ${@:2}

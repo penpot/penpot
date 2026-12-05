@@ -1,28 +1,30 @@
 # Devenv startup and configuration
 
-Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Parallel instances share infra + Postgres + RustFS; each instance has its own `main` container, Valkey, source checkout, tmux session. The main database (`penpot`) and the S3 bucket (`penpot`) are shared by all instances on purpose; backend-test databases are isolated per instance (`penpot_test` on ws0, `penpot_test_wsN` on wsN) with per-instance Valkey DB numbers (`6+N`, since runtime backends occupy `0..5`).
+Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Parallel instances share PostgreSQL, RustFS and Valkey; each has its own `main` container, source checkout and tmux session. The main database (`penpot`) and S3 bucket (`penpot`) are shared. Each workspace has a backend test database on the shared PostgreSQL cluster; runtime Valkey DB is N and test DB is `6+N`, while Pub/Sub is not isolated by DB number. Backend tests can instead use managed disposable PostgreSQL clusters; see `mem:backend/testing`.
 
 ## Compose project layout
 
 - `penpotdev-infra`: shared `postgres`, `rustfs`, `valkey`, `mailer`, `ldap`. File: `docker-compose.infra.yml`.
-- `penpotdev-wsN` (N=0,1,…): per-instance `main` + `redis` (Valkey). File: `docker-compose.main.yml`. ws0 (a.k.a. `main`) binds `$PWD`; ws1+ bind clones at `${PENPOT_WORKSPACES_DIR}/wsN/` (default `${XDG_DATA_HOME:-~/.local/share}/penpot-devenv/workspaces/`, or the former `~/.penpot/penpot_workspaces/` when it already exists), maintained by the developer.
+- `penpotdev-wsN` (N=0,1,…): per-instance `main` only. File: `docker-compose.main.yml`. ws0 (a.k.a. `main`) binds `$PWD`; ws1+ bind clones at `${PENPOT_WORKSPACES_DIR}/wsN/` (default `${XDG_DATA_HOME:-~/.local/share}/penpot-devenv/workspaces/`, or the former `~/.penpot/penpot_workspaces/` when it already exists), maintained by the developer.
 - Optional overlay `docker-compose.opencode.yml`: added by `instance-compose` as an extra `-f` only when `PENPOT_OPENCODE_CONFIG_DIR` is set (i.e. `run-devenv --opencode-config-dir DIR` ran in this process). Bind-mounts the host dir at `/home/penpot/.config/opencode` (`:z`). Flag-only, per-call; not read from ambient env. Parser `parse-opencode-config-dir` absolutizes (`~`, realpath) because compose resolves relative bind sources against the compose file's dir. Only instances brought up with the flag get the mount.
+- `run-devenv --workdir DIR` selects an alternative ws0 mode: invoke from the existing `DIR/penpot-0` checkout; reject explicit `--ws` (including 0) and `--sync`. Mount DIR read-write at `/home/penpot/workdir` and its `penpot-0` at `/home/penpot/penpot`; both paths expose the same checkout. Sibling files are writable subject to host permissions; this is not an isolation boundary. The active checkout must have a `.git` directory inside DIR; linked Git worktrees with a `.git` file are rejected, and symlink targets outside the mount may be inaccessible. No repository copying or syncing; normal mode remains unchanged.
+- Workdir mode shares ws0 project, ports, test DB and user volume, so it cannot run alongside normal ws0. Existing ws0 lifecycle commands apply; changing mounts requires restarting. `--agentic` is optional; when enabled, preflight and MCP generation use the active checkout, and explicit Git identity flags override its effective host Git config. Serena starts on `penpot-0`; siblings are not automatically registered as projects.
+- `start-coding-agent` discovers a running workdir ws0's active host checkout from container mounts, not its caller's directory. The workdir overlay sets `com.penpot.devenv.workdir=true` on the container; a marked container without its workdir mount, or missing, ambiguous or inaccessible mount data, fails rather than selecting another checkout. Normal ws0 and ws1+ launcher behavior remains unchanged.
 - All projects join external network `penpot_shared`. Created idempotently by `ensure-devenv-network`, never removed by lifecycle commands.
 
 ## Source-of-truth files
 
 - `docker/devenv/defaults.env`: ws0 baseline — container/volume names, runtime env, published host ports, tmux defaults. `manage.sh` aborts if unreadable.
-- For ws1+, `instance-env-overrides` computes the per-instance overrides (container/volume names, host ports offset `10000·N`, `PENPOT_PUBLIC_URI`, `PENPOT_REDIS_URI`, `PENPOT_TEST_DATABASE_URI`, `PENPOT_TEST_REDIS_URI`) and `instance-compose` injects them as env vars at compose time — never written to disk, recomputed each call so they can't drift. ws0 uses `defaults.env` as-is.
-- Per-instance test databases are created by `ensure-instance-test-database` (called from `start-instance`): `CREATE DATABASE` guarded by a `pg_database` existence check, so it is idempotent. Needed because `postgresql_init.sql` only runs on first volume creation. The backend applies migrations itself on first use, so an empty database is enough.
+- `instance-env-overrides` computes per-workspace overrides (container/volume names, host ports offset `10000·N`, `PENPOT_PUBLIC_URI`, `PENPOT_REDIS_URI`, `PENPOT_TEST_DATABASE_URI`, `PENPOT_TEST_REDIS_URI`) for every workspace and `instance-compose` injects them at compose time. The test DB is `penpot_test` on ws0 and `penpot_test_wsN` on wsN; `ensure-instance-test-database` creates it if absent when starting a workspace, and backend migrations run on first use.
 - `backend/scripts/_env`: backend-internal only — secret keys, `PENPOT_FLAGS` (with `enable-backend-worker` gated on `PENPOT_BACKEND_WORKER`), `JAVA_OPTS`, `setup_s3_bucket()`. Never duplicates `defaults.env`.
 - Frontend admin-console is off and demo users are on by default in devenv: `docker-compose.main.yml` sets `PENPOT_DEVENV=true`, which makes `app.config` (`goog-define devenv-mode`) prepend `disable-admin-console` and `enable-demo-users` ahead of the user `config.js` flags; flags parse in order and user flags win, so `enable-admin-console` or `disable-demo-users` in `frontend/resources/public/js/config.js` overrides these defaults. Outside devenv (prod builds) the defaults are unset, so admin-console stays on and demo users stay off, matching `flags/default`. The backend `_env` also adds `disable-admin-console` and `enable-demo-users`, and keeps `enable-nexus` commented out, so both cursor consumers are off in devenv: `cf/audit-persist?` is false and no full audit rows are written (telemetry is disabled there too). Uncomment `enable-nexus` in `_env` when integration testing the consumer.
 - Compose files use pure `${VAR}` substitution; missing var = compose fails.
 
 ## Invariants
 
-- `infra-compose` / `instance-compose` wrap `docker compose` with `env -i`, then re-inject what compose needs. Stripping is required because `defaults.env` is sourced into manage.sh's shell at startup (stale values would leak); the ws1+ overrides are deliberately re-injected as shell env vars precisely because Compose gives shell precedence over `--env-file`, so they override the `defaults.env` baseline.
+- `infra-compose` / `instance-compose` wrap `docker compose` with `env -i`, then re-inject what compose needs. Stripping is required because `defaults.env` is sourced into manage.sh's shell at startup (stale values would leak); workspace overrides are deliberately re-injected as shell env vars precisely because Compose gives shell precedence over `--env-file`.
 - Volume names pinned via `name:` (PENPOT_*_VOLUME), decoupled from the compose project name. Replacement services use new volumes and leave old volumes untouched. PostgreSQL 18 mounts `penpotdev_postgres_data_pg18` at `/var/lib/postgresql`; the old PG16 volume is not migrated automatically.
-- Network aliases (`- main`, `- redis`) are not declared in main.yml. Compose's auto-service-alias still registers `redis` on the shared network, so DNS for `redis` is non-deterministic with multiple instances. Backend uses `PENPOT_REDIS_URI=redis://penpot-devenv-wsN-valkey/0` (container_name) instead.
+- All workspaces connect to the shared infra service at `valkey`; database numbers separate keys but not Pub/Sub channels.
 - No cross-project `depends_on`. `manage.sh ensure-infra-up` uses Compose `--wait`; PostgreSQL, RustFS, and Mailpit expose healthchecks. PostgreSQL checks TCP so its temporary init server cannot report ready.
 - `JAVA_OPTS` in `manage.sh` is shadowed inside the container by `_env`. The `-e JAVA_OPTS=...` flag only matters for processes that don't source `_env`.
 - Devenv HTTPS is served by Caddy from `files/selfsigned.crt` and `files/selfsigned.key`; these tracked artifacts are public, development-only credentials, never production secrets. Regenerate together as a self-signed RSA-2048/SHA-256 certificate with `CA:FALSE`, `keyUsage=digitalSignature,keyEncipherment`, `extendedKeyUsage=serverAuth`, SAN `DNS:localhost,IP:127.0.0.1`, and a 10-year validity; for widest TLS client compatibility do not switch to Ed25519. The OpenSSL `req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650` command must include those extensions and keep the existing subject (`/C=US/ST=Local/L=Local/O=Local/OU=Dev/CN=localhost`).
@@ -31,9 +33,9 @@ Compose-based dev environment under `docker/devenv/`, driven by `manage.sh`. Par
 
 ## Worker policy
 
-Backend workers run only on ws0. `_env` gates `enable-backend-worker` on `PENPOT_BACKEND_WORKER`; ws1+ inject it as false. Workers are fire-and-forget from the RPC's point of view: `jobs/submit` inserts a row into the shared Postgres `job` table and returns (the legacy `task` table stays dormant) and RPC handlers never wait on completion. A job with an owner profile does publish `:job-event` on that profile's msgbus topic after the commit, on the msgbus of the workspace that executes it; with per-workspace valkey, a job enqueued from ws1 and run on ws0 notifies ws0's bus, not ws1's. The reason for "ws0 only" is avoiding multi-instance worker races (cron dedup is best-effort across instances; `jobs/submit` resolves its dedupe and exclusivity in the database, so the submit itself does not race); details in `mem:prod-infra/core`.
+`_env` enables `enable-backend-worker` by default unless `PENPOT_BACKEND_WORKER=false`; the current Compose configuration does not set it to false for ws1+, so every workspace runs workers by default. Workers are fire-and-forget from the RPC's point of view: `jobs/submit` inserts a row into the shared Postgres `job` table and returns. A job with an owner profile publishes `:job-event` on that profile's msgbus topic after the commit; workspaces share Valkey Pub/Sub even with distinct DB numbers. Cron deduplication across instances is best-effort; see `mem:prod-infra/core`.
 
-Each workspace is independent and can be started/stopped in any order. Shared infra (Postgres, RustFS, etc.) is shut down only when no instances remain running.
+Each workspace can be started/stopped independently. Stopping ws1+ leaves shared infra running even when it is the last instance; stopping ws0 also stops infra if no ws1+ is running. `--all` stops all instances and infra.
 
 ## Port layout
 
@@ -52,7 +54,7 @@ Everything else (frontend dev, backend API, exporter, storybook, REPLs, plugin d
 
 ## Tmux + MCP routing
 
-`docker/devenv/files/start-tmux.sh` is session-level idempotent. Reads `PENPOT_TMUX_ATTACH`. If the session exists it attaches or exits; otherwise creates 4 base windows (frontend watch / storybook / exporter / backend) plus `mcp` (when `enable-mcp` in `PENPOT_FLAGS`) and `serena` (when `SERENA_ENABLED=true`). `run-devenv --agentic` always sets both env vars. The legacy `run-devenv` alias doesn't, hence its 4-window-only session. To switch from a legacy session to agentic, `stop-devenv` then `run-devenv --agentic` — the conditional windows are only added at session create time.
+`docker/devenv/files/start-tmux.sh` is session-level idempotent. Reads `PENPOT_TMUX_ATTACH`. If the session exists it attaches or exits; otherwise creates 4 base windows (frontend watch / storybook / exporter / backend) plus `mcp` (when `enable-mcp` in `PENPOT_FLAGS`) and `serena` (when `SERENA_ENABLED=true`). `run-devenv --agentic` sets both env vars; without `--agentic` it starts the base windows. To switch an existing non-agentic session to agentic, `stop-devenv` then `run-devenv --agentic` — the conditional windows are only added at session create time.
 
 MCP plugin routing is same-origin: frontend uses `<public-uri>/mcp/ws`, per-instance nginx proxies to MCP port 4401 in-container. For the plugin↔MCP server wiring (how the browser plugin discovers the URL, the in-memory connection registry, why DB-mediated routing isn't needed), see `mem:mcp/core`.
 
@@ -71,50 +73,24 @@ No `--delete` on the working-tree pass: gitignored caches in the workspace survi
 
 ## CLI surface
 
-- `run-devenv --agentic [--ws main|0|wsN|N] [--sync] [--serena-context CTX] [--opencode-config-dir DIR]`: bring one instance up. Agentic only — MCP and Serena windows are always created. Default target main. Errors out if the target is already running. `--sync` is rejected on main; on ws1+ it's optional (forced only when the workspace dir does not exist yet). `--opencode-config-dir DIR` bind-mounts DIR at `~/.config/opencode` in-container via the optional overlay above; mount applies at container creation, so changing it requires stop + re-run.
-- `stop-devenv [--ws main|0|wsN|N] [--all]`: stop instances. Flags mutually exclusive. `--ws N` stops just that workspace. `--ws 0` or no flag stops ws0; shared infra shuts down only if no other instances remain. `--all` stops every ws highest-first then ws0, then infra.
-- `run-devenv`: legacy alias, ws0 non-agentic attached.
-- `attach-devenv [--ws main|0|wsN|N]`: pure attach. Fails fast if instance/session missing.
-- `run-devenv-shell [--instance 0|wsN|N] [cmd...]`: bash in target instance. (`--instance` flag not yet renamed to `--ws`.)
-- `start-devenv` / `log-devenv` / `drop-devenv`: legacy paths around ws0 + shared infra. `drop-devenv` never removes volumes.
+- `run-devenv [--agentic] [--ws N] [--sync] [--attach] [--serena-context CTX] [--opencode-config-dir DIR] [--workdir DIR]`: bring one instance up; N is a non-negative integer within the configured limit, default 0. `--workdir` is incompatible with explicit `--ws` and `--sync`. `--agentic` enables MCP and Serena; `--attach` attaches after startup. Errors out if the target is already running. `--sync` is rejected on ws0; on ws1+ it is optional (forced only when the workspace dir does not exist yet). Optional mounts apply at container creation.
+- `stop-devenv [--ws N] [--all]`: stop instances. Flags mutually exclusive. `--ws N` for N>=1 stops just that workspace and leaves infra running. `--ws 0` or no flag stops ws0; shared infra stops only if no ws1+ instances remain. `--all` stops every ws highest-first then ws0, then infra.
+- `attach-devenv [--ws N]`: pure attach. Fails fast if instance/session missing.
+- `log-devenv [--ws N]`: tail a workspace's Compose logs. `drop-devenv` follows the stop CLI and never removes volumes.
 
 `exporter/scripts/run` and `wait-and-start.sh` source `backend/scripts/_env` then `_env.local` if present.
 
 ## Image and dependency pins
 
-Two Dockerfile trees, both multi-arch (`linux/amd64,linux/arm64`):
-`docker/devenv` (dev) and `docker/images` + `docker/imagemagick` (prod).
+Two Dockerfile trees, both multi-arch (`linux/amd64,linux/arm64`): `docker/devenv` (dev) and `docker/images` + `docker/imagemagick` (prod).
 
 - Hand-pinned versions, one source each:
-  - `docker/devenv/Dockerfile`: `NODE_VERSION` (+ per-arch `NODE_SHA256`),
-    `PNPM_VERSION` (+ `PNPM_SHA256`), `CADDY_VERSION`, `CLOJURE_VERSION`,
-    Zulu JDK URL + `ESUM`, `RUSTUP_VERSION`/`RUST_VERSION`/
-    `EMSCRIPTEN_VERSION`, `CLJKONDO_VERSION`, `BABASHKA_VERSION`,
-    `CLJFMT_VERSION`, `PIXI_VERSION`, `GITHUB_CLI_VERSION`,
-    `AWS_CLI_VERSION` (+ `BINARY_SHA256`), `UV_VERSION`, `SERENA_VERSION`,
-    `postgresql-client-18`, and the `penpotapp/imagemagick:<tag>`
-    `COPY --from`.
-  - `docker/images/Dockerfile.backend`: Zulu JDK URL + `ESUM`. The `jlink`
-    `--add-modules` list must keep `jdk.management`
-    (`mem:backend/subtleties`).
-  - `docker/images/Dockerfile.{exporter,mcp,media-processor}`: `ARG
-    PNPM_VERSION` (+ arch SHAs, same values as devenv).
-- Node and pnpm must agree in five places: `.nvmrc`, the devenv tarball pin,
-  the two `plugins-deploy-*` workflows that set `runtime: node@<version>`, and
-  the four Dockerfile pins. pnpm procedure: `mem:workflow/updating-pnpm`.
-- `dhi.io` base images are pinned `tag@sha256:<index digest>`; Renovate moves
-  them (`penpot-renovate[bot]`, commits titled `:arrow_up: Update DHI base
-  images`). Tag and digest move together: a new tag with the old digest still
-  pulls the old image, and the digest must be the multi-arch index, not a
-  per-platform one.
-- Every hand-pinned checksum is per architecture; one wrong value breaks half
-  of the multi-arch build.
+  - `docker/devenv/Dockerfile`: `NODE_VERSION` (+ per-arch `NODE_SHA256`), `PNPM_VERSION` (+ `PNPM_SHA256`), `CADDY_VERSION`, `CLOJURE_VERSION`, Zulu JDK URL + `ESUM`, `RUSTUP_VERSION`/`RUST_VERSION`/`EMSCRIPTEN_VERSION`, `CLJKONDO_VERSION`, `BABASHKA_VERSION`, `CLJFMT_VERSION`, `PIXI_VERSION`, `GITHUB_CLI_VERSION`, `AWS_CLI_VERSION` (+ `BINARY_SHA256`), `UV_VERSION`, `SERENA_VERSION`, PostgreSQL server and client packages 16 and 18, and the `penpotapp/imagemagick:<tag>` `COPY --from`.
+  - `docker/images/Dockerfile.backend`: Zulu JDK URL + `ESUM`. The `jlink` `--add-modules` list must keep `jdk.management` (`mem:backend/subtleties`).
+  - `docker/images/Dockerfile.{exporter,mcp,media-processor}`: `ARG PNPM_VERSION` (+ arch SHAs, same values as devenv).
+- Node and pnpm must agree in five places: `.nvmrc`, the devenv tarball pin, the two `plugins-deploy-*` workflows that set `runtime: node@<version>`, and the four Dockerfile pins. pnpm procedure: `mem:workflow/updating-pnpm`.
+- `dhi.io` base images are pinned `tag@sha256:<index digest>`; Renovate moves them (`penpot-renovate[bot]`, commits titled `:arrow_up: Update DHI base images`). Tag and digest move together: a new tag with the old digest still pulls the old image, and the digest must be the multi-arch index, not a per-platform one.
+- Every hand-pinned checksum is per architecture; one wrong value breaks half of the multi-arch build.
 - `SERENA_UPDATE_VERSION` in `docker-compose.main.yml` must never be lower than the Dockerfile's `SERENA_VERSION`. Any value makes `start-tmux.sh` install that Serena release on start, overriding the version baked into the image; a stale value silently downgrades Serena (it once replaced 1.7.0 with 1.6.1). If the image already has that version the install is an offline no-op; otherwise it downloads on every start (`run-devenv` recreates the container) and, offline, fails after ~25s and keeps the image version. Bump both together; empty means use the image version.
-- Infra images live in `docker-compose.infra.yml`: `rustfs/rustfs` (owns the
-  S3 data volume), `axllent/mailpit` (SQLite in a volume), `valkey/valkey`,
-  `postgres:18.6`, `rroemhild/test-openldap`. Keep the volume names stable
-  when bumping them; replacement services get new volumes and leave the old
-  data untouched.
-- Build locally: `docker build -f docker/devenv/Dockerfile docker/devenv/`
-  and `cd docker/images && ./build.sh <image> --local`. CI:
-  `build-docker-devenv.yml`, `build-docker.yml`.
+- Infra images live in `docker-compose.infra.yml`: `rustfs/rustfs` (owns the S3 data volume), `axllent/mailpit` (SQLite in a volume), `valkey/valkey`, `postgres:18.6`, `rroemhild/test-openldap`. Keep the volume names stable when bumping them; replacement services get new volumes and leave the old data untouched.
+- Build locally: `docker build -f docker/devenv/Dockerfile docker/devenv/` and `cd docker/images && ./build.sh <image> --local`. CI: `build-docker-devenv.yml`, `build-docker.yml`.

@@ -38,19 +38,20 @@ This will do the following:
 
 1. Pull the latest devenv image from dockerhub.
 2. Start all the containers in the background.
-3. Attach the terminal to the **devenv** container and execute the tmux session.
+3. Create a detached tmux session in the **devenv** container.
 4. The tmux session automatically starts all the necessary services.
+
+To attach immediately, add `--attach` to `run-devenv`. To work with several repositories in one directory, see [Workdir mode](#workdir-mode).
 
 This is an incomplete list of devenv related subcommands found on
 manage.sh script:
 
 ```bash
-./manage.sh build-devenv --local            # builds the local devenv docker image
-./manage.sh start-devenv                    # brings up the shared infra + ws0 in background
+./manage.sh build-devenv                    # builds the local devenv docker image
 ./manage.sh run-devenv --attach             # bring up main devenv instance and attach to its tmux session
 ./manage.sh run-devenv --agentic --attach   # bring up main devenv instance in agentic mode and attach tmux
 ./manage.sh attach-devenv                   # re-attaches to the tmux session of a running instance
-./manage.sh stop-devenv                     # stops one instance (or --all); infra stops with the last
+./manage.sh stop-devenv                     # stops ws0; add --all to stop all instances and infra
 ./manage.sh drop-devenv                     # removes containers (data volumes preserved)
 ```
 
@@ -97,8 +98,7 @@ link to `.agents/skills`. A workspace that already has that path keeps what it
 has. No `CLAUDE.md` is created, because Claude Code reads `AGENTS.md` itself
 in a project that has none.
 
-Stopping is equally flexible — each workspace is independent. Shared infra
-stops only when no instances remain running:
+Each workspace can be stopped independently. Stopping ws1+ leaves shared infra running, even when it was the last instance. Stopping ws0 stops shared infra only when no ws1+ instances are running; `--all` stops it unconditionally:
 
 ```bash
 ./manage.sh stop-devenv --ws 1           # stops ws1; ws0 + infra stay up
@@ -116,10 +116,9 @@ Host ports are offset by `10000 × N`:
 
 Container-internal ports stay fixed. Target a specific instance with
 `--ws N` on `attach-devenv`, `run-devenv`, `stop-devenv`,
-`start-coding-agent`, `run-devenv-shell`, and `isolated-shell`. `--ws`
+`start-coding-agent`, and `log-devenv`. `--ws`
 accepts a **non-negative integer only** — `--ws main` or `--ws ws1` is
-rejected, keeping the flag shape uniform across commands. `run-devenv` is
-ws0-only and takes no workspace flag. `run-devenv` also accepts
+rejected, keeping the flag shape uniform across commands. `run-devenv` defaults to ws0 and accepts `--ws N` for other workspaces. It also accepts
 `--serena-context CTX` (used together with `--agentic`), `--gpu` to enable
 hardware rendering in Chromium (e.g. for benchmarks), and `--git-user-name NAME` 
 / `--git-user-email EMAIL` (see below).
@@ -168,6 +167,23 @@ container (same UID mapping as the source tree). Opencode's own state
 (sessions, `auth.json`) lives in `~/.local/share/opencode`, which stays in
 the container's data volume regardless of this flag.
 
+### Workdir mode
+
+`run-devenv --workdir DIR` selects an alternative ws0 mode, not another workspace. The directory must already contain a Penpot checkout at `DIR/penpot-0`. Run `manage.sh` from the root of that checkout:
+
+```bash
+cd ~/workdir/penpot-0
+./manage.sh run-devenv --workdir ~/workdir
+# Or enable MCP and Serena:
+./manage.sh run-devenv --agentic --workdir ~/workdir
+```
+
+Run only one of these startup commands at a time. In agentic mode, configure `frontend/resources/public/js/config.js` in `penpot-0` as described in the [agentic guide](../agentic-devenv/). Without `--agentic`, the agentic setup is not required.
+
+The container mounts `DIR` at `/home/penpot/workdir` and the active `DIR/penpot-0` checkout at `/home/penpot/penpot`; the checkout is visible through both paths. Sibling repositories such as `nitrate` and `prodops` are available under `/home/penpot/workdir`. Both mounts are read-write, subject to host permissions, and are not an isolation boundary. The command does not copy, move, or synchronize repositories. The active checkout must have a `.git` directory inside `DIR`; linked Git worktrees, which use a `.git` file, are not supported. Symlinks to files outside the mounted directory may not work inside the container.
+
+Do not combine `--workdir` with `--ws` (including `--ws 0`) or `--sync`. This mode uses the existing ws0 project, ports, test database, and user volume; it cannot run alongside normal ws0. The usual ws0 `attach-devenv`, `log-devenv`, `stop-devenv`, and `drop-devenv` commands apply. Stop and restart ws0 to change its mounts. Without `--workdir`, normal workspace selection and synchronization remain unchanged.
+
 ### NVIDIA GPU access
 
 On Linux, `run-devenv --gpu` grants the selected container access to NVIDIA
@@ -213,23 +229,11 @@ their rendering backend.
 
 ### Shared state and workers
 
-All instances share one Penpot database and one RustFS bucket; users, teams,
-files, and MCP tokens are visible from every instance. Per-instance Valkey
-keeps msgbus Pub/Sub channels (collab broadcasts, team-org notifications,
-file-summary cache, rate-limit counters) isolated.
+All instances share one Penpot database, one RustFS bucket and one Valkey service; users, teams, files, and MCP tokens are visible from every instance. Each workspace uses a different Valkey database for keys, but Valkey Pub/Sub channels are shared across databases.
 
-Background workers (`enable-backend-worker`) run only on ws0 — ws1+ overlays
-disable it. ws1+ RPC handlers still enqueue jobs into the shared Postgres
-`job` table; ws0's dispatcher claims them via `FOR UPDATE SKIP LOCKED` and
-runs them against the shared DB and RustFS. Workers are fire-and-forget:
-`jobs/submit` inserts a row and returns; RPC handlers never wait on
-completion. The "ws0 only" policy avoids multi-instance worker races (cron
-dedup is best-effort across instances; the dedupe and exclusivity of
-`jobs/submit` are resolved by unique indexes, so the submits themselves do
-not race).
+Background workers (`enable-backend-worker`) are enabled by default in every workspace; the current Compose configuration does not disable them for ws1+. Workers in different instances can therefore process jobs from the shared PostgreSQL `job` table. `jobs/submit` inserts a row and returns without waiting for completion. Cron deduplication across instances is best-effort, so do not assume that running workers in multiple workspaces provides complete isolation.
 
-Each workspace is independent and can be started and stopped in any order.
-Shared infrastructure shuts down only when no instances remain running.
+Each workspace can be started and stopped independently; the shutdown rules for shared infrastructure are described above.
 
 ### Upgrading from a pre-parallel devenv
 
@@ -239,7 +243,7 @@ into separate compose projects per runtime instance:
 - `docker/devenv/docker-compose.infra.yml` (Postgres, RustFS, Valkey, mailer,
   LDAP)
   runs under the compose project `penpotdev-infra`.
-- `docker/devenv/docker-compose.main.yml` (one main container + its Valkey)
+- `docker/devenv/docker-compose.main.yml` (one main container)
   runs once per runtime instance under `penpotdev-ws0`, `penpotdev-ws1`, ….
 - Both projects join the external Docker network `penpot_shared`, created
   idempotently by `manage.sh`.
@@ -367,6 +371,37 @@ This process does not start automatically.
 
 
 ### Backend
+
+#### Backend tests
+
+From the repository root inside the devenv, use `scripts/test-postgres` to run backend tests against a disposable local PostgreSQL cluster. The image provides PostgreSQL 16 and 18 server binaries; 18 is the default. Outside the image, install the requested major's server binaries under `/usr/lib/postgresql/<major>/bin`. Run as a non-root user: PostgreSQL cannot start as root.
+
+For one focused run, the manager creates an instance and attempts to remove it after the command, including on failure or interruption:
+
+```bash
+./scripts/test-postgres run --version 16 -- clojure -M:dev:test --focus backend-tests.db-test
+```
+
+For several sequential runs, create a named instance and stop it when finished:
+
+```bash
+./scripts/test-postgres start --name my-plan --version 18
+./scripts/test-postgres status --name my-plan
+./scripts/test-postgres run --name my-plan -- clojure -M:dev:test --focus backend-tests.db-test
+./scripts/test-postgres stop --name my-plan
+```
+
+The child command runs from `backend/`. The manager supplies its database URI and private credentials, preserves `PENPOT_TEST_REDIS_URI` and enables backend assertions. Do not print or share its credentials. A named instance retains its migrations; if a branch changes migrations incompatibly, stop it and start a fresh instance.
+
+For local backend CI, we recommend `./scripts/ci --test --isolated backend` to create a one-shot PostgreSQL 18 instance; add `--postgres-version 16` for PostgreSQL 16. Without `--isolated`, `scripts/ci` uses the test environment already configured for the workspace. The production SQL compatibility floor remains PostgreSQL 15. Initialization skips disk synchronization and data checksums, and these disposable clusters disable durability settings and autovacuum, use minimal WAL without replication and allow more time and WAL between checkpoints. They cannot validate durability, crash recovery, replication, autovacuum or representative performance. A long-lived instance can accumulate dead tuples and WAL files; recreate it when needed.
+
+Managed runs sharing a runtime filesystem take a lock to prevent concurrent use of shared Redis and `/tmp/penpot`. This does not protect against unmanaged tests or runs in separate containers or filesystems that share those resources. Do not run backend suites concurrently unless those resources are isolated. Descendants that close inherited lock descriptors must not outlive the test command.
+
+Use `./scripts/test-postgres list` to inspect instances. If a crash, SIGKILL or disk error leaves an instance behind, inspect its status and the log under `/tmp/penpot-test-postgres-<uid>/instances/`. `./scripts/test-postgres cleanup --name my-plan` removes a verified dead instance; it refuses a live, busy or uncertain instance. Use `stop` for a verified live instance and inspect uncertain ownership manually. Do not remove lock files or delete arbitrary directories.
+
+Devenv also keeps the existing per-workspace test database on the shared PostgreSQL cluster. It injects `PENPOT_TEST_DATABASE_URI` and `PENPOT_TEST_REDIS_URI`, so direct backend test commands continue to work. These databases share cluster-wide state; use the disposable manager when a test needs full PostgreSQL isolation. GitHub Actions supplies its own test DB and Redis configuration. `scripts/psql --test` uses its own `PENPOT_DB_*` configuration, and `scripts/recreate-test-db` uses `PENPOT_TEST_DATABASE_*` with its own defaults; neither automatically selects a managed instance. The latter drops and recreates its selected database, so verify the target before using it. Neither tool is the normal managed cleanup path.
+
+#### Backend development process
 
 The backend related process is located in the tmux **window 4**, and
 you can go directly to it using <code class="language-bash">ctrl+b 4</code> shortcut.

@@ -106,6 +106,9 @@ FIX_MODE=false
 FAIL_FAST=false
 VERBOSE=true
 DRY_RUN=false
+POSTGRES_VERSION=18
+POSTGRES_VERSION_SET=false
+ISOLATED=false
 
 # Results tracking
 declare -A RESULTS=()
@@ -311,6 +314,8 @@ OPTIONS:
   --lint            Run lint only
   --no-lint         Skip lint
   --test            Run tests only
+  --isolated        Run backend tests with a disposable PostgreSQL instance
+  --postgres-version N  PostgreSQL major with --isolated (default: 18)
   --no-test         Skip tests
   --fmt             Run format check only
   --no-fmt          Skip format check
@@ -329,6 +334,7 @@ EXAMPLES:
   $(basename "$0") frontend backend          # Run lint, test, fmt on frontend and backend
   $(basename "$0") --all --no-test           # Run lint and fmt on all modules
   $(basename "$0") --lint common             # Run only lint on common
+  $(basename "$0") --test --isolated --postgres-version 16 backend
   $(basename "$0") --build frontend          # Run only the production build of frontend
   $(basename "$0") --build --all             # Build every module
   $(basename "$0") --fix frontend            # Fix formatting in frontend
@@ -364,6 +370,19 @@ main() {
       --test)
         TASKS=("test")
         shift
+        ;;
+      --isolated)
+        ISOLATED=true
+        shift
+        ;;
+      --postgres-version)
+        if [[ $# -lt 2 || ! "$2" =~ ^[0-9]+$ ]]; then
+          echo "Error: --postgres-version requires a numeric major version." >&2
+          exit 1
+        fi
+        POSTGRES_VERSION=$2
+        POSTGRES_VERSION_SET=true
+        shift 2
         ;;
       --no-test)
         TASKS=("${TASKS[@]/test/}")
@@ -438,6 +457,14 @@ main() {
         ;;
     esac
   done
+
+  if [[ "$POSTGRES_VERSION_SET" == "true" && "$ISOLATED" != "true" ]]; then
+    echo "Error: --postgres-version requires --isolated." >&2
+    exit 1
+  fi
+  if [[ "$ISOLATED" == "true" ]]; then
+    TEST_CMD[backend]="../scripts/test-postgres run --version $POSTGRES_VERSION -- clojure -M:dev:test"
+  fi
 
   # Clean empty entries from TASKS after removal
   TASKS=("${TASKS[@]// /}")
