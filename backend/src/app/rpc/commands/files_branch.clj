@@ -1240,6 +1240,20 @@
                :changes (blob/encode (vec changes))}
               {::db/return-keys false}))
 
+(defn- validation-report
+  "What the user is told of validation `errors`: per error the code and
+  the shape it names, by id and name, on its page. A shape broken twice
+  the same way is named once."
+  [errors]
+  (into []
+        (comp (map (fn [{:keys [code page-id shape-id shape]}]
+                     (cond-> {:code code}
+                       (some? page-id)       (assoc :page-id page-id)
+                       (some? shape-id)      (assoc :shape-id shape-id)
+                       (some? (:name shape)) (assoc :shape-name (:name shape)))))
+              (distinct))
+        errors))
+
 (defn- integrate-into-source
   "Write `changes` (the branch's work, in the source's id space) into the
   source: a safety snapshot of the source as it was, the changes applied
@@ -1262,15 +1276,16 @@
   broken after the repair raises `:merge-result-invalid` and the caller's
   transaction rolls back.
 
-  Returns `{:file merged :repair repair :sync sync :synced components
-  :fresh-map copied}`: the source as written, realized, the repair and
-  the sync changes the write added on top of `changes`, in the source's
-  id space, the ids of the local components whose copies the write
-  synced, and the part of `fresh-map` whose rows the write copied. An
-  apply repairs the branch it keeps by itself when `repair` is not
-  empty, syncs `components` there with the branch's own overrides, and
-  pairs the branch with the source on `copied` only. Must run inside the
-  transaction, under the source's lock."
+  Returns `{:file merged :repair repair :repaired report :sync sync
+  :synced components :fresh-map copied}`: the source as written,
+  realized, the repair and the sync changes the write added on top of
+  `changes`, in the source's id space, what the repair fixed (as
+  `validation-report` names it), the ids of the local components whose
+  copies the write synced, and the part of `fresh-map` whose rows the
+  write copied. An apply repairs the branch it keeps by itself when
+  `repair` is not empty, syncs `components` there with the branch's own
+  overrides, and pairs the branch with the source on `copied` only. Must
+  run inside the transaction, under the source's lock."
   [{:keys [::db/conn] :as cfg}
    {:keys [source-id source-stored source-file changes fresh-map new-media
            label deleted-at profile-id session-id ts]}]
@@ -1294,6 +1309,7 @@
             repair  (if errors
                       (cfr/repair-file applied libs errors)
                       [])
+            fixed   (validation-report errors)
             merged  (cond-> applied
                       (seq repair)
                       (update :data cpc/process-changes repair))
@@ -1337,6 +1353,7 @@
 
         {:file merged
          :repair repair
+         :repaired fixed
          :sync sync
          :synced components
          :fresh-map copied}))))
@@ -1599,7 +1616,8 @@
                ;; the branch without touching the source.
                (let [ts (ct/now)]
                  (finish-branch! ts (:data source-file))
-                 (audited {:status :merged :revn (:revn source-file) :source-file-id source-id}
+                 (audited {:status :merged :revn (:revn source-file) :source-file-id source-id
+                           :repaired []}
                           tpoint :merge))
 
                :else
@@ -1607,7 +1625,7 @@
                      delay (ldel/get-deletion-delay team)
                      ts    (ct/now)
 
-                     {merged :file}
+                     {merged :file fixed :repaired}
                      (integrate-into-source cfg {:source-id source-id
                                                  :source-stored source-stored
                                                  :source-file source-file
@@ -1628,7 +1646,8 @@
                                     :session-id session-id
                                     :revn (:revn merged)}})
 
-                 (audited {:status :merged :revn (:revn merged) :source-file-id source-id}
+                 (audited {:status :merged :revn (:revn merged) :source-file-id source-id
+                           :repaired fixed}
                           tpoint :merge))))))))))
 
 ;; --- COMMAND: update-file-branch-from-source
@@ -1937,7 +1956,8 @@
                                             :profile-id profile-id
                                             :deleted-at (ct/in-future delay)
                                             :ts ts})
-                     (audited {:status :updated :revn (:revn branch-file)} tpoint :update-from-source))
+                     (audited {:status :updated :revn (:revn branch-file) :repaired []}
+                              tpoint :update-from-source))
 
                    :else
                    (let [ts (ct/now)]
@@ -1971,6 +1991,7 @@
                                repair  (if errors
                                          (cfr/repair-file written libs errors)
                                          [])
+                               fixed   (validation-report errors)
                                updated (cond-> written
                                          (seq repair)
                                          (update :data cpc/process-changes repair))
@@ -2050,7 +2071,7 @@
                                               :session-id session-id
                                               :revn (:revn updated)}})
 
-                           (audited {:status :updated :revn (:revn updated)}
+                           (audited {:status :updated :revn (:revn updated) :repaired fixed}
                                     tpoint :update-from-source)))))))))))))))
 
 ;; --- COMMAND: apply-file-branch
@@ -2262,7 +2283,7 @@
                      deleted-at (ct/in-future (ldel/get-deletion-delay team))
                      ts         (ct/now)
 
-                     {merged :file copied :fresh-map :keys [repair sync synced]}
+                     {merged :file copied :fresh-map fixed :repaired :keys [repair sync synced]}
                      (integrate-into-source cfg {:source-id source-id
                                                  :source-stored source-stored
                                                  :source-file source-file
@@ -2337,7 +2358,8 @@
                  (audited {:status :applied
                            :revn (:revn merged)
                            :branch-revn branch-revn
-                           :source-file-id source-id}
+                           :source-file-id source-id
+                           :repaired fixed}
                           tpoint :apply))))))))))
 
 ;; --- COMMAND: detach-file-branch

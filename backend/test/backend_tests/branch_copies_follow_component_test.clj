@@ -25,6 +25,7 @@
    [app.common.features :as cfeat]
    [app.common.files.branch-merge :as bm]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
    [app.common.logic.libraries :as cll]
    [app.common.types.container :as ctn]
@@ -618,3 +619,100 @@
           (t/is (= main-id (:shape-ref (shape branch page-id copy-id))))
           (t/is (empty? (validation-codes branch))))
         (t/is (pos? (:ahead (branch-row ctx))))))))
+
+;; --- a merge or an apply that repaired its result says so
+
+(defn- repaired-of
+  "The repair report of an answer, as `{shape-id #{code ...}}`."
+  [out]
+  (reduce (fn [acc {:keys [shape-id code]}]
+            (update acc shape-id (fnil conj #{}) code))
+          {}
+          (-> out :result :repaired)))
+
+(t/deftest an-update-reports-what-its-repair-fixed
+  ;; the validator finds the copy broken once and the repair renames it,
+  ;; so the update says which shape it repaired and why
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile source-id page-id mi-id copy-id] :as ctx} (setup 1)
+          calls (atom 0)
+          copy  {:id copy-id :name "Button"}]
+      (save profile source-id [(set-fill page-id mi-id "#00ff00")])
+      (with-redefs [cfv/validate-file
+                    (fn [file _libs]
+                      (when (= 1 (swap! calls inc))
+                        [{:code :component-not-found
+                          :hint "the component of the copy is gone"
+                          :file-id (:id file)
+                          :page-id page-id
+                          :shape-id copy-id
+                          :shape copy}]))
+                    cfr/repair-file
+                    (fn [_file _libs _errors]
+                      [{:type :mod-obj :page-id page-id :id copy-id
+                        :operations [{:type :set :attr :name :val "Button (detached)"}]}])]
+        (let [out (update-branch ctx)]
+          (t/is (nil? (:error out)))
+          (t/is (= :updated (-> out :result :status)))
+          (t/is (= [{:code :component-not-found
+                     :page-id page-id
+                     :shape-id copy-id
+                     :shape-name "Button"}]
+                   (-> out :result :repaired))))))))
+
+(t/deftest a-merge-reports-the-shapes-its-repair-detached
+  ;; the merge leaves a new component's entry out, so the source's write
+  ;; repairs its main and its copy
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile branch-file-id page-id] :as ctx} (setup 1)
+          comp-id (uuid/random)
+          main-id (uuid/random)
+          copy-id (uuid/random)]
+      (save profile branch-file-id
+            [(add-root page-id main-id (component-frame main-id {:component-root true
+                                                                 :main-instance true
+                                                                 :component-id comp-id
+                                                                 :component-file branch-file-id}))
+             {:type :add-component :id comp-id :name "Card" :path ""
+              :main-instance-id main-id :main-instance-page page-id}
+             (copy-of page-id copy-id comp-id main-id branch-file-id)])
+
+      (let [out      (merge-branch ctx :excluded #{(bm/change-key {:kind :component :id comp-id})})
+            repaired (repaired-of out)]
+        (t/is (nil? (:error out)))
+        (t/is (= :merged (-> out :result :status)))
+        (t/is (= #{main-id copy-id} (set (keys repaired))))
+        (t/is (contains? (get repaired copy-id) :component-not-found))))))
+
+(t/deftest an-apply-reports-the-shapes-its-repair-detached
+  ;; the apply leaves a new component's entry out, so the source's write
+  ;; repairs its main and its copy
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile branch-file-id page-id] :as ctx} (setup 1)
+          comp-id (uuid/random)
+          main-id (uuid/random)
+          copy-id (uuid/random)]
+      (save profile branch-file-id
+            [(add-root page-id main-id (component-frame main-id {:component-root true
+                                                                 :main-instance true
+                                                                 :component-id comp-id
+                                                                 :component-file branch-file-id}))
+             {:type :add-component :id comp-id :name "Card" :path ""
+              :main-instance-id main-id :main-instance-page page-id}
+             (copy-of page-id copy-id comp-id main-id branch-file-id)])
+
+      (let [out      (apply-branch ctx :excluded #{(bm/change-key {:kind :component :id comp-id})})
+            repaired (repaired-of out)]
+        (t/is (nil? (:error out)))
+        (t/is (= :applied (-> out :result :status)))
+        (t/is (= #{main-id copy-id} (set (keys repaired))))
+        (t/is (contains? (get repaired copy-id) :component-not-found))
+        (t/is (= #{"Button"} (into #{} (map :shape-name) (-> out :result :repaired))))))))
+
+(t/deftest a-merge-that-repaired-nothing-says-so
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile branch-file-id page-id mi-id] :as ctx} (setup 1)]
+      (save profile branch-file-id [(set-fill page-id mi-id "#00ff00")])
+      (let [out (merge-branch ctx)]
+        (t/is (nil? (:error out)))
+        (t/is (= [] (-> out :result :repaired)))))))
