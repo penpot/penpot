@@ -16,7 +16,8 @@
 - Shape creation validates the initialized shape against `schema:shape` before mutating builder state; schema-invalid shapes raise `BuilderError`. Nested strokes require exactly one of `strokeColor`, `strokeColorGradient` or `strokeImage`. Rounded ends use `strokeCapStart` and `strokeCapEnd`, not `strokeCapRound`. This is not whole-file validation.
 - `create-build-context` can store an optional `referer`, later written into the export manifest.
 - The builder is stateful: call `addFile` before `addPage`. `addPage` resets the frame/group stack to the root and clears page-local naming state when the page closes.
-- `addBoard` and `addGroup` push onto the parent stack; matching close calls pop it. `closeGroup` requires at least one child and recalculates group geometry. Masked groups use the first child as mask and copy its geometry.
+- `addBoard` and `addGroup` push onto the parent stack; matching close calls pop it. `closeGroup` rejects a group without resolved children with a `BuilderError` (`validation` / `empty-children`) before state or stack changes, including in release builds; callers can add a child and retry. This is a public compatibility change from release builds that allowed empty closure and could produce null points. Masked groups use the first child as mask and copy its geometry.
+- The guard applies only to closure: after catching the error, export still writes the open empty group; export does not validate all builder state.
 - `commit-shape` emits `:add-obj` with `:ignore-touched true`, using the current parent, frame, and page from the stack.
 - Layer names are uniqued per current page; duplicate names get generated suffixes.
 - `addBool` converts an existing group into a bool shape and updates style/content/geometry via `:mod-obj` operations rather than adding a new object.
