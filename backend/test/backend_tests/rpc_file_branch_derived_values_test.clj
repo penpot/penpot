@@ -7,7 +7,10 @@
 (ns backend-tests.rpc-file-branch-derived-values-test
   "The backend cannot lay out a flex frame, so a merge, an apply, or an
   update that leaves a layout's children where one side placed them
-  names the layout in its answer, for the editor to reflow."
+  names the layout in its answer, for the editor to reflow. It cannot
+  measure text either, so an update whose resolution gives a text the
+  words of one side and the box of the other names the text, for the
+  editor to measure again."
   (:require
    [app.common.features :as cfeat]
    [app.common.files.branch-merge :as bm]
