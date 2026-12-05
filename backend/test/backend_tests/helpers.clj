@@ -80,22 +80,15 @@
                      ~@extra]
          ~@body))))
 
-;; Fallback values used when no PENPOT_TEST_* env vars are set (e.g. CI sets
-;; them explicitly, see .github/workflows/tests-backend.yml). Inside the
-;; devenv each wsN container receives per-instance values via
-;; manage.sh (PENPOT_TEST_DATABASE_URI=postgresql://postgres/penpot_test_wsN,
-;; PENPOT_TEST_REDIS_URI=redis://valkey/<6+N>), so parallel test runs on
-;; different workspaces never share a database. cf/read-config picks the env
-;; vars up through the "penpot-test" prefix.
+;; Test database configuration must come from the penpot-test environment.
 (def default
-  {:database-uri "postgresql://postgres/penpot_test"
-   :redis-uri "redis://valkey/1"
+  {:redis-uri "redis://valkey/1"
    :auto-file-snapshot-every 1
    :file-data-backend "db"})
 
 (def config
   (cf/read-config :prefix "penpot-test"
-                  :default (merge cf/default default)))
+                  :default (merge (dissoc cf/default :database-uri) default)))
 
 (def default-flags
   [:enable-secure-session-cookies
@@ -145,6 +138,9 @@
 
 (defn init-system
   [next]
+  (when (str/blank? (some-> (:database-uri config) str))
+    (throw (ex-info "Set PENPOT_TEST_DATABASE_URI or run tests with scripts/test-postgres."
+                    {:type :missing-test-database-uri})))
   (let [templates [{:id "test"
                     :name "test"
                     :file-uri "test"

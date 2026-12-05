@@ -41,7 +41,7 @@ declare -A LINT_CMD=(
 
 declare -A TEST_CMD=(
   [frontend]="pnpm run test:quiet"
-  [backend]="clojure -M:dev:test"
+  [backend]=""
   [common]="clojure -M:dev:test && pnpm run test:quiet"
   [render-wasm]="./test"
   [exporter]="pnpm run test:quiet"
@@ -106,6 +106,7 @@ FIX_MODE=false
 FAIL_FAST=false
 VERBOSE=true
 DRY_RUN=false
+POSTGRES_VERSION=18
 
 # Results tracking
 declare -A RESULTS=()
@@ -311,6 +312,7 @@ OPTIONS:
   --lint            Run lint only
   --no-lint         Skip lint
   --test            Run tests only
+  --postgres-version N  PostgreSQL major for backend tests (default: 18)
   --no-test         Skip tests
   --fmt             Run format check only
   --no-fmt          Skip format check
@@ -329,6 +331,7 @@ EXAMPLES:
   $(basename "$0") frontend backend          # Run lint, test, fmt on frontend and backend
   $(basename "$0") --all --no-test           # Run lint and fmt on all modules
   $(basename "$0") --lint common             # Run only lint on common
+  $(basename "$0") --test --postgres-version 16 backend
   $(basename "$0") --build frontend          # Run only the production build of frontend
   $(basename "$0") --build --all             # Build every module
   $(basename "$0") --fix frontend            # Fix formatting in frontend
@@ -364,6 +367,14 @@ main() {
       --test)
         TASKS=("test")
         shift
+        ;;
+      --postgres-version)
+        if [[ $# -lt 2 || ! "$2" =~ ^[0-9]+$ ]]; then
+          echo "Error: --postgres-version requires a numeric major version." >&2
+          exit 1
+        fi
+        POSTGRES_VERSION=$2
+        shift 2
         ;;
       --no-test)
         TASKS=("${TASKS[@]/test/}")
@@ -438,6 +449,8 @@ main() {
         ;;
     esac
   done
+
+  TEST_CMD[backend]="../scripts/test-postgres run --version $POSTGRES_VERSION -- clojure -M:dev:test"
 
   # Clean empty entries from TASKS after removal
   TASKS=("${TASKS[@]// /}")

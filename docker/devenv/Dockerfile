@@ -497,8 +497,42 @@ RUN set -ex; \
     install -d /usr/share/postgresql-common/pgdg; \
     curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc; \
     echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" >> /etc/apt/sources.list.d/postgresql.list; \
+    printf '%s\n' \
+        'Package: postgresql-16 postgresql-18 postgresql-client-16 postgresql-client-18 postgresql-common postgresql-client-common' \
+        'Pin: release n=trixie-pgdg' \
+        'Pin-Priority: 1001' \
+        > /etc/apt/preferences.d/postgresql-pgdg; \
     apt-get -qq update; \
-    apt-get -qqy install postgresql-client-18; \
+    for package in postgresql-common postgresql-client-common postgresql-16 postgresql-client-16 postgresql-18 postgresql-client-18; do \
+        version="$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package" 2>/dev/null || true)"; \
+        case "$version" in \
+            'installed '*) case "$version" in *.pgdg*) ;; *) echo "Incompatible preinstalled package: $package ($version)" >&2; exit 1 ;; esac ;; \
+        esac; \
+    done; \
+    if [ -e /usr/sbin/policy-rc.d ]; then mv /usr/sbin/policy-rc.d /usr/sbin/policy-rc.d.saved; fi; \
+    printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; \
+    chmod +x /usr/sbin/policy-rc.d; \
+    apt-get -qqy --no-install-recommends install postgresql-common; \
+    echo 'create_main_cluster = false' >> /etc/postgresql-common/createcluster.conf; \
+    apt-get -qqy --no-install-recommends install postgresql-16 postgresql-client-16 postgresql-18 postgresql-client-18; \
+    for package in postgresql-common postgresql-client-common postgresql-16 postgresql-client-16 postgresql-18 postgresql-client-18; do \
+        case "$(dpkg-query -W -f='${Version}' "$package")" in \
+            *.pgdg*) ;; \
+            *) echo "Expected PGDG package: $package" >&2; exit 1 ;; \
+        esac; \
+    done; \
+    update-rc.d postgresql disable; \
+    deb-systemd-helper disable postgresql.service; \
+    test -z "$(pg_lsclusters --no-header)"; \
+    for version in 16 18; do \
+        for bin in initdb pg_ctl postgres createdb psql; do \
+            test -x "/usr/lib/postgresql/${version}/bin/${bin}"; \
+        done; \
+        test -f "/usr/share/postgresql/${version}/extension/uuid-ossp.control"; \
+        test -f "/usr/lib/postgresql/${version}/lib/uuid-ossp.so"; \
+    done; \
+    rm /usr/sbin/policy-rc.d; \
+    if [ -e /usr/sbin/policy-rc.d.saved ]; then mv /usr/sbin/policy-rc.d.saved /usr/sbin/policy-rc.d; fi; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/*;
 

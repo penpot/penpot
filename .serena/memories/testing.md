@@ -58,7 +58,7 @@ a test that reproduces it:
 2. Confirm the test FAILS (proving the bug exists)
 3. Implement the fix
 4. Confirm the test PASSES (proving the fix works)
-5. Run the full test suite for the module (no regressions)
+5. Run focused tests during implementation; run the full module suite at the end of a plan or when the user explicitly asks for it.
 
 ## Core Principles
 
@@ -164,7 +164,7 @@ When running CLJS/JS tests (frontend, common):
 - After `build:test` has been run once, you can invoke the runner directly: `node target/tests/test.js [--focus ...] [--log-level ...]`.
 
 When running JVM tests (backend, common):
-- Use `clojure -M:dev:test` directly (no pnpm wrapper).
+- Use `clojure -M:dev:test` (no pnpm wrapper). For backend DB tests, run it through `scripts/test-postgres` or set an explicit isolated test DB URI; see `mem:backend/testing`.
 - Same file-piping rule applies.
 
 ## Verification Checklist
@@ -172,7 +172,7 @@ When running JVM tests (backend, common):
 After completing any implementation:
 
 - [ ] Every new behavior has a corresponding test
-- [ ] All tests pass for touched modules
+- [ ] Focused tests pass for changed behavior; run the full module suite only at plan completion or on explicit user request
 - [ ] Bug fixes include a reproduction test that failed before the fix
 - [ ] Test names describe the behavior being verified
 - [ ] No tests were skipped or disabled
