@@ -28,6 +28,8 @@ Some legacy code violates this layering; do not copy those violations into new c
 
 - File builder `add-shape`, `add-group`, and `add-board` validate initialized shapes with `types.shape/check-shape` before committing them. This checks the shape schema, not whole-file referential integrity or later mutations.
 - File builder `close-group` rejects groups with no resolved children before updating geometry or popping the parent stack, including when assertions are disabled. This does not validate open groups at export.
+- A fill has exactly one paint source. For a legacy solid-plus-gradient fill, binary shape and text writers select the gradient by presence, as SVG does for a valid gradient. An explicitly empty gradient falls back to a valid solid at serialization; mixed fills involving an image are outside this rule. Binary writing rejects gradients with no stops before emitting a gradient record. This is a write-time guard, not full schema validation or a repair of previously packed data. `Fills` stores only the selected source, and Transit sends it as plain maps.
+- The component container schema accepts object values as maps for legacy compatibility. Backend `:mod-component` explicitly checks gradients when replacing those objects; `check-shape-gradients` validates each fill or stroke carrying a gradient key, as well as legacy direct gradient values, without enforcing the full current shape schema.
 
 ## Focused memory routing
 

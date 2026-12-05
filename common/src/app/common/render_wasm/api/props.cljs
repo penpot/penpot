@@ -73,38 +73,41 @@
                    ;; FFI signature flat while letting the renderer fall back
                    ;; to its default dash pattern when no override is stored.
                    dash      (or (:stroke-dash stroke) -1)
-                   gap       (or (:stroke-gap stroke) -1)
-                   offset    (mem/alloc types.fills.impl/FILL-U8-SIZE)]
-               (case align
-                 :inner (h/call wasm/internal-module "_add_shape_inner_stroke" width style cap-start cap-end dash gap)
-                 :outer (h/call wasm/internal-module "_add_shape_outer_stroke" width style cap-start cap-end dash gap)
-                 (h/call wasm/internal-module "_add_shape_center_stroke" width style cap-start cap-end dash gap))
+                   gap       (or (:stroke-gap stroke) -1)]
+               (when (or (some? gradient) (some? image) (some? color))
+                 (let [offset (mem/alloc types.fills.impl/FILL-U8-SIZE)]
+                   (try
+                     (let [dview (mem/get-data-view)]
+                       (cond
+                         (some? gradient)
+                         (types.fills.impl/write-gradient-fill offset dview opacity gradient)
 
-               ;; Per-side widths (rects/frames). Sides falling back to the
-               ;; uniform width; skipped when all sides end up equal, so the
-               ;; renderer keeps the uniform path (with dash/dot support).
-               (let [top    (or (:stroke-width-top stroke) width)
-                     right  (or (:stroke-width-right stroke) width)
-                     bottom (or (:stroke-width-bottom stroke) width)
-                     left   (or (:stroke-width-left stroke) width)]
-                 (when-not (= top right bottom left)
-                   (h/call wasm/internal-module "_set_shape_stroke_sides" top right bottom left)))
+                         (some? image)
+                         (types.fills.impl/write-image-fill offset dview opacity image)
 
-               (cond
-                 (some? gradient)
-                 (do (types.fills.impl/write-gradient-fill offset (mem/get-data-view) opacity gradient)
-                     (h/call wasm/internal-module "_add_shape_stroke_fill")
-                     nil)
+                         :else
+                         (types.fills.impl/write-solid-fill offset dview opacity color)))
 
-                 (some? image)
-                 (do (types.fills.impl/write-image-fill offset (mem/get-data-view) opacity image)
-                     (h/call wasm/internal-module "_add_shape_stroke_fill")
-                     (get image :id))
+                     (case align
+                       :inner (h/call wasm/internal-module "_add_shape_inner_stroke" width style cap-start cap-end dash gap)
+                       :outer (h/call wasm/internal-module "_add_shape_outer_stroke" width style cap-start cap-end dash gap)
+                       (h/call wasm/internal-module "_add_shape_center_stroke" width style cap-start cap-end dash gap))
 
-                 (some? color)
-                 (do (types.fills.impl/write-solid-fill offset (mem/get-data-view) opacity color)
-                     (h/call wasm/internal-module "_add_shape_stroke_fill")
-                     nil))))))
+                     ;; Per-side widths (rects/frames). Skip uniform widths to
+                     ;; retain the renderer's fast path with dash/dot support.
+                     (let [top    (or (:stroke-width-top stroke) width)
+                           right  (or (:stroke-width-right stroke) width)
+                           bottom (or (:stroke-width-bottom stroke) width)
+                           left   (or (:stroke-width-left stroke) width)]
+                       (when-not (= top right bottom left)
+                         (h/call wasm/internal-module "_set_shape_stroke_sides" top right bottom left)))
+
+                     (catch :default cause
+                       (mem/free)
+                       (throw cause))))
+                 (h/call wasm/internal-module "_add_shape_stroke_fill")
+                 (when (nil? gradient)
+                   (get image :id)))))))
         strokes))
 
 (defn- get-string-length
