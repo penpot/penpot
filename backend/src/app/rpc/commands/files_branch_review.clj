@@ -232,10 +232,18 @@
                                      :team-id team-id
                                      :review-id id})]))
 
+(defn- review-request-email?
+  "Whether a review request reaches the profile with `props` by email. A
+  request names its reviewer as a mention names its person, so it
+  follows the same comment email choice: `:none` refuses it, and the
+  rest (an absent setting counts as `:partial`) admit it."
+  [props]
+  (not= :none (-> props :notifications :email-comments)))
+
 (defn- send-review-request-emails!
   "Notify `reviewers` (profile ids) that `actor-id` requested their review
   on the branch review. Follows the same in-transaction outbox pattern as
-  the comment emails."
+  the comment emails, and skips a reviewer who refuses comment emails."
   [{:keys [::db/conn] :as cfg} {:keys [title description] :as review} {:keys [team-id actor-id branch-name target-name reviewers]}]
   (when (seq reviewers)
     (let [users (->> (teams/get-users+props conn team-id)
@@ -244,7 +252,8 @@
           actor (get users actor-id)
           route (str/join [branch-name " → " target-name])
           url   (format-branch-review-url review team-id)]
-      (doseq [reviewer-id reviewers]
+      (doseq [reviewer-id reviewers
+              :when (review-request-email? (get-in users [reviewer-id :props]))]
         (when-let [{:keys [fullname email]} (get users reviewer-id)]
           (eml/send-template
            cfg

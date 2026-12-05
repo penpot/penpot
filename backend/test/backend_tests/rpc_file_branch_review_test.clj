@@ -1175,3 +1175,34 @@
         (t/is (nil? (:verdict back)))
         (t/is (= "ship it" (:comment back)))
         (t/is (= [] (:removed-reviews row)))))))
+
+;; --- Review request emails
+
+(t/deftest review-request-emails-honour-the-comment-email-preference
+  (with-redefs [cf/flags (pr-flags)]
+    (let [author  (th/create-profile* 1 {:is-active true})
+          quiet   (th/create-profile* 2 {:is-active true})
+          willing (th/create-profile* 3 {:is-active true})
+          late    (th/create-profile* 4 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id author)
+                                      :project-id (:default-project-id author)})
+          sent    (atom [])]
+      (doseq [profile [quiet willing late]]
+        (th/create-team-role* {:team-id (:default-team-id author)
+                               :profile-id (:id profile)
+                               :role :editor}))
+      (doseq [profile [quiet late]]
+        (th/db-update! :profile
+                       {:props (db/tjson {:notifications {:email-comments :none}})}
+                       {:id (:id profile)}))
+      (with-redefs [eml/send-template (fn [_ params] (swap! sent conj (:to params)))]
+        (let [branch (create-branch* author file "feature")
+              review (:result (create-review* author (:id branch)
+                                              {:reviewers [(:id quiet) (:id willing)]}))]
+          (t/testing "creating the review mails only the reviewer who accepts comment emails"
+            (t/is (= [(:email willing)] @sent)))
+
+          (t/testing "adding a reviewer who refuses comment emails mails nobody"
+            (reset! sent [])
+            (t/is (nil? (:error (set-reviewers* author (:id review) [quiet willing late]))))
+            (t/is (= [] @sent))))))))
