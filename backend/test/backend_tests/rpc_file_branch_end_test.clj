@@ -15,6 +15,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -154,6 +155,27 @@
       (t/is (true? @edited))
       (t/is (= :deleted (-> out :result :status)))
       (t/is (= [late-id] (mapv :id (-> out :result :changes)))))))
+
+(t/deftest ending-with-changes-left-closes-and-announces-the-open-review
+  (with-redefs [cf/flags (flags)]
+    (let [{:keys [profile file branch]} (setup* "reviewed")
+          branch-file-id (:branch-file-id branch)
+          review         (:result (th/command! {::th/type :create-branch-review
+                                                ::rpc/profile-id (:id profile)
+                                                :branch-id (:id branch)
+                                                :title "Look at this"}))
+          seen           (atom [])
+          out            (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                                   (swap! seen conj {:topic topic :message message}))]
+                           (end* profile branch))]
+      (t/is (= :deleted (-> out :result :status)))
+      (t/is (= "closed" (:status (th/db-get :file-branch-review {:id (:id review)}))))
+      (t/is (= #{[(:id file) (:id file)] [branch-file-id branch-file-id]}
+               (into #{}
+                     (comp (filter #(= :branch-review-closed (-> % :message :type)))
+                           (filter #(= (:id review) (-> % :message :review-id)))
+                           (map (juxt :topic (comp :file-id :message))))
+                     @seen))))))
 
 (t/deftest ending-refuses-a-branch-that-is-gone
   (with-redefs [cf/flags (flags)]

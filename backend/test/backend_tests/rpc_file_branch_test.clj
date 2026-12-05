@@ -4105,6 +4105,31 @@
         (t/is (= ["recorded"] (mapv :branch-name merges)))
         (t/is (= ["First drop"] (mapv :comment merges)))))))
 
+(t/deftest apply-announces-its-review-on-both-sides
+  ;; the review an apply records and closes is announced to the sessions
+  ;; on main and to those in the review sandbox, on the branch file
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file branch]} (setup-branch* "announced")
+          branch-file-id (:branch-file-id branch)
+          seen           (atom [])]
+      (apply-change* profile branch-file-id (add-color-change (uuid/random) "C"))
+      (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                (swap! seen conj {:topic topic :message message}))]
+        (t/is (= :applied (-> (apply-branch* profile (:id branch)) :result :status))))
+      (let [[review] (th/db-query :file-branch-review {:file-branch-id (:id branch)})
+            review?  (fn [type]
+                       (into #{}
+                             (comp (filter #(= type (-> % :message :type)))
+                                   (map (juxt :topic
+                                              (comp :file-id :message)
+                                              (comp :review-id :message)
+                                              (comp :profile-id :message))))
+                             @seen))
+            expected #{[(:id file) (:id file) (:id review) (:id profile)]
+                       [branch-file-id branch-file-id (:id review) (:id profile)]}]
+        (t/is (= expected (review? :branch-review-created)))
+        (t/is (= expected (review? :branch-review-closed)))))))
+
 (t/deftest apply-notifies-only-after-the-commit
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [{:keys [profile file branch]} (setup-branch* "notify-apply")

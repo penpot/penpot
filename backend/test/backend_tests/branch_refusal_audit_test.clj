@@ -117,6 +117,48 @@
                                :branch-limit-id])))
         (t/is (= 1 (-> event :props :branch-limit)))))))
 
+(defn- with-limited-end
+  "Call `end-file-branch` through the whole RPC chain, with the
+  concurrency limiter of integrations refusing every call as a full
+  queue does."
+  [{:keys [profile]} branch-id]
+  (th/with-climit [climit {:file-branch-integration/global {:permits 2 :queue 0 :timeout 1000}}]
+    (let [handler #'app.rpc.commands.files-branch/sm$end-file-branch
+          cfg     (assoc th/*system*
+                         ::rpc/climit climit
+                         ::rpc/module "main"
+                         ::rpc/type "command")
+          method  (#'app.rpc/wrap cfg @handler (meta handler))
+          params  (#'th/prepare-rpc-params {::th/type :end-file-branch
+                                            ::rpc/profile-id (:id profile)
+                                            :branch-id branch-id})]
+      (with-redefs [pbh/invoke! (fn [_limiter _handler]
+                                  (throw (ex-info "bulkhead full"
+                                                  {:type :bulkhead-error
+                                                   :code :capacity-limit-reached})))]
+        (th/try-on! (method cfg params))))))
+
+(t/deftest a-concurrency-refusal-of-an-end-leaves-an-audit-event
+  (th/with-audit-config (audit-flags)
+    (let [ctx             (setup 1)
+          branch-id       (-> (create-branch* ctx "crowded-end") :result :id)
+          [out events]    (with-events #(with-limited-end ctx branch-id))
+          [event :as all] (filter #(= "end-file-branch" (:name %)) events)]
+
+      (t/testing "the user sees the refusal unchanged"
+        (t/is (= :concurrency-limit (-> out :error ex-data :type))))
+
+      (t/testing "the refusal is recorded with the limit that fired"
+        (t/is (= 1 (count all)))
+        (t/is (= {:branch-operation "end"
+                  :branch-outcome "refused"
+                  :branch-refusal-code "capacity-limit-reached"
+                  :branch-limit-id "file-branch-integration/global"}
+                 (select-keys (:props event)
+                              [:branch-operation :branch-outcome :branch-refusal-code
+                               :branch-limit-id])))
+        (t/is (= "open" (:status (th/db-get :file-branch {:id branch-id}))))))))
+
 (t/deftest an-error-that-is-no-refusal-leaves-no-refusal-event
   (th/with-audit-config (audit-flags)
     (let [{:keys [profile]} (setup 1)
