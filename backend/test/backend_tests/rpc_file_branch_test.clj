@@ -1332,6 +1332,35 @@
         (t/is (nil? row))
         (t/is (some? (:deleted-at bf)))))))
 
+(t/deftest trashing-a-source-dates-the-branch-base-with-the-deletion
+  ;; the trash dates a file with the end of its restore window; the base
+  ;; of a branch it deletes must not carry that date, or the restore of
+  ;; the source would take it back without its branch
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          proj-id (:default-project-id profile)
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id proj-id})
+          create  (:result (th/command! {::th/type :create-file-branch
+                                         ::rpc/profile-id (:id profile)
+                                         :file-id (:id file)
+                                         :name "trashed-with-its-source"}))
+          base-id (:base-snapshot-id (th/db-get :file-branch {:id (:id create)}))
+          dt      (ct/in-future {:days 7})]
+      (t/is (uuid? base-id))
+
+      (th/run-task! :delete-object {:object :file :id (:id file) :deleted-at dt})
+
+      (let [now  (ct/now)
+            base (th/db-get :file-change {:id base-id} {::db/remove-deleted false})]
+        (t/is (some? (:deleted-at base)))
+        (t/is (not (ct/is-after? (:deleted-at base) now))))
+
+      ;; the collector takes the base while the source is still in the trash
+      (th/run-task! :objects-gc {})
+      (t/is (nil? (th/db-get :file-change {:id base-id} {::db/remove-deleted false})))
+      (t/is (some? (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))))
+
 (t/deftest merge-copies-branch-media-into-source
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})

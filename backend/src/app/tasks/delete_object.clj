@@ -110,7 +110,7 @@
   of the merge, read long after the file is gone, and its merge base was
   released when it merged. Must run in the caller transaction."
   [{:keys [::db/conn] :as cfg}
-   {:keys [file-id edge-id source-file-id base-snapshot-id deleted-at]}]
+   {:keys [file-id edge-id source-file-id base-snapshot-id]}]
   ;; a task names its thread with a `SET NULL` key, so the threads go
   ;; first and the tasks are still found by their file afterwards
   (db/delete! conn :comment-thread {:file-id file-id} {::db/return-keys false})
@@ -118,12 +118,14 @@
   (db/exec-one! conn [sql:delete-unmerged-branch-reviews edge-id])
   ;; the merge base is a change row of the source, pinned while the
   ;; branch is open; it dies with the branch, or the source file row
-  ;; could not be collected either
+  ;; could not be collected either. It is dated now, not with the
+  ;; file's deletion date: the branch never comes back, and a restore
+  ;; of the source clears the rows that carry that date
   (when (some? base-snapshot-id)
     (fsnap/delete! cfg
                    :id base-snapshot-id
                    :file-id source-file-id
-                   :deleted-at deleted-at))
+                   :deleted-at (ct/now)))
   (db/delete! conn :file-branch {:id edge-id} {::db/return-keys false}))
 
 (def ^:private sql:get-file-branches
@@ -160,9 +162,7 @@
                   {:file-branch-id edge-id}
                   {::db/return-keys false})
       (when-not merged
-        (delete-unmerged-branch cfg (assoc edge
-                                           :file-id id
-                                           :deleted-at deleted-at))))
+        (delete-unmerged-branch cfg (assoc edge :file-id id))))
 
     ;; ... and when it is the SOURCE of branches, cascade the logical
     ;; deletion to them: branch files are hidden from every listing, so
