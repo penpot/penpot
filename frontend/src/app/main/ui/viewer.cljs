@@ -20,6 +20,7 @@
    [app.main.data.viewer.shortcuts :as sc]
    [app.main.fonts :as fonts]
    [app.main.refs :as refs]
+   [app.main.render-viewer-wasm :as rwv]
    [app.main.store :as st]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
@@ -225,6 +226,7 @@
   {::mf/wrap-props false}
   [{:keys [wrapper-size orig-frame orig-viewport-ref orig-size page file users current-viewport-ref
            size frame interactions-mode overlays zoom section index]}]
+  (mf/use-layout-effect (mf/deps) (fn [] rwv/release-viewer-viewport))
 
   [:*
    [:& viewer-pagination-and-sidebar
@@ -635,6 +637,8 @@
 
 (mf/defc viewer*
   [{:keys [file-id share-id page-id] :as props}]
+  (mf/use-layout-effect (mf/deps) (fn [] rwv/release-viewer-renderer))
+
   (mf/with-effect [file-id page-id share-id]
     (let [params {:file-id file-id
                   :page-id page-id

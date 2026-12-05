@@ -68,6 +68,14 @@
           (.call ^js delete-context gl handle)))
       (catch :default _))))
 
+(defn- release-browser-context
+  [module context handle]
+  (try
+    (when-let [ext (.getExtension ^js context "WEBGL_lose_context")]
+      (.loseContext ^js ext))
+    (catch :default _))
+  (delete-context! module handle))
+
 (defn release-context!
   "Releases renderer state and a WebGL context owned by the caller.
   `handle` may be nil if Emscripten registration failed. Each release is
@@ -78,11 +86,7 @@
     (try
       (h/call module "_clean_up")
       (catch :default _)))
-  (try
-    (when-let [ext (.getExtension ^js context "WEBGL_lose_context")]
-      (.loseContext ^js ext))
-    (catch :default _))
-  (delete-context! module handle))
+  (release-browser-context module context handle))
 
 (defn init-context
   "Create a WebGL2 context on `canvas` and run the WASM renderer init sequence.
@@ -104,12 +108,16 @@
       - `:node_batch_threshold`
       - `:blur_downscale_threshold`
 
-  Returns `{:context :handle}` or nil when `getContext` returns nil.
+  Returns `{:context :handle}` when the module acquires a renderer and nil
+  when the module owns a renderer or WebGL is unavailable.
   On failure, releases acquired resources before rethrowing. On success,
   ownership transfers to the caller."
   [canvas {:keys [module context-id css-width css-height dpr flags browser params]}]
   (let [gl      (unchecked-get module "GL")
-        context (.getContext ^js canvas context-id default-context-options)]
+        busy?   (and (fn? (unchecked-get module "_has_renderer_state"))
+                     (= 1 (h/call module "_has_renderer_state")))
+        context (when-not busy?
+                  (.getContext ^js canvas context-id default-context-options))]
     (when-not (nil? context)
       (let [handle (volatile! nil)]
         (try
@@ -119,25 +127,28 @@
           ;; Force the WEBGL_debug_renderer_info extension as emscripten does not enable it
           (.getExtension context "WEBGL_debug_renderer_info")
 
-          ;; Initialize Wasm Render Engine
-          (h/call module "_init" css-width css-height)
-          (h/call module "_set_render_options" flags dpr)
+          (if (= 0 (h/call module "_init" css-width css-height))
+            (do
+              (release-browser-context module context @handle)
+              nil)
+            (do
+              (h/call module "_set_render_options" flags dpr)
 
-          ;; Configurable parameters, fixed order to match the editor path.
-          (when-let [value (:antialias_threshold params)]
-            (h/call module "_set_antialias_threshold" value))
-          (when-let [value (:viewport_interest_area_threshold params)]
-            (h/call module "_set_viewport_interest_area_threshold" value))
-          (when-let [value (:max_blocking_time_ms params)]
-            (h/call module "_set_max_blocking_time_ms" value))
-          (when-let [value (:node_batch_threshold params)]
-            (h/call module "_set_node_batch_threshold" value))
-          (when-let [value (:blur_downscale_threshold params)]
-            (h/call module "_set_blur_downscale_threshold" value))
+              ;; Configurable parameters, fixed order to match the editor path.
+              (when-let [value (:antialias_threshold params)]
+                (h/call module "_set_antialias_threshold" value))
+              (when-let [value (:viewport_interest_area_threshold params)]
+                (h/call module "_set_viewport_interest_area_threshold" value))
+              (when-let [value (:max_blocking_time_ms params)]
+                (h/call module "_set_max_blocking_time_ms" value))
+              (when-let [value (:node_batch_threshold params)]
+                (h/call module "_set_node_batch_threshold" value))
+              (when-let [value (:blur_downscale_threshold params)]
+                (h/call module "_set_blur_downscale_threshold" value))
 
-          (h/call module "_set_browser" browser)
-          {:context context
-           :handle  @handle}
+              (h/call module "_set_browser" browser)
+              {:context context
+               :handle  @handle}))
           (catch :default cause
             (release-context! module context @handle)
             (throw cause)))))))

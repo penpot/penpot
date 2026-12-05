@@ -44,32 +44,92 @@
            :canvas-h 0
            :dpr 1}))
 
+(defn release-viewer-renderer
+  "Releases the renderer while the viewer owns its canvas."
+  []
+  (let [{:keys [os-canvas cancel]} @viewer-snapshot]
+    (reset-viewer-snapshot!)
+    (try
+      (when (and (some? os-canvas) (identical? os-canvas wasm/canvas))
+        (reset! wasm/disable-request-render? false)
+        (wasm.api/clear-canvas))
+      (finally
+        (when cancel (cancel))))))
+
+(defn release-viewer-viewport
+  "Releases the renderer for the onscreen viewer."
+  []
+  (when (:page-key @viewer-snapshot)
+    (release-viewer-renderer)))
+
+(defn- open-viewer-canvas
+  [width height]
+  (release-viewer-renderer)
+  (when (nil? wasm/canvas)
+    (let [canvas (js/OffscreenCanvas. width height)]
+      (try
+        (when (wasm.api/init-canvas-context canvas)
+          (reset! viewer-snapshot {:os-canvas canvas})
+          canvas)
+        (catch :default cause
+          (when (identical? canvas wasm/canvas)
+            (wasm.api/clear-canvas))
+          (throw cause))))))
+
+(defn with-temporary-renderer
+  "Runs one viewer job in the render queue and releases its canvas on completion.
+   The job receives the canvas and a predicate for whether it still owns it."
+  [width height current? task]
+  (enqueue-wasm-render!
+   (fn []
+     (when (current?)
+       (when-let [canvas (open-viewer-canvas width height)]
+         (let [stopped (p/deferred)
+               active? #(and (current?) (identical? canvas wasm/canvas))
+               work    (p/then (p/resolved nil)
+                               (fn [_]
+                                 (when (active?)
+                                   (task canvas active?))))]
+           (swap! viewer-snapshot assoc :cancel #(p/resolve! stopped nil))
+           (-> (p/race [work stopped])
+               (p/finally (fn [_ _]
+                            (when (identical? canvas (:os-canvas @viewer-snapshot))
+                              (release-viewer-renderer)))))))))))
+
 (defn- draw-bitmap!
   "Blit the rendered OffscreenCanvas onto the visible 2D `canvas`. Firefox+NVIDIA
   can't `drawImage` a managed OffscreenCanvas directly (yields transparent
   pixels), but `drawImage` of an `ImageBitmap` works — so go through
   `createImageBitmap` (GPU-side, correct orientation, no CPU readback)."
-  [canvas os-canvas object-id vis-w vis-h finish]
+  [canvas os-canvas object-id vis-w vis-h]
   (-> (js/createImageBitmap os-canvas)
       (p/then
        (fn [bitmap]
-         (ts/raf
-          (fn []
-            (let [ctx2d (.getContext canvas "2d")]
-              (.clearRect ctx2d 0 0 vis-w vis-h)
-              (.drawImage ctx2d bitmap 0 0 vis-w vis-h)
-              (.close bitmap)
-              (dom/set-attribute! canvas "id" (str "screenshot-" object-id))
-              (finish))))))
+         (p/create
+          (fn [resolve reject]
+            (ts/raf
+             (fn []
+               (try
+                 (resolve
+                  (when (.-isConnected ^js canvas)
+                    (let [ctx2d (.getContext canvas "2d")]
+                      (.clearRect ctx2d 0 0 vis-w vis-h)
+                      (.drawImage ctx2d bitmap 0 0 vis-w vis-h)
+                      (dom/set-attribute! canvas "id" (str "screenshot-" object-id))
+                      true)))
+                 (catch :default cause
+                   (reject cause))
+                 (finally
+                   (.close bitmap)))))))))
       (p/catch
-       (fn [e]
-         (finish)
+       (fn [cause]
          (ts/schedule
           (fn []
             (ex/raise :type :wasm-error
                       :code :viewer-canvas-failed
                       :hint "Viewer canvas failed"
-                      :cause e)))))))
+                      :cause cause)))
+         nil))))
 
 (defn- viewer-disable-wasm-ui-overlay!
   "Workspace WASM UI (rulers + rounded viewport frame) is composited in
@@ -102,58 +162,61 @@
   (wasm.api/set-viewer-viewport! scale size)
   (wasm.api/render-sync-shape object-id)
   (viewer-restore-layer-mask! page-objects clear-fills-ids)
-  (draw-bitmap! canvas os-canvas object-id vis-w vis-h finish))
+  (p/finally (draw-bitmap! canvas os-canvas object-id vis-w vis-h)
+             (fn [_ _] (finish))))
 
 (defn- render-to-canvas*
-  [objects canvas bounds scale object-id on-render]
+  [objects canvas os-canvas active? bounds scale object-id]
   (p/create
-   (fn [resolve _reject]
-     (let [width        (.-width canvas)
-           height       (.-height canvas)
-           prev-disable @wasm/disable-request-render?
-           finish       (fn []
-                          (reset! wasm/disable-request-render? prev-disable)
-                          (when (fn? on-render) (on-render))
-                          (resolve nil))]
-       (try
-         (reset! wasm/disable-request-render? true)
-         (let [os-canvas (js/OffscreenCanvas. width height)]
-           (if (wasm.api/init-canvas-context os-canvas)
-             (wasm.api/initialize-viewport
-              objects scale bounds
-              :background-opacity 0
-              :force-sync true
-              :on-render
-              (fn []
-                (viewer-disable-wasm-ui-overlay!)
-                (wasm.api/render-sync-shape object-id)
-                (draw-bitmap! canvas os-canvas object-id width height
-                              (fn []
-                                (wasm.api/clear-canvas {:lose-browser-context? false})
-                                (reset-viewer-snapshot!)
-                                (finish)))))
-             (finish)))
-         (catch :default e
-           (js/console.error "Error initializing canvas context:" e)
-           (finish)))))))
+   (fn [resolve reject]
+     (reset! wasm/disable-request-render? true)
+     (wasm.api/initialize-viewport
+      objects scale bounds
+      :background-opacity 0
+      :force-sync true
+      :on-render
+      (fn []
+        (try
+          (if (active?)
+            (do
+              (viewer-disable-wasm-ui-overlay!)
+              (wasm.api/render-sync-shape object-id)
+              (p/then (draw-bitmap! canvas os-canvas object-id (.-width canvas) (.-height canvas))
+                      resolve))
+            (resolve nil))
+          (catch :default cause
+            (reject cause))))))))
 
 (defn render-to-canvas
-  "One-shot WASM render into `canvas` (exports, thumbnails). Serialized globally."
-  [objects canvas bounds scale object-id on-render]
-  (enqueue-wasm-render!
-   (fn []
-     (render-to-canvas* objects canvas bounds scale object-id on-render))))
+  "Renders one shape into a canvas through the viewer's render queue."
+  [objects ^js canvas bounds scale object-id on-render]
+  (-> (with-temporary-renderer (.-width canvas) (.-height canvas) #(.-isConnected canvas)
+        (fn [os-canvas active?]
+          (render-to-canvas* objects canvas os-canvas active?
+                             bounds scale object-id)))
+      (p/catch (fn [cause]
+                 (js/console.error "Error rendering the canvas:" cause)))
+      (p/then (fn [drawn?]
+                (when (and drawn? (.-isConnected canvas) (fn? on-render))
+                  (on-render))))))
 
 (defn- render-viewer-frame*
-  [page-key page-objects canvas size scale object-id on-render
+  [page-key page-objects canvas size scale object-id
    {:keys [include-ids clear-fills-ids] :or {clear-fills-ids #{}}}]
   (p/create
    (fn [resolve _reject]
      (let [prev-disable @wasm/disable-request-render?
-           finish       (fn []
-                          (reset! wasm/disable-request-render? prev-disable)
-                          (when (fn? on-render) (on-render))
-                          (resolve nil))
+           finished?    (volatile! false)
+           finish       (fn finish []
+                          (when-not @finished?
+                            (vreset! finished? true)
+                            (when (identical? finish (:cancel @viewer-snapshot))
+                              (swap! viewer-snapshot dissoc :cancel))
+                            (reset! wasm/disable-request-render? prev-disable)
+                            (resolve nil)))
+           failed       (fn [cause]
+                          (js/console.error "viewer-snapshot: render error" cause)
+                          (finish))
            vis-w        (.-width canvas)
            vis-h        (.-height canvas)
            dpr          (wasm.api/get-dpr)
@@ -164,39 +227,41 @@
                              (= dpr (:dpr snap)))
            os           (:os-canvas snap)
            do-render!   (fn [os-canvas]
-                          (viewer-do-render! page-objects canvas os-canvas object-id
-                                             vis-w vis-h scale size include-ids
-                                             clear-fills-ids finish))]
+                          (try
+                            (if (and (identical? os-canvas wasm/canvas)
+                                     (.-isConnected ^js canvas))
+                              (viewer-do-render! page-objects canvas os-canvas object-id
+                                                 vis-w vis-h scale size include-ids
+                                                 clear-fills-ids finish)
+                              (finish))
+                            (catch :default cause
+                              (failed cause))))]
 
        (reset! wasm/disable-request-render? true)
 
        (try
-         (if (and same-page? (wasm.api/initialized?) os)
+         (if (and same-page?
+                  (wasm.api/initialized?)
+                  (identical? os wasm/canvas))
            (do
+             (swap! viewer-snapshot assoc :cancel finish)
              (when-not same-size?
                (wasm.api/resize-offscreen-canvas! os vis-w vis-h)
                (swap! viewer-snapshot assoc :canvas-w vis-w :canvas-h vis-h :dpr dpr))
              (do-render! os))
-           (let [os-canvas (js/OffscreenCanvas. vis-w vis-h)]
-             (when (wasm.api/initialized?)
-               (wasm.api/clear-canvas {:lose-browser-context? false}))
-             (if (wasm.api/init-canvas-context os-canvas)
-               (do
-                 (reset! viewer-snapshot
-                         {:os-canvas os-canvas
-                          :page-key  page-key
-                          :canvas-w  vis-w
-                          :canvas-h  vis-h
-                          :dpr       dpr})
-                 (wasm.api/initialize-viewport
-                  page-objects scale size
-                  :background-opacity 0
-                  :force-sync true
-                  :on-render #(do-render! os-canvas)))
-               (finish))))
-         (catch :default e
-           (js/console.error "viewer-snapshot: render error" e)
-           (finish)))))))
+           (if-let [os-canvas (open-viewer-canvas vis-w vis-h)]
+             (do
+               (reset! wasm/disable-request-render? true)
+               (swap! viewer-snapshot assoc
+                      :page-key page-key :canvas-w vis-w :canvas-h vis-h :dpr dpr :cancel finish)
+               (wasm.api/initialize-viewport
+                page-objects scale size
+                :background-opacity 0
+                :force-sync true
+                :on-render #(do-render! os-canvas)))
+             (finish)))
+         (catch :default cause
+           (failed cause)))))))
 
 (defn- use-fixed-scroll-sync!
   [enabled? layer-ref]
@@ -268,9 +333,9 @@
                         (fn []
                           (reduce (fn [chain {:keys [canvas opts]}]
                                     (p/then chain
-                                            #(render-viewer-frame* page-id page-objects
-                                                                   canvas render-size scale frame-id
-                                                                   nil opts)))
+                                            #(when (.-isConnected ^js canvas)
+                                               (render-viewer-frame* page-id page-objects
+                                                                     canvas render-size scale frame-id opts))))
                                   (p/resolved nil)
                                   passes))))))))))))))
 
