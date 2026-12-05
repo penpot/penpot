@@ -2581,6 +2581,43 @@
   [changes]
   (into #{} (comp (map :kind) (remove mergeable-kinds)) changes))
 
+(defn- component-changes
+  "The changes that turn the target's component row `t` (nil when the
+  target lacks it) into the row `c`. `:add-component` and
+  `:mod-component` write metadata and stored shapes, never the
+  `:deleted` flag, so a deletion and a restore take their own change:
+
+  - a deleted `c` is marked by `:del-component`. Over a live `t` that
+    change stores the main instance's shapes from the page, which still
+    holds them because component changes run before shape changes. A row
+    the target lacks is added first, with the shapes `c` keeps for a
+    restore, and `:del-component` leaves shapes a row already holds
+    (`ctf/load-component-objects`);
+  - a live `c` over a deleted `t` is undeleted by `:restore-component`,
+    which drops the shapes the deleted row kept, before its metadata is
+    written."
+  [t c]
+  (let [id  (:id c)
+        row (dissoc c :deleted :objects)]
+    (cond
+      (and (:deleted c) (nil? t))
+      (cond-> [(assoc row :type :add-component)]
+        (some? (:objects c)) (conj {:type :mod-component :id id :objects (:objects c)})
+        :always              (conj {:type :del-component :id id}))
+
+      (:deleted c)
+      [{:type :del-component :id id}]
+
+      (nil? t)
+      [(assoc row :type :add-component)]
+
+      (:deleted t)
+      [{:type :restore-component :id id :page-id (:main-instance-page c)}
+       (assoc row :type :mod-component)]
+
+      :else
+      [(assoc row :type :mod-component)])))
+
 (defn- flat-changes
   "Emit add/mod/del change maps for one flat id->value collection.
 
@@ -3612,18 +3649,17 @@
                           common-pages)
          shapes     (into [] (mapcat :changes) shapes-res)
 
-         ;; components: row metadata (shapes handled by the shape/page passes).
-         ;; A branch soft-delete keeps the row with `:deleted true`; surface it
-         ;; as a proper del-component so the deletion propagates.
-         components (flat :component {}
-                          (strip-modified-at (:components base))
-                          (strip-modified-at (:components source))
-                          (strip-modified-at (:components branch))
-                          (fn [_ c] (assoc c :type :add-component))
-                          (fn [id c] (if (:deleted c)
-                                       {:type :del-component :id id}
-                                       (assoc c :type :mod-component)))
-                          (fn [id] {:type :del-component :id id}))
+         ;; components: row metadata (shapes handled by the shape/page
+         ;; passes), one or more changes per row (`component-changes`)
+         components (into []
+                          cat
+                          (flat :component {}
+                                (strip-modified-at (:components base))
+                                (strip-modified-at (:components source))
+                                (strip-modified-at (:components branch))
+                                (fn [_ c] (component-changes nil c))
+                                (fn [id c] (component-changes (get-in source [:components id]) c))
+                                (fn [id] [{:type :del-component :id id}])))
 
          bl (:tokens-lib base) ml (:tokens-lib source) ol (:tokens-lib branch)
          set-ids (set/union (lib-set-ids bl) (lib-set-ids ml) (lib-set-ids ol))
