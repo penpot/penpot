@@ -84,6 +84,7 @@ No `--delete` on the working-tree pass: gitignored caches in the workspace survi
 
 Two Dockerfile trees, both multi-arch (`linux/amd64,linux/arm64`): `docker/devenv` (dev) and `docker/images` + `docker/imagemagick` (prod).
 
+- The devenv image installs Debian's `python3-yaml` package, providing PyYAML to the system Python.
 - Hand-pinned versions, one source each:
   - `docker/devenv/Dockerfile`: `NODE_VERSION` (+ per-arch `NODE_SHA256`), `PNPM_VERSION` (+ `PNPM_SHA256`), `CADDY_VERSION`, `CLOJURE_VERSION`, Zulu JDK URL + `ESUM`, `RUSTUP_VERSION`/`RUST_VERSION`/`EMSCRIPTEN_VERSION`, `CLJKONDO_VERSION`, `BABASHKA_VERSION`, `CLJFMT_VERSION`, `PIXI_VERSION`, `GITHUB_CLI_VERSION`, `AWS_CLI_VERSION` (+ `BINARY_SHA256`), `UV_VERSION`, `SERENA_VERSION`, PostgreSQL server and client packages 16 and 18, and the `penpotapp/imagemagick:<tag>` `COPY --from`.
   - `docker/images/Dockerfile.backend`: Zulu JDK URL + `ESUM`. The `jlink` `--add-modules` list must keep `jdk.management` (`mem:backend/subtleties`).
