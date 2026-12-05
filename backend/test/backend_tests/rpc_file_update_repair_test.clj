@@ -581,6 +581,62 @@
                    [:audit (+ n 2)]]
                   @events)))))))
 
+(t/deftest transit-audit-timeout-preserves-the-committed-partial-save-and-its-metrics
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-a shape-b revn]} (setup-file)
+             token          (make-session-token profile)
+             redo           [(set-attr page-id shape-a :name "Accepted")]
+             rejected       (commit [(set-attr page-id shape-b :frame-id (uuid/next))])
+             params         {:session-id (uuid/next) :revn revn :vern 0
+                             :features cfeat/supported-features :repair-in-response true
+                             :commits [(commit redo) rejected]}
+             cfg            th/*system*
+             seen           (atom [])
+             submit         audit/submit
+             ^CollectorRegistry registry (mtx/get-registry (::mtx/metrics cfg))
+             refused        "penpot_rpc_update_file_refused_total"
+             rejected-count "penpot_rpc_update_file_rejected_commits_total"
+             sample         (fn [^String name labels values]
+                              (or (.getSampleValue registry name
+                                                   (into-array String labels)
+                                                   (into-array String values))
+                                  0.0))
+             counts         #(vector (sample refused ["stage" "code" "outcome"]
+                                             ["referential" "referential-integrity" "partial"])
+                                     (sample rejected-count ["code"] ["referential-integrity"])
+                                     (th/get-counter-total refused)
+                                     (th/get-counter-total rejected-count))
+             before         (counts)
+             [status result]
+             (with-redefs [audit/submit
+                           (fn [audit-cfg event]
+                             (if (and (= "update-file" (:name event))
+                                      (= file-id (get-in event [:props :id])))
+                               (do
+                                 (swap! seen conj [(get-in event [:props :outcome])
+                                                   (:revn (bfc/get-file cfg file-id))])
+                                 (throw (PSQLException. "audit query cancelled" PSQLState/QUERY_CANCELED)))
+                               (submit audit-cfg event)))]
+               (http-file-request origin token file-id :update-file-v2 params))
+             after          (counts)
+             [get-status recovered] (http-file-request origin token file-id :get-file nil)
+             objects   (get-in recovered [:data :pages-index page-id :objects])
+             rows      (filterv #(> (:revn %) revn) (change-rows file-id))]
+         (t/is (= 504 status))
+         (t/is (= {:type :server-error :code :statement-timeout}
+                  (select-keys result [:type :code])))
+         (t/is (= [["partial" (inc revn)]] @seen))
+         (t/is (= 200 get-status))
+         (t/is (= (inc revn) (:revn recovered)))
+         (t/is (= "Accepted" (get-in objects [shape-a :name])))
+         (t/is (= uuid/zero (get-in objects [shape-b :frame-id])))
+         (t/is (= [[(inc revn) redo]]
+                  (mapv (fn [{:keys [revn changes]}] [revn (blob/decode changes)]) rows)))
+         (t/is (= (mapv inc before) after)))))))
+
 (t/deftest transit-opt-in-repair-replays-a-structural-save-with-several-repairs
   (with-full-repair-flags
     (partial

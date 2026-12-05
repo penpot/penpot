@@ -50,6 +50,11 @@
   [code]
   (counter (::mtx/metrics th/*system*) "rejected_commits" ["code"] [code]))
 
+(defn- refusal-totals
+  []
+  [(th/get-counter-total "penpot_rpc_update_file_refused_total")
+   (th/get-counter-total "penpot_rpc_update_file_rejected_commits_total")])
+
 (defn- soft-failures
   [metrics check reason]
   (counter metrics "soft_failure" ["check" "reason"] [check reason]))
@@ -66,6 +71,7 @@
                                       :project-id (:default-project-id profile)})]
     {:profile-id (:id profile)
      :file-id    (:id file)
+     :team-id    (:default-team-id profile)
      :page-id    (first (:pages (:data file)))}))
 
 (defn- params
@@ -331,6 +337,42 @@
           (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
           (t/is (= 1 (count (revisions file-id)))))))))
 
+(t/deftest failure-to-store-team-features-counts-as-an-infrastructure-refusal
+  (let [{:keys [team-id file-id page-id] :as ctx} (create-file)
+        feature    "design-tokens/v1"
+        where      {:id team-id}
+        stored     (db/decode-pgarray (:features (th/db-get :team where)) #{})
+        remaining  (disj stored feature)
+        params     {:commits [(commit (rename-page page-id "Not saved"))]
+                    :features cfeat/supported-features}
+        cause      (SQLException. "team feature write failed")
+        writes     (atom [])
+        update-row db/update!
+        whole      (refused "pre-changes" "infrastructure" "refused")
+        [refused-before rejected-before :as before] (refusal-totals)]
+    (db/run! th/*system*
+             (fn [{:keys [::db/conn]}]
+               (db/update! conn :team {:features (db/create-array conn "text" remaining)} where)))
+    (with-redefs [db/update!
+                  (fn [conn table changes criteria & opts]
+                    (if (and (= :team table) (= where criteria) (contains? changes :features))
+                      (do
+                        (swap! writes conj (set (:features changes)))
+                        (throw cause))
+                      (apply update-row conn table changes criteria opts)))]
+      (let [out (save ctx :update-file-v2 (update params :features disj feature))]
+        (t/is (= :feature-not-supported (-> out :error ex-data :code)))
+        (t/is (empty? @writes))
+        (t/is (= before (refusal-totals))))
+      (t/is (identical? cause (:error (save ctx :update-file-v2 params)))))
+    (t/is (= 1 (count @writes)))
+    (t/is (contains? (first @writes) feature))
+    (t/is (= remaining (db/decode-pgarray (:features (th/db-get :team where)) #{})))
+    (t/is (= 0 (:revn (th/db-get :file {:id file-id}))))
+    (t/is (empty? (revisions file-id)))
+    (t/is (= (inc whole) (refused "pre-changes" "infrastructure" "refused")))
+    (t/is (= [(inc refused-before) rejected-before] (refusal-totals)))))
+
 (t/deftest failure-to-persist-a-partial-save-counts-only-as-infrastructure
   (let [{:keys [page-id file-id] :as ctx} (create-file)
         commits [(commit (rename-page page-id "Accepted")) (commit (invalid-type page-id))]
@@ -366,3 +408,39 @@
     (t/is (= partial (refused "changes" "data-validation" "partial")))
     (t/is (= whole (refused "changes" "data-validation" "refused")))
     (t/is (= n (rejected-commits "data-validation")))))
+
+(t/deftest a-failed-commit-does-not-count-a-prepared-partial-save
+  (let [{:keys [page-id file-id] :as ctx} (create-file)
+        initial  (save ctx :update-file-v2 {:commits [(commit (rename-page page-id "Initial"))]})
+        bad      (commit (invalid-type page-id))
+        values   {:commits [(commit (rename-page page-id "Not committed")) bad]}
+        old-rows (mapv :id (revisions file-id))
+        before   (lagged)
+        refusals (refusal-totals)
+        prepared (atom nil)
+        failure  (try
+                   (db/tx-run!
+                    th/*system*
+                    (fn [{:keys [::db/conn] :as cfg}]
+                      (let [result (files-update/sm$update-file-v2 cfg (params ctx values))]
+                        ;; Deferred constraints fail in JDBC commit, after the save body
+                        ;; has returned. Keep the constraint on test-local tables.
+                        (db/exec-one! conn ["CREATE TEMP TABLE save_test_parent (id integer PRIMARY KEY) ON COMMIT DROP"])
+                        (db/exec-one! conn ["CREATE TEMP TABLE save_test_child
+                                             (parent_id integer CONSTRAINT save_test_parent_fk
+                                              REFERENCES save_test_parent (id) DEFERRABLE INITIALLY DEFERRED)
+                                             ON COMMIT DROP"])
+                        (db/exec-one! conn ["INSERT INTO save_test_child (parent_id) VALUES (1)"])
+                        (reset! prepared [(:saved-revn result)
+                                          (get-in result [:rejected :commit-ids])
+                                          (:revn (db/get* conn :file {:id file-id}))]))))
+                   nil
+                   (catch SQLException cause cause))]
+    (t/is (= 1 (get-in initial [:result :saved-revn])))
+    (t/is (= 1 (count old-rows)))
+    (t/is (= [2 [(:commit-id bad)] 2] @prepared))
+    (t/is (= "23503" (some-> ^SQLException failure .getSQLState)))
+    (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
+    (t/is (= old-rows (mapv :id (revisions file-id))))
+    (t/is (= (inc before) (lagged)))
+    (t/is (= refusals (refusal-totals)))))
