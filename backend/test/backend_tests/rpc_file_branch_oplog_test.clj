@@ -48,8 +48,12 @@
                          :file-id file-id
                          :name name})))
 
-(defn- oplog-rows [branch-file-id]
-  (th/db-query :file-branch-change {:file-id branch-file-id}))
+(defn- oplog-rows
+  "The op log the derive replays: the rows an update set aside for its
+  undo carry `deleted_at` and are left out."
+  [branch-file-id]
+  (->> (th/db-query :file-branch-change {:file-id branch-file-id})
+       (remove :deleted-at)))
 
 ;; only "main" rows: the auto-file-snapshot machinery appends "snapshot"
 ;; rows on every save, which are checkpoints, not a stored data payload

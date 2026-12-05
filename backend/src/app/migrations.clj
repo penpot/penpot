@@ -608,7 +608,10 @@
     :fn (mg/resource "app/migrations/sql/0819-mod-file-branch-review-drop-pinned-revision.sql")}
 
    {:name "0820-mod-file-branch-merge-table-add-kind"
-    :fn (mg/resource "app/migrations/sql/0820-mod-file-branch-merge-table-add-kind.sql")}])
+    :fn (mg/resource "app/migrations/sql/0820-mod-file-branch-merge-table-add-kind.sql")}
+
+   {:name "0821-mod-file-branch-add-update-undo"
+    :fn (mg/resource "app/migrations/sql/0821-mod-file-branch-add-update-undo.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

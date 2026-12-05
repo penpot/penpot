@@ -1624,6 +1624,45 @@
    [:excluded {:optional true} [::sm/set :string]]
    [:expected-source-revn {:optional true} ::sm/int]])
 
+(def ^:private sql:purge-retired-branch-log
+  "DELETE FROM file_branch_change
+    WHERE branch_id = ?
+      AND deleted_at IS NOT NULL")
+
+(def ^:private sql:retire-branch-log
+  "UPDATE file_branch_change
+      SET deleted_at = ?, updated_at = ?
+    WHERE branch_id = ?
+      AND deleted_at IS NULL")
+
+(defn- retire-branch-log
+  "Set the branch's op log aside for an undo of the update that replaces
+  it (`undo-file-branch-update`): stamp `deleted_at` on its rows, which
+  every reader of the log filters, after deleting the rows an earlier
+  update set aside. A branch so holds at most one set-aside log."
+  [conn branch-id ts]
+  (db/exec-one! conn [sql:purge-retired-branch-log branch-id])
+  (db/exec-one! conn [sql:retire-branch-log ts ts branch-id]))
+
+(def ^:private sql:record-update-undo
+  "UPDATE file_branch
+      SET undo_base_snapshot_id = ?,
+          undo_base_source_revn = ?,
+          undo_base_branch_revn = ?,
+          undo_snapshot_id = base_snapshot_id,
+          undo_branch_revn = ?
+    WHERE id = ?")
+
+(defn- record-update-undo
+  "Record what an undo of the update just made restores: `branch`, the
+  row as the update read it, names the base and the counters the update
+  replaced. The base `reposition-base!` pinned and `branch-revn`, the
+  branch revn the update left, are where the branch must still stand for
+  the undo to apply. Runs after `reposition-base!`."
+  [conn {:keys [id base-snapshot-id base-source-revn base-branch-revn]} branch-revn]
+  (db/exec-one! conn [sql:record-update-undo
+                      base-snapshot-id base-source-revn base-branch-revn branch-revn id]))
+
 (defn- persist-branch-update!
   "Persist the result of an update-from-source integration on a branch
   file: update the `file` row and the project modified-at without any
@@ -1640,8 +1679,11 @@
   ({source-media-id -> branch-media-id}): the squashed changes were
   computed against the source's document moved into the branch's id space, so
   the pairing the log describes after the squash is the one the stamps
-  rebuild (`branch-media-pairs`), not the content identity heuristic."
-  [{:keys [::db/conn] :as cfg} file ts branch-id changes media-map]
+  rebuild (`branch-media-pairs`), not the content identity heuristic.
+
+  With `:retire-log true` the replaced log is set aside for an undo
+  (`retire-branch-log`) instead of deleted."
+  [{:keys [::db/conn] :as cfg} file ts branch-id changes media-map & {:keys [retire-log]}]
   (let [file (-> file
                  (dissoc ::snapshot)
                  (assoc :modified-at ts)
@@ -1650,7 +1692,9 @@
                 {:modified-at ts}
                 {:id (:project-id file)}
                 {::db/return-keys false})
-    (db/delete! conn :file-branch-change {:branch-id branch-id})
+    (if retire-log
+      (retire-branch-log conn branch-id ts)
+      (db/delete! conn :file-branch-change {:branch-id branch-id}))
     (when (seq changes)
       (db/insert! conn :file-branch-change
                   {:id (uuid/next)
@@ -1902,7 +1946,7 @@
                      ;; source work is NOT in the branch, so the branch differs
                      ;; from the repositioned base and the squash has to
                      ;; record that difference as a branch-side delta.
-                     (db/delete! conn :file-branch-change {:branch-id branch-id})
+                     (retire-branch-log conn branch-id ts)
                      ;; in sync, so no row is copied and the pairs are all
                      ;; the id space the base needs: unpaired rows stay
                      ;; named by the id the source owns, which is what the branch
@@ -1916,6 +1960,7 @@
                                             :profile-id profile-id
                                             :deleted-at (ct/in-future delay)
                                             :ts ts})
+                     (record-update-undo conn branch (:revn branch-file))
                      (audited {:status :updated :revn (:revn branch-file)} tpoint :update-from-source))
 
                    :else
@@ -2008,7 +2053,8 @@
                              ;; the squash is what names the branch's
                              ;; pairing with the source from now on
                              (persist-branch-update! cfg updated ts branch-id
-                                                     net-changes media-map))
+                                                     net-changes media-map
+                                                     :retire-log true))
 
                            (when (contains? cf/flags :redis-cache)
                              (fupd/invalidate-caches! cfg updated))
@@ -2021,6 +2067,7 @@
                                                   :profile-id profile-id
                                                   :deleted-at (ct/in-future delay)
                                                   :ts ts})
+                           (record-update-undo conn branch (:revn updated))
 
                            (vswap! messages conj
                                    {:topic branch-file-id
@@ -2031,6 +2078,160 @@
 
                            (audited {:status :updated :revn (:revn updated)}
                                     tpoint :update-from-source)))))))))))))))
+
+;; --- COMMAND: undo-file-branch-update
+
+(def ^:private schema:undo-file-branch-update
+  [:map {:title "undo-file-branch-update"}
+   [:branch-id ::sm/uuid]])
+
+(def ^:private sql:get-readable-snapshot
+  "SELECT c.id
+     FROM file_change AS c
+    WHERE c.file_id = ?
+      AND c.id = ?
+      AND c.label IS NOT NULL
+      AND (c.deleted_at IS NULL OR c.deleted_at >= ?::timestamptz)")
+
+(def ^:private sql:delete-live-branch-log
+  "DELETE FROM file_branch_change
+    WHERE branch_id = ?
+      AND deleted_at IS NULL")
+
+(def ^:private sql:restore-retired-branch-log
+  "UPDATE file_branch_change
+      SET deleted_at = NULL, updated_at = ?
+    WHERE branch_id = ?
+      AND deleted_at IS NOT NULL")
+
+(defn- pin-base-snapshot
+  "Pin a released base snapshot again, like `reposition-base!` pins a new
+  one. The release queued a `delete-object` job that stamps the release
+  date on the `file_data` row, so both rows are written here, and the job
+  `fsnap/delete!` queues with the pinned date runs after a release job
+  still waiting, since the dispatcher takes jobs by `scheduled_at`."
+  [{:keys [::db/conn] :as cfg} source-file-id snapshot-id]
+  (let [pinned (ct/in-future {:days 3650})]
+    (fsnap/delete! cfg :id snapshot-id :file-id source-file-id :deleted-at pinned)
+    (db/update! conn :file-data
+                {:deleted-at pinned}
+                {:id snapshot-id :file-id source-file-id :type "snapshot"}
+                {::db/return-keys false})))
+
+(sv/defmethod ::undo-file-branch-update
+  "Undo the last update of a branch from its source
+  (`update-file-branch-from-source`): put back the merge base, its two
+  counters, and the op log the update replaced, which the update kept
+  for this (`retire-branch-log`, `record-update-undo`). The branch's
+  document derives from those, so it comes back exactly as it was. Only
+  the last update can be undone, once.
+
+  Refuses `:no-update-to-undo` when no update is recorded (the branch
+  never updated, or its last update is undone already),
+  `:update-undo-stale` when the branch moved since the update (a save,
+  an apply, or a merge of a child branch changed its revn or its base),
+  and `:update-undo-expired` when the base the update released is past
+  its deletion date. The branch's revn and vern move on, so an editor
+  that still holds the updated document cannot save over the restored
+  one, and open editors get `:file-merged` to reload."
+  {::doc/added "2.16"
+   ::webhooks/event? true
+   ::sm/params schema:undo-file-branch-update
+   ::climit/id [[:update-file-branch-from-source/by-profile ::rpc/profile-id]
+                [:file-branch-integration/global]]}
+  [{:keys [::mbus/msgbus] :as cfg}
+   {:keys [::rpc/profile-id ::rpc/session-id branch-id]}]
+  (check-branching-enabled!)
+  (let [branch (db/get* cfg :file-branch {:id branch-id})]
+    (when (nil? branch)
+      (ex/raise :type :not-found :code :branch-not-found :branch-id branch-id))
+
+    (let [tpoint         (ct/tpoint)
+          branch-file-id (:branch-file-id branch)
+          source-id      (:source-file-id branch)
+          messages       (volatile! [])]
+      ;; the same permission the update needs
+      (files/check-edition-permissions! cfg profile-id branch-file-id)
+
+      (tx-run-notify!
+       cfg
+       msgbus
+       messages
+       (fn [{:keys [::db/conn] :as cfg}]
+         (db/xact-lock! conn branch-file-id)
+
+         (let [branch (or (db/get* conn :file-branch {:id branch-id})
+                          (ex/raise :type :not-found
+                                    :code :branch-not-found
+                                    :branch-id branch-id))
+               _      (when (not= "open" (:status branch))
+                        (ex/raise :type :validation
+                                  :code :branch-not-open
+                                  :branch-id branch-id))
+               _      (when (nil? (:undo-snapshot-id branch))
+                        (ex/raise :type :validation
+                                  :code :no-update-to-undo
+                                  :hint "the branch has no update to undo"
+                                  :branch-id branch-id))
+               file   (db/get conn :file {:id branch-file-id}
+                              {:columns [:id :revn :project-id]})
+               _      (when (or (not= (:undo-snapshot-id branch) (:base-snapshot-id branch))
+                                (not= (:undo-branch-revn branch) (:revn file)))
+                        (ex/raise :type :validation
+                                  :code :update-undo-stale
+                                  :hint "the branch changed since its last update"
+                                  :branch-id branch-id))
+               ts     (ct/now)
+               old    (:undo-base-snapshot-id branch)
+               _      (when-not (db/exec-one! conn [sql:get-readable-snapshot source-id old ts])
+                        (ex/raise :type :validation
+                                  :code :update-undo-expired
+                                  :hint "the base the update replaced is past its deletion date"
+                                  :branch-id branch-id))
+               team   (teams/get-team conn :profile-id profile-id :file-id branch-file-id)
+               revn   (inc (:revn file))]
+
+           ;; the update's squash goes, and the log it replaced comes back
+           (db/exec-one! conn [sql:delete-live-branch-log branch-id])
+           (db/exec-one! conn [sql:restore-retired-branch-log ts branch-id])
+
+           (pin-base-snapshot cfg source-id old)
+           (release-base-snapshot! cfg branch (ct/in-future (ldel/get-deletion-delay team)))
+           (db/update! conn :file-branch
+                       {:base-snapshot-id old
+                        :base-source-revn (:undo-base-source-revn branch)
+                        :base-branch-revn (:undo-base-branch-revn branch)
+                        :undo-base-snapshot-id nil
+                        :undo-base-source-revn nil
+                        :undo-base-branch-revn nil
+                        :undo-snapshot-id nil
+                        :undo-branch-revn nil
+                        :updated-at ts}
+                       {:id branch-id}
+                       {::db/return-keys false})
+
+           (db/update! conn :file
+                       {:revn revn
+                        :vern (rand-int Integer/MAX_VALUE)
+                        :modified-at ts}
+                       {:id branch-file-id}
+                       {::db/return-keys false})
+           (db/update! conn :project
+                       {:modified-at ts}
+                       {:id (:project-id file)}
+                       {::db/return-keys false})
+
+           (when (contains? cf/flags :redis-cache)
+             (fupd/invalidate-caches! cfg file))
+
+           (vswap! messages conj
+                   {:topic branch-file-id
+                    :message {:type :file-merged
+                              :file-id branch-file-id
+                              :session-id session-id
+                              :revn revn}})
+
+           (audited {:status :undone :revn revn} tpoint :undo-update)))))))
 
 ;; --- COMMAND: apply-file-branch
 
@@ -2473,7 +2674,17 @@
           bf.revn AS branch_revn,
           sf.revn AS source_revn,
           sf.name AS source_name,
-          sf.is_shared AS source_is_shared
+          sf.is_shared AS source_is_shared,
+          (fb.undo_snapshot_id IS NOT NULL
+           AND fb.status = 'open'
+           AND fb.undo_snapshot_id = fb.base_snapshot_id
+           AND fb.undo_branch_revn = bf.revn
+           AND EXISTS (SELECT 1
+                         FROM file_change AS c
+                        WHERE c.file_id = fb.source_file_id
+                          AND c.id = fb.undo_base_snapshot_id
+                          AND (c.deleted_at IS NULL OR c.deleted_at >= now())))
+            AS update_undoable
      FROM file_branch AS fb
      JOIN file AS bf ON (bf.id = fb.branch_file_id)
      JOIN file AS sf ON (sf.id = fb.source_file_id)

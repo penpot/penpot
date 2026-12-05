@@ -1970,7 +1970,7 @@
           cfg            {::db/conn th/*pool*}
           depth          #(bfc/get-branch-oplog-depth cfg %)
           decoded-depth  #(count (mapcat identity (bfc/get-branch-changes cfg %)))
-          rows           #(th/db-query :file-branch-change {:file-id branch-file-id})
+          rows           #(remove :deleted-at (th/db-query :file-branch-change {:file-id branch-file-id}))
           reads          (atom 0)
           derives        (atom 0)
           compare!       (fn []
