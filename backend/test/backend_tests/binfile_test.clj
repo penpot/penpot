@@ -326,6 +326,174 @@
                [id (:data (bfc/get-file th/*system* id {:realize? true}))]))
         (db/query th/*system* :file {:project-id project-id})))
 
+(defn- prepare-group-bundle
+  [profile mode]
+  (let [file         (prepare-simple-file profile)
+        page-id      (uuid/custom 1 1)
+        shape-id     (uuid/custom 2 1)
+        child-id     (uuid/custom 2 2)
+        component-id (uuid/custom 5 3)
+        output       (tmp/tempfile :suffix ".zip")]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-component :id component-id :name "component"
+                             :path "" :main-instance-id shape-id :main-instance-page page-id}])
+    (let [src             (export-file file)
+          shape-entry     (str "files/" (:id file) "/pages/" page-id "/" shape-id ".json")
+          component-entry (str "files/" (:id file) "/components/" component-id ".json")]
+      (with-open [zin (ZipFile. (fs/file src))
+                  zout (ZipOutputStream. (io/output-stream output))]
+        (let [original (-> (.getInputStream zin (.getEntry zin shape-entry))
+                           (slurp :encoding "UTF-8")
+                           (json/read-str))
+              child    (assoc original "id" (str child-id) "parentId" (str shape-id)
+                              "type" "group" "shapes" [] "points" nil "name" "child")
+              altered  (cond-> (assoc original "type" "group" "shapes" [] "points" nil)
+                         (= mode :nested)
+                         (assoc "shapes" [(str child-id)])
+                         (= mode :bad-inverse)
+                         (assoc "transformInverse" {"a" 0 "b" 0 "c" 0 "d" 0 "e" 0 "f" 0})
+                         (= mode :displaced-center)
+                         (assoc "transform" {"a" 1 "b" 0 "c" 0 "d" 1 "e" 1000 "f" -250}
+                                "transformInverse" {"a" 1 "b" 0 "c" 0 "d" 1 "e" -1000 "f" 250})
+                         (= mode :bad-shape)
+                         (assoc "x" 100)
+                         (= mode :masked)
+                         (-> (assoc "maskedGroup" true)
+                             (dissoc "selrect")))]
+          (doseq [entry (enumeration-seq (.entries zin))]
+            (let [name (.getName ^ZipEntry entry)]
+              (.putNextEntry zout (ZipEntry. name))
+              (cond
+                (= name shape-entry)
+                (.write zout (.getBytes (json/write-str altered) "UTF-8"))
+
+                (= name component-entry)
+                (let [component (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                                    (json/read-str)
+                                    (assoc "objects" (cond-> {(str shape-id) altered}
+                                                       (= mode :nested)
+                                                       (assoc (str child-id) child))))]
+                  (.write zout (.getBytes (json/write-str component) "UTF-8")))
+
+                :else
+                (with-open [input (.getInputStream zin entry)]
+                  (io/copy input zout)))
+              (.closeEntry zout)))
+          (when (= mode :nested)
+            (.putNextEntry zout (ZipEntry. (str "files/" (:id file) "/pages/" page-id "/" child-id ".json")))
+            (.write zout (.getBytes (json/write-str child) "UTF-8"))
+            (.closeEntry zout)))))
+    {:path output :page-id page-id :shape-id shape-id :child-id child-id :component-id component-id}))
+
+(t/deftest import-v3-repairs-group-points-on-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]} (prepare-group-bundle profile :empty)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-shape (get-in data [:pages-index page-id :objects shape-id])
+        component-shape (get-in data [:components component-id :objects shape-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (= 4 (count (:points page-shape))))
+    (t/is (= (:points page-shape) (:points (cts/setup-rect (dissoc page-shape :points)))))
+    (t/is (= (:points page-shape) (:points component-shape)))
+    (t/is (= (:name page-shape) (:name component-shape)))
+    (t/is (= [] (:shapes page-shape)))))
+
+(t/deftest import-v3-rejects-empty-masked-group-without-geometry
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :masked)
+        project-id (:default-project-id profile)
+        before (get-project-file-data project-id)
+        error (try
+                (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-repairs-nested-groups-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id child-id component-id]} (prepare-group-bundle profile :nested)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-objects (get-in data [:pages-index page-id :objects])
+        component-objects (get-in data [:components component-id :objects])
+        parent (get page-objects shape-id)
+        child (get page-objects child-id)]
+    (t/is (= [child-id] (:shapes parent)))
+    (t/is (= shape-id (:parent-id child)))
+    (t/is (= [] (:shapes child)))
+    (t/is (= 4 (count (:points parent))))
+    (t/is (= 4 (count (:points child))))
+    (t/is (= (:points parent) (get-in component-objects [shape-id :points])))
+    (t/is (= (:points child) (get-in component-objects [child-id :points])))
+    (t/is (= [child-id] (get-in component-objects [shape-id :shapes])))
+    (t/is (= shape-id (get-in component-objects [child-id :parent-id])))))
+
+(defn- assert-invalid-group-rolls-back
+  [profile path]
+  (let [project-id (:default-project-id profile)
+        before (get-project-file-data project-id)
+        error (try
+                (binding [cf/flags (disj cf/flags :file-schema-validation :soft-file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= :points (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-rejects-group-with-inconsistent-inverse
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :bad-inverse)]
+    (assert-invalid-group-rolls-back profile path)))
+
+(t/deftest import-v3-rejects-group-with-inconsistent-shape-geometry
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :bad-shape)]
+    (assert-invalid-group-rolls-back profile path)))
+
+(t/deftest import-v3-rejects-group-with-displaced-center
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :displaced-center)]
+    (assert-invalid-group-rolls-back profile path)))
+
+(t/deftest import-library-120-empty-group-package
+  (let [profile (th/create-profile* 1)
+        path (th/tempfile "backend_tests/test_files/library-1.2.0-empty-group.zip")
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-id (uuid/uuid "15a5f59e-af93-809e-8009-0cb443337f34")
+        shape-id (uuid/uuid "15a5f59e-af93-809e-8009-0cb443449cf8")
+        group (get-in data [:pages-index page-id :objects shape-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (= "empty" (:name group)))
+    (t/is (= [] (:shapes group)))
+    (t/is (= [[0.0 0.0] [0.01 0.0] [0.01 0.01] [0.0 0.01]]
+             (mapv (juxt :x :y) (:points group))))))
+
+(t/deftest import-library-120-empty-masked-group-rolls-back
+  (let [profile (th/create-profile* 1)
+        path (th/tempfile "backend_tests/test_files/library-1.2.0-empty-masked-group.zip")]
+    (assert-invalid-group-rolls-back profile path)))
+
 (defn- import-invalid-stroke
   [profile stroke]
   (let [{:keys [path]} (prepare-stroke-map-bundle profile stroke)
