@@ -16,11 +16,14 @@
    [app.common.test-helpers.variants :as thv]
    [app.common.transit :as transit]
    [app.common.types.component :as ctk]
+   [app.common.types.fills :as types.fills]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
+   [app.main.data.notifications :as ntf]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.clipboard :as dwcp]
    [app.main.data.workspace.groups :as dwgr]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
@@ -28,7 +31,9 @@
    [app.main.streams :as ms]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [cognitect.transit :as tjson]
    [cuerdas.core :as str]
+   [frontend-tests.helpers.async :as tha]
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
    [potok.v2.core :as ptk]))
@@ -1243,6 +1248,154 @@
            (t/is (= (:parent-id copy') (:parent-id svg')))
            (t/is (not-any? #(= % (:id svg')) inside))
            (cthf/validate-file! file')))))))
+
+(def ^:private single-stop-gradient
+  {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1 :width 1
+   :stops [{:offset 0 :color "#ff0000"}]})
+
+(t/deftest ^:async shapes-paste-rejects-an-invalid-legacy-text-gradient
+  (let [file     (-> (cthf/sample-file :file1)
+                     (ctho/add-text :src "Pasted text"))
+        store    (ths/setup-store file)
+        shape    (cths/get-shape file :src)
+        id       (:id shape)
+        page     (cthf/current-page file)
+        payload  (-> (thp/simulate-copy-shape #{id} (:objects page)
+                                              {(:id file) file} page file (:features @store) 67)
+                     (assoc :file-id (uuid/next))
+                     (assoc-in [:objects id :content :children 0 :children 0 :children 0 :fill-color-gradient]
+                               (assoc single-stop-gradient :stops [])))
+        event    (#'dwcp/paste-transit-shapes payload)
+        events   (atom [])]
+    (await (tha/observe (ptk/watch event @store nil)
+                        :on-next #(swap! events conj (ptk/type %))))
+    (t/is (= [::ntf/show] @events))))
+
+(t/deftest shapes-paste-ignores-invalid-gradients-in-discarded-position-data
+  (t/async
+    done
+    (let [file    (-> (cthf/sample-file :file1)
+                      (ctho/add-frame :board)
+                      (ctho/add-text :src "Pasted text"))
+          store   (ths/setup-store file)
+          page    (cthf/current-page file)
+          id      (cthi/id :src)
+          payload (-> (thp/simulate-copy-shape #{id} (:objects page)
+                                               {(:id file) file} page file #{} 67)
+                      (assoc-in [:objects id :position-data]
+                                [{:x 0 :y 0 :width 10 :height 10
+                                  :fills [{:fill-color-gradient (assoc single-stop-gradient :stops [])}]}]))]
+      (ths/run-store
+       store done
+       [(dws/select-shape (cthi/id :board))
+        (dw/paste-shapes payload)]
+       (fn [new-state]
+         (let [file' (ths/get-file-from-state new-state)
+               board (cths/get-shape file' :board)
+               pasted (get-in (cthf/current-page file') [:objects (first (:shapes board))])]
+           (t/is (= :text (:type pasted)))
+           (t/is (nil? (:position-data pasted)))))))))
+
+(defn- read-clipboard-paste
+  [store payload]
+  (install-read-clipboard! (transit/encode-str payload {:type :json-verbose}))
+  (tha/->promise (ptk/watch (dw/paste-from-clipboard) @store nil)))
+
+(t/deftest ^:async clipboard-paste-rejects-tagged-invalid-text-fills-instead-of-pasting-json
+  (let [file     (-> (cthf/sample-file :file1)
+                     (ctho/add-text :src "Pasted text"))
+        store    (ths/setup-store file)
+        page     (cthf/current-page file)
+        id       (cthi/id :src)
+        invalid  (tjson/tagged-value "penpot/fills"
+                                     [{:fill-color-gradient (assoc single-stop-gradient :stops [])}])
+        payload  (-> (thp/simulate-copy-shape #{id} (:objects page)
+                                              {(:id file) file} page file (:features @store) 67)
+                     (assoc-in [:objects id :content :children 0 :children 0 :children 0 :fills] invalid))
+        paste    (await (read-clipboard-paste store payload))
+        events   (atom [])]
+    (await (tha/observe (ptk/watch paste @store nil)
+                        :on-next #(swap! events conj (ptk/type %))))
+    (t/is (= [::ntf/show] @events))))
+
+(t/deftest ^:async clipboard-paste-discards-invalid-tagged-position-data-and-keeps-valid-fills
+  (let [file          (-> (cthf/sample-file :file1)
+                          (ctho/add-frame :board)
+                          (ctho/add-text :src "Pasted text"))
+        store         (ths/setup-store file)
+        page          (cthf/current-page file)
+        id            (cthi/id :src)
+        fills         (types.fills/from-plain [{:fill-color-gradient single-stop-gradient}])
+        invalid       (tjson/tagged-value "penpot/fills"
+                                          [{:fill-color-gradient (assoc single-stop-gradient :stops [])}])
+        payload       (-> (thp/simulate-copy-shape #{id} (:objects page)
+                                                   {(:id file) file} page file (:features @store) 67)
+                          (assoc-in [:objects id :content :children 0 :children 0 :children 0 :fills] fills)
+                          (assoc-in [:objects id :position-data]
+                                    [{:x 0 :y 0 :width 10 :height 10 :fills invalid}]))
+        paste         (await (read-clipboard-paste store payload))
+        get-pasted    (fn []
+                        (let [file  (ths/get-file-from-state @store)
+                              board (cths/get-shape file :board)]
+                          (get-in (cthf/current-page file) [:objects (first (:shapes board))])))]
+    (ptk/emit! store (dws/select-shape (cthi/id :board)) paste)
+    (await (tha/wait-for #(some? (get-pasted)) "the pasted text to appear in the board"))
+    (let [pasted (get-pasted)
+          span   (get-in pasted [:content :children 0 :children 0 :children 0])]
+      (t/is (= "Pasted text" (:text span)))
+      (t/is (nil? (:position-data pasted)))
+      (t/is (= (vec fills) (:fills span))))))
+
+(defn- props-paste-data
+  [props]
+  {:type :copied-props
+   :features #{"components/v2"}
+   :version 67
+   :props props
+   :images []})
+
+(defn- ^:async observe-props-paste
+  [props]
+  (let [file   (-> (cthf/sample-file :file1)
+                   (ctho/add-rect :rect1))
+        store  (ths/setup-store file)
+        rect   (cths/get-shape file :rect1)
+        state  (assoc-in @store [:workspace-local :selected] #{(:id rect)})
+        event  (#'dwcp/paste-transit-props (props-paste-data props))
+        events (atom [])]
+    (await (tha/observe (ptk/watch event state nil) :on-next #(swap! events conj %)))
+    @events))
+
+(t/deftest ^:async props-paste-rejects-a-fill-gradient-without-stops
+  (let [gradient (assoc single-stop-gradient :stops [])
+        events   (await (observe-props-paste {:fills [{:fill-color-gradient gradient}]
+                                              :opacity 0.5}))]
+    (t/is (= [] events))))
+
+(t/deftest ^:async props-paste-rejects-a-stroke-gradient-without-stops
+  (let [gradient (assoc single-stop-gradient :stops [])
+        stroke   {:stroke-color-gradient gradient :stroke-style :solid
+                  :stroke-width 1 :stroke-alignment :inner}
+        events   (await (observe-props-paste {:strokes [stroke]}))]
+    (t/is (= [] events))))
+
+(t/deftest props-paste-allows-binary-fills-with-one-gradient-stop
+  (let [fills (types.fills/from-plain [{:fill-color-gradient single-stop-gradient}])]
+    (t/is (dwcp/paste-data-valid? (props-paste-data {:fills fills})))))
+
+(t/deftest props-paste-rejects-a-list-of-fills
+  (t/is (not (dwcp/paste-data-valid?
+              (props-paste-data {:fills (list {:fill-color-gradient single-stop-gradient})})))))
+
+(t/deftest props-paste-rejects-a-list-of-strokes
+  (let [stroke {:stroke-color-gradient single-stop-gradient :stroke-style :solid
+                :stroke-width 1 :stroke-alignment :inner}]
+    (t/is (not (dwcp/paste-data-valid? (props-paste-data {:strokes (list stroke)}))))))
+
+(t/deftest props-paste-allows-omitting-or-clearing-paint
+  (t/is (dwcp/paste-data-valid? (props-paste-data {:opacity 0.5})))
+  (t/is (dwcp/paste-data-valid? (props-paste-data {:fills nil :strokes nil})))
+  (t/is (dwcp/paste-data-valid? (props-paste-data {:fills [] :strokes []}))))
 
 (t/deftest props-paste-with-unloaded-page-is-noop
   "Pasting props while the page is not loaded is ignored instead of crashing"
