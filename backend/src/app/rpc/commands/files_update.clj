@@ -386,28 +386,26 @@
     (when (< (::incoming-revn cfg) (::stored-revn cfg))
       (record-metric cfg {:id :update-file-lagged :inc 1}))
 
-    ;; When newly computed features does not match exactly with the
-    ;; features defined on team row, we update it
-    (when-let [features (-> features
-                            (set/difference (:features team))
-                            (set/difference cfeat/no-team-inheritable-features)
-                            (not-empty))]
-      (let [features (-> features
-                         (set/union (:features team))
-                         (set/difference cfeat/no-team-inheritable-features)
-                         (into-array))]
-        (db/update! conn :team
-                    {:features features}
-                    {:id (:id team)}
-                    {::db/return-keys false})))
-
-
-    (mtx/run! metrics {:id :update-file-changes :inc (count redo-changes)})
-
     (binding [l/*context* (some-> (meta params)
                                   (get :app.http/request)
                                   (errors/request->context))]
       (try
+        ;; Persist newly inherited features as part of the admitted save.
+        (when-let [features (-> features
+                                (set/difference (:features team))
+                                (set/difference cfeat/no-team-inheritable-features)
+                                (not-empty))]
+          (let [features (-> features
+                             (set/union (:features team))
+                             (set/difference cfeat/no-team-inheritable-features)
+                             (into-array))]
+            (db/update! conn :team
+                        {:features features}
+                        {:id (:id team)}
+                        {::db/return-keys false})))
+
+        (mtx/run! metrics {:id :update-file-changes :inc (count redo-changes)})
+
         (-> (update-file* cfg params response-version)
             (rph/with-defer #(let [elapsed (tpoint)
                                    timings @(::validation-timings cfg)]

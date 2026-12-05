@@ -26,7 +26,7 @@
    [app.main :as main]
    [app.media]
    [app.media :as-alias mtx]
-   [app.metrics :as-alias metrics]
+   [app.metrics :as metrics]
    [app.migrations]
    [app.msgbus :as-alias mbus]
    [app.rpc :as-alias rpc]
@@ -56,6 +56,9 @@
    [yetti.request :as yreq]
    [yetti.response :as yres])
   (:import
+   io.prometheus.client.Collector$MetricFamilySamples
+   io.prometheus.client.Collector$MetricFamilySamples$Sample
+   io.prometheus.client.CollectorRegistry
    java.io.PipedInputStream
    java.io.PipedOutputStream
    java.util.UUID
@@ -63,6 +66,18 @@
 
 (def ^:dynamic *system* nil)
 (def ^:dynamic *pool* nil)
+
+(defn get-counter-total
+  "Sum every series with this exact Prometheus sample name."
+  [sample-name]
+  (let [^CollectorRegistry registry (metrics/get-registry (::metrics/metrics *system*))]
+    (->> (.metricFamilySamples registry)
+         (enumeration-seq)
+         (mapcat (fn [^Collector$MetricFamilySamples family] (.-samples family)))
+         (keep (fn [^Collector$MetricFamilySamples$Sample sample]
+                 (when (= sample-name (.-name sample))
+                   (.-value sample))))
+         (reduce + 0.0))))
 
 (defmacro with-audit-config
   "Rebind the flags and the values derived from them at boot. An optional
