@@ -1614,6 +1614,7 @@
     WHERE p.team_id = ?
       AND f.is_shared = true
       AND f.deleted_at IS NULL
+      AND f.is_branch IS FALSE
       AND p.deleted_at IS NULL")
 
 (defn get-shared-files-for-team

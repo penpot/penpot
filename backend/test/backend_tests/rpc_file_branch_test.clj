@@ -1361,6 +1361,71 @@
       (t/is (nil? (th/db-get :file-change {:id base-id} {::db/remove-deleted false})))
       (t/is (some? (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))))
 
+(defn- shared-source-with-branch
+  "A shared source file and a branch of it, the branch forced shared as a
+  file published before `set-file-shared` refused branches would be."
+  []
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        create  (:result (th/command! {::th/type :create-file-branch
+                                       ::rpc/profile-id (:id profile)
+                                       :file-id (:id file)
+                                       :name "published-by-mistake"}))]
+    (th/db-update! :file {:is-shared true} {:id (:branch-file-id create)})
+    {:profile profile
+     :file-id (:id file)
+     :branch-file-id (:branch-file-id create)}))
+
+(t/deftest a-branch-file-cant-be-shared
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          file    (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+          create  (:result (th/command! {::th/type :create-file-branch
+                                         ::rpc/profile-id (:id profile)
+                                         :file-id (:id file)
+                                         :name "not-a-library"}))
+          out     (th/command! {::th/type :set-file-shared
+                                ::rpc/profile-id (:id profile)
+                                :id (:branch-file-id create)
+                                :is-shared true})
+          data    (ex-data (:error out))]
+      (t/is (= :validation (:type data)))
+      (t/is (= :branch-file-cant-be-shared (:code data)))
+      (t/is (false? (:is-shared (th/db-get :file {:id (:branch-file-id create)})))))))
+
+(t/deftest a-shared-branch-file-can-be-unshared
+  ;; a branch published before the refusal must still be withdrawn
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile branch-file-id]} (shared-source-with-branch)
+          out (th/command! {::th/type :set-file-shared
+                            ::rpc/profile-id (:id profile)
+                            :id branch-file-id
+                            :is-shared false})]
+      (t/is (nil? (:error out)))
+      (t/is (false? (:is-shared (th/db-get :file {:id branch-file-id})))))))
+
+(t/deftest team-shared-files-leave-out-branch-files
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file-id]} (shared-source-with-branch)
+          out (th/command! {::th/type :get-team-shared-files
+                            ::rpc/profile-id (:id profile)
+                            :team-id (:default-team-id profile)})]
+      (t/is (nil? (:error out)))
+      (t/is (= #{file-id} (into #{} (map :id) (:result out)))))))
+
+(t/deftest import-library-matching-leaves-out-branch-files
+  ;; an import resolves its external libraries among the team's shared
+  ;; files by name, so a shared branch could capture a library link
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile file-id]} (shared-source-with-branch)]
+      (t/is (= #{file-id}
+               (into #{} (map :id)
+                     (bfc/get-shared-files-for-team th/*system*
+                                                    (:default-team-id profile))))))))
+
 (t/deftest merge-copies-branch-media-into-source
   (with-redefs [cf/flags (conj cf/flags :branching)]
     (let [profile (th/create-profile* 1 {:is-active true})
