@@ -963,6 +963,55 @@
     (t/is (= :c1 (:id del)))
     (t/is (empty? (filter #(= :mod-component (:type %)) changes)))))
 
+(t/deftest compute-changes-carries-a-deleted-component-the-target-lacks
+  ;; the branch holds a component deleted, with the shapes a restore
+  ;; needs, and the target does not hold it at all (an update's squash
+  ;; after the source purged a component a branch copy refers to): the
+  ;; changes rebuild the row deleted and with its shapes, not as a live
+  ;; component whose main instance is on no page
+  (let [page-id (uuid/random)
+        cid     (uuid/random)
+        mi-id   (uuid/random)
+        main    (cts/setup-shape {:id mi-id :name "Button" :type :frame
+                                  :x 0 :y 0 :width 100 :height 100
+                                  :parent-id uuid/zero :frame-id uuid/zero
+                                  :component-root true :main-instance true
+                                  :component-id cid})
+        cmp     {:id cid :name "Button" :path ""
+                 :main-instance-id mi-id :main-instance-page page-id
+                 :deleted true :objects {mi-id main}}
+        base    (pages-data {page-id {:id page-id :name "Page 1" :objects {}}} [page-id])
+        branch  (assoc base :components {cid cmp})
+        {:keys [changes unsupported]} (bm/compute-changes base base branch)
+        out     (cfc/process-changes base changes)]
+    (t/is (empty? unsupported))
+    (t/is (= cmp (dissoc (get-in out [:components cid]) :modified-at)))))
+
+(t/deftest compute-changes-restores-a-component-the-target-holds-deleted
+  ;; the target holds a component deleted and the branch restored it,
+  ;; main instance back on its page: the changes undelete the row and
+  ;; drop the shapes it kept for the restore
+  (let [page-id  (uuid/random)
+        cid      (uuid/random)
+        mi-id    (uuid/random)
+        main     (cts/setup-shape {:id mi-id :name "Button" :type :frame
+                                   :x 0 :y 0 :width 100 :height 100
+                                   :parent-id uuid/zero :frame-id uuid/zero
+                                   :component-root true :main-instance true
+                                   :component-id cid})
+        live     {:id cid :name "Button" :path ""
+                  :main-instance-id mi-id :main-instance-page page-id}
+        target   (pages-data {page-id (ctp/make-empty-page {:id page-id :name "Page 1"})} [page-id]
+                             :components {cid (assoc live :deleted true :objects {mi-id main})})
+        restored (-> target
+                     (assoc-in [:components cid] live)
+                     (update-in [:pages-index page-id] #(ctst/add-shape mi-id main % uuid/zero uuid/zero nil false)))
+        {:keys [changes unsupported]} (bm/compute-changes target target restored)
+        out      (cfc/process-changes target changes)]
+    (t/is (empty? unsupported))
+    (t/is (= live (dissoc (get-in out [:components cid]) :modified-at)))
+    (t/is (some? (get-in out [:pages-index page-id :objects mi-id])))))
+
 (t/deftest compute-changes-component-variant-add
   (let [cmp    {:id :c1 :name "Button" :path "" :main-instance-id :mi :main-instance-page :p1
                 :variant-id :v1 :variant-properties [{:name "size" :value "lg"}]}

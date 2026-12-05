@@ -448,6 +448,62 @@
         (t/is (empty? (:touched (shape file page-id new-copy))))
         (t/is (empty? (validation-codes file)))))))
 
+;; --- f: the source deletes the component, the branch adds a copy
+
+(t/deftest update-keeps-the-deleted-component-a-branch-copy-refers-to
+  ;; the source deletes the component and purges it while the branch adds
+  ;; a copy of it: the updated branch keeps the component deleted, with
+  ;; the shapes a restore needs, as the workspace keeps a deleted
+  ;; component one of its copies still refers to
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile source-id branch-file-id page-id comp-id mi-id copy-id] :as ctx} (setup 1)
+          new-copy (uuid/random)]
+      (save profile branch-file-id [(copy-of page-id new-copy comp-id mi-id branch-file-id)])
+      (save profile source-id [{:type :del-obj :page-id page-id :id copy-id}
+                               {:type :del-obj :page-id page-id :id mi-id}
+                               {:type :del-component :id comp-id}
+                               {:type :purge-component :id comp-id}])
+
+      (let [out (update-branch ctx)]
+        (t/is (nil? (:error out)))
+        (t/is (= :updated (-> out :result :status))))
+
+      (let [branch    (get-file profile branch-file-id)
+            component (get-in branch [:data :components comp-id])]
+        (t/is (some? (shape branch page-id new-copy)))
+        (t/is (nil? (shape branch page-id mi-id)))
+        (t/is (true? (:deleted component)))
+        (t/is (contains? (:objects component) mi-id))
+        (t/is (empty? (validation-codes branch)))))))
+
+(t/deftest update-keeps-a-component-the-branch-renamed-and-the-source-deleted
+  ;; the source deletes the component while the branch renames it, and
+  ;; the designer keeps the branch's component: the updated branch holds
+  ;; it live under its new name, not deleted under a live main instance
+  (with-redefs [cf/flags (conj cf/flags :branching)]
+    (let [{:keys [profile source-id branch-file-id page-id comp-id mi-id] :as ctx} (setup 1)]
+      (save profile branch-file-id [{:type :mod-component :id comp-id :name "Primary"}
+                                    {:type :mod-obj :page-id page-id :id mi-id
+                                     :operations [{:type :set :attr :name :val "Primary"}]}])
+      (save profile source-id [{:type :del-component :id comp-id}
+                               {:type :del-obj :page-id page-id :id mi-id}])
+
+      (let [out (update-branch ctx)]
+        (t/is (= :conflicts (-> out :result :status)))
+        (t/is (= #{comp-id mi-id} (conflict-ids out))))
+
+      (let [out (update-branch ctx :resolutions {comp-id :branch mi-id :branch})]
+        (t/is (nil? (:error out)))
+        (t/is (= :updated (-> out :result :status))))
+
+      (let [branch    (get-file profile branch-file-id)
+            component (get-in branch [:data :components comp-id])]
+        (t/is (= "Primary" (:name (shape branch page-id mi-id))))
+        (t/is (= "Primary" (:name component)))
+        (t/is (not (:deleted component)))
+        (t/is (nil? (:objects component)))
+        (t/is (empty? (validation-codes branch)))))))
+
 ;; --- apply: the source syncs its copies, the branch keeps its overrides
 
 (defn- apply-branch

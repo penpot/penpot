@@ -2581,6 +2581,43 @@
   [changes]
   (into #{} (comp (map :kind) (remove mergeable-kinds)) changes))
 
+(defn- component-changes
+  "The changes that turn the target's component row `t` (nil when the
+  target lacks it) into the row `c`. `:add-component` and
+  `:mod-component` write metadata and stored shapes, never the
+  `:deleted` flag, so a deletion and a restore take their own change:
+
+  - a deleted `c` is marked by `:del-component`. Over a live `t` that
+    change stores the main instance's shapes from the page, which still
+    holds them because component changes run before shape changes. A row
+    the target lacks is added first, with the shapes `c` keeps for a
+    restore, and `:del-component` leaves shapes a row already holds
+    (`ctf/load-component-objects`);
+  - a live `c` over a deleted `t` is undeleted by `:restore-component`,
+    which drops the shapes the deleted row kept, before its metadata is
+    written."
+  [t c]
+  (let [id  (:id c)
+        row (dissoc c :deleted :objects)]
+    (cond
+      (and (:deleted c) (nil? t))
+      (cond-> [(assoc row :type :add-component)]
+        (some? (:objects c)) (conj {:type :mod-component :id id :objects (:objects c)})
+        :always              (conj {:type :del-component :id id}))
+
+      (:deleted c)
+      [{:type :del-component :id id}]
+
+      (nil? t)
+      [(assoc row :type :add-component)]
+
+      (:deleted t)
+      [{:type :restore-component :id id :page-id (:main-instance-page c)}
+       (assoc row :type :mod-component)]
+
+      :else
+      [(assoc row :type :mod-component)])))
+
 (defn- flat-changes
   "Emit add/mod/del change maps for one flat id->value collection.
 
@@ -2682,12 +2719,21 @@
       (and (some? pd-side) (contains? diff :position-data))
       (assoc :position-data pd-side))))
 
+(defn- moved-only?
+  "True when the shapes `from` and `to` differ in the geometry attrs
+  `geom` by a move alone, with numeric coordinates on both."
+  [from to geom]
+  (and (every? #{:x :y} geom)
+       (number? (:x from)) (number? (:y from))
+       (number? (:x to)) (number? (:y to))))
+
 (defn- resolved-position-data
   "`:position-data` of a text whose attrs come from the sides `sides`
   (see `coupled-sides`): the layout of the side its content comes from.
   When the geometry comes from the other side and differs from it only
   by a move, the layout moves along, as the editor moves it; any other
-  geometry change needs a text layout, which the merge cannot run."
+  geometry change needs a text layout, which the merge cannot run (see
+  `stale-text?`)."
   [t-full o-full sides]
   (let [content-side (get sides :position-data)
         geom         (filter shape-geometry-group (keys sides))
@@ -2697,11 +2743,32 @@
         pd           (:position-data from)]
     (if (and (some? geom-side)
              (not= content-side geom-side)
-             (every? #{:x :y} geom)
-             (number? (:x from)) (number? (:y from))
-             (number? (:x to)) (number? (:y to)))
+             (moved-only? from to geom))
       (gsh/move-position-data pd (gpt/point (- (:x to) (:x from)) (- (:y to) (:y from))))
       pd)))
+
+(defn- stale-text?
+  "True when the text resolved from the STRIPPED source and branch
+  shapes `t` and `o` under the per-attr resolution `res` takes its
+  content from one side and a geometry that differs by more than a move
+  from the other (see `coupled-sides`). Its words were measured for the
+  content side's box: a resize, rotation, or flip from the other side
+  leaves `:position-data` stale, and so does an auto-sized text's
+  `:width` or `:height`, which the geometry group resolves with the
+  position. The JVM has no text layout, so the editor has to measure
+  the text again."
+  [t o t-full o-full res]
+  (and (cfh/text-shape? t-full)
+       (let [sides        (coupled-sides t o res)
+             content-side (get sides :content)
+             geom         (filter shape-geometry-group (keys sides))
+             geom-side    (some sides geom)]
+         (and (some? content-side)
+              (some? geom-side)
+              (not= content-side geom-side)
+              (not (moved-only? (if (= :branch content-side) o-full t-full)
+                                (if (= :branch geom-side) o-full t-full)
+                                geom))))))
 
 (defn- shape-resolved-ops
   "`:set` ops for a per-attr conflict resolution: the classification attrs
@@ -3000,13 +3067,15 @@
   container and a move on a new parent, and a shape moved out of a
   container the merge deletes must leave it before the delete.
   Returns `{:changes [...] :unsupported #{entries..} :stale-layouts
-  [ids..]}`: the `:refuse` alternatives report `:shape-orphan` entries
-  naming the container instead of a placement the merge cannot honour.
-  The groups and booleans whose subtree both sides changed (see
-  `stale-containers`) get their bounds derived again by a closing
-  `:reg-objects`. The layouts in the same case are named in
+  [ids..] :stale-texts [ids..]}`: the `:refuse` alternatives report
+  `:shape-orphan` entries naming the container instead of a placement
+  the merge cannot honour. The groups and booleans whose subtree both
+  sides changed (see `stale-containers`) get their bounds derived again
+  by a closing `:reg-objects`. The layouts in the same case are named in
   `:stale-layouts`, because the JVM cannot lay out a flex frame: the
-  editor has to reflow them.
+  editor has to reflow them. The texts a per-attr resolution splits
+  from their geometry are named in `:stale-texts` (see `stale-text?`),
+  because the JVM cannot measure text either.
 
   `excluded` is the merge's exclusion set (see `change-key`). The ids it
   names get no change at all, and an excluded creation carries its whole
@@ -3320,11 +3389,28 @@
 
         changes (into (vec (concat reorder-changes expand-changes evacuate-changes mod-del))
                       (concat add-changes move-changes))
-        {:keys [groups layouts]} (stale-containers bo to oo sbo sto soo own-drop changes)]
+        {:keys [groups layouts]} (stale-containers bo to oo sbo sto soo own-drop changes)
+
+        ;; the texts a per-attr resolution writes with the content of
+        ;; one side and the geometry of the other: the cases `mod-del`
+        ;; resolves per attr (`shape-resolved-ops`)
+        stale-texts
+        (->> (set/intersection (set (keys sto)) (set (keys soo)))
+             (filter (fn [id]
+                       (let [res (get shape-res id)
+                             b   (get sbo id)
+                             t   (get sto id)
+                             o   (get soo id)]
+                         (and (map? res) (keep? id)
+                              (not= t b) (not= o b) (not= o t)
+                              (stale-text? t o (get to id) (get oo id) res)))))
+             (sort)
+             (vec))]
     {:changes       (cond-> changes
                       (seq groups) (conj {:type :reg-objects :page-id page-id :shapes groups}))
      :unsupported   (into #{} refused)
-     :stale-layouts layouts}))
+     :stale-layouts layouts
+     :stale-texts   stale-texts}))
 
 (defn- page-resolutions
   "Function from a page id to the resolutions the page-local flat passes
@@ -3360,14 +3446,20 @@
   no conflict remains unresolved before applying).
 
   Returns `{:changes [..] :unsupported #{kinds..} :stale-layouts {page-id
-  [ids..]}}`. When `:unsupported` is non-empty the caller must refuse
-  the merge: `:page-attrs` (the residual page attrs no pass handles) is
-  untranslatable, the shape pass reports its `:refuse` policy refusals
-  there too, and so does `compute-merge` for a cycle the merge would
-  close. `:stale-layouts` names, per page, the flex and grid layouts
-  whose children both sides changed: the merge cannot lay them out, so
-  their child positions describe one side until an editor reflows them
-  (see `page-shape-changes`).
+  [ids..]} :stale-texts {page-id [ids..]}}`. When `:unsupported` is
+  non-empty the caller must refuse the merge: `:page-attrs` (the
+  residual page attrs no pass handles) is untranslatable, the shape pass
+  reports its `:refuse` policy refusals there too, and so does
+  `compute-merge` for a cycle the merge would close. `:stale-layouts`
+  names, per page, the flex and grid layouts whose children both sides
+  changed: the merge cannot lay them out, so their child positions
+  describe one side until an editor reflows them (see
+  `page-shape-changes`). `:stale-texts` names, per page, the texts a
+  per-attr resolution gives the content of one side and a geometry of
+  the other that differs by more than a move: the merge cannot measure
+  text, so their `:position-data`, and an auto-sized text's size,
+  describe the content side's box until an editor measures them again
+  (see `stale-text?`).
 
   The 5-arity accepts the `compute-merge` summary the caller usually
   already computed (for the conflict gate), so the full three-way diff is
@@ -3612,18 +3704,17 @@
                           common-pages)
          shapes     (into [] (mapcat :changes) shapes-res)
 
-         ;; components: row metadata (shapes handled by the shape/page passes).
-         ;; A branch soft-delete keeps the row with `:deleted true`; surface it
-         ;; as a proper del-component so the deletion propagates.
-         components (flat :component {}
-                          (strip-modified-at (:components base))
-                          (strip-modified-at (:components source))
-                          (strip-modified-at (:components branch))
-                          (fn [_ c] (assoc c :type :add-component))
-                          (fn [id c] (if (:deleted c)
-                                       {:type :del-component :id id}
-                                       (assoc c :type :mod-component)))
-                          (fn [id] {:type :del-component :id id}))
+         ;; components: row metadata (shapes handled by the shape/page
+         ;; passes), one or more changes per row (`component-changes`)
+         components (into []
+                          cat
+                          (flat :component {}
+                                (strip-modified-at (:components base))
+                                (strip-modified-at (:components source))
+                                (strip-modified-at (:components branch))
+                                (fn [_ c] (component-changes nil c))
+                                (fn [id c] (component-changes (get-in source [:components id]) c))
+                                (fn [id] [{:type :del-component :id id}])))
 
          bl (:tokens-lib base) ml (:tokens-lib source) ol (:tokens-lib branch)
          set-ids (set/union (lib-set-ids bl) (lib-set-ids ml) (lib-set-ids ol))
@@ -3752,6 +3843,10 @@
       :stale-layouts (into {}
                            (keep (fn [[pid {:keys [stale-layouts]}]]
                                    (when (seq stale-layouts) [pid stale-layouts])))
+                           (map vector common-pages shapes-res))
+      :stale-texts   (into {}
+                           (keep (fn [[pid {:keys [stale-texts]}]]
+                                   (when (seq stale-texts) [pid stale-texts])))
                            (map vector common-pages shapes-res))})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
