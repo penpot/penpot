@@ -416,18 +416,65 @@
   (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient fill-gradient :fill-image nil}]}]
     (t/is (= shape (clean-v3 shape)))))
 
-(t/deftest preserves-empty-gradient-without-solid
-  (let [shape {:fills [{:fill-color-gradient (assoc fill-gradient :stops [])}]}]
+(def ^:private empty-gradient-fill
+  {:fill-color-gradient (assoc fill-gradient :stops []) :fill-opacity 0.5})
+
+(t/deftest removes-the-only-empty-gradient-fill
+  (let [shape   {:type :rect :fills [empty-gradient-fill]}
+        cleaned (clean-v3 shape)]
+    (t/is (= (assoc shape :fills []) cleaned))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest removes-empty-gradient-fill-without-reordering-neighbors
+  (let [solid    {:fill-color "#123456"}
+        gradient {:fill-color-gradient (update fill-gradient :stops subvec 0 1)}]
+    (t/is (= {:fills [solid gradient]}
+             (clean-v3 {:fills [solid empty-gradient-fill gradient]})))))
+
+(t/deftest removes-empty-gradient-fill-without-hiding-invalid-neighbor
+  (t/is (= {:fills [nil]} (clean-v3 {:fills [nil empty-gradient-fill]}))))
+
+(defn- assert-fill-unchanged
+  [fill]
+  (let [shape {:fills [fill]}]
     (t/is (= shape (clean-v3 shape)))))
 
+(t/deftest preserves-gradients-without-an-explicitly-empty-stop-vector
+  (assert-fill-unchanged {:fill-color-gradient nil})
+  (assert-fill-unchanged {:fill-color-gradient {}})
+  (assert-fill-unchanged {:fill-color-gradient (dissoc fill-gradient :stops)})
+  (assert-fill-unchanged {:fill-color-gradient (assoc fill-gradient :stops nil)})
+  (assert-fill-unchanged {:fill-color-gradient (assoc fill-gradient :stops '())})
+  (assert-fill-unchanged {:fill-color-gradient (assoc-in fill-gradient [:stops 0 :color] "invalid")}))
+
+(t/deftest preserves-empty-gradient-fill-with-other-invalid-attributes
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-opacity 2))
+  (assert-fill-unchanged (assoc empty-gradient-fill :unknown true))
+  (assert-fill-unchanged (update empty-gradient-fill :fill-color-gradient dissoc :start-x))
+  (assert-fill-unchanged (assoc-in empty-gradient-fill [:fill-color-gradient :start-x] "invalid"))
+  (assert-fill-unchanged (assoc-in empty-gradient-fill [:fill-color-gradient :unknown] true)))
+
+(t/deftest preserves-empty-gradient-fill-with-another-paint-key
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-image nil))
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-color "invalid"))
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-color nil)))
+
+(t/deftest preserves-empty-gradient-fill-with-a-reference
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-color-ref-id (random-uuid)))
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-color-ref-id nil))
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-color-ref-file (random-uuid)))
+  (assert-fill-unchanged (assoc empty-gradient-fill :fill-color-ref-file nil)))
+
 (t/deftest preserves-nested-text-fills
-  (let [fills [{:fill-color "#123456" :fill-color-gradient fill-gradient}]
+  (let [fills [{:fill-color "#123456" :fill-color-gradient fill-gradient}
+               empty-gradient-fill]
         shape {:type :text
                :content {:fills fills}
                :position-data [(assoc text-fragment :fills fills)]}]
     (t/is (= shape (clean-v3 shape)))))
 
-(t/deftest file-gc-cleaner-does-not-repair-mixed-fills
-  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient fill-gradient}]}
+(t/deftest file-gc-cleaner-does-not-repair-mixed-or-empty-gradient-fills
+  (let [shape {:fills [{:fill-color "#123456" :fill-color-gradient fill-gradient}
+                       empty-gradient-fill]}
         file  {:data {:pages-index {:page {:objects {:shape shape}}}}}]
     (t/is (= file (cleaner/clean-file file)))))

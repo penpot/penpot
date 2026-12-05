@@ -246,12 +246,16 @@
       (v3/import-files!)
       (:file-ids)))
 
-(defn- read-manifest
-  [path]
+(defn- read-bundle-json-entry
+  [path name]
   (with-open [zip (ZipFile. (.toFile ^java.nio.file.Path path))]
-    (let [entry (.getEntry zip "manifest.json")]
+    (let [entry (.getEntry zip name)]
       (with-open [input (.getInputStream zip entry)]
         (json/read-str (slurp input :encoding "UTF-8"))))))
+
+(defn- read-manifest
+  [path]
+  (read-bundle-json-entry path "manifest.json"))
 
 (defn- tamper-manifest-relations
   [src dst relations]
@@ -299,13 +303,12 @@
                 (io/copy input zout)))
             (.closeEntry zout)))))))
 
-(defn- prepare-shape-attr-bundle
-  [profile attr value & {:keys [component-only preceding-file-id]}]
+(defn- prepare-shape-attrs-bundle
+  [profile attrs & {:keys [component-only preceding-file-id]}]
   (let [file         (prepare-simple-file profile)
         page-id      (uuid/custom 1 1)
         shape-id     (uuid/custom 2 1)
         component-id (uuid/custom 5 3)
-        attrs        {attr value}
         output       (tmp/tempfile :suffix ".zip")]
     (update-file! :file-id (:id file) :profile-id (:id profile)
                   :changes [{:type :add-component
@@ -317,7 +320,12 @@
     (replace-shape-attrs-in-bundle (export-file file :preceding-file-id preceding-file-id)
                                    output (:id file) page-id shape-id component-id
                                    (when-not component-only attrs) attrs)
-    {:path output :page-id page-id :shape-id shape-id :component-id component-id}))
+    {:path output :source-file-id (:id file)
+     :page-id page-id :shape-id shape-id :component-id component-id}))
+
+(defn- prepare-shape-attr-bundle
+  [profile attr value & {:as opts}]
+  (prepare-shape-attrs-bundle profile {attr value} opts))
 
 (defn- prepare-stroke-map-bundle
   [profile stroke]
@@ -338,6 +346,47 @@
 (def ^:private gradient-json
   {"type" "linear" "startX" 0 "startY" 0 "endX" 1 "endY" 1 "width" 1
    "stops" [{"color" "#123456" "offset" 0} {"color" "#abcdef" "offset" 1}]})
+
+(def ^:private empty-gradient-fill-json
+  {"fillColorGradient" (assoc gradient-json "stops" []) "fillOpacity" 1})
+
+(defn- assert-import-fills
+  [fills expected]
+  (let [profile        (th/create-profile* 1)
+        stroke         {"strokeColor" "#00aa00" "strokeWidth" 2
+                        "strokeStyle" "solid" "strokeAlignment" "center"}
+        bundle         (prepare-shape-attrs-bundle profile {"fills" fills "strokes" [stroke]})
+        {:keys [path source-file-id page-id shape-id component-id]} bundle
+        page-path      [:pages-index page-id :objects shape-id]
+        component-path [:components component-id :objects shape-id]
+        source         (:data (bfc/get-file th/*system* source-file-id {:realize? true :migrate? false}))
+        attrs          [:id :x :y :width :height :selrect :points :transform :transform-inverse]
+        geometry       (select-keys (get-in source page-path) attrs)
+        file-entry     (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+    (t/is (some #{"0013-clear-invalid-strokes-and-fills"} (get file-entry "migrations")))
+    (let [ids             (import-bundle profile path)
+          data            (:data (bfc/get-file th/*system* (first ids) {:realize? true :migrate? false}))
+          page-shape      (get-in data page-path)
+          component-shape (get-in data component-path)
+          strokes         [{:stroke-color "#00aa00" :stroke-width 2
+                            :stroke-style :solid :stroke-alignment :center}]]
+      (t/is (= 1 (count ids)))
+      (t/is (= shape-id (:id page-shape) (:id component-shape)))
+      (t/is (= geometry (select-keys page-shape attrs) (select-keys component-shape attrs)))
+      (t/is (= strokes (:strokes page-shape) (:strokes component-shape)))
+      (t/is (= expected (:fills page-shape) (:fills component-shape))))))
+
+(t/deftest import-v3-removes-the-only-empty-gradient-fill
+  (assert-import-fills [empty-gradient-fill-json] []))
+
+(t/deftest import-v3-removes-empty-gradient-fill-preserving-neighbors
+  (assert-import-fills [{"fillColor" "#0f6f6b"} empty-gradient-fill-json
+                        {"fillColorGradient" gradient-json}]
+                       [{:fill-color "#0f6f6b"}
+                        {:fill-color-gradient {:type :linear :start-x 0 :start-y 0
+                                               :end-x 1 :end-y 1 :width 1
+                                               :stops [{:color "#123456" :offset 0}
+                                                       {:color "#abcdef" :offset 1}]}}]))
 
 (t/deftest import-v3-repairs-mixed-fills-on-page-and-component
   (let [profile (th/create-profile* 1)
@@ -386,6 +435,12 @@
                                     {"fillColor" "#123456" "fillColorGradient" gradient}
                                     :color)))
 
+(t/deftest import-v3-rejects-referenced-empty-gradient-on-page-and-rolls-back
+  (assert-invalid-fill-rolls-back
+   (th/create-profile* 1)
+   (assoc empty-gradient-fill-json "fillColorRefId" (str (uuid/custom 8 1)))
+   :stops))
+
 (defn- assert-invalid-component-fill-rolls-back
   [fill invalid-key]
   (let [profile        (th/create-profile* 1)
@@ -417,6 +472,11 @@
 (t/deftest import-v3-rejects-nil-component-only-gradient-without-solid-and-rolls-back
   (assert-invalid-component-fill-rolls-back
    {"fillColorGradient" nil} :fill-color-gradient))
+
+(t/deftest import-v3-rejects-referenced-empty-gradient-in-component-and-rolls-back
+  (assert-invalid-component-fill-rolls-back
+   (assoc empty-gradient-fill-json "fillColorRefId" (str (uuid/custom 8 1)))
+   :stops))
 
 (defn- prepare-group-bundle
   [profile mode]
