@@ -2961,12 +2961,12 @@
 
 (defn- stale-containers
   "The groups, booleans, and layouts above the shapes the page's
-  `changes` write whose subtree both sides changed, or holds a shape the
-  exclusion kept at the target's value (`kept`). Each side's derived
-  values (group bounds, a boolean's path, a layout's child positions)
-  then describe that side's children and not the merged ones. A
-  container only one side changed under keeps that side's values, which
-  the merge carries along with the children.
+  `changes` write whose subtree both sides changed, or whose subtree, on
+  either side, holds a shape the exclusion left at the target's value
+  (`kept`). Each side's derived values (group bounds, a boolean's path,
+  a layout's child positions) then describe that side's children and
+  not the merged ones. A container only one side changed under keeps
+  that side's values, which the merge carries along with the children.
 
   Returns `{:groups [ids..] :layouts [ids..]}`, each sorted."
   [bo to oo sbo sto soo kept changes]
@@ -2981,7 +2981,8 @@
                        (or (cfh/group-shape? shape) (cfh/bool-shape? shape) (ctl/any-layout? shape))))
         stale?     (fn [id]
                      (and (or (subtree-touched? bo sbo to sto id)
-                              (some kept (subtree-ids to id)))
+                              (some kept (subtree-ids to id))
+                              (some kept (subtree-ids oo id)))
                           (subtree-touched? bo sbo oo soo id)))
         stale      (into [] (comp (filter container?) (filter stale?)) candidates)
         layout?    (fn [id] (ctl/any-layout? (shape-of id)))]

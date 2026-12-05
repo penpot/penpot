@@ -60,11 +60,14 @@
     (set-attrs data id (select-keys fresh (into [:selrect :points :proportion] (keys geom))))))
 
 (defn- merged
-  "The source with the branch merged into it under `resolutions`."
-  [base source branch resolutions]
-  (let [summary (bm/compute-merge base source branch :branch->source)
-        result  (bm/compute-changes base source branch resolutions summary)]
-    (assoc result :data (cfc/process-changes source (:changes result)))))
+  "The source with the branch merged into it under `resolutions`,
+  leaving out the changes `excluded` names."
+  ([base source branch resolutions]
+   (merged base source branch resolutions nil))
+  ([base source branch resolutions excluded]
+   (let [summary (bm/compute-merge base source branch :branch->source)
+         result  (bm/compute-changes base source branch resolutions summary excluded)]
+     (assoc result :data (cfc/process-changes source (:changes result))))))
 
 (defn- content
   [text]
@@ -207,4 +210,9 @@
     (t/testing "children both sides added"
       (t/is (= {page-id [flex-id]} (:stale-layouts (merged base source branch {})))))
     (t/testing "only the branch changed the layout's children"
-      (t/is (empty? (:stale-layouts (merged base base branch {})))))))
+      (t/is (empty? (:stale-layouts (merged base base branch {})))))
+    (t/testing "the branch adds two children and the merge leaves one out"
+      (let [branch (add-shape branch flex-id {:id source-child :type :rect :name "S"
+                                              :x 80 :y 0 :width 30 :height 30})
+            left   (bm/change-key {:kind :shape :page-id page-id :id branch-child})]
+        (t/is (= {page-id [flex-id]} (:stale-layouts (merged base base branch {} #{left}))))))))
