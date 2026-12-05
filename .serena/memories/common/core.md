@@ -27,6 +27,7 @@ Respect the intended abstraction direction in new/refactored code:
 Some legacy code violates this layering; do not copy those violations into new code when a focused refactor is practical.
 
 - File builder `add-shape`, `add-group`, and `add-board` validate initialized shapes with `types.shape/check-shape` before committing them. This checks the shape schema, not whole-file referential integrity or later mutations.
+- File builder `close-group` rejects groups with no resolved children before updating geometry or popping the parent stack, including when assertions are disabled. This does not validate open groups at export.
 
 ## Focused memory routing
 

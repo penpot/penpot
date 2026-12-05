@@ -3,6 +3,7 @@ import test from "node:test";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ZipReader, Uint8ArrayReader, TextWriter } from "@zip.js/zip.js";
 
 import * as penpot  from "#self";
 
@@ -18,6 +19,91 @@ const strokeImage = {
   id: "e6458e70-e57e-4d0c-b1ee-837c0f3b44c1",
   width: 10, height: 10, mtype: "image/png",
 };
+
+for (const [kind, maskedGroup] of [["regular", false], ["masked", true]]) {
+  test(`closeGroup rejects an empty ${kind} group and allows recovery`, () => {
+    const context = penpot.createBuildContext();
+    const fileId = context.addFile({name: "file"});
+    const pageId = context.addPage({name: "page"});
+    const groupId = context.addGroup({name: "group", maskedGroup});
+    const before = context.getInternalState();
+
+    assert.throws(() => context.closeGroup(), (error) =>
+      error instanceof penpot.BuilderError &&
+      error.type === "validation" && error.code === "empty-children" &&
+      error.cause != null && typeof error.stack === "string" &&
+      /at least one/i.test(error.hint));
+    assert.deepEqual(context.getInternalState(), before);
+
+    const childId = context.addRect({x: 10, y: 20, width: 30, height: 40});
+    context.closeGroup();
+    const objects = context.getInternalState().files[fileId].data.pagesIndex[pageId].objects;
+    assert.deepEqual(objects[groupId].shapes, [childId]);
+    assert.deepEqual(objects[groupId].points, objects[childId].points);
+    assert.deepEqual(objects[groupId].selrect, objects[childId].selrect);
+  });
+}
+
+test("regular group bounds cover all children", () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const groupId = context.addGroup({name: "group"});
+  context.addRect({x: 10, y: 20, width: 30, height: 40});
+  context.addRect({x: 50, y: 70, width: 10, height: 20});
+  context.closeGroup();
+  const group = context.getInternalState().files[fileId].data.pagesIndex[pageId].objects[groupId];
+  assert.deepEqual([group.x, group.y, group.width, group.height], [10, 20, 50, 70]);
+  assert.equal(group.points.length, 4);
+});
+
+test("masked group uses the first child's geometry", () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const groupId = context.addGroup({name: "group", maskedGroup: true});
+  const maskId = context.addRect({x: 10, y: 20, width: 30, height: 40});
+  context.addRect({x: 50, y: 70, width: 10, height: 20});
+  context.closeGroup();
+  const objects = context.getInternalState().files[fileId].data.pagesIndex[pageId].objects;
+  assert.deepEqual(objects[groupId].points, objects[maskId].points);
+  assert.deepEqual(objects[groupId].selrect, objects[maskId].selrect);
+});
+
+test("nested empty groups and rejected children leave the current group open", () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const outerId = context.addGroup({name: "outer"});
+  const innerId = context.addGroup({name: "inner"});
+  const before = context.getInternalState();
+  assert.throws(() => context.addRect({x: 0, y: 0, width: 10, height: 10, hidden: "invalid"}));
+  assert.throws(() => context.closeGroup());
+  assert.deepEqual(context.getInternalState(), before);
+  context.addRect({x: 10, y: 20, width: 30, height: 40});
+  context.closeGroup();
+  context.closeGroup();
+  const objects = context.getInternalState().files[fileId].data.pagesIndex[pageId].objects;
+  assert.deepEqual(objects[outerId].points, objects[innerId].points);
+  assert.equal(objects[outerId].points.length, 4);
+});
+
+test("export after a caught closeGroup error still includes the open group", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const groupId = context.addGroup({name: "group"});
+  assert.throws(() => context.closeGroup());
+
+  const reader = new ZipReader(new Uint8ArrayReader(await penpot.exportAsBytes(context)));
+  const entries = await reader.getEntries();
+  const entry = entries.find(({filename}) => filename === `files/${fileId}/pages/${pageId}/${groupId}.json`);
+  assert.ok(entry);
+  const group = JSON.parse(await entry.getData(new TextWriter()));
+  assert.equal(group.id, groupId);
+  assert.deepEqual(group.shapes, []);
+  await reader.close();
+});
 
 test("addRect rejects invalid shape attributes without changing state", () => {
   const context = penpot.createBuildContext();

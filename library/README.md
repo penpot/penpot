@@ -49,6 +49,10 @@ Shape creation methods initialize and validate each shape and throw a `BuilderEr
 
 For shape validation errors, `BuilderError.explain` identifies fields within the shape; stroke errors appear under `strokes` at the corresponding index.
 
+`closeGroup()` requires at least one existing child, including for masked groups. Closing an empty group now throws a `BuilderError` with type `validation` and code `empty-children`, including in release builds. The builder state and parent stack remain unchanged, so callers can add a child and retry. This is a compatibility change for callers that previously closed empty groups. A masked group uses its first child as the mask.
+
+This check only guards `closeGroup()`: catching the error and exporting without fixing the group can still include the open, empty group in the archive. Export does not validate all builder state.
+
 ## Developer Guide
 
 ### How to publish
