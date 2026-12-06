@@ -47,7 +47,9 @@ await penpot.exportStream(context, writable);
 
 Shape creation methods initialize and validate each shape and throw a `BuilderError` when it fails the shape schema. This does not validate the whole file. Each stroke must have exactly one color source: `strokeColor`, `strokeColorGradient`, or `strokeImage`. To round both ends, use `strokeCapStart: "round"` and `strokeCapEnd: "round"` in the stroke; `strokeCapRound` is not supported.
 
-For shape validation errors, `BuilderError.explain` identifies fields within the shape; stroke errors appear under `strokes` at the corresponding index.
+For shape schema errors, `BuilderError.explain` identifies fields within the shape; stroke errors appear under `strokes` at the corresponding index.
+
+When adding a shape, use an unused UUID on the current page or omit `id` to let the builder generate one. Adding a shape with an occupied ID or the reserved root UUID throws a `BuilderError` with type `validation` and code `duplicate-shape-id` before changing the builder state. This includes boards and groups. Export checks that each page object key is a UUID and matches the shape's `id`; it rejects with `binfile-invalid-shape-identity` before writing the ZIP. This is not a full file validation.
 
 `closeGroup()` requires at least one existing child, including for masked groups. Closing an empty group now throws a `BuilderError` with type `validation` and code `empty-children`, including in release builds. The builder state and parent stack remain unchanged, so callers can add a child and retry. This is a compatibility change for callers that previously closed empty groups. A masked group uses its first child as the mask.
 
