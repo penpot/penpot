@@ -625,6 +625,14 @@
       (t/is (pos? (count (:children fixed))))
       (t/is (= "center" (:vertical-align fixed))))))
 
+(t/deftest ensure-valid-text-content-empty-paragraph-set-repaired
+  (t/testing "paragraph-set with no paragraphs is repaired to canonical tree"
+    (let [broken {:type     "root"
+                  :children [{:type "paragraph-set" :children []}]}
+          fixed  (dwt/ensure-valid-text-content broken)]
+      (t/is (= "paragraph" (get-in fixed [:children 0 :children 0 :type])))
+      (t/is (= "" (get-in fixed [:children 0 :children 0 :children 0 :text]))))))
+
 (t/deftest ensure-valid-text-content-healthy-tree-unchanged
   (t/testing "a well-formed content is returned unchanged"
     (let [healthy {:type "root"
