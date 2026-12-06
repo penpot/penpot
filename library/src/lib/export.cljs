@@ -224,6 +224,7 @@
     (try
       (doseq [file (vals (get state ::fb/files))
               page (vals (get-in file [:data :pages-index]))]
+        (types.page/check-object-identities page :file-id (:id file))
         (types.page/check-flow-destinations page))
       (catch :default cause
         (throw (builder/->builder-error cause))))

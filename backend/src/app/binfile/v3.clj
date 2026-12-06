@@ -366,7 +366,7 @@
     (doseq [[index page-id] (d/enumerate pages)]
 
       (let [path    (str "files/" file-id "/pages/" page-id ".json")
-            page    (get pages-index page-id)
+            page    (ctp/check-object-identities (get pages-index page-id) :file-id file-id)
             objects (:objects page)
             page    (-> page
                         (dissoc :objects)
@@ -659,6 +659,18 @@
   `files/<file-id>/<category>/<object-id>.json` shape."
   #{"media" "colors" "components" "typographies"})
 
+(defn- index-page-shape
+  [index file-path page-path basename entry]
+  (let [alias?  (or (not= file-path (str/lower file-path))
+                    (not= page-path (str/lower page-path)))
+        file-id (when alias? (uuid/parse* file-path))
+        page-id (when file-id (uuid/parse* page-path))]
+    (if (some? page-id)
+      ;; Record aliases for diagnostics only. Do not use them to look up content.
+      (update index :noncanonical-shape-paths (fnil conj #{}) [file-id page-id])
+      (update-in index [:shapes file-path page-path] bfc/conj-vec
+                 {:entry entry :page-id page-path :id (uuid/parse* basename)}))))
+
 (defn- index-entry-name
   "Classify a single zip entry by the raw shape of its path and
   accumulate it on the index.
@@ -673,12 +685,18 @@
   [index ^String name entry]
   (if-not (and name (str/ends-with? name ".json"))
     index
-    (let [base  (subs name 0 (- (count name) 5))
-          segs  (str/split base "/")
-          seg-n (count segs)
-          seg-1 (nth segs 0 nil)
-          seg-2 (nth segs 1 nil)
-          seg-3 (nth segs 2 nil)]
+    (let [base            (subs name 0 (- (count name) 5))
+          segs            (str/split base "/")
+          seg-n           (count segs)
+          seg-1           (nth segs 0 nil)
+          seg-2           (nth segs 1 nil)
+          seg-3           (nth segs 2 nil)
+          trailing-slash? (str/ends-with? base "/")
+          page-shape?     (and (= seg-1 "files")
+                               (= seg-3 "pages")
+                               (if trailing-slash?
+                                 (and (= seg-n 4) (not (str/ends-with? base "//")))
+                                 (= seg-n 5)))]
 
       (if-not (and (pos? seg-n) (every? #(pos? (count %)) segs))
         index
@@ -705,17 +723,16 @@
                       :frame-id (parse-uuid (nth segs 5))
                       :file-id seg-2})
 
+          ;; files/<file-id>/pages/<page-id>/<shape-id>.json
+          ;; The special case for an empty basename must precede the page
+          ;; metadata branch, since split discards the trailing segment.
+          page-shape?
+          (index-page-shape index seg-2 (nth segs 3) (nth segs 4 "") entry)
+
           ;; files/<file-id>/pages/<page-id>.json
           (and (= seg-n 4) (= seg-1 "files") (= seg-3 "pages"))
           (update-in index [:pages seg-2] bfc/conj-vec
                      {:entry entry :id (parse-uuid (nth segs 3))})
-
-          ;; files/<file-id>/pages/<page-id>/<shape-id>.json
-          (and (= seg-n 5) (= seg-1 "files") (= seg-3 "pages"))
-          (update-in index [:shapes seg-2 (nth segs 3)] bfc/conj-vec
-                     {:entry entry
-                      :page-id (nth segs 3)
-                      :id (parse-uuid (nth segs 4))})
 
           ;; files/<file-id>/<category>/<object-id>.json
           (and (= seg-n 4)
@@ -882,19 +899,65 @@
          (decode-tokens-status)
          (validate-tokens-status))))
 
+(defn- raise-invalid-shape-identity
+  [file-id page-id reason hint]
+  (ex/raise :type :validation
+            :code :binfile-invalid-shape-identity
+            :reason reason
+            :hint hint
+            :file-id file-id
+            :page-id page-id))
+
+(defn- check-shape-entries
+  [entries file-id page-id]
+  (reduce (fn [ids {:keys [id]}]
+            (cond
+              (not (uuid? id))
+              (raise-invalid-shape-identity file-id page-id :invalid-entry-id
+                                            "Corrupt page shape: the entry name must contain a UUID.")
+
+              (contains? ids id)
+              (raise-invalid-shape-identity file-id page-id :duplicate-shape-id
+                                            "Corrupt page shape: the same UUID appears more than once.")
+
+              :else
+              (conj ids id)))
+          #{}
+          entries))
+
+(defn- check-shape-entry-id
+  [file-id page-id id raw-id]
+  (let [shape-id (uuid/coerce raw-id)]
+    (cond
+      (nil? raw-id)
+      (raise-invalid-shape-identity file-id page-id :missing-shape-id
+                                    "Corrupt page shape: the shape is missing its ID.")
+
+      (not (uuid? shape-id))
+      (raise-invalid-shape-identity file-id page-id :invalid-shape-id
+                                    "Corrupt page shape: the shape ID must be a UUID.")
+
+      (not= id shape-id)
+      (raise-invalid-shape-identity file-id page-id :shape-id-mismatch
+                                    "Corrupt page shape: the shape ID does not match the entry name."))))
+
 (defn- read-file-shapes
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id page-id]
-  (->> (get-in entries-index [:shapes (str file-id) (str page-id)])
-       (reduce (fn [result {:keys [id entry]}]
-                 (let [object (->> (read-entry cfg input entry)
-                                   (bfl/clean-shape-pre-decode)
-                                   (decode-shape)
-                                   (bfl/clean-v3-shape-post-decode))]
-                   (if (= id (:id object))
-                     (assoc result id object)
-                     result)))
-               {})
-       (not-empty)))
+  (when (contains? (:noncanonical-shape-paths entries-index) [file-id page-id])
+    (raise-invalid-shape-identity file-id page-id :noncanonical-shape-path
+                                  "Corrupt page shape: the entry path must use canonical file and page UUIDs."))
+  (let [entries (get-in entries-index [:shapes (str file-id) (str page-id)])]
+    (check-shape-entries entries file-id page-id)
+    (->> entries
+         (reduce (fn [result {:keys [id entry]}]
+                   (let [raw-object (read-entry cfg input entry)]
+                     (check-shape-entry-id file-id page-id id (:id raw-object))
+                     (assoc result id (-> raw-object
+                                          (bfl/clean-shape-pre-decode)
+                                          (decode-shape)
+                                          (bfl/clean-v3-shape-post-decode)))))
+                 {})
+         (not-empty))))
 
 (defn- get-last-raw-field
   [object field]

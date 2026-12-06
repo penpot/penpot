@@ -44,6 +44,74 @@
 (t/deftest add-shape-rejects-stroke-without-color-source
   (assert-invalid-shape-preserves-state {:strokes [{:stroke-width 1}]}))
 
+(defn- assert-duplicate-shape-id-preserves-state
+  [state add-shape params]
+  (let [before @state
+        error  (try
+                 (swap! state add-shape params)
+                 nil
+                 (catch #?(:clj Exception :cljs :default) cause
+                   (ex-data cause)))]
+    (t/is (= :validation (:type error)))
+    (t/is (= :duplicate-shape-id (:code error)))
+    (t/is (= (::fb/current-page-id before) (:page-id error)))
+    (t/is (= (:id params) (:shape-id error)))
+    (t/is (= before @state))))
+
+(t/deftest add-shape-rejects-a-board-id
+  (let [id    (uuid/next)
+        state (atom (-> (fb/create-state)
+                        (fb/add-file {:name "Test file"})
+                        (fb/add-page {:name "Page"})
+                        (fb/add-board {:id id})))]
+    (assert-duplicate-shape-id-preserves-state
+     state fb/add-shape {:id id :type :rect :x 0 :y 0 :width 10 :height 10})))
+
+(t/deftest add-board-rejects-a-group-id
+  (let [id    (uuid/next)
+        state (atom (-> (fb/create-state)
+                        (fb/add-file {:name "Test file"})
+                        (fb/add-page {:name "Page"})
+                        (fb/add-group {:id id})))]
+    (assert-duplicate-shape-id-preserves-state state fb/add-board {:id id})))
+
+(t/deftest add-group-rejects-the-reserved-root-id
+  (let [state (atom (-> (fb/create-state)
+                        (fb/add-file {:name "Test file"})
+                        (fb/add-page {:name "Page"})))]
+    (assert-duplicate-shape-id-preserves-state state fb/add-group {:id uuid/zero})))
+
+(t/deftest add-shape-generates-ids-for-absent-and-nil-ids
+  (let [params   {:type :rect :x 0 :y 0 :width 10 :height 10}
+        state    (-> (fb/create-state)
+                     (fb/add-file {:name "Test file"})
+                     (fb/add-page {:name "Page"})
+                     (fb/add-shape params))
+        first-id (::fb/last-id state)
+        state    (fb/add-shape state (assoc params :id nil))
+        next-id  (::fb/last-id state)]
+    (t/is (uuid? first-id))
+    (t/is (uuid? next-id))
+    (t/is (not= first-id next-id))
+    (t/is (= [first-id next-id] (:shapes (fb/get-shape state uuid/zero))))))
+
+(t/deftest add-shape-accepts-the-same-explicit-id-on-different-pages
+  (let [id     (uuid/next)
+        page-a (uuid/next)
+        page-b (uuid/next)
+        params {:id id :type :rect :x 0 :y 0 :width 10 :height 10}
+        state  (-> (fb/create-state)
+                   (fb/add-file {:name "Test file"})
+                   (fb/add-page {:id page-a})
+                   (fb/add-shape (assoc params :name "First"))
+                   (fb/close-page)
+                   (fb/add-page {:id page-b})
+                   (fb/add-shape (assoc params :name "Second")))
+        pages  (get-in state [::fb/files (::fb/current-file-id state) :data :pages-index])]
+    (t/is (= id (::fb/last-id state)))
+    (t/is (= "First" (get-in pages [page-a :objects id :name])))
+    (t/is (= "Second" (get-in pages [page-b :objects id :name])))))
+
 (t/deftest add-shape-normalizes-svg-defs-and-content-to-kebab
   ;; Defense in depth: generic producers that bypass `shapes-builder`
   ;; still land on the stored kebab convention for defs and content.

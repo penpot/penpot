@@ -73,13 +73,14 @@
 
 (defn- prepare-simple-file
   ([profile] (prepare-simple-file profile 1))
-  ([profile idx]
-   (let [page-id-1 (uuid/custom 1 1)
-         page-id-2 (uuid/custom 1 2)
-         shape-id  (uuid/custom 2 1)
-         file      (th/create-file* idx {:profile-id (:id profile)
-                                         :project-id (:default-project-id profile)
-                                         :is-shared false})]
+  ([profile idx] (prepare-simple-file profile idx {}))
+  ([profile idx {:keys [file-id page-id shape-id]
+                 :or {page-id (uuid/custom 1 1) shape-id (uuid/custom 2 1)}}]
+   (let [page-id-2 (uuid/custom 1 2)
+         file      (th/create-file* idx (cond-> {:profile-id (:id profile)
+                                                 :project-id (:default-project-id profile)
+                                                 :is-shared false}
+                                          file-id (assoc :id file-id)))]
      (update-file!
       :file-id (:id file)
       :profile-id (:id profile)
@@ -88,7 +89,7 @@
       :changes
       [{:type :add-page
         :name "test 1"
-        :id page-id-1}
+        :id page-id}
        {:type :add-page
         :name "test 2"
         :id page-id-2}])
@@ -100,7 +101,7 @@
       :vern 0
       :changes
       [{:type :add-obj
-        :page-id page-id-1
+        :page-id page-id
         :id shape-id
         :parent-id uuid/zero
         :frame-id uuid/zero
@@ -5185,3 +5186,259 @@
         root      (get-in imported [:data :pages-index page-id :objects uuid/zero])]
     (t/is (= [second-id first-id] (:shapes root)))
     (t/is (= "Custom root" (:name root)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; V3 PAGE SHAPE IDENTITY
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn- shape-entry-name
+  [file-id page-id basename]
+  (str "files/" file-id "/pages/" page-id "/" basename ".json"))
+
+(defn- prepare-shape-identity-export
+  [profile & {:keys [preceding-file]}]
+  (let [file-id  #uuid "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        page-id  #uuid "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        shape-id #uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        file     (prepare-simple-file profile 1 {:file-id file-id
+                                                 :page-id page-id
+                                                 :shape-id shape-id})]
+    {:path (export-file file :preceding-file-id (:id preceding-file))
+     :file-id file-id
+     :page-id page-id
+     :shape-id shape-id
+     :shape-entry (shape-entry-name file-id page-id shape-id)
+     :root-entry (shape-entry-name file-id page-id uuid/zero)}))
+
+(defn- rewrite-identity-zip
+  "Replace entries by original name, and optionally append new entries.
+  Replacements and additions are pairs of ZIP name and raw text."
+  [path replacements & [additions]]
+  (let [output (tmp/tempfile :suffix ".zip")]
+    (with-open [zip (ZipFile. (fs/file path))
+                out (ZipOutputStream. (io/output-stream output))]
+      (doseq [^ZipEntry entry (enumeration-seq (.entries zip))]
+        (let [name (.getName entry)]
+          (if-let [[new-name ^String text] (get replacements name)]
+            (do
+              (.putNextEntry out (ZipEntry. new-name))
+              (.write out (.getBytes text "UTF-8")))
+            (do
+              (.putNextEntry out (ZipEntry. name))
+              (with-open [input (.getInputStream zip entry)]
+                (io/copy input out))))
+          (.closeEntry out)))
+      (doseq [[name ^String text] additions]
+        (.putNextEntry out (ZipEntry. name))
+        (.write out (.getBytes text "UTF-8"))
+        (.closeEntry out)))
+    output))
+
+(defn- change-shape-json
+  [{:keys [path shape-entry] :as bundle} update-json]
+  (let [shape (read-bundle-json-entry path shape-entry)
+        path  (rewrite-identity-zip path {shape-entry [shape-entry (json/write-str (update-json shape))]})]
+    (assoc bundle :path path)))
+
+(defn prepare-v3-missing-shape-id-bundle
+  "A valid v3 export with only the page rect's JSON id removed."
+  [profile]
+  (change-shape-json (prepare-shape-identity-export profile) #(dissoc % "id")))
+
+(defn- get-project-file-ids
+  [profile]
+  (into #{} (map :id)
+        (th/db-query :file {:project-id (:default-project-id profile)})))
+
+(defn- assert-shape-import-rejected
+  [profile {:keys [path file-id page-id]} reason]
+  (let [before (get-project-file-ids profile)
+        error  (try-import-files! (flow-import-cfg profile path))
+        hint   (:hint error)]
+    (t/is (= {:type :validation
+              :code :binfile-invalid-shape-identity
+              :reason reason
+              :file-id file-id
+              :page-id page-id}
+             (select-keys error [:type :code :reason :file-id :page-id])))
+    (t/is (re-find #"(?i)corrupt" (or hint "")))
+    (t/is (not (re-find #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-|files/|\.json" (or hint ""))))
+    (t/is (= before (get-project-file-ids profile)))))
+
+(t/deftest export-v3-preserves-shape-ids-in-entry-names-and-json
+  (let [{:keys [path shape-entry root-entry shape-id]}
+        (prepare-shape-identity-export (th/create-profile* 1))]
+    (t/is (= (str shape-id) (get (read-bundle-json-entry path shape-entry) "id")))
+    (t/is (= (str uuid/zero) (get (read-bundle-json-entry path root-entry) "id")))))
+
+(t/deftest import-v3-rejects-an-empty-shape-basename-with-a-missing-body-id
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile)
+        shape   (dissoc (read-bundle-json-entry path shape-entry) "id")
+        damaged (rewrite-identity-zip path {shape-entry [(shape-entry-name file-id page-id "")
+                                                         (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id)))
+
+(t/deftest import-v3-rejects-a-non-uuid-shape-basename-with-a-null-body-id
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile)
+        shape   (assoc (read-bundle-json-entry path shape-entry) "id" nil)
+        damaged (rewrite-identity-zip path {shape-entry [(shape-entry-name file-id page-id "not-a-shape-id")
+                                                         (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id)))
+
+(t/deftest import-v3-rejects-an-abbreviated-uuid-as-a-shape-basename
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile)
+        shape   (assoc (read-bundle-json-entry path shape-entry) "id" "0000000a-000b-000c-000d-00000000000e")
+        damaged (rewrite-identity-zip path {shape-entry [(shape-entry-name file-id page-id "a-b-c-d-e")
+                                                         (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id)))
+
+(t/deftest import-v3-rejects-a-missing-shape-id
+  (let [profile (th/create-profile* 1)]
+    (assert-shape-import-rejected profile (prepare-v3-missing-shape-id-bundle profile) :missing-shape-id)))
+
+(t/deftest import-v3-rejects-a-null-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" nil))]
+    (assert-shape-import-rejected profile bundle :missing-shape-id)))
+
+(t/deftest import-v3-rejects-an-empty-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" ""))]
+    (assert-shape-import-rejected profile bundle :invalid-shape-id)))
+
+(t/deftest import-v3-rejects-a-non-uuid-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" "not-a-shape-id"))]
+    (assert-shape-import-rejected profile bundle :invalid-shape-id)))
+
+(t/deftest import-v3-rejects-a-non-string-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" false))]
+    (assert-shape-import-rejected profile bundle :invalid-shape-id)))
+
+(t/deftest import-v3-rejects-a-shape-id-that-differs-from-the-basename
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" (str uuid/zero)))]
+    (assert-shape-import-rejected profile bundle :shape-id-mismatch)))
+
+(t/deftest import-v3-rolls-back-the-first-file-when-only-nil-keys-migration-is-pending-on-the-invalid-second-file
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile :preceding-file first-file)
+        file-entry (str "files/" file-id ".json")
+        metadata   (-> (read-bundle-json-entry path file-entry)
+                       (assoc "migrations" (vec (disj fmg/available-migrations "0036-clear-nil-keys-in-objects"))))
+        shape      (assoc (read-bundle-json-entry path shape-entry) "id" nil)
+        damaged    (rewrite-identity-zip path {file-entry [file-entry (json/write-str metadata)]
+                                               shape-entry [(shape-entry-name file-id page-id "")
+                                                            (json/write-str shape)]})
+        saved      (atom [])
+        save-file  bfc/save-file!]
+    (t/is (= [(:id first-file) file-id] (mapv :id (:files (v3/get-manifest th/*system* damaged)))))
+    (with-redefs [bfc/save-file! (fn [cfg file]
+                                   (let [result (save-file cfg file)]
+                                     (swap! saved conj (:name file))
+                                     result))]
+      (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id))
+    (t/is (= [(:name first-file)] @saved))))
+
+(t/deftest import-v3-rejects-duplicate-shape-basenames-with-different-case-before-reading-bodies
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-id shape-entry] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name file-id page-id (str/upper (str shape-id)))
+        path  (rewrite-identity-zip path {shape-entry [shape-entry "not JSON"]} [[alias "not JSON"]])]
+    (assert-shape-import-rejected profile (assoc bundle :path path) :duplicate-shape-id)))
+
+(t/deftest index-entries-preserves-repeated-identical-shape-entry-names
+  ;; ZipOutputStream refuses to write duplicate names. The index receives a
+  ;; descriptor from the ZIP directory for each occurrence, even if names match.
+  (let [file-id index-test-file-id
+        page-id index-test-page-id
+        id      #uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        name    (shape-entry-name file-id page-id id)
+        entries (get-in (index-entries-of [name name]) [:shapes file-id page-id])]
+    (t/is (= [id id] (mapv :id entries)))
+    (t/is (= [name name] (mapv #(.getName ^ZipEntry (:entry %)) entries)))))
+
+(defn- assert-shape-container-alias-rejected
+  [profile {:keys [path shape-entry] :as bundle} alias keep-canonical]
+  (let [path (if keep-canonical
+               (rewrite-identity-zip path {} [[alias "not JSON"]])
+               (rewrite-identity-zip path {shape-entry [alias "not JSON"]}))]
+    (assert-shape-import-rejected profile (assoc bundle :path path) :noncanonical-shape-path)))
+
+(t/deftest import-v3-rejects-a-shape-with-an-uppercase-file-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name (str/upper (str file-id)) page-id shape-id)]
+    (assert-shape-container-alias-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-uppercase-file-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name (str/upper (str file-id)) page-id shape-id)]
+    (assert-shape-container-alias-rejected profile bundle alias true)))
+
+(t/deftest import-v3-rejects-a-shape-with-an-uppercase-page-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name file-id (str/upper (str page-id)) shape-id)]
+    (assert-shape-container-alias-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-uppercase-page-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name file-id (str/upper (str page-id)) shape-id)]
+    (assert-shape-container-alias-rejected profile bundle alias true)))
+
+(t/deftest import-v3-ignores-shape-path-aliases-outside-the-imported-pages
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-id]} (prepare-shape-identity-export profile)
+        other-page #uuid "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        other-file "FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF"
+        path   (rewrite-identity-zip
+                path {}
+                [[(shape-entry-name other-file page-id shape-id) "not JSON"]
+                 [(shape-entry-name file-id (str/upper (str other-page)) shape-id) "not JSON"]
+                 [(str "files/" file-id "/pages/" other-page ".json")
+                  ;; The reader skips the page metadata: its body id is different.
+                  (json/write-str {"id" (str page-id) "name" "Not imported" "index" 3})]
+                 [(str "files/" file-id "/pages/" page-id "/" shape-id ".txt") "not JSON"]
+                 [(str "files/" file-id "/pages/" page-id "/nested/.json") "not JSON"]
+                 [(str "files/" (str/upper (str file-id)) "/components/" shape-id ".json") "not JSON"]])
+        [id]   (import-bundle profile path)
+        pages  (get-in (get-persisted-import id) [:data :pages-index])
+        objects (get-in pages [page-id :objects])]
+    (t/is (not (contains? pages other-page)))
+    (t/is (= #{uuid/zero shape-id} (set (keys objects))))
+    (t/is (= shape-id (get-in objects [shape-id :id])))
+    (t/is (= [shape-id] (get-in objects [uuid/zero :shapes])))))
+
+(t/deftest import-v3-rebuilds-a-zero-id-shape-that-is-not-a-root-frame
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id root-entry]} (prepare-shape-identity-export profile)
+        root   (-> (read-bundle-json-entry path root-entry)
+                   (assoc "type" "rect" "name" "Not a root frame" "shapes" []))
+        path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})
+        [id]   (import-bundle profile path)
+        file   (get-persisted-import id)
+        root   (get-in file [:data :pages-index page-id :objects uuid/zero])]
+    (t/is (= uuid/zero (:id root)))
+    (t/is (= :frame (:type root)))
+    (t/is (= "Root Frame" (:name root)))
+    (t/is (= [shape-id] (:shapes root)))
+    (t/is (nil? (cfv/validate-file file {})))))
+
+(t/deftest import-v3-rejects-an-invalid-root-id-instead-of-rebuilding-the-root
+  (let [profile (th/create-profile* 1)
+        {:keys [path root-entry] :as bundle} (prepare-shape-identity-export profile)
+        root   (assoc (read-bundle-json-entry path root-entry) "id" "")
+        path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path path) :invalid-shape-id)))
