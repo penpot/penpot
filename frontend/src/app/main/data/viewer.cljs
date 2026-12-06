@@ -687,10 +687,14 @@
       (let [route   (:route state)
             qparams (:query-params route)
             page-id (some-> (:page-id qparams) uuid/parse)
-            flows   (get-in state [:viewer :pages page-id :options :flows])]
-        (if (seq flows)
-          (let [frame-id (:starting-frame (first flows))]
-            (rx/of (go-to-frame frame-id)))
+            {:keys [flows frames]} (get-in state [:viewer :pages page-id])
+
+            frame-id
+            (when (seq flows)
+              (let [frame-ids (into #{} (map :id) frames)]
+                (some frame-ids (map :starting-frame (vals flows)))))]
+        (if (some? frame-id)
+          (rx/of (go-to-frame frame-id))
           (rx/of (go-to-frame-by-index 0)))))))
 
 (defn go-to-section

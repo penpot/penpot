@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## Unreleased
+
+- Fix `closeGroup()` producing invalid geometry for empty groups. It now throws a `BuilderError` without changing the builder state.
+- Preserve and validate prototype flows supplied to `addPage()`. Export rejects invalid starting boards before writing the archive.
+
 ## 1.3.0
 
 - Update deps and build it with penpot 2.19.0

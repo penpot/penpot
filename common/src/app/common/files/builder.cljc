@@ -59,28 +59,27 @@
                           :frame-id (::current-frame-id state)))]
       (update-in state [::files file-id :data] ch/process-changes [change] false))))
 
+(declare get-current-objects)
+
 (defn- commit-shape
   [state shape]
-  (let [parent-id
-        (-> state ::parent-stack peek)
-
-        frame-id
-        (get state ::current-frame-id)
-
-        page-id
-        (get state ::current-page-id)
-
-        change
-        {:type :add-obj
-         :id (:id shape)
-         :ignore-touched true
-         :obj shape
-         :parent-id parent-id
-         :frame-id frame-id
-         :page-id page-id}]
-
+  (let [shape-id (:id shape)
+        page-id  (get state ::current-page-id)]
+    (when (or (= root-id shape-id)
+              (contains? (get-current-objects state) shape-id))
+      (ex/raise :type :validation
+                :code :duplicate-shape-id
+                :hint "shape ID is already in use on this page or reserved for its root"
+                :shape-id shape-id
+                :page-id page-id))
     (-> state
-        (commit-change change)
+        (commit-change {:type :add-obj
+                        :id shape-id
+                        :ignore-touched true
+                        :obj shape
+                        :parent-id (-> state ::parent-stack peek)
+                        :frame-id (get state ::current-frame-id)
+                        :page-id page-id})
         (track-used-name (:name shape)))))
 
 (defn- unique-name
@@ -238,6 +237,8 @@
 (defn add-page
   [state params]
   (let [page   (-> (types.page/make-empty-page params)
+                   (cond-> (contains? params :flows)
+                     (assoc :flows (:flows params)))
                    (types.page/check-page))
         change {:type :add-page
                 :page page}]
@@ -310,7 +311,11 @@
                       (into [] (keep (partial get-shape state)))
                       (not-empty))]
 
-    (assert (some? children) "group expect to have at least 1 children")
+    (when-not children
+      (ex/raise :type :validation
+                :code :empty-children
+                :hint "expected a group with at least one shape"
+                :group-id group-id))
 
     (let [state (if (:masked-group group)
                   (let [mask  (first children)
@@ -423,7 +428,8 @@
                 (cond-> (= :svg-raw (:type params))
                   (d/update-when :content csvg/kebabize-content-node))
                 (types.shape/setup-shape)
-                (assign-shape-name state))]
+                (assign-shape-name state)
+                (types.shape/check-shape))]
     (-> state
         (commit-shape obj)
         (assoc ::last-id (:id obj)))))

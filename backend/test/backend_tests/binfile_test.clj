@@ -13,9 +13,12 @@
    [app.common.data :as d]
    [app.common.features :as cfeat]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
    [app.common.geom.matrix :as gmt]
+   [app.common.logic.shapes :as cls]
+   [app.common.test-helpers.files :as thf]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -70,13 +73,14 @@
 
 (defn- prepare-simple-file
   ([profile] (prepare-simple-file profile 1))
-  ([profile idx]
-   (let [page-id-1 (uuid/custom 1 1)
-         page-id-2 (uuid/custom 1 2)
-         shape-id  (uuid/custom 2 1)
-         file      (th/create-file* idx {:profile-id (:id profile)
-                                         :project-id (:default-project-id profile)
-                                         :is-shared false})]
+  ([profile idx] (prepare-simple-file profile idx {}))
+  ([profile idx {:keys [file-id page-id shape-id]
+                 :or {page-id (uuid/custom 1 1) shape-id (uuid/custom 2 1)}}]
+   (let [page-id-2 (uuid/custom 1 2)
+         file      (th/create-file* idx (cond-> {:profile-id (:id profile)
+                                                 :project-id (:default-project-id profile)
+                                                 :is-shared false}
+                                          file-id (assoc :id file-id)))]
      (update-file!
       :file-id (:id file)
       :profile-id (:id profile)
@@ -85,7 +89,7 @@
       :changes
       [{:type :add-page
         :name "test 1"
-        :id page-id-1}
+        :id page-id}
        {:type :add-page
         :name "test 2"
         :id page-id-2}])
@@ -97,7 +101,7 @@
       :vern 0
       :changes
       [{:type :add-obj
-        :page-id page-id-1
+        :page-id page-id
         :id shape-id
         :parent-id uuid/zero
         :frame-id uuid/zero
@@ -223,11 +227,14 @@
      :token-opacity token-opacity}))
 
 (defn- export-file
-  [file & {:keys [include-libraries]}]
-  (let [output (tmp/tempfile :suffix ".zip")]
+  [file & {:keys [include-libraries preceding-file-id]}]
+  (let [output (tmp/tempfile :suffix ".zip")
+        ids    (if preceding-file-id
+                 (d/ordered-set preceding-file-id (:id file))
+                 #{(:id file)})]
     (v3/export-files!
      (cond-> (-> th/*system*
-                 (assoc ::bfc/file-ids #{(:id file)})
+                 (assoc ::bfc/file-ids ids)
                  (assoc ::bfc/output (io/output-stream output)))
        include-libraries
        (assoc ::bfc/export-type :include-libraries)))
@@ -243,12 +250,16 @@
       (v3/import-files!)
       (:file-ids)))
 
-(defn- read-manifest
-  [path]
+(defn- read-bundle-json-entry
+  [path name]
   (with-open [zip (ZipFile. (.toFile ^java.nio.file.Path path))]
-    (let [entry (.getEntry zip "manifest.json")]
+    (let [entry (.getEntry zip name)]
       (with-open [input (.getInputStream zip entry)]
         (json/read-str (slurp input :encoding "UTF-8"))))))
+
+(defn- read-manifest
+  [path]
+  (read-bundle-json-entry path "manifest.json"))
 
 (defn- tamper-manifest-relations
   [src dst relations]
@@ -268,6 +279,896 @@
             (with-open [input (.getInputStream zin entry)]
               (io/copy input zout))
             (.closeEntry zout)))))))
+
+(defn- replace-shape-attrs-in-bundle
+  [src dst file-id page-id shape-id component-id page-attrs component-attrs update-file-json]
+  (let [file-entry      (str "files/" file-id ".json")
+        shape-entry     (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
+        component-entry (str "files/" file-id "/components/" component-id ".json")]
+    (with-open [zin (ZipFile. (fs/file src))
+                zout (ZipOutputStream. (io/output-stream dst))]
+      (let [shape (-> (.getInputStream zin (.getEntry zin shape-entry))
+                      (slurp :encoding "UTF-8")
+                      (json/read-str))]
+        (doseq [entry (enumeration-seq (.entries zin))]
+          (let [name (.getName ^ZipEntry entry)]
+            (.putNextEntry zout (ZipEntry. name))
+            (cond
+              (and update-file-json (= name file-entry))
+              (let [data (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                             (json/read-str)
+                             (update-file-json))]
+                (.write zout (.getBytes (json/write-str data) "UTF-8")))
+
+              (= name shape-entry)
+              (.write zout (.getBytes (json/write-str (merge shape page-attrs)) "UTF-8"))
+
+              (= name component-entry)
+              (let [component (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                                  (json/read-str)
+                                  (assoc "objects" {(str shape-id) (merge shape component-attrs)}))]
+                (.write zout (.getBytes (json/write-str component) "UTF-8")))
+
+              :else
+              (with-open [input (.getInputStream zin entry)]
+                (io/copy input zout)))
+            (.closeEntry zout)))))))
+
+(defn- prepare-shape-attrs-bundle
+  [profile attrs & {:keys [file component-only preceding-file-id update-file-json]}]
+  (let [file         (or file (prepare-simple-file profile))
+        page-id      (uuid/custom 1 1)
+        shape-id     (uuid/custom 2 1)
+        component-id (uuid/custom 5 3)
+        output       (tmp/tempfile :suffix ".zip")]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-component
+                             :id component-id
+                             :name "component"
+                             :path ""
+                             :main-instance-id shape-id
+                             :main-instance-page page-id}])
+    (replace-shape-attrs-in-bundle (export-file file :preceding-file-id preceding-file-id)
+                                   output (:id file) page-id shape-id component-id
+                                   (when-not component-only attrs) attrs update-file-json)
+    {:path output :source-file-id (:id file)
+     :page-id page-id :shape-id shape-id :component-id component-id}))
+
+(defn- prepare-shape-attr-bundle
+  [profile attr value & {:as opts}]
+  (prepare-shape-attrs-bundle profile {attr value} opts))
+
+(defn- prepare-stroke-map-bundle
+  [profile stroke]
+  (prepare-shape-attr-bundle profile "strokes" [stroke]))
+
+(defn- prepare-stroke-bundle
+  [profile value]
+  (prepare-stroke-map-bundle profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                      "strokeCapRound" value}))
+
+(defn- get-project-file-data
+  [project-id]
+  (into {}
+        (map (fn [{:keys [id]}]
+               [id (:data (bfc/get-file th/*system* id {:realize? true}))]))
+        (db/query th/*system* :file {:project-id project-id})))
+
+(def ^:private interaction-migration "0002-clean-shape-interactions")
+(def ^:private navigation-board-id (uuid/custom 3 1))
+(def ^:private navigate-json
+  {"actionType" "navigate" "eventType" "click" "preserveScroll" true
+   "destination" (str navigation-board-id)})
+(def ^:private navigate-interaction
+  {:action-type :navigate :event-type :click :preserve-scroll true
+   :destination navigation-board-id})
+
+(defn- prepare-navigation-bundle
+  [profile interactions & {:keys [migration-pending preceding-file-id]}]
+  (let [file    (prepare-simple-file profile)
+        page-id (uuid/custom 1 1)]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-obj
+                             :page-id page-id
+                             :id navigation-board-id
+                             :parent-id uuid/zero
+                             :frame-id uuid/zero
+                             :obj (cts/setup-shape {:type :frame
+                                                    :id navigation-board-id
+                                                    :name "Navigation destination"
+                                                    :parent-id uuid/zero
+                                                    :frame-id uuid/zero})}])
+    (let [rewrite (when migration-pending
+                    #(update % "migrations" (partial filterv (complement #{interaction-migration}))))
+          {:keys [path source-file-id] :as bundle}
+          (prepare-shape-attrs-bundle profile {"interactions" interactions}
+                                      :file file
+                                      :preceding-file-id preceding-file-id
+                                      :update-file-json rewrite)
+          entry (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+      (t/is (= (not migration-pending) (contains? (set (get entry "migrations")) interaction-migration)))
+      bundle)))
+
+(defn- assert-imported-navigation
+  [profile {:keys [path page-id shape-id component-id]} expected]
+  (let [ids       (import-bundle profile path)
+        file      (bfc/get-file th/*system* (first ids) :migrate? false :realize? true)
+        page      (get-in file [:data :pages-index page-id])
+        component (get-in file [:data :components component-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (= :frame (get-in page [:objects navigation-board-id :type])))
+    (t/is (contains? (:migrations file) interaction-migration))
+    (t/is (= expected (get-in page [:objects shape-id :interactions])))
+    (t/is (= expected (get-in component [:objects shape-id :interactions])))))
+
+(t/deftest import-v3-keeps-navigation-with-empty-animation-on-page-and-component
+  (let [profile (th/create-profile* 1)
+        bundle  (prepare-navigation-bundle
+                 profile
+                 [(assoc navigate-json "animation" nil)
+                  (assoc navigate-json "eventType" "mouse-enter" "animation" {})
+                  (assoc navigate-json "eventType" "mouse-leave" "animation" {"animationType" nil})
+                  (assoc navigate-json "eventType" "mouse-press")
+                  (assoc navigate-json "eventType" "mouse-over"
+                         "animation" {"animationType" "dissolve" "duration" 300 "easing" "linear"})])]
+    (assert-imported-navigation
+     profile bundle
+     [navigate-interaction
+      (assoc navigate-interaction :event-type :mouse-enter)
+      (assoc navigate-interaction :event-type :mouse-leave)
+      (assoc navigate-interaction :event-type :mouse-press)
+      (assoc navigate-interaction :event-type :mouse-over
+             :animation {:animation-type :dissolve :duration 300 :easing :linear})])))
+
+(t/deftest import-v3-keeps-navigation-when-the-interactions-migration-is-pending
+  (let [profile (th/create-profile* 1)
+        bundle  (prepare-navigation-bundle profile [(assoc navigate-json "animation" {"animationType" nil})]
+                                           :migration-pending true)]
+    (assert-imported-navigation profile bundle [navigate-interaction])))
+
+(defn- assert-invalid-animation-rolls-back
+  [profile path field]
+  (let [project-id (:default-project-id profile)
+        before     (get-project-file-data project-id)
+        error      (try
+                     (import-bundle profile path)
+                     nil
+                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= [:interactions 0 :animation field] (drop 4 (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(defn- assert-invalid-navigation-animation
+  [animation field]
+  (let [profile        (th/create-profile* 1)
+        {:keys [path]} (prepare-navigation-bundle profile [(assoc navigate-json "animation" animation)])]
+    (assert-invalid-animation-rolls-back profile path field)))
+
+(t/deftest import-v3-rejects-boolean-animation-type
+  (assert-invalid-navigation-animation {"animationType" false} :animation-type))
+
+(t/deftest import-v3-rejects-numeric-animation-type
+  (assert-invalid-navigation-animation {"animationType" 5} :animation-type))
+
+(t/deftest import-v3-rejects-none-as-an-animation-type
+  (assert-invalid-navigation-animation {"animationType" "none"} :animation-type))
+
+(t/deftest import-v3-rejects-animation-settings-with-null-type-and-rolls-back-package
+  (let [profile        (th/create-profile* 1)
+        first-file     (th/create-file* 2 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)})
+        action         (assoc navigate-json "animation" {"animationType" nil "duration" 300 "easing" "linear"})
+        {:keys [path]} (prepare-navigation-bundle profile [action] :preceding-file-id (:id first-file))]
+    (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
+    (assert-invalid-animation-rolls-back profile path :animation-type)))
+
+(t/deftest import-v3-rejects-incomplete-dissolve-animation
+  (assert-invalid-navigation-animation {"animationType" "dissolve"} :duration))
+
+(t/deftest import-v3-rejects-empty-overlay-animation
+  (let [profile        (th/create-profile* 1)
+        action         (assoc navigate-json "actionType" "open-overlay" "animation" {})
+        {:keys [path]} (prepare-navigation-bundle profile [action])]
+    (assert-invalid-animation-rolls-back profile path :animation-type)))
+
+(defn- assert-imported-constraints
+  [horizontal]
+  (let [profile        (th/create-profile* 1)
+        {:keys [path source-file-id page-id shape-id component-id]}
+        (prepare-shape-attrs-bundle profile {"constraintsH" horizontal
+                                             "constraintsV" "bottom"
+                                             "layoutItemAlignSelf" "stretch"})
+        page-path      [:data :pages-index page-id :objects shape-id]
+        component-path [:data :components component-id :objects shape-id]
+        attrs          [:x :y :width :height :selrect :points :transform :transform-inverse]
+        source         (bfc/get-file th/*system* source-file-id :migrate? false :realize? true)
+        geometry       (select-keys (get-in source page-path) attrs)
+        expected       (assoc geometry :constraints-h :leftright
+                              :constraints-v :bottom
+                              :layout-item-align-self :stretch)
+        saved-attrs    (into attrs [:constraints-h :constraints-v :layout-item-align-self])
+        ids            (import-bundle profile path)
+        imported       (bfc/get-file th/*system* (first ids) :migrate? false :realize? true)]
+    (t/is (= 1 (count ids)))
+    (t/is (= expected (select-keys (get-in imported page-path) saved-attrs)))
+    (t/is (= expected (select-keys (get-in imported component-path) saved-attrs)))))
+
+(t/deftest import-v3-repairs-horizontal-stretch-in-page-and-component
+  (assert-imported-constraints "stretch"))
+
+(t/deftest import-v3-preserves-canonical-horizontal-constraints
+  (assert-imported-constraints "leftright"))
+
+(defn- assert-invalid-constraint-rolls-back
+  [profile project-id path attr]
+  (let [before (get-project-file-data project-id)
+        error  (try
+                 (import-bundle profile path)
+                 nil
+                 (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= attr (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-rejects-other-invalid-horizontal-constraints-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        first-file (th/create-file* 2 {:profile-id (:id profile) :project-id project-id})
+        {:keys [path]} (prepare-shape-attr-bundle profile "constraintsH" "unsupported"
+                                                  :preceding-file-id (:id first-file))]
+    (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
+    (assert-invalid-constraint-rolls-back profile project-id path :constraints-h)))
+
+(t/deftest import-v3-rejects-vertical-stretch-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attr-bundle profile "constraintsV" "stretch")]
+    (assert-invalid-constraint-rolls-back profile (:default-project-id profile) path :constraints-v)))
+
+(def ^:private gradient-json
+  {"type" "linear" "startX" 0 "startY" 0 "endX" 1 "endY" 1 "width" 1
+   "stops" [{"color" "#123456" "offset" 0} {"color" "#abcdef" "offset" 1}]})
+
+(def ^:private empty-gradient-fill-json
+  {"fillColorGradient" (assoc gradient-json "stops" []) "fillOpacity" 1})
+
+(defn- assert-import-fills
+  [fills expected]
+  (let [profile        (th/create-profile* 1)
+        stroke         {"strokeColor" "#00aa00" "strokeWidth" 2
+                        "strokeStyle" "solid" "strokeAlignment" "center"}
+        bundle         (prepare-shape-attrs-bundle profile {"fills" fills "strokes" [stroke]})
+        {:keys [path source-file-id page-id shape-id component-id]} bundle
+        page-path      [:pages-index page-id :objects shape-id]
+        component-path [:components component-id :objects shape-id]
+        source         (:data (bfc/get-file th/*system* source-file-id {:realize? true :migrate? false}))
+        attrs          [:id :x :y :width :height :selrect :points :transform :transform-inverse]
+        geometry       (select-keys (get-in source page-path) attrs)
+        file-entry     (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+    (t/is (some #{"0013-clear-invalid-strokes-and-fills"} (get file-entry "migrations")))
+    (let [ids             (import-bundle profile path)
+          data            (:data (bfc/get-file th/*system* (first ids) {:realize? true :migrate? false}))
+          page-shape      (get-in data page-path)
+          component-shape (get-in data component-path)
+          strokes         [{:stroke-color "#00aa00" :stroke-width 2
+                            :stroke-style :solid :stroke-alignment :center}]]
+      (t/is (= 1 (count ids)))
+      (t/is (= shape-id (:id page-shape) (:id component-shape)))
+      (t/is (= geometry (select-keys page-shape attrs) (select-keys component-shape attrs)))
+      (t/is (= strokes (:strokes page-shape) (:strokes component-shape)))
+      (t/is (= expected (:fills page-shape) (:fills component-shape))))))
+
+(t/deftest import-v3-removes-the-only-empty-gradient-fill
+  (assert-import-fills [empty-gradient-fill-json] []))
+
+(t/deftest import-v3-removes-empty-gradient-fill-preserving-neighbors
+  (assert-import-fills [{"fillColor" "#0f6f6b"} empty-gradient-fill-json
+                        {"fillColorGradient" gradient-json}]
+                       [{:fill-color "#0f6f6b"}
+                        {:fill-color-gradient {:type :linear :start-x 0 :start-y 0
+                                               :end-x 1 :end-y 1 :width 1
+                                               :stops [{:color "#123456" :offset 0}
+                                                       {:color "#abcdef" :offset 1}]}}]))
+
+(t/deftest import-v3-repairs-mixed-fills-on-page-and-component
+  (let [profile (th/create-profile* 1)
+        fills   [{"fillColor" "#0f6f6b" "fillColorGradient" gradient-json "fillOpacity" 0.75}
+                 {"fillColor" "#abcdef" "fillColorGradient" (assoc gradient-json "stops" [])}]
+        {:keys [path page-id shape-id component-id]} (prepare-shape-attr-bundle profile "fills" fills)
+        ids     (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                  (import-bundle profile path))
+        data    (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        expected [{:fill-color-gradient {:type :linear :start-x 0 :start-y 0
+                                         :end-x 1 :end-y 1 :width 1
+                                         :stops [{:color "#123456" :offset 0}
+                                                 {:color "#abcdef" :offset 1}]}
+                   :fill-opacity 0.75}
+                  {:fill-color "#abcdef"}]]
+    (t/is (= 1 (count ids)))
+    (t/is (= expected (get-in data [:pages-index page-id :objects shape-id :fills])))
+    (t/is (= expected (get-in data [:components component-id :objects shape-id :fills])))))
+
+(defn- assert-invalid-fill-rolls-back
+  [profile fill invalid-key]
+  (let [{:keys [path]} (prepare-shape-attr-bundle profile "fills" [fill])
+        project-id     (:default-project-id profile)
+        before         (get-project-file-data project-id)
+        error          (try
+                         (binding [cf/flags (disj cf/flags :file-schema-validation :soft-file-schema-validation)]
+                           (import-bundle profile path))
+                         nil
+                         (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(let [path (:in %)]
+                   (and (= :fills (nth path 4 nil)) (= invalid-key (last path))))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-rejects-mixed-fill-with-invalid-solid-and-rolls-back
+  (let [profile (th/create-profile* 1)]
+    (assert-invalid-fill-rolls-back profile
+                                    {"fillColor" "invalid" "fillColorGradient" gradient-json}
+                                    :fill-color)))
+
+(t/deftest import-v3-rejects-mixed-fill-with-invalid-gradient-and-rolls-back
+  (let [profile  (th/create-profile* 1)
+        gradient (assoc-in gradient-json ["stops" 0 "color"] "invalid")]
+    (assert-invalid-fill-rolls-back profile
+                                    {"fillColor" "#123456" "fillColorGradient" gradient}
+                                    :color)))
+
+(t/deftest import-v3-rejects-referenced-empty-gradient-on-page-and-rolls-back
+  (assert-invalid-fill-rolls-back
+   (th/create-profile* 1)
+   (assoc empty-gradient-fill-json "fillColorRefId" (str (uuid/custom 8 1)))
+   :stops))
+
+(defn- assert-invalid-component-fill-rolls-back
+  [fill invalid-key]
+  (let [profile        (th/create-profile* 1)
+        project-id     (:default-project-id profile)
+        first-file     (th/create-file* 2 {:profile-id (:id profile) :project-id project-id})
+        {:keys [path]} (prepare-shape-attr-bundle profile "fills" [fill]
+                                                  :component-only true :preceding-file-id (:id first-file))
+        before         (get-project-file-data project-id)
+        error          (try
+                         (binding [cf/flags (disj cf/flags :file-schema-validation :soft-file-schema-validation)]
+                           (import-bundle profile path))
+                         nil
+                         (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= invalid-key (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-rejects-malformed-component-only-gradient-and-rolls-back
+  (let [gradient (assoc-in gradient-json ["stops" 0 "color"] "invalid")]
+    (assert-invalid-component-fill-rolls-back
+     {"fillColor" "#123456" "fillColorGradient" gradient} :color)))
+
+(t/deftest import-v3-rejects-invalid-solid-with-valid-gradient-in-component-and-rolls-back
+  (assert-invalid-component-fill-rolls-back
+   {"fillColor" "invalid" "fillColorGradient" gradient-json} :fill-color))
+
+(t/deftest import-v3-rejects-nil-component-only-gradient-without-solid-and-rolls-back
+  (assert-invalid-component-fill-rolls-back
+   {"fillColorGradient" nil} :fill-color-gradient))
+
+(t/deftest import-v3-rejects-referenced-empty-gradient-in-component-and-rolls-back
+  (assert-invalid-component-fill-rolls-back
+   (assoc empty-gradient-fill-json "fillColorRefId" (str (uuid/custom 8 1)))
+   :stops))
+
+(def ^:private shadow-json
+  {"style" "drop-shadow" "color" {"color" "#123456" "opacity" 0.4}
+   "offsetX" 1 "offsetY" 2 "blur" 5 "spread" 3})
+
+(def ^:private shadow-attrs
+  {:style :drop-shadow :color {:color "#123456" :opacity 0.4}
+   :offset-x 1 :offset-y 2 :blur 5 :spread 3})
+
+(def ^:private shape-attrs-to-preserve
+  [:id :type :name :x :y :width :height :points :selrect :transform :fills :strokes])
+
+(defn- assert-shadow-color-migration-applied
+  [{:keys [path source-file-id]}]
+  (let [entry (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+    (t/is (some #{"0015-clean-shadow-color"} (get entry "migrations")))))
+
+(t/deftest import-v3-completes-page-shadow-fields
+  (let [profile    (th/create-profile* 1)
+        shadow-id  (uuid/custom 8 1)
+        shadows    [shadow-json
+                    (assoc shadow-json "style" "inner-shadow" "hidden" false)
+                    (assoc shadow-json "id" (str shadow-id) "hidden" true)]
+        bundle     (prepare-shape-attr-bundle profile "shadow" shadows)
+        {:keys [path source-file-id page-id shape-id]} bundle
+        shape-path [:data :pages-index page-id :objects shape-id]
+        source     (get-in (bfc/get-file th/*system* source-file-id {:realize? true :migrate? false}) shape-path)]
+    (assert-shadow-color-migration-applied bundle)
+    (let [ids      (import-bundle profile path)
+          imported (get-in (bfc/get-file th/*system* (first ids) {:realize? true :migrate? false}) shape-path)
+          shadows  (:shadow imported)
+          [id-1 id-2 id-3] (map :id shadows)]
+      (t/is (= 1 (count ids)))
+      (t/is (= (select-keys source shape-attrs-to-preserve)
+               (select-keys imported shape-attrs-to-preserve)))
+      (t/is (every? uuid? [id-1 id-2]))
+      (t/is (distinct? id-1 id-2 id-3))
+      (t/is (= [(assoc shadow-attrs :id id-1 :hidden false)
+                (assoc shadow-attrs :id id-2 :style :inner-shadow :hidden false)
+                (assoc shadow-attrs :id shadow-id :hidden true)]
+               shadows)))))
+
+(t/deftest import-v3-completes-shadow-fields-in-component-only
+  (let [profile    (th/create-profile* 1)
+        bundle     (prepare-shape-attr-bundle profile "shadow" [shadow-json] :component-only true)
+        {:keys [path source-file-id page-id shape-id component-id]} bundle
+        shape-path [:data :pages-index page-id :objects shape-id]
+        source     (get-in (bfc/get-file th/*system* source-file-id {:realize? true :migrate? false}) shape-path)]
+    (assert-shadow-color-migration-applied bundle)
+    (let [ids        (import-bundle profile path)
+          file       (bfc/get-file th/*system* (first ids) {:realize? true :migrate? false})
+          page-shape (get-in file shape-path)
+          [shadow :as shadows] (get-in file [:data :components component-id :objects shape-id :shadow])]
+      (t/is (= 1 (count ids)))
+      (t/is (= (select-keys source shape-attrs-to-preserve)
+               (select-keys page-shape shape-attrs-to-preserve)))
+      (t/is (not (contains? page-shape :shadow)))
+      (t/is (uuid? (:id shadow)))
+      (t/is (= [(assoc shadow-attrs :id (:id shadow) :hidden false)] shadows)))))
+
+(t/deftest import-v3-rejects-explicit-null-shadow-visibility-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        bundle     (prepare-shape-attr-bundle profile "shadow" [(assoc shadow-json "hidden" nil)])
+        before     (get-project-file-data project-id)]
+    (assert-shadow-color-migration-applied bundle)
+    (let [error (try
+                  (import-bundle profile (:path bundle))
+                  nil
+                  (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (t/is (= :data-validation (:code error)))
+      (t/is (some #(= [:shadow 0 :hidden] (drop 4 (:in %)))
+                  (get-in error [:app.common.schema/explain :errors])))
+      (t/is (= before (get-project-file-data project-id))))))
+
+(defn- prepare-group-bundle
+  [profile mode]
+  (let [file         (prepare-simple-file profile)
+        page-id      (uuid/custom 1 1)
+        shape-id     (uuid/custom 2 1)
+        child-id     (uuid/custom 2 2)
+        component-id (uuid/custom 5 3)
+        output       (tmp/tempfile :suffix ".zip")]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-component :id component-id :name "component"
+                             :path "" :main-instance-id shape-id :main-instance-page page-id}])
+    (let [src             (export-file file)
+          shape-entry     (str "files/" (:id file) "/pages/" page-id "/" shape-id ".json")
+          component-entry (str "files/" (:id file) "/components/" component-id ".json")]
+      (with-open [zin (ZipFile. (fs/file src))
+                  zout (ZipOutputStream. (io/output-stream output))]
+        (let [original (-> (.getInputStream zin (.getEntry zin shape-entry))
+                           (slurp :encoding "UTF-8")
+                           (json/read-str))
+              child    (assoc original "id" (str child-id) "parentId" (str shape-id)
+                              "type" "group" "shapes" [] "points" nil "name" "child")
+              altered  (cond-> (assoc original "type" "group" "shapes" [] "points" nil)
+                         (= mode :nested)
+                         (assoc "shapes" [(str child-id)])
+                         (= mode :bad-inverse)
+                         (assoc "transformInverse" {"a" 0 "b" 0 "c" 0 "d" 0 "e" 0 "f" 0})
+                         (= mode :displaced-center)
+                         (assoc "transform" {"a" 1 "b" 0 "c" 0 "d" 1 "e" 1000 "f" -250}
+                                "transformInverse" {"a" 1 "b" 0 "c" 0 "d" 1 "e" -1000 "f" 250})
+                         (= mode :bad-shape)
+                         (assoc "x" 100)
+                         (= mode :masked)
+                         (-> (assoc "maskedGroup" true)
+                             (dissoc "selrect")))]
+          (doseq [entry (enumeration-seq (.entries zin))]
+            (let [name (.getName ^ZipEntry entry)]
+              (.putNextEntry zout (ZipEntry. name))
+              (cond
+                (= name shape-entry)
+                (.write zout (.getBytes (json/write-str altered) "UTF-8"))
+
+                (= name component-entry)
+                (let [component (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                                    (json/read-str)
+                                    (assoc "objects" (cond-> {(str shape-id) altered}
+                                                       (= mode :nested)
+                                                       (assoc (str child-id) child))))]
+                  (.write zout (.getBytes (json/write-str component) "UTF-8")))
+
+                :else
+                (with-open [input (.getInputStream zin entry)]
+                  (io/copy input zout)))
+              (.closeEntry zout)))
+          (when (= mode :nested)
+            (.putNextEntry zout (ZipEntry. (str "files/" (:id file) "/pages/" page-id "/" child-id ".json")))
+            (.write zout (.getBytes (json/write-str child) "UTF-8"))
+            (.closeEntry zout)))))
+    {:path output :page-id page-id :shape-id shape-id :child-id child-id :component-id component-id}))
+
+(t/deftest import-v3-repairs-group-points-on-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]} (prepare-group-bundle profile :empty)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-shape (get-in data [:pages-index page-id :objects shape-id])
+        component-shape (get-in data [:components component-id :objects shape-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (= 4 (count (:points page-shape))))
+    (t/is (= (:points page-shape) (:points (cts/setup-rect (dissoc page-shape :points)))))
+    (t/is (= (:points page-shape) (:points component-shape)))
+    (t/is (= (:name page-shape) (:name component-shape)))
+    (t/is (= [] (:shapes page-shape)))))
+
+(t/deftest import-v3-rejects-empty-masked-group-without-geometry
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :masked)
+        project-id (:default-project-id profile)
+        before (get-project-file-data project-id)
+        error (try
+                (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-repairs-nested-groups-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id child-id component-id]} (prepare-group-bundle profile :nested)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-objects (get-in data [:pages-index page-id :objects])
+        component-objects (get-in data [:components component-id :objects])
+        parent (get page-objects shape-id)
+        child (get page-objects child-id)]
+    (t/is (= [child-id] (:shapes parent)))
+    (t/is (= shape-id (:parent-id child)))
+    (t/is (= [] (:shapes child)))
+    (t/is (= 4 (count (:points parent))))
+    (t/is (= 4 (count (:points child))))
+    (t/is (= (:points parent) (get-in component-objects [shape-id :points])))
+    (t/is (= (:points child) (get-in component-objects [child-id :points])))
+    (t/is (= [child-id] (get-in component-objects [shape-id :shapes])))
+    (t/is (= shape-id (get-in component-objects [child-id :parent-id])))))
+
+(defn- assert-invalid-group-rolls-back
+  [profile path]
+  (let [project-id (:default-project-id profile)
+        before (get-project-file-data project-id)
+        error (try
+                (binding [cf/flags (disj cf/flags :file-schema-validation :soft-file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= :points (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-rejects-group-with-inconsistent-inverse
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :bad-inverse)]
+    (assert-invalid-group-rolls-back profile path)))
+
+(t/deftest import-v3-rejects-group-with-inconsistent-shape-geometry
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :bad-shape)]
+    (assert-invalid-group-rolls-back profile path)))
+
+(t/deftest import-v3-rejects-group-with-displaced-center
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-group-bundle profile :displaced-center)]
+    (assert-invalid-group-rolls-back profile path)))
+
+(t/deftest import-library-120-empty-group-package
+  (let [profile (th/create-profile* 1)
+        path (th/tempfile "backend_tests/test_files/library-1.2.0-empty-group.zip")
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-id (uuid/uuid "15a5f59e-af93-809e-8009-0cb443337f34")
+        shape-id (uuid/uuid "15a5f59e-af93-809e-8009-0cb443449cf8")
+        group (get-in data [:pages-index page-id :objects shape-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (= "empty" (:name group)))
+    (t/is (= [] (:shapes group)))
+    (t/is (= [[0.0 0.0] [0.01 0.0] [0.01 0.01] [0.0 0.01]]
+             (mapv (juxt :x :y) (:points group))))))
+
+(t/deftest import-library-120-empty-masked-group-rolls-back
+  (let [profile (th/create-profile* 1)
+        path (th/tempfile "backend_tests/test_files/library-1.2.0-empty-masked-group.zip")]
+    (assert-invalid-group-rolls-back profile path)))
+
+(defn- assert-invalid-stroke-import
+  [profile path]
+  (let [project-id     (:default-project-id profile)
+        before         (get-project-file-data project-id)
+        error          (try
+                         (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                           (db/tx-run! th/*system*
+                                       (fn [cfg]
+                                         (v3/import-files! (assoc cfg
+                                                                  ::bfc/project-id project-id
+                                                                  ::bfc/team-id (:default-team-id profile)
+                                                                  ::bfc/profile-id (:id profile)
+                                                                  ::bfc/input path)))))
+                         nil
+                         (catch Exception e (ex-data e)))
+        after          (get-project-file-data project-id)]
+    (t/is (= :data-validation (:code error)))
+    (t/is (= before after))
+    error))
+
+(defn- import-invalid-stroke
+  [profile stroke]
+  (let [{:keys [path]} (prepare-stroke-map-bundle profile stroke)]
+    (assert-invalid-stroke-import profile path)))
+
+(t/deftest import-v3-removes-butt-caps-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]}
+        (prepare-stroke-map-bundle profile {"strokeWidth" 2 "strokeColor" "#123456"
+                                            "strokeCapStart" "butt"
+                                            "strokeCapEnd" "butt"})
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-stroke (get-in data [:pages-index page-id :objects shape-id :strokes 0])
+        component-stroke (get-in data [:components component-id :objects shape-id :strokes 0])]
+    (t/is (= 1 (count ids)))
+    (t/is (= {:stroke-width 2 :stroke-color "#123456"} page-stroke))
+    (t/is (= page-stroke component-stroke))))
+
+(t/deftest import-v3-rejects-other-invalid-cap-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeCapStart" "invalid"})]
+    (t/is (some #(= :stroke-cap-start (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
+
+(t/deftest import-v3-rejects-butt-with-unknown-stroke-key-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeCapStart" "butt"
+                                              "strokeUnknown" true})]
+    (t/is (some #(= :stroke-unknown (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
+
+(t/deftest import-v3-repairs-outside-alignment-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]}
+        (prepare-stroke-map-bundle profile {"strokeWidth" 2 "strokeColor" "#123456"
+                                            "strokeAlignment" "outside"})
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-stroke (get-in data [:pages-index page-id :objects shape-id :strokes 0])
+        component-stroke (get-in data [:components component-id :objects shape-id :strokes 0])]
+    (t/is (= 1 (count ids)))
+    (t/is (= {:stroke-width 2 :stroke-color "#123456" :stroke-alignment :outer}
+             page-stroke))
+    (t/is (= page-stroke component-stroke))))
+
+(t/deftest import-v3-rejects-other-invalid-alignment-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeAlignment" "invalid"})]
+    (t/is (some #(= :stroke-alignment (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
+
+(t/deftest import-v3-rejects-outside-with-unknown-stroke-key-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        error (import-invalid-stroke profile {"strokeWidth" 1 "strokeColor" "#000000"
+                                              "strokeAlignment" "outside"
+                                              "strokeUnknown" true})]
+    (t/is (some #(= :stroke-unknown (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))))
+
+(def ^:private stroke-cleanup-migration "0013-clear-invalid-strokes-and-fills")
+
+(def ^:private inside-stroke-json
+  {"strokeWidth" 2 "strokeColor" "#123456" "strokeAlignment" "inside"})
+
+(defn- prepare-strokes-with-migrations
+  [profile strokes migrations]
+  (let [{:keys [path source-file-id] :as bundle}
+        (prepare-shape-attr-bundle profile "strokes" strokes
+                                   :update-file-json #(assoc % "migrations" (vec migrations)))
+        metadata (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+    (t/is (= (set migrations) (set (get metadata "migrations"))))
+    bundle))
+
+(defn- assert-import-preserves-inside-strokes
+  [migrations]
+  (let [profile  (th/create-profile* 1)
+        strokes  [inside-stroke-json
+                  {"strokeWidth" 3 "strokeColor" "#654321" "strokeAlignment" "center"}]
+        expected [{:stroke-width 2 :stroke-color "#123456" :stroke-alignment :inner}
+                  {:stroke-width 3 :stroke-color "#654321" :stroke-alignment :center}]
+        {:keys [path page-id shape-id component-id]}
+        (prepare-strokes-with-migrations profile strokes migrations)
+        [id :as ids] (import-bundle profile path)
+        file     (bfc/get-file th/*system* id :realize? true :migrate? false)
+        data     (:data file)]
+    (t/is (= 1 (count ids)))
+    (t/is (= expected (get-in data [:pages-index page-id :objects shape-id :strokes])))
+    (t/is (= expected (get-in data [:components component-id :objects shape-id :strokes])))
+    (t/is (contains? (:migrations file) stroke-cleanup-migration))))
+
+(t/deftest import-v3-preserves-inside-strokes-with-stroke-cleanup-already-applied
+  (assert-import-preserves-inside-strokes fmg/available-migrations))
+
+(t/deftest import-v3-preserves-inside-strokes-with-stroke-cleanup-pending
+  (assert-import-preserves-inside-strokes (disj fmg/available-migrations stroke-cleanup-migration)))
+
+(t/deftest import-v3-rejects-an-unknown-key-on-an-inside-stroke-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        stroke  (assoc inside-stroke-json "strokeUnknown" true)
+        {:keys [path]} (prepare-strokes-with-migrations profile [stroke] fmg/available-migrations)
+        error   (assert-invalid-stroke-import profile path)
+        attrs   (into #{} (map (comp last :in)) (get-in error [:app.common.schema/explain :errors]))]
+    (t/is (contains? attrs :stroke-unknown))
+    (t/is (not (contains? attrs :stroke-alignment)))))
+
+(t/deftest import-v3-repairs-page-and-component-strokes
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id component-id]} (prepare-stroke-bundle profile true)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-stroke (get-in data [:pages-index page-id :objects shape-id :strokes 0])
+        component-stroke (get-in data [:components component-id :objects shape-id :strokes 0])]
+    (t/is (= {:stroke-width 1 :stroke-color "#000000" :stroke-cap-start :round :stroke-cap-end :round}
+             page-stroke))
+    (t/is (= page-stroke component-stroke))))
+
+(t/deftest import-v3-rejects-invalid-stroke-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-stroke-bundle profile false)
+        project-id (:default-project-id profile)
+        before (set (map :id (db/query th/*system* :file {:project-id project-id})))
+        error (try
+                (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))
+        after (set (map :id (db/query th/*system* :file {:project-id project-id})))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= :stroke-cap-round (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before after))))
+
+(defn- prepare-text-bundle
+  [profile invalid-fills]
+  (let [file         (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)})
+        page-id      (uuid/custom 6 1)
+        shape-id     (uuid/custom 6 2)
+        valid-id     (uuid/custom 6 3)
+        component-id (uuid/custom 6 4)
+        content      {:type "root"
+                      :children [{:type "paragraph-set"
+                                  :children [{:type "paragraph"
+                                              :children [{:text "Hello"
+                                                          :fills [{:fill-color "#123456"}]}]}]}]}
+        positions    [{:x 0 :y 10 :width 20 :height 10 :fills [{:fill-color "#123456"}]}
+                      {:x 20 :y 10 :width 20 :height 10 :fills [{:fill-color "#abcdef"}]}]
+        shape        (fn [id]
+                       (cts/setup-shape {:id id :name "text" :type :text
+                                         :frame-id uuid/zero :parent-id uuid/zero
+                                         :content content :position-data positions}))
+        output       (tmp/tempfile :suffix ".zip")]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-page :name "page" :id page-id}])
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-obj :page-id page-id :id shape-id
+                             :parent-id uuid/zero :frame-id uuid/zero
+                             :components-v2 true :obj (shape shape-id)}
+                            {:type :add-obj :page-id page-id :id valid-id
+                             :parent-id uuid/zero :frame-id uuid/zero
+                             :components-v2 true :obj (shape valid-id)}
+                            {:type :add-component :id component-id :name "component"
+                             :path "" :main-instance-id shape-id :main-instance-page page-id}])
+    (let [src             (export-file file)
+          shape-entry     (str "files/" (:id file) "/pages/" page-id "/" shape-id ".json")
+          component-entry (str "files/" (:id file) "/components/" component-id ".json")]
+      (with-open [zin  (ZipFile. (fs/file src))
+                  zout (ZipOutputStream. (io/output-stream output))]
+        (let [original (-> (.getInputStream zin (.getEntry zin shape-entry))
+                           (slurp :encoding "UTF-8")
+                           (json/read-str))
+              altered  (if invalid-fills
+                         (assoc-in original ["positionData" 1 "fills"] "invalid")
+                         (update-in original ["positionData" 1] dissoc "fills"))]
+          (doseq [entry (enumeration-seq (.entries zin))]
+            (let [name (.getName ^ZipEntry entry)]
+              (.putNextEntry zout (ZipEntry. name))
+              (cond
+                (= name shape-entry)
+                (.write zout (.getBytes (json/write-str altered) "UTF-8"))
+
+                (= name component-entry)
+                (let [component (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                                    (json/read-str)
+                                    (assoc "objects" {(str shape-id) altered}))]
+                  (.write zout (.getBytes (json/write-str component) "UTF-8")))
+
+                :else
+                (with-open [input (.getInputStream zin entry)]
+                  (io/copy input zout)))
+              (.closeEntry zout))))))
+    {:path output :page-id page-id :shape-id shape-id :valid-id valid-id
+     :component-id component-id :content content :positions positions}))
+
+(t/deftest import-v3-repairs-missing-text-fills-in-page-and-component
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id valid-id component-id content positions]}
+        (prepare-text-bundle profile false)
+        ids (binding [cf/flags (conj cf/flags :file-schema-validation)]
+              (import-bundle profile path))
+        data (:data (bfc/get-file th/*system* (first ids) {:realize? true}))
+        page-shape (get-in data [:pages-index page-id :objects shape-id])
+        component-shape (get-in data [:components component-id :objects shape-id])
+        valid-shape (get-in data [:pages-index page-id :objects valid-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (some? page-shape))
+    (t/is (some? component-shape))
+    (t/is (not (contains? page-shape :position-data)))
+    (t/is (not (contains? component-shape :position-data)))
+    (t/is (= content (:content page-shape) (:content component-shape)))
+    (t/is (= positions (:position-data valid-shape)))))
+
+(t/deftest import-v3-rejects-invalid-text-fills-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-text-bundle profile true)
+        project-id (:default-project-id profile)
+        before (set (map :id (db/query th/*system* :file {:project-id project-id})))
+        error (try
+                (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (v3/import-files! (assoc cfg
+                                                         ::bfc/project-id project-id
+                                                         ::bfc/team-id (:default-team-id profile)
+                                                         ::bfc/profile-id (:id profile)
+                                                         ::bfc/input path)))))
+                nil
+                (catch Exception e (ex-data e)))
+        after (set (map :id (db/query th/*system* :file {:project-id project-id})))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= :fills (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before after))))
 
 (defn- remove-zip-entries
   "Copy the zip `src` to `dst` without the entries whose name ends with
@@ -3650,6 +4551,542 @@
           (t/is (not (contains? (bfc/get-libraries th/*system* [file-id])
                                 file-id))))))))
 
+(def ^:private flow-migration "0041-normalize-page-flows")
+(def ^:private flow-page-id (uuid/custom 1 1))
+(def ^:private flow-board-ids (mapv #(uuid/custom 3 %) (range 1 10)))
+(def ^:private legacy-page-flows
+  (mapv (fn [n board-id]
+          {:id (uuid/custom 4 (- 10 n))
+           :name (str "Start → " n)
+           :starting-frame board-id})
+        (range 1 10)
+        flow-board-ids))
+
+(defn- prepare-flow-file
+  [profile & [idx]]
+  (let [file (prepare-simple-file profile (or idx 1))]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes
+                  (mapv (fn [board-id]
+                          {:type :add-obj
+                           :page-id flow-page-id
+                           :id board-id
+                           :parent-id uuid/zero
+                           :frame-id uuid/zero
+                           :components-v2 true
+                           :obj (cts/setup-shape
+                                 {:id board-id
+                                  :name "Board"
+                                  :frame-id uuid/zero
+                                  :parent-id uuid/zero
+                                  :hide-in-viewer (= board-id (first flow-board-ids))
+                                  :type :frame})})
+                        flow-board-ids))
+    (bfc/get-file th/*system* (:id file) :realize? true)))
+
+(defn- flow->json
+  [{:keys [id name starting-frame]}]
+  {"id" (str id) "name" name "startingFrame" (str starting-frame)})
+
+(defn- get-persisted-import
+  [file-id]
+  (bfc/get-file th/*system* file-id :migrate? false :realize? true))
+
+(defn- flow-import-cfg
+  [profile path]
+  (assoc th/*system*
+         ::bfc/project-id (:default-project-id profile)
+         ::bfc/team-id (:default-team-id profile)
+         ::bfc/profile-id (:id profile)
+         ::bfc/input path))
+
+(defn- prepare-v3-flow-bundle
+  [profile update-page-json & {:keys [file preceding-file legacy-55-pending update-file-json
+                                      update-preceding-page-json]
+                               :or {update-file-json identity}}]
+  (let [file         (or file (prepare-flow-file profile))
+        file-entry   (str "files/" (:id file) ".json")
+        page-entry   #(str "files/" (:id %) "/pages/" flow-page-id ".json")
+        page-updates (cond-> {(page-entry file) update-page-json}
+                       update-preceding-page-json
+                       (assoc (page-entry preceding-file) update-preceding-page-json))
+        source       (export-file file :preceding-file-id (:id preceding-file))
+        output       (tmp/tempfile :suffix ".zip")]
+    (with-open [zin  (ZipFile. (fs/file source))
+                zout (ZipOutputStream. (io/output-stream output))]
+      (doseq [^ZipEntry entry (enumeration-seq (.entries zin))]
+        (let [name (.getName entry)]
+          (.putNextEntry zout (ZipEntry. name))
+          (with-open [input (.getInputStream zin entry)]
+            (cond
+              (= name file-entry)
+              (let [migrations (cond-> fmg/available-migrations
+                                 legacy-55-pending (disj "legacy-55"))
+                    data       (-> (json/read-str (slurp input :encoding "UTF-8"))
+                                   (assoc "migrations" (vec migrations))
+                                   (update-file-json))]
+                (.write zout (.getBytes (json/write-str data) "UTF-8")))
+
+              (contains? page-updates name)
+              (let [^String page ((get page-updates name) (slurp input :encoding "UTF-8"))]
+                (.write zout (.getBytes page "UTF-8")))
+
+              :else
+              (io/copy input zout)))
+          (.closeEntry zout))))
+    {:source-file file :path output :cfg (flow-import-cfg profile output)}))
+
+(defn- add-page-json-fields
+  [fields]
+  (fn [page-json]
+    (json/write-str (merge (json/read-str page-json) fields) :escape-unicode false)))
+
+(defn- prepare-v1-flow-bundle
+  [profile page-fields & {:keys [file preceding-file legacy-55-pending update-file-metadata]}]
+  (let [file      (or file (prepare-flow-file profile))
+        file-id   (:id file)
+        output    (tmp/tempfile :suffix ".penpot")
+        write-obj v1/write-obj!]
+    ;; Save malformed data directly to exercise the real Fressian writer and reader.
+    (when (seq page-fields)
+      (let [data (update-in (:data file) [:pages-index flow-page-id] merge page-fields)]
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (bfc/update-file! cfg file :data data :migrations fmg/available-migrations)))))
+    (when preceding-file
+      (th/link-file-to-library* {:file-id (:id preceding-file) :library-id file-id}))
+    (let [cfg (assoc th/*system*
+                     ::bfc/file-ids #{(or (:id preceding-file) file-id)}
+                     ::bfc/include-libraries (some? preceding-file))]
+      (if (or legacy-55-pending update-file-metadata)
+        ;; Change only the serialized fixture, after the exporter has read the
+        ;; current file. Otherwise the exporter would try to migrate it first.
+        (with-redefs [v1/write-obj!
+                      (fn [output value]
+                        (write-obj output (if (= file-id (:id value))
+                                            (cond-> value
+                                              legacy-55-pending (update :migrations disj "legacy-55")
+                                              update-file-metadata (update-file-metadata))
+                                            value)))]
+          (v1/export-files! cfg output))
+        (v1/export-files! cfg output)))
+    {:source-file file :cfg (flow-import-cfg profile output)}))
+
+(defn- assert-imported-flows
+  [source-file imported-file expected-flows]
+  (let [page     (get-in imported-file [:data :pages-index flow-page-id])
+        objects  (:objects page)
+        other-id (uuid/custom 1 2)
+        other    (get-in imported-file [:data :pages-index other-id])]
+    (t/is (contains? (:migrations imported-file) flow-migration))
+    (t/is (= (mapv (juxt :id identity) expected-flows) (vec (:flows page))))
+    (t/is (= (get-in source-file [:data :pages]) (get-in imported-file [:data :pages])))
+    (t/is (= {:id other-id :name "test 2"} (select-keys other [:id :name])))
+    (t/is (not (contains? other :flows)))
+    (t/is (every? #(= :frame (:type (get objects %))) flow-board-ids))
+    (t/is (true? (get-in objects [(first flow-board-ids) :hide-in-viewer])))
+    (t/is (not (contains? (:options page) :flows)))))
+
+(defn- prepare-flow-file-after-deletion
+  [profile delete-changes]
+  (let [file (prepare-flow-file profile)
+        flow (first legacy-page-flows)
+        path [:data :pages-index flow-page-id]
+        file (-> file
+                 (assoc-in (conj path :flows) {(:id flow) flow})
+                 (assoc-in (into path [:options :flows]) [flow]))
+        page (get-in file path)
+        file (thf/apply-changes file (delete-changes file page flow))]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (bfc/update-file! cfg file :migrations fmg/available-migrations)))
+    (get-persisted-import (:id file))))
+
+(defn- delete-last-flow
+  [_file page flow]
+  (-> (pcb/empty-changes nil (:id page))
+      (pcb/with-page page)
+      (pcb/set-flow (:id flow) nil)))
+
+(defn- delete-flow-board
+  [file page flow]
+  (let [[_ changes] (cls/generate-delete-shapes (pcb/empty-changes nil (:id page))
+                                                (:data file) page (:objects page)
+                                                #{(:starting-frame flow)} {})]
+    changes))
+
+(defn- assert-deleted-flow-page
+  [file board-present? legacy-flows]
+  (let [page     (get-in file [:data :pages-index flow-page-id])
+        board-id (first flow-board-ids)]
+    (t/is (= flow-page-id (:id page)))
+    (t/is (not (contains? page :flows)))
+    (if board-present?
+      (t/is (= :frame (get-in page [:objects board-id :type])))
+      (t/is (not (contains? (:objects page) board-id))))
+    (t/is (= legacy-flows (get-in page [:options :flows])))))
+
+(defn- legacy-flow-page-json
+  [flows]
+  (add-page-json-fields {"options" {"flows" (mapv flow->json flows)}}))
+
+(t/deftest import-v3-does-not-restore-the-last-deleted-flow
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-last-flow)
+        flows   (get-in file [:data :pages-index flow-page-id :options :flows])]
+    (assert-deleted-flow-page file true [(first legacy-page-flows)])
+    (let [{:keys [cfg]} (prepare-v3-flow-bundle profile (legacy-flow-page-json flows) :file file)
+          imported      (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+      (assert-deleted-flow-page imported true nil))))
+
+(t/deftest import-v3-does-not-restore-a-flow-whose-board-was-deleted
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-flow-board)
+        flows   (get-in file [:data :pages-index flow-page-id :options :flows])]
+    (assert-deleted-flow-page file false [(first legacy-page-flows)])
+    (let [{:keys [cfg]} (prepare-v3-flow-bundle profile (legacy-flow-page-json flows) :file file)
+          imported      (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+      (assert-deleted-flow-page imported false nil))))
+
+(t/deftest import-v1-does-not-restore-the-last-deleted-flow
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-last-flow)
+        flows   [(first legacy-page-flows)]]
+    (assert-deleted-flow-page file true flows)
+    (let [{:keys [cfg]} (prepare-v1-flow-bundle profile {} :file file)
+          imported      (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+      (assert-deleted-flow-page imported true flows))))
+
+(t/deftest import-v1-does-not-restore-a-flow-whose-board-was-deleted
+  (let [profile (th/create-profile* 1)
+        file    (prepare-flow-file-after-deletion profile delete-flow-board)
+        flows   [(first legacy-page-flows)]]
+    (assert-deleted-flow-page file false flows)
+    (let [{:keys [cfg]} (prepare-v1-flow-bundle profile {} :file file)
+          imported      (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+      (assert-deleted-flow-page imported false flows))))
+
+(t/deftest import-v3-repairs-ordered-page-flows-with-migration-already-applied
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields {"flows" (mapv flow->json legacy-page-flows)}))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v3-does-not-skip-page-metadata-that-is-not-an-object
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg]} (prepare-v3-flow-bundle profile (constantly "[]"))]
+    (t/is (thrown? Exception (v3/import-files! cfg)))))
+
+(t/deftest import-v1-repairs-ordered-page-flows-with-migration-already-applied
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile {:flows legacy-page-flows})
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v1-keeps-unrelated-page-options
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile {:options {:flows legacy-page-flows
+                                                   :background "#112233"}}
+                                :legacy-55-pending true)
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)
+    (t/is (= {:background "#112233"}
+             (get-in imported [:data :pages-index flow-page-id :options])))))
+
+(t/deftest import-v1-recovers-legacy-flows-from-the-data-version-with-an-empty-migration-set
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile {:options {:flows legacy-page-flows}}
+                                :update-file-metadata #(-> %
+                                                           (dissoc :version)
+                                                           (assoc :migrations #{})
+                                                           (assoc-in [:data :version] 54)))
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v1-leaves-legacy-flows-inactive-with-file-version-55-and-no-migration-set
+  (let [profile (th/create-profile* 1)
+        flows   [(first legacy-page-flows)]
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:options {:flows flows}}
+                                :update-file-metadata #(-> %
+                                                           (assoc :version 55)
+                                                           (dissoc :migrations)
+                                                           (assoc-in [:data :version] 54)))
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-deleted-flow-page imported true flows)))
+
+(t/deftest import-v1-prefers-the-migration-set-over-an-older-file-version
+  (let [profile (th/create-profile* 1)
+        flows   [(first legacy-page-flows)]
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:options {:flows flows}}
+                                :update-file-metadata #(assoc % :version 54))
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-deleted-flow-page imported true flows)))
+
+(t/deftest import-v1-uses-each-files-migration-history-within-one-package
+  (let [profile      (th/create-profile* 1)
+        legacy-file  (prepare-flow-file profile 2)
+        current-file (prepare-flow-file-after-deletion profile delete-last-flow)
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:options {:flows legacy-page-flows}}
+                                :file legacy-file
+                                :preceding-file current-file
+                                :legacy-55-pending true)
+        files        (into {} (map (juxt :name identity))
+                           (map get-persisted-import (:file-ids (v1/import-files! cfg))))]
+    (t/is (= #{(:name legacy-file) (:name current-file)} (set (keys files))))
+    (assert-imported-flows legacy-file (get files (:name legacy-file)) legacy-page-flows)
+    (assert-deleted-flow-page (get files (:name current-file)) true [(first legacy-page-flows)])))
+
+(t/deftest import-v1-prefers-canonical-page-flows
+  (let [profile   (th/create-profile* 1)
+        canonical [(first legacy-page-flows)]
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile
+                                {:flows canonical
+                                 :options {:flows [(second legacy-page-flows)]}})
+        imported  (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported canonical)
+    (t/is (not (contains? (get-in imported [:data :pages-index flow-page-id]) :options)))))
+
+(t/deftest import-v1-preserves-pages-without-flows
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]} (prepare-v1-flow-bundle profile {})
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))
+        path     [:data :pages-index flow-page-id]]
+    (t/is (= (get-in source-file [:data :pages]) (get-in imported [:data :pages])))
+    (t/is (= (get-in source-file path) (get-in imported path)))
+    (t/is (not (contains? (get-in imported path) :flows)))))
+
+(t/deftest import-v3-recovers-legacy-flows-from-normalized-option-keys
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"Options" {"Flows" (mapv flow->json legacy-page-flows)
+                                             "background" "#112233"}})
+                                :legacy-55-pending true)
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)
+    (t/is (not (contains? (get-in imported [:data :pages-index flow-page-id]) :options)))))
+
+(t/deftest import-v3-recovers-legacy-flows-from-file-version-54-with-no-migration-set
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile (legacy-flow-page-json legacy-page-flows)
+                                :update-file-json #(-> % (assoc "version" 54) (dissoc "migrations")))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported legacy-page-flows)))
+
+(t/deftest import-v3-leaves-legacy-flows-inactive-with-file-version-55-and-an-empty-migration-set
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (legacy-flow-page-json legacy-page-flows)
+                                :update-file-json #(assoc % "version" 55 "migrations" []))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-deleted-flow-page imported true nil)))
+
+(t/deftest import-v3-uses-each-files-migration-history-within-one-package
+  (let [profile      (th/create-profile* 1)
+        current-file (prepare-flow-file-after-deletion profile delete-last-flow)
+        legacy-file  (prepare-flow-file profile 2)
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (legacy-flow-page-json legacy-page-flows)
+                                :file legacy-file
+                                :preceding-file current-file
+                                :update-preceding-page-json (legacy-flow-page-json [(first legacy-page-flows)])
+                                :legacy-55-pending true)
+        files        (into {} (map (juxt :name identity))
+                           (map get-persisted-import (:file-ids (v3/import-files! cfg))))]
+    (t/is (= #{(:name legacy-file) (:name current-file)} (set (keys files))))
+    (assert-imported-flows legacy-file (get files (:name legacy-file)) legacy-page-flows)
+    (assert-deleted-flow-page (get files (:name current-file)) true nil)))
+
+(defn- flow-with-both-frame-aliases
+  [flow]
+  (assoc (flow->json flow) "starting-frame" (str (second flow-board-ids))))
+
+(t/deftest import-v3-prefers-the-migration-set-and-ignores-ambiguous-inactive-legacy-flows
+  (let [profile (th/create-profile* 1)
+        flow    (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"options" {"flows" [flow]}})
+                                :update-file-json #(assoc % "version" 54))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-deleted-flow-page imported true nil)))
+
+(t/deftest import-v3-ignores-ambiguous-legacy-flows-when-canonical-flows-exist
+  (let [profile   (th/create-profile* 1)
+        canonical [(first legacy-page-flows)]
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"Flows" (mapv flow->json canonical)
+                                  "options" {"flows" [(flow-with-both-frame-aliases
+                                                       (first legacy-page-flows))]}})
+                                :legacy-55-pending true)
+        imported  (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported canonical)))
+
+(defn- assert-invalid-flow-import-rolls-back
+  [importer cfg reason]
+  (let [files  (fn [] (into #{} (map :id)
+                            (db/query th/*system* :file {:project-id (::bfc/project-id cfg)})))
+        before (files)
+        error  (try
+                 (importer cfg)
+                 nil
+                 (catch clojure.lang.ExceptionInfo cause
+                   (ex-data cause)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (= :flows (:field error)))
+    (t/is (= reason (:reason error)))
+    (t/is (= before (files)))))
+
+(t/deftest import-v3-rejects-duplicate-flow-id-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (first legacy-page-flows)
+        {:keys [cfg path]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"flows" [(flow->json flow)
+                                           (flow->json (assoc (second legacy-page-flows) :id (:id flow)))]})
+                                :preceding-file first-file)]
+    (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :duplicate-flow-id)))
+
+(t/deftest import-v3-rejects-missing-flow-board-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"flows" [(flow->json flow)]})
+                                :preceding-file first-file)]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :invalid-starting-frame)))
+
+(t/deftest import-v1-rejects-invalid-flows-without-legacy-copy-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile {:flows [flow]} :preceding-file first-file)]
+    (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-starting-frame)))
+
+(t/deftest import-v1-rejects-invalid-canonical-flows-even-with-legacy-55-pending
+  (let [profile (th/create-profile* 1)
+        invalid (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        {:keys [cfg]}
+        (prepare-v1-flow-bundle profile
+                                {:flows [invalid] :options {:flows [(second legacy-page-flows)]}}
+                                :legacy-55-pending true)]
+    (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-starting-frame)))
+
+(t/deftest import-v3-rejects-null-canonical-flows-instead-of-using-legacy-copy
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"flows" nil
+                                  "options" {"flows" (mapv flow->json legacy-page-flows)}})
+                                :legacy-55-pending true)]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :invalid-flow-list)))
+
+(t/deftest import-v3-rejects-ambiguous-field-in-page-flows
+  (let [profile (th/create-profile* 1)
+        flow    (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"flows" [flow]}))]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :ambiguous-flow-keys)))
+
+(t/deftest import-v3-rejects-ambiguous-field-in-capitalized-page-flows
+  (let [profile (th/create-profile* 1)
+        flow    (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"Flows" [flow]}))]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :ambiguous-flow-keys)))
+
+(t/deftest import-v3-rejects-ambiguous-field-in-effective-legacy-flows
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        flow       (flow-with-both-frame-aliases (first legacy-page-flows))
+        {:keys [cfg]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"Options" {"Flows" [flow]}})
+                                :preceding-file first-file
+                                :legacy-55-pending true)]
+    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :ambiguous-flow-keys)))
+
+(t/deftest import-v3-checks-only-the-last-textual-alias-for-legacy-options
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        add-legacy-options
+        (fn [page]
+          (str (subs page 0 (dec (count page)))
+               ",\"options\":{\"flows\":" (json/write-str [(flow->json flow)]) "}"
+               ",\"Options\":{\"flows\":" (json/write-str [(flow-with-both-frame-aliases flow)]) "}"
+               ",\"options\":{\"flows\":" (json/write-str [(flow->json flow)])
+               ",\"Flows\":" (json/write-str [(flow-with-both-frame-aliases flow)])
+               ",\"flows\":" (json/write-str [(flow->json flow)]) "}}"))
+        {:keys [cfg source-file]} (prepare-v3-flow-bundle profile add-legacy-options :legacy-55-pending true)
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported [flow])))
+
+(defn- import-v3-flow-map
+  [profile flow-id flow-json]
+  (let [{:keys [cfg]} (prepare-v3-flow-bundle profile
+                                              (add-page-json-fields {"flows" {(str flow-id) flow-json}}))
+        imported      (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (get-in imported [:data :pages-index flow-page-id :flows])))
+
+(t/deftest import-v3-canonical-flow-map-keeps-last-kebab-case-field
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        start   (second flow-board-ids)
+        value   (array-map "id" (str (:id flow)) "name" (:name flow)
+                           "startingFrame" (str (:starting-frame flow)) "starting-frame" (str start))]
+    (t/is (= {(:id flow) (assoc flow :starting-frame start)}
+             (import-v3-flow-map profile (:id flow) value)))))
+
+(t/deftest import-v3-canonical-flow-map-keeps-last-camel-case-field
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        start   (second flow-board-ids)
+        value   (array-map "id" (str (:id flow)) "name" (:name flow)
+                           "starting-frame" (str (:starting-frame flow)) "startingFrame" (str start))]
+    (t/is (= {(:id flow) (assoc flow :starting-frame start)}
+             (import-v3-flow-map profile (:id flow) value)))))
+
+(t/deftest import-v3-canonical-flow-map-keeps-the-key-when-it-differs-from-the-flow-id
+  (let [profile (th/create-profile* 1)
+        flow    (first legacy-page-flows)
+        map-key (uuid/custom 4 10)]
+    (t/is (= {map-key flow}
+             (import-v3-flow-map profile map-key (flow->json flow))))))
+
+(t/deftest import-v3-canonical-flow-map-keeps-a-flow-with-a-missing-board
+  (let [profile (th/create-profile* 1)
+        flow    (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))]
+    (t/is (= {(:id flow) flow}
+             (import-v3-flow-map profile (:id flow) (flow->json flow))))))
+
+(t/deftest import-v3-legacy-page-flows-charge-text-budget-once
+  (let [profile (th/create-profile* 1)
+        {:keys [cfg path source-file]}
+        (prepare-v3-flow-bundle profile (add-page-json-fields {"flows" (mapv flow->json legacy-page-flows)}))
+        size    (reduce + (text-entries-sizes path))
+        result  (v3/import-files! (assoc cfg ::bfc/import-max-text-total-size size))
+        saved   (get-persisted-import (first (:file-ids result)))
+        error   (try-import-files! (assoc cfg ::bfc/import-max-text-total-size (dec size)))]
+    (assert-imported-flows source-file saved legacy-page-flows)
+    (t/is (= :binfile-text-total-too-large (:code error)))
+    (t/is (= (dec size) (:max error)))))
+
 (t/deftest export-multi-file-includes-package-relations
   (let [profile          (th/create-profile* 1)
         file             (prepare-simple-file profile)
@@ -3800,3 +5237,305 @@
     (t/is (= [second-id first-id] (:shapes root)))
     (t/is (= "Custom root" (:name root)))))
 
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; V3 PAGE SHAPE IDENTITY
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn- shape-entry-name
+  [file-id page-id basename]
+  (str "files/" file-id "/pages/" page-id "/" basename ".json"))
+
+(defn- prepare-shape-identity-export
+  [profile & {:keys [preceding-file file-id page-id]
+              :or {file-id #uuid "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+                   page-id #uuid "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}}]
+  (let [shape-id #uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        file     (prepare-simple-file profile 1 {:file-id file-id
+                                                 :page-id page-id
+                                                 :shape-id shape-id})]
+    {:path (export-file file :preceding-file-id (:id preceding-file))
+     :file-id file-id
+     :page-id page-id
+     :shape-id shape-id
+     :shape-entry (shape-entry-name file-id page-id shape-id)
+     :root-entry (shape-entry-name file-id page-id uuid/zero)}))
+
+(defn- rewrite-identity-zip
+  "Replace entries by original name, and optionally append new entries.
+  Replacements and additions are pairs of ZIP name and raw text."
+  [path replacements & [additions]]
+  (let [output (tmp/tempfile :suffix ".zip")]
+    (with-open [zip (ZipFile. (fs/file path))
+                out (ZipOutputStream. (io/output-stream output))]
+      (doseq [^ZipEntry entry (enumeration-seq (.entries zip))]
+        (let [name (.getName entry)]
+          (if-let [[new-name ^String text] (get replacements name)]
+            (do
+              (.putNextEntry out (ZipEntry. new-name))
+              (.write out (.getBytes text "UTF-8")))
+            (do
+              (.putNextEntry out (ZipEntry. name))
+              (with-open [input (.getInputStream zip entry)]
+                (io/copy input out))))
+          (.closeEntry out)))
+      (doseq [[name ^String text] additions]
+        (.putNextEntry out (ZipEntry. name))
+        (.write out (.getBytes text "UTF-8"))
+        (.closeEntry out)))
+    output))
+
+(defn- change-shape-json
+  [{:keys [path shape-entry] :as bundle} update-json]
+  (let [shape (read-bundle-json-entry path shape-entry)
+        path  (rewrite-identity-zip path {shape-entry [shape-entry (json/write-str (update-json shape))]})]
+    (assoc bundle :path path)))
+
+(defn prepare-v3-missing-shape-id-bundle
+  "A valid v3 export with only the page rect's JSON id removed."
+  [profile]
+  (change-shape-json (prepare-shape-identity-export profile) #(dissoc % "id")))
+
+(defn- get-project-file-ids
+  [profile]
+  (into #{} (map :id)
+        (th/db-query :file {:project-id (:default-project-id profile)})))
+
+(defn- assert-shape-import-rejected
+  [profile {:keys [path file-id page-id]} reason]
+  (let [before (get-project-file-ids profile)
+        error  (try-import-files! (flow-import-cfg profile path))
+        hint   (:hint error)]
+    (t/is (= {:type :validation
+              :code :binfile-invalid-shape-identity
+              :reason reason
+              :file-id file-id
+              :page-id page-id}
+             (if (map? error)
+               (select-keys error [:type :code :reason :file-id :page-id])
+               error)))
+    (t/is (re-find #"(?i)corrupt" (or hint "")))
+    (t/is (not (re-find #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-|files/|\.json" (or hint ""))))
+    (t/is (= before (get-project-file-ids profile)))))
+
+(t/deftest export-v3-preserves-shape-ids-in-entry-names-and-json
+  (let [{:keys [path shape-entry root-entry shape-id]}
+        (prepare-shape-identity-export (th/create-profile* 1))]
+    (t/is (= (str shape-id) (get (read-bundle-json-entry path shape-entry) "id")))
+    (t/is (= (str uuid/zero) (get (read-bundle-json-entry path root-entry) "id")))))
+
+(t/deftest import-v3-rejects-an-empty-shape-basename-with-a-missing-body-id
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile)
+        shape   (dissoc (read-bundle-json-entry path shape-entry) "id")
+        damaged (rewrite-identity-zip path {shape-entry [(shape-entry-name file-id page-id "")
+                                                         (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id)))
+
+(t/deftest import-v3-rejects-a-non-uuid-shape-basename-with-a-null-body-id
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile)
+        shape   (assoc (read-bundle-json-entry path shape-entry) "id" nil)
+        damaged (rewrite-identity-zip path {shape-entry [(shape-entry-name file-id page-id "not-a-shape-id")
+                                                         (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id)))
+
+(t/deftest import-v3-rejects-an-abbreviated-uuid-as-a-shape-basename
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile)
+        shape   (assoc (read-bundle-json-entry path shape-entry) "id" "0000000a-000b-000c-000d-00000000000e")
+        damaged (rewrite-identity-zip path {shape-entry [(shape-entry-name file-id page-id "a-b-c-d-e")
+                                                         (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id)))
+
+(t/deftest import-v3-rejects-a-missing-shape-id
+  (let [profile (th/create-profile* 1)]
+    (assert-shape-import-rejected profile (prepare-v3-missing-shape-id-bundle profile) :missing-shape-id)))
+
+(t/deftest import-v3-rejects-a-null-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" nil))]
+    (assert-shape-import-rejected profile bundle :missing-shape-id)))
+
+(t/deftest import-v3-rejects-an-empty-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" ""))]
+    (assert-shape-import-rejected profile bundle :invalid-shape-id)))
+
+(t/deftest import-v3-rejects-a-non-uuid-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" "not-a-shape-id"))]
+    (assert-shape-import-rejected profile bundle :invalid-shape-id)))
+
+(t/deftest import-v3-rejects-a-non-string-shape-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" false))]
+    (assert-shape-import-rejected profile bundle :invalid-shape-id)))
+
+(t/deftest import-v3-rejects-a-shape-id-that-differs-from-the-basename
+  (let [profile (th/create-profile* 1)
+        bundle  (change-shape-json (prepare-shape-identity-export profile) #(assoc % "id" (str uuid/zero)))]
+    (assert-shape-import-rejected profile bundle :shape-id-mismatch)))
+
+(t/deftest import-v3-rolls-back-the-first-file-when-only-nil-keys-migration-is-pending-on-the-invalid-second-file
+  (let [profile    (th/create-profile* 1)
+        first-file (prepare-simple-file profile 2)
+        {:keys [path file-id page-id shape-entry] :as bundle}
+        (prepare-shape-identity-export profile :preceding-file first-file)
+        file-entry (str "files/" file-id ".json")
+        metadata   (-> (read-bundle-json-entry path file-entry)
+                       (assoc "migrations" (vec (disj fmg/available-migrations "0036-clear-nil-keys-in-objects"))))
+        shape      (assoc (read-bundle-json-entry path shape-entry) "id" nil)
+        damaged    (rewrite-identity-zip path {file-entry [file-entry (json/write-str metadata)]
+                                               shape-entry [(shape-entry-name file-id page-id "")
+                                                            (json/write-str shape)]})
+        saved      (atom [])
+        save-file  bfc/save-file!]
+    (t/is (= [(:id first-file) file-id] (mapv :id (:files (v3/get-manifest th/*system* damaged)))))
+    (with-redefs [bfc/save-file! (fn [cfg file]
+                                   (let [result (save-file cfg file)]
+                                     (swap! saved conj (:name file))
+                                     result))]
+      (assert-shape-import-rejected profile (assoc bundle :path damaged) :invalid-entry-id))
+    (t/is (= [(:name first-file)] @saved))))
+
+(t/deftest import-v3-rejects-duplicate-shape-basenames-with-different-case-before-reading-bodies
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-id shape-entry] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name file-id page-id (str/upper (str shape-id)))
+        path  (rewrite-identity-zip path {shape-entry [shape-entry "not JSON"]} [[alias "not JSON"]])]
+    (assert-shape-import-rejected profile (assoc bundle :path path) :duplicate-shape-id)))
+
+(t/deftest index-entries-preserves-repeated-identical-shape-entry-names
+  ;; ZipOutputStream refuses to write duplicate names. The index receives a
+  ;; descriptor from the ZIP directory for each occurrence, even if names match.
+  (let [file-id index-test-file-id
+        page-id index-test-page-id
+        id      #uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        name    (shape-entry-name file-id page-id id)
+        entries (get-in (index-entries-of [name name]) [:shapes file-id page-id])]
+    (t/is (= [id id] (mapv :id entries)))
+    (t/is (= [name name] (mapv #(.getName ^ZipEntry (:entry %)) entries)))))
+
+(defn- assert-noncanonical-shape-path-rejected
+  [profile {:keys [path shape-entry] :as bundle} alias keep-canonical]
+  (let [path (if keep-canonical
+               (rewrite-identity-zip path {} [[alias "not JSON"]])
+               (rewrite-identity-zip path {shape-entry [alias "not JSON"]}))]
+    (assert-shape-import-rejected profile (assoc bundle :path path) :noncanonical-shape-path)))
+
+(t/deftest import-v3-rejects-a-shape-with-an-uppercase-file-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name (str/upper (str file-id)) page-id shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-uppercase-file-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name (str/upper (str file-id)) page-id shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
+
+(t/deftest import-v3-rejects-a-shape-with-an-uppercase-page-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name file-id (str/upper (str page-id)) shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-uppercase-page-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        alias (shape-entry-name file-id (str/upper (str page-id)) shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
+
+(t/deftest import-v3-rejects-a-slash-after-the-shape-uuid
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-id shape-entry] :as bundle} (prepare-shape-identity-export profile)
+        name    (shape-entry-name file-id page-id (str shape-id "/"))
+        shape   (read-bundle-json-entry path shape-entry)
+        damaged (rewrite-identity-zip path {shape-entry [name (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :noncanonical-shape-path)))
+
+(t/deftest import-v3-rejects-slashes-after-the-shape-uuid-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        name    (shape-entry-name file-id page-id (str shape-id "//"))]
+    (assert-noncanonical-shape-path-rejected profile bundle name true)))
+
+(t/deftest import-v3-rejects-an-abbreviated-file-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [page-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :file-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name "a-b-c-d-e" page-id shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-abbreviated-file-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [page-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :file-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name "a-b-c-d-e" page-id shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
+
+(t/deftest import-v3-rejects-an-abbreviated-page-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :page-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name file-id "a-b-c-d-e" shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-abbreviated-page-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :page-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name file-id "a-b-c-d-e" shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
+
+(t/deftest import-v3-ignores-shape-path-aliases-outside-the-imported-pages
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-id]} (prepare-shape-identity-export profile)
+        other-page #uuid "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        other-file "FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF"
+        path   (rewrite-identity-zip
+                path {}
+                [[(shape-entry-name other-file page-id shape-id) "not JSON"]
+                 [(shape-entry-name file-id (str/upper (str other-page)) shape-id) "not JSON"]
+                 [(shape-entry-name "a-b-c-d-e" page-id shape-id) "not JSON"]
+                 [(shape-entry-name file-id "a-b-c-d-e" shape-id) "not JSON"]
+                 [(shape-entry-name file-id other-page (str shape-id "/")) "not JSON"]
+                 [(str "files/" file-id "/pages/" other-page ".json")
+                  ;; The reader skips the page metadata: its body id is different.
+                  (json/write-str {"id" (str page-id) "name" "Not imported" "index" 3})]
+                 [(str "files/" file-id "/pages/" page-id "/" shape-id ".txt") "not JSON"]
+                 [(str "files/" file-id "/pages/" page-id "/nested/.json") "not JSON"]
+                 [(str "files/" (str/upper (str file-id)) "/components/" shape-id ".json") "not JSON"]])
+        [id]   (import-bundle profile path)
+        pages  (get-in (get-persisted-import id) [:data :pages-index])
+        objects (get-in pages [page-id :objects])]
+    (t/is (not (contains? pages other-page)))
+    (t/is (= #{uuid/zero shape-id} (set (keys objects))))
+    (t/is (= shape-id (get-in objects [shape-id :id])))
+    (t/is (= [shape-id] (get-in objects [uuid/zero :shapes])))))
+
+(t/deftest import-v3-rebuilds-a-zero-id-shape-that-is-not-a-root-frame
+  (let [profile (th/create-profile* 1)
+        {:keys [path page-id shape-id root-entry]} (prepare-shape-identity-export profile)
+        root   (-> (read-bundle-json-entry path root-entry)
+                   (assoc "type" "rect" "name" "Not a root frame" "shapes" []))
+        path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})
+        [id]   (import-bundle profile path)
+        file   (get-persisted-import id)
+        root   (get-in file [:data :pages-index page-id :objects uuid/zero])]
+    (t/is (= uuid/zero (:id root)))
+    (t/is (= :frame (:type root)))
+    (t/is (= "Root Frame" (:name root)))
+    (t/is (= [shape-id] (:shapes root)))
+    (t/is (nil? (cfv/validate-file file {})))))
+
+(t/deftest import-v3-rejects-an-invalid-root-id-instead-of-rebuilding-the-root
+  (let [profile (th/create-profile* 1)
+        {:keys [path root-entry] :as bundle} (prepare-shape-identity-export profile)
+        root   (assoc (read-bundle-json-entry path root-entry) "id" "")
+        path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path path) :invalid-shape-id)))

@@ -30,6 +30,7 @@
    [common-tests.files-migrations-0038-test]
    [common-tests.files-migrations-0039-test]
    [common-tests.files-migrations-0040-test]
+   [common-tests.files-migrations-0041-test]
    [common-tests.files-migrations-test]
    [common-tests.files.changes-builder-test]
    [common-tests.files.comp-processors-test]
@@ -159,6 +160,7 @@
    'common-tests.files-migrations-0038-test
    'common-tests.files-migrations-0039-test
    'common-tests.files-migrations-0040-test
+   'common-tests.files-migrations-0041-test
    'common-tests.files-migrations-test
    'common-tests.files.changes-builder-test
    'common-tests.files.comp-processors-test

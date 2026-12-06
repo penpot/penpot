@@ -1047,6 +1047,9 @@
 
 (defmethod process-change :mod-component
   [data params]
+  #?(:clj (when (and (map? (:objects params))
+                     (get-in data [:components (:id params)]))
+            (run! cts/check-shape-gradients (vals (:objects params)))))
   (ctkl/mod-component data params))
 
 (defmethod process-change :del-component

@@ -202,14 +202,27 @@ Each page is stored at `files/{file-id}/pages/{page-id}.json`.
 | `id` | UUID | Yes | Page identifier |
 | `name` | string | Yes | Page name |
 | `index` | integer | No | Page order in the file |
-| `options` | object | No | Page options (guides, etc.) |
 | `background` | string | No | Background color (hex) |
-| `flows` | object | No | Prototype flows |
+| `flows` | object | No | Prototype flows keyed by their UUIDs |
 | `guides` | object | No | Ruler guides |
+
+When writing a file, give each flow an `id` that matches its key, a `name`, and a `startingFrame` UUID for its starting board on the same page. Use `flows` on the page, not `options.flows`. For compatibility, v3 import does not check key-to-`id` equality or board references for flows already stored as an object.
+
+V3 import can convert a list in page-level `flows` without changing its order or destinations. Each entry must have a distinct flow ID and start on a distinct board on the same page. If page-level `flows` is present, it takes precedence even if invalid. If it is absent, Penpot recovers a list from `options.flows` only when the file's migration history shows that `legacy-55` was still pending. The importer uses the migration IDs from the file, not the manifest. If the file has no migration IDs, it uses the file's numeric version: 54 is before `legacy-55`, and 55 already includes it. A leftover copy from a migrated file does not restore deleted flows.
+
+The binary v1 importer applies the same recovery to the decoded data and preserves other legacy page options, as does the migration for saved files. V3 still discards those other options.
+
+If Penpot cannot convert the selected list, import fails rather than dropping a flow or changing its starting board. For files already saved in Penpot, the migration leaves the stored data unchanged if it cannot convert the list.
+
+The viewer uses page-level `flows` to pick the first navigable starting board when the link does not specify a board or index. A viewer loaded before this change can open the first board instead after Penpot removes the legacy copy. During an upgrade, reload the viewer to use the new behavior. A rollback does not restore the copy; links with an explicit board or index still work.
 
 ### Shapes
 
 Individual shapes are stored at `files/{file-id}/pages/{page-id}/{shape-id}.json`.
+
+Use the canonical lowercase UUIDs for the `file-id` and `page-id` path segments. The `shape-id` in the filename and the `id` in the JSON must identify the same UUID, and that UUID can appear only once on the page. Penpot and Library refuse to export a page when an object key is not a UUID or does not match the shape's `id`. The v3 importer rejects invalid or duplicate shape IDs rather than skipping or replacing a layer.
+
+For a page being imported, Penpot also rejects shape paths that use a different spelling of its file or page UUID, such as an uppercase or abbreviated UUID, or that put a slash between the shape UUID and `.json`. Penpot rejects these paths even if the ZIP also contains the shape at the expected path. On failure, Penpot does not save a partial import.
 
 #### Shape Types
 
@@ -281,6 +294,14 @@ Optional attributes available on all shapes:
 | `grids` | array | Grid configurations |
 | `appliedTokens` | object | Applied design tokens |
 | `pluginData` | object | Plugin-specific data |
+
+When writing a stroke, use `strokeAlignment: "center"`, `"inner"`, or `"outer"`. During v3 import, Penpot converts `"inside"` to `"inner"` and `"outside"` to `"outer"` on page and component shapes. The conversion changes only the alignment. Other stroke settings still follow the normal import rules. Penpot cannot guarantee that the stroke looks the same as it did in the tool that created the file.
+
+When writing a file, use `constraintsH: "leftright"` to keep both horizontal margins fixed when constraints apply during resize. V3 import converts `constraintsH: "stretch"` to `"leftright"` on page and component shapes. It leaves the stored geometry, vertical constraint, and layout settings unchanged. This is a compatibility rule, not a guarantee that the original producer intended the same resize behavior.
+
+Each `shadow` entry requires an `id` (a UUID or `null`) and a `hidden` boolean. When importing a v3 file, Penpot can fill in these fields on page and component shapes if the rest of the shadow is valid. It assigns a new UUID if `id` is missing and sets `hidden` to `false` if `hidden` is missing. This repair does not replace fields that are already present or remove the shadow.
+
+To navigate without a transition, omit `animation` from a `navigate` interaction. For v3 imports, Penpot treats `animation: null`, `animation: {}`, and `animation: { "animationType": null }` with no other animation fields as omission. It removes only the `animation` field, so the interaction can survive the migration that drops invalid interactions. This rule does not apply to other actions, unknown animation types, or animations with settings.
 
 #### Type-Specific Attributes
 
