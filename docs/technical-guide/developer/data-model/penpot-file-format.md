@@ -220,7 +220,9 @@ The viewer uses page-level `flows` to pick the first navigable starting board wh
 
 Individual shapes are stored at `files/{file-id}/pages/{page-id}/{shape-id}.json`.
 
-Use the canonical lowercase UUIDs for the `file-id` and `page-id` path segments. The `shape-id` in the filename and the `id` in the JSON must identify the same UUID, and that UUID can appear only once on the page. Penpot and Library refuse to export a page when an object key is not a UUID or does not match the shape's `id`. The v3 importer rejects invalid or duplicate shape IDs rather than skipping or replacing a layer. It also rejects a shape path with a noncanonical file or page segment if those UUIDs identify a page being imported. On failure, Penpot does not save a partial import.
+Use the canonical lowercase UUIDs for the `file-id` and `page-id` path segments. The `shape-id` in the filename and the `id` in the JSON must identify the same UUID, and that UUID can appear only once on the page. Penpot and Library refuse to export a page when an object key is not a UUID or does not match the shape's `id`. The v3 importer rejects invalid or duplicate shape IDs rather than skipping or replacing a layer.
+
+For a page being imported, Penpot also rejects shape paths that use a different spelling of its file or page UUID, such as an uppercase or abbreviated UUID, or that put a slash between the shape UUID and `.json`. Penpot rejects these paths even if the ZIP also contains the shape at the expected path. On failure, Penpot does not save a partial import.
 
 #### Shape Types
 
