@@ -9,17 +9,18 @@
    #?(:clj [app.common.fressian :as fres])
    #?(:clj [app.common.json :as json])
    #?(:clj [app.common.test-helpers.tokens :as tht])
-   #?(:clj [clojure.datafy :refer [datafy]])
    [app.common.data :as d]
    [app.common.files.tokens :as cfo]
    [app.common.path-names :as cpn]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.time :as ct]
    [app.common.transit :as tr]
+   [app.common.types.objects-map :as omap]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
+   [clojure.datafy :refer [datafy]]
    [clojure.test :as t]))
 
 (defn setup-virtual-time
@@ -726,6 +727,223 @@
        (t/is (ctob/valid-tokens-lib? tokens-lib'))
        (t/is (= (ctob/set-count tokens-lib') 1))
        (t/is (= (ctob/theme-count tokens-lib') 2)))))
+
+(t/deftest sets-that-repeat-an-id
+  (let [id       (thi/new-id! :set1)
+        make-set #(ctob/make-token-set :id id :name %)
+        stored   {:sets (d/ordered-map "S-a" (make-set "a")
+                                       "S-b" (make-set "b"))
+                  :themes (ctob/get-theme-tree (ctob/make-tokens-lib))
+                  :active-themes #{}}
+        read-lib #(ctob/map->tokens-lib stored)
+        lib      (read-lib)
+        id-of-b  #(ctob/get-id (ctob/get-set-by-name % "b"))]
+
+    (t/testing "a stored library keeps both sets, the later one with an id of its own"
+      (t/is (ctob/valid-tokens-lib? lib))
+      (t/is (= ["a" "b"] (ctob/get-set-names lib)))
+      (t/is (= id (ctob/get-id (ctob/get-set-by-name lib "a"))))
+      (t/is (not= id (id-of-b lib))))
+
+    (t/testing "reading it again gives the same sets"
+      (t/is (= (id-of-b lib) (id-of-b (read-lib))))
+      (t/is (= (datafy lib) (datafy (read-lib)))))
+
+    (t/testing "the id is the same on the backend and the frontend"
+      (let [id   (uuid/custom 1 2)
+            sets (d/ordered-map "S-a" (ctob/make-token-set :id id :name "a")
+                                "S-b" (ctob/make-token-set :id id :name "b"))
+            lib  (ctob/map->tokens-lib :sets sets
+                                       :themes (ctob/get-theme-tree (ctob/make-tokens-lib))
+                                       :active-themes #{})]
+        (t/is (= #uuid "00000000-0539-49bb-0000-00001ec7f496" (id-of-b lib)))))
+
+    (t/testing "adding a set with a taken id keeps both sets, and adding it again replaces it"
+      (let [lib' (-> (ctob/make-tokens-lib)
+                     (ctob/add-set (make-set "a"))
+                     (ctob/add-set (make-set "b"))
+                     (ctob/add-set (make-set "b")))]
+        (t/is (ctob/valid-tokens-lib? lib'))
+        (t/is (= ["a" "b"] (ctob/get-set-names lib')))
+        (t/is (= 2 (ctob/set-count lib')))
+        (t/is (= (id-of-b lib) (id-of-b lib')))))))
+
+(defn- four-set-lib
+  []
+  (-> (ctob/make-tokens-lib)
+      (ctob/add-set (ctob/make-token-set :id (thi/new-id! :a) :name "a"))
+      (ctob/add-set (ctob/make-token-set :id (thi/new-id! :b) :name "b"))
+      (ctob/add-set (ctob/make-token-set :id (thi/new-id! :g-c) :name "g/c"))
+      (ctob/add-set (ctob/make-token-set :id (thi/new-id! :h-c) :name "h/c"))))
+
+(defn- check-replaced
+  "Checks that `lib` is valid, has the sets `names`, and that the set
+  `moved` took the place of the set `replaced`."
+  [lib names moved replaced]
+  (t/is (ctob/valid-tokens-lib? lib))
+  (t/is (= names (into #{} (ctob/get-set-names lib))))
+  (t/is (= (count names) (ctob/set-count lib)))
+  (t/is (some? (ctob/get-set lib (thi/id moved))))
+  (t/is (nil? (ctob/get-set lib (thi/id replaced)))))
+
+(t/deftest a-set-moved-onto-another-replaces-it
+  (doseq [[form prepare] [["plain sets" identity]
+                          ["wrapped sets" ctob/wrap-sets]
+                          #?(:clj ["stored wrapped sets" #(fres/decode (fres/encode (ctob/wrap-sets %)))])]]
+    (t/testing form
+      (let [lib (prepare (four-set-lib))]
+
+        (t/testing "renaming a set"
+          (check-replaced (ctob/update-set lib (thi/id :a) #(ctob/rename % "b"))
+                          #{"b" "g/c" "h/c"} :a :b))
+
+        (t/testing "moving a set"
+          (check-replaced (ctob/move-set lib ["a"] ["g" "c"] nil false)
+                          #{"b" "g/c" "h/c"} :a :g-c))
+
+        (t/testing "moving a set group"
+          (check-replaced (ctob/move-set-group lib ["h"] ["g"] nil false)
+                          #{"a" "b" "g/c"} :h-c :g-c))
+
+        (t/testing "renaming a set group"
+          (check-replaced (ctob/rename-set-group lib ["h"] "g")
+                          #{"a" "b" "g/c"} :h-c :g-c))))))
+
+(t/deftest a-set-stays-under-its-own-id
+  (let [lib    (four-set-lib)
+        new-id (uuid/next)]
+
+    (t/testing "a change that gives a set another id moves it to that id"
+      (let [lib' (ctob/update-set lib (thi/id :a) #(ctob/reid % new-id))]
+        (t/is (ctob/valid-tokens-lib? lib'))
+        (t/is (= "a" (ctob/get-name (ctob/get-set lib' new-id))))
+        (t/is (nil? (ctob/get-set lib' (thi/id :a))))
+        (t/is (= new-id (ctob/get-id (ctob/get-set-by-name lib' "a"))))))
+
+    (t/testing "a change that gives a set the id of another one keeps both"
+      (let [lib' (ctob/update-set lib (thi/id :a) #(ctob/reid % (thi/id :b)))]
+        (t/is (ctob/valid-tokens-lib? lib'))
+        (t/is (= 4 (ctob/set-count lib')))
+        (t/is (= "b" (ctob/get-name (ctob/get-set lib' (thi/id :b)))))
+        (t/is (not= (thi/id :b) (ctob/get-id (ctob/get-set-by-name lib' "a"))))))))
+
+(defn- two-set-lib
+  []
+  (-> (ctob/make-tokens-lib)
+      (ctob/add-set (ctob/make-token-set :id (thi/new-id! :core) :name "core"))
+      (ctob/add-set (ctob/make-token-set :id (thi/new-id! :brand) :name "theme/brand"))
+      (ctob/add-token (thi/id :core) (ctob/make-token :name "color.primary" :type :color :value "#ff0000"))
+      (ctob/add-token (thi/id :brand) (ctob/make-token :name "spacing.md" :type :spacing :value "{spacing.sm} * 2"))
+      (ctob/add-theme (ctob/make-token-theme :id (thi/new-id! :light) :name "light"))
+      (ctob/toggle-set-in-theme (thi/id :light) "core")))
+
+(defn- sets-of
+  [lib]
+  #?(:clj  (.-sets ^app.common.types.tokens_lib.TokensLib lib)
+     :cljs (.-sets ^ctob/TokensLib lib)))
+
+(defn- read-set-ids
+  "The ids of the sets of a library with wrapped sets that were read or
+  written so far."
+  [lib]
+  (into #{} (keys (:cache (datafy (sets-of lib))))))
+
+(t/deftest wrapped-sets-read-and-change-like-plain-ones
+  (let [lib     (two-set-lib)
+        wrapped (ctob/wrap-sets lib)
+        token   (ctob/make-token :name "radius.sm" :type :border-radius :value "4")
+        extra   (ctob/make-token-set :name "extra")
+        change  #(-> %
+                     (ctob/add-token (thi/id :core) token)
+                     (ctob/add-set extra)
+                     (ctob/rename-set-group ["theme"] "skin")
+                     (ctob/delete-set (thi/id :core)))]
+    (t/is (omap/objects-map? (sets-of wrapped)))
+    (t/is (identical? wrapped (ctob/wrap-sets wrapped)))
+    (t/is (ctob/valid-tokens-lib? wrapped))
+    (t/is (= (datafy lib) (datafy wrapped)))
+
+    (let [lib'     (change lib)
+          wrapped' (change wrapped)]
+      (t/is (omap/objects-map? (sets-of wrapped')))
+      (t/is (ctob/valid-tokens-lib? wrapped'))
+      (t/is (= ["skin/brand" "extra"] (ctob/get-set-names lib') (ctob/get-set-names wrapped')))
+      (t/is (= (ctob/export-dtcg-json lib') (ctob/export-dtcg-json wrapped'))))))
+
+(t/deftest wrapped-sets-transit-serialization
+  (let [lib  (ctob/wrap-sets (two-set-lib))
+        lib' (tr/decode-str (tr/encode-str lib))]
+    (t/is (ctob/valid-tokens-lib? lib'))
+
+    #?(:clj
+       (t/testing "the backend reads every set a client sends"
+         (t/is (not (omap/objects-map? (sets-of lib')))))
+
+       :cljs
+       (t/testing "the frontend reads a set when it is first used"
+         (t/is (empty? (read-set-ids lib')))
+         (t/is (= "core" (ctob/get-name (ctob/get-set lib' (thi/id :core)))))
+         (t/is (= #{(thi/id :core)} (read-set-ids lib')))))
+
+    (t/is (= (datafy lib) (datafy lib')))))
+
+#?(:clj
+   (t/deftest wrapped-sets-from-a-client-are-checked
+     (let [id      (uuid/next)
+           core    (ctob/make-token-set :id id :name "core")
+           themes  (ctob/get-theme-tree (ctob/make-tokens-lib))
+           send    (fn [tree sets]
+                     (tr/encode-str (app.common.types.tokens_lib.TokensLib.
+                                     tree (omap/from-data sets) themes #{})))
+           accepted? (fn [sent]
+                       (try
+                         (ctob/valid-tokens-lib? (tr/decode-str sent))
+                         (catch Exception _ false)))]
+
+       (t/testing "a library whose tree and sets match is taken"
+         (t/is (accepted? (send (d/ordered-map "S-core" id)
+                                {id (tr/encode-str core)}))))
+
+       (t/testing "text that is not a set is rejected"
+         (t/is (not (accepted? (send (d/ordered-map "S-core" id)
+                                     {id (tr/encode-str {:name "core"})})))))
+
+       (t/testing "a set under another id is rejected"
+         (let [other (uuid/next)]
+           (t/is (not (accepted? (send (d/ordered-map "S-core" other)
+                                       {other (tr/encode-str core)}))))))
+
+       (t/testing "an id at two places of the tree is rejected"
+         (t/is (not (accepted? (send (d/ordered-map "S-core" id "S-other" id)
+                                     {id (tr/encode-str core)}))))))))
+
+#?(:clj
+   (t/deftest wrapped-sets-fressian-serialization
+     (let [lib   (ctob/wrap-sets (two-set-lib))
+           bytes (fres/encode lib)
+           lib'  (fres/decode bytes)]
+
+       (t/testing "reading, checking and counting the library reads no set"
+         (t/is (omap/objects-map? (sets-of lib')))
+         (t/is (ctob/valid-tokens-lib? lib'))
+         (t/is (= 2 (ctob/set-count lib')))
+         (t/is (not (ctob/empty-lib? lib')))
+         (t/is (ctob/set-path-exists? lib' ["theme" "brand"]))
+         (t/is (empty? (read-set-ids lib'))))
+
+       (t/testing "written back unchanged, it is the same bytes and reads no set"
+         (t/is (= (seq bytes) (seq (fres/encode lib'))))
+         (t/is (empty? (read-set-ids lib'))))
+
+       (t/testing "a token change reads only its set"
+         (let [token (ctob/make-token :name "radius.sm" :type :border-radius :value "4")
+               lib'' (ctob/add-token lib' (thi/id :core) token)]
+           (t/is (= #{(thi/id :core)} (read-set-ids lib'')))
+           (t/is (= #{"color.primary" "radius.sm"}
+                    (into #{} (keys (ctob/get-tokens (fres/decode (fres/encode lib'')) (thi/id :core))))))))
+
+       (t/testing "it reads as the library it was written from"
+         (t/is (= (datafy lib) (datafy lib')))))))
 
 (t/deftest add-tokens-in-set
   (let [tokens-lib (-> (ctob/make-tokens-lib)
