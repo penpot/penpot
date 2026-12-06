@@ -836,7 +836,8 @@ in `:phases`:
 
 Each block retains ordered command events, raw numeric vectors, and any
 completion diagnostics. A phase can complete with an empty event vector.
-Initialization and upload durations stay in preparation `:diagnostics`.
+Initialization, upload, and initial view finalization durations belong in
+preparation `:diagnostics`.
 Automatic initial rendering retains its raw trace under
 `[:diagnostics :setup-render]`. Measured commands in the callback supply the
 preparation block's selected events.
@@ -886,6 +887,7 @@ Preparation diagnostics time:
 - module instantiation;
 - graphics context creation and initial size synchronization;
 - upload from setting the initial view through the end of bulk loading;
+- initial view finalization;
 - the automatic render drain to `Full`.
 
 Measured commands record their own intervals during preparation, main, or reset.
@@ -903,7 +905,7 @@ flowchart TD
     E --> F[Time upload through end of bulk loading]
     F --> O[Register declared fonts when the scene contains text]
     O --> P[Measure layout when the scene contains text]
-    P --> V[Finalize the initial view]
+    P --> V[Time initial view finalization]
     V --> G[Run preparation callback]
     G --> H[Render initial Full unless render is none]
     H --> I[Run main]
@@ -942,11 +944,15 @@ also records that call's duration.
 ### Slices and metrics
 
 The browser returns ordered events within each phase. Preparation diagnostics
-retain `module-init-ms`, `graphics-init-ms`, and `upload-ms` separately.
-Text scenes also record `saved-text-upload-ms` from the first text shape
-selection through the last paragraph write, including selection, clearing,
-alignment and encoding. This subduration sits inside `upload-ms`. Layout
-records its own preparation event. View finalization runs after both intervals.
+retain `module-init-ms`, `graphics-init-ms`, `upload-ms`, and
+`view-finalization-ms` separately. Text scenes also record
+`saved-text-upload-ms` from the first text shape selection through the last
+paragraph write, including selection, clearing, alignment and encoding. This
+subduration sits inside `upload-ms`. Layout records its own preparation event.
+
+`view-finalization-ms` measures the initial `_set_view_end` call after any font
+registration and text layout, before the preparation callback. It includes the
+tile-index rebuild and any layout the call performs.
 
 A render drain retains these trace fields:
 
