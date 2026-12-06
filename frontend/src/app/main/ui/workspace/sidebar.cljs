@@ -238,13 +238,6 @@
   []
   (st/emit! (dw/remove-layout-flag :document-history)))
 
-(defn- on-history-panel-ref
-  "Focus the panel when it opens, so Escape reaches it whether it was
-  opened from the header, the shortcut or the main menu."
-  [node]
-  (when (some? node)
-    (dom/focus! node)))
-
 (mf/defc history-content*
   {::mf/private true
    ::mf/memo true}
@@ -258,13 +251,31 @@
         menu-open
         (mf/deref menu-open-ref)
 
+        panel-ref
+        (mf/use-ref nil)
+
+        ;; Focus the panel when it opens, so Escape reaches it whether it
+        ;; was opened from the header, the shortcut or the main menu.
+        on-panel-ref
+        (mf/use-fn
+         (fn [node]
+           (mf/set-ref-val! panel-ref node)
+           (when (some? node)
+             (dom/focus! node))))
+
         ;; The open menu closes itself on the keyup of this same Escape,
-        ;; so the panel only has to stay open. The rename box stops its
+        ;; so the panel only has to stay open. Focus would stay on the
+        ;; menu's trigger, where the browser draws its focus ring after a
+        ;; key press; the panel takes it back instead, since it has no
+        ;; ring and the next Escape closes it. The rename box stops its
         ;; own Escape, so it never reaches the panel.
         dismiss-nested
         (mf/use-fn
          (mf/deps menu-open)
-         (fn [] menu-open))
+         (fn []
+           (when menu-open
+             (some-> (mf/ref-val panel-ref) (dom/focus!))
+             true)))
 
         on-key-down
         (hooks/use-escape-to-close on-close-document-history dismiss-nested)
@@ -289,7 +300,7 @@
                              :icon i/close}]))]
 
     [:div {:class (stl/css :history-content)
-           :ref on-history-panel-ref
+           :ref on-panel-ref
            :tab-index -1
            :on-key-down on-key-down}
      [:> tab-switcher* {:tabs tabs
