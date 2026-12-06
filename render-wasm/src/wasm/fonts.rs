@@ -3,7 +3,7 @@ use macros::{wasm_error, ToJs};
 use crate::error::Error;
 use crate::get_resources;
 use crate::mem;
-use crate::render::FontStore;
+use crate::render::{release_font_caches, FontStore};
 use crate::shapes::{FontFamily, FontStyle};
 use crate::utils::uuid_from_u32_quartet;
 use crate::with_state;
@@ -86,6 +86,7 @@ pub extern "C" fn store_font_url(
 #[wasm_error]
 pub extern "C" fn clear_fonts() -> Result<()> {
     get_resources().fonts = FontStore::try_new()?;
+    release_font_caches();
     Ok(())
 }
 
@@ -123,4 +124,67 @@ pub extern "C" fn is_font_uploaded(
     let font_style = RawFontStyle::from(style);
     let family = FontFamily::new(id, weight, font_style.into());
     get_resources().fonts.has_family(&family, is_emoji)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::globals::TestRenderResourcesGuard;
+    use crate::render::RenderResources;
+    use crate::uuid::Uuid;
+    use skia_safe as skia;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    const FONT_BYTES: &[u8] = include_bytes!("../fonts/sourcesanspro-regular.ttf");
+
+    /// Strong ref count of a typeface. skia-safe keeps its accessor private, so
+    /// this reads `SkRefCntBase::fRefCnt`, stored right after the vtable pointer.
+    fn typeface_ref_count(typeface: &skia::Typeface) -> i32 {
+        unsafe {
+            let ptr: *const u8 = std::mem::transmute_copy(typeface);
+            let count = ptr.add(std::mem::size_of::<usize>()) as *const AtomicI32;
+            (*count).load(Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn clear_fonts_releases_typefaces_held_by_glyph_cache() {
+        let mut resources = RenderResources::try_new_headless().expect("render resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+
+        let family = FontFamily::new(Uuid::new_v4(), 400, FontStyle::Normal);
+        get_resources()
+            .fonts
+            .add(family, FONT_BYTES, false, false)
+            .expect("store font");
+        let typeface = get_resources()
+            .fonts
+            .font_provider()
+            .match_family_style(family.alias().as_str(), skia::FontStyle::default())
+            .expect("stored typeface");
+
+        // Guards the raw read above: one more handle must add exactly one ref.
+        let base = typeface_ref_count(&typeface);
+        let extra = typeface.clone();
+        assert_eq!(typeface_ref_count(&typeface), base + 1);
+        drop(extra);
+        assert_eq!(typeface_ref_count(&typeface), base);
+
+        // Drawing text makes the glyph cache create a strike for the typeface.
+        let mut surface = skia::surfaces::raster_n32_premul((64, 64)).expect("surface");
+        let font = skia::Font::new(typeface.clone(), 24.0);
+        surface
+            .canvas()
+            .draw_str("Ag", (4, 40), &font, &skia::Paint::default());
+        drop(font);
+        drop(surface);
+
+        clear_fonts();
+
+        assert_eq!(
+            typeface_ref_count(&typeface),
+            1,
+            "only the test should hold the typeface"
+        );
+    }
 }
