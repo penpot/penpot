@@ -154,6 +154,28 @@
   (check-starting-frames page (vals (:flows page)))
   page)
 
+(defn check-object-identities
+  "Check that every object key and shape ID are UUIDs that match. Return the page."
+  [page & {:keys [file-id]}]
+  (doseq [[entry-id {:keys [id]}] (:objects page)]
+    (when-let [reason (cond
+                        (not (uuid? entry-id)) :invalid-entry-id
+                        (not (uuid? id)) :invalid-shape-id
+                        (not= entry-id id) :shape-id-mismatch)]
+      (let [page-id (:id page)
+            hint    (case reason
+                      :invalid-entry-id "Corrupt file: invalid page shape entry ID."
+                      :invalid-shape-id "Corrupt file: invalid page shape ID."
+                      :shape-id-mismatch "Corrupt file: page shape ID does not match its entry ID.")]
+        (ex/raise :type :validation
+                  :code :binfile-invalid-shape-identity
+                  :reason reason
+                  :hint hint
+                  ::ex/data (cond-> {}
+                              (uuid? file-id) (assoc :file-id file-id)
+                              (uuid? page-id) (assoc :page-id page-id))))))
+  page)
+
 (defn- convert-flow-list
   [page flows]
   (when-not (vector? flows)
