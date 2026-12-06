@@ -1,7 +1,8 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-03 23:07+0000\n"
-"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-07 00:51+0000\n"
+"Last-Translator: Ingrid Pigueron "
+"<ingridpuxd@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
 "Language: fr\n"
@@ -9,7 +10,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n!=1);\n"
-"X-Generator: Weblate 2026.12.1.dev0\n"
+"X-Generator: Weblate 2026.12.2.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -349,7 +350,7 @@ msgstr ""
 
 #: src/app/main/ui/dashboard/check_updates.cljs:215
 msgid "dashboard.check-updates.unable-title"
-msgstr "IMPOSSIBLE DE VÉRIFIER LES MISES À JOUR"
+msgstr "IMPOSSIBLE DE RECHERCHER DES MISES À JOUR"
 
 #: src/app/main/ui/dashboard/check_updates.cljs:265
 msgid "dashboard.check-updates.uptodate-message"
@@ -10177,3 +10178,18 @@ msgstr ""
 msgid "workspace.save-failure.retrying"
 msgstr ""
 "**Modification désactivée** car les changements ne peuvent être sauvegardés."
+
+#: src/app/main/ui/dashboard/team_form.cljs:122
+msgid "dashboard.create-team-in-organization"
+msgstr "Créer une équipe dans %s"
+
+#: src/app/main/ui/dashboard/project_menu.cljs:108
+msgid "dashboard.pin"
+msgstr "Épingler"
+
+#: src/app/main/data/dashboard.cljs:377
+msgid "dashboard.success-copy-link"
+msgstr "Lien copié dans le presse-papiers"
+
+msgid "inspect.attributes.typography.list-style-type.disc"
+msgstr "Disque"
