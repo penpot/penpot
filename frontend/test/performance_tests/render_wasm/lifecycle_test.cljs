@@ -843,6 +843,8 @@
    (with-entry-env
      (^:async fn [cleanup]
        (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchCallDurations" #js {"_set_view_end" 23})
          (register-phase-case
           {:params {:count 2}
            :preparation {:callback (fn [rtx]
@@ -856,6 +858,7 @@
            (t/is (= "preparation" (:phase data)))
            (t/is (= [:preparation] (mapv :phase (:phases data))))
            (t/is (number? (get-in data [:partial :setup :upload-ms])))
+           (t/is (= 23 (get-in data [:partial :setup :view-finalization-ms])))
            (t/is (some #(= :encode-diagnostic (:operation %)) (:errors data)))
            (t/is (= "invalid-args"
                     (:phase (transit/decode-str
@@ -868,6 +871,8 @@
      (^:async fn [cleanup]
        (let [create-element (.-createElement js/document)]
          (try
+           (unchecked-set js/globalThis "__benchNow" 0)
+           (unchecked-set js/globalThis "__benchCallDurations" #js {"_set_view_end" 23})
            (set! (.-createElement js/document)
                  (fn [_]
                    (let [canvas (fake-canvas 1 nil)
@@ -881,6 +886,7 @@
              (t/is (= :encode-response (:operation data)))
              (t/is (= [:preparation] (mapv :phase (:phases data))))
              (t/is (= :completed (get-in data [:phases 0 :outcome])))
+             (t/is (= 23 (get-in data [:partial :setup :view-finalization-ms])))
              (t/is (seq (:cause data)))
              (t/is (= "invalid-args"
                       (:phase (transit/decode-str
@@ -1157,7 +1163,8 @@
        "_is_font_uploaded" 31
        "_store_font" 37
        "_update_shape_text_layout_for" 19
-       "_set_view_end" 23})
+       "_set_view_end" 23
+       "_render_sync" 29})
 
 (defn- get-setup-calls
   []
@@ -1166,8 +1173,7 @@
                (case kind
                  "render" "render"
                  "fetch" "fetch"
-                 "call" (when (or (some? (aget setup-call-durations operation))
-                                  (= "_render_sync" operation))
+                 "call" (when (some? (aget setup-call-durations operation))
                           operation)
                  nil)))
        vec))
@@ -1192,8 +1198,9 @@
                      "_end_loading" "_update_shape_text_layout_for" "_set_view_end" "render"]
                     (get-setup-calls)))
            (t/is (= 1 (count (set targets))) "layout targets the selected text shape")
-           (t/is (= {:upload-ms 75 :saved-text-upload-ms 49}
-                    (select-keys (:diagnostics prep) [:upload-ms :saved-text-upload-ms])))
+           (t/is (= {:upload-ms 75 :saved-text-upload-ms 49 :view-finalization-ms 23}
+                    (select-keys (:diagnostics prep)
+                                 [:upload-ms :saved-text-upload-ms :view-finalization-ms])))
            (t/is (= [{:command :benches.render-wasm.runtime.text/layout :metrics {:command/elapsed [19]}}]
                     (get-in prep [:phases 0 :events]))))
          (finally
@@ -1215,9 +1222,9 @@
            (t/is (= ["_set_view" "_init_shapes_pool" "_begin_loading" "_set_shapes_batch" "_end_loading" "_set_view_end"
                      "_render_sync" "render"]
                     (get-setup-calls)))
-           (t/is (= {:upload-ms 26}
+           (t/is (= {:upload-ms 26 :view-finalization-ms 23}
                     (select-keys (get-in evidence [:preparation :diagnostics])
-                                 [:upload-ms :saved-text-upload-ms]))))
+                                 [:upload-ms :saved-text-upload-ms :view-finalization-ms]))))
          (finally
            (cleanup)))))))
 
@@ -1284,8 +1291,8 @@
    (with-entry-env
      (^:async fn [cleanup]
        (try
-         (let [started (js/Promise.withResolvers)
-               payload (js/Promise.withResolvers)]
+         (let [^js started (js/Promise.withResolvers)
+               ^js payload (js/Promise.withResolvers)]
            (aset js/window "fetch"
                  (fn [_]
                    (js/Promise.resolve

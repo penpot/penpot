@@ -811,7 +811,7 @@
     diagnostics."
   [id case-desc effective-graphics graphics phases]
   (let [{:keys [module-ms graphics-ms upload-ms saved-text-upload-ms
-                snapshot fingerprint setup-render]} graphics]
+                view-finalization-ms snapshot fingerprint setup-render]} graphics]
     {:preparation-id id
      :case-id (:id case-desc)
      :phases phases
@@ -819,6 +819,7 @@
      :effective-graphics effective-graphics
      :diagnostics (cond-> {:module-init-ms module-ms :graphics-init-ms graphics-ms
                            :upload-ms upload-ms
+                           :view-finalization-ms view-finalization-ms
                            :scene {:shapes (count (:objects snapshot)) :seed (:scene-seed case-desc)}}
                     (some? saved-text-upload-ms) (assoc :saved-text-upload-ms saved-text-upload-ms)
                     setup-render (assoc :setup-render setup-render))}))
@@ -873,19 +874,22 @@
       rtx)))
 
 (defn- ^:async prepare-initial-view
-  "Registers initial fonts, lays out saved text and finalizes the view before
-  the preparation callback.
+  "Registers initial fonts, lays out saved text and times view finalization
+  before the preparation callback.
   Returns a Promise of the callback's context and records the initial Full
   render trace when the case requests that render."
-  [text-ids callback render-mode setup-render rtx]
-  (let [rtx   (if (seq text-ids)
-                (let [fixtures (get-in rtx [:case :params :font-fixtures])
-                      rtx      (if (seq fixtures) (await (register-initial-fonts rtx fixtures)) rtx)]
-                  (await (text/layout* rtx text-ids)))
-                rtx)
-        hooks (:hooks rtx)]
-    ((:check hooks))
-    ((:set-view-end hooks))
+  [text-ids callback render-mode available setup-render rtx]
+  (let [rtx (if (seq text-ids)
+              (let [fixtures (get-in rtx [:case :params :font-fixtures])
+                    rtx      (if (seq fixtures) (await (register-initial-fonts rtx fixtures)) rtx)]
+                (await (text/layout* rtx text-ids)))
+              rtx)
+        {:keys [check now set-view-end]} (:hooks rtx)]
+    (check)
+    (let [start   (now)
+          _       (set-view-end)
+          elapsed (- (now) start)]
+      (vswap! available assoc :view-finalization-ms elapsed))
     (let [rtx (await (callback rtx))]
       (when-not (= :none render-mode)
         (let [hooks (:hooks rtx)]
@@ -905,22 +909,26 @@
     preparation: map with `:owner`, `:case-desc`, `:local-case` and
       `:preparation-id`.
     phases: volatile that receives the raw phase block.
+    available: volatile that receives the view finalization duration.
     graphics: prepared graphics map with the uploaded snapshot and view.
 
   Returns:
-    A Promise of `graphics` with `:context`, the context returned by the
-    callback and initial render, and `:setup-render`, the automatic render
-    trace or nil. A failed preparation phase rejects the Promise."
-  [{:keys [owner case-desc local-case preparation-id]} phases graphics]
+    A Promise of `graphics` with the prepared command context, the initial
+    view finalization duration and the optional setup render trace.
+    A failed preparation phase rejects the Promise."
+  [{:keys [owner case-desc local-case preparation-id]} phases available graphics]
   (let [setup-render (volatile! nil)
         callback     (get-in local-case [:preparation :callback] identity)
         render-mode  (get-in case-desc [:preparation :render])
         context      (command-context case-desc (:hooks owner) graphics)
         context      (await (run-phase :preparation preparation-id context
                                        (partial prepare-initial-view (:text-ids graphics)
-                                                callback render-mode setup-render)
+                                                callback render-mode available setup-render)
                                        phases))]
-    (assoc graphics :context context :setup-render @setup-render)))
+    (assoc graphics
+           :context context
+           :view-finalization-ms (:view-finalization-ms @available)
+           :setup-render @setup-render)))
 
 (defn- prepared-state
   "Collects the reusable context, graphics resources and preparation evidence.
@@ -1036,7 +1044,7 @@
             graphics (->> graphics
                           (upload-scene! epoch case-desc available)
                           (record-setup available))
-            graphics (await (prepare-context preparation phases graphics))]
+            graphics (await (prepare-context preparation phases available graphics))]
         (complete-preparation preparation phases graphics))
       (catch :default cause
         (preparation-failure epoch available phases cause)))))
@@ -1150,7 +1158,14 @@
                                          out)))
                                    out))
                                recovered
-                               [:preparation :phases :scene :effective-graphics])]
+                               [:preparation :phases :scene :effective-graphics])
+            setup      (get-in evidence [:preparation :diagnostics])
+            recovered  (if (and (nil? (:preparation recovered)) (seq setup))
+                         (try
+                           (codec/encode-str setup)
+                           (update-in recovered [:partial :setup] merge setup)
+                           (catch :default _ recovered))
+                         recovered)]
         (t/encode-str (errors/fail-data recovered))))))
 
 (defn- encode-evidence
