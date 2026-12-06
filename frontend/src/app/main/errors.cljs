@@ -1187,6 +1187,16 @@
                (and (some? (seq frames))
                     (not (some located-frame? frames))))))))
 
+(defn- inkeep-readonly-error?
+  [cause]
+  (let [stack (.-stack ^js cause)]
+    (and (= (.-name ^js cause) "TypeError")
+         (= (ex-message cause) "Attempted to assign to readonly property.")
+         (string? stack)
+         (some->> (first (stack-frames stack))
+                  (re-find #"^insertBefore@https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+$")
+                  boolean))))
+
 (defn is-ignorable-exception?
   "True when the error is known to be harmless (browser extensions, injected
    third-party code, analytics, React/extension DOM conflicts, etc.) and
@@ -1196,6 +1206,7 @@
     (or (from-extension? cause)
         (from-posthog? cause)
         (from-injected-code? cause)
+        (inkeep-readonly-error? cause)
         (= message "Possible side-effect in debug-evaluate")
         (= message "Unexpected end of input")
         (str/starts-with? message "invalid props on component")
