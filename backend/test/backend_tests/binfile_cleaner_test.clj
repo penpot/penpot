@@ -278,9 +278,31 @@
     (t/is (= :outside (get-in decoded [:strokes 0 :stroke-alignment])))
     (t/is (= :outer (get-in (clean-v3 decoded) [:strokes 0 :stroke-alignment])))))
 
+(t/deftest decodes-inside-alignment-before-cleaning
+  (let [raw     (cjson/read-str "{\"type\":\"circle\",\"strokes\":[{\"strokeColor\":\"#000000\",\"strokeAlignment\":\"inside\"}]}"
+                                :key-fn json/read-kebab-key)
+        decoded (v3/decode-shape raw)]
+    (t/is (= :inside (get-in decoded [:strokes 0 :stroke-alignment])))
+    (t/is (= :inner (get-in (clean-v3 decoded) [:strokes 0 :stroke-alignment])))))
+
+(t/deftest repairs-inside-alignment-with-round-and-butt-caps
+  (let [shape    {:type :path
+                  :strokes [{:stroke-color "#123456" :stroke-alignment :inside
+                             :stroke-cap-round true :stroke-cap-start :butt}]}
+        expected {:type :path
+                  :strokes [{:stroke-color "#123456" :stroke-alignment :inner
+                             :stroke-cap-end :round}]}]
+    (t/is (= expected (clean-v3 shape)))))
+
 (t/deftest file-gc-cleaner-does-not-repair-outside-alignment
   (let [shape {:strokes [{:stroke-alignment :outside}]}
         file {:data {:pages-index {:page {:objects {:shape shape}}}}}]
+    (t/is (= shape (get-in (cleaner/clean-file file)
+                           [:data :pages-index :page :objects :shape])))))
+
+(t/deftest file-gc-cleaner-does-not-repair-inside-alignment
+  (let [shape {:strokes [{:stroke-alignment :inside}]}
+        file  {:data {:pages-index {:page {:objects {:shape shape}}}}}]
     (t/is (= shape (get-in (cleaner/clean-file file)
                            [:data :pages-index :page :objects :shape])))))
 
