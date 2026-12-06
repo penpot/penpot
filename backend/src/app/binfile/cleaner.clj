@@ -50,6 +50,15 @@
                                              (assoc :ref-file ref-file)))))))
                          shadows))))
 
+(defn- pre-clean-empty-navigation-animation
+  [interaction]
+  (if (and (map? interaction)
+           (= "navigate" (:action-type interaction))
+           (contains? interaction :animation)
+           (contains? #{nil {} {:animation-type nil}} (:animation interaction)))
+    (dissoc interaction :animation)
+    interaction))
+
 (defn clean-shape-pre-decode
   "Applies a pre-decode phase migration to the shape"
   [shape]
@@ -58,7 +67,10 @@
     (pre-clean-bool-content)
 
     (contains? shape :shadow)
-    (pre-clean-shadow-color)))
+    (pre-clean-shadow-color)
+
+    (vector? (:interactions shape))
+    (update :interactions (partial mapv pre-clean-empty-navigation-animation))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; POST DECODE
