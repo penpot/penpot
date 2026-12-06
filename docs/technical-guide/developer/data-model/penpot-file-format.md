@@ -295,6 +295,8 @@ Optional attributes available on all shapes:
 | `appliedTokens` | object | Applied design tokens |
 | `pluginData` | object | Plugin-specific data |
 
+When writing a stroke, use `strokeAlignment: "center"`, `"inner"`, or `"outer"`. During v3 import, Penpot converts `"inside"` to `"inner"` and `"outside"` to `"outer"` on page and component shapes. The conversion changes only the alignment. Other stroke settings still follow the normal import rules. Penpot cannot guarantee that the stroke looks the same as it did in the tool that created the file.
+
 When writing a file, use `constraintsH: "leftright"` to keep both horizontal margins fixed when constraints apply during resize. V3 import converts `constraintsH: "stretch"` to `"leftright"` on page and component shapes. It leaves the stored geometry, vertical constraint, and layout settings unchanged. This is a compatibility rule, not a guarantee that the original producer intended the same resize behavior.
 
 Each `shadow` entry requires an `id` (a UUID or `null`) and a `hidden` boolean. When importing a v3 file, Penpot can fill in these fields on page and component shapes if the rest of the shadow is valid. It assigns a new UUID if `id` is missing and sets `hidden` to `false` if `hidden` is missing. This repair does not replace fields that are already present or remove the shadow.
