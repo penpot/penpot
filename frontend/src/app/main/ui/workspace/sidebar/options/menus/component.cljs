@@ -40,6 +40,7 @@
    [app.main.ui.ds.controls.switch :refer [switch*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.product.input-with-meta :refer [input-with-meta*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.main.ui.workspace.sidebar.options.menus.variants-help-modal]
@@ -861,7 +862,7 @@
                                              :on-enter-group on-enter-group}]))]]]]))
 
 (mf/defc component-pill*
-  [{:keys [icon text subtext menu-entries disabled on-click]}]
+  [{:keys [icon text subtext menu-entries disabled on-click is-broken]}]
   (let [menu-open* (mf/use-state false)
         menu-open? (deref menu-open*)
 
@@ -888,7 +889,8 @@
 
     [:div {:class (stl/css :pill)}
      [:button {:class (stl/css-case :pill-btn true
-                                    :with-menu menu-entries?)
+                                    :with-menu menu-entries?
+                                    :broken is-broken)
                :data-testid "component-pill-button"
                :on-click on-click
                :disabled disabled}
@@ -902,7 +904,13 @@
         text]
        (when subtext
          [:div {:class (stl/css :pill-btn-subtext)}
-          subtext])]]
+          subtext])]
+
+      (when ^boolean is-broken
+        [:> tooltip* {:content (tr "workspace.options.component.broken")
+                      :class (stl/css :pill-btn-broken)}
+         [:> icon* {:icon-id i/orphan
+                    :size "m"}]])]
 
      (when menu-entries?
        [:div {:class (stl/css :pill-actions)}
@@ -925,6 +933,15 @@
                     :class (stl/css :pill-actions-dropdown-item)
                     :on-click (partial do-action action)}
                [:span {:class (stl/css :pill-actions-dropdown-item-label)} title]]))]]])]))
+
+(defn- broken-copy?
+  "True when the shape is a component copy whose main component cannot
+  be found: its library is not connected to the file, or the component
+  was deleted."
+  [shape component]
+  (and (not (ctk/main-instance? shape))
+       (or (nil? component)
+           (true? (:deleted component)))))
 
 (mf/defc component-menu*
   [{:keys [shapes is-swap-opened]}]
@@ -951,7 +968,12 @@
                                                       current-file
                                                       libraries
                                                       {:include-deleted? true}) shapes)
-        same-variant?   (ctv/same-variant? components)
+        broken          (map broken-copy? shapes components)
+        all-broken?     (every? true? broken)
+
+        ;; A broken copy hides the variant data of the whole selection
+        same-variant?   (and (ctv/same-variant? components)
+                             (not-any? true? broken))
 
         ;; For when it's only one shape
         shape           (first shapes)
@@ -1072,12 +1094,13 @@
                                 :text (if (and multi (not same-variant?))
                                         (tr "settings.multiple")
                                         (cpn/last-path shape-name))
-                                :subtext (when (and can-swap? (or (not multi) same-variant?))
-                                           (if (:deleted component)
-                                             (tr "workspace.options.component.unlinked")
-                                             (cpn/merge-path-item-with-dot path (:name component))))
+                                :subtext (when (and can-swap?
+                                                    (or (not multi) same-variant?)
+                                                    (not (broken-copy? shape component)))
+                                           (cpn/merge-path-item-with-dot path (:name component)))
                                 :on-click open-component-panel
                                 :disabled (or is-swap-opened (not can-swap?))
+                                :is-broken all-broken?
                                 :menu-entries menu-entries}]
            (when (and is-variant? main-instance?)
              [:> icon-button* {:variant "ghost"
