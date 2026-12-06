@@ -903,10 +903,9 @@
         path (th/tempfile "backend_tests/test_files/library-1.2.0-empty-masked-group.zip")]
     (assert-invalid-group-rolls-back profile path)))
 
-(defn- import-invalid-stroke
-  [profile stroke]
-  (let [{:keys [path]} (prepare-stroke-map-bundle profile stroke)
-        project-id     (:default-project-id profile)
+(defn- assert-invalid-stroke-import
+  [profile path]
+  (let [project-id     (:default-project-id profile)
         before         (get-project-file-data project-id)
         error          (try
                          (binding [cf/flags (conj cf/flags :file-schema-validation)]
@@ -923,6 +922,11 @@
     (t/is (= :data-validation (:code error)))
     (t/is (= before after))
     error))
+
+(defn- import-invalid-stroke
+  [profile stroke]
+  (let [{:keys [path]} (prepare-stroke-map-bundle profile stroke)]
+    (assert-invalid-stroke-import profile path)))
 
 (t/deftest import-v3-removes-butt-caps-in-page-and-component
   (let [profile (th/create-profile* 1)
@@ -983,6 +987,52 @@
                                               "strokeUnknown" true})]
     (t/is (some #(= :stroke-unknown (last (:in %)))
                 (get-in error [:app.common.schema/explain :errors])))))
+
+(def ^:private stroke-cleanup-migration "0013-clear-invalid-strokes-and-fills")
+
+(def ^:private inside-stroke-json
+  {"strokeWidth" 2 "strokeColor" "#123456" "strokeAlignment" "inside"})
+
+(defn- prepare-strokes-with-migrations
+  [profile strokes migrations]
+  (let [{:keys [path source-file-id] :as bundle}
+        (prepare-shape-attr-bundle profile "strokes" strokes
+                                   :update-file-json #(assoc % "migrations" (vec migrations)))
+        metadata (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+    (t/is (= (set migrations) (set (get metadata "migrations"))))
+    bundle))
+
+(defn- assert-import-preserves-inside-strokes
+  [migrations]
+  (let [profile  (th/create-profile* 1)
+        strokes  [inside-stroke-json
+                  {"strokeWidth" 3 "strokeColor" "#654321" "strokeAlignment" "center"}]
+        expected [{:stroke-width 2 :stroke-color "#123456" :stroke-alignment :inner}
+                  {:stroke-width 3 :stroke-color "#654321" :stroke-alignment :center}]
+        {:keys [path page-id shape-id component-id]}
+        (prepare-strokes-with-migrations profile strokes migrations)
+        [id :as ids] (import-bundle profile path)
+        file     (bfc/get-file th/*system* id :realize? true :migrate? false)
+        data     (:data file)]
+    (t/is (= 1 (count ids)))
+    (t/is (= expected (get-in data [:pages-index page-id :objects shape-id :strokes])))
+    (t/is (= expected (get-in data [:components component-id :objects shape-id :strokes])))
+    (t/is (contains? (:migrations file) stroke-cleanup-migration))))
+
+(t/deftest import-v3-preserves-inside-strokes-with-stroke-cleanup-already-applied
+  (assert-import-preserves-inside-strokes fmg/available-migrations))
+
+(t/deftest import-v3-preserves-inside-strokes-with-stroke-cleanup-pending
+  (assert-import-preserves-inside-strokes (disj fmg/available-migrations stroke-cleanup-migration)))
+
+(t/deftest import-v3-rejects-an-unknown-key-on-an-inside-stroke-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        stroke  (assoc inside-stroke-json "strokeUnknown" true)
+        {:keys [path]} (prepare-strokes-with-migrations profile [stroke] fmg/available-migrations)
+        error   (assert-invalid-stroke-import profile path)
+        attrs   (into #{} (map (comp last :in)) (get-in error [:app.common.schema/explain :errors]))]
+    (t/is (contains? attrs :stroke-unknown))
+    (t/is (not (contains? attrs :stroke-alignment)))))
 
 (t/deftest import-v3-repairs-page-and-component-strokes
   (let [profile (th/create-profile* 1)
