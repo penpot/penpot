@@ -660,16 +660,30 @@
   #{"media" "colors" "components" "typographies"})
 
 (defn- index-page-shape
-  [index file-path page-path basename entry]
-  (let [alias?  (or (not= file-path (str/lower file-path))
-                    (not= page-path (str/lower page-path)))
-        file-id (when alias? (uuid/parse* file-path))
-        page-id (when file-id (uuid/parse* page-path))]
-    (if (some? page-id)
-      ;; Record aliases for diagnostics only. Do not use them to look up content.
-      (update index :noncanonical-shape-paths (fnil conj #{}) [file-id page-id])
-      (update-in index [:shapes file-path page-path] bfc/conj-vec
-                 {:entry entry :page-id page-path :id (uuid/parse* basename)}))))
+  [index file-path page-path basename entry slash-after-basename?]
+  (cond
+    ;; A trailing slash could hide a shape that the old indexer found by UUID.
+    ;; Leave unrelated nested entries alone.
+    (and slash-after-basename? (nil? (parse-uuid basename)))
+    index
+
+    :else
+    (let [file-id (parse-uuid file-path)
+          page-id (parse-uuid page-path)]
+      (cond
+        (and (some? file-id) (some? page-id)
+             (or slash-after-basename?
+                 (not= file-path (str file-id))
+                 (not= page-path (str page-id))))
+        ;; Resolve aliases for diagnostics only, not for content lookups.
+        (update index :noncanonical-shape-paths (fnil conj #{}) [file-id page-id])
+
+        slash-after-basename?
+        index
+
+        :else
+        (update-in index [:shapes file-path page-path] bfc/conj-vec
+                   {:entry entry :page-id page-path :id (uuid/parse* basename)})))))
 
 (defn- index-entry-name
   "Classify a single zip entry by the raw shape of its path and
@@ -694,9 +708,9 @@
           trailing-slash? (str/ends-with? base "/")
           page-shape?     (and (= seg-1 "files")
                                (= seg-3 "pages")
-                               (if trailing-slash?
-                                 (and (= seg-n 4) (not (str/ends-with? base "//")))
-                                 (= seg-n 5)))]
+                               (or (= seg-n 5)
+                                   (and (= seg-n 4) trailing-slash?
+                                        (not (str/ends-with? base "//")))))]
 
       (if-not (and (pos? seg-n) (every? #(pos? (count %)) segs))
         index
@@ -727,7 +741,8 @@
           ;; The special case for an empty basename must precede the page
           ;; metadata branch, since split discards the trailing segment.
           page-shape?
-          (index-page-shape index seg-2 (nth segs 3) (nth segs 4 "") entry)
+          (index-page-shape index seg-2 (nth segs 3) (nth segs 4 "") entry
+                            (and trailing-slash? (= seg-n 5)))
 
           ;; files/<file-id>/pages/<page-id>.json
           (and (= seg-n 4) (= seg-1 "files") (= seg-3 "pages"))
@@ -945,7 +960,7 @@
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id page-id]
   (when (contains? (:noncanonical-shape-paths entries-index) [file-id page-id])
     (raise-invalid-shape-identity file-id page-id :noncanonical-shape-path
-                                  "Corrupt page shape: the entry path must use canonical file and page UUIDs."))
+                                  "Corrupt page shape: the entry path does not match the required format."))
   (let [entries (get-in entries-index [:shapes (str file-id) (str page-id)])]
     (check-shape-entries entries file-id page-id)
     (->> entries
