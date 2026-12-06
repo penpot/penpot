@@ -10,8 +10,7 @@ It also exports `PENPOT_FLAGS` with `enable-backend-asserts` appended (keeping w
 - Run the full task set for each affected module at the end of a plan, or whenever the user explicitly asks for full CI. Do not run it after each plan task or for ordinary implementation work.
 - When `common/` changed: run focused checks for affected consumers too (frontend, backend, exporter; see the dependency graph in `mem:critical-info`), and include them in final full module CI.
 - For a full task-set run, pass every affected module, `common` included: the backend `lint:clj` lints `../common/src` with clj-kondo but does not run `cljfmt` over it, so a `common/` formatting error only shows in the `common:fmt` task (its own `check-fmt:clj`), which is what CI runs.
-- To fix formatting across a module (`--fix`) or repair delimiters
-  (`--paren-repair`) before linting.
+- To fix formatting across a module (`--fix`) or repair delimiters (`--paren-repair`) before linting.
 
 ## How to use (CLI)
 
@@ -34,7 +33,7 @@ Flags:
 
 - Default tasks: `lint`, `test`, `fmt` (format check; `--fix` formats instead). Build is **not** in the default set.
 - `--lint` / `--test` / `--fmt` / `--build` run one task only; `--no-lint` / `--no-test` / `--no-fmt` / `--no-build` drop one task from the default set.
-- Backend tests use the existing test environment by default. Recommend `--isolated` to run them via `scripts/test-postgres` in one-shot mode, with PostgreSQL 18 by default; add `--postgres-version 16` to select 16. `--postgres-version` requires `--isolated`. Isolated mode requires installed versioned server binaries and a non-root user. The runner tries to clean up on success, failure and interruption, and reports cleanup failure; see `mem:backend/testing` for concurrency limits, diagnostics and recovery. GitHub Actions uses an explicitly configured external service.
+- `scripts/ci` uses the existing test environment unless passed `--isolated`; follow the agent isolation rule in `mem:backend/testing` whenever backend tests are selected. `--isolated` runs them via `scripts/test-postgres` in one-shot mode, with PostgreSQL 18 by default; add `--postgres-version 16` to select 16. `--postgres-version` requires `--isolated`. Isolated mode requires installed versioned server binaries and a non-root user. The runner tries to clean up on success, failure and interruption, and reports cleanup failure; see `mem:backend/testing` for concurrency limits, diagnostics and recovery. GitHub Actions uses an explicitly configured external service.
 - `--paren-repair` runs only the delimiter repair — it wraps `scripts/paren-repair` over each module's Clojure/CLJS sources; see `mem:scripts/paren-repair`.
 - For routine implementation checks, select only the needed module and task (for example, `./scripts/ci --lint backend`); use the module's focused test command for changed behavior. The no-task-flags form runs the full task set and is reserved for plan completion or an explicit full-CI request.
 - `--all` selects every module; `--exclude MOD` drops one (repeatable).

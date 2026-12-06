@@ -90,7 +90,7 @@ log path.
 ./scripts/ci --lint frontend
 
 # Changed common/ — validate its consumers too
-./scripts/ci common frontend backend exporter
+./scripts/ci --isolated common frontend backend exporter
 
 # Preview what would run, without running it
 ./scripts/ci --dry-run --all
@@ -99,7 +99,7 @@ log path.
 ## Gotchas
 
 - Run from the repo root.
-- Backend CI uses the configured test environment by default. Prefer `./scripts/ci --test --isolated backend` for a one-shot managed PostgreSQL instance; add `--postgres-version 16` to select 16 instead of 18. Server binaries must be installed and the caller must not be root. See `mem:backend/testing` for named reuse, cleanup, and shared Redis and `/tmp/penpot` concurrency limits.
+- Backend CI uses the configured test environment unless `--isolated` is passed. Follow the isolation rule in `mem:backend/testing`: use `./scripts/ci --test --isolated backend` for a one-shot managed PostgreSQL instance; add `--postgres-version 16` to select 16 instead of 18. Server binaries must be installed and the caller must not be root. See that memory for named reuse, cleanup, and shared Redis and `/tmp/penpot` concurrency limits.
 - Test tasks are long-running (backend runs `clojure -M:dev:test`); give
   the bash call a generous timeout (10–20 minutes) instead of letting it
   time out mid-run.
