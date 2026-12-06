@@ -6,6 +6,7 @@
 
 - Source: `library/src/`; tests: `library/test/`; experimentation/docs: `playground/`, `docs/`; config: `shadow-cljs.edn`, `deps.edn`, `package.json`.
 - From `library/`: build `pnpm run build`; bundle helper `pnpm run build:bundle` or `./scripts/build`; tests `pnpm run test`; watch `pnpm run watch` / `pnpm run watch:test`; lint `pnpm run lint`; format check/fix `pnpm run check-fmt` / `pnpm run fmt`.
+- Public JS tests import the released bundle via `#self` (`target/library/penpot.js`). `pnpm run test` builds only the separate CLJS test target, so rebuild the public bundle with `pnpm run build:bundle` before using the JS tests to verify source changes.
 - When changing file-format construction or export behavior in `common/`, consider whether `@penpot/library` should be tested because it constructs Penpot files outside the app UI.
 - Cross-cutting testing principles and anti-patterns: `mem:testing`.
 
@@ -13,6 +14,7 @@
 
 - The JS build context wraps an atom and implements `IDeref`; `getInternalState` exposes the CLJ state converted to JS.
 - Public methods decode JS objects through the JSON transformer before calling common builder functions. Exceptions become JS `BuilderError` objects with enumerable `cause` and an `explain` getter for Malli explain data.
+- JS shape parameters must supply exactly six own positions in `transform` and `transformInverse` arrays. Check the normalized top-level fields before recursive JS conversion: `Array.reduce` skips holes and can read inherited indices. Reject with `BuilderError` (`data-validation`) before mutating state; the common JSON matrix codec still validates coefficient values.
 - Shape creation validates the initialized shape against `schema:shape` before mutating builder state; schema-invalid shapes raise `BuilderError`. Nested strokes require exactly one of `strokeColor`, `strokeColorGradient` or `strokeImage`. Rounded ends use `strokeCapStart` and `strokeCapEnd`, not `strokeCapRound`. This is not whole-file validation.
 - `create-build-context` can store an optional `referer`, later written into the export manifest.
 - The builder is stateful: call `addFile` before `addPage`. `addPage` resets the frame/group stack to the root and clears page-local naming state when the page closes.

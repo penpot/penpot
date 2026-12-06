@@ -338,6 +338,96 @@ async function readExportedShapes(bytes, fileId, pageId) {
   }
 }
 
+test("addRect accepts matrix arrays and exportAsBytes writes coefficient objects", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const id = context.addRect({
+    x: 10, y: 20, width: 30, height: 40,
+    transform: [2, 0, 0, 4, 6, -8],
+    transformInverse: [0.5, 0, 0, 0.25, -3, 2],
+  });
+
+  const shapes = await readExportedShapes(await penpot.exportAsBytes(context), fileId, pageId);
+  assert.deepEqual(shapes[id].transform, {a: 2, b: 0, c: 0, d: 4, e: 6, f: -8});
+  assert.deepEqual(shapes[id].transformInverse, {a: 0.5, b: 0, c: 0, d: 0.25, e: -3, f: 2});
+});
+
+test("addRect still accepts coefficient objects and strings", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const transform = {a: 2, b: 0, c: 0, d: 4, e: 6, f: -8};
+  const id = context.addRect({
+    x: 10, y: 20, width: 30, height: 40,
+    transform,
+    transformInverse: "0.5,0,0,0.25,-3,2",
+  });
+
+  const shapes = await readExportedShapes(await penpot.exportAsBytes(context), fileId, pageId);
+  assert.deepEqual(shapes[id].transform, transform);
+  assert.deepEqual(shapes[id].transformInverse, {a: 0.5, b: 0, c: 0, d: 0.25, e: -3, f: 2});
+});
+
+test("addRect rejects an invalid matrix array without changing state", () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page"});
+  const before = context.getInternalState();
+
+  assert.throws(() => context.addRect({
+    x: 10, y: 20, width: 30, height: 40,
+    transform: [1, 0, 0, 1, 0],
+  }), (error) => error instanceof penpot.BuilderError && error.code === "data-validation");
+  assert.deepEqual(context.getInternalState(), before);
+});
+
+for (const field of ["transform", "transformInverse", "transform-inverse"]) {
+  test(`addRect rejects a hole in ${field} without changing state`, () => {
+    const context = penpot.createBuildContext();
+    context.addFile({name: "file"});
+    context.addPage({name: "page"});
+    const before = context.getInternalState();
+    const matrix = [1, 0, 0, 0, 1, 0, 0];
+    delete matrix[2];
+
+    assert.throws(() => context.addRect({
+      x: 10, y: 20, width: 30, height: 40,
+      [field]: matrix,
+    }), (error) => error instanceof penpot.BuilderError && error.code === "data-validation");
+    assert.deepEqual(context.getInternalState(), before);
+  });
+}
+
+test("addBoard rejects an inherited matrix coefficient without changing state", () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page"});
+  const before = context.getInternalState();
+  const matrix = [1, 0, 0, 1, 0, 0];
+  delete matrix[2];
+  Object.setPrototypeOf(matrix, Object.assign(Object.create(Array.prototype), {2: 0}));
+
+  assert.throws(() => context.addBoard({
+    name: "board",
+    transformInverse: matrix,
+  }), (error) => error instanceof penpot.BuilderError && error.code === "data-validation");
+  assert.deepEqual(context.getInternalState(), before);
+});
+
+test("addRect rejects a dense matrix array with a null coefficient", () => {
+  const context = penpot.createBuildContext();
+  context.addFile({name: "file"});
+  context.addPage({name: "page"});
+  const before = context.getInternalState();
+
+  assert.throws(() => context.addRect({
+    x: 10, y: 20, width: 30, height: 40,
+    transform: [1, 0, null, 1, 0, 0],
+  }), (error) => error instanceof penpot.BuilderError && error.code === "data-validation");
+  assert.deepEqual(context.getInternalState(), before);
+});
+
 test("addRect rejects a duplicate shape ID on the same page without changing state", async () => {
   const context = penpot.createBuildContext();
   const fileId = context.addFile({name: "file"});

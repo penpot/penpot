@@ -523,6 +523,53 @@
              (select-keys body [:type :code :reason :file-id :page-id])))
     (t/is (= before (get-storage-object-ids)))))
 
+(def ^:private export-geometry-error
+  {:type :validation
+   :code :binfile-invalid-page-geometry
+   :hint "Cannot export a page shape with invalid geometry."})
+
+(t/deftest export-job-fails-without-an-artifact-after-encountering-invalid-page-geometry
+  (let [profile (th/create-profile* 1)
+        valid   (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)})
+        invalid (binfile-test/prepare-v3-text-with-nil-selrect-corners profile)
+        job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
+        before  (get-storage-object-ids)
+        error   (try
+                  (export-binfile/execute-export th/*system* (job-context job-id)
+                                                 {:file-ids (d/ordered-set (:id valid) (:id invalid))
+                                                  :export-type :detach-libraries})
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= {:current 1 :total 2}
+             (get-in (first (progress-events job-id)) [:counters :files])))
+    (t/is (= export-geometry-error (ex-data error)))
+    (when error
+      (t/is (= 1 (jobs/fail th/*system* job-id (@#'runner/error-report error)))))
+    (let [job    (jobs/get-job th/*system* job-id)
+          out    (th/command! {::th/type :get-job ::rpc/profile-id (:id profile) :id job-id})
+          result (:result out)]
+      (t/is (= "failed" (:status job) (:status result)))
+      (t/is (nil? (:result job)))
+      (t/is (nil? (:resource-id job)))
+      (t/is (nil? (:error out)))
+      (t/is (= export-geometry-error (dissoc (:error result) :ex-type))))
+    (t/is (= before (get-storage-object-ids)))))
+
+(t/deftest legacy-export-sends-a-validation-error-instead-of-an-artifact-for-invalid-page-geometry
+  (let [profile (th/create-profile* 1)
+        file    (binfile-test/prepare-v3-text-with-nil-selrect-corners profile)
+        before  (get-storage-object-ids)
+        out     (th/command! {::th/type :export-binfile
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)})
+        events  (some-> (:result out) th/consume-sse)
+        [event body] (last events)]
+    (t/is (nil? (:error out)))
+    (t/is (= :error event))
+    (t/is (not-any? #(= :end (first %)) events))
+    (t/is (= export-geometry-error body))
+    (t/is (= before (get-storage-object-ids)))))
+
 (defn- assert-safe-corruption-hint
   [hint]
   (t/is (re-find #"(?i)corrupt" (or hint "")))

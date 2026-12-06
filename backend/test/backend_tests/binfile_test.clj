@@ -17,10 +17,13 @@
    [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
    [app.common.geom.matrix :as gmt]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.files :as thf]
    [app.common.thumbnails :as thc]
    [app.common.time :as ct]
+   [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
@@ -5573,3 +5576,473 @@
         root   (assoc (read-bundle-json-entry path root-entry) "id" "")
         path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})]
     (assert-shape-import-rejected profile (assoc bundle :path path) :invalid-shape-id)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; V3 PAGE GEOMETRY
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(def ^:private geometry-page-id (uuid/custom 16 1))
+(def ^:private geometry-text-id (uuid/custom 16 2))
+(def ^:private geometry-sibling-id (uuid/custom 16 3))
+
+(defn- get-geometry-objects
+  [file]
+  (get-in file [:data :pages-index geometry-page-id :objects]))
+
+(defn- prepare-page-geometry-file
+  [profile update-objects]
+  (let [file-id (uuid/next)
+        _       (th/create-file* 1 {:id file-id
+                                    :profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        text    (cts/setup-shape {:id geometry-text-id
+                                  :type :text
+                                  :name "Synthetic text"
+                                  :frame-id uuid/zero
+                                  :parent-id uuid/zero
+                                  :x 12.25 :y -7.5 :width 28.5 :height 13.75
+                                  :content {:type "root"
+                                            :children [{:type "paragraph-set"
+                                                        :children [{:type "paragraph"
+                                                                    :children [{:text "Synthetic text"}]}]}]}})
+        sibling (cts/setup-shape {:id geometry-sibling-id
+                                  :type :rect
+                                  :name "Synthetic sibling"
+                                  :frame-id uuid/zero
+                                  :parent-id uuid/zero})
+        objects {uuid/zero (ctp/make-root-shape {geometry-text-id text
+                                                 geometry-sibling-id sibling})
+                 geometry-text-id text
+                 geometry-sibling-id sibling}
+        objects (-> objects
+                    (assoc-in [uuid/zero :name] "Synthetic root")
+                    (assoc-in [uuid/zero :shapes] [geometry-sibling-id geometry-text-id])
+                    (update-objects))
+        file    (get-persisted-import file-id)
+        data    (-> (:data file)
+                    (assoc :pages [geometry-page-id])
+                    (assoc :pages-index
+                           {geometry-page-id {:id geometry-page-id
+                                              :name "Geometry"
+                                              :objects objects}}))]
+    ;; Save the fixture below the normal editing checks, not through a stub
+    ;; of the export reader. Mark all migrations as already applied.
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (bfc/update-file! cfg file :data data :migrations fmg/available-migrations)))
+    (get-persisted-import file-id)))
+
+(defn prepare-v3-text-with-nil-selrect-corners
+  "Persist a text shape whose selection rectangle has no corner coordinates."
+  [profile]
+  (prepare-page-geometry-file profile
+                              #(update-in % [geometry-text-id :selrect]
+                                          assoc :x1 nil :y1 nil :x2 nil :y2 nil)))
+
+(defn- get-geometry-json
+  [bundle file shape-id]
+  (read-bundle-json-entry bundle (shape-entry-name (:id file) geometry-page-id shape-id)))
+
+(defn- get-geometry-attrs
+  [shape]
+  (select-keys shape [:id :name :type :content :parent-id :frame-id :shapes
+                      :x :y :width :height :selrect :points :transform :transform-inverse]))
+
+(defn- get-geometry-snapshot
+  [file]
+  (update-vals (get-geometry-objects file) get-geometry-attrs))
+
+(defn- set-geometry-text-matrices
+  [objects transform inverse]
+  (update objects geometry-text-id
+          (fn [text]
+            (-> text
+                (dissoc :points)
+                (assoc :transform (apply gmt/matrix transform)
+                       :transform-inverse (apply gmt/matrix inverse))
+                (cts/setup-rect)))))
+
+(t/deftest export-v3-writes-valid-page-matrix-vectors-as-objects
+  (let [profile   (th/create-profile* 1)
+        unit      [1 0 0 1 0 0]
+        shear     [1 0 0.25 1 0 0]
+        inverse   [1 0 -0.25 1 0 0]
+        set-matrices #(set-geometry-text-matrices % shear inverse)
+        control   (prepare-page-geometry-file profile set-matrices)
+        source    (prepare-page-geometry-file profile
+                                              #(-> (set-matrices %)
+                                                   (update uuid/zero assoc :transform unit :transform-inverse unit)
+                                                   (update geometry-text-id assoc :transform shear :transform-inverse inverse)))
+        reference (export-file control)
+        bundle    (export-file source)
+        root-json (get-geometry-json bundle source uuid/zero)
+        text-json (get-geometry-json bundle source geometry-text-id)
+        [control-id :as control-ids] (import-bundle profile reference)
+        [import-id :as import-ids]    (import-bundle profile bundle)
+        imported  (get-persisted-import import-id)
+        source'   (get-persisted-import (:id source))]
+    (t/is (= [(str (:id source))] (mapv #(get % "id") (get (read-manifest bundle) "files"))))
+    (t/is (= unit (get-in (get-geometry-objects source) [uuid/zero :transform])))
+    (t/is (= shear (get-in (get-geometry-objects source) [geometry-text-id :transform])))
+    (t/is (= {"a" 1.0 "b" 0.0 "c" 0.0 "d" 1.0 "e" 0.0 "f" 0.0}
+             (get root-json "transform") (get root-json "transformInverse")))
+    (t/is (= {"a" 1.0 "b" 0.0 "c" 0.25 "d" 1.0 "e" 0.0 "f" 0.0} (get text-json "transform")))
+    (t/is (= {"a" 1.0 "b" 0.0 "c" -0.25 "d" 1.0 "e" 0.0 "f" 0.0} (get text-json "transformInverse")))
+    (t/is (= {"x" 12.25 "y" -7.5 "width" 28.5 "height" 13.75
+              "x1" 12.25 "y1" -7.5 "x2" 40.75 "y2" 6.25}
+             (get text-json "selrect")))
+    (t/is (= 1 (count control-ids) (count import-ids)))
+    (t/is (= fmg/available-migrations (:migrations source) (:migrations source') (:migrations imported)))
+    (t/is (= (get-geometry-snapshot control)
+             (get-geometry-snapshot (get-persisted-import control-id))
+             (get-geometry-snapshot imported)))
+    (t/is (= (get-geometry-snapshot source) (get-geometry-snapshot source')))))
+
+(def ^:private export-geometry-error
+  {:type :validation
+   :code :binfile-invalid-page-geometry
+   :hint "Cannot export a page shape with invalid geometry."})
+
+(defn- get-export-error
+  [file]
+  (try
+    (export-file file)
+    nil
+    (catch clojure.lang.ExceptionInfo cause
+      (ex-data cause))))
+
+(t/deftest export-v3-rejects-a-nonconvertible-root-transform-before-writing-that-entry
+  (let [profile (th/create-profile* 1)
+        valid   (prepare-page-geometry-file profile identity)
+        invalid (prepare-page-geometry-file profile #(assoc-in % [uuid/zero :transform] [1 0 0 1 0]))
+        output  (tmp/tempfile :suffix ".zip")
+        error   (try
+                  (v3/export-files! (assoc th/*system*
+                                           ::bfc/file-ids (d/ordered-set (:id valid) (:id invalid))
+                                           ::bfc/output output))
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause
+                    (ex-data cause)))]
+    (t/is (= export-geometry-error error))
+    (with-open [zip (ZipFile. (fs/file output))]
+      (t/is (some? (.getEntry zip (shape-entry-name (:id valid) geometry-page-id uuid/zero))))
+      (t/is (nil? (.getEntry zip (shape-entry-name (:id invalid) geometry-page-id uuid/zero))))
+      (t/is (nil? (.getEntry zip "manifest.json"))))))
+
+(t/deftest export-v3-rejects-a-nonconvertible-root-inverse-transform
+  (let [file (prepare-page-geometry-file (th/create-profile* 1)
+                                         #(assoc-in % [uuid/zero :transform-inverse] [1 0 0 1 0]))]
+    (t/is (= export-geometry-error (get-export-error file)))))
+
+(t/deftest export-v3-rejects-a-nonconvertible-text-transform
+  (let [file (prepare-page-geometry-file (th/create-profile* 1)
+                                         #(assoc-in % [geometry-text-id :transform] [1 0 0 1 0]))]
+    (t/is (= export-geometry-error (get-export-error file)))))
+
+(t/deftest export-v3-rejects-a-nonconvertible-text-inverse-transform
+  (let [file (prepare-page-geometry-file (th/create-profile* 1)
+                                         #(assoc-in % [geometry-text-id :transform-inverse] [1 0 0 1 0]))]
+    (t/is (= export-geometry-error (get-export-error file)))))
+
+(t/deftest export-v3-rejects-nil-text-selection-rectangle-corners
+  (let [file (prepare-v3-text-with-nil-selrect-corners (th/create-profile* 1))
+        rect (get-in (get-geometry-objects file) [geometry-text-id :selrect])]
+    (t/is (grc/rect? rect))
+    (t/is (= {:x1 nil :y1 nil :x2 nil :y2 nil} (select-keys rect [:x1 :y1 :x2 :y2])))
+    (t/is (= export-geometry-error (get-export-error file)))))
+
+(t/deftest export-v3-rejects-a-missing-text-selection-rectangle-corner
+  (let [file (prepare-page-geometry-file (th/create-profile* 1)
+                                         #(update-in % [geometry-text-id :selrect] dissoc :x2))]
+    (t/is (= export-geometry-error (get-export-error file)))))
+
+(t/deftest export-v3-does-not-check-other-page-shapes-for-these-geometry-defects
+  (let [file   (prepare-page-geometry-file (th/create-profile* 1)
+                                           #(-> %
+                                                (assoc-in [geometry-sibling-id :transform] [1 0 0 1 0])
+                                                (assoc-in [geometry-sibling-id :selrect :x2] nil)))
+        bundle (export-file file)
+        rect   (get-geometry-json bundle file geometry-sibling-id)]
+    (t/is (= [1 0 0 1 0] (get rect "transform")))
+    (t/is (nil? (get-in rect ["selrect" "x2"])))
+    (t/is (= [(str (:id file))] (mapv #(get % "id") (get (read-manifest bundle) "files"))))))
+
+(def ^:private json-rect-corners ["x1" "y1" "x2" "y2"])
+(def ^:private identity-vector [1 0 0 1 0 0])
+
+(defn- omit-json-rect-corners
+  [shape]
+  (update shape "selrect" #(apply dissoc % json-rect-corners)))
+
+(defn- rewrite-geometry-bundle
+  [bundle updates]
+  (rewrite-identity-zip
+   bundle
+   (reduce-kv (fn [entries entry update-json]
+                (let [value (read-bundle-json-entry bundle entry)]
+                  (assoc entries entry [entry (json/write-str (update-json value))])))
+              {}
+              updates)))
+
+(defn- get-imported-geometry-file
+  [profile bundle]
+  (let [[id :as ids] (import-bundle profile bundle)
+        file         (get-persisted-import id)]
+    (t/is (= 1 (count ids)))
+    (t/is (= fmg/available-migrations (:migrations file)))
+    file))
+
+(defn- assert-geometry-round-trip
+  [profile source reference modified]
+  (let [control  (get-imported-geometry-file profile reference)
+        imported (get-imported-geometry-file profile modified)]
+    (t/is (= (get-geometry-snapshot source)
+             (get-geometry-snapshot control)
+             (get-geometry-snapshot imported)))
+    (t/is (= "Synthetic root" (get-in (get-geometry-objects imported) [uuid/zero :name])))
+    (t/is (= [geometry-sibling-id geometry-text-id] (get-in (get-geometry-objects imported) [uuid/zero :shapes])))))
+
+(t/deftest import-v3-preserves-page-root-and-nonidentity-text-matrix-vectors
+  (let [profile (th/create-profile* 1)
+        skew    [1.0 0.125 0 1 0 0]
+        inverse [1.0 -0.125 0 1 0 0]
+        source  (prepare-page-geometry-file profile #(set-geometry-text-matrices % skew inverse))
+        control (export-file source)
+        altered (rewrite-geometry-bundle
+                 control
+                 {(shape-entry-name (:id source) geometry-page-id uuid/zero)
+                  #(assoc % "transform" identity-vector "transformInverse" identity-vector)
+                  (shape-entry-name (:id source) geometry-page-id geometry-text-id)
+                  #(assoc % "transform" skew "transformInverse" inverse)})]
+    (assert-geometry-round-trip profile source control altered)))
+
+(t/deftest import-v3-accepts-a-vector-and-object-matrix-pair
+  (let [profile (th/create-profile* 1)
+        skew    [1 0 0.25 1 0 0]
+        source  (prepare-page-geometry-file profile #(set-geometry-text-matrices % skew [1 0 -0.25 1 0 0]))
+        control (export-file source)
+        altered (rewrite-geometry-bundle
+                 control
+                 {(shape-entry-name (:id source) geometry-page-id geometry-text-id)
+                  #(assoc % "transform" skew)})]
+    (assert-geometry-round-trip profile source control altered)))
+
+(defn- assert-text-rectangle-repaired
+  [profile edit-json & {:keys [update-objects migrations]
+                        :or {update-objects identity migrations fmg/available-migrations}}]
+  (let [source     (prepare-page-geometry-file profile update-objects)
+        control    (export-file source)
+        file-entry (str "files/" (:id source) ".json")
+        shape      (shape-entry-name (:id source) geometry-page-id geometry-text-id)
+        altered    (rewrite-geometry-bundle
+                    control
+                    {shape edit-json
+                     file-entry #(assoc % "migrations" (vec migrations))})]
+    (t/is (= migrations (set (get (read-bundle-json-entry altered file-entry) "migrations"))))
+    (assert-geometry-round-trip profile source control altered)))
+
+(t/deftest import-v3-repairs-omitted-text-rectangle-corners
+  (assert-text-rectangle-repaired
+   (th/create-profile* 1)
+   #(dissoc (omit-json-rect-corners %) "rotation" "flipX" "flipY")))
+
+(t/deftest import-v3-repairs-null-text-rectangle-corners
+  (assert-text-rectangle-repaired
+   (th/create-profile* 1)
+   #(-> %
+        (update "selrect" assoc "x1" nil "y1" nil "x2" nil "y2" nil)
+        (assoc "rotation" 0 "flipX" false "flipY" false))))
+
+(defn- omit-corners-and-use-matrix-vectors
+  [shape]
+  (-> shape
+      (omit-json-rect-corners)
+      (assoc "transform" identity-vector "transformInverse" identity-vector)))
+
+(t/deftest import-v3-repairs-combined-text-geometry-with-all-migrations-recorded
+  (assert-text-rectangle-repaired (th/create-profile* 1) omit-corners-and-use-matrix-vectors))
+
+(t/deftest import-v3-repairs-combined-text-geometry-with-two-legacy-migrations-pending
+  (assert-text-rectangle-repaired
+   (th/create-profile* 1)
+   omit-corners-and-use-matrix-vectors
+   :migrations (disj fmg/available-migrations "legacy-25" "legacy-26")))
+
+(defn- set-tiny-text-geometry
+  [objects]
+  (update objects geometry-text-id
+          (fn [{:keys [x y selrect] :as text}]
+            (let [width  0.00048828125
+                  height 0.000244140625
+                  right  (+ x width)
+                  bottom (+ y height)]
+              (assoc text
+                     :width width
+                     :height height
+                     :selrect (assoc selrect :width width :height height :x2 right :y2 bottom)
+                     :points [(gpt/point x y) (gpt/point right y)
+                              (gpt/point right bottom) (gpt/point x bottom)])))))
+
+(t/deftest import-v3-repairs-small-positive-text-rectangles-without-clamping
+  (assert-text-rectangle-repaired
+   (th/create-profile* 1)
+   omit-json-rect-corners
+   :update-objects set-tiny-text-geometry))
+
+(t/deftest import-v3-corroborates-text-geometry-within-tolerance-without-rewriting-points
+  (assert-text-rectangle-repaired
+   (th/create-profile* 1)
+   omit-json-rect-corners
+   :update-objects
+   #(-> %
+        (update-in [geometry-text-id :x] + 0.0005)
+        (update-in [geometry-text-id :points 1 :x] - 0.0008))))
+
+(defn- assert-text-geometry-rejected
+  [profile update-json expected-field & {:keys [preceding-file update-objects]
+                                         :or {update-objects identity}}]
+  (let [source     (prepare-page-geometry-file profile update-objects)
+        control    (export-file source :preceding-file-id (:id preceding-file))
+        file-entry (str "files/" (:id source) ".json")
+        entry      (shape-entry-name (:id source) geometry-page-id geometry-text-id)
+        malformed  (rewrite-geometry-bundle control {entry update-json})
+        before     (get-project-file-ids profile)
+        error      (binding [cf/flags (disj cf/flags :file-schema-validation)]
+                     (try-import-files! (flow-import-cfg profile malformed)))
+        paths      (into #{} (map :in) (get-in error [:app.common.schema/explain :errors]))
+        prefix     [:pages-index geometry-page-id :objects geometry-text-id]]
+    (t/is (= fmg/available-migrations
+             (set (get (read-bundle-json-entry control file-entry) "migrations"))
+             (set (get (read-bundle-json-entry malformed file-entry) "migrations"))))
+    (when preceding-file
+      (t/is (= [(str (:id preceding-file)) (str (:id source))]
+               (mapv #(get % "id") (get (read-manifest malformed) "files")))))
+    (t/is (= {:type :assertion :code :data-validation :hint "invalid file data"}
+             (if (map? error) (select-keys error [:type :code :hint]) error)))
+    (t/is (some #(= expected-field (get % (count prefix))) paths))
+    (t/is (every? #(= prefix (vec (take (count prefix) %))) paths))
+    (t/is (= before (get-project-file-ids profile)))
+    paths))
+
+(t/deftest import-v3-rejects-a-nonconvertible-page-matrix-with-complete-corners
+  (assert-text-geometry-rejected (th/create-profile* 1) #(assoc % "transform" [1 0 0 1 0]) :transform))
+
+(t/deftest import-v3-rejects-a-missing-text-rectangle
+  (assert-text-geometry-rejected (th/create-profile* 1) #(dissoc % "selrect") :selrect))
+
+(t/deftest import-v3-does-not-complete-a-partial-text-rectangle
+  (assert-text-geometry-rejected (th/create-profile* 1) #(update % "selrect" dissoc "x2") :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-on-a-zero-width-text
+  (assert-text-geometry-rejected
+   (th/create-profile* 1)
+   (fn [shape]
+     (let [x (get shape "x")]
+       (-> shape
+           (omit-json-rect-corners)
+           (assoc "width" 0)
+           (assoc-in ["selrect" "width"] 0)
+           (update "points" #(mapv (fn [point] (assoc point "x" x)) %)))))
+   :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-when-text-and-rectangle-dimensions-differ
+  (assert-text-geometry-rejected (th/create-profile* 1)
+                                 #(assoc (omit-json-rect-corners %) "height" 123)
+                                 :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-without-points
+  (assert-text-geometry-rejected (th/create-profile* 1) #(dissoc (omit-json-rect-corners %) "points") :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-with-an-extra-point
+  (assert-text-geometry-rejected (th/create-profile* 1)
+                                 #(update (omit-json-rect-corners %) "points" (fn [points] (conj points (first points))))
+                                 :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-with-reordered-points
+  (assert-text-geometry-rejected (th/create-profile* 1) #(update (omit-json-rect-corners %) "points" (comp vec reverse)) :selrect))
+
+(t/deftest import-v3-does-not-repair-tiny-text-corners-with-inverted-columns
+  (assert-text-geometry-rejected
+   (th/create-profile* 1)
+   #(update (omit-json-rect-corners %) "points"
+            (fn [[top-left top-right bottom-right bottom-left]]
+              [top-right top-left bottom-left bottom-right]))
+   :selrect
+   :update-objects set-tiny-text-geometry))
+
+(t/deftest import-v3-does-not-repair-tiny-text-corners-with-inverted-rows
+  (assert-text-geometry-rejected
+   (th/create-profile* 1)
+   #(update (omit-json-rect-corners %) "points"
+            (fn [[top-left top-right bottom-right bottom-left]]
+              [bottom-left bottom-right top-right top-left]))
+   :selrect
+   :update-objects set-tiny-text-geometry))
+
+(t/deftest import-v3-does-not-repair-corners-outside-point-tolerance
+  (assert-text-geometry-rejected (th/create-profile* 1)
+                                 #(update-in (omit-json-rect-corners %) ["points" 2 "y"] + 0.0011)
+                                 :selrect))
+
+(t/deftest import-v3-rejects-out-of-range-rectangle-inputs-through-file-validation
+  (assert-text-geometry-rejected (th/create-profile* 1)
+                                 #(-> %
+                                      (omit-json-rect-corners)
+                                      (assoc "x" Long/MAX_VALUE "width" 2)
+                                      (update "selrect" assoc "x" Long/MAX_VALUE "width" 2))
+                                 :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-with-a-nearly-identity-matrix
+  (assert-text-geometry-rejected (th/create-profile* 1)
+                                 #(assoc (omit-json-rect-corners %) "transformInverse" [1 0 0 1 0.0005 0])
+                                 :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-on-a-rotated-text
+  (assert-text-geometry-rejected (th/create-profile* 1) #(assoc (omit-json-rect-corners %) "rotation" 1) :selrect))
+
+(t/deftest import-v3-does-not-repair-corners-on-a-flipped-text
+  (assert-text-geometry-rejected (th/create-profile* 1) #(assoc (omit-json-rect-corners %) "flipY" true) :selrect))
+
+(t/deftest import-v3-rolls-back-earlier-files-if-repair-leaves-another-schema-error
+  (let [profile (th/create-profile* 1)
+        valid   (prepare-page-geometry-file profile identity)
+        paths   (assert-text-geometry-rejected profile
+                                               #(assoc (omit-json-rect-corners %) "opacity" "invalid")
+                                               :opacity
+                                               :preceding-file valid)]
+    (t/is (= #{[:pages-index geometry-page-id :objects geometry-text-id :opacity]} paths))))
+
+(defn- import-geometry-component
+  [profile source update-json]
+  (let [control      (export-file source)
+        component-id (uuid/custom 16 4)
+        path         (str "files/" (:id source) "/components/" component-id ".json")
+        text         (get-geometry-json control source geometry-text-id)
+        component    {"id" (str component-id)
+                      "name" "Geometry component"
+                      "path" ""
+                      "mainInstanceId" (str geometry-text-id)
+                      "mainInstancePage" (str geometry-page-id)
+                      "objects" {(str geometry-text-id) (update-json text)}}
+        bundle       (rewrite-identity-zip control {} [[path (json/write-str component)]])
+        saved        (get-imported-geometry-file profile bundle)]
+    (t/is (= (get-geometry-snapshot source) (get-geometry-snapshot saved)))
+    (get-in saved [:data :components component-id :objects geometry-text-id])))
+
+(t/deftest import-v3-decodes-matrix-vectors-in-component-objects
+  (let [profile   (th/create-profile* 1)
+        skew      [1 0 0.25 1 0 0]
+        source    (prepare-page-geometry-file profile #(set-geometry-text-matrices % skew [1 0 -0.25 1 0 0]))
+        component (import-geometry-component profile source #(assoc % "transform" skew))]
+    (t/is (gmt/matrix? (:transform component)))
+    (t/is (= (get-geometry-attrs (get (get-geometry-objects source) geometry-text-id))
+             (get-geometry-attrs component)))))
+
+(t/deftest import-v3-does-not-repair-text-corners-in-component-objects
+  (let [profile   (th/create-profile* 1)
+        source    (prepare-page-geometry-file profile identity)
+        component (import-geometry-component profile source omit-json-rect-corners)
+        text      (get (get-geometry-objects source) geometry-text-id)
+        expected  (update (get-geometry-attrs text) :selrect assoc :x1 nil :y1 nil :x2 nil :y2 nil)]
+    (t/is (grc/rect? (:selrect component)))
+    (t/is (= expected (get-geometry-attrs component)))))

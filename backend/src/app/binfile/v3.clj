@@ -320,6 +320,21 @@
           (io/copy input output :size (:size sobject))
           (.closeEntry ^ZipOutputStream output))))))
 
+(defn- check-encoded-page-geometry
+  [shape {:keys [transform transform-inverse selrect]}]
+  ;; Check the output, not the source: the encoder turns valid vectors
+  ;; into JSON objects. Do not validate other shape geometry here.
+  (let [text? (= :text (:type shape))]
+    (when (or (and (or text? (cfh/root? shape))
+                   (or (vector? transform) (vector? transform-inverse)))
+              (and text?
+                   (map? selrect)
+                   (or (nil? (:x1 selrect)) (nil? (:y1 selrect))
+                       (nil? (:x2 selrect)) (nil? (:y2 selrect)))))
+      (ex/raise :type :validation
+                :code :binfile-invalid-page-geometry
+                :hint "Cannot export a page shape with invalid geometry."))))
+
 (defn- export-file
   [{:keys [::file-id ::output] :as cfg}]
   (let [file          (get-file cfg file-id)
@@ -379,10 +394,10 @@
                            :current (inc index) :total (count pages)})
 
         (doseq [[shape-id shape] objects]
-          (let [path  (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
-                shape (assoc shape :page-id page-id)
-                shape (encode-shape shape)]
-            (write-entry! output path shape)))))
+          (let [path    (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
+                encoded (encode-shape (assoc shape :page-id page-id))]
+            (check-encoded-page-geometry shape encoded)
+            (write-entry! output path encoded)))))
 
     (vswap! bfc/*state* bfc/collect-storage-objects media)
     (vswap! bfc/*state* bfc/collect-storage-objects thumbnails)
@@ -970,10 +985,12 @@
          (reduce (fn [result {:keys [id entry]}]
                    (let [raw-object (read-entry cfg input entry)]
                      (check-shape-entry-id file-id page-id id (:id raw-object))
-                     (assoc result id (-> raw-object
-                                          (bfl/clean-shape-pre-decode)
-                                          (decode-shape)
-                                          (bfl/clean-v3-shape-post-decode)))))
+                     (assoc result id
+                            (-> raw-object
+                                (bfl/clean-shape-pre-decode)
+                                (decode-shape)
+                                (bfl/repair-v3-page-text-corners)
+                                (bfl/clean-v3-shape-post-decode)))))
                  {})
          (not-empty))))
 
