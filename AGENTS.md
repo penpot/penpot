@@ -2,10 +2,11 @@
 
 ## HARD RULES (always apply — no exceptions)
 
-- **Never `git push`, force-push, or modify `git origin`** (or any other remote).
-  The user pushes from their own shell. If a push is required to surface the
-  agent's work (e.g. force-push after an amend), state this in the response and
-  wait for the user to push. Do not change the remote URL, do not switch SSH↔HTTPS.
+- **Never `git push`, force-push, or modify `git origin`** (or any other remote)
+  unless the user explicitly asks for it. By default, the user pushes from their
+  own shell. If a push is required to surface the agent's work and the user has
+  not explicitly asked for it, state this in the response and wait for the user
+  to push. Do not change the remote URL, do not switch SSH↔HTTPS.
 - **Never amend a commit that has been pushed** unless the user explicitly asks.
   If the user pushes, treat that commit as final from the agent's side.
 - **Never edit `CHANGES.md` by hand** in commits or PRs. The changelog is
