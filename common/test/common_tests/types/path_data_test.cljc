@@ -2891,3 +2891,15 @@
     (t/testing "nil equals an empty content, but not a non-empty one"
       (t/is (path.segment/content-close? nil []))
       (t/is (not (path.segment/content-close? nil content))))))
+
+(t/deftest segments-json-decoder-rejects-non-map-segments
+  (let [decode (sm/decoder path.impl/schema:segments (sm/json-transformer))]
+    (t/testing "a command array does not throw and fails validation"
+      (let [decoded (decode [["M" 0.0 0.0]])]
+        (t/is (= [["M" 0.0 0.0]] decoded))
+        (t/is (not (sm/validate path.impl/schema:segments decoded)))))
+
+    (t/testing "a segment map still gets its command keywordized"
+      (let [decoded (decode [{:command "move-to" :params {:x 0.0 :y 0.0}}])]
+        (t/is (= [{:command :move-to :params {:x 0.0 :y 0.0}}] decoded))
+        (t/is (sm/validate path.impl/schema:segments decoded))))))
