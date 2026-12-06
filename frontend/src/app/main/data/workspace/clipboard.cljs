@@ -34,6 +34,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.changes :as dch]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.data.exports.assets :as de]
    [app.main.data.exports.wasm :as wasm.exports]
@@ -92,6 +93,14 @@
             #(reduce (partial advance-copy file libraries page)
                      %
                      heads))))
+
+(defn- write-text
+  "Write `text` to the clipboard. The stream emits only the error toast,
+  when the write fails: the stream form of `dclp/copy-text`."
+  [text]
+  (->> (rx/from (clipboard/to-clipboard text))
+       (rx/ignore)
+       (rx/catch #(rx/of (dclp/copy-error %)))))
 
 (defn copy-selected
   []
@@ -181,19 +190,15 @@
                             selected
                             data))
 
-          (on-copy-error [error]
-            (js/console.error "clipboard blocked:" error)
-            (rx/empty))]
+          (on-copy-error [cause]
+            (rx/of (dclp/copy-error cause)))]
 
     (ptk/reify ::copy-selected
       ptk/WatchEvent
       (watch [_ state _]
         (let [text (wapi/get-current-selected-text)]
           (if-not (str/empty? text)
-            (try
-              (clipboard/to-clipboard text)
-              (catch :default e
-                (on-copy-error e)))
+            (write-text text)
 
             (let [objects  (dsh/lookup-page-objects state)
                   selected (->> (dsh/lookup-selected state)
@@ -241,8 +246,8 @@
                               (rx/map #(wapi/create-blob % "text/plain"))
                               (rx/subs! resolve reject))))]
                   (->> (rx/from (clipboard/to-clipboard-promise "text/plain" resolve-data-promise))
-                       (rx/catch on-copy-error)
-                       (rx/ignore)))
+                       (rx/ignore)
+                       (rx/catch on-copy-error)))
 
                 ;; FIXME: this is to support Firefox versions below 116 that don't support
                 ;; `ClipboardItem` after the version 116 is less common we could remove this.
@@ -253,9 +258,9 @@
                      (rx/map (partial sort-selected state))
                      (rx/map (partial advance-copies-from-state state selected))
                      (rx/map #(t/encode-str % {:type :json-verbose}))
-                     (rx/map clipboard/to-clipboard)
-                     (rx/catch on-copy-error)
-                     (rx/ignore))))))))))
+                     (rx/mapcat clipboard/to-clipboard)
+                     (rx/ignore)
+                     (rx/catch on-copy-error))))))))))
 
 (declare ^:private paste-transit-shapes)
 (declare ^:private paste-transit-props)
@@ -391,30 +396,30 @@
 (defn copy-selected-css
   []
   (ptk/reify ::copy-selected-css
-    ptk/EffectEvent
-    (effect [_ state _]
+    ptk/WatchEvent
+    (watch [_ state _]
       (let [objects (dsh/lookup-page-objects state)
             selected (->> (dsh/lookup-selected state) (mapv (d/getf objects)))
             css (css/generate-style objects selected selected {:with-prelude? false})]
-        (clipboard/to-clipboard css)))))
+        (write-text css)))))
 
 (defn copy-selected-css-nested
   []
   (ptk/reify ::copy-selected-css-nested
-    ptk/EffectEvent
-    (effect [_ state _]
+    ptk/WatchEvent
+    (watch [_ state _]
       (let [objects (dsh/lookup-page-objects state)
             selected (->> (dsh/lookup-selected state)
                           (cfh/selected-with-children objects)
                           (mapv (d/getf objects)))
             css (css/generate-style objects selected selected {:with-prelude? false})]
-        (clipboard/to-clipboard css)))))
+        (write-text css)))))
 
 (defn copy-selected-text
   []
   (ptk/reify ::copy-selected-text
-    ptk/EffectEvent
-    (effect [_ state _]
+    ptk/WatchEvent
+    (watch [_ state _]
       (let [selected (dsh/lookup-selected state)
             objects  (dsh/lookup-page-objects state)
 
@@ -439,7 +444,7 @@
                       (-> shape :content txt/content->text))))
                  (str/join "\n"))]
 
-        (clipboard/to-clipboard text)))))
+        (write-text text)))))
 
 (defn copy-selected-props
   []
@@ -468,9 +473,8 @@
                          (rx/map #(assoc data :images %)))
                     (rx/of data))))
 
-              (on-copy-error [error]
-                (js/console.error "clipboard blocked:" error)
-                (rx/empty))]
+              (on-copy-error [cause]
+                (rx/of (dclp/copy-error cause)))]
 
         (let [selected (dsh/lookup-selected state)]
           (if (> (count selected) 1)
@@ -509,16 +513,16 @@
                                   (rx/subs! resolve reject))))]
 
                       (->> (rx/from (clipboard/to-clipboard-promise "text/plain" resolve-data-promise))
-                           (rx/catch on-copy-error)
-                           (rx/ignore)))
+                           (rx/ignore)
+                           (rx/catch on-copy-error)))
                     ;; FIXME: this is to support Firefox versions below 116 that don't support
                     ;; `ClipboardItem` after the version 116 is less common we could remove this.
                     ;; https://caniuse.com/?search=ClipboardItem
                     (->> (rx/of copy-data)
                          (rx/mapcat resolve-images)
-                         (rx/map #(clipboard/to-clipboard (t/encode-str % {:type :json-verbose})))
-                         (rx/catch on-copy-error)
-                         (rx/ignore))))))))))))
+                         (rx/mapcat #(clipboard/to-clipboard (t/encode-str % {:type :json-verbose})))
+                         (rx/ignore)
+                         (rx/catch on-copy-error))))))))))))
 
 (defn paste-selected-props
   []
@@ -1199,7 +1203,7 @@
                                             (-> (rt/get-params state)
                                                 (assoc :board-id (mapv str board-ids)))))
                           (rt/get-current-href))]
-        (clipboard/to-clipboard link)))))
+        (write-text link)))))
 
 (defn copy-id-to-clipboard
   [id]
@@ -1208,7 +1212,8 @@
     (watch [_ _ _]
       (->> (rx/from (clipboard/to-clipboard id))
            (rx/map (fn [_]
-                     (ntf/info "The id has been copied to the clipboard")))))))
+                     (ntf/info (tr "workspace.clipboard.id-copied"))))
+           (rx/catch #(rx/of (dclp/copy-error %)))))))
 
 (defn copy-as-image
   []
