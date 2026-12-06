@@ -120,15 +120,29 @@
 
             update-positions-stream
             (if (d/not-empty? ids)
-              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))]
-                (if (and (features/active-feature? state "render-wasm/v1")
-                         (= page-id (:current-page-id state)))
+              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))
+                    wasm?      (features/active-feature? state "render-wasm/v1")
+                    current?   (= page-id (:current-page-id state))]
+                (cond
+                  (and wasm? current?)
                   (rx/of (dwm/apply-wasm-modifiers modif-tree
                                                    :stack-undo? true
                                                    :save-undo? save-undo?
                                                    :skip-component-sync? skip-component-sync?
                                                    :undo-group undo-group
                                                    :ignore-touched true))
+
+                  wasm?
+                  ;; Async worker stream (not `rx/of` + nested event): otherwise
+                  ;; `reflow-tasks` finalize would run before transforms commit.
+                  (dwm/layout-other-page state page-id modif-tree
+                                         :stack-undo? true
+                                         :save-undo? save-undo?
+                                         :skip-component-sync? skip-component-sync?
+                                         :undo-group undo-group
+                                         :ignore-touched true)
+
+                  :else
                   (rx/of (dwm/apply-modifiers {:page-id page-id
                                                :modifiers modif-tree
                                                :stack-undo? true
@@ -177,7 +191,14 @@
                        (-> (deref event)
                            (update :ids without-root-board))))
              (rx/filter #(d/not-empty? (:ids %)))
-             (rx/map #(assoc % ::reflow-task (wrf/start! :layout (:ids %))))
+             ;; Other-page updates carry :page-id (e.g. component sync); those
+             ;; open as :layout-worker. Updates without it are current-page
+             ;; :layout. Do not resolve the page from app.main.store here.
+             (rx/map (fn [{:keys [page-id ids] :as payload}]
+                       (let [kind (if (some? page-id)
+                                    :layout-worker
+                                    :layout)]
+                         (assoc payload ::reflow-task (wrf/start! kind ids)))))
              (rx/buffer-time 100)
              (rx/filter #(d/not-empty? %))
              (rx/mapcat
