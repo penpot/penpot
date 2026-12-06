@@ -67,6 +67,13 @@ http {
         ''      close;
     }
 
+    # Only cache versioned assets when the response contains or validates a file.
+    map $status $versioned_asset_cache_control {
+        default "no-store";
+        200 "public, max-age=31536000, immutable";
+        304 "public, max-age=31536000, immutable";
+    }
+
     # Link preview crawlers; their requests for the application root
     # are served with dynamic Open Graph metadata from the backend.
     map $http_user_agent $penpot_link_preview_agent {
@@ -197,6 +204,15 @@ http {
             location = /js/config.js {
                 include /etc/nginx/nginx-security-headers.conf;
                 add_header Cache-Control "no-store, no-cache, max-age=0" always;
+            }
+
+            # Keep the development worker path outside the immutable build root.
+            location ~ "^/js/(?!worker/)[A-Za-z0-9][A-Za-z0-9._-]*/" {
+                include /etc/nginx/nginx-security-headers.conf;
+                # A 416 can otherwise inherit an immutable header from a pending 200.
+                max_ranges 0;
+                add_header Cache-Control $versioned_asset_cache_control always;
+                try_files $uri =404;
             }
 
             location ~* \.(js|css|jpg|png|svg|gif|ttf|woff|woff2|wasm|map)$ {
