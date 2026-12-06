@@ -169,18 +169,18 @@ the container's data volume regardless of this flag.
 
 ### Workdir mode
 
-`run-devenv --workdir DIR` selects an alternative ws0 mode, not another workspace. The directory must already contain a Penpot checkout at `DIR/penpot-0`. Run `manage.sh` from the root of that checkout:
+`run-devenv --workdir DIR` selects an alternative ws0 mode, not another workspace. The directory must already contain a Penpot checkout at `DIR/penpot`. Run `manage.sh` from the root of that checkout:
 
 ```bash
-cd ~/workdir/penpot-0
+cd ~/workdir/penpot
 ./manage.sh run-devenv --workdir ~/workdir
 # Or enable MCP and Serena:
 ./manage.sh run-devenv --agentic --workdir ~/workdir
 ```
 
-Run only one of these startup commands at a time. In agentic mode, configure `frontend/resources/public/js/config.js` in `penpot-0` as described in the [agentic guide](../agentic-devenv/). Without `--agentic`, the agentic setup is not required.
+Run only one of these startup commands at a time. In agentic mode, configure `frontend/resources/public/js/config.js` in `penpot` as described in the [agentic guide](../agentic-devenv/). Without `--agentic`, the agentic setup is not required.
 
-The container mounts `DIR` at `/home/penpot/workdir` and the active `DIR/penpot-0` checkout at `/home/penpot/penpot`; the checkout is visible through both paths. Sibling repositories such as `nitrate` and `prodops` are available under `/home/penpot/workdir`. Both mounts are read-write, subject to host permissions, and are not an isolation boundary. The command does not copy, move, or synchronize repositories. The active checkout must have a `.git` directory inside `DIR`; linked Git worktrees, which use a `.git` file, are not supported. Symlinks to files outside the mounted directory may not work inside the container.
+The container mounts `DIR` at `/home/penpot/workdir` and the active `DIR/penpot` checkout at `/home/penpot/penpot`; the checkout is visible through both paths. Sibling repositories such as `nitrate` and `prodops` are available under `/home/penpot/workdir`. Both mounts are read-write, subject to host permissions, and are not an isolation boundary. The command does not copy, move, or synchronize repositories. The active checkout must have a `.git` directory inside `DIR`; linked Git worktrees, which use a `.git` file, are not supported. Symlinks to files outside the mounted directory may not work inside the container.
 
 Do not combine `--workdir` with `--ws` (including `--ws 0`) or `--sync`. This mode uses the existing ws0 project, ports, test database, and user volume; it cannot run alongside normal ws0. The usual ws0 `attach-devenv`, `log-devenv`, `stop-devenv`, and `drop-devenv` commands apply. Stop and restart ws0 to change its mounts. Without `--workdir`, normal workspace selection and synchronization remain unchanged.
 
