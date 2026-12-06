@@ -47,7 +47,7 @@
 
 (t/deftest upload-tempfile-returns-fresh-object-for-same-content
   (let [profile (th/create-profile* 1 {:is-active true})
-        path    (fs/create-tempfile :dir "/tmp/penpot" :prefix "test-upload-tempfile-")
+        path    (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "test-upload-tempfile-")
         _       (io/write* path "content")
         params  {::th/type :upload-tempfile
                  ::rpc/profile-id (:id profile)
@@ -70,7 +70,7 @@
 (t/deftest upload-tempfile-rejects-html-content-type
   ;; N2-13: upload-tempfile must reject non-allowed content types
   (let [profile (th/create-profile* 1 {:is-active true})
-        path    (fs/create-tempfile :dir "/tmp/penpot" :prefix "test-upload-tempfile-")
+        path    (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "test-upload-tempfile-")
         _       (io/write* path "<script>alert(1)</script>")
         params  {::th/type :upload-tempfile
                  ::rpc/profile-id (:id profile)
@@ -93,7 +93,7 @@
 (t/deftest upload-tempfile-accepts-both-declared-keys
   (let [profile (th/create-profile* 1 {:is-active true})]
     (doseq [key-id [:exporter :media-processor]]
-      (let [path (fs/create-tempfile :dir "/tmp/penpot"
+      (let [path (fs/create-tempfile :dir (th/get-test-tmp-dir)
                                      :prefix (str "test-upload-" (name key-id) "-"))
             _    (io/write* path "content")
             out  (th/multipart-management-command!

@@ -516,7 +516,7 @@ RUN set -ex; \
     chmod +x /usr/sbin/policy-rc.d; \
     apt-get -qqy --no-install-recommends install postgresql-common; \
     echo 'create_main_cluster = false' >> /etc/postgresql-common/createcluster.conf; \
-    apt-get -qqy --no-install-recommends install postgresql-16 postgresql-client-16 postgresql-18 postgresql-client-18; \
+    apt-get -qqy --no-install-recommends install postgresql-16 postgresql-client-16 postgresql-18 postgresql-client-18 valkey-server; \
     for package in postgresql-common postgresql-client-common postgresql-16 postgresql-client-16 postgresql-18 postgresql-client-18; do \
         case "$(dpkg-query -W -f='${Version}' "$package")" in \
             *.pgdg*) ;; \
@@ -524,8 +524,11 @@ RUN set -ex; \
         esac; \
     done; \
     update-rc.d postgresql disable; \
+    update-rc.d valkey-server disable; \
     install -d /etc/systemd/system; \
     ln -sf /dev/null /etc/systemd/system/postgresql.service; \
+    ln -sf /dev/null /etc/systemd/system/valkey-server.service; \
+    test -x /usr/bin/valkey-server; \
     test -z "$(pg_lsclusters --no-header)"; \
     for version in 16 18; do \
         for bin in initdb pg_ctl postgres createdb psql; do \

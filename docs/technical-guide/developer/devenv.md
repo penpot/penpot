@@ -382,15 +382,21 @@ This process does not start automatically.
 
 #### Backend tests
 
-From the repository root inside the devenv, use `scripts/test-postgres` to run backend tests against a disposable local PostgreSQL cluster. The image provides PostgreSQL 16 and 18 server binaries; 18 is the default. Outside the image, install the requested major's server binaries under `/usr/lib/postgresql/<major>/bin`. Run as a non-root user: PostgreSQL cannot start as root.
+From the repository root inside the devenv, use `scripts/run-isolated` for backend tests with private PostgreSQL and Valkey servers, storage, temporary files and a unique tenant. The image provides PostgreSQL 16 and 18 and `valkey-server`; 18 is the default. Outside the image, install the requested PostgreSQL server binaries under `/usr/lib/postgresql/<major>/bin` and put `valkey-server` on `PATH`. The runner needs Linux with `pidfd` support and a non-root user.
 
 For one focused run, the manager creates an instance and attempts to remove it after the command, including on failure or interruption:
 
 ```bash
-./scripts/test-postgres run --version 16 -- clojure -M:dev:test --focus backend-tests.db-test
+./scripts/run-isolated run --version 16 -- clojure -M:dev:test --focus backend-tests.db-test
 ```
 
-For several sequential runs, create a named instance and stop it when finished:
+For local backend CI, `./scripts/ci --test --isolated backend` uses the same runner with PostgreSQL 18; add `--postgres-version 16` for PostgreSQL 16. Without `--isolated`, `scripts/ci` uses the test environment already configured for the workspace. Each isolated CI run keeps its own logs under `.ci-logs/` and prints their location.
+
+The child command runs from `backend/`. The runner overrides test database and Valkey connection settings, selects private filesystem storage, sets a unique tenant and enables backend assertions. It attempts cleanup on success, failure and interruption; do not print or share its credentials.
+
+Multiple isolated runs can run concurrently. They exclude the legacy `scripts/test-postgres run` while active, because that runner still uses shared Valkey and temporary files. Other unmanaged tests and processes are not covered by this gate. Descendants that close inherited lock descriptors must not outlive their test command. Isolated runs are not a security boundary between processes running as the same user, and available CPU, memory and disk limit concurrency.
+
+For several sequential runs against the same PostgreSQL instance, the legacy manager also supports named instances:
 
 ```bash
 ./scripts/test-postgres start --name my-plan --version 18
@@ -399,11 +405,11 @@ For several sequential runs, create a named instance and stop it when finished:
 ./scripts/test-postgres stop --name my-plan
 ```
 
-The child command runs from `backend/`. The manager supplies its database URI and private credentials, preserves `PENPOT_TEST_REDIS_URI` and enables backend assertions. Do not print or share its credentials. A named instance retains its migrations; if a branch changes migrations incompatibly, stop it and start a fresh instance.
+The legacy manager supplies its database URI and private credentials, preserves `PENPOT_TEST_REDIS_URI` and enables backend assertions. A named instance retains its migrations; if a branch changes migrations incompatibly, stop it and start a fresh instance.
 
-For local backend CI, we recommend `./scripts/ci --test --isolated backend` to create a one-shot PostgreSQL 18 instance; add `--postgres-version 16` for PostgreSQL 16. Without `--isolated`, `scripts/ci` uses the test environment already configured for the workspace. The production SQL compatibility floor remains PostgreSQL 15. Initialization skips disk synchronization and data checksums, and these disposable clusters disable durability settings and autovacuum, use minimal WAL without replication and allow more time and WAL between checkpoints. They cannot validate durability, crash recovery, replication, autovacuum or representative performance. A long-lived instance can accumulate dead tuples and WAL files; recreate it when needed.
+The production SQL compatibility floor remains PostgreSQL 15. Initialization skips disk synchronization and data checksums, and these disposable clusters disable durability settings and autovacuum, use minimal WAL without replication and allow more time and WAL between checkpoints. They cannot validate durability, crash recovery, replication, autovacuum or representative performance. A long-lived instance can accumulate dead tuples and WAL files; recreate it when needed.
 
-Managed runs sharing a runtime filesystem take a lock to prevent concurrent use of shared Redis and `/tmp/penpot`. This does not protect against unmanaged tests or runs in separate containers or filesystems that share those resources. Do not run backend suites concurrently unless those resources are isolated. Descendants that close inherited lock descriptors must not outlive the test command.
+If an isolated run crashes or cleanup fails, use `./scripts/run-isolated list` and `./scripts/run-isolated inspect NAME` to inspect its recorded state, then `./scripts/run-isolated recover NAME` to stop verified orphan services and remove their private directories. Recovery refuses active or uncertain processes and incomplete records; inspect those manually. Do not remove lock files or delete arbitrary directories.
 
 Use `./scripts/test-postgres list` to inspect instances. If a crash, SIGKILL or disk error leaves an instance behind, inspect its status and the log under `/tmp/penpot-test-postgres-<uid>/instances/`. `./scripts/test-postgres cleanup --name my-plan` removes a verified dead instance; it refuses a live, busy or uncertain instance. Use `stop` for a verified live instance and inspect uncertain ownership manually. Do not remove lock files or delete arbitrary directories.
 

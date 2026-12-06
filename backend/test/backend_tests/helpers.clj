@@ -37,6 +37,7 @@
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
+   [app.storage.tmp :as tmp]
    [app.util.blob :as blob]
    [app.util.services :as sv]
    [app.worker.runner]
@@ -57,11 +58,58 @@
   (:import
    java.io.PipedInputStream
    java.io.PipedOutputStream
+   java.nio.file.attribute.PosixFilePermissions
+   java.nio.file.Files
+   java.nio.file.LinkOption
    java.util.UUID
    org.postgresql.ds.PGSimpleDataSource))
 
 (def ^:dynamic *system* nil)
 (def ^:dynamic *pool* nil)
+
+(defn validate-test-tmp-dir
+  [value]
+  (let [path  (fs/path value)
+        root  (fs/real "/tmp/penpot")
+        links (into-array LinkOption [LinkOption/NOFOLLOW_LINKS])]
+    (when-not (and (.isAbsolute path)
+                   (= path (.normalize path))
+                   (not (Files/isSymbolicLink path))
+                   (Files/isDirectory path links)
+                   (= path (fs/real path))
+                   (= (.getParent (fs/real path)) root)
+                   (= (str (.getOwner (Files/getFileAttributeView path java.nio.file.attribute.PosixFileAttributeView links)))
+                      (System/getProperty "user.name"))
+                   (= (Files/getPosixFilePermissions path links)
+                      (PosixFilePermissions/fromString "rwx------")))
+      (throw (ex-info "Invalid isolated test temporary directory" {:path (str path)})))
+    path))
+
+(defn get-isolated-test-tmp-dir
+  []
+  (System/getenv "PENPOT_TEST_TMP_DIR"))
+
+(defn get-test-tmp-dir
+  []
+  (if-let [path (get-isolated-test-tmp-dir)]
+    (validate-test-tmp-dir path)
+    (fs/path "/tmp/penpot")))
+
+(defn clean-test-tmp-dir
+  [path]
+  (let [path (validate-test-tmp-dir path)]
+    (when-not (= path (some-> (get-isolated-test-tmp-dir) fs/path))
+      (throw (ex-info "Temporary directory does not belong to this test run" {:path (str path)})))
+    (with-open [entries (Files/newDirectoryStream path)]
+      (doseq [entry entries]
+        (fs/delete entry)))))
+
+(defn with-test-tmp-dir
+  [next]
+  (let [dir (get-test-tmp-dir)]
+    (fs/create-dir dir)
+    (with-redefs [tmp/default-tmp-dir (str dir)]
+      (next))))
 
 (defmacro with-audit-config
   "Rebind the flags and the values derived from them at boot. An optional
@@ -105,8 +153,10 @@
   ([next]
    (init-config nil next))
   ([extra-flags next]
-   (let [flags (flags/parse flags/default (into default-flags extra-flags))]
+   (let [flags (flags/parse flags/default (into default-flags extra-flags))
+         dir   (get-test-tmp-dir)]
      (with-redefs [app.config/flags flags
+                   tmp/default-tmp-dir (str dir)
                    app.config/audit-persist? (cf/persist-audit-events? flags)
                    app.config/webhooks-enabled? (contains? flags :webhooks)
                    app.config/telemetry-enabled? (contains? flags :telemetry)
@@ -118,7 +168,7 @@
                    app.common.features/get-enabled-features
                    (fn [& _] app.common.features/supported-features)]
        (cf/validate! :exit-on-error? false)
-       (fs/create-dir "/tmp/penpot")
+       (fs/create-dir dir)
        (next)))))
 
 (defn- remove-job-runners
@@ -203,10 +253,13 @@
 
 (defn clean-storage
   [next]
-  (let [path (fs/path "/tmp/penpot")]
-    (when (fs/exists? path)
-      (fs/delete (fs/path "/tmp/penpot")))
-    (fs/create-dir "/tmp/penpot")
+  (let [path (get-test-tmp-dir)]
+    (if (get-isolated-test-tmp-dir)
+      (clean-test-tmp-dir path)
+      (do
+        (when (fs/exists? path)
+          (fs/delete path))
+        (fs/create-dir path)))
     (next)))
 
 (defn serial
@@ -803,7 +856,7 @@
 (defn tempfile
   [source]
   (let [rsc (io/resource source)
-        tmp (fs/create-tempfile :dir "/tmp/penpot" :prefix "test-")]
+        tmp (fs/create-tempfile :dir (get-test-tmp-dir) :prefix "test-")]
     (io/copy (io/file rsc)
              (io/file tmp))
     tmp))
@@ -814,7 +867,7 @@
    places the upload validation accepts (/tmp/undertow is the other one),
    and it is deleted when the body ends, also when it throws."
   [[sym content] & body]
-  `(let [path# (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-")]
+  `(let [path# (fs/create-tempfile :dir (get-test-tmp-dir) :prefix "penpot-test-")]
      (try
        (spit (str path#) ~content :encoding "UTF-8")
        (let [~sym path#]

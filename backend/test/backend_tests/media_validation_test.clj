@@ -9,7 +9,10 @@
    [app.media.validation :as media.v]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
-   [datoteka.fs :as fs]))
+   [datoteka.fs :as fs])
+  (:import
+   java.nio.file.attribute.FileAttribute
+   java.nio.file.Files))
 
 (t/deftest check-media-type
   (t/testing "allowed mtype passes through"
@@ -66,3 +69,26 @@
       (t/is (some? error))
       (t/is (th/ex-of-type? error :validation))
       (t/is (th/ex-of-code? error :params-validation)))))
+
+(t/deftest upload-path-rejects-symlink-escape
+  (fs/create-dir (th/get-test-tmp-dir))
+  (let [outside (fs/create-tempfile :prefix "penpot-outside-")
+        link    (fs/path (th/get-test-tmp-dir) (str "escape-" (random-uuid)))]
+    (try
+      (Files/createSymbolicLink link outside (make-array FileAttribute 0))
+      (t/is (thrown? clojure.lang.ExceptionInfo
+                     (media.v/check-upload-path {:path link})))
+      (finally
+        (fs/delete link)
+        (fs/delete outside)))))
+
+(t/deftest upload-path-rejects-real-sibling-and-traversal
+  (fs/create-dir "/tmp/penpot")
+  (let [outside (fs/create-tempfile :dir "/tmp" :prefix "penpot-sibling-")
+        sibling {:path outside}
+        traversal {:path (fs/path "/tmp/penpot" ".." (str (.getFileName outside)))}]
+    (try
+      (t/is (thrown? clojure.lang.ExceptionInfo (media.v/check-upload-path sibling)))
+      (t/is (thrown? clojure.lang.ExceptionInfo (media.v/check-upload-path traversal)))
+      (finally
+        (fs/delete outside)))))

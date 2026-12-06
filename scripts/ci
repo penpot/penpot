@@ -7,6 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 LOG_DIR="$PROJECT_ROOT/.ci-logs"
+LOG_ROOT="$LOG_DIR"
 
 # `clojure.core/assert` is elided at compile time when `*assert*` is false,
 # and `app.config` only sets that var from these flags. Without this the
@@ -109,9 +110,11 @@ DRY_RUN=false
 POSTGRES_VERSION=18
 POSTGRES_VERSION_SET=false
 ISOLATED=false
+CLEAN=false
 
 # Results tracking
 declare -A RESULTS=()
+declare -A TASK_LOGS=()
 declare -a FAILED_LOGS=()
 
 timestamp() {
@@ -165,6 +168,7 @@ run_task() {
   log_info "Running ${BOLD}$task${NC} for $module..."
 
   mkdir -p "$LOG_DIR"
+  TASK_LOGS["$module:$task"]="$logfile"
   local start_time
   start_time=$(date +%s)
 
@@ -271,11 +275,18 @@ print_summary() {
           echo -e "  ${BLUE}~${NC} $module:$task"
           ;;
       esac
+      if [[ "$ISOLATED" == "true" && -n "${TASK_LOGS[$module:$task]:-}" ]]; then
+        echo "    log: ${TASK_LOGS[$module:$task]}"
+      fi
     done
   done
 
   echo ""
   echo -e "  ${BOLD}Total:${NC} $total  ${GREEN}Passed:${NC} $passed  ${RED}Failed:${NC} $failed  ${YELLOW}Skipped:${NC} $skipped"
+
+  if [[ "$ISOLATED" == "true" && "$DRY_RUN" != "true" ]]; then
+    echo -e "  Logs: $LOG_DIR"
+  fi
 
   if [[ $failed -gt 0 ]]; then
     echo ""
@@ -314,7 +325,7 @@ OPTIONS:
   --lint            Run lint only
   --no-lint         Skip lint
   --test            Run tests only
-  --isolated        Run backend tests with a disposable PostgreSQL instance
+  --isolated        Run backend tests with disposable PostgreSQL and Valkey
   --postgres-version N  PostgreSQL major with --isolated (default: 18)
   --no-test         Skip tests
   --fmt             Run format check only
@@ -327,7 +338,7 @@ OPTIONS:
   --verbose         Show command output on failure (default)
   --quiet           Suppress command output
   --dry-run         Show what would run without executing
-  --clean           Remove .ci-logs directory
+  --clean           Remove logs unless a CI run is active
   --help            Show this help message
 
 EXAMPLES:
@@ -429,13 +440,8 @@ main() {
         shift
         ;;
       --clean)
-        if [[ -d "$LOG_DIR" ]]; then
-          rm -rf "$LOG_DIR"
-          echo "Cleaned $LOG_DIR"
-        else
-          echo "No logs to clean"
-        fi
-        exit 0
+        CLEAN=true
+        shift
         ;;
       --help | -h)
         usage
@@ -462,8 +468,28 @@ main() {
     echo "Error: --postgres-version requires --isolated." >&2
     exit 1
   fi
+
+  if [[ "$CLEAN" == "true" ]]; then
+    if [[ "$DRY_RUN" == "true" ]]; then
+      echo "Would clean $LOG_ROOT"
+      exit 0
+    fi
+    mkdir -p "$LOG_ROOT"
+    exec {log_lock}>"$LOG_ROOT/.lock"
+    if ! flock -n -x "$log_lock"; then
+      echo "Error: cannot clean logs while a CI run is active." >&2
+      exit 1
+    fi
+    shopt -s dotglob nullglob
+    for entry in "$LOG_ROOT"/*; do
+      [[ "$entry" == "$LOG_ROOT/.lock" ]] || rm -rf -- "$entry"
+    done
+    echo "Cleaned $LOG_ROOT"
+    exit 0
+  fi
+
   if [[ "$ISOLATED" == "true" ]]; then
-    TEST_CMD[backend]="../scripts/test-postgres run --version $POSTGRES_VERSION -- clojure -M:dev:test"
+    TEST_CMD[backend]="../scripts/run-isolated run --version $POSTGRES_VERSION -- clojure -M:dev:test"
   fi
 
   # Clean empty entries from TASKS after removal
@@ -510,6 +536,15 @@ main() {
   if [[ ${#TASKS[@]} -eq 0 ]]; then
     echo -e "${RED}Error: No tasks selected.${NC}" >&2
     exit 1
+  fi
+
+  if [[ "$DRY_RUN" != "true" ]]; then
+    mkdir -p "$LOG_ROOT"
+    exec {log_lock}>"$LOG_ROOT/.lock"
+    flock -s "$log_lock"
+    if [[ "$ISOLATED" == "true" ]]; then
+      LOG_DIR=$(mktemp -d "$LOG_ROOT/isolated-XXXXXXXXXX")
+    fi
   fi
 
   # Print configuration

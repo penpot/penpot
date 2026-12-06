@@ -33,7 +33,7 @@ Flags:
 
 - Default tasks: `lint`, `test`, `fmt` (format check; `--fix` formats instead). Build is **not** in the default set.
 - `--lint` / `--test` / `--fmt` / `--build` run one task only; `--no-lint` / `--no-test` / `--no-fmt` / `--no-build` drop one task from the default set.
-- `scripts/ci` uses the existing test environment unless passed `--isolated`; follow the agent isolation rule in `mem:backend/testing` whenever backend tests are selected. `--isolated` runs them via `scripts/test-postgres` in one-shot mode, with PostgreSQL 18 by default; add `--postgres-version 16` to select 16. `--postgres-version` requires `--isolated`. Isolated mode requires installed versioned server binaries and a non-root user. The runner tries to clean up on success, failure and interruption, and reports cleanup failure; see `mem:backend/testing` for concurrency limits, diagnostics and recovery. GitHub Actions uses an explicitly configured external service.
+- `scripts/ci` uses the existing test environment unless passed `--isolated`; follow the agent isolation rule in `mem:backend/testing` whenever backend tests are selected. `--isolated` runs them via `scripts/run-isolated` with private PostgreSQL and Valkey, tenant, filesystem storage and temporary directory. PostgreSQL 18 is the default; `--postgres-version 16` selects 16 and requires `--isolated`. See `mem:backend/testing` for prerequisites, concurrency limits, diagnostics and recovery. GitHub Actions uses an explicitly configured external service.
 - `--paren-repair` runs only the delimiter repair — it wraps `scripts/paren-repair` over each module's Clojure/CLJS sources; see `mem:scripts/paren-repair`.
 - For routine implementation checks, select only the needed module and task (for example, `./scripts/ci --lint backend`); use the module's focused test command for changed behavior. The no-task-flags form runs the full task set and is reserved for plan completion or an explicit full-CI request.
 - `--all` selects every module; `--exclude MOD` drops one (repeatable).
@@ -66,7 +66,8 @@ Flags:
 
 ## Logs and exit codes
 
-- Full output of every task: `.ci-logs/<module>-<task>.log`.
+- Full output of every task: `.ci-logs/<module>-<task>.log`; `--isolated` uses a unique `.ci-logs/isolated-<id>/` directory and prints it, avoiding concurrent log overwrites.
+- `--clean` refuses while a CI run holds the log lock; never remove the lock file while a run is active.
 - On failure the script prints the last 30 lines; the final summary lists every failed `module:task` with its log path.
 - Exit code 0 when all selected tasks passed, 1 otherwise.
 - Diagnose failures by reading the log file — never pipe test output through filters (AGENTS.md hard rule).

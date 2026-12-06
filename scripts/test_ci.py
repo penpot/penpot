@@ -112,7 +112,7 @@ class BackendPostgresTests(unittest.TestCase):
         (self.root / "backend").mkdir()
         (self.root / "bin").mkdir()
         shutil.copy2(CI, self.root / "scripts" / "ci")
-        self.runner = self.root / "scripts" / "test-postgres"
+        self.runner = self.root / "scripts" / "run-isolated"
         fake = ('#!/bin/sh\nprintf "cwd=%s\\nargs=%s\\nuri=%s\\nuser=%s\\npassword=%s\\nredis=%s\\nflags=%s\\n" '
                 '"$PWD" "$*" "$PENPOT_TEST_DATABASE_URI" "$PENPOT_TEST_DATABASE_USERNAME" '
                 '"$PENPOT_TEST_DATABASE_PASSWORD" "$PENPOT_TEST_REDIS_URI" "$PENPOT_FLAGS"\n'
@@ -135,6 +135,12 @@ class BackendPostgresTests(unittest.TestCase):
             cwd=self.root, capture_output=True, text=True, env=self.env,
         )
 
+    def isolated_log(self, proc):
+        logs = list((self.root / ".ci-logs").glob("isolated-*/backend-test.log"))
+        self.assertEqual(len(logs), 1, proc.stdout + proc.stderr)
+        self.assertIn(str(logs[0]), ANSI.sub("", proc.stdout))
+        return logs[0].read_text()
+
     def test_default_uses_direct_command_and_preserves_environment(self):
         proc = self.run_copy("--test", "backend")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -151,7 +157,7 @@ class BackendPostgresTests(unittest.TestCase):
     def test_isolated_default_version_and_environment(self):
         proc = self.run_copy("--test", "--isolated", "backend")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        log = (self.root / ".ci-logs" / "backend-test.log").read_text()
+        log = self.isolated_log(proc)
         self.assertIn(f"cwd={self.root / 'backend'}", log)
         self.assertIn("args=run --version 18 -- clojure -M:dev:test", log)
         self.assertIn("redis=redis://external/6", log)
@@ -160,7 +166,7 @@ class BackendPostgresTests(unittest.TestCase):
     def test_selected_version(self):
         proc = self.run_copy("--test", "--postgres-version", "16", "--isolated", "backend")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        log = (self.root / ".ci-logs" / "backend-test.log").read_text()
+        log = self.isolated_log(proc)
         self.assertIn("args=run --version 16 -- clojure -M:dev:test", log)
 
     def test_failure_retains_log_and_fails_task(self):
@@ -168,8 +174,7 @@ class BackendPostgresTests(unittest.TestCase):
         proc = self.run_copy("--test", "--isolated", "backend")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("backend:test", proc.stdout)
-        self.assertIn("manager or child failure",
-                      (self.root / ".ci-logs" / "backend-test.log").read_text())
+        self.assertIn("manager or child failure", self.isolated_log(proc))
 
     def test_dry_run_does_not_execute_runner_or_change_logs(self):
         logs = self.root / ".ci-logs"
@@ -179,7 +184,7 @@ class BackendPostgresTests(unittest.TestCase):
         before = sentinel.stat().st_mtime_ns
         proc = self.run_copy("--test", "--isolated", "--dry-run", "backend")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("../scripts/test-postgres run --version 18 -- clojure -M:dev:test",
+        self.assertIn("../scripts/run-isolated run --version 18 -- clojure -M:dev:test",
                       proc.stdout)
         self.assertEqual(sentinel.read_text(), "unchanged")
         self.assertEqual(sentinel.stat().st_mtime_ns, before)
@@ -188,7 +193,7 @@ class BackendPostgresTests(unittest.TestCase):
         proc = self.run_copy("--test", "--dry-run", "backend")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("test: would run 'clojure -M:dev:test' in backend/", proc.stdout)
-        self.assertNotIn("test-postgres", proc.stdout)
+        self.assertNotIn("run-isolated", proc.stdout)
         self.assertFalse((self.root / ".ci-logs").exists())
 
     def test_invalid_version_is_rejected_without_executing_shell(self):
@@ -222,9 +227,56 @@ class BackendPostgresTests(unittest.TestCase):
                              "--dry-run", "common")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("clojure -M:dev:test && pnpm run test:quiet", proc.stdout)
-        self.assertNotIn("test-postgres", proc.stdout)
+        self.assertNotIn("run-isolated", proc.stdout)
         self.assertNotIn("lint: would run", proc.stdout)
         self.assertNotIn("fmt: would run", proc.stdout)
+
+    def test_concurrent_runs_keep_separate_logs_and_clean_refuses(self):
+        ready = self.root / "ready"
+        release = self.root / "release"
+        self.runner.write_text(
+            '#!/bin/sh\n'
+            f'echo "$$" >> "{ready}"\n'
+            f'while [ ! -e "{release}" ]; do read -r -t 1 x || :; done\n'
+            'echo "runner $$"\n'
+        )
+        # Bash provides read -t, unlike some /bin/sh implementations.
+        self.runner.write_text(self.runner.read_text().replace("#!/bin/sh", "#!/bin/bash"))
+        command = [str(self.root / "scripts" / "ci"), "--test", "--isolated", "backend"]
+        processes = [subprocess.Popen(command, cwd=self.root, env=self.env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True) for _ in range(2)]
+        self.addCleanup(lambda: [p.kill() for p in processes if p.poll() is None])
+        import time
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if ready.exists() and len(ready.read_text().splitlines()) == 2:
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("Both runners did not start")
+        cleaned = self.run_copy("--clean")
+        self.assertNotEqual(cleaned.returncode, 0)
+        self.assertIn("active", cleaned.stderr)
+        release.touch()
+        outputs = [p.communicate(timeout=10) for p in processes]
+        logs = list((self.root / ".ci-logs").glob("isolated-*/backend-test.log"))
+        self.assertEqual(len(logs), 2)
+        self.assertNotEqual(logs[0].read_text(), logs[1].read_text())
+        for proc, (out, err) in zip(processes, outputs):
+            self.assertEqual(proc.returncode, 0, out + err)
+            self.assertEqual(sum(str(log) in out for log in logs), 1)
+        self.assertEqual(self.run_copy("--clean").returncode, 0)
+        self.assertFalse(any(log.exists() for log in logs))
+
+    def test_dry_run_clean_does_not_delete_logs(self):
+        logs = self.root / ".ci-logs"
+        logs.mkdir()
+        sentinel = logs / "sentinel"
+        sentinel.write_text("keep")
+        proc = self.run_copy("--dry-run", "--clean")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(sentinel.read_text(), "keep")
 
 
 class LibraryFormatTests(unittest.TestCase):

@@ -480,7 +480,7 @@
   "Writes `data` (byte array) to a tempfile and returns a map
   compatible with `media/schema:upload`."
   [data mtype]
-  (let [tmp (fs/create-tempfile :dir "/tmp/penpot" :prefix "test-chunk-")]
+  (let [tmp (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "test-chunk-")]
     (io/write* tmp data)
     {:filename "chunk"
      :path     tmp

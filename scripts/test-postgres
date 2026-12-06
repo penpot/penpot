@@ -60,7 +60,7 @@ def discover_binaries(version, base=None):
 
 
 @contextmanager
-def name_lock(root, name):
+def name_lock(root, name, shared=False):
     """Acquire a nonblocking lock; its stable file must never be removed."""
     validate_name(name)
     directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -78,7 +78,8 @@ def name_lock(root, name):
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
             raise ValueError("unsafe lock file")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError(f"instance {name} is busy") from error
         yield fd
@@ -90,6 +91,17 @@ def name_lock(root, name):
 
 def clean_environment():
     return {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+
+
+def managed_environment(source, port, password):
+    env = source.copy()
+    env["PENPOT_TEST_DATABASE_URI"] = f"postgresql://127.0.0.1:{port}/penpot_test"
+    env["PENPOT_TEST_DATABASE_USERNAME"] = "penpot"
+    env["PENPOT_TEST_DATABASE_PASSWORD"] = password
+    flags = env.get("PENPOT_FLAGS", "").split()
+    flags.append("enable-backend-asserts")
+    env["PENPOT_FLAGS"] = " ".join(flags)
+    return env
 
 
 def private_directory(path, create=False):
@@ -461,13 +473,7 @@ def run_instance(root, name, version, child, runtime=None):
                 password = read_private_file(password_path).strip()
                 if stat.S_IMODE(password_path.stat().st_mode) != 0o600 or not password:
                     raise ValueError("unsafe instance password file")
-                env = os.environ.copy()
-                env["PENPOT_TEST_DATABASE_URI"] = f"postgresql://127.0.0.1:{metadata['port']}/penpot_test"
-                env["PENPOT_TEST_DATABASE_USERNAME"] = "penpot"
-                env["PENPOT_TEST_DATABASE_PASSWORD"] = password
-                flags = env.get("PENPOT_FLAGS", "").split()
-                flags.append("enable-backend-asserts")
-                env["PENPOT_FLAGS"] = " ".join(flags)
+                env = managed_environment(os.environ, metadata["port"], password)
                 if not interrupted:
                     process = subprocess.Popen(
                         child, cwd=Path(__file__).resolve().parent.parent / "backend", env=env,
