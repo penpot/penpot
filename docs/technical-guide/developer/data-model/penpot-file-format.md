@@ -249,12 +249,18 @@ All shapes share these base attributes:
 | `id` | UUID | Yes | Shape identifier |
 | `name` | string | Yes | Shape name |
 | `type` | string | Yes | Shape type (see above) |
-| `selrect` | object | Yes | Selection rectangle `{x, y, width, height}` |
+| `selrect` | object | Yes | Selection rectangle `{x, y, width, height, x1, y1, x2, y2}` |
 | `points` | array | Yes | Array of points `[{x, y}, ...]` |
-| `transform` | array | Yes | 2D transformation matrix |
-| `transformInverse` | array | Yes | Inverse transformation matrix |
+| `transform` | object | Yes | 2D transformation matrix `{a, b, c, d, e, f}` |
+| `transformInverse` | object | Yes | Inverse transformation matrix `{a, b, c, d, e, f}` |
 | `parentId` | UUID | Yes | Parent shape identifier |
 | `frameId` | UUID | Yes | Containing frame identifier |
+
+Write matrices as objects with keys `a` through `f`, as in the example. The `.penpot` v3 reader also accepts a comma-separated coefficient string or an array `[a, b, c, d, e, f]`. An array must contain exactly six finite numbers, each between -2147483648 and 2147483647 inclusive. Penpot writes objects, not arrays or strings.
+
+Supply all eight `selrect` fields: `x1 = x`, `y1 = y`, `x2 = x + width`, and `y2 = y + height`. During v3 import, Penpot can fill in the corners of a page text's selection rectangle only if all four corner fields are missing or `null`, both matrices are exactly identity, there is no rotation or flip, and the stored position, positive dimensions, and four points corroborate the rectangle. The points must run clockwise from the top left. Even for very small text, both left points must lie strictly to the left of both right points, and both top points strictly above both bottom points. This does not change the stored points and does not apply to text inside a component definition.
+
+The v3 exporter rejects page roots and page text shapes with invalid matrix arrays, and page text shapes with a selection rectangle that has missing or `null` corners. It does not publish a ZIP or repair the stored file in these cases.
 
 #### Geometry Attributes
 
@@ -343,7 +349,11 @@ To navigate without a transition, omit `animation` from a `navigate` interaction
     "x": 100,
     "y": 100,
     "width": 200,
-    "height": 150
+    "height": 150,
+    "x1": 100,
+    "y1": 100,
+    "x2": 300,
+    "y2": 250
   },
   "points": [
     {"x": 100, "y": 100},
@@ -351,14 +361,14 @@ To navigate without a transition, omit `animation` from a `navigate` interaction
     {"x": 300, "y": 250},
     {"x": 100, "y": 250}
   ],
-  "transform": [1, 0, 0, 1, 0, 0],
-  "transformInverse": [1, 0, 0, 1, 0, 0],
+  "transform": {"a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0},
+  "transformInverse": {"a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0},
   "parentId": "00000000-0000-0000-0000-000000000000",
-  "frameId": "00000000-0000-0000-0000-000000000001",
+  "frameId": "00000000-0000-0000-0000-000000000000",
   "fills": [
     {
-      "color": "#FF5733",
-      "opacity": 1
+      "fillColor": "#FF5733",
+      "fillOpacity": 1
     }
   ],
   "r1": 8,

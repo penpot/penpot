@@ -10,6 +10,7 @@
   (:require
    [app.common.data :as d]
    [app.common.geom.matrix :as gmt]
+   [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gsh]
    [app.common.math :as mth]
@@ -259,6 +260,56 @@
             shape))
         shape)
       (catch Exception _ shape))
+    shape))
+
+(defn- matching-positive-box?
+  [{:keys [x y width height]} {rx :x ry :y rw :width rh :height}]
+  ;; The schema bounds also keep the additions and subtractions below
+  ;; in range for JVM integers, which need not be doubles.
+  (and (every? sm/valid-safe-number? [x y width height rx ry rw rh])
+       (pos? width) (pos? height) (pos? rw) (pos? rh)
+       (mth/close? x rx)
+       (mth/close? y ry)
+       (mth/close? width rw)
+       (mth/close? height rh)))
+
+(defn- matching-corner?
+  [point x y]
+  (and (gpt/valid-point? point)
+       (mth/close? (:x point) x)
+       (mth/close? (:y point) y)))
+
+(defn- matching-rectangle-points?
+  [points {:keys [x1 y1 x2 y2]}]
+  (and (vector? points)
+       (= 4 (count points))
+       (let [[top-left top-right bottom-right bottom-left] points]
+         (and (matching-corner? top-left x1 y1)
+              (matching-corner? top-right x2 y1)
+              (matching-corner? bottom-right x2 y2)
+              (matching-corner? bottom-left x1 y2)
+              ;; Proximity alone cannot establish corner order below the tolerance.
+              (< (max (:x top-left) (:x bottom-left))
+                 (min (:x top-right) (:x bottom-right)))
+              (< (max (:y top-left) (:y top-right))
+                 (min (:y bottom-left) (:y bottom-right)))))))
+
+(defn repair-v3-page-text-corners
+  "Recover missing text selection rectangle corners from corroborated page geometry."
+  [{:keys [type selrect transform transform-inverse points rotation flip-x flip-y] :as shape}]
+  (if (and (= :text type)
+           (grc/rect? selrect)
+           (nil? (:x1 selrect)) (nil? (:y1 selrect))
+           (nil? (:x2 selrect)) (nil? (:y2 selrect))
+           (or (nil? rotation) (and (number? rotation) (zero? rotation)))
+           (not (or flip-x flip-y))
+           (= (gmt/matrix) transform transform-inverse)
+           (matching-positive-box? shape selrect))
+    (let [rect (grc/update-rect selrect :size)]
+      (if (and (grc/valid-rect? rect)
+               (matching-rectangle-points? points rect))
+        (assoc shape :selrect rect)
+        shape))
     shape))
 
 (defn clean-shape-post-decode

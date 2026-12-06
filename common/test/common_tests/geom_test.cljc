@@ -6,10 +6,12 @@
 
 (ns common-tests.geom-test
   (:require
+   #?(:clj [app.common.fressian :as fres])
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.math :as mth]
    [app.common.schema :as sm]
+   [app.common.transit :as transit]
    [clojure.test :as t]))
 
 (t/deftest point-constructors-test
@@ -86,6 +88,94 @@
     (t/is (= 2.0 (.-d m)))
     (t/is (= 2.0 (.-e m)))
     (t/is (= 2.0 (.-f m)))))
+
+(def ^:private decode-json-matrix
+  (sm/decoder ::gmt/matrix sm/json-transformer))
+
+(def ^:private encode-json-matrix
+  (sm/encoder ::gmt/matrix sm/json-transformer))
+
+(defn- check-json-matrix-vector
+  [coefficients expected]
+  (let [decoded (decode-json-matrix coefficients)]
+    (t/is (gmt/valid-matrix? decoded))
+    (t/is (= expected (encode-json-matrix decoded)))
+    (t/is (= expected (encode-json-matrix coefficients)))))
+
+(t/deftest matrix-json-identity-vector
+  (check-json-matrix-vector [1 0 0 1 0 0]
+                            {:a 1.0 :b 0.0 :c 0.0 :d 1.0 :e 0.0 :f 0.0}))
+
+(t/deftest matrix-json-vector-coefficient-order
+  (check-json-matrix-vector [1.5 -2 3 4 -5.25 6]
+                            {:a 1.5 :b -2.0 :c 3.0 :d 4.0 :e -5.25 :f 6.0}))
+
+(t/deftest matrix-json-singular-vector-at-schema-limits
+  (check-json-matrix-vector [0 0 0 0 sm/min-safe-int sm/max-safe-int]
+                            {:a 0.0 :b 0.0 :c 0.0 :d 0.0
+                             :e (double sm/min-safe-int) :f (double sm/max-safe-int)}))
+
+(defn- check-unsupported-json-matrix
+  [value]
+  (t/is (identical? value (decode-json-matrix value)))
+  (t/is (identical? value (encode-json-matrix value)))
+  (t/is (not (gmt/valid-matrix? (decode-json-matrix value)))))
+
+(t/deftest matrix-json-vector-requires-six-coefficients
+  (t/testing "Missing coefficient"
+    (check-unsupported-json-matrix [1 0 0 1 0]))
+  (t/testing "Extra coefficient"
+    (check-unsupported-json-matrix [1 0 0 1 0 0 0])))
+
+(t/deftest matrix-json-vector-requires-numeric-coefficients
+  (t/testing "Numeric string"
+    (check-unsupported-json-matrix ["1" 0 0 1 0 0]))
+  (t/testing "Null"
+    (check-unsupported-json-matrix [1 0 0 1 nil 0]))
+  (t/testing "Boolean"
+    (check-unsupported-json-matrix [1 0 0 1 false 0]))
+  (t/testing "Object"
+    (check-unsupported-json-matrix [1 0 0 1 {} 0])))
+
+(t/deftest matrix-json-vector-requires-finite-coefficients
+  (t/testing "Infinity"
+    (check-unsupported-json-matrix [1 0 0 1 ##Inf 0]))
+  (t/testing "NaN"
+    (check-unsupported-json-matrix [1 0 0 1 ##NaN 0])))
+
+(t/deftest matrix-json-vector-requires-safe-coefficients
+  (check-unsupported-json-matrix [1 0 0 1 0 (inc sm/max-safe-int)]))
+
+(t/deftest matrix-json-does-not-convert-lists
+  (check-unsupported-json-matrix '(1 0 0 1 0 0)))
+
+(t/deftest matrix-json-map-string-and-record-compatibility
+  (let [matrix (gmt/matrix 1.5 -2 3 4 -5.25 6)
+        attrs  {:a 1.5 :b -2.0 :c 3.0 :d 4.0 :e -5.25 :f 6.0}
+        text   "1.5,-2,3,4,-5.25,6"]
+    (t/is (= matrix (decode-json-matrix attrs)))
+    (t/is (= matrix (decode-json-matrix text)))
+    (t/is (= matrix (decode-json-matrix matrix)))
+    (t/is (= attrs (encode-json-matrix matrix)))
+    (t/is (identical? attrs (encode-json-matrix attrs)))
+    (t/is (= text (encode-json-matrix text)))))
+
+(t/deftest matrix-string-transformer-does-not-convert-vectors
+  (let [decode (sm/decoder ::gmt/matrix sm/string-transformer)
+        encode (sm/encoder ::gmt/matrix sm/string-transformer)
+        vector [1 0 0 1 0 0]]
+    (t/is (= (gmt/matrix) (decode "1,0,0,1,0,0")))
+    (t/is (identical? vector (decode vector)))
+    (t/is (identical? vector (encode vector)))))
+
+(t/deftest matrix-transit-round-trip
+  (let [matrix (gmt/matrix 1.5 -2 3 4 -5.25 6)]
+    (t/is (= matrix (-> matrix transit/encode-str transit/decode-str)))))
+
+#?(:clj
+   (t/deftest matrix-fressian-round-trip
+     (let [matrix (gmt/matrix 1.5 -2 3 4 -5.25 6)]
+       (t/is (= matrix (-> matrix fres/encode fres/decode))))))
 
 (t/deftest matrix-translate-test
   (let [m (-> (gmt/matrix)
