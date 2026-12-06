@@ -49,8 +49,12 @@ Container-internal ports fixed; host side offset `10000·N`.
 | 4403 | 14403 | … | 4403 | MCP REPL |
 | 14181 | 24181 | … | 14281 | Serena MCP |
 | 14182 | 24182 | … | 24282 | Serena dashboard |
+| 14280 | 24280 | … | 4096 | OpenCode standalone server |
+| 14180 | 24180 | … | 49374 | OpenCode shared background service |
 
-Everything else (frontend dev, backend API, exporter, storybook, REPLs, plugin dev, MCP inspector/WebSocket) is in-process or same-origin via Caddy/nginx. Infra publishes RustFS S3 API 9000, RustFS console 9001, and Mailpit UI 1080 on loopback; ldap 10389/10636 remains a singleton without offsets. Mailpit stores its SQLite database in `penpotdev_mailpit_data`.
+OpenCode ports bind to host loopback; publishing them does not start a server. Each server serves both the web UI and the API. For the standalone server run `opencode serve --hostname 0.0.0.0 --port 4096`; for the shared service set `opencode service set hostname 0.0.0.0` and `opencode service set port 49374`, then `opencode service start`. These service settings stop the running service when changed. Use OpenCode authentication and keep the generated or configured password private; listening on all container interfaces also exposes the server to peers on the Docker network. The published shared-service port differs from the container port, so change a pairing URL's host and port to `localhost:14180` (or the workspace's offset port).
+
+Frontend dev, backend API, exporter, REPLs, plugin dev and MCP inspector/WebSocket run in-process or same-origin via Caddy/nginx; Storybook is also published. Infra publishes RustFS S3 API 9000, RustFS console 9001, and Mailpit UI 1080 on loopback; ldap 10389/10636 remains a singleton without offsets. Mailpit stores its SQLite database in `penpotdev_mailpit_data`.
 
 ## Tmux + MCP routing
 

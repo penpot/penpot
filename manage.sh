@@ -69,6 +69,7 @@ PENPOT_PORT_BASE_MCP_REPL=${PENPOT_MCP_REPL_PORT:?missing in defaults.env}
 PENPOT_PORT_BASE_SERENA=${SERENA_EXTERNAL_PORT:?missing in defaults.env}
 PENPOT_PORT_BASE_SERENA_DASHBOARD=${SERENA_DASHBOARD_EXTERNAL_PORT:?missing in defaults.env}
 PENPOT_PORT_BASE_OPENCODE=${OPENCODE_EXTERNAL_PORT:?missing in defaults.env}
+PENPOT_PORT_BASE_OPENCODE_SERVICE=${OPENCODE_SERVICE_EXTERNAL_PORT:?missing in defaults.env}
 PENPOT_PORT_BASE_MDTS=${MDTS_EXTERNAL_PORT:?missing in defaults.env}
 PENPOT_PORT_BASE_STORYBOOK=${PENPOT_STORYBOOK_PORT:?missing in defaults.env}
 
@@ -460,7 +461,7 @@ function instance-env-overrides {
     local instance="$1"
     local n=0
     [[ "$instance" =~ ^ws([0-9]+)$ ]] && n="${BASH_REMATCH[1]}"
-    local public_https public mcp mcp_repl serena serena_dash
+    local public_https public mcp mcp_repl serena serena_dash opencode opencode_service mdts storybook test_db test_redis_db
     public_https=$(instance-port "$instance" "$PENPOT_PORT_BASE_PUBLIC_HTTPS")
     public=$(instance-port "$instance" "$PENPOT_PORT_BASE_PUBLIC")
     mcp=$(instance-port "$instance" "$PENPOT_PORT_BASE_MCP")
@@ -468,6 +469,7 @@ function instance-env-overrides {
     serena=$(instance-port "$instance" "$PENPOT_PORT_BASE_SERENA")
     serena_dash=$(instance-port "$instance" "$PENPOT_PORT_BASE_SERENA_DASHBOARD")
     opencode=$(instance-port "$instance" "$PENPOT_PORT_BASE_OPENCODE")
+    opencode_service=$(instance-port "$instance" "$PENPOT_PORT_BASE_OPENCODE_SERVICE")
     mdts=$(instance-port "$instance" "$PENPOT_PORT_BASE_MDTS")
     storybook=$(instance-port "$instance" "$PENPOT_PORT_BASE_STORYBOOK")
     test_db=$(instance-test-db-name "$instance")
@@ -486,6 +488,7 @@ function instance-env-overrides {
         "PENPOT_STORYBOOK_PORT=${storybook}" \
         "SERENA_EXTERNAL_PORT=${serena}" \
         "OPENCODE_EXTERNAL_PORT=${opencode}" \
+        "OPENCODE_SERVICE_EXTERNAL_PORT=${opencode_service}" \
         "MDTS_EXTERNAL_PORT=${mdts}" \
         "SERENA_DASHBOARD_EXTERNAL_PORT=${serena_dash}" \
         "SHADOW_SERVER_URL=wss://localhost:${public_https}" \

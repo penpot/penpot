@@ -184,6 +184,14 @@ The container mounts `DIR` at `/home/penpot/workdir` and the active `DIR/penpot-
 
 Do not combine `--workdir` with `--ws` (including `--ws 0`) or `--sync`. This mode uses the existing ws0 project, ports, test database, and user volume; it cannot run alongside normal ws0. The usual ws0 `attach-devenv`, `log-devenv`, `stop-devenv`, and `drop-devenv` commands apply. Stop and restart ws0 to change its mounts. Without `--workdir`, normal workspace selection and synchronization remain unchanged.
 
+### Connect to OpenCode from the host
+
+The devenv publishes two OpenCode ports on host loopback. For ws0, `localhost:14280` maps to the standalone server on container port 4096, and `localhost:14180` maps to the shared background service on container port 49374. For wsN, add `10000 * N` to the host port. Publishing these ports does not start a server.
+
+Each OpenCode server serves both the web UI and the API. To start a standalone server, run `opencode serve --hostname 0.0.0.0 --port 4096` inside the container. Alternatively, configure the shared service with `opencode service set hostname 0.0.0.0` and `opencode service set port 49374`, then run `opencode service start`. Changing service settings stops the running service. To pair a browser or desktop app with the shared service, run `opencode pair` inside the container and replace the link's host and port with `localhost:14180` for ws0, or the corresponding workspace port.
+
+OpenCode requires authentication. Keep its password private: listening on `0.0.0.0` also makes the server reachable by peers on the Docker network, even though the published host ports are limited to loopback. Recreate an existing devenv container to apply changes to published ports.
+
 ### NVIDIA GPU access
 
 On Linux, `run-devenv --gpu` grants the selected container access to NVIDIA
