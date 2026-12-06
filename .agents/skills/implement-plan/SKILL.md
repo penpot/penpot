@@ -16,11 +16,13 @@ user's confirmation after each one (see *Execution modes*).
 
 ## Plan file handling
 
-Plan files are local workflow artifacts. They must never be staged or
-committed, even when `.gitignore` already excludes them. Never use
-`git add -f`, change ignore rules, or otherwise force a plan file into a
-commit. Close and update the plan when this flow requires it, but leave it
-in the local working tree.
+Plan files are local workflow artifacts in the project repository. They must
+never be staged or committed there, even when `.gitignore` already excludes
+them. Never use `git add -f`, change ignore rules, or otherwise force a plan
+file into a project commit. Your personal AGENTS.md defines the plans directory
+and whether those files are committed in the personal repository. Close and
+update the plan when this flow requires it, but leave it in the local working
+tree.
 
 ## When to use
 
