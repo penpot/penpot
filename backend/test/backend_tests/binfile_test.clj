@@ -367,6 +367,60 @@
                [id (:data (bfc/get-file th/*system* id {:realize? true}))]))
         (db/query th/*system* :file {:project-id project-id})))
 
+(defn- assert-imported-constraints
+  [horizontal]
+  (let [profile        (th/create-profile* 1)
+        {:keys [path source-file-id page-id shape-id component-id]}
+        (prepare-shape-attrs-bundle profile {"constraintsH" horizontal
+                                             "constraintsV" "bottom"
+                                             "layoutItemAlignSelf" "stretch"})
+        page-path      [:data :pages-index page-id :objects shape-id]
+        component-path [:data :components component-id :objects shape-id]
+        attrs          [:x :y :width :height :selrect :points :transform :transform-inverse]
+        source         (bfc/get-file th/*system* source-file-id :migrate? false :realize? true)
+        geometry       (select-keys (get-in source page-path) attrs)
+        expected       (assoc geometry :constraints-h :leftright
+                              :constraints-v :bottom
+                              :layout-item-align-self :stretch)
+        saved-attrs    (into attrs [:constraints-h :constraints-v :layout-item-align-self])
+        ids            (import-bundle profile path)
+        imported       (bfc/get-file th/*system* (first ids) :migrate? false :realize? true)]
+    (t/is (= 1 (count ids)))
+    (t/is (= expected (select-keys (get-in imported page-path) saved-attrs)))
+    (t/is (= expected (select-keys (get-in imported component-path) saved-attrs)))))
+
+(t/deftest import-v3-repairs-horizontal-stretch-in-page-and-component
+  (assert-imported-constraints "stretch"))
+
+(t/deftest import-v3-preserves-canonical-horizontal-constraints
+  (assert-imported-constraints "leftright"))
+
+(defn- assert-invalid-constraint-rolls-back
+  [profile project-id path attr]
+  (let [before (get-project-file-data project-id)
+        error  (try
+                 (import-bundle profile path)
+                 nil
+                 (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= attr (last (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(t/deftest import-v3-rejects-other-invalid-horizontal-constraints-and-rolls-back
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        first-file (th/create-file* 2 {:profile-id (:id profile) :project-id project-id})
+        {:keys [path]} (prepare-shape-attr-bundle profile "constraintsH" "unsupported"
+                                                  :preceding-file-id (:id first-file))]
+    (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
+    (assert-invalid-constraint-rolls-back profile project-id path :constraints-h)))
+
+(t/deftest import-v3-rejects-vertical-stretch-and-rolls-back
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attr-bundle profile "constraintsV" "stretch")]
+    (assert-invalid-constraint-rolls-back profile (:default-project-id profile) path :constraints-v)))
+
 (def ^:private gradient-json
   {"type" "linear" "startX" 0 "startY" 0 "endX" 1 "endY" 1 "width" 1
    "stops" [{"color" "#123456" "offset" 0} {"color" "#abcdef" "offset" 1}]})
