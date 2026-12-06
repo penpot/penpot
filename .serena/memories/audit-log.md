@@ -80,6 +80,8 @@ Webhooks use jobs, not a cursor over the audit buffer. A marked event schedules 
 
 With `:error-reporting` on, public ingest forwards `unhandled-exception` and `exception-page` action events to the reporters even if neither kind of audit row is stored. Each report gets its own UUID shared by the database reporter and the Mattermost link; the full and telemetry audit rows each get separate IDs. Delivery and persistence are asynchronous and best-effort, so the link does not guarantee that the row exists. The database reporter runs on that flag alone; Mattermost also needs its webhook URL. Reporters also receive backend error logs. The browser collector still has to run for browser crashes to reach them. Bound crash reports at the source: a message that embeds a serialized file can exceed the receiver's body limit and prevent later rows in the chunk from advancing. See `mem:frontend/routing-app-shell-subtleties` for frontend report limits and classification.
 
+Before persisting any report, the database reporter caps each top-level string at 1,000,000 UTF-16 code units, including a ` [truncated]` marker, without splitting a surrogate pair. This covers backend log, browser crash and rate-limit reports; it does not change Mattermost delivery or existing database rows. The cap applies after the strings are built, so it does not bound the memory needed to format them.
+
 ### Telemetry shadows
 
 Telemetry writes a separate, reduced copy, even when full-row persistence is also on. It truncates times to the day, sets the stored IP to `0.0.0.0`, and filters props and context before storage. The telemetry POST omits row id, `created-at` and IP; it keeps `profile-id`, a stable UUID that can link events. Treat the copy as reduced data, not as proof of anonymity.
