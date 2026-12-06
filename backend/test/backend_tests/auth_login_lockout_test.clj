@@ -8,13 +8,64 @@
   (:require
    [app.auth.login-lockout :as lol]
    [app.common.flags :as flags]
+   [app.common.generic-pool :as gpool]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
+   [app.redis :as rds]
    [backend-tests.helpers :as th]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import
+   java.lang.AutoCloseable))
 
 (t/use-fixtures :once (partial th/init-system))
 (t/use-fixtures :each (partial th/init-config [:enable-account-lockout]))
+
+(t/deftest lockout-counters-are-isolated-by-tenant
+  (let [profile-id (uuid/next)
+        tenant-a   (str "test-a-" (uuid/next))
+        tenant-b   (str "test-b-" (uuid/next))
+        tenant     (atom tenant-a)
+        get-config cf/get
+        pool       (:app.redis/pool th/*system*)]
+    (with-open [^AutoCloseable conn (gpool/get pool)]
+      (try
+        (with-redefs [cf/get (fn [key] (if (= key :tenant) @tenant (get-config key)))]
+          (dotimes [_ 5]
+            (lol/record-failed-attempt! th/*system* profile-id))
+          (t/is (:locked? (lol/locked? th/*system* profile-id)))
+          (reset! tenant tenant-b)
+          (t/is (false? (:locked? (lol/locked? th/*system* profile-id))))
+          (t/is (= 1 (:count (lol/record-failed-attempt! th/*system* profile-id))))
+          (t/is (= 2 (:count (lol/record-failed-attempt! th/*system* profile-id))))
+          (reset! tenant tenant-a)
+          (lol/clear-attempts! th/*system* profile-id)
+          (t/is (false? (:locked? (lol/locked? th/*system* profile-id))))
+          (reset! tenant tenant-b)
+          (t/is (= 3 (:count (lol/record-failed-attempt! th/*system* profile-id)))))
+        (finally
+          (rds/del @conn [(str "penpot.login-lockout." tenant-a "." profile-id)
+                          (str "penpot.login-lockout." tenant-b "." profile-id)
+                          (str "penpot.login-lockout." profile-id)]))))))
+
+(t/deftest legacy-counter-is-neither-read-nor-cleared
+  (let [profile-id (uuid/next)
+        tenant     (str "test-" (uuid/next))
+        legacy-key (str "penpot.login-lockout." profile-id)
+        new-key    (str "penpot.login-lockout." tenant "." profile-id)
+        value      (str "5:" (inst-ms (ct/now)))
+        get-config cf/get
+        pool       (:app.redis/pool th/*system*)]
+    (with-open [^AutoCloseable conn (gpool/get pool)]
+      (try
+        (rds/set @conn legacy-key value {})
+        (with-redefs [cf/get (fn [key] (if (= key :tenant) tenant (get-config key)))]
+          (t/is (false? (:locked? (lol/locked? th/*system* profile-id))))
+          (t/is (= 1 (:count (lol/record-failed-attempt! th/*system* profile-id))))
+          (lol/clear-attempts! th/*system* profile-id)
+          (t/is (= value (rds/get @conn legacy-key))))
+        (finally
+          (rds/del @conn [legacy-key new-key]))))))
 
 (t/deftest record-failed-attempt-returns-nil-when-disabled
   (with-redefs [app.config/flags (flags/parse flags/default th/default-flags)]
