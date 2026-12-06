@@ -36,6 +36,52 @@
     (catch #?(:clj Exception :cljs :default) error
       (ex-data error))))
 
+(t/deftest check-object-identities-accepts-a-page-with-a-canonical-root
+  (let [id   (uuid/next)
+        page (-> (ctp/make-empty-page {})
+                 (assoc-in [:objects id] (top-level id))
+                 (assoc-in [:objects uuid/zero :shapes] [id]))]
+    (t/is (identical? page (ctp/check-object-identities page)))))
+
+(t/deftest check-object-identities-rejects-a-non-uuid-key
+  (let [id      (uuid/next)
+        page    (assoc-in (ctp/make-empty-page {}) [:objects (str id)] (top-level id))
+        file-id (uuid/next)
+        error   (error-data #(ctp/check-object-identities page :file-id file-id))]
+    (t/is (= {:type :validation
+              :code :binfile-invalid-shape-identity
+              :hint "Corrupt file: invalid page shape entry ID."
+              :reason :invalid-entry-id
+              :page-id (:id page)
+              :file-id file-id}
+             error))))
+
+(t/deftest check-object-identities-rejects-a-nil-key-and-id
+  (let [page  (assoc-in (ctp/make-empty-page {}) [:objects nil] {:type :rect :id nil})
+        error (error-data #(ctp/check-object-identities page))]
+    (t/is (= :invalid-entry-id (:reason error)))
+    (t/is (= (:id page) (:page-id error)))
+    (t/is (not (contains? error :file-id)))))
+
+(t/deftest check-object-identities-rejects-a-non-uuid-id
+  (let [id    (uuid/next)
+        page  (assoc-in (ctp/make-empty-page {}) [:objects id] (top-level (str id)))
+        error (error-data #(ctp/check-object-identities page))]
+    (t/is (= :invalid-shape-id (:reason error)))))
+
+(t/deftest check-object-identities-rejects-a-missing-id
+  (let [id    (uuid/next)
+        page  {:objects {id {:type :rect}}}
+        error (error-data #(ctp/check-object-identities page))]
+    (t/is (= :invalid-shape-id (:reason error)))
+    (t/is (not (contains? error :page-id)))))
+
+(t/deftest check-object-identities-rejects-a-mismatched-id
+  (let [id    (uuid/next)
+        page  (assoc-in (ctp/make-empty-page {}) [:objects id] (top-level (uuid/next)))
+        error (error-data #(ctp/check-object-identities page))]
+    (t/is (= :shape-id-mismatch (:reason error)))))
+
 (t/deftest normalizes-legacy-flow-list-in-order
   (let [boards   (repeatedly 9 uuid/next)
         ids      (repeatedly 9 uuid/next)

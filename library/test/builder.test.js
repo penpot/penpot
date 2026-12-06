@@ -324,6 +324,76 @@ async function readExportedPage(bytes, fileId, pageId) {
   }
 }
 
+async function readExportedShapes(bytes, fileId, pageId) {
+  const reader = new ZipReader(new Uint8ArrayReader(bytes));
+  const prefix = `files/${fileId}/pages/${pageId}/`;
+  try {
+    const entries = (await reader.getEntries()).filter(({filename}) => filename.startsWith(prefix));
+    return Object.fromEntries(await Promise.all(entries.map(async (entry) => [
+      entry.filename.slice(prefix.length, -".json".length),
+      JSON.parse(await entry.getData(new TextWriter())),
+    ])));
+  } finally {
+    await reader.close();
+  }
+}
+
+test("addRect rejects a duplicate shape ID on the same page without changing state", async () => {
+  const context = penpot.createBuildContext();
+  const fileId = context.addFile({name: "file"});
+  const pageId = context.addPage({name: "page"});
+  const firstBoardId = context.addBoard({name: "First board"});
+  const firstRectId = context.genId();
+  const rect = {x: 0, y: 0, width: 10, height: 10};
+  context.addRect({...rect, id: firstRectId, name: "First rect"});
+  context.closeBoard();
+  const secondBoardId = context.addBoard({name: "Second board"});
+  const before = context.getInternalState();
+
+  assert.throws(() => context.addRect({...rect, id: firstRectId, name: "Second rect"}), (error) =>
+    error instanceof penpot.BuilderError &&
+    error.type === "validation" && error.code === "duplicate-shape-id");
+  assert.deepEqual(context.getInternalState(), before);
+
+  const secondRectId = context.addRect({...rect, name: "Second rect"});
+  const shapes = await readExportedShapes(await penpot.exportAsBytes(context), fileId, pageId);
+  assert.equal(shapes[firstRectId].id, firstRectId);
+  assert.equal(shapes[firstRectId].name, "First rect");
+  assert.equal(shapes[firstRectId].parentId, firstBoardId);
+  assert.deepEqual(shapes[firstBoardId].shapes, [firstRectId]);
+  assert.equal(shapes[secondRectId].id, secondRectId);
+  assert.equal(shapes[secondRectId].name, "Second rect");
+  assert.equal(shapes[secondRectId].parentId, secondBoardId);
+  assert.deepEqual(shapes[secondBoardId].shapes, [secondRectId]);
+});
+
+for (const [method, exportBytes] of [
+  ["exportAsBytes", penpot.exportAsBytes],
+  ["exportAsBlob", async (context) =>
+    new Uint8Array(await (await penpot.exportAsBlob(context)).arrayBuffer())],
+  ["exportStream", async (context) => {
+    const chunks = [];
+    const stream = new WritableStream({
+      write(chunk) { chunks.push(chunk); },
+    });
+    await penpot.exportStream(context, stream);
+    return Buffer.concat(chunks);
+  }],
+]) {
+  test(`${method} preserves shape identity on an open page`, async () => {
+    const context = penpot.createBuildContext();
+    const fileId = context.addFile({name: "file"});
+    const pageId = context.addPage({name: "page"});
+    const id = context.addRect({x: 0, y: 0, width: 10, height: 10});
+
+    const shapes = await readExportedShapes(await exportBytes(context), fileId, pageId);
+    const rootId = "00000000-0000-0000-0000-000000000000";
+    assert.equal(shapes[id].id, id);
+    assert.equal(shapes[rootId].id, rootId);
+    assert.deepEqual(shapes[rootId].shapes, [id]);
+  });
+}
+
 function isFlowValidationError(error) {
   return error instanceof penpot.BuilderError &&
     error.code === "data-validation" && error.cause != null;
