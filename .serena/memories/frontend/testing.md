@@ -61,10 +61,10 @@ New frontend test namespaces must be required/listed in `frontend_tests/runner.c
 
 ## Playwright integration tests
 
-Do not add, modify, or run Playwright integration tests under `frontend/playwright` unless explicitly asked. When explicitly asked, use `pnpm run test:e2e` or `pnpm run test:e2e --grep "pattern"` from `frontend/`; ensure dependencies are installed through `./scripts/setup` if the environment is not prepared.
+Do not add, modify, or run Playwright integration tests under `frontend/playwright` unless explicitly asked. When explicitly asked, use `pnpm run test:e2e` or `pnpm run test:e2e --grep "pattern"` from `frontend/`; ensure dependencies are installed through `./scripts/setup` if the environment is not prepared. The command serializes runs for the same user with `flock` on `/tmp/penpot-frontend-e2e-<uid>.lock`, across checkouts sharing `/tmp`; do not delete the lock file. Playwright refuses to reuse an existing server on port 3000. For builds that change the shared bundle, run `./scripts/e2e-lock ./scripts/build` separately before the tests; do not nest the locked commands. Direct Playwright, watch processes, other users, separate `/tmp` filesystems and builds that bypass the lock are not coordinated.
 
 Integration tests fake backend behavior by intercepting network/websocket traffic, so every RPC or websocket the page needs must be mocked. Use existing Page Object Models:
-- `BasePage.mockRPC` intercepts RPC calls and already prefixes `/api/rpc/command/`; pass command names such as `get-profile`, not full URLs.
+- `BasePage.mockRPC` intercepts RPC calls and already prefixes `/api/main/methods/`; pass command names such as `get-profile`, not full URLs.
 - Workspace or other websocket-using pages should extend/use `BaseWebSocketPage`, initialize websocket mocks before each test, and mock `/ws/notifications` with the provided helpers.
 - Prefer common locators/actions in POMs; ad-hoc locators can stay in a single test.
 

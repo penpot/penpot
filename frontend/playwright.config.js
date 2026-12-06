@@ -111,6 +111,6 @@ export default defineConfig({
     timeout: 2 * 60 * 1000,
     command: "node ./scripts/e2e-server.js",
     url: "http://localhost:3000",
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
 });
