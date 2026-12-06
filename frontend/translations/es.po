@@ -3359,6 +3359,10 @@ msgstr ""
 "Puedes reintentar la operación o contacta con soporte para reportar el "
 "error."
 
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "Ir a la página del equipo"
+
 #: src/app/main/ui/static.cljs:425
 msgid "labels.internal-error.main-message"
 msgstr "Error interno"
