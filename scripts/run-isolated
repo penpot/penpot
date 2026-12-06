@@ -43,9 +43,14 @@ def isolated_environment(
     source, pgport, pgpassword, valkeyport, valkeypassword, run_tmp, storage, tenant
 ):
     env = manager.managed_environment(source, pgport, pgpassword)
+    redis_uri = f"redis://:{quote(valkeypassword, safe='')}@127.0.0.1:{valkeyport}/0"
     env.update(
         {
-            "PENPOT_TEST_REDIS_URI": f"redis://:{quote(valkeypassword, safe='')}@127.0.0.1:{valkeyport}/0",
+            "PENPOT_DATABASE_URI": env["PENPOT_TEST_DATABASE_URI"],
+            "PENPOT_DATABASE_USERNAME": env["PENPOT_TEST_DATABASE_USERNAME"],
+            "PENPOT_DATABASE_PASSWORD": env["PENPOT_TEST_DATABASE_PASSWORD"],
+            "PENPOT_REDIS_URI": redis_uri,
+            "PENPOT_TEST_REDIS_URI": redis_uri,
             "PENPOT_TENANT": tenant,
             "PENPOT_TEST_TENANT": tenant,
             "PENPOT_TEST_TMP_DIR": str(run_tmp),

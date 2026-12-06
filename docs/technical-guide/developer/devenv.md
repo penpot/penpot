@@ -392,7 +392,7 @@ For one focused run, the manager creates an instance and attempts to remove it a
 
 For local backend CI, `./scripts/ci --test --isolated backend` uses the same runner with PostgreSQL 18; add `--postgres-version 16` for PostgreSQL 16. Without `--isolated`, `scripts/ci` uses the test environment already configured for the workspace. Each isolated CI run keeps its own logs under `.ci-logs/` and prints their location.
 
-The child command runs from `backend/`. The runner overrides test database and Valkey connection settings, selects private filesystem storage, sets a unique tenant and enables backend assertions. It attempts cleanup on success, failure and interruption; do not print or share its credentials.
+The child command runs from `backend/`. The runner overrides both normal and test database and Valkey connection settings, selects private filesystem storage, sets a unique tenant and enables backend assertions. It attempts cleanup on success, failure and interruption; do not print or share its credentials.
 
 Multiple isolated runs can run concurrently. They exclude the legacy `scripts/test-postgres run` while active, because that runner still uses shared Valkey and temporary files. Other unmanaged tests and processes are not covered by this gate. Descendants that close inherited lock descriptors must not outlive their test command. Isolated runs are not a security boundary between processes running as the same user, and available CPU, memory and disk limit concurrency.
 

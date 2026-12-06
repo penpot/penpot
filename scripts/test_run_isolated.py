@@ -87,6 +87,13 @@ class IsolatedEnvironmentTests(unittest.TestCase):
         runner = importlib.util.module_from_spec(runner_spec)
         runner_loader.exec_module(runner)
         source = {
+            "PENPOT_DATABASE_URI": "postgresql://external.invalid/normal",
+            "PENPOT_DATABASE_USERNAME": "external-user",
+            "PENPOT_DATABASE_PASSWORD": "external-password",
+            "PENPOT_REDIS_URI": "redis://external.invalid/0",
+            "PENPOT_TEST_DATABASE_URI": "postgresql://external.invalid/test",
+            "PENPOT_TEST_DATABASE_USERNAME": "external-test-user",
+            "PENPOT_TEST_DATABASE_PASSWORD": "external-test-password",
             "PENPOT_TEST_REDIS_URI": "redis://shared/6",
             "PENPOT_TENANT": "shared",
             "PENPOT_TEST_TENANT": "shared",
@@ -112,6 +119,16 @@ class IsolatedEnvironmentTests(unittest.TestCase):
         self.assertEqual(
             result["PENPOT_TEST_REDIS_URI"], "redis://:valkey-secret@127.0.0.1:12346/0"
         )
+        self.assertEqual(
+            result["PENPOT_DATABASE_URI"], result["PENPOT_TEST_DATABASE_URI"]
+        )
+        self.assertEqual(
+            result["PENPOT_DATABASE_USERNAME"], result["PENPOT_TEST_DATABASE_USERNAME"]
+        )
+        self.assertEqual(
+            result["PENPOT_DATABASE_PASSWORD"], result["PENPOT_TEST_DATABASE_PASSWORD"]
+        )
+        self.assertEqual(result["PENPOT_REDIS_URI"], result["PENPOT_TEST_REDIS_URI"])
         self.assertEqual(result["PENPOT_TENANT"], "test-123")
         self.assertEqual(result["PENPOT_TEST_TENANT"], "test-123")
         self.assertEqual(result["PENPOT_TEST_TMP_DIR"], "/tmp/penpot/test-run")
@@ -145,6 +162,49 @@ class IsolatedEnvironmentTests(unittest.TestCase):
 
 
 class IsolatedRunnerIntegrationTests(unittest.TestCase):
+    def test_normal_backend_configuration_uses_private_services(self):
+        script = Path(__file__).with_name("run-isolated")
+        code = """
+(require '[app.main :as main])
+(let [database (:app.db/pool main/system-config)
+      redis (:app.redis/client main/system-config)]
+  (when-not (and (= (str (:app.db/uri database)) (System/getenv "PENPOT_TEST_DATABASE_URI"))
+                 (= (:app.db/username database) (System/getenv "PENPOT_TEST_DATABASE_USERNAME"))
+                 (= (:app.db/password database) (System/getenv "PENPOT_TEST_DATABASE_PASSWORD"))
+                 (= (str (:app.redis/uri redis)) (System/getenv "PENPOT_TEST_REDIS_URI")))
+    (throw (ex-info "Backend configuration does not use private services" {}))))
+"""
+        env = {
+            **os.environ,
+            "PENPOT_DATABASE_URI": "postgresql://external.invalid/normal",
+            "PENPOT_DATABASE_USERNAME": "external-user",
+            "PENPOT_DATABASE_PASSWORD": "external-password",
+            "PENPOT_REDIS_URI": "redis://external.invalid/0",
+            "PENPOT_TEST_DATABASE_URI": "postgresql://external.invalid/test",
+            "PENPOT_TEST_DATABASE_USERNAME": "external-test-user",
+            "PENPOT_TEST_DATABASE_PASSWORD": "external-test-password",
+            "PENPOT_TEST_REDIS_URI": "redis://external.invalid/1",
+        }
+        result = subprocess.run(
+            [
+                str(script),
+                "run",
+                "--version",
+                "16",
+                "--",
+                "clojure",
+                "-M:dev",
+                "-e",
+                code,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_recovery_commands_are_available(self):
         script = Path(__file__).with_name("run-isolated")
         result = subprocess.run(
