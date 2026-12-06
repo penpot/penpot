@@ -20,6 +20,7 @@ RUN set -ex; \
         curl \
         bash \
         git \
+        openssh-client \
         ripgrep \
         \
         curl \
