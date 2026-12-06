@@ -362,6 +362,8 @@ checks. This feature prevents repeated password guessing, but anyone who knows
 an email address can lock that account by failing the configured number of
 attempts.
 
+Lockout counters are scoped to the configured tenant and profile. When upgrading from a version that used keys without the tenant, active counters and lockouts reset for the new version. The old keys are not migrated or deleted; they expire according to their Redis TTL, which is renewed on each failed attempt. The window defaults to 15 minutes and can be configured as shown above. Mixed versions split attempts across old and new counters, and rollback has the same risk in reverse. Deploy the change to all backend instances in a coordinated way.
+
 ## Penpot URI
 
 You will need to set the <code class="language-bash">PENPOT_PUBLIC_URI</code> environment variable in case you go to serve Penpot to the users;

@@ -23,7 +23,7 @@ You are working on the GitHub project `penpot/penpot`, a monorepo.
 - You have access to the GitHub CLI `gh` or corresponding MCP tools.
 - Before writing code, analyze the task in depth and describe your plan. If the task is complex, break it down into atomic steps. After making changes, run the applicable lint and format checks for the affected module before considering the work done (per example `mem:backend/core` or `mem:frontend/core`).
 - Align `let` binding values: when a `let` form has multiple bindings spanning several lines, align the value forms to the same column with spaces.
-- If you introduce delimiter errors (mismatched parens/brackets) in Clojure/CLJS files, fix them with `scripts/paren-repair` BEFORE running lint/format checks. See `mem:scripts/paren-repair` for usage.
+- If you introduce delimiter errors (mismatched parens/brackets) in Clojure/CLJS files, fix them with `scripts/paren-repair` BEFORE running lint/format checks.
 - Never run anything that destroys data without explicit permission, including `drop-devenv`, `docker compose down -v`, `docker volume rm ...`. The user's real work lives in the volumes of the shared infra.
 - **Never wait for background work with a sleep.** A long command moved to the background reports its own completion: do not poll it with `sleep 150` (or any other wait) inside a foreground command, and do not re-read its output file to check whether it finished. Keep working on something else, or end the response and wait for the notification.
 
@@ -60,7 +60,8 @@ This is a monorepo. Principles that apply to one module do *not* generally apply
 - `scripts/error-reports.mjs` — Query error reports via RPC API with token authentication. Supports list/get operations with filtering and pagination. See `mem:scripts/error-reports`.
 - `scripts/clean-node-modules` — Remove stale `node_modules` from all pnpm workspaces (root, modules, member packages). Keeps the shared pnpm store at `<repo>/.pnpm-store` unless `--store`; ignores `external/` and `.opencode/`. Usage and reinstall steps: `mem:workflow/updating-pnpm`.
 - `scripts/setup-opencode` — Install the opencode CLI in-container as a global pnpm package in `$PNPM_HOME`. Not part of the devenv image; see `mem:devenv/core`.
-- `scripts/ci` — Per-module lint, tests and format checks. See `mem:scripts/ci` for flags, logs and the backend assert flag.
+- `scripts/ci` — Per-module lint, tests and format checks; task logs go to `.ci-logs/`. Local backend tests default to isolated services: pass `--isolated` (`--postgres-version N` selects the major). Run the full task set at plan completion or on explicit request, focused checks during implementation. See `mem:scripts/ci` for flags, logs and the backend assert flag; see `mem:backend/testing` for the isolation rule.
+- `scripts/run-isolated` and `scripts/test-postgres` — Private PostgreSQL and Valkey for backend test runs; prerequisites, concurrency limits and recovery in `mem:backend/testing`.
 - `backend/scripts/test-repl` — Warm backend test JVM for the edit-and-rerun loop; see `mem:backend/testing` for commands and constraints.
 
 # Dependency graph

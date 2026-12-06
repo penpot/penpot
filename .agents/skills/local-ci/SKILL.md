@@ -17,6 +17,8 @@ planning. If `common` changed, include its affected consumers (see `mem:critical
 2. From the repo root, run `./scripts/ci MODULE...` to check lint, tests, and
    formatting. Use a single-task flag during iteration, not as a substitute
    for final verification. Production builds run only on request.
+   Backend test tasks default to isolated PostgreSQL and Valkey: pass
+   `--isolated` and read `mem:backend/testing` for prerequisites and limits.
 3. Check the exit code and summary. For failures, read
    `.ci-logs/<module>-<task>.log`; never pipe test output directly to filters.
    Give long runs a generous shell timeout or run them in the background.

@@ -1,5 +1,5 @@
 CREATE TABLE comment_thread (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   file_id uuid NOT NULL REFERENCES file(id) ON DELETE CASCADE,
   owner_id uuid NOT NULL REFERENCES profile(id) ON DELETE CASCADE,
 
@@ -30,7 +30,7 @@ CREATE TABLE comment_thread_status (
 );
 
 CREATE TABLE comment (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 
   thread_id uuid NOT NULL REFERENCES comment_thread(id) ON DELETE CASCADE,
   owner_id uuid NOT NULL REFERENCES profile(id) ON DELETE CASCADE,
@@ -45,4 +45,3 @@ CREATE INDEX comment__thread_id__idx ON comment(thread_id);
 CREATE INDEX comment__owner_id__idx ON comment(owner_id);
 
 ALTER TABLE file ADD COLUMN comment_thread_seqn integer DEFAULT 0;
-

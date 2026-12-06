@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+"""Manage private, disposable PostgreSQL instances for backend tests.
+
+Managed runs share a filesystem-wide gate owned by the first user. Other users
+fail closed if they cannot access it. Child processes inherit the gate and
+instance leases, but descendants that close inherited descriptors are outside
+that protection and must not outlive the command.
+"""
+
+import argparse
+from contextlib import contextmanager, nullcontext
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+
+
+BINARIES = ("initdb", "pg_ctl", "postgres", "createdb", "psql")
+BINARY_ROOT = Path("/usr/lib/postgresql")
+CHILDREN = {}
+
+
+def validate_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name, flags=re.ASCII):
+        raise ValueError("instance name must contain 1-64 ASCII letters, digits, '-' or '_'")
+    return name
+
+
+def discover_binaries(version, base=None):
+    base = base or BINARY_ROOT
+    if not re.fullmatch(r"[1-9][0-9]?", str(version), flags=re.ASCII):
+        raise ValueError("invalid PostgreSQL major version")
+    directory = base / str(version) / "bin"
+    binaries = {name: directory / name for name in BINARIES}
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    for name, path in binaries.items():
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f"PostgreSQL {version} server binaries missing; install PostgreSQL {version}")
+        try:
+            result = subprocess.run(
+                [str(path), "--version"], env=environment, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                timeout=10, check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"cannot verify PostgreSQL {version} {name} version") from error
+        match = re.search(r"\(PostgreSQL\)\s+([0-9]+)(?:[.\s]|$)", result.stdout)
+        if result.returncode or not match or match.group(1) != str(version):
+            raise ValueError(f"unexpected PostgreSQL version reported by {path}")
+    return binaries
+
+
+@contextmanager
+def name_lock(root, name, shared=False):
+    """Acquire a nonblocking lock; its stable file must never be removed."""
+    validate_name(name)
+    directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = None
+    try:
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("lock directory must be owned by the current user and mode 0700")
+        fd = os.open(
+            name + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+            0o600, dir_fd=directory_fd,
+        )
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise ValueError("unsafe lock file")
+        try:
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"instance {name} is busy") from error
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(directory_fd)
+
+
+def clean_environment():
+    return {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+
+
+def managed_environment(source, port, password):
+    env = source.copy()
+    env["PENPOT_TEST_DATABASE_URI"] = f"postgresql://127.0.0.1:{port}/penpot_test"
+    env["PENPOT_TEST_DATABASE_USERNAME"] = "penpot"
+    env["PENPOT_TEST_DATABASE_PASSWORD"] = password
+    flags = env.get("PENPOT_FLAGS", "").split()
+    flags.append("enable-backend-asserts")
+    env["PENPOT_FLAGS"] = " ".join(flags)
+    return env
+
+
+def private_directory(path, create=False):
+    if create:
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError(f"unsafe private directory: {path}")
+
+
+def read_private_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise ValueError(f"unsafe file: {path}")
+        return stream.read()
+
+
+def state_root():
+    root = Path("/tmp") / f"penpot-test-postgres-{os.getuid()}"
+    private_directory(root, create=True)
+    private_directory(root / "locks", create=True)
+    private_directory(root / "run-locks", create=True)
+    private_directory(root / "instances", create=True)
+    return root
+
+
+def runtime_root():
+    # One stable filesystem-wide gate; another user cannot safely replace or
+    # acquire this private gate, so they fail closed instead of running in parallel.
+    root = Path("/tmp/penpot-backend-tests-runtime")
+    try:
+        private_directory(root, create=True)
+    except ValueError as error:
+        raise ValueError(f"runtime gate {root} is unsafe or owned by another user; inspect it before use") from error
+    return root
+
+
+def write_metadata(instance, metadata):
+    temp = instance / "metadata.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump(metadata, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, instance / "metadata.json")
+
+
+def read_metadata(instance, name):
+    private_directory(instance)
+    fd = os.open(instance / "metadata.json", os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd) as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise ValueError("unsafe metadata")
+        data = json.load(stream)
+    if (not isinstance(data, dict) or data.get("name") != name
+            or not re.fullmatch(r"[1-9][0-9]?", str(data.get("version", "")))
+            or data.get("state") not in ("initializing", "launching", "running", "stopped")
+            or type(data.get("pid")) not in (int, type(None))
+            or (data.get("pid") is not None and data["pid"] <= 1)
+            or (data.get("state") == "running" and
+                (data.get("pid") is None or not isinstance(data.get("start_time"), str)
+                 or type(data.get("port")) is not int or not 1 <= data["port"] <= 65535))):
+        raise ValueError("invalid instance metadata; inspect manually")
+    return data
+
+
+def process_identity(pid, data_dir, version):
+    """Return dead, owned or uncertain; never treat PID reuse as ownership."""
+    proc = Path("/proc") / str(pid)
+    try:
+        st = (proc / "stat").read_text()
+        fields = st[st.rfind(")") + 2:].split()
+        if fields[0] == "Z":
+            return "dead", None
+        exe = (proc / "exe").resolve(strict=True)
+        args = (proc / "cmdline").read_bytes().split(b"\0")
+        expected = (BINARY_ROOT / str(version) / "bin" / "postgres").resolve(strict=True)
+        pair = [b"-D", os.fsencode(str(data_dir))]
+        if exe != expected or not any(args[index:index + 2] == pair for index in range(len(args))):
+            return "uncertain", None
+        return "owned", fields[19]
+    except FileNotFoundError:
+        if not proc.exists():
+            return "dead", None
+        return "uncertain", None
+    except (OSError, IndexError):
+        return "uncertain", None
+
+
+def process_group_alive(pid):
+    # The postmaster starts in its own session; its children remain in that
+    # process group. Do not remove data while a child survives its parent.
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            text = (entry / "stat").read_text()
+            fields = text[text.rfind(")") + 2:].split()
+            if fields[0] != "Z" and int(fields[2]) == pid and int(fields[3]) == pid:
+                return True
+        except FileNotFoundError:
+            continue
+        except (OSError, IndexError, ValueError):
+            raise ValueError("cannot verify surviving PostgreSQL processes; inspect manually")
+    return False
+
+
+def instance_state(instance, metadata):
+    pid = metadata["pid"]
+    pid_file = instance / "data" / "postmaster.pid"
+    if pid is None:
+        if metadata["state"] == "launching":
+            return "uncertain"
+        if pid_file.exists() or pid_file.is_symlink():
+            return "uncertain"
+        return "dead"
+    if pid_file.exists() or pid_file.is_symlink():
+        try:
+            lines = read_private_file(pid_file).splitlines()
+            if len(lines) < 2 or lines[0] != str(pid) or lines[1] != str(instance / "data"):
+                return "uncertain"
+        except (OSError, ValueError):
+            return "uncertain"
+    state, start_time = process_identity(pid, instance / "data", metadata["version"])
+    if state == "owned" and start_time != metadata.get("start_time"):
+        return "uncertain"
+    if state == "dead" and process_group_alive(pid):
+        return "uncertain"
+    return state
+
+
+def remove_instance(instance):
+    # Refuse mount points and links anywhere in the tree, rather than following
+    # data outside a directory whose ownership is no longer certain.
+    device = instance.stat().st_dev
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        mount = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), line.split()[4])
+        if Path(mount) == instance or instance in Path(mount).parents:
+            raise ValueError(f"mount point inside instance: {mount}")
+    for root, directories, files in os.walk(instance, followlinks=False):
+        for name in directories + files:
+            info = (Path(root) / name).lstat()
+            if stat.S_ISLNK(info.st_mode) or info.st_dev != device:
+                raise ValueError(f"unsafe entry in instance: {Path(root) / name}")
+    shutil.rmtree(instance)
+
+
+def invoke(args, log, environment=None, lock_fd=None):
+    with log.open("ab") as output:
+        return subprocess.run(
+            [str(arg) for arg in args], stdin=subprocess.DEVNULL,
+            stdout=output, stderr=output, env=environment or clean_environment(),
+            check=False, pass_fds=() if lock_fd is None else (lock_fd,),
+        ).returncode
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def start_instance(root, name, version, binaries=None, lock_fd=None):
+    if os.geteuid() == 0:
+        raise ValueError("PostgreSQL cannot run as root; run as an unprivileged user")
+    binaries = binaries or discover_binaries(version)
+    instance = root / "instances" / name
+    lock = name_lock(root / "locks", name) if lock_fd is None else nullcontext(lock_fd)
+    with lock as lock_fd:
+        instance.mkdir(mode=0o700)
+        metadata = {"name": name, "version": str(version), "state": "initializing", "pid": None}
+        write_metadata(instance, metadata)
+        log = instance / "postgres.log"
+        password = secrets.token_urlsafe(32)
+        password_file = instance / "password"
+        password_file.write_text(password + "\n")
+        password_file.chmod(0o600)
+        socket_dir = instance / "socket"
+        socket_dir.mkdir(mode=0o700)
+        data = instance / "data"
+        initdb = [binaries["initdb"], "-D", data, "-U", "penpot",
+                  "--auth=scram-sha-256", "--pwfile", password_file, "--no-sync"]
+        if int(version) >= 18:
+            initdb.append("--no-data-checksums")
+        if invoke(initdb, log, lock_fd=lock_fd):
+            raise ValueError(f"initdb failed; inspect {log}; cleanup is available")
+        for attempt in range(10):
+            port = free_port()
+            metadata.update(state="launching", port=port, pid=None)
+            write_metadata(instance, metadata)
+            with log.open("ab") as output:
+                output.write(f"\n--- startup attempt {attempt + 1} ---\n".encode())
+                output.flush()
+                offset = output.tell()
+                process = subprocess.Popen(
+                    [str(binaries["postgres"]), "-D", str(data),
+                     "-c", "listen_addresses=127.0.0.1", "-c", f"port={port}",
+                     "-c", f"unix_socket_directories={socket_dir}",
+                     "-c", "fsync=off", "-c", "synchronous_commit=off",
+                     "-c", "full_page_writes=off", "-c", "autovacuum=off",
+                     "-c", "wal_level=minimal", "-c", "max_wal_senders=0",
+                     "-c", "checkpoint_timeout=15min", "-c", "max_wal_size=2GB"],
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                    env=clean_environment(), start_new_session=True,
+                )
+            CHILDREN[process.pid] = process
+            deadline = time.monotonic() + 10
+            state, start_time = "uncertain", None
+            while time.monotonic() < deadline and process.poll() is None:
+                state, start_time = process_identity(process.pid, data, version)
+                if state == "owned":
+                    break
+                time.sleep(0.01)
+            if state != "owned":
+                if process.poll() is not None:
+                    CHILDREN.pop(process.pid, None)
+                    metadata.update(state="stopped", pid=process.pid, start_time=None)
+                    write_metadata(instance, metadata)
+                    if process_group_alive(process.pid):
+                        raise ValueError(f"server child survived startup failure; inspect {instance}")
+                    with log.open("rb") as stream:
+                        stream.seek(offset)
+                        conflict = b"Address already in use" in stream.read()
+                    if conflict:
+                        continue
+                raise ValueError(f"cannot verify started process; inspect {log} and instance manually")
+            metadata.update(pid=process.pid, start_time=start_time)
+            write_metadata(instance, metadata)
+            environment = clean_environment()
+            environment["PGPASSFILE"] = str(instance / "pgpass")
+            pgpass = instance / "pgpass"
+            pgpass.write_text(f"*:{port}:*:penpot:{password}\n")
+            pgpass.chmod(0o600)
+            environment["PGCONNECT_TIMEOUT"] = "2"
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    break
+                if invoke([binaries["psql"], "-h", socket_dir, "-p", port,
+                           "-U", "penpot", "-d", "postgres", "-c", "SELECT 1"],
+                          log, environment, lock_fd) == 0:
+                    if invoke([binaries["createdb"], "-h", socket_dir, "-p", port,
+                               "-U", "penpot", "penpot_test"], log, environment, lock_fd):
+                        raise ValueError(f"createdb failed; inspect {log}; stop the instance")
+                    metadata["state"] = "running"
+                    write_metadata(instance, metadata)
+                    return metadata
+                time.sleep(0.1)
+            if process.poll() is None:
+                raise ValueError(f"startup timed out; inspect {log}; stop the instance")
+            CHILDREN.pop(process.pid, None)
+            metadata.update(state="stopped")
+            write_metadata(instance, metadata)
+            if process_group_alive(process.pid):
+                raise ValueError(f"server child survived startup failure; inspect {instance}")
+            with log.open("rb") as stream:
+                stream.seek(offset)
+                conflict = b"Address already in use" in stream.read()
+            if not conflict:
+                raise ValueError(f"startup failed; inspect {log}; cleanup is available")
+        raise ValueError(f"port conflicts prevented startup; inspect {log}")
+
+
+def operate(root, command, name, lock_fd=None):
+    instance = root / "instances" / name
+    lock = name_lock(root / "locks", name) if lock_fd is None else nullcontext(lock_fd)
+    with lock as lock_fd:
+        metadata = read_metadata(instance, name)
+        state = instance_state(instance, metadata)
+        if command == "status":
+            return f"{name}: {state} (PostgreSQL {metadata['version']})"
+        if state == "uncertain":
+            raise ValueError(f"ownership of {name} is uncertain; inspect {instance} manually")
+        if command == "cleanup" and state == "owned":
+            raise ValueError(f"{name} is live; use stop")
+        if command == "stop" and state == "owned":
+            binaries = discover_binaries(metadata["version"])
+            data_dir = instance / "data"
+            private_directory(data_dir)
+            if read_private_file(data_dir / "PG_VERSION").strip() != metadata["version"]:
+                raise ValueError("data directory version mismatch; refusing stop")
+            pid_lines = read_private_file(data_dir / "postmaster.pid").splitlines()
+            if len(pid_lines) < 2 or pid_lines[0] != str(metadata["pid"]) or pid_lines[1] != str(data_dir):
+                raise ValueError("postmaster.pid mismatch; refusing stop")
+            if instance_state(instance, metadata) != "owned":
+                raise ValueError("process identity changed; refusing stop")
+            log = instance / "postgres.log"
+            if invoke([binaries["pg_ctl"], "-D", instance / "data", "-m", "fast",
+                       "-w", "stop"], log, lock_fd=lock_fd):
+                raise ValueError(f"stop failed; inspect {log}")
+            if instance_state(instance, metadata) != "dead":
+                raise ValueError("server identity remains live or uncertain after stop")
+            child = CHILDREN.pop(metadata["pid"], None)
+            if child is not None:
+                child.wait(timeout=10)
+        remove_instance(instance)
+        return f"{name}: removed"
+
+
+def run_instance(root, name, version, child, runtime=None):
+    """Run a child with both leases; descendants must retain inherited FDs."""
+    if child and child[0] == "--":
+        child = child[1:]
+    if not child:
+        raise ValueError("run requires a command after --")
+    oneshot = name is None
+    runtime = runtime or root / "run-locks"
+    name = name or f"run-{secrets.token_hex(16)}"
+    validate_name(name)
+    interrupted = []
+    active = [None]
+
+    def forward(signum, _frame):
+        if not interrupted:
+            interrupted.append(signum)
+        process = active[0]
+        if process is not None:
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    handlers = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
+    result = 1
+    started = False
+
+    def cleanup():
+        try:
+            with name_lock(runtime, "backend"):
+                operate(root, "stop", name)
+            return True
+        except (ValueError, OSError, json.JSONDecodeError) as error:
+            print(f"test-postgres: cleanup of {name} failed: {error}", file=sys.stderr)
+            return False
+
+    try:
+        with name_lock(runtime, "backend") as global_fd:
+            with name_lock(root / "locks", name) as instance_fd:
+                if oneshot:
+                    if (root / "instances" / name).exists() or (root / "instances" / name).is_symlink():
+                        raise ValueError(f"generated instance {name} already exists; refusing to replace it")
+                    try:
+                        start_instance(root, name, version or "18", lock_fd=instance_fd)
+                        started = True
+                    except Exception:
+                        if (root / "instances" / name).exists():
+                            try:
+                                operate(root, "stop", name, lock_fd=instance_fd)
+                            except (ValueError, OSError) as error:
+                                print(f"test-postgres: startup cleanup failed: {error}", file=sys.stderr)
+                        raise
+                instance = root / "instances" / name
+                metadata = read_metadata(instance, name)
+                if version is not None and str(version) != metadata["version"]:
+                    raise ValueError(f"instance {name} uses PostgreSQL {metadata['version']}, not {version}")
+                if metadata["state"] != "running" or instance_state(instance, metadata) != "owned":
+                    raise ValueError(f"instance {name} is not a verified running server")
+                password_path = instance / "password"
+                password = read_private_file(password_path).strip()
+                if stat.S_IMODE(password_path.stat().st_mode) != 0o600 or not password:
+                    raise ValueError("unsafe instance password file")
+                env = managed_environment(os.environ, metadata["port"], password)
+                if not interrupted:
+                    process = subprocess.Popen(
+                        child, cwd=Path(__file__).resolve().parent.parent / "backend", env=env,
+                        pass_fds=(global_fd, instance_fd), start_new_session=True,
+                    )
+                    active[0] = process
+                    if interrupted:
+                        forward(interrupted[0], None)
+                    code = process.wait()
+                    active[0] = None
+                    result = 128 - code if code < 0 else code
+                if interrupted:
+                    result = 128 + interrupted[0]
+        # Reacquire after dropping our copies: descendants that retained either
+        # lease keep cleanup from removing a server they may still use.
+        if oneshot and started:
+            if not cleanup() and result == 0:
+                result = 1
+        if interrupted:
+            result = 128 + interrupted[0]
+        return result
+    except BaseException:
+        if oneshot and started:
+            cleanup()
+        raise
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    start = commands.add_parser("start")
+    start.add_argument("--name", required=True)
+    start.add_argument("--version", default="18")
+    for command in ("status", "stop", "cleanup"):
+        subparser = commands.add_parser(command)
+        subparser.add_argument("--name", required=True)
+    commands.add_parser("list")
+    run = commands.add_parser("run")
+    run.add_argument("--name")
+    run.add_argument("--version")
+    run.add_argument("child", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    try:
+        if getattr(args, "name", None) is not None:
+            validate_name(args.name)
+        root = state_root()
+        if args.command == "start":
+            metadata = start_instance(root, args.name, args.version)
+            print(f"{args.name}: running (PostgreSQL {metadata['version']}, port {metadata['port']})")
+        elif args.command in ("status", "stop", "cleanup"):
+            print(operate(root, args.command, args.name))
+        elif args.command == "list":
+            for instance in sorted((root / "instances").iterdir()):
+                try:
+                    validate_name(instance.name)
+                    print(operate(root, "status", instance.name))
+                except (ValueError, OSError, json.JSONDecodeError) as error:
+                    print(f"{instance.name}: uncertain ({error})")
+        elif args.command == "run":
+            return run_instance(root, args.name, args.version, args.child, runtime_root())
+    except (ValueError, OSError, json.JSONDecodeError) as error:
+        print(f"test-postgres: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

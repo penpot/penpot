@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+  echo "Usage: $0 command [args...]" >&2
+  exit 2
+fi
+
+exec flock "/tmp/penpot-frontend-e2e-$(id -u).lock" "$@"

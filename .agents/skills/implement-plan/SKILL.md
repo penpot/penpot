@@ -116,8 +116,9 @@ Implement every task in one go. Work methodically, keeping changes
 focused on what the issue requires. Respect the plan's proposed
 parallelization when it applies.
 
-When the implementation is complete, load the **`create-commit`** skill and
-follow its workflow to commit
+During implementation, run focused tests for the changed behavior and the applicable lint and format checks; do not run full module CI after each task. After the entire plan is implemented, run the full CI task set for each affected module before committing. If the user explicitly asks for full CI at another point, follow that request.
+
+When the implementation and final verification are complete, load the **`create-commit`** skill and follow its workflow to commit
 only the implementation, tests, memory, and documentation changes. Before
 committing, verify that the staged file list does not contain the plan
 file. Provide a brief summary of what was implemented and why, the issue
@@ -136,6 +137,7 @@ When the user asks for it — "step by step", "task by task", "one commit
 per task" — loop one task at a time:
 
 - Execute exactly ONE task.
+- Run focused tests and applicable lint and format checks for that task. Run full module CI only after the final task, before its commit, or when the user explicitly requests it.
 - Commit it now: load the **`create-commit`** skill and follow it —
   one commit per task, never two tasks in one commit. Same inputs as
   always: what and why, the issue reference, your model name.

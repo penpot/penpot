@@ -335,6 +335,7 @@
   {:id      consumers/admin-console
    :flag    :admin-console
    :label   "admin-console"
+   :options {:pause-ms 60000}
    :prepare prepare
    :process process-chunk})
 
