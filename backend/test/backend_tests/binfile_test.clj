@@ -301,8 +301,9 @@
             (.closeEntry zout)))))))
 
 (defn- replace-shape-attrs-in-bundle
-  [src dst file-id page-id shape-id component-id page-attrs component-attrs]
-  (let [shape-entry (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
+  [src dst file-id page-id shape-id component-id page-attrs component-attrs update-file-json]
+  (let [file-entry      (str "files/" file-id ".json")
+        shape-entry     (str "files/" file-id "/pages/" page-id "/" shape-id ".json")
         component-entry (str "files/" file-id "/components/" component-id ".json")]
     (with-open [zin (ZipFile. (fs/file src))
                 zout (ZipOutputStream. (io/output-stream dst))]
@@ -313,6 +314,12 @@
           (let [name (.getName ^ZipEntry entry)]
             (.putNextEntry zout (ZipEntry. name))
             (cond
+              (and update-file-json (= name file-entry))
+              (let [data (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                             (json/read-str)
+                             (update-file-json))]
+                (.write zout (.getBytes (json/write-str data) "UTF-8")))
+
               (= name shape-entry)
               (.write zout (.getBytes (json/write-str (merge shape page-attrs)) "UTF-8"))
 
@@ -328,8 +335,8 @@
             (.closeEntry zout)))))))
 
 (defn- prepare-shape-attrs-bundle
-  [profile attrs & {:keys [component-only preceding-file-id]}]
-  (let [file         (prepare-simple-file profile)
+  [profile attrs & {:keys [file component-only preceding-file-id update-file-json]}]
+  (let [file         (or file (prepare-simple-file profile))
         page-id      (uuid/custom 1 1)
         shape-id     (uuid/custom 2 1)
         component-id (uuid/custom 5 3)
@@ -343,7 +350,7 @@
                              :main-instance-page page-id}])
     (replace-shape-attrs-in-bundle (export-file file :preceding-file-id preceding-file-id)
                                    output (:id file) page-id shape-id component-id
-                                   (when-not component-only attrs) attrs)
+                                   (when-not component-only attrs) attrs update-file-json)
     {:path output :source-file-id (:id file)
      :page-id page-id :shape-id shape-id :component-id component-id}))
 
@@ -366,6 +373,124 @@
         (map (fn [{:keys [id]}]
                [id (:data (bfc/get-file th/*system* id {:realize? true}))]))
         (db/query th/*system* :file {:project-id project-id})))
+
+(def ^:private interaction-migration "0002-clean-shape-interactions")
+(def ^:private navigation-board-id (uuid/custom 3 1))
+(def ^:private navigate-json
+  {"actionType" "navigate" "eventType" "click" "preserveScroll" true
+   "destination" (str navigation-board-id)})
+(def ^:private navigate-interaction
+  {:action-type :navigate :event-type :click :preserve-scroll true
+   :destination navigation-board-id})
+
+(defn- prepare-navigation-bundle
+  [profile interactions & {:keys [migration-pending preceding-file-id]}]
+  (let [file    (prepare-simple-file profile)
+        page-id (uuid/custom 1 1)]
+    (update-file! :file-id (:id file) :profile-id (:id profile)
+                  :changes [{:type :add-obj
+                             :page-id page-id
+                             :id navigation-board-id
+                             :parent-id uuid/zero
+                             :frame-id uuid/zero
+                             :obj (cts/setup-shape {:type :frame
+                                                    :id navigation-board-id
+                                                    :name "Navigation destination"
+                                                    :parent-id uuid/zero
+                                                    :frame-id uuid/zero})}])
+    (let [rewrite (when migration-pending
+                    #(update % "migrations" (partial filterv (complement #{interaction-migration}))))
+          {:keys [path source-file-id] :as bundle}
+          (prepare-shape-attrs-bundle profile {"interactions" interactions}
+                                      :file file
+                                      :preceding-file-id preceding-file-id
+                                      :update-file-json rewrite)
+          entry (read-bundle-json-entry path (str "files/" source-file-id ".json"))]
+      (t/is (= (not migration-pending) (contains? (set (get entry "migrations")) interaction-migration)))
+      bundle)))
+
+(defn- assert-imported-navigation
+  [profile {:keys [path page-id shape-id component-id]} expected]
+  (let [ids       (import-bundle profile path)
+        file      (bfc/get-file th/*system* (first ids) :migrate? false :realize? true)
+        page      (get-in file [:data :pages-index page-id])
+        component (get-in file [:data :components component-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (= :frame (get-in page [:objects navigation-board-id :type])))
+    (t/is (contains? (:migrations file) interaction-migration))
+    (t/is (= expected (get-in page [:objects shape-id :interactions])))
+    (t/is (= expected (get-in component [:objects shape-id :interactions])))))
+
+(t/deftest import-v3-keeps-navigation-with-empty-animation-on-page-and-component
+  (let [profile (th/create-profile* 1)
+        bundle  (prepare-navigation-bundle
+                 profile
+                 [(assoc navigate-json "animation" nil)
+                  (assoc navigate-json "eventType" "mouse-enter" "animation" {})
+                  (assoc navigate-json "eventType" "mouse-leave" "animation" {"animationType" nil})
+                  (assoc navigate-json "eventType" "mouse-press")
+                  (assoc navigate-json "eventType" "mouse-over"
+                         "animation" {"animationType" "dissolve" "duration" 300 "easing" "linear"})])]
+    (assert-imported-navigation
+     profile bundle
+     [navigate-interaction
+      (assoc navigate-interaction :event-type :mouse-enter)
+      (assoc navigate-interaction :event-type :mouse-leave)
+      (assoc navigate-interaction :event-type :mouse-press)
+      (assoc navigate-interaction :event-type :mouse-over
+             :animation {:animation-type :dissolve :duration 300 :easing :linear})])))
+
+(t/deftest import-v3-keeps-navigation-when-the-interactions-migration-is-pending
+  (let [profile (th/create-profile* 1)
+        bundle  (prepare-navigation-bundle profile [(assoc navigate-json "animation" {"animationType" nil})]
+                                           :migration-pending true)]
+    (assert-imported-navigation profile bundle [navigate-interaction])))
+
+(defn- assert-invalid-animation-rolls-back
+  [profile path field]
+  (let [project-id (:default-project-id profile)
+        before     (get-project-file-data project-id)
+        error      (try
+                     (import-bundle profile path)
+                     nil
+                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+    (t/is (= :data-validation (:code error)))
+    (t/is (some #(= [:interactions 0 :animation field] (drop 4 (:in %)))
+                (get-in error [:app.common.schema/explain :errors])))
+    (t/is (= before (get-project-file-data project-id)))))
+
+(defn- assert-invalid-navigation-animation
+  [animation field]
+  (let [profile        (th/create-profile* 1)
+        {:keys [path]} (prepare-navigation-bundle profile [(assoc navigate-json "animation" animation)])]
+    (assert-invalid-animation-rolls-back profile path field)))
+
+(t/deftest import-v3-rejects-boolean-animation-type
+  (assert-invalid-navigation-animation {"animationType" false} :animation-type))
+
+(t/deftest import-v3-rejects-numeric-animation-type
+  (assert-invalid-navigation-animation {"animationType" 5} :animation-type))
+
+(t/deftest import-v3-rejects-none-as-an-animation-type
+  (assert-invalid-navigation-animation {"animationType" "none"} :animation-type))
+
+(t/deftest import-v3-rejects-animation-settings-with-null-type-and-rolls-back-package
+  (let [profile        (th/create-profile* 1)
+        first-file     (th/create-file* 2 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)})
+        action         (assoc navigate-json "animation" {"animationType" nil "duration" 300 "easing" "linear"})
+        {:keys [path]} (prepare-navigation-bundle profile [action] :preceding-file-id (:id first-file))]
+    (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
+    (assert-invalid-animation-rolls-back profile path :animation-type)))
+
+(t/deftest import-v3-rejects-incomplete-dissolve-animation
+  (assert-invalid-navigation-animation {"animationType" "dissolve"} :duration))
+
+(t/deftest import-v3-rejects-empty-overlay-animation
+  (let [profile        (th/create-profile* 1)
+        action         (assoc navigate-json "actionType" "open-overlay" "animation" {})
+        {:keys [path]} (prepare-navigation-bundle profile [action])]
+    (assert-invalid-animation-rolls-back profile path :animation-type)))
 
 (defn- assert-imported-constraints
   [horizontal]
