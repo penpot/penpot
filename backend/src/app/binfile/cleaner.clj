@@ -285,9 +285,10 @@
       (d/update-when :strokes
                      (fn [strokes]
                        (mapv (fn [stroke]
-                               (let [stroke (cond-> stroke
-                                              (= :outside (:stroke-alignment stroke))
-                                              (assoc :stroke-alignment :outer))
+                               (let [stroke (case (:stroke-alignment stroke)
+                                              :inside (assoc stroke :stroke-alignment :inner)
+                                              :outside (assoc stroke :stroke-alignment :outer)
+                                              stroke)
                                      stroke (if (true? (:stroke-cap-round stroke))
                                               (cond-> (dissoc stroke :stroke-cap-round)
                                                 (not (contains? stroke :stroke-cap-start))
