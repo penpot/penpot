@@ -5230,10 +5230,10 @@
   (str "files/" file-id "/pages/" page-id "/" basename ".json"))
 
 (defn- prepare-shape-identity-export
-  [profile & {:keys [preceding-file]}]
-  (let [file-id  #uuid "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-        page-id  #uuid "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-        shape-id #uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  [profile & {:keys [preceding-file file-id page-id]
+              :or {file-id #uuid "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+                   page-id #uuid "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}}]
+  (let [shape-id #uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
         file     (prepare-simple-file profile 1 {:file-id file-id
                                                  :page-id page-id
                                                  :shape-id shape-id})]
@@ -5294,7 +5294,9 @@
               :reason reason
               :file-id file-id
               :page-id page-id}
-             (select-keys error [:type :code :reason :file-id :page-id])))
+             (if (map? error)
+               (select-keys error [:type :code :reason :file-id :page-id])
+               error)))
     (t/is (re-find #"(?i)corrupt" (or hint "")))
     (t/is (not (re-find #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-|files/|\.json" (or hint ""))))
     (t/is (= before (get-project-file-ids profile)))))
@@ -5401,7 +5403,7 @@
     (t/is (= [id id] (mapv :id entries)))
     (t/is (= [name name] (mapv #(.getName ^ZipEntry (:entry %)) entries)))))
 
-(defn- assert-shape-container-alias-rejected
+(defn- assert-noncanonical-shape-path-rejected
   [profile {:keys [path shape-entry] :as bundle} alias keep-canonical]
   (let [path (if keep-canonical
                (rewrite-identity-zip path {} [[alias "not JSON"]])
@@ -5412,25 +5414,67 @@
   (let [profile (th/create-profile* 1)
         {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
         alias (shape-entry-name (str/upper (str file-id)) page-id shape-id)]
-    (assert-shape-container-alias-rejected profile bundle alias false)))
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
 
 (t/deftest import-v3-rejects-an-uppercase-file-segment-even-with-the-canonical-shape-entry
   (let [profile (th/create-profile* 1)
         {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
         alias (shape-entry-name (str/upper (str file-id)) page-id shape-id)]
-    (assert-shape-container-alias-rejected profile bundle alias true)))
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
 
 (t/deftest import-v3-rejects-a-shape-with-an-uppercase-page-segment
   (let [profile (th/create-profile* 1)
         {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
         alias (shape-entry-name file-id (str/upper (str page-id)) shape-id)]
-    (assert-shape-container-alias-rejected profile bundle alias false)))
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
 
 (t/deftest import-v3-rejects-an-uppercase-page-segment-even-with-the-canonical-shape-entry
   (let [profile (th/create-profile* 1)
         {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
         alias (shape-entry-name file-id (str/upper (str page-id)) shape-id)]
-    (assert-shape-container-alias-rejected profile bundle alias true)))
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
+
+(t/deftest import-v3-rejects-a-slash-after-the-shape-uuid
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id shape-id shape-entry] :as bundle} (prepare-shape-identity-export profile)
+        name    (shape-entry-name file-id page-id (str shape-id "/"))
+        shape   (read-bundle-json-entry path shape-entry)
+        damaged (rewrite-identity-zip path {shape-entry [name (json/write-str shape)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path damaged) :noncanonical-shape-path)))
+
+(t/deftest import-v3-rejects-slashes-after-the-shape-uuid-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id shape-id] :as bundle} (prepare-shape-identity-export profile)
+        name    (shape-entry-name file-id page-id (str shape-id "//"))]
+    (assert-noncanonical-shape-path-rejected profile bundle name true)))
+
+(t/deftest import-v3-rejects-an-abbreviated-file-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [page-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :file-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name "a-b-c-d-e" page-id shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-abbreviated-file-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [page-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :file-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name "a-b-c-d-e" page-id shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
+
+(t/deftest import-v3-rejects-an-abbreviated-page-segment
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :page-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name file-id "a-b-c-d-e" shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias false)))
+
+(t/deftest import-v3-rejects-an-abbreviated-page-segment-even-with-the-canonical-shape-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id shape-id] :as bundle}
+        (prepare-shape-identity-export profile :page-id #uuid "0000000a-000b-000c-000d-00000000000e")
+        alias   (shape-entry-name file-id "a-b-c-d-e" shape-id)]
+    (assert-noncanonical-shape-path-rejected profile bundle alias true)))
 
 (t/deftest import-v3-ignores-shape-path-aliases-outside-the-imported-pages
   (let [profile (th/create-profile* 1)
@@ -5441,6 +5485,9 @@
                 path {}
                 [[(shape-entry-name other-file page-id shape-id) "not JSON"]
                  [(shape-entry-name file-id (str/upper (str other-page)) shape-id) "not JSON"]
+                 [(shape-entry-name "a-b-c-d-e" page-id shape-id) "not JSON"]
+                 [(shape-entry-name file-id "a-b-c-d-e" shape-id) "not JSON"]
+                 [(shape-entry-name file-id other-page (str shape-id "/")) "not JSON"]
                  [(str "files/" file-id "/pages/" other-page ".json")
                   ;; The reader skips the page metadata: its body id is different.
                   (json/write-str {"id" (str page-id) "name" "Not imported" "index" 3})]
