@@ -268,6 +268,8 @@
       (fix-v3-fills)
       (fix-text-position-data)
       (fix-group-points)
+      (cond-> (= :stretch (:constraints-h shape))
+        (assoc :constraints-h :leftright))
       (d/update-when :strokes
                      (fn [strokes]
                        (mapv (fn [stroke]
