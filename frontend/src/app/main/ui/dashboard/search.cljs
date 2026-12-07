@@ -36,6 +36,7 @@
 (mf/defc search-page*
   [{:keys [team search-term]}]
   (let [search-term (d/nilv search-term "")
+        team-id     (:id team)
 
         result      (mf/deref ref:search-result)
         selected    (mf/deref ref:selected)
@@ -50,8 +51,8 @@
                       (:name team))]
           (dom/set-html-title (tr "title.dashboard.search" tname)))))
 
-    (mf/with-effect [search-term]
-      (st/emit! (dd/search {:search-term search-term})
+    (mf/with-effect [search-term team-id]
+      (st/emit! (dd/search {:team-id team-id :search-term search-term})
                 (dd/clear-selected-files)))
 
     [:*

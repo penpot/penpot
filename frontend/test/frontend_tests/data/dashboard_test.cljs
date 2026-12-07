@@ -298,3 +298,29 @@
        (await (async/wait-for #(seq @errors) "the copy fails"))
        (await (async/settle))
        (t/is (nil? (:notification @store)))))))
+
+(t/deftest ^:async search-files-sends-the-team-id-from-its-parameters
+  (let [team-id  (uuid/next)
+        other-id (uuid/next)
+        calls    (atom [])
+        event    (try
+                   (dd/search {:team-id team-id :search-term "logo"})
+                   (catch :default cause
+                     (t/is false (str "the search event must accept a team id: " cause))
+                     nil))]
+    (when event
+      (await
+       (mock/with-mocks*
+         {rp/cmd! (mock/stub (fn [cmd params]
+                               (swap! calls conj [cmd params])
+                               (rx/of [])))}
+         (await (async/observe (ptk/watch event
+                                          {:current-team-id other-id
+                                           :teams {other-id {:id other-id}}}
+                                          (rx/empty)))))))
+    (when event
+      (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]] @calls)))))
+
+(t/deftest search-files-requires-a-team-id
+  (t/is (thrown? js/Error (dd/search {:search-term "logo"})))
+  (t/is (thrown? js/Error (dd/search {:team-id nil :search-term "logo"}))))
