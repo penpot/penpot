@@ -24,12 +24,12 @@
 
   Execution has up to three phases: preparation, main and reset. Main runs the
   case's `run!` function. Reset follows each successful main execution. A
-  phase's raw block contains `:phase`, `:preparation-id`, `:outcome`,
-  selected command `:events` and, when present, `:diagnostics`. A successful
-  preparation exposes its blocks at `[:preparation :phases]`. A failed
-  preparation places its available blocks at the top level. An attempt places
-  main and optional reset blocks at the top level and keeps the preparation
-  evidence captured for that attempt.
+  phase's raw block contains `:phase`, `:preparation-id`, `:outcome`, selected
+  command `:events` and any `:diagnostics`. Completed blocks include
+  `:elapsed-ms`. A successful preparation exposes its blocks at
+  `[:preparation :phases]`; a failed preparation places its available blocks at
+  the top level. An attempt places main and optional reset blocks at the top
+  level and keeps the preparation evidence captured for that attempt.
 
   A command context contains `:case`, the collected case
   descriptor; `:scene`, the current committed snapshot; `:view`, the camera scale and offsets;
@@ -216,8 +216,8 @@
   "Imports the Emscripten glue and instantiates it with the prepared `.wasm`
   bytes.
 
-  The import is cached per page and untimed: script import precedes
-  module-init timing. `locateFile` points at `wasm-url`.
+  The import is cached per page. The instantiation duration starts after
+  script import. `locateFile` points at `wasm-url`.
 
   Args:
     module-url: URL of the Emscripten glue module.
@@ -496,12 +496,13 @@
 
   `run` receives a command context and returns the next context or a Promise
   of it. The raw block keeps `:phase`, `:preparation-id`, `:outcome`,
-  selected command `:events` and optional `:diagnostics`, and is appended to
-  `phases`.
+  selected command `:events` and optional `:diagnostics`. A completed block
+  also records the elapsed milliseconds from `started-ms`.
 
   Args:
     phase: lifecycle phase name, such as `:preparation`, `:main` or `:reset`.
     preparation-id: identifier recorded in the raw block.
+    started-ms: browser clock reading at the start of the phase.
     rtx: command context supplied to the command executor.
     run: function from a command context to the next context or a Promise.
     phases: volatile that receives each raw phase block.
@@ -509,10 +510,13 @@
   Returns:
     A Promise of the next command context. A failed command outcome rejects
     the Promise with a phase-labeled error after the block is recorded."
-  [phase preparation-id rtx run phases]
-  (let [outcome (await (commands/execute rtx run))
-        block   (assoc (select-keys outcome [:outcome :events :diagnostics])
-                       :phase phase :preparation-id preparation-id)]
+  [phase preparation-id started-ms rtx run phases]
+  (let [outcome    (await (commands/execute rtx run))
+        elapsed-ms (when (= :completed (:outcome outcome))
+                     (- (now) started-ms))
+        block      (cond-> (assoc (select-keys outcome [:outcome :events :diagnostics])
+                                  :phase phase :preparation-id preparation-id)
+                     (some? elapsed-ms) (assoc :elapsed-ms elapsed-ms))]
     (vswap! phases conj block)
     (when (= :failed (:outcome outcome))
       (let [cause (:error outcome)]
@@ -549,9 +553,9 @@
         preparation-id (:preparation-id preparation)]
     (try
       (let [rtx (assoc context :hooks hooks)
-            rtx (await (run-phase :main preparation-id rtx (:run! local-case) phases))
+            rtx (await (run-phase :main preparation-id (now) rtx (:run! local-case) phases))
             rtx (if-some [reset (:reset local-case)]
-                  (await (run-phase :reset preparation-id rtx reset phases))
+                  (await (run-phase :reset preparation-id (now) rtx reset phases))
                   rtx)]
         (guard-current! epoch "main")
         (when-not (wasm/live?)
@@ -906,8 +910,8 @@
   none is registered.
 
   Args:
-    preparation: map with `:owner`, `:case-desc`, `:local-case` and
-      `:preparation-id`.
+    preparation: map with `:owner`, `:case-desc`, `:local-case`,
+      `:preparation-id` and the preparation clock reading `:started-ms`.
     phases: volatile that receives the raw phase block.
     available: volatile that receives the view finalization duration.
     graphics: prepared graphics map with the uploaded snapshot and view.
@@ -916,12 +920,12 @@
     A Promise of `graphics` with the prepared command context, the initial
     view finalization duration and the optional setup render trace.
     A failed preparation phase rejects the Promise."
-  [{:keys [owner case-desc local-case preparation-id]} phases available graphics]
+  [{:keys [owner case-desc local-case preparation-id started-ms]} phases available graphics]
   (let [setup-render (volatile! nil)
         callback     (get-in local-case [:preparation :callback] identity)
         render-mode  (get-in case-desc [:preparation :render])
         context      (command-context case-desc (:hooks owner) graphics)
-        context      (await (run-phase :preparation preparation-id context
+        context      (await (run-phase :preparation preparation-id started-ms context
                                        (partial prepare-initial-view (:text-ids graphics)
                                                 callback render-mode available setup-render)
                                        phases))]
@@ -1018,8 +1022,8 @@
   "Prepares a claimed scene from a supplied module installation Promise.
 
   Args:
-    preparation: map with `:owner`, `:case-desc`, `:scene`, `:local-case` and
-      `:preparation-id`.
+    preparation: map with `:owner`, `:case-desc`, `:scene`, `:local-case`,
+      `:preparation-id` and the preparation clock reading `:started-ms`.
     module-promise: Promise of the installed module map; the function awaits it
       before graphics initialization and scene preparation.
 
@@ -1074,12 +1078,14 @@
         (let [{:keys [params case-desc]} parsed
               {:keys [epoch] :as owner}  (begin-load! case-desc)
               timeout-ms                 (or (:timeout-ms params) case-ms-budget)
-              deadline-ms                (+ (now) timeout-ms)
+              started-ms                 (now)
+              deadline-ms                (+ started-ms timeout-ms)
               owner                      (assoc owner :deadline-ms deadline-ms
                                                 :hooks (browser-hooks epoch deadline-ms))]
           (prepare-owned-scene (assoc parsed
                                       :owner owner
                                       :timeout-ms timeout-ms
+                                      :started-ms started-ms
                                       :preparation-id (or (:preparation-id params) epoch))
                                (load-module epoch params)))))
     (catch :default cause

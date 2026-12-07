@@ -482,7 +482,7 @@ error. Declarations outside the filter are still validated.
 The snapshot contract requires the canonical root frame, shape ids that match
 their object keys, consistent child and parent links, a tree that reaches every
 shape from the root, and references that point at present shapes. Validation
-runs before any timer starts.
+runs during preparation, before the upload timer starts.
 
 The browser derives upload order from the snapshot. The root comes first, then
 descendants in the order of each shape's
@@ -816,10 +816,11 @@ context to `commands/execute` to start another command execution.
 ### Case phases
 
 The browser executes preparation, main, and reset through the command executor.
-Preparation builds and uploads the scene, runs its optional callback once, and
-renders Full unless the case declares `:preparation {:render :none}`. A fresh
-context prepares once for its attempt; a reused context prepares once for its
-case. Each phase passes its returned context to the next phase.
+Preparation builds and uploads the scene, registers any declared fonts, lays out
+saved text, and finalizes the view. It runs any preparation callback and renders
+to Full unless the case declares `:preparation {:render :none}`. A fresh context
+prepares once for its attempt; a reused context prepares once for its case. Each
+phase passes its returned context to the next phase.
 
 A successful preparation response contains its raw block in
 `[:preparation :phases]`. A failed preparation returns its available blocks in
@@ -830,12 +831,14 @@ in `:phases`:
 {:phase :main
  :preparation-id "preparation-1"
  :outcome :completed
+ :elapsed-ms 9.5
  :events [{:command :benches.render-wasm.runtime.camera/render-sync
            :metrics {:command/elapsed [7]}}]}
 ```
 
 Each block retains ordered command events, raw numeric vectors, and any
-completion diagnostics. A phase can complete with an empty event vector.
+completion diagnostics. A completed block also carries `:elapsed-ms`, even if
+its event vector is empty. Failed blocks and older records omit the duration.
 Initialization, upload, and initial view finalization durations belong in
 preparation `:diagnostics`.
 Automatic initial rendering retains its raw trace under
@@ -868,40 +871,43 @@ controls restoration.
 
 ## Measurement
 
-### Preparation and measurement boundaries
+### Phase and command intervals
 
-Each duration has a defined start and endpoint. Setup and diagnostics run
-around the interval whose work they prepare or describe.
+The browser automatically records elapsed milliseconds for each completed phase,
+including warmups. Each interval includes the waits inside that phase.
 
-Work around those intervals includes:
+| Phase | Starts | Ends |
+| --- | --- | --- |
+| Preparation | Before the renderer module loads, after the page accepts the request | Once the context is ready, after graphics setup, scene build and validation, upload, text setup if needed, view finalization, any callback, and the initial `Full` render if requested |
+| Main | Before the case body runs | When the body and its awaited work finish |
+| Reset | Before the declared reset runs | When reset and its awaited work finish |
 
-- scene build, snapshot validation, and fingerprinting;
-- upload order derivation;
-- request and result serialization;
-- validation, logging, and screenshots;
-- module script import;
-- the automatic initial Full render during preparation.
+A fresh context has one preparation reading per attempt that prepares it. A
+reused context has one for the entire case. Each attempt that completes main
+has its own main reading. A reset reading requires a declared reset that ran
+and completed. If the browser fails to reply, the run keeps any phase
+durations it already received.
 
-Preparation diagnostics time:
+Page startup, data transfer between the browser and the runner, screenshots,
+saving results, and teardown run outside these intervals. A phase duration
+includes unmeasured commands and browser waits. Renderer completion refers to
+the renderer finishing its work; it does not imply GPU completion or a
+displayed frame.
 
-- module instantiation;
-- graphics context creation and initial size synchronization;
-- upload from setting the initial view through the end of bulk loading;
-- initial view finalization;
-- the automatic render drain to `Full`.
-
-Measured commands record their own intervals during preparation, main, or reset.
-For `pan` and `zoom`, this includes view updates, cached previews, settling,
-ending the interaction, and the final drain.
+Preparation diagnostics time module instantiation, graphics setup, upload
+through the end of bulk loading, initial view finalization, and the optional
+render to `Full` separately. Measured commands record their own intervals.
+For `pan` and `zoom`, the interval includes view updates, cached previews,
+settling, ending the interaction, and the final drain.
 
 ### Lifecycle of a fresh load
 
 ```mermaid
 flowchart TD
-    A[Import module script - untimed] --> B[Time module start]
+    A[Import module script] --> B[Time module start]
     B --> C[Time graphics start]
-    C --> D[Build and validate snapshot - untimed]
-    D --> E[Fingerprint and derive upload order - untimed]
+    C --> D[Build and validate snapshot]
+    D --> E[Fingerprint and derive upload order]
     E --> F[Time upload through end of bulk loading]
     F --> O[Register declared fonts when the scene contains text]
     O --> P[Measure layout when the scene contains text]
@@ -914,12 +920,11 @@ flowchart TD
     K --> L[Dispose page and context]
 ```
 
-The module script import is untimed because the browser loads it once per page.
-Module instantiation starts a new renderer state. Graphics start creates the
-WebGL2 context and synchronizes the drawing buffer. Upload covers the initial
-view, shape pool, structural batch, and saved paragraph writes. Preparation
-lays out text before view finalization indexes shape bounds. Each measured
-command starts its clock immediately before its work.
+The module instantiation timer starts after the script import. The graphics
+timer covers WebGL2 context creation and drawing buffer setup. Upload covers
+the initial view, shape pool, structural batch, and saved paragraph writes.
+Preparation lays out text before view finalization indexes shape bounds. Each
+measured command starts its clock immediately before its work.
 
 ### Warm interactions
 
@@ -1072,9 +1077,9 @@ A run record contains:
 A preparation records its case, warmup flag, setup diagnostics, phase history,
 and any failure. A completed preparation also has its fingerprint and effective
 graphics. An attempt records one outcome and its main and optional reset phase
-blocks. A phase block retains ordered command events, raw metric vectors, and
-optional completion diagnostics. Errors retain available phase evidence and
-traces after a failure.
+blocks. A phase block retains ordered command events, raw metric vectors,
+optional completion diagnostics, and the duration if the phase completed.
+Errors retain available phase evidence and traces after a failure.
 
 Each case has a terminal entry in `:case-outcomes` with `:outcome` set to
 `:completed`, `:failed`, `:timed-out`, or `:interrupted` and an optional
