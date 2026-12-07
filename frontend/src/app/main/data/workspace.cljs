@@ -24,6 +24,7 @@
    [app.common.transit :as t]
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
+   [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.variant :as ctv]
@@ -225,6 +226,7 @@
      (watch [it state _]
        (let [file-id (or file-id (:current-file-id state))
              page-id (or page-id (:current-page-id state))
+objects (dsh/lookup-page-objects state file-id page-id)
              changes
              (reduce-kv
               (fn [result _ shape]
@@ -242,7 +244,11 @@
                            :ignore-geometry true}]})
                   result))
               []
-              (dsh/lookup-page-objects state file-id page-id))]
+              objects)]
+         ;; The position-data walk fills the ObjectsMap decode cache;
+         ;; drop it so the scan does not leave a full-page realize for
+         ;; okulary/-assoc retainers.
+         (some-> objects omap/release-page-objects)
          (if (d/not-empty? changes)
            (rx/of (dch/commit-changes
                    {:redo-changes changes :undo-changes []

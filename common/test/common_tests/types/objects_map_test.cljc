@@ -90,7 +90,31 @@
       (t/is (= obj1 obj2))
       (t/is (= (hash obj1) (hash obj2)))
       (t/is (= (get obj1 :a) (get obj2 :a)))
-      (t/is (= (get obj1 :b) (get obj2 :b))))))
+      (t/is (= (get obj1 :b) (get obj2 :b)))))
+
+  (t/testing "release-page-objects evicts decode cache in place"
+    (let [id  (uuid/custom 0 2)
+          obj (-> (omap/create)
+                  (assoc id {:bar 2})
+                  (omap/compact))
+          _   (get obj id)
+          obj' (omap/release-page-objects obj)]
+      (t/is (identical? obj obj'))
+      (t/is (empty? (-> obj datafy :cache)))
+      (t/is (= {:bar 2} (get obj' id)))))
+
+  #?(:cljs
+     (t/testing "release-page-objects clears uuid u32 buffers on keys"
+       (let [id  (uuid/custom 0 3)
+             _   (uuid/get-u32 id)
+             obj (-> (omap/create)
+                     (assoc id {:baz 3})
+                     (omap/compact))]
+         (t/is (some? (unchecked-get id "__u32_buffer")))
+         (let [obj' (omap/release-page-objects obj)]
+           (t/is (identical? obj obj'))
+           (t/is (nil? (unchecked-get id "__u32_buffer")))
+           (t/is (empty? (-> obj datafy :cache))))))))
 
 (t/deftest creation-and-duplication
   (smt/check!
