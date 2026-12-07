@@ -70,6 +70,7 @@ Flags:
 - `--clean` refuses while a CI run holds the log lock; never remove the lock file while a run is active.
 - On failure the script prints the last 30 lines; the final summary lists every failed `module:task` with its log path.
 - Exit code 0 when all selected tasks passed, 1 otherwise.
+- Color is on only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`. Pipes, redirected logs and agent runs get plain text, so escape sequences never reach a log file.
 - Diagnose failures by reading the log file — never pipe test output through filters (AGENTS.md hard rule).
 
 ## Notes
