@@ -192,7 +192,7 @@
         group  (fn [name] (commit [{:type :mod-page :id page-id :name name}]))
         now    (ct/inst (inst-ms (ct/now)))
         cutoff (ct/minus now (ct/duration "24h"))]
-    (binding [cf/flags (conj cf/flags :file-catch-up :file-change-retention)
+    (binding [cf/flags (conj cf/flags :file-catch-up)
               ct/*clock* (ct/fixed-clock now)]
       (let [a (-> (save ctx {:commits [(group "First")]}) :result :written peek)
             b (-> (save ctx {:revn 1 :commits [(group "Second")]}) :result :written peek)]
@@ -250,7 +250,7 @@
                       (blob/encode old-first) (blob/encode old-second) (blob/encode old) total])
         history-ids (into {} (map (juxt :revn :id)) history)]
     (th/db-update! :file {:revn total} {:id file-id})
-    (binding [cf/flags (-> cf/flags (disj :file-catch-up) (conj :file-change-retention))]
+    (binding [cf/flags (disj cf/flags :file-catch-up)]
       (let [v2-out (binding [ct/*clock* (ct/fixed-clock now)]
                      (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
                                               (when (= sql @#'files-update/sql:save-predecessors)

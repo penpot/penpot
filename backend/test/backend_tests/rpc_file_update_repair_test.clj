@@ -780,8 +780,7 @@
       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
             broken       (break-frame ctx)
             redo-changes [(set-attr page-id shape-b :name "renamed")]
-            out          (binding [cf/flags (conj cf/flags :file-change-retention)]
-                           (update-file-v2 ctx (:revn broken) [(commit redo-changes)]))
+            out          (update-file-v2 ctx (:revn broken) [(commit redo-changes)])
             rows         (filterv #(> (:revn %) (:revn broken))
                                   (change-rows file-id))]
         (t/is (th/success? out))
@@ -999,11 +998,13 @@
         (t/is (= 2 (:kind (first new))))
         (t/is (nil? (:features (first new))))
         (t/is (some? (:changes (first new))))
-        (t/is (some? (:deleted-at (first new))))
+        (t/is (true? (:retained (first new))))
+        (t/is (nil? (:deleted-at (first new))))
         (t/is (= (:created-at (first new)) (:updated-at (first new))))
         (t/is (= (+ n 2) (:revn (second new))))
         (t/is (= session (:session-id (second new))))
-        (t/is (some? (:deleted-at (second new))))
+        (t/is (true? (:retained (second new))))
+        (t/is (nil? (:deleted-at (second new))))
         (t/is (= (:created-at (second new)) (:updated-at (second new))))
         (t/is (not (pos? (compare (:created-at (first new))
                                   (:created-at (second new))))))

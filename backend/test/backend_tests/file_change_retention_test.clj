@@ -14,7 +14,6 @@
    [app.binfile.common :as bfc]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
-   [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
    [app.features.file-changes :as fchanges]
@@ -35,7 +34,7 @@
   (ct/inst "2026-10-01T00:00:00Z"))
 
 (def ^:private revision-lifetime
-  "The lifetime the `update-file` flow gives a revision when it inserts it."
+  "The lifetime of revisions written before unconditional retention."
   (ct/duration {:hours 1}))
 
 (defn- create-file
@@ -69,8 +68,7 @@
     id))
 
 (defn- insert-revision
-  "A revision exactly as the `update-file` flow writes it: no label, no data and
-  `changes` filled, already scheduled for deletion one hour after creation."
+  "A revision written under the old one-hour expiry policy."
   [file-id created-at]
   (insert-change file-id {:created-at created-at
                           :changes    (blob/encode {:foo "bar"})
@@ -152,25 +150,24 @@
     (t/is (nil? (:error result)))
     (-> result :result th/consume-sse peek peek)))
 
-(t/deftest new-revisions-and-payloads-expire-only-without-retention
+(t/deftest new-revisions-are-retained-without-extending-older-expiry
   (binding [ct/*clock* (ct/fixed-clock test-now)]
-    (let [[profile off-file] (create-file 1)
+    (let [[_ old-file]       (create-file 1)
           [v1-owner v1-file]  (create-file 2)
           [v2-owner v2-file]  (create-file 3)
-          old-id             (binding [cf/flags (disj cf/flags :file-change-retention)]
-                               (save-file :update-file profile off-file))
-          v1-id              (binding [cf/flags (conj cf/flags :file-change-retention)]
-                               (save-file :update-file v1-owner v1-file))
-          v2-id              (binding [cf/flags (conj cf/flags :file-change-retention)]
-                               (save-file :update-file-v2 v2-owner v2-file))]
-      (t/is (false? (:retained (find-change old-id))))
-      (t/is (not (:retained (fdata/decode-metadata (:metadata (find-file-data (:id off-file) old-id))))))
-      (t/is (= (ct/plus test-now revision-lifetime) (:deleted-at (find-change old-id))))
-      (t/is (= (ct/plus test-now revision-lifetime) (:deleted-at (find-file-data (:id off-file) old-id))))
-      (binding [ct/*clock* (ct/fixed-clock (ct/plus test-now (ct/duration {:hours 2})))]
+          old-file-id        (:id old-file)
+          expiring-id        (insert-revision old-file-id test-now)
+          v1-id              (save-file :update-file v1-owner v1-file)
+          v2-id              (save-file :update-file-v2 v2-owner v2-file)
+          expires-at         (ct/plus test-now revision-lifetime)]
+      (insert-file-data old-file-id expiring-id {:created-at test-now :deleted-at expires-at})
+      (t/is (false? (:retained (find-change expiring-id))))
+      (t/is (= expires-at (:deleted-at (find-change expiring-id))))
+      (t/is (= expires-at (:deleted-at (find-file-data old-file-id expiring-id))))
+      (binding [ct/*clock* (ct/fixed-clock (ct/plus expires-at revision-lifetime))]
         (th/run-task! :objects-gc {}))
-      (t/is (nil? (find-change old-id)))
-      (t/is (nil? (find-file-data (:id off-file) old-id)))
+      (t/is (nil? (find-change expiring-id)))
+      (t/is (nil? (find-file-data old-file-id expiring-id)))
       (doseq [[file id] [[v1-file v1-id] [v2-file v2-id]]]
         (let [row     (find-change id)
               payload (find-file-data (:id file) id)]
@@ -178,14 +175,13 @@
           (t/is (nil? (:deleted-at row)))
           (t/is (true? (:retained (fdata/decode-metadata (:metadata payload)))))
           (t/is (nil? (:deleted-at payload)))
-          (t/is (seq (:redo-changes (blob/decode (:data payload))))))))))
+          (t/is (some-> payload :data blob/decode :redo-changes seq)))))))
 
 (t/deftest a-restored-file-keeps-its-offloaded-revision
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (binding [cf/flags (conj cf/flags :file-change-retention)]
-                           (save-file :update-file profile file))
+          revision-id    (save-file :update-file profile file)
           payload        (blob/decode (:data (find-file-data file-id revision-id)))]
       (t/is (pos? (:offloaded (th/run-task! :offload-file-data {:file-id file-id}))))
       (let [offloaded (find-file-data file-id revision-id)]
@@ -212,8 +208,7 @@
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (binding [cf/flags (conj cf/flags :file-change-retention)]
-                           (save-file :update-file profile file))
+          revision-id    (save-file :update-file profile file)
           payload        (blob/decode (:data (find-file-data file-id revision-id)))
           restore        @#'files/restore-files
           admitted       (promise)
@@ -250,8 +245,7 @@
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (binding [cf/flags (conj cf/flags :file-change-retention)]
-                           (save-file :update-file profile file))
+          revision-id    (save-file :update-file profile file)
           purge-files    @#'objects-gc/delete-files-chunk
           rows-deleted   (promise)
           release        (promise)]
@@ -280,8 +274,7 @@
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[profile file] (create-file 1)
           file-id        (:id file)
-          revision-id    (binding [cf/flags (conj cf/flags :file-change-retention)]
-                           (save-file :update-file profile file))]
+          revision-id    (save-file :update-file profile file)]
       (th/run-task! :offload-file-data {:file-id file-id})
       (let [storage-id (:storage-object-id (find-file-data file-id revision-id))]
         (t/is (uuid? storage-id))

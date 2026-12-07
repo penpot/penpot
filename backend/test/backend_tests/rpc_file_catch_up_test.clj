@@ -170,8 +170,7 @@
   (let [{:keys [file-id] :as ctx} (create-file)
         now    (ct/inst (inst-ms (ct/now)))
         cutoff (ct/minus now (ct/duration "24h"))]
-    (binding [cf/flags (conj cf/flags :file-change-retention)
-              ct/*clock* (ct/fixed-clock now)]
+    (binding [ct/*clock* (ct/fixed-clock now)]
       (add-shape ctx)
       (let [remote-id (save-rename ctx 1 "Remote")]
         (th/db-update! :file-change {:created-at (ct/plus cutoff 1)}
@@ -192,8 +191,7 @@
   (let [{:keys [file-id] :as ctx} (create-file)
         now (ct/inst (inst-ms (ct/now)))
         old (ct/minus now (ct/duration "25h"))]
-    (binding [cf/flags (conj cf/flags :file-change-retention)
-              ct/*clock* (ct/fixed-clock now)]
+    (binding [ct/*clock* (ct/fixed-clock now)]
       (add-shape ctx)
       (let [remote-id (save-rename ctx 1 "Remote")
             own-id    (save-rename ctx 2 "Own")

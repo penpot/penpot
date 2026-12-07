@@ -1024,7 +1024,13 @@ PENPOT_FLAGS: [...] enable-tiered-file-data-storage
 PENPOT_FILE_DATA_BACKEND: db
 ```
 
-Once enabled, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to the objects storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
+Once enabled, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to the objects storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment|revision"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
+
+### File revision retention
+
+Penpot keeps new save revisions and their payloads while a file is active or can still be restored from the trash. Restoring the file within that period restores its retained revisions. Permanently deleting the file also removes its revisions. This does not change the policy for versions shown in the History tab, and it does not extend the expiry of older revisions.
+
+Retention does not require a flag. Before upgrading, apply database migration `0160-add-file-change-retention` and drain incompatible save servers and cleanup workers. Do not run an older garbage collector against retained data if it can remove images that only revisions reference. The file cleanup job still collects unused fragments but no longer trims media, components or thumbnails from active files.
 
 ### Autosave
 

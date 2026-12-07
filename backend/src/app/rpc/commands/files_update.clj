@@ -506,11 +506,10 @@
   the readers deployed today, and a later step can read the payload with a
   fallback to the column."
   [{:keys [::db/conn] :as cfg}
-   {:keys [id session-id profile-id created-at deleted-at retained file-id revn
+   {:keys [id session-id profile-id created-at file-id revn
            version redo-changes catch-up-vern]}]
   (let [redo     (blob/encode redo-changes)
-        metadata (cond-> {}
-                   retained (assoc :retained true)
+        metadata (cond-> {:retained true}
                    (some? catch-up-vern) (assoc :catch-up-vern catch-up-vern
                                                 :catch-up-redo-sha256 (get-redo-digest redo)))]
     (db/insert! conn :file-change
@@ -520,23 +519,21 @@
                  :profile-id profile-id
                  :created-at created-at
                  :updated-at created-at
-                 :deleted-at deleted-at
-                 :retained retained
+                 :retained true
                  :file-id file-id
                  :revn revn
                  :version version
                  :changes redo}
                 {::db/return-keys false})
 
-    (fdata/upsert! cfg (cond-> {:id id
-                                :file-id file-id
-                                :type "revision"
-                                :created-at created-at
-                                :deleted-at deleted-at
-                                ;; A revision payload is a new row every save
-                                :storage-object-id nil
-                                :data (encode-revision redo-changes)}
-                         (seq metadata) (assoc :metadata metadata)))))
+    (fdata/upsert! cfg {:id id
+                        :file-id file-id
+                        :type "revision"
+                        :created-at created-at
+                        ;; A revision payload is a new row every save.
+                        :storage-object-id nil
+                        :metadata metadata
+                        :data (encode-revision redo-changes)})))
 
 (defn- save-revisions
   "Builds the rows in logical revision order. The edit owns the audit id
@@ -673,10 +670,6 @@
           saved?   (or (nil? rejected) (seq redo-changes))
           snapshot (when saved? (::snapshot file))
 
-          retained   (contains? cf/flags :file-change-retention)
-          deleted-at (when-not retained
-                       (ct/plus timestamp (ct/duration {:hours 1})))
-
           ;; The id of the change row (xlog) goes to the audit event
           ;; too: a consumer that reads the event needs to know what the
           ;; save changed, and that row is the only place with it.
@@ -735,8 +728,6 @@
                                    :created-at (if (zero? i)
                                                  timestamp
                                                  (ct/plus timestamp (ct/duration {:millis i})))
-                                   :deleted-at deleted-at
-                                   :retained retained
                                    :file-id (:id file)
                                    :version (:version file)
                                    :catch-up-vern catch-up-vern)))

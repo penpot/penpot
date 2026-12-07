@@ -984,8 +984,16 @@
             revision (first (filter #(nil? (:label %)) rows))]
 
         (t/is (some? revision))
+        (t/is (nil? (:deleted-at revision)))
         (t/is (some? (:changes revision)))
-        (t/is (nil? (:features revision)))))
+        (t/is (nil? (:features revision)))
+
+        (t/testing "the live revision cannot be previewed as a snapshot"
+          (let [out (th/command! {::th/type :get-file-snapshot
+                                  ::rpc/profile-id (:id profile)
+                                  :file-id (:id file)
+                                  :id (:id revision)})]
+            (t/is (= :snapshot-not-found (:code (ex-data (:error out)))))))))
 
     (t/testing "the snapshot carries the migrations and the features"
       (let [out (th/command! {::th/type :create-file-snapshot

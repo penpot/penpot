@@ -57,8 +57,7 @@
    :operations [{:type :set :attr :parent-id :val parent-id}]})
 
 (defn- revision-rows
-  "The unlabeled rows are revisions, not snapshots. Revisions have a
-  future deletion date, so keep deleted rows visible."
+  "The unlabeled rows are revisions, not snapshots."
   [file-id]
   (->> (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false})
        (filter #(nil? (:label %)))))
@@ -105,8 +104,9 @@
 
     (t/testing "the payload shares the id and the schedule of the revision"
       (t/is (= (:id revision) (:id payload)))
+      (t/is (true? (:retained revision)))
       (t/is (= (:deleted-at revision) (:deleted-at payload)))
-      (t/is (some? (:deleted-at payload))))
+      (t/is (nil? (:deleted-at payload))))
 
     (t/testing "the payload keeps the forward changes in commit order"
       (t/is (= redo (:redo-changes (blob/decode (:data payload))))))

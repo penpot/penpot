@@ -557,9 +557,13 @@
     (add-page-with-rect profile file page-id (uuid/next))
 
     (let [result (th/run-task! :offload-file-data {:file-id (:id file)})]
-      (t/is (pos? (:offloaded result))))
+      (t/is (= 1 (get-in result [:by-type "revision" :rows]))))
 
-    (let [ref-ids (into #{} (keep :storage-object-id) (db-rows (:id file)))]
+    (let [rows     (db-rows (:id file))
+          revision (first (filter #(= "revision" (:type %)) rows))
+          ref-ids  (into #{} (keep :storage-object-id) rows)]
+      (t/is (uuid? (:storage-object-id revision)))
+      (t/is (true? (:retained (fdata/decode-metadata (:metadata revision)))))
       (t/is (pos? (count ref-ids)))
       (t/is (every? some? (map #(sto/get-object storage %) ref-ids)))
 
@@ -569,12 +573,18 @@
         (t/is (nil? (:error out))))
       (th/run-pending-jobs)
 
+      (t/testing "the retention deadline still protects the file and its blobs in trash"
+        (t/is (zero? (:processed (th/run-task! :objects-gc {}))))
+        (t/is (every? some? (map #(sto/get-object storage %) ref-ids))))
+
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
                   (th/run-task! :objects-gc {}))]
         (t/is (pos? (:processed res))))
 
       (t/testing "every file data row is gone"
-        (t/is (empty? (db-rows (:id file)))))
+        (t/is (empty? (db-rows (:id file))))
+        (t/is (empty? (th/db-query :file-change {:file-id (:id file)})))
+        (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
 
       ;; The touches above landed 8 days in the future, so the touched
       ;; collector needs a clock past them plus its deletion delay.

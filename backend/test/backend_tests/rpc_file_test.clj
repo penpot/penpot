@@ -31,6 +31,7 @@
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.storage :as sto]
+   [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
@@ -190,7 +191,7 @@
     ;; Snapshots share fragment rows with the live file; drop them so
     ;; this GC-mechanics test asserts only on unreferenced fragments
     ;; (snapshot retention itself is covered in file-pointer-snapshot-test).
-    (th/db-delete! :file-change {:file-id (:id file)})
+    (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
     (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
     ;; The file-gc should mark for remove unused fragments
@@ -236,7 +237,7 @@
 
     ;; Same snapshot cleanup as above: isolate GC mechanics from
     ;; snapshot retention.
-    (th/db-delete! :file-change {:file-id (:id file)})
+    (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
     (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
     ;; The file-gc should mark for remove unused fragments
@@ -253,16 +254,7 @@
                                         :deleted-at nil})]
       (t/is (= 2 (count rows))))
 
-    ;; Lets proceed to delete all changes
-    (th/db-delete! :file-change {:file-id (:id file)})
-    (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
-
-    (th/db-update! :file
-                   {:has-media-trimmed false}
-                   {:id (:id file)})
-
-    ;; The file-gc should remove fragments related to changes
-    ;; snapshots previously deleted.
+    ;; Running file-gc again on unchanged data leaves the live fragments alone.
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
     ;; Check the number of fragments; without churn the two live
@@ -278,7 +270,7 @@
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
       (t/is (= 2 (count rows))))))
 
-(t/deftest file-gc-with-thumbnails
+(t/deftest file-gc-preserves-media-without-live-references
   (letfn [(add-file-media-object [& {:keys [profile-id file-id]}]
             (let [mfile  {:filename "sample.jpg"
                           :path (th/tempfile "backend_tests/test_files/sample.jpg")
@@ -353,30 +345,9 @@
       (let [row (th/db-get :file {:id (:id file)})]
         (t/is (true? (:has-media-trimmed row))))
 
-      ;; check file media objects
-      (let [[row1 row2 :as rows]
-            (th/db-query :file-media-object
-                         {:file-id (:id file)}
-                         {:order-by [:created-at]})]
-
-        (t/is (= (:id fmo1) (:id row1)))
-        (t/is (= (:id fmo2) (:id row2)))
-        (t/is (ct/inst? (:deleted-at row2))))
-
-      (let [res (th/run-task! :objects-gc {})]
-        ;; 1 (was 2): no churn orphans anymore, only the unused media
-        ;; row is purged. The replaced page fragment stays pinned by
-        ;; the automatic snapshot.
-        (t/is (= 1 (:processed res))))
-
-      ;; check file media objects
-      (let [rows (th/db-query :file-media-object {:file-id (:id file)})]
-        (t/is (= 1 (count rows)))
-        (t/is (= 1 (count (remove :deleted-at rows)))))
-
-      ;; The underlying storage objects are still available.
-      (t/is (some? (sto/get-object storage (:media-id fmo1))))
-      (t/is (some? (sto/get-object storage (:thumbnail-id fmo1))))
+      (t/testing "media that no shape ever referenced stays live"
+        (let [rows (th/db-query :file-media-object {:file-id (:id file) :deleted-at nil})]
+          (t/is (= #{(:id fmo1) (:id fmo2)} (into #{} (map :id) rows)))))
 
       ;; proceed to remove usage of the file
       (update-file!
@@ -388,9 +359,6 @@
                   :page-id (first (get-in file [:data :pages]))
                   :id shid}])
 
-      ;; Now, we have deleted the usage of pointers to the
-      ;; file-media-objects, if we paste file-gc, they should be marked
-      ;; as deleted.
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
       ;; The deleted shape's fragment is pinned by the automatic
@@ -402,35 +370,33 @@
       ;; Delete all snapshots
       (th/db-exec! ["update file_data set deleted_at = now() where file_id = ? and type = 'snapshot'" (:id file)])
       (th/db-exec! ["update file_change set deleted_at = now() where file_id = ? and label is not null" (:id file)])
-      (th/db-exec! ["update file set has_media_trimmed = false where id = ?" (:id file)])
 
       (let [res (th/run-task! :objects-gc {})]
         ;; this will remove the file change and file data entries for two snapshots
         (t/is (= 4 (:processed res))))
 
-      ;; Rerun the file-gc and objects-gc
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/testing "media named only by a retained revision survives fragment and storage GC"
+        (let [head  (bfc/get-file th/*system* (:id file) :realize? true)
+              rows  (th/db-query :file-data {:file-id (:id file)
+                                             :type "revision"
+                                             :deleted-at nil})
+              edits (mapcat (comp :redo-changes blob/decode :data) rows)]
+          (t/is (nil? (get-in head [:data :pages-index page-id :objects shid])))
+          (t/is (some #(= (:id fmo1) (get-in % [:obj :fills 0 :fill-image :id])) edits)))
 
-      (let [res (th/run-task! :objects-gc {})]
-        ;; 3 (was 4): the two orphaned page fragments plus the media
-        ;; row, all unreferenced now that the snapshots are purged.
-        ;; this will remove the file media objects marked as deleted
-        ;; on prev file-gc
-        (t/is (= 3 (:processed res))))
+        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+        ;; Only the two orphaned page fragments are purged.
+        (t/is (= 2 (:processed (th/run-task! :objects-gc {}))))
 
-      ;; Now that file-gc have deleted the file-media-object usage,
-      ;; lets execute the touched-gc task, we should see that two of
-      ;; them are marked to be deleted
-      (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
-                  (th/run-task! :storage-gc-touched {}))]
-        (t/is (= 0 (:freeze res)))
-        (t/is (= 2 (:delete res))))
+        (let [rows (th/db-query :file-media-object {:file-id (:id file) :deleted-at nil})]
+          (t/is (= #{(:id fmo1) (:id fmo2)} (into #{} (map :id) rows))))
 
-      ;; Finally, check that some of the objects that are marked as
-      ;; deleted we are unable to retrieve them using standard storage
-      ;; public api
-      (t/is (nil? (sto/get-object storage (:media-id fmo1))))
-      (t/is (nil? (sto/get-object storage (:thumbnail-id fmo1)))))))
+        (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
+                    (th/run-task! :storage-gc-touched {}))]
+          (t/is (= 0 (:delete res))))
+
+        (t/is (some? (sto/get-object storage (:media-id fmo1))))
+        (t/is (some? (sto/get-object storage (:thumbnail-id fmo1))))))))
 
 (t/deftest file-gc-image-fills-and-strokes
   (letfn [(add-file-media-object [& {:keys [profile-id file-id]}]
@@ -581,9 +547,6 @@
                   :page-id (first (get-in file [:data :pages]))
                   :id s2-shid}])
 
-      ;; Now, we have deleted the usage of pointers to the
-      ;; file-media-objects, if we paste file-gc, they should be marked
-      ;; as deleted.
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
       ;; The deleted shapes' fragments stay pinned by the automatic
@@ -592,43 +555,33 @@
       (let [res (th/run-task! :objects-gc {})]
         (t/is (= 0 (:processed res))))
 
-      ;; Mark all snapshots to be a non-snapshot file change
-      (th/db-exec! ["update file set has_media_trimmed = false where id = ?" (:id file)])
-      (th/db-delete! :file-data {:file-id (:id file)
-                                 :type "snapshot"})
+      ;; Drop the snapshots so only revision history names the media.
+      (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
+      (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
-      ;; Rerun file-gc and objects-gc task for the same file once all snapshots are
-      ;; "expired/deleted"
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
       (let [res (th/run-task! :objects-gc {})]
-        ;; 7 (was 6, then 8): the two orphaned page fragments plus the
-        ;; five media rows, all unreferenced once the snapshot file_data
-        ;; rows are gone. No churn duplicates are created anymore.
-        (t/is (= 7 (:processed res))))
+        ;; The two orphaned page fragments are purged, not the media.
+        (t/is (= 2 (:processed res))))
 
       (let [rows (th/db-query :file-data {:file-id (:id file)
                                           :type "fragment"
                                           :deleted-at nil})]
         (t/is (= (count rows) 1)))
 
-      ;; Now that file-gc have deleted the file-media-object usage,
-      ;; lets execute the touched-gc task, we should see that two of
-      ;; them are marked to be deleted.
+      (let [rows (th/db-query :file-media-object {:file-id (:id file) :deleted-at nil})]
+        (t/is (= (into #{} (map :id) [fmo1 fmo2 fmo3 fmo4 fmo5])
+                 (into #{} (map :id) rows))))
+
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
                   (th/run-task! :storage-gc-touched {}))]
-        (t/is (= 0 (:freeze res)))
-        (t/is (= 2 (:delete res))))
+        (t/is (= 2 (:freeze res)))
+        (t/is (= 0 (:delete res))))
 
-      ;; Finally, check that some of the objects that are marked as
-      ;; deleted we are unable to retrieve them using standard storage
-      ;; public api.
-      (t/is (nil? (sto/get-object storage (:media-id fmo5))))
-      (t/is (nil? (sto/get-object storage (:media-id fmo4))))
-      (t/is (nil? (sto/get-object storage (:media-id fmo3))))
-      (t/is (nil? (sto/get-object storage (:media-id fmo2))))
-      (t/is (nil? (sto/get-object storage (:media-id fmo1)))))))
+      (t/is (some? (sto/get-object storage (:media-id fmo1))))
+      (t/is (some? (sto/get-object storage (:thumbnail-id fmo1)))))))
 
-(t/deftest file-gc-with-object-thumbnails
+(t/deftest object-thumbnails-survive-file-gc-until-explicitly-deleted
   (letfn [(insert-file-object-thumbnail! [& {:keys [profile-id file-id page-id frame-id]}]
             (let [object-id (thc/fmt-object-id file-id page-id frame-id "frame")
                   mfile     {:filename "sample.jpg"
@@ -682,7 +635,7 @@
          :parent-id uuid/zero
          :frame-id uuid/zero
          :obj (cts/setup-shape
-               {:id frame-id-2
+               {:id frame-id-1
                 :name "Board"
                 :frame-id uuid/zero
                 :parent-id uuid/zero
@@ -745,25 +698,24 @@
 
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id file-id})]
-        (t/is (= 2 (count rows)))
-        (t/is (= 1 (count (remove (comp some? :deleted-at) rows))))
-        (t/is (= (thc/fmt-object-id file-id page-id frame-id-1 "frame")
-                 (->> rows (remove (comp some? :deleted-at)) first :object-id))))
+      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id file-id :deleted-at nil})]
+        (t/is (= 2 (count rows))))
 
-      ;; Now that file-gc have marked for deletion the object
-      ;; thumbnail lets execute the objects-gc task which remove
-      ;; the rows and mark as touched the storage object rows.
-      ;; 1 (was 5, then 3): without churn there are no orphaned
-      ;; fragment rows to purge, only the deleted thumbnail row.
+      (let [out (th/command! {::th/type :delete-file-object-thumbnail
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id
+                              :object-id (thc/fmt-object-id file-id page-id frame-id-2 "frame")})]
+        (t/is (th/success? out)))
+
+      ;; objects-gc still purges explicitly deleted thumbnails.
       (let [res (th/run-task! :objects-gc {})]
         (t/is (= 1 (:processed res))))
 
-      ;; Now that objects-gc have deleted the object thumbnail lets
-      ;; execute the touched-gc task
+      ;; The other thumbnail still references the shared storage object.
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
                   (th/run-task! :storage-gc-touched {}))]
-        (t/is (= 1 (:freeze res))))
+        (t/is (= 1 (:freeze res)))
+        (t/is (= 0 (:delete res))))
 
       ;; check file media objects
       (let [rows (th/db-query :storage-object {:deleted-at nil})]
@@ -782,14 +734,18 @@
 
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id file-id})]
+      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id file-id :deleted-at nil})]
         (t/is (= 1 (count rows)))
-        (t/is (= 0 (count (remove (comp some? :deleted-at) rows)))))
+        (t/is (= (thc/fmt-object-id file-id page-id frame-id-1 "frame")
+                 (:object-id (first rows)))))
+
+      (let [out (th/command! {::th/type :delete-file-object-thumbnail
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id
+                              :object-id (thc/fmt-object-id file-id page-id frame-id-1 "frame")})]
+        (t/is (th/success? out)))
 
       (let [res (th/run-task! :objects-gc {})]
-        ;; (pp/pprint res)
-        ;; 1 (was 3, then 2): without churn there are no fragment
-        ;; orphans; only the deleted thumbnail row is purged.
         (t/is (= 1 (:processed res))))
 
       ;; We still have th storage objects in the table
@@ -797,8 +753,7 @@
         ;; (pp/pprint rows)
         (t/is (= 1 (count rows))))
 
-      ;; Now that file-gc have deleted the object thumbnail lets
-      ;; execute the touched-gc task
+      ;; Without either reference, storage GC can mark the object.
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
                   (th/run-task! :storage-gc-touched {}))]
         (t/is (= 1 (:delete res))))
@@ -1426,78 +1381,7 @@
         (t/is (contains? result :file-id))
         (t/is (= (:id file) (:file-id result)))
         (t/is (nil? (get-in result [:page :objects frame1-id :thumbnail])))
-        (t/is (not= [] (get-in result [:page :objects frame1-id :shapes])))))
-
-    (t/testing "TASK :file-gc"
-
-      ;; insert object snapshot for known frame
-      (let [data {::th/type :create-file-object-thumbnail
-                  ::rpc/profile-id (:id prof)
-                  :file-id (:id file)
-                  :object-id (thc/fmt-object-id (:id file) page-id frame1-id "frame")
-                  :media {:filename "sample.jpg"
-                          :size 7923
-                          :path (th/tempfile "backend_tests/test_files/sample2.jpg")
-                          :mtype "image/jpeg"}}
-            {:keys [error result] :as out} (th/multipart-command! data)]
-        (t/is (nil? error))
-        (t/is (map? result)))
-
-      ;; Wait to file be ellegible for GC
-      (th/sleep 300)
-
-      ;; run the task
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
-
-      ;; check that object thumbnails are still here
-      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
-        ;; (app.common.pprint/pprint rows)
-        (t/is (= 1 (count rows))))
-
-      ;; insert object snapshot for for unknown frame
-      (let [data {::th/type :create-file-object-thumbnail
-                  ::rpc/profile-id (:id prof)
-                  :file-id (:id file)
-                  :object-id (thc/fmt-object-id (:id file) page-id (uuid/next) "frame")
-                  :media {:filename "sample.jpg"
-                          :size 7923
-                          :path (th/tempfile "backend_tests/test_files/sample2.jpg")
-                          :mtype "image/jpeg"}}
-            {:keys [error result] :as out} (th/multipart-command! data)]
-        (t/is (nil? error))
-        (t/is (map? result)))
-
-      ;; Mark file as modified
-      (th/db-exec! ["update file set has_media_trimmed=false where id=?" (:id file)])
-
-      ;; check that we have all object thumbnails
-      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
-        ;; (app.common.pprint/pprint rows)
-        (t/is (= 2 (count rows))))
-
-      ;; run the task again
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
-
-      ;; check that we have all object thumbnails
-      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
-        ;; (app.common.pprint/pprint rows)
-        (t/is (= 2 (count rows))))
-
-
-      ;; check that the unknown frame thumbnail is deleted
-      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
-        (t/is (= 2 (count rows)))
-        (t/is (= 1 (count (remove :deleted-at rows)))))
-
-      (let [res (th/run-task! :objects-gc {})]
-        ;; 1 (was 4, then 3): no fragment churn anymore — unchanged
-        ;; pages keep their ids, so only the deleted object-thumbnail
-        ;; row itself is purged.
-        (t/is (= 1 (:processed res))))
-
-      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
-        ;; (app.common.pprint/pprint rows)
-        (t/is (= 1 (count rows)))))))
+        (t/is (not= [] (get-in result [:page :objects frame1-id :shapes])))))))
 
 (t/deftest file-data-for-thumbnail-frame-on-other-page
   (let [prof     (th/create-profile* 1 {:is-active true})
@@ -1608,20 +1492,11 @@
       (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
         (t/is (= 2 (count rows)))))
 
-    (t/testing "gc task"
+    (t/testing "file GC retains both thumbnail revisions"
       (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
-
-      (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
-        (t/is (= 2 (count rows)))
-        (t/is (= 1 (count (remove (comp some? :deleted-at) rows)))))
-
-      (let [res (th/run-task! :objects-gc {})]
-        ;; 1 (was 2): without churn there is no re-persisted fragment
-        ;; orphan; only the superseded thumbnail row is purged.
-        (t/is (= 1 (:processed res))))
-
-      (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
-        (t/is (= 1 (count rows)))))))
+      (let [rows (th/db-query :file-thumbnail {:file-id (:id file) :deleted-at nil})]
+        (t/is (= #{1 2} (into #{} (map :revn) rows)))
+        (t/is (= 1 (count (into #{} (map :media-id) rows))))))))
 
 (t/deftest file-tiered-storage
   (let [profile (th/create-profile* 1)
@@ -1764,9 +1639,8 @@
       (t/is (uuid? (:id @sobject)))
       (t/is (nil? (sto/get-object storage (:id @sobject)))))))
 
-(t/deftest file-gc-with-components-1
-  (let [storage (:app.storage/storage th/*system*)
-        profile (th/create-profile* 1)
+(t/deftest file-gc-preserves-deleted-components-without-local-instances
+  (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
                                     :is-shared false})
@@ -1906,24 +1780,21 @@
        :id s-id-2
        :ignore-touched true}])
 
-    ;; Now, we have deleted the usage of component if we pass file-gc,
-    ;; that component should be deleted
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
 
-    ;; Check that component is properly removed
+    ;; The deleted component stays available even without a live instance.
     (let [data {::th/type :get-file
                 ::rpc/profile-id (:id profile)
                 :id (:id file)}
           out  (th/command! data)]
 
       (t/is (th/success? out))
-      (let [result     (:result out)
-            components (get-in result [:data :components])]
-        (t/is (not (contains? components c-id)))))))
+      (let [component (get-in out [:result :data :components c-id])]
+        (t/is (true? (:deleted component)))
+        (t/is (seq (:objects component)))))))
 
-(t/deftest file-gc-with-components-2
-  (let [storage (:app.storage/storage th/*system*)
-        profile (th/create-profile* 1)
+(t/deftest file-gc-preserves-deleted-library-components-without-remote-instances
+  (let [profile (th/create-profile* 1)
         file-1  (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
                                     :is-shared true})
@@ -1932,16 +1803,14 @@
                                     :project-id (:default-project-id profile)
                                     :is-shared false})
 
-        rel     (th/link-file-to-library*
-                 {:file-id (:id file-2)
-                  :library-id (:id file-1)})
-
         s-id-1  (uuid/random)
         s-id-2  (uuid/random)
         c-id    (uuid/random)
 
         f1-page-id (first (get-in file-1 [:data :pages]))
         f2-page-id (first (get-in file-2 [:data :pages]))]
+
+    (th/link-file-to-library* {:file-id (:id file-2) :library-id (:id file-1)})
 
     ;; Update file library inserting new component
     (update-file!
@@ -2068,23 +1937,18 @@
        :id s-id-2
        :ignore-touched true}])
 
-    ;; Mark
-    (th/db-exec! ["update file set has_media_trimmed = false where id = ?" (:id file-1)])
-
-    ;; Now, we have deleted the usage of component if we pass file-gc,
-    ;; that component should be deleted
     (t/is (true? (th/run-task! :file-gc {:file-id (:id file-1)})))
 
-    ;; Check that component is properly removed
+    ;; The library keeps the deleted component after its last remote instance goes away.
     (let [data {::th/type :get-file
                 ::rpc/profile-id (:id profile)
                 :id (:id file-1)}
           out  (th/command! data)]
 
       (t/is (th/success? out))
-      (let [result     (:result out)
-            components (get-in result [:data :components])]
-        (t/is (not (contains? components c-id)))))))
+      (let [component (get-in out [:result :data :components c-id])]
+        (t/is (true? (:deleted component)))
+        (t/is (seq (:objects component)))))))
 
 
 
@@ -3793,11 +3657,9 @@
     (t/is (= (:id team)
              (get-in (meta (:result out)) [:app.loggers.audit/props :team-id])))))
 
-(defn- unused-media-fixture
-  "A file with a media object nothing references, so `:file-gc` trims it."
-  [i]
-  (let [profile (th/create-profile* i)
-        file    (th/create-file* i {:profile-id (:id profile)
+(t/deftest file-gc-does-not-audit-a-media-trim
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
                                     :is-shared false})
         so-id   (uuid/next)]
@@ -3806,53 +3668,19 @@
                                    :media-id so-id
                                    :name "unused-media"
                                    :mtype "image/svg+xml"})
-    [profile file]))
 
-(t/deftest file-gc-emits-an-audit-event-when-it-trims-media
-  ;; Trimming media is a destructive action no RPC reports: the task emits
-  ;; `file-gc` with the file and its team so the audit trail records it.
-  (let [[profile file] (unused-media-fixture 1)]
+    ;; Even with audit persistence on, file-gc does not trim media or report a trim.
     (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
       (th/with-audit-config (conj cf/flags :nexus)
         (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
-        (let [event (->> (:call-args-list @audit-mock)
-                         (map second)
-                         (filter #(= "file-gc" (:name %)))
-                         first)]
-          (t/is (some? event))
-          (t/is (= (:id file) (get-in event [:props :file-id])))
-          (t/is (= (:default-team-id profile) (get-in event [:props :team-id])))
-          (t/is (= "cron-task" (get-in event [:context :triggered-by]))))))))
+        (t/is (not-any? #(= "file-gc" (:name (second %)))
+                        (:call-args-list @audit-mock)))))
 
-(t/deftest file-gc-does-not-emit-an-audit-event-with-the-flag-off
-  (let [[_ file] (unused-media-fixture 2)]
-    (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
-      (th/with-audit-config (disj cf/flags :nexus)
-        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
-        (t/is (empty? (:call-args-list @audit-mock)))))))
-
-(t/deftest file-gc-keeps-unused-media-with-the-retention-flag
-  ;; A kept revision row can name a media object that the head no longer
-  ;; names, and file-gc does not read revision rows, so the flag turns its
-  ;; media clean-up off.
-  (let [[_ file-1] (unused-media-fixture 1)
-        [_ file-2] (unused-media-fixture 2)
-        media-row  (fn [file] (th/db-get :file-media-object {:file-id (:id file)}
-                                         {::db/remove-deleted false}))]
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-1)})))
-    (with-redefs [cf/flags (conj cf/flags :file-change-retention)]
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file-2)}))))
-
-    (t/is (ct/inst? (:deleted-at (media-row file-1))))
-    (t/is (nil? (:deleted-at (media-row file-2))))
-    (t/is (true? (:has-media-trimmed (th/db-get :file {:id (:id file-2)}))))))
+    (t/is (some? (th/db-get :file-media-object {:file-id (:id file) :media-id so-id})))))
 
 (t/deftest update-file-audit-event-carries-the-file-change-id
   ;; The event says that a file was saved, but not what changed: the
-  ;; change row (xlog) is the only place with that, so its id travels
-  ;; in the event. A consumer needs it to read the change (with
-  ;; `::db/remove-deleted false`: the row is born with its `deleted_at`
-  ;; in the future).
+  ;; revision row records what changed, so its id travels in the event.
   (let [profile    (th/create-profile* 1 {:is-active true})
         file       (th/create-file* 1 {:profile-id (:id profile)
                                        :project-id (:default-project-id profile)

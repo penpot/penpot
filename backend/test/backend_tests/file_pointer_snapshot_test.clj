@@ -91,6 +91,11 @@
                   where file_id = ? and label is not null and revn = ?"
                 file-id revn]))
 
+(defn- delete-snapshot-rows
+  [file-id]
+  (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" file-id])
+  (th/db-delete! :file-data {:file-id file-id :type "snapshot"}))
+
 (t/deftest legacy-pointers-load-and-save-220
   (let [profile (th/create-profile* 1)
         file (th/create-file* 1 {:profile-id (:id profile)
@@ -277,8 +282,7 @@
       ;; replaced fragment; drop snapshot rows first so the fragment is
       ;; really unreferenced (same cleanup the rpc-file-test fragment
       ;; test performs before asserting GC marking).
-      (th/db-delete! :file-change {:file-id file-id})
-      (th/db-delete! :file-data {:file-id file-id :type "snapshot"})
+      (delete-snapshot-rows file-id)
       (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
       (let [row (first (filter #(= orphan (:id %)) (fragment-rows file-id)))]
         (t/is (some? row))
@@ -472,8 +476,8 @@
         (t/is (not (fmg/need-migration? restored)))))))
 
 (t/deftest offload-keeps-fragment-semantics
-  ;; Every file_data row (main, snapshot, fragments) moves to storage
-  ;; without changing ids, and reads keep working.
+  ;; Live file_data rows (main, snapshot, fragments and revisions) move
+  ;; to storage without changing ids, and reads keep working.
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
@@ -489,8 +493,8 @@
                                         (uuid/random)))
         before  (into {} (map (juxt :id identity))
                       (th/db-query :file-data {:file-id file-id}))
-        ;; Snapshot rows are born with a future deleted-at (they expire),
-        ;; and offload only moves rows with deleted-at IS NULL.
+        ;; System snapshots expire, and offload only moves rows without
+        ;; a deletion date.
         live-before (into {} (filter (comp nil? :deleted-at val)) before)
         main-before (fdata/get-used-pointer-ids
                      (:data (bfc/get-file th/*system* file-id)))]
@@ -568,8 +572,7 @@
         ;; Updates take automatic snapshots that would pin the orphan;
         ;; drop them so it is really unreferenced (same cleanup the
         ;; gc-marks test performs before asserting marking).
-        (th/db-delete! :file-change {:file-id file-id})
-        (th/db-delete! :file-data {:file-id file-id :type "snapshot"})
+        (delete-snapshot-rows file-id)
         (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
         ;; Unchanged page kept its id through the pass.
         (let [f3     (bfc/get-file th/*system* file-id)
@@ -581,7 +584,7 @@
           (t/is (= 1 (count marked)))
           (t/is (= orphan (:id (first marked)))))
         ;; objects-gc purges exactly the orphan row.
-        (t/is (pos? (:processed (th/run-task! :objects-gc {}))))
+        (t/is (= 1 (:processed (th/run-task! :objects-gc {}))))
         (let [rows (fragment-rows file-id)]
           (t/is (nil? (some #(= orphan (:id %)) rows)))
           (t/is (= #{id-1-after id-2-after} (live-fragment-ids file-id))))
@@ -652,8 +655,7 @@
                   :revn 0
                   :changes (add-rect-change page-id (uuid/random)))
     ;; Drop every snapshot row so only the manual one below exists.
-    (th/db-delete! :file-change {:file-id file-id})
-    (th/db-delete! :file-data {:file-id file-id :type "snapshot"})
+    (delete-snapshot-rows file-id)
     (let [f1       (bfc/get-file th/*system* file-id)
           snap     (fsnap/create! th/*system* f1 {:profile-id (:id profile)})
           snap-id  (:id snap)
@@ -707,8 +709,7 @@
     ;; The edit wrote hot rows back: some file_data is db-backed again.
     (t/is (pos? (count (filter #(= "db" (:backend %))
                                (th/db-query :file-data {:file-id file-id})))))
-    (th/db-delete! :file-change {:file-id file-id})
-    (th/db-delete! :file-data {:file-id file-id :type "snapshot"})
+    (delete-snapshot-rows file-id)
     (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
     (let [live (:data (bfc/get-file th/*system* file-id :realize? true))]
       (t/is (empty? (fdata/get-used-pointer-ids live))))
