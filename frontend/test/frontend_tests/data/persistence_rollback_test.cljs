@@ -18,6 +18,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.modal :as-alias modal]
+   [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
    [app.main.data.persistence.commits :as pcm]
    [app.main.data.persistence.order :as porder]
@@ -28,6 +29,8 @@
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.versions :as dwv]
    [app.main.errors :as errors]
+   [app.main.refs :as refs]
+   [app.main.router :as rt]
    [app.main.store :as st]
    [app.util.i18n :as i18n]
    [beicon.v2.core :as rx]
@@ -36,6 +39,7 @@
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.persistence :as thp]
+   [okulary.core :as l]
    [potok.v2.core :as ptk]))
 
 (defn- grouped
@@ -1380,6 +1384,92 @@
          (->> (case cmd :update-file-v2 save :get-file read (rx/empty))
               (rx/take 1)
               (rx/observe-on :async)))))))
+
+(t/deftest ^:async saving-an-existing-version-keeps-the-total-rejection-notice
+  (let [save          (rx/subject)
+        list-response (rx/subject)
+        subscribed    (atom #{})
+        entry         {:id (uuid/next) :label "Saved version" :created-by "user" :profile-id (uuid/next)}
+        flash         errors/flash]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id requests store]}]
+         (await
+          (mock/with-mocks*
+            {refs/persistence       (l/derived :persistence store)
+             st/state               store
+             errors/flash           flash
+             errors/generate-report (fn [_ & _] "Rejected edit report")
+             rt/get-current-href    (constantly "https://penpot.example.com/#/workspace")}
+            (let [page-id       (uuid/next)
+                  shape-id      (uuid/next)
+                  edit          (thp/rename-commit file-id page-id shape-id "Original" "Edited")
+                  commands      #(mapv first @requests)
+                  history       {:status :loaded :data [] :filter (:profile-id entry)}
+                  layout        #{:layers}]
+              (ptk/emit! store
+                         (thp/open-file file-id page-id (thp/file-data page-id shape-id "Edited"))
+                         #(assoc % :workspace-layout layout
+                                 :workspace-load-id (uuid/next)
+                                 :workspace-versions history)
+                         edit)
+              (await (async/wait-for-store store #(= [(:id @edit)] (mapv :id (get-in @store [:persistence :buffer])))
+                                           "the local edit is buffered"))
+              (t/is (= "Edited" (thp/shape-name store file-id page-id shape-id)))
+              (t/is (empty? (commands)) "Save version has not forced persistence yet")
+              (ptk/emit! store (dwv/create-version))
+              (await (async/wait-for #(contains? @subscribed :update-file-v2)
+                                     "Save version forces the buffered edit to be sent"
+                                     {:signal (rx/from-atom subscribed)}))
+              (t/is (= [:update-file-v2] (commands)) "Version creation waits for the save")
+              (let [commit-ids (mapv :commit-id (get-in @requests [0 1 :commits]))]
+                (t/is (= [(:id @edit)] commit-ids))
+                (rx/push! save (apply thp/rejection commit-ids)))
+              (await (async/wait-for #(contains? @subscribed :get-file-snapshots)
+                                     "the version list request has subscribed"
+                                     {:signal (rx/from-atom subscribed)}))
+              (await (async/wait-for-store store #(let [{:keys [status tag links]} (:notification @store)]
+                                                    (and (= :visible status) (= dps/rejected-tag tag) (seq links)))
+                                           "the real rejection toast is visible with its report link"))
+              (let [{:keys [status queue buffer]} (:persistence @store)
+                    notice       (:notification @store)
+                    actions      (atom [])
+                    subscription (->> (ptk/input-stream store)
+                                      (rx/map ptk/type)
+                                      (rx/filter #{::ntf/show ::ntf/hide})
+                                      (rx/subs! #(swap! actions conj %)))]
+                (try
+                  (t/is (= :saved status))
+                  (t/is (empty? queue))
+                  (t/is (empty? buffer))
+                  (t/is (= 0 (get-in @store [:files file-id :revn])))
+                  (t/is (= "Original" (thp/shape-name store file-id page-id shape-id)))
+                  (t/is (= :warning (:level notice)))
+                  (t/is (pos-int? (:timeout notice)))
+                  (t/is (fn? (get-in notice [:links 0 :callback])))
+                  (rx/push! list-response [entry])
+                  (await (async/wait-for-store store #(= [entry] (get-in @store [:workspace-versions :data]))
+                                               "History refreshes from the version list"))
+                  (await (async/settle))
+                  (t/is (= notice (:notification @store)) "Refresh keeps the same notice, link and timeout")
+                  (t/is (empty? @actions) "Refresh neither hides nor replaces the toast")
+                  (t/is (= layout (:workspace-layout @store)))
+                  (t/is (= (assoc history :data [entry]) (:workspace-versions @store)))
+                  (t/is (= 0 (get-in @store [:files file-id :revn])))
+                  (t/is (= "Original" (thp/shape-name store file-id page-id shape-id)))
+                  (t/is (= [:update-file-v2 :create-file-snapshot :get-file-snapshots] (commands)))
+                  (finally (rx/dispose! subscription))))))))
+       (fn [cmd _]
+         (case cmd
+           :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+           (:update-file-v2 :get-file-snapshots)
+           (rx/defer
+            (fn []
+              (swap! subscribed conj cmd)
+              (->> (if (= :update-file-v2 cmd) save list-response)
+                   (rx/take 1)
+                   (rx/observe-on :async))))
+           (rx/empty)))))))
 
 (defn- rejection-notice
   "Saves a rename of the open file and answers it with `answer` applied to

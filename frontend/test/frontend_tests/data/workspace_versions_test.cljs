@@ -96,6 +96,42 @@
                      (select-keys (:notification @store) [:type :level :content]))))
           (finally (rx/dispose! store)))))))
 
+(t/deftest reuse-confirmation-yields-to-a-visible-rejection-or-repair
+  (doseq [[tag level scenario] [[:persistence-rejected :warning :visible]
+                                [:persistence-rejected-other-file :warning :visible]
+                                [:persistence-rejected-kept :warning :visible]
+                                [:file-repaired :info :visible]
+                                [:file-repaired-rejected :warning :visible]
+                                [:persistence-rejected :warning :dismissed]
+                                [:persistence-rejected :warning :hidden]
+                                [:unrelated :warning :unrelated]]]
+    (t/testing (str tag " " scenario)
+      (let [entry    {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Original name"}
+            response (rx/subject)
+            notice   {:tag tag :level level :content "Previous notice" :type :toast :timeout nil}
+            store    (ptk/store {:state {:current-file-id (uuid/next) :workspace-load-id (uuid/next)}
+                                 :on-error #(t/is false (str %))})]
+        (try
+          (with-redefs [refs/persistence (atom {:status :saved})
+                        rp/cmd! (mock/stub (fn [cmd _]
+                                             (case cmd
+                                               :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                               :get-file-snapshots (rx/take 1 response))))]
+            (when (= :dismissed scenario)
+              (ptk/emit! store (ntf/show notice)))
+            (ptk/emit! store (versions/create-version))
+            (ptk/emit! store (case scenario
+                               :dismissed (ntf/hide :tag tag)
+                               :hidden #(assoc % :notification (assoc notice :status :hide))
+                               (ntf/show notice)))
+            (rx/push! response [entry])
+            (t/is (= [entry] (get-in @store [:workspace-versions :data])))
+            (if (= :visible scenario)
+              (t/is (= (assoc notice :status :visible) (:notification @store)))
+              (t/is (= {:type :toast :level :info :content "workspace.versions.create-existing"}
+                       (select-keys (:notification @store) [:type :level :content])))))
+          (finally (rx/dispose! store)))))))
+
 (t/deftest reopening-the-same-file-discards-the-previous-version-refresh
   (let [file-id  (uuid/next)
         team-id  (uuid/next)

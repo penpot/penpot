@@ -8,6 +8,7 @@
   (:require
    [app.binfile.common :as bfc]
    [app.common.data :as d]
+   [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.defaults :as cfd]
    [app.common.files.migrations :as fmg]
@@ -30,6 +31,9 @@
    [app.rpc :as rpc]
    [app.srepl.helpers :as srepl]
    [app.storage :as sto]
+   [app.storage.impl :as-alias stimpl]
+   [app.util.blob :as blob]
+   [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.set :as set]
    [clojure.test :as t]
@@ -1006,6 +1010,102 @@
         (let [response (post-rpc :create-file-snapshot profile-id request)]
           (t/is (<= 500 (::yres/status response)))
           (t/is (not= :snapshot-version-conflict (get-in response [::yres/body :code]))))))))
+
+(defn- create-version-with-stored-fragment
+  [shared?]
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        file-id     (:id file)
+        page-id     (first (get-in file [:data :pages]))
+        page-path   [:data :pages-index page-id]
+        save        #(post-rpc :create-file-snapshot (:id profile) {:file-id file-id :reuse-existing true})
+        snapshot-id (get-in (save) [::yres/body :id])
+        pointer-id  (db/tx-run! th/*system*
+                                (fn [cfg]
+                                  (let [file        (bfc/get-file cfg file-id :lock-for-update? true)
+                                        snapshot    (fsnap/get-snapshot cfg file-id snapshot-id)
+                                        pointer     (get-in snapshot page-path)
+                                        original-id (pmap/get-id pointer)
+                                        fragment    (db/get cfg :file-data {:file-id file-id :id original-id})
+                                        stored-id   (if shared? original-id (uuid/next))]
+                                    (t/is (= original-id (pmap/get-id (get-in file page-path))))
+                                    (fdata/upsert! cfg {:id stored-id
+                                                        :file-id file-id
+                                                        :type "fragment"
+                                                        :backend "storage"
+                                                        :storage-object-id nil
+                                                        :data (:data fragment)})
+                                    (when-not shared?
+                                      (let [data (:data (assoc-in snapshot page-path
+                                                                  (pmap/create stored-id (meta pointer))))]
+                                        (fdata/upsert! cfg {:id snapshot-id
+                                                            :file-id file-id
+                                                            :type "snapshot"
+                                                            :backend "db"
+                                                            :storage-object-id nil
+                                                            :data (blob/encode data)})))
+                                    stored-id)))
+        fragment    (th/db-get :file-data {:file-id file-id :id pointer-id})
+        storage     (::sto/storage th/*system*)
+        object      (sto/get-object storage (:storage-object-id fragment))
+        file        (bfc/get-file th/*system* file-id)
+        snapshot    (fsnap/get-snapshot th/*system* file-id snapshot-id)]
+    (t/is (= "storage" (:backend fragment)))
+    (t/is (= :fs (:backend object)))
+    (t/is (= pointer-id (pmap/get-id (get-in snapshot page-path))))
+    (t/is (= shared? (= pointer-id (pmap/get-id (get-in file page-path)))))
+    (t/is (= (:revn file) (:revn snapshot)))
+    (t/is (= {:id snapshot-id :snapshot-result :existing}
+             (select-keys (::yres/body (save)) [:id :snapshot-result])))
+    {:file-id file-id
+     :object-id (:id object)
+     :path (sto/get-object-path storage object)
+     :save save}))
+
+(defn- get-version-storage-rows
+  [file-id object-id]
+  ;; JSON text compares the actual arrays and bytea values instead of JDBC
+  ;; wrapper identities. Include all file_data rows, including the fragment.
+  [(th/db-exec-one! ["SELECT to_jsonb(f)::text AS data FROM file f WHERE f.id = ?" file-id])
+   (th/db-exec! ["SELECT to_jsonb(c)::text AS data FROM file_change c WHERE c.file_id = ? ORDER BY c.id" file-id])
+   (th/db-exec! ["SELECT to_jsonb(fd)::text AS data FROM file_data fd WHERE fd.file_id = ? ORDER BY fd.id" file-id])
+   (th/db-exec-one! ["SELECT to_jsonb(o)::text AS data FROM storage_object o WHERE o.id = ?" object-id])])
+
+(t/deftest saving-a-version-preserves-a-read-error-on-a-shared-fragment
+  (let [{:keys [file-id object-id path save]} (create-version-with-stored-fragment true)
+        before (get-version-storage-rows file-id object-id)]
+    (Files/delete ^Path path)
+    (let [cause (try (bfc/get-file th/*system* file-id :realize? true)
+                     (catch clojure.lang.ExceptionInfo cause cause))
+          response (save)]
+      (t/is (= ::stimpl/object-bytes-not-found (:code (ex-data cause))))
+      (t/is (= 500 (::yres/status response)))
+      (t/is (= {:type :server-error :code ::stimpl/object-bytes-not-found}
+               (select-keys (::yres/body response) [:type :code])))
+      (t/is (= before (get-version-storage-rows file-id object-id))))))
+
+(t/deftest saving-a-version-distinguishes-a-missing-snapshot-only-fragment
+  (let [{:keys [file-id object-id path save]} (create-version-with-stored-fragment false)
+        before    (get-version-storage-rows file-id object-id)
+        get-bytes sto/get-object-bytes]
+    (t/testing "other read errors are not treated as absence"
+      (with-redefs [sto/get-object-bytes (fn [storage object]
+                                           (if (= object-id (:id object))
+                                             (ex/raise :type :internal :code :fixture-storage-read-error)
+                                             (get-bytes storage object)))]
+        (let [response (save)]
+          (t/is (= 500 (::yres/status response)))
+          (t/is (= :fixture-storage-read-error (get-in response [::yres/body :code]))))))
+
+    (Files/delete ^Path path)
+    (t/is (map? (:data (bfc/get-file th/*system* file-id :realize? true))))
+    (let [response (save)
+          error    (::yres/body response)]
+      (t/is (= 409 (::yres/status response)))
+      (t/is (= :snapshot-version-conflict (:code error)))
+      (t/is (= #{:type :code :hint :file-id :revn} (set (keys error))))
+      (t/is (= before (get-version-storage-rows file-id object-id))))))
 
 (t/deftest snapshot-preview-applies-pending-migrations
   ;; A snapshot taken while a migration was pending stores the old

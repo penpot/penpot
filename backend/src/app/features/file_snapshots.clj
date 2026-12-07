@@ -319,20 +319,30 @@
   (or (:migrations snapshot)
       (fmg/generate-migrations-from-version 67)))
 
-(defn- get-comparable-snapshot
+(defn- read-snapshot-candidate
+  [read]
+  (try
+    (read)
+    (catch clojure.lang.ExceptionInfo cause
+      (when-not (contains? #{:fragment-not-found :missing-storage-object ::stimpl/object-bytes-not-found}
+                           (:code (ex-data cause)))
+        (throw cause)))))
+
+(defn- get-equivalent-snapshot
   [cfg file id now]
-  (let [file-id (:id file)]
-    (try
-      (let [snapshot (load-snapshot cfg file-id id now true)]
-        (when (and (map? (:data snapshot))
-                   (= (:version file) (:version snapshot))
-                   (= (:features file) (:features snapshot))
-                   (= (seq (:migrations file)) (seq (snapshot-migrations snapshot))))
-          (assoc snapshot :data (:data (fdata/realize cfg (assoc snapshot :id file-id))))))
-      (catch clojure.lang.ExceptionInfo cause
-        (when-not (contains? #{:fragment-not-found :missing-storage-object ::stimpl/object-bytes-not-found}
-                             (:code (ex-data cause)))
-          (throw cause))))))
+  (let [file-id  (:id file)
+        snapshot (read-snapshot-candidate #(load-snapshot cfg file-id id now true))]
+    (when (and (map? (:data snapshot))
+               (= (:version file) (:version snapshot))
+               (= (:features file) (:features snapshot))
+               (= (seq (:migrations file)) (seq (snapshot-migrations snapshot))))
+      ;; A missing shared fragment must fail the live read, not be treated as
+      ;; a missing candidate fragment.
+      (let [live-data (:data (fdata/realize cfg file))
+            saved-data (read-snapshot-candidate
+                        #(:data (fdata/realize cfg (assoc snapshot :id file-id))))]
+        (when (and (some? saved-data) (= live-data saved-data))
+          snapshot)))))
 
 (defn- snapshot-conflict
   [file]
@@ -389,11 +399,9 @@
     ;; A legacy snapshot can have its data in file_change and no payload row.
     (let [payload  (db/exec-one! cfg [sql:lock-snapshot-payload file-id id])
           snapshot (when (deadline-covers? (:deleted-at payload) now)
-                     (get-comparable-snapshot cfg file id now))]
+                     (get-equivalent-snapshot cfg file id now))]
       (cond
-        ;; A missing snapshot is a conflict; a failed read of the live file is not.
-        (or (nil? snapshot)
-            (not= (:data snapshot) (:data (fdata/realize cfg file))))
+        (nil? snapshot)
         (snapshot-conflict file)
 
         (= "user" created-by)

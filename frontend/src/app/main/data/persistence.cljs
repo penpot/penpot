@@ -1779,6 +1779,14 @@
   "Tag of the notice that tells both of a repair and of rejected changes."
   :file-repaired-rejected)
 
+(defn visible-rejection-or-repair?
+  "True when `notification` is a visible notice of rejected changes or a repair."
+  [{:keys [status tag]}]
+  (and (= :visible status)
+       (contains? #{rejected-tag other-file-rejected-tag kept-rejected-tag
+                    file-repaired-tag repaired-rejected-tag}
+                  tag)))
+
 (def ^:private rejected-timeout-ms
   "How long the rejected changes notice stays; the report is sent anyway."
   10000)
