@@ -48,8 +48,8 @@
        (mapcat :redo-changes)
        (filter #(= :add-obj (:type %)))))
 
-(defn- run-paste
-  [file metadata done assert-fn & {:keys [images]}]
+(defn- ^:async run-paste
+  [file & {:keys [images]}]
   (let [page     (cthf/current-page file)
         shape    (cths/get-shape file :legacy-image)
         pdata    (cond-> (thp/simulate-copy-shape #{(:id shape)}
@@ -61,132 +61,86 @@
         commits  (collect-commit-changes store)]
 
     (rx/push! ms/mouse-position (gpt/point 100 100))
-    (ths/run-store
-     store done
-     [(dw/paste-shapes pdata)]
-     (fn [new-state]
-       (let [changes (paste-changes commits)]
-         (rx/push! ms/mouse-position nil)
-         (cpc/check-changes changes)
-         (assert-fn (first changes) new-state))))))
 
-(t/deftest paste-converts-legacy-image-shape
-  (t/async
-    done
-    (let [metadata (image-metadata "image/png")
-          file     (setup-image-file metadata)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (let [obj (:obj change)]
-           (t/is (= :rect (:type obj)))
-           (t/is (nil? (:metadata obj)))
-           (t/is (= (:id metadata)
-                    (get-in obj [:fills 0 :fill-image :id])))))))))
+    (await (ths/run-store-promise store [(dw/paste-shapes pdata)]))
 
-(t/deftest paste-relinks-image-fill-to-uploaded-media
-  (t/async
-    done
-    (let [metadata (image-metadata "image/jpeg")
-          file     (setup-image-file metadata)
-          new-id   (uuid/next)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (t/is (= new-id (get-in (:obj change) [:fills 0 :fill-image :id]))))
-       :images [{:prev-id (:id metadata) :id new-id}]))))
+    (rx/push! ms/mouse-position nil)
 
-(t/deftest paste-keeps-rect-shape-unchanged
-  (t/async
-    done
-    (let [file (-> (cthf/sample-file :file1 :page-label :page-1)
-                   (cths/add-sample-shape :legacy-image :name "Plain rect"
-                                          :fills (cths/sample-fills-color :fill-color "#B1B2B5")))]
-      (run-paste
-       file nil done
-       (fn [change _state]
-         (t/is (= :rect (:type (:obj change))))
-         (t/is (= 1 (count (:fills (:obj change))))))))))
+    (let [changes (paste-changes commits)]
+      (cpc/check-changes changes)
+      (first changes))))
 
-(t/deftest paste-keeps-image-shape-without-mtype
-  (t/async
-    done
-    (let [metadata (image-metadata nil)
-          file     (setup-image-file metadata)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (t/is (= :image (:type (:obj change))))
-         (t/is (= metadata (:metadata (:obj change)))))))))
+(t/deftest ^:async paste-converts-legacy-image-shape
+  (let [metadata (image-metadata "image/png")
+        file     (setup-image-file metadata)
+        obj      (:obj (await (run-paste file)))]
+    (t/is (= :rect (:type obj)))
+    (t/is (nil? (:metadata obj)))
+    (t/is (= (:id metadata)
+             (get-in obj [:fills 0 :fill-image :id])))))
 
-(t/deftest paste-keeps-image-shape-with-blank-mtype
-  (t/async
-    done
-    (let [metadata (image-metadata "   ")
-          file     (setup-image-file metadata)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (t/is (= :image (:type (:obj change)))))))))
+(t/deftest ^:async paste-relinks-image-fill-to-uploaded-media
+  (let [metadata (image-metadata "image/jpeg")
+        file     (setup-image-file metadata)
+        new-id   (uuid/next)
+        images   [{:prev-id (:id metadata) :id new-id}]
+        obj      (:obj (await (run-paste file :images images)))]
+    (t/is (= new-id (get-in obj [:fills 0 :fill-image :id])))))
 
-(t/deftest paste-keeps-image-shape-with-missing-mtype
-  (t/async
-    done
-    (let [metadata (dissoc (image-metadata "image/png") :mtype)
-          file     (setup-image-file metadata)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (t/is (= :image (:type (:obj change))))
-         (t/is (= metadata (:metadata (:obj change)))))))))
+(t/deftest ^:async paste-keeps-rect-shape-unchanged
+  (let [file (-> (cthf/sample-file :file1 :page-label :page-1)
+                 (cths/add-sample-shape :legacy-image :name "Plain rect"
+                                        :fills (cths/sample-fills-color :fill-color "#B1B2B5")))
+        obj  (:obj (await (run-paste file)))]
+    (t/is (= :rect (:type obj)))
+    (t/is (= 1 (count (:fills obj))))))
 
-(t/deftest paste-keeps-image-shape-with-invalid-name
-  (t/async
-    done
-    (let [metadata (image-metadata "image/png" :name "")
-          file     (setup-image-file metadata)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (let [obj (:obj change)]
-           (t/is (= :image (:type obj)))
-           (t/is (= metadata (:metadata obj)))))))))
+(t/deftest ^:async paste-keeps-image-shape-without-mtype
+  (let [metadata (image-metadata nil)
+        file     (setup-image-file metadata)
+        obj      (:obj (await (run-paste file)))]
+    (t/is (= :image (:type obj)))
+    (t/is (= metadata (:metadata obj)))))
 
-(t/deftest paste-relinks-unconverted-image-to-uploaded-media
-  (t/async
-    done
-    (let [metadata (image-metadata "image/png" :name "")
-          file     (setup-image-file metadata)
-          new-id   (uuid/next)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (let [obj (:obj change)]
-           (t/is (= :image (:type obj)))
-           (t/is (= (assoc metadata :id new-id) (:metadata obj)))))
-       :images [{:prev-id (:id metadata) :id new-id}]))))
+(t/deftest ^:async paste-keeps-image-shape-with-blank-mtype
+  (let [metadata (image-metadata "   ")
+        file     (setup-image-file metadata)
+        obj      (:obj (await (run-paste file)))]
+    (t/is (= :image (:type obj)))))
 
-(t/deftest paste-keeps-unconverted-image-media-without-remapping
-  (t/async
-    done
-    (let [metadata (image-metadata "image/png" :name "")
-          file     (setup-image-file metadata)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (let [obj (:obj change)]
-           (t/is (= :image (:type obj)))
-           (t/is (= metadata (:metadata obj)))))
-       :images []))))
+(t/deftest ^:async paste-keeps-image-shape-with-missing-mtype
+  (let [metadata (dissoc (image-metadata "image/png") :mtype)
+        file     (setup-image-file metadata)
+        obj      (:obj (await (run-paste file)))]
+    (t/is (= :image (:type obj)))
+    (t/is (= metadata (:metadata obj)))))
 
-(t/deftest paste-filters-extra-metadata-keys
-  (t/async
-    done
-    (let [metadata (image-metadata "image/png" :legacy-extra true)
-          file     (setup-image-file metadata)]
-      (run-paste
-       file metadata done
-       (fn [change _state]
-         (let [obj (:obj change)]
-           (t/is (= :rect (:type obj)))
-           (t/is (nil? (:legacy-extra (get-in obj [:fills 0 :fill-image]))))))))))
+(t/deftest ^:async paste-keeps-image-shape-with-invalid-name
+  (let [metadata (image-metadata "image/png" :name "")
+        file     (setup-image-file metadata)
+        obj      (:obj (await (run-paste file)))]
+    (t/is (= :image (:type obj)))
+    (t/is (= metadata (:metadata obj)))))
+
+(t/deftest ^:async paste-relinks-unconverted-image-to-uploaded-media
+  (let [metadata (image-metadata "image/png" :name "")
+        file     (setup-image-file metadata)
+        new-id   (uuid/next)
+        images   [{:prev-id (:id metadata) :id new-id}]
+        obj      (:obj (await (run-paste file :images images)))]
+    (t/is (= :image (:type obj)))
+    (t/is (= (assoc metadata :id new-id) (:metadata obj)))))
+
+(t/deftest ^:async paste-keeps-unconverted-image-media-without-remapping
+  (let [metadata (image-metadata "image/png" :name "")
+        file     (setup-image-file metadata)
+        obj      (:obj (await (run-paste file :images [])))]
+    (t/is (= :image (:type obj)))
+    (t/is (= metadata (:metadata obj)))))
+
+(t/deftest ^:async paste-filters-extra-metadata-keys
+  (let [metadata (image-metadata "image/png" :legacy-extra true)
+        file     (setup-image-file metadata)
+        obj      (:obj (await (run-paste file)))]
+    (t/is (= :rect (:type obj)))
+    (t/is (nil? (:legacy-extra (get-in obj [:fills 0 :fill-image]))))))
