@@ -1187,15 +1187,23 @@
                (and (some? (seq frames))
                     (not (some located-frame? frames))))))))
 
+;; Inkeep's widget throws the same readonly-property failure in Safari and
+;; Chrome, but each browser gives it a different message and stack format.
+(def ^:private inkeep-readonly-messages
+  #{"Attempted to assign to readonly property."
+    "Cannot assign to read only property 'constructor' of object '[object Object]'"})
+
+(def ^:private inkeep-insert-before-frame-rx
+  #"^(?:insertBefore@https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+|at Object\.insertBefore \(https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+\))$")
+
 (defn- inkeep-readonly-error?
   [cause]
   (let [stack (.-stack ^js cause)]
     (and (= (.-name ^js cause) "TypeError")
-         (= (ex-message cause) "Attempted to assign to readonly property.")
+         (contains? inkeep-readonly-messages (ex-message cause))
          (string? stack)
-         (some->> (first (stack-frames stack))
-                  (re-find #"^insertBefore@https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+$")
-                  boolean))))
+         (boolean (some->> (first (stack-frames stack))
+                           (re-find inkeep-insert-before-frame-rx))))))
 
 (defn is-ignorable-exception?
   "True when the error is known to be harmless (browser extensions, injected
