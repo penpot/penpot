@@ -64,6 +64,21 @@
                           :stack "other@https://unpkg.com/@inkeep/cxkit-js@0.5.119/dist/embed.js:70:519059")]
     (t/is (false? (errors/is-ignorable-exception? cause)))))
 
+(t/deftest test-ignorable-inkeep-readonly-error-chrome
+  (let [cause (make-error "TypeError"
+                          "Cannot assign to read only property 'constructor' of object '[object Object]'"
+                          :stack (str "TypeError: Cannot assign to read only property 'constructor' of object '[object Object]'\n"
+                                      "    at Object.insertBefore (https://unpkg.com/@inkeep/cxkit-js@0.5.119/dist/embed.js:70:519062)\n"
+                                      "    at https://unpkg.com/@inkeep/cxkit-js@0.5.119/dist/embed.js:70:572605"))]
+    (t/is (true? (errors/is-ignorable-exception? cause)))))
+
+(t/deftest test-application-readonly-constructor-error-is-not-ignored
+  (let [cause (make-error "TypeError"
+                          "Cannot assign to read only property 'constructor' of object '[object Object]'"
+                          :stack (str "TypeError: Cannot assign to read only property 'constructor' of object '[object Object]'\n"
+                                      "    at Object.insertBefore (https://design.penpot.app/js/main.js:1:2)"))]
+    (t/is (false? (errors/is-ignorable-exception? cause)))))
+
 (t/deftest test-ignorable-debug-evaluate
   (t/testing "Debug-evaluate side-effect errors are ignorable"
     (let [cause (make-error "Error" "Possible side-effect in debug-evaluate")]
