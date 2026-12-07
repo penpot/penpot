@@ -224,6 +224,7 @@
    [frontend-tests.ui.comments-position-modifier-test]
    [frontend-tests.ui.context-menu-submenu-test]
    [frontend-tests.ui.copy-button-test]
+   [frontend-tests.ui.dashboard-drag-test]
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-linking-test]
    [frontend-tests.ui.dashboard-move-files-test]
@@ -547,6 +548,7 @@
    'frontend-tests.ui.comments-position-modifier-test
    'frontend-tests.ui.context-menu-submenu-test
    'frontend-tests.ui.copy-button-test
+   'frontend-tests.ui.dashboard-drag-test
    'frontend-tests.ui.dashboard-fonts-test
    'frontend-tests.ui.dashboard-import-linking-test
    'frontend-tests.ui.dashboard-move-files-test

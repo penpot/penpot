@@ -52,6 +52,29 @@
           (set! (.-relatedTarget event) related-target))
         (.dispatchEvent element event))))))
 
+(defn- ^:async capture-drop-errors
+  "Runs `f` and collects the errors reported while the drop is handled:
+  synchronous throws, `console.error` calls that include a `js/Error` and
+  `error` events on `window`. Returns the collected errors."
+  [window f]
+  (let [errors   (atom [])
+        on-error (fn [e] (swap! errors conj e))
+        prev-log (.-error js/console)]
+    (set! (.-error js/console)
+          (fn [& args]
+            (when (some #(instance? js/Error %) args)
+              (swap! errors conj args))))
+    (.addEventListener window "error" on-error)
+    (try
+      (try
+        (await (f))
+        (catch :default e
+          (swap! errors conj e)))
+      (finally
+        (set! (.-error js/console) prev-log)
+        (.removeEventListener window "error" on-error)))
+    @errors))
+
 (defn- mount-component
   [container element]
   (let [root (rdc/createRoot container)]
@@ -178,6 +201,8 @@
               :extra-store-id extra-store-id
               :moves (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))}
              (finally
+               (when card
+                 (dispatch-event window card "dragend" dt))
                (when source-root
                  (rd/flushSync #(.unmount source-root)))
                (rd/flushSync #(.unmount target-root))))))))))
@@ -226,33 +251,23 @@
         :selected-project nil}
        (^:async fn [_ target window]
          (setup-state source-id origin-id target-id #{source-id} origin-id)
-         (let [root     (mount-component target
-                                         (line-grid-element target-id team-id true))
-               grid     (.-firstChild target)
-               dt       (data-transfer ["penpot/files"
-                                        "x-penpot-dashboard-drag"
-                                        "penpot/dashboard-drag"])
-               errors   (atom [])
-               on-error (fn [e] (swap! errors conj e))
-               prev-log (.-error js/console)]
+         (let [root (mount-component target
+                                     (line-grid-element target-id team-id true))
+               grid (.-firstChild target)
+               dt   (data-transfer ["penpot/files"
+                                    "x-penpot-dashboard-drag"
+                                    "penpot/dashboard-drag"])]
            (.setData dt "x-penpot-dashboard-drag" "{not transit")
            (.setData dt "penpot/dashboard-drag" "{not transit")
-           (set! (.-error js/console)
-                 (fn [& args]
-                   (when (some #(instance? js/Error %) args)
-                     (swap! errors conj args))))
-           (.addEventListener window "error" on-error)
            (try
-             (try
-               (dispatch-event window grid "drop" dt)
-               (catch :default e
-                 (swap! errors conj e)))
-             (await (async/settle))
-             {:moves  (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))
-              :errors @errors}
+             (let [errors (await (capture-drop-errors
+                                  window
+                                  (fn []
+                                    (dispatch-event window grid "drop" dt)
+                                    (async/settle))))]
+               {:moves  (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))
+                :errors errors})
              (finally
-               (set! (.-error js/console) prev-log)
-               (.removeEventListener window "error" on-error)
                (rd/flushSync #(.unmount root))))))))))
 
 (defn- sidebar-element
@@ -309,6 +324,8 @@
               :target-id target-id
               :moves (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))}
              (finally
+               (when card
+                 (dispatch-event window card "dragend" dt))
                (when source-root
                  (rd/flushSync #(.unmount source-root)))
                (rd/flushSync #(.unmount root))))))))))
@@ -365,33 +382,84 @@
                   :selected-files #{source-id}
                   :selected-project origin-id
                   :dashboard-local {}})
-         (let [root     (mount-component target
-                                         (sidebar-element target-id team-id true))
-               item     (.querySelector target "li")
-               dt       (data-transfer ["penpot/files"
-                                        "x-penpot-dashboard-drag"
-                                        "penpot/dashboard-drag"])
-               errors   (atom [])
-               on-error (fn [e] (swap! errors conj e))
-               prev-log (.-error js/console)]
+         (let [root (mount-component target
+                                     (sidebar-element target-id team-id true))
+               item (.querySelector target "li")
+               dt   (data-transfer ["penpot/files"
+                                    "x-penpot-dashboard-drag"
+                                    "penpot/dashboard-drag"])]
            (.setData dt "x-penpot-dashboard-drag" "{not transit")
            (.setData dt "penpot/dashboard-drag" "{not transit")
-           (set! (.-error js/console)
-                 (fn [& args]
-                   (when (some #(instance? js/Error %) args)
-                     (swap! errors conj args))))
-           (.addEventListener window "error" on-error)
            (try
-             (try
-               (dispatch-event window item "drop" dt)
-               (catch :default e
-                 (swap! errors conj e)))
-             (await (async/settle))
-             {:moves  (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))
-              :errors @errors}
+             (let [errors (await (capture-drop-errors
+                                  window
+                                  (fn []
+                                    (dispatch-event window item "drop" dt)
+                                    (async/settle))))]
+               {:moves  (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))
+                :errors errors})
              (finally
-               (set! (.-error js/console) prev-log)
-               (.removeEventListener window "error" on-error)
+               (rd/flushSync #(.unmount root))))))))))
+
+(defn- ^:async run-line-grid-drop-without-data-transfer
+  []
+  (let [team-id   (uuid/next)
+        origin-id (uuid/next)
+        target-id (uuid/next)
+        source-id (uuid/next)]
+    (await
+     (with-dashboard-dom
+       {:selected-files {}
+        :selected-project nil}
+       (^:async fn [_ target window]
+         (setup-state source-id origin-id target-id #{source-id} origin-id)
+         (let [root (mount-component target
+                                     (line-grid-element target-id team-id true))
+               grid (.-firstChild target)]
+           (try
+             (let [errors (await (capture-drop-errors
+                                  window
+                                  (fn []
+                                    (dispatch-event window grid "drop" nil)
+                                    (async/settle))))]
+               {:moves  (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))
+                :errors errors})
+             (finally
+               (rd/flushSync #(.unmount root))))))))))
+
+(defn- ^:async run-sidebar-drop-without-data-transfer
+  []
+  (let [team-id   (uuid/next)
+        origin-id (uuid/next)
+        target-id (uuid/next)
+        source-id (uuid/next)]
+    (await
+     (with-dashboard-dom
+       {:selected-files {}
+        :selected-project nil}
+       (^:async fn [_ target window]
+         (reset! st/state
+                 {:current-team-id team-id
+                  :files {source-id {:id source-id
+                                     :name "Source file"
+                                     :project-id origin-id}}
+                  :projects {origin-id {:id origin-id :count 1}
+                             target-id {:id target-id :count 0}}
+                  :selected-files #{source-id}
+                  :selected-project origin-id
+                  :dashboard-local {}})
+         (let [root (mount-component target
+                                     (sidebar-element target-id team-id true))
+               item (.querySelector target "li")]
+           (try
+             (let [errors (await (capture-drop-errors
+                                  window
+                                  (fn []
+                                    (dispatch-event window item "drop" nil)
+                                    (async/settle))))]
+               {:moves  (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))
+                :errors errors})
+             (finally
                (rd/flushSync #(.unmount root))))))))))
 
 (t/deftest ^:async line-grid-drop-uses-the-current-selection
@@ -453,6 +521,16 @@
 
 (t/deftest ^:async sidebar-drop-ignores-a-malformed-token
   (let [{:keys [moves errors]} (await (run-sidebar-malformed-token))]
+    (t/is (empty? moves))
+    (t/is (empty? errors))))
+
+(t/deftest ^:async line-grid-drop-without-data-transfer-does-nothing
+  (let [{:keys [moves errors]} (await (run-line-grid-drop-without-data-transfer))]
+    (t/is (empty? moves))
+    (t/is (empty? errors))))
+
+(t/deftest ^:async sidebar-drop-without-data-transfer-does-nothing
+  (let [{:keys [moves errors]} (await (run-sidebar-drop-without-data-transfer))]
     (t/is (empty? moves))
     (t/is (empty? errors))))
 
