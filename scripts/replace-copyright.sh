@@ -16,12 +16,23 @@ EXTENSIONS="clj|cljs|cljc|scss|js|jsx|mdx|md|sh|py|java"
 
 # ── Colors ─────────────────────────────────────────────────────────────────────
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-BOLD='\033[1m'
-NC='\033[0m' # No Color
+# Disabled when stdout is not a terminal, NO_COLOR is set, or the terminal
+# cannot render color.
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]]; then
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[1;33m'
+    CYAN='\033[0;36m'
+    BOLD='\033[1m'
+    NC='\033[0m' # No Color
+else
+    RED=''
+    GREEN=''
+    YELLOW=''
+    CYAN=''
+    BOLD=''
+    NC=''
+fi
 
 # ── Globals ────────────────────────────────────────────────────────────────────
 
