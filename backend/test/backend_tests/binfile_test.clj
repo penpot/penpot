@@ -269,6 +269,27 @@
               (io/copy input zout))
             (.closeEntry zout)))))))
 
+(defn- remove-file-version
+  "Copy the zip `src` to `dst` without the top-level `version` key of its file
+  entries, emulating packages exported by older or custom Penpot servers."
+  [src dst]
+  (with-open [zin  (ZipFile. (.toFile ^java.nio.file.Path src))
+              zout (ZipOutputStream. (io/output-stream dst))]
+    (doseq [entry (enumeration-seq (.entries zin))]
+      (let [name (.getName ^ZipEntry entry)]
+        (if (re-matches #"files/[^/]+\.json" name)
+          (let [file (-> (slurp (.getInputStream zin entry) :encoding "UTF-8")
+                         (json/read-str)
+                         (dissoc "version"))]
+            (.putNextEntry zout (ZipEntry. name))
+            (.write zout (.getBytes (json/write-str file) "UTF-8"))
+            (.closeEntry zout))
+          (do
+            (.putNextEntry zout (ZipEntry. name))
+            (with-open [input (.getInputStream zin entry)]
+              (io/copy input zout))
+            (.closeEntry zout)))))))
+
 (defn- remove-zip-entries
   "Copy the zip `src` to `dst` without the entries whose name ends with
   `suffix`."
@@ -616,6 +637,19 @@
       (t/is (= 1 (count (:file-ids result))))
       (t/is (some? (get-in imported [:metadata :generated-by])))
       (t/is (= "penpot" (get-in imported [:metadata :referer]))))))
+
+(t/deftest import-binfile-v3-without-file-version
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        output  (export-file file)
+        patched (tmp/tempfile :suffix ".zip")]
+
+    (remove-file-version output patched)
+
+    (let [file-ids (import-bundle profile patched)]
+      (t/is (= 1 (count file-ids)))
+      (let [imported (bfc/get-file th/*system* (first file-ids))]
+        (t/is (some? (:version imported)))))))
 
 (t/deftest read-obj-rejects-oversized-buffer
   ;; N1-07: read-obj! must reject objects exceeding default-max-binary-entry-size

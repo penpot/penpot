@@ -150,9 +150,10 @@ The plan is always delivered in the response so the user sees it regardless
 of which agent is running the skill. File writes follow `Constraints` —
 by default announce the path instead of writing.
 
-Announce the save path `.agents/plans/YYYY-MM-DD-<slug>.md` (today's date,
-lowercase hyphen-separated slug, e.g. `2026-09-10-add-batch-get-profiles`;
-an explicit user path wins).
+Announce the save path `PLANS_DIR/YYYY-MM-DD-<slug>.md`, where `PLANS_DIR` is
+the plans directory defined in your AGENTS.md (today's date, lowercase
+hyphen-separated slug, e.g. `2026-09-10-add-batch-get-profiles`; an explicit
+user path wins).
 
 ### Derived plans
 
@@ -207,7 +208,7 @@ Use this document shape:
 ```markdown
 # Plan: Title
 
-Status: draft | reviewed | done
+Status: draft | reviewed | done | cancelled
 Review Log:
 - YYYY-MM-DDTHH:MM:SSZ — <what changed and why, one line per entry>
 
@@ -236,6 +237,9 @@ Review Log:
   with the issue URL when one exists (standalone mode); otherwise
   just `done`. Never record commit hashes — they rot on amend/rebase
   and git already links the commit.
+- `cancelled` is a terminal status set only when the user decides not to
+  implement the plan. Keep the document as history and state the decision
+  and date in `Review Log`; its tasks no longer authorize implementation.
 - The log is append-only: never rewrite or delete lines.
 - `review-code` never writes these fields.
 

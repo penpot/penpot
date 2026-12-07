@@ -753,6 +753,9 @@
         (update :revn d/nilv 1)
         (update :created-at d/nilv timestamp)
         (update :modified-at d/nilv timestamp)
+        ;; Packages from older or custom exporters may lack `:version`; the
+        ;; migration step replaces this default with the current format version.
+        (update :version d/nilv 1)
         (validate-file))))
 
 (defn- read-file-plugin-data

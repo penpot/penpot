@@ -996,7 +996,7 @@ function run-devenv {
                 echo "  --opencode-config-dir DIR  bind-mount DIR at ~/.config/opencode inside the"
                 echo "                        container (personal agents/prompts/skills kept in a"
                 echo "                        separate repo). Applied at container creation."
-                echo "  --workdir DIR         use DIR/penpot-0 as the active checkout (ws0)."
+                echo "  --workdir DIR         use DIR/penpot as the active checkout (ws0)."
                 echo "                        Run from its root; DIR and the checkout must exist."
                 echo "                        Mount DIR at /home/penpot/workdir and the checkout"
                 echo "                        at /home/penpot/penpot. Cannot combine with --ws or --sync."
@@ -1017,17 +1017,17 @@ function run-devenv {
             return 1
         fi
         local git_root git_dir git_common
-        if ! devenv_checkout=$(realpath -e "$devenv_workdir/penpot-0" 2>/dev/null) ||
+        if ! devenv_checkout=$(realpath -e "$devenv_workdir/penpot" 2>/dev/null) ||
             [[ ! -d "$devenv_checkout" ]]; then
-            echo "run-devenv: --workdir requires an existing checkout at DIR/penpot-0." >&2
+            echo "run-devenv: --workdir requires an existing checkout at DIR/penpot." >&2
             return 1
         fi
         if [[ "$devenv_checkout" != "${devenv_workdir%/}/"* ]]; then
-            echo "run-devenv: DIR/penpot-0 must resolve inside the workdir mount." >&2
+            echo "run-devenv: DIR/penpot must resolve inside the workdir mount." >&2
             return 1
         fi
         if [[ "$(pwd -P)" != "$devenv_checkout" ]]; then
-            echo "run-devenv: invoke this command from the DIR/penpot-0 checkout root." >&2
+            echo "run-devenv: invoke this command from the DIR/penpot checkout root." >&2
             return 1
         fi
         if [[ -f "$devenv_checkout/.git" ]]; then
@@ -1038,7 +1038,7 @@ function run-devenv {
             ! git_root=$(git -C "$devenv_checkout" rev-parse --show-toplevel 2>/dev/null) ||
             [[ "$(realpath -e "$git_root" 2>/dev/null)" != "$devenv_checkout" ]] ||
             [[ ! -f "$devenv_checkout/manage.sh" || ! -f "$devenv_checkout/docker/devenv/docker-compose.main.yml" || ! -f "$devenv_checkout/docker/devenv/docker-compose.infra.yml" || ! -f "$devenv_checkout/docker/devenv/docker-compose.workdir.yml" || ! -f "$devenv_checkout/docker/devenv/defaults.env" || ! -d "$devenv_checkout/frontend" || ! -d "$devenv_checkout/backend" || ! -d "$devenv_checkout/.devenv" ]]; then
-            echo "run-devenv: DIR/penpot-0 is not a valid Penpot checkout with devenv files." >&2
+            echo "run-devenv: DIR/penpot is not a valid Penpot checkout with devenv files." >&2
             return 1
         fi
         if ! git_dir=$(git -C "$devenv_checkout" rev-parse --absolute-git-dir 2>/dev/null) ||
@@ -1203,7 +1203,7 @@ try:
         checkout = os.path.realpath(source[0]["Source"])
         if (not os.path.isdir(root) or not os.path.isdir(checkout)
                 or os.path.commonpath([root, checkout]) != root or checkout == root
-                or checkout != os.path.realpath(os.path.join(root, "penpot-0"))):
+                or checkout != os.path.realpath(os.path.join(root, "penpot"))):
             raise ValueError("inaccessible or mismatched workdir checkout")
         print(checkout)
 except (ValueError, TypeError, OSError) as exc:
@@ -1719,7 +1719,7 @@ function usage {
     echo "                                                           ~/.config/opencode (personal opencode"
     echo "                                                           agents/prompts/skills kept outside this"
     echo "                                                           repo; applied at container creation)."
-    echo "                                     --workdir DIR         use DIR/penpot-0 as the active ws0 checkout."
+    echo "                                     --workdir DIR         use DIR/penpot as the active ws0 checkout."
     echo "                                                           Run from that existing checkout's root."
     echo "                                                           Checkout and Git metadata must stay inside DIR;"
     echo "                                                           cannot combine with --ws or --sync."

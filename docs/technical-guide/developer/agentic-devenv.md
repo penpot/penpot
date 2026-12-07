@@ -19,10 +19,10 @@ Serena, Playwright) and supports a launcher that wires them into your AI client.
    ./manage.sh run-devenv --agentic --ws 1     # ws1 (sibling clone)
    ```
 
-    Add `--ws 2`, `--ws 3`, … for more parallel workspaces. To use a workdir instead, start from its existing `penpot-0` checkout:
+    Add `--ws 2`, `--ws 3`, … for more parallel workspaces. To use a workdir instead, start from its existing `penpot` checkout:
 
     ```bash
-    cd ~/workdir/penpot-0
+    cd ~/workdir/penpot
     ./manage.sh run-devenv --agentic --workdir ~/workdir --attach
     ```
 
@@ -118,7 +118,7 @@ copied into the workspace clone on the **initial** sync only - subsequent
 customisations survive. `run-devenv --agentic` refuses to start if the file is
 missing.
 
-In workdir mode, the active checkout is `DIR/penpot-0`, so create or edit its `config.js`. Serena starts with that checkout as its project; sibling repositories in the workdir are not automatically registered as Serena projects.
+In workdir mode, the active checkout is `DIR/penpot`, so create or edit its `config.js`. Serena starts with that checkout as its project; sibling repositories in the workdir are not automatically registered as Serena projects.
 
 **Browser remote debugging.** The Playwright MCP server drives a real
 browser instance over the Chrome DevTools protocol. To enable it, launch a
@@ -167,7 +167,7 @@ Brings one agentic instance up. Errors out if the target is already running.
 repository are available to the coding agent; see the
 [Dev environment guide](./devenv.md#personal-opencode-config-inside-the-container).
 
-Alternatively, use `--workdir DIR` from `DIR/penpot-0` without `--ws` or `--sync`. Agentic mode is optional in workdir mode; when enabled, MCP configuration is generated in that checkout and Git identity defaults to its effective host Git configuration. Explicit Git identity flags still take precedence.
+Alternatively, use `--workdir DIR` from `DIR/penpot` without `--ws` or `--sync`. Agentic mode is optional in workdir mode; when enabled, MCP configuration is generated in that checkout and Git identity defaults to its effective host Git configuration. Explicit Git identity flags still take precedence.
 
 `--ws N` (N ≥ 1) brings that workspace up independently — workspaces can be
 started and stopped in any order. Per-instance ports
@@ -234,7 +234,7 @@ wrapper script), with the same MCP wiring:
 ./manage.sh start-coding-agent claude --bin claude-alt
 ```
 
-For a running workdir-mode ws0, the launcher inspects the container mounts and opens the active `penpot-0` host checkout, even when invoked from another checkout. It fails rather than choosing a different checkout if the mount information is missing, ambiguous, or inaccessible. Normal ws0 and ws1+ launch behavior is unchanged.
+For a running workdir-mode ws0, the launcher inspects the container mounts and opens the active `penpot` host checkout, even when invoked from another checkout. It fails rather than choosing a different checkout if the mount information is missing, ambiguous, or inaccessible. Normal ws0 and ws1+ launch behavior is unchanged.
 
 A given AI client session drives **exactly one workspace**, so running N
 parallel workspaces typically means running N AI client sessions, each

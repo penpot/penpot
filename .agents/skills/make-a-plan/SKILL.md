@@ -1,6 +1,6 @@
 ---
 name: make-a-plan
-description: Planning flow — research the subject of this session, produce an implementation plan with the planner skill, resolve open questions with the user in plain language, and save the final plan to .agents/plans/.
+description: Planning flow — research the subject of this session, produce an implementation plan with the planner skill, resolve open questions with the user in plain language, and save the final plan to the plans directory (PLANS_DIR).
 slash: true
 ---
 
@@ -50,10 +50,10 @@ Do not use it to execute a plan — that is the `implement-plan` flow.
    plain language. Assume I know only the high-level project goal, not the codebase,
    architecture, implementation terms, or the problem this task solves.
 3. Once all decisions are answered and the plan is final, save it verbatim to the
-   announced path under `.agents/plans/` (create the directory if it does not
-   exist). This step is the flow's explicit authorization to write the plan
-   file — the only write allowed here. A fresh plan uses
-   `.agents/plans/YYYY-MM-DD-<slug>.md` with `Status: draft` and an
+   announced path under `PLANS_DIR` (the plans directory; your AGENTS.md defines
+   its location and any creation rules). This step is the flow's explicit
+   authorization to write the plan file — the only write allowed here. A fresh
+   plan uses `PLANS_DIR/YYYY-MM-DD-<slug>.md` with `Status: draft` and an
    empty `Review Log`; a derived plan uses the parent
    basename plus the `planner` suffix (`--review-NN`, `--task-NN`) in its
    own new file, also starting as `draft`. If I later ask for changes to a still-unimplemented plan,

@@ -4,8 +4,10 @@ project-anomalies.py — Find anomalies on the Main project board for a mileston
 
 Used by the ``find-project-anomalies`` skill. Fetches milestone issues and
 PRs in bulk via ``scripts/gh.py`` (one GraphQL call per 50 items, never one
-call per item) and writes a clickable report to
-``tmp/<MILESTONE>-ANOMALIES.md``.
+call per item) and writes a clickable report named
+``YYYY-MM-DD-NN-ANOMALIES-<MILESTONE>.md`` (the milestone is uppercased and
+non-alphanumeric characters become hyphens; ``NN`` is the first free ordinal
+for that date in the output directory).
 
 Anomaly types (all scoped to the given milestone):
   1. open-with-merged-pr — OPEN issue with a MERGED closing PR.
@@ -22,7 +24,7 @@ tracked on the Main board, so an unprojected PR alone is never an anomaly.
 
 Usage:
   python3 scripts/project-anomalies.py check "2.17.0"
-  python3 scripts/project-anomalies.py check "2.17.0" --output tmp/2.17.0-ANOMALIES.md
+  python3 scripts/project-anomalies.py check "2.17.0" --output /path/to/YYYY-MM-DD-NN-ANOMALIES-2-17-0.md
 
 Prerequisites:
   - gh CLI authenticated (gh auth status)
@@ -31,6 +33,7 @@ Prerequisites:
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -57,6 +60,22 @@ def run_gh_py(*args: str) -> str:
         print(f"gh.py error: {result.stderr}", file=sys.stderr)
         sys.exit(1)
     return result.stdout
+
+
+def default_report_path(directory: Path, milestone: str, day: str) -> Path:
+    """Build the report path with the first free ordinal for ``day``."""
+    used = set()
+    if directory.is_dir():
+        for entry in directory.iterdir():
+            match = re.match(rf"^{re.escape(day)}-(\d{{2}})-", entry.name)
+            if match:
+                used.add(match.group(1))
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", milestone).strip("-").upper()
+    for ordinal in range(1, 100):
+        number = f"{ordinal:02d}"
+        if number not in used:
+            return directory / f"{day}-{number}-ANOMALIES-{slug}.md"
+    raise RuntimeError(f"No free ordinal for anomaly report on {day}")
 
 
 def issue_url(n: int) -> str:
@@ -438,7 +457,11 @@ def cmd_check(args: argparse.Namespace) -> None:
         merged_prs=sum(1 for p in all_prs if p.get("state") == "MERGED"),
     )
 
-    output = Path(args.output or f"tmp/{milestone}-ANOMALIES.md")
+    if args.output:
+        output = Path(args.output)
+    else:
+        day = datetime.now(timezone.utc).date().isoformat()
+        output = default_report_path(Path("tmp"), milestone, day)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report)
     total = sum(len(v) for v in anomalies.values())
@@ -456,7 +479,10 @@ def main() -> None:
     p_check.add_argument(
         "--output",
         default=None,
-        help="Report path (default: tmp/<MILESTONE>-ANOMALIES.md)",
+        help=(
+            "Report path (default: "
+            "tmp/YYYY-MM-DD-NN-ANOMALIES-<MILESTONE>.md)"
+        ),
     )
     p_check.set_defaults(func=cmd_check)
 

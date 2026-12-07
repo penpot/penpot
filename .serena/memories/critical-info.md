@@ -18,7 +18,7 @@ You are working on the GitHub project `penpot/penpot`, a monorepo.
 - Before bumping a non-JS dependency pinned in `docker/images/` (JDK, ImageMagick) → `mem:workflow/docker-images`
 - Before adding or editing a `pull_request_target` workflow → `mem:workflow/github-actions` (Actions event policy opt-in, default-branch rule, App secrets and token choice)
 - Before releasing the plugins libs or `@penpot/mcp` to npm → `mem:workflow/releasing-plugins-and-mcp` (release order, the release script flags, pins and release-age exclusions to bump, `build:types` traps, MCP version rule, tarball smoke test, npm dist-tag and unpublish behavior)
-- **Never `git push`, force-push, or modify `git origin`** (or any other remote). The user pushes from their own shell; if a push is required, say so and wait. Never amend a commit that the user has already pushed unless explicitly asked.
+- **Never `git push`, force-push, or modify `git origin`** (or any other remote) unless the user explicitly asks for it. By default, the user pushes from their own shell; if a push is required and the user has not explicitly asked for it, say so and wait. Never amend a commit that the user has already pushed unless explicitly asked.
 - **Never edit `CHANGES.md` by hand.** The changelog is generated from GitHub milestones during the release process; update it only via `mem:workflow/updating-changelog` (the `update-changelog` skill flow) or on explicit user request.
 - You have access to the GitHub CLI `gh` or corresponding MCP tools.
 - Before writing code, analyze the task in depth and describe your plan. If the task is complex, break it down into atomic steps. After making changes, run the applicable lint and format checks for the affected module before considering the work done (per example `mem:backend/core` or `mem:frontend/core`).
@@ -55,7 +55,7 @@ This is a monorepo. Principles that apply to one module do *not* generally apply
 - `scripts/gh.py` — GitHub operations helper: list milestone issues, fetch PR details, compare against CHANGES.md, create issues with their Issue Type, and create PRs with optional issue linking. Requires `gh` CLI. See `mem:scripts/gh`.
 - `scripts/coverage-summary.mjs` and `scripts/coverage-comment.mjs` — Write test coverage summaries and update the coverage PR comment. See `mem:scripts/coverage-reporting`.
 - Before changing coverage summaries or PR comments, read `mem:scripts/coverage-reporting` for metrics, concurrent comment updates, and fork permissions.
-- `scripts/project-anomalies.py` — Main-board anomaly check for a milestone (`check` writes `tmp/<MILESTONE>-ANOMALIES.md`). Bulk resolution via `scripts/gh.py`. See `mem:scripts/project-anomalies`.
+- `scripts/project-anomalies.py` — Main-board anomaly check for a milestone (`check` writes `YYYY-MM-DD-NN-ANOMALIES-<MILESTONE>.md` under `PROJECT_TMP`, the key defined in the personal AGENTS.md). Bulk resolution via `scripts/gh.py`. See `mem:scripts/project-anomalies`.
 - Changelog release and audit workflow: `mem:workflow/updating-changelog`.
 - `scripts/error-reports.mjs` — Query error reports via RPC API with token authentication. Supports list/get operations with filtering and pagination. See `mem:scripts/error-reports`.
 - `scripts/clean-node-modules` — Remove stale `node_modules` from all pnpm workspaces (root, modules, member packages). Keeps the shared pnpm store at `<repo>/.pnpm-store` unless `--store`; ignores `external/` and `.opencode/`. Usage and reinstall steps: `mem:workflow/updating-pnpm`.

@@ -265,7 +265,7 @@
                                        :id (:id params)
                                        :deleted-at (:deleted-at params)
                                        :team-ids (vec team-ids)
-                                       :cascade {:team-ids teams
+                                       :objects {:team-ids teams
                                                  :project-ids projects
                                                  :file-ids files}}
                                :context {:triggered-by "delete-object"}})))))))
