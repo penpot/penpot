@@ -1034,14 +1034,16 @@ By default, Penpot stores manually saved versions indefinitely; these can be fou
 You need to be very careful when configuring automatic versioning, as it can significantly impact the size of your database. If you configure automatic versioning, you'll need to monitor this impact; if you're unsure about this management, we recommend leaving the default settings and using manual versioning.
 </p>
 
-This is how configuration looks for auto-file-snapshot
+With automatic versioning enabled, a save takes a snapshot of the previous state when the stored revision number is a multiple of 20 or the file has not changed for more than 3 hours. The interval counts revisions, not save requests. The time limit is checked on save; it does not create snapshots on a timer.
+
+Enable automatic versioning and set these variables only if you want to override the defaults. For example, this configuration uses an interval of 5 revisions and a time limit of 1 hour:
 
 ```bash
 PENPOT_FLAGS: [...] enable-auto-file-snapshot               # Enable automatic version saving
 
 # Backend
-PENPOT_AUTO_FILE_SNAPSHOT_EVERY: 5             # How many save operations trigger the auto-save-version?
-PENPOT_AUTO_FILE_SNAPSHOT_TIMEOUT: "1h"       # How often is an automatic save forced even if the `every` trigger is not met?
+PENPOT_AUTO_FILE_SNAPSHOT_EVERY: 5
+PENPOT_AUTO_FILE_SNAPSHOT_TIMEOUT: "1h"
 ```
 
 Setting custom values for auto-file-snapshot does not change the behaviour for manual versions.
