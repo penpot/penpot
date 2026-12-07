@@ -6,6 +6,7 @@
 
 (ns backend-tests.rpc-quotes-test
   (:require
+   [app.common.features :as cfeat]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -477,6 +478,23 @@
 
 ;; --- SNAPSHOTS (VERSIONS) QUOTES
 
+(defn- advance-revision
+  [profile file name]
+  (let [revn (:revn (th/db-get :file {:id (:id file)}))
+        out  (th/command! {::th/type :update-file-v2
+                           ::rpc/profile-id (:id profile)
+                           :id (:id file)
+                           :revn revn
+                           :vern 0
+                           :session-id (uuid/next)
+                           :features cfeat/supported-features
+                           :commits [{:commit-id (uuid/next)
+                                      :changes [{:type :mod-page
+                                                 :id (first (get-in file [:data :pages]))
+                                                 :name name}]}]})]
+    (t/is (th/success? out))
+    (t/is (= (inc revn) (get-in out [:result :saved-revn])))))
+
 (defn- check-snapshot-ok
   "Save a version of the file and check that it was created."
   [profile file label]
@@ -518,7 +536,17 @@
                                       :is-shared false})]
 
       (check-snapshot-ok profile file "version1")
-      (check-snapshot-ok profile file "version2")
+      (advance-revision profile file "Second revision")
+      (let [version (check-snapshot-ok profile file "version2")
+            again   (th/command! {::th/type :create-file-snapshot
+                                  ::rpc/profile-id (:id profile)
+                                  :file-id (:id file)
+                                  :label "Reuse after reaching quota"
+                                  :reuse-existing true})]
+        (t/is (th/success? again))
+        (t/is (= :existing (get-in again [:result :snapshot-result])))
+        (t/is (= (get-in version [:result :id]) (get-in again [:result :id]))))
+      (advance-revision profile file "Third revision")
       (check-snapshot-ko profile file "version3" "snapshots-per-file"))))
 
 (t/deftest snapshots-per-team-quote
@@ -540,7 +568,9 @@
       ;; the quota adds up the versions of every file of the team
       (check-snapshot-ok profile file-1 "version1")
       (check-snapshot-ok profile file-2 "version2")
+      (advance-revision profile file-1 "Third version")
       (check-snapshot-ok profile file-1 "version3")
+      (advance-revision profile file-2 "Fourth version")
       (check-snapshot-ko profile file-2 "version4" "snapshots-per-team"))))
 
 (t/deftest snapshots-quote-freed-on-delete
@@ -557,7 +587,9 @@
                                        :is-shared false})
           snapshot (:result (check-snapshot-ok profile file "version1"))]
 
+      (advance-revision profile file "Second revision")
       (check-snapshot-ok profile file "version2")
+      (advance-revision profile file "Third revision")
       (check-snapshot-ko profile file "version3" "snapshots-per-file")
 
       ;; deleting a version takes it out of the count right away

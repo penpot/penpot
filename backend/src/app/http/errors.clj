@@ -68,13 +68,15 @@
                     (dissoc ::sm/explain)
                     (cond-> explain (assoc :explain explain)))]
 
-    (if (= code :method-not-allowed)
-      {::yres/status 405
-       ::yres/body data}
+    (case code
+      :method-not-allowed
+      {::yres/status 405 ::yres/body data}
+
+      :snapshot-reload-required
+      {::yres/status 409 ::yres/body data}
 
       (binding [l/*context* (request->context request)]
-        {::yres/status 400
-         ::yres/body data}))))
+        {::yres/status 400 ::yres/body data}))))
 
 (defmethod handle-error :rate-limit
   [err _ _]
@@ -109,7 +111,7 @@
                            (dissoc ::s/problems ::s/value ::s/spec ::sm/explain)
                            (cond-> explain (assoc :explain explain)))})
 
-      (= code :vern-conflict)
+      (contains? #{:vern-conflict :file-modified :snapshot-version-conflict} code)
       {::yres/status 409 ;; 409 - Conflict
        ::yres/body data}
 

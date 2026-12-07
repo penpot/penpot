@@ -48,7 +48,8 @@
   needs. The row class is decided by what the caller passes: a revision carries
   only `changes`, a snapshot carries `label`, and a legacy payload row carries
   `data` without a label. Returns the new row id."
-  [file-id {:keys [label data changes created-at deleted-at created-by]}]
+  [file-id {:keys [label data changes created-at deleted-at created-by revn]
+            :or {revn 1}}]
   (let [created-at (or created-at (ct/now))
         id         (uuid/next)]
     (th/db-insert! :file-change
@@ -57,7 +58,7 @@
                     :created-at created-at
                     :updated-at created-at
                     :deleted-at deleted-at
-                    :revn       1
+                    :revn       revn
                     :version    0
                     :created-by (or created-by "system")
                     :label      label
@@ -319,6 +320,7 @@
                                               :deleted-at trash-at})
 
           legacy-id   (insert-change file-id {:created-at old-at
+                                              :revn       2
                                               :data       (blob/encode {:legacy true})
                                               :deleted-at trash-at})]
 
@@ -353,7 +355,8 @@
                                               :label      "a snapshot"})
 
           system-id   (insert-change file-id {:created-at old-at
-                                              :label      "internal/snapshot/1"
+                                              :revn       2
+                                              :label      "internal/snapshot/2"
                                               :deleted-at system-at})]
 
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})

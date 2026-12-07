@@ -7494,18 +7494,13 @@ msgstr "Usada por %s. Para quitar esta biblioteca, desconecta primero %s."
 msgid "workspace.notification-pill.detail"
 msgstr "Detalles"
 
-#: src/app/main/data/persistence.cljs:669
-msgid "workspace.notifications.file-repaired"
-msgstr ""
-"Hemos corregido algunos problemas de este archivo. Hay una copia de la "
-"versión original en el historial de versiones."
+#: src/app/main/data/persistence.cljs:1773, src/app/main/data/persistence.cljs:1782, src/app/main/data/persistence.cljs:1830
+msgid "workspace.notifications.file-repair-complete"
+msgstr "Hemos corregido algunos problemas de este archivo."
 
-#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
-msgid "workspace.notifications.file-repaired-changes-undone"
-msgstr ""
-"Hemos corregido algunos problemas de este archivo. Hay una copia de la "
-"versión original en el historial de versiones. Algunos cambios no se han "
-"podido guardar, así que se han deshecho tus últimos cambios."
+#: src/app/main/data/persistence.cljs:1775, src/app/main/data/persistence.cljs:1842
+msgid "workspace.notifications.file-repair-complete-changes-undone"
+msgstr "Hemos corregido algunos problemas de este archivo. No se pudieron guardar algunos cambios, así que se han deshecho tus últimos cambios."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:784
 msgid "workspace.options.add-interaction"
@@ -10234,9 +10229,17 @@ msgstr "Restaurar versión"
 msgid "workspace.versions.button.save"
 msgstr "Guardar versión"
 
-#: src/app/main/data/workspace/versions.cljs:93
+#: src/app/main/data/workspace/versions.cljs:124
+msgid "workspace.versions.create-conflict"
+msgstr "Esta revisión ya tiene una versión que no se puede reutilizar. Haz un cambio y vuelve a intentarlo."
+
+#: src/app/main/data/workspace/versions.cljs:121
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "No se ha creado la versión porque tus cambios no se han podido guardar."
+
+#: src/app/main/data/workspace/versions.cljs:127
+msgid "workspace.versions.create-reload-required"
+msgstr "Recarga Penpot para guardar esta revisión como versión."
 
 #: src/app/main/ui/workspace/sidebar/versions.cljs:442
 msgid "workspace.versions.empty"

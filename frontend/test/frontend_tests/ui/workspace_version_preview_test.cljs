@@ -9,6 +9,7 @@
    ["jsdom" :refer [JSDOM]]
    ["react" :as react]
    ["react-dom/client" :as rdc]
+   [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.notifications :as ntf]
@@ -17,10 +18,18 @@
    [app.main.data.workspace.versions :as dwv]
    [app.main.errors :as errors]
    [app.main.refs :as refs]
+   [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.main.ui.context :as ctx]
    [app.main.ui.notifications :as notifications]
+   [app.main.ui.workspace.main-menu :as menu]
+   [app.main.ui.workspace.sidebar :as sidebar]
+   [app.main.ui.workspace.sidebar.versions :as versions-ui]
    [app.main.ui.workspace.version-controls :as controls]
+   [app.util.dom :as dom]
+   [app.util.globals :as globals]
    [app.util.i18n :refer [tr]]
+   [app.util.storage :as storage]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -36,7 +45,7 @@
         (array-seq (js/Array.from (.querySelectorAll container selector)))))
 
 (defn- ^:async with-mounted-version-controls
-  [store test-fn]
+  [store test-fn & [content]]
   (let [dom          (JSDOM. "<!doctype html><html><body><div id='root'></div></body></html>")
         window       (.-window dom)
         document     (.-document window)
@@ -54,6 +63,8 @@
        (mock/with-mocks* {notifications/ref:notification (l/derived :notification store)
                           controls/ref:controls (l/derived dwv/get-version-controls store)
                           refs/persistence (l/derived :persistence store)
+                          globals/document document
+                          globals/window window
                           st/state store
                           st/emit! (fn
                                      ([] nil)
@@ -64,7 +75,8 @@
              (await (react/act #(.render root (mf/html
                                                [:*
                                                 [:> notifications/current-notification*]
-                                                [:> controls/version-controls* {:file-id (:current-file-id @store)}]]))))
+                                                [:> controls/version-controls* {:file-id (:current-file-id @store)}]
+                                                content]))))
              (await (test-fn container))
              (finally
                (await (react/act #(.unmount root))))))))
@@ -73,6 +85,88 @@
         (set! (.-window js/globalThis) old-window)
         (set! (.-document js/globalThis) old-document)
         (set! (.-IS_REACT_ACT_ENVIRONMENT js/globalThis) old-act)))))
+
+(mf/defc history-menu-and-sidebar*
+  [{:keys [store]}]
+  (let [{:keys [current-file-id workspace-layout]} (mf/deref store)]
+    [:> (mf/provider ctx/permissions) {:value {:can-edit true}}
+     [:> menu/file-menu* {:file {:id current-file-id} :on-close (constantly nil)}]
+     (when (contains? workspace-layout :document-history)
+       [:> sidebar/history-content* {}])]))
+
+(t/deftest ^:async saving-an-existing-version-shows-it-from-the-menu-and-an-author-filter
+  (let [entry    {:id (uuid/next) :label "Original label" :created-at (ct/now)
+                  :created-by "user" :profile-id (uuid/next)}
+        profile  {:id (uuid/next)}
+        author   {:id (:profile-id entry) :fullname "Original author" :photo-url "data:,"}
+        storage  (storage/create-storage nil "save-existing-version-test")
+        requests (atom [])
+        scrolled (atom [])
+        store    (ptk/store {:state {:current-file-id (uuid/next)
+                                     :workspace-layout #{:layers}
+                                     :persistence {:status :saved}}
+                             :on-error #(t/is false (str %))})]
+    (swap! storage assoc ::sidebar/history-sidebar "actions")
+    (try
+      (await
+       (mock/with-mocks* {storage/user storage
+                          refs/profile (atom profile)
+                          refs/profiles (atom {(:id author) author})
+                          sidebar/ref:version-to-reveal (l/derived #(get-in % [:workspace-versions :reveal]) store)
+                          versions-ui/versions (l/derived :workspace-versions store)
+                          dom/scroll-into-view! (mock/stub (fn [^js node _]
+                                                             (swap! scrolled conj (.-textContent node))))
+                          rp/cmd! (mock/stub (fn [cmd _]
+                                               (swap! requests conj cmd)
+                                               (case cmd
+                                                 :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                                 :get-file-snapshots (rx/of [entry]))))}
+         (await
+          (with-mounted-version-controls
+            store
+            (^:async fn [^js container]
+              (let [entry-selector "[data-testid='milestone']"
+                    menu-item      (.querySelector container "#file-menu-create-version")
+                    filter-node    #(.querySelector container "[role='combobox']")
+                    click          (^:async fn [^js node]
+                                     (t/is (some? node))
+                                     (when node
+                                       (await (react/act #(.click node)))))]
+                (t/is (nil? (filter-node)) "History starts closed")
+                (await (click menu-item))
+                (t/is (some? (filter-node)) "The History tab opens even if Actions was selected")
+                (t/is (some? (.querySelector container entry-selector)))
+                (t/is (= 1 (count @scrolled)))
+
+                (await (click (filter-node)))
+                (await (click (find-control container "[role='option']" (tr "workspace.versions.filter.mine"))))
+                (t/is (nil? (.querySelector container entry-selector)) "The filter excludes the original author")
+                (await (click (.querySelector container (str "[aria-label='" (tr "workspace.versions.button.save") "'] button"))))
+                (t/is (= 1 (.-length (.querySelectorAll container entry-selector))))
+                (t/is (nil? (.querySelector container (str entry-selector " input"))))
+                (t/is (= 2 (count @scrolled)))
+                (t/is (every? #(.includes ^string % (:label entry)) @scrolled))
+                (t/is (nil? (get-in @store [:workspace-global :preview-id])))
+
+                ;; React was loaded before JSDOM, so it uses its legacy input
+                ;; polyfill. Supply those two methods on this document only.
+                (let [prototype (.. container -ownerDocument -defaultView -HTMLInputElement -prototype)]
+                  (aset prototype "attachEvent" (constantly nil))
+                  (aset prototype "detachEvent" (constantly nil))
+
+                  ;; A previous save may have entered rename. Losing focus on
+                  ;; the unchanged name before saving again must not write it.
+                  (await (react/act #(ptk/emit! store (dwv/update-versions-state {:editing (:id entry)}))))
+                  (let [input (.querySelector container (str entry-selector " input"))]
+                    (t/is (some? input))
+                    (when input
+                      (await (react/act #(.blur input))))
+                    (t/is (nil? (get-in @store [:workspace-versions :editing])))))
+
+                (t/is (= [:create-file-snapshot :get-file-snapshots
+                          :create-file-snapshot :get-file-snapshots] @requests))))
+            (mf/html [:> history-menu-and-sidebar* {:store store}])))))
+      (finally (rx/dispose! store)))))
 
 (defn- wait-for-request
   [{:keys [requests requests$]} cmd]
@@ -268,8 +362,8 @@
          (let [page-id      (uuid/next)
                shape-id     (uuid/next)
                report-label (tr "labels.download" "report.txt")
-               repaired     (tr "workspace.notifications.file-repaired")
-               combined     (tr "workspace.notifications.file-repaired-changes-undone")
+               repaired     (tr "workspace.notifications.file-repair-complete")
+               combined     (tr "workspace.notifications.file-repair-complete-changes-undone")
                notices      (atom [])
                requests-for (fn [cmd]
                               (into [] (keep (fn [[rpc {:keys [id] :as params}]]

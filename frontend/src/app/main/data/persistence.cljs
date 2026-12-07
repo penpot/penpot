@@ -1796,16 +1796,16 @@
          (ntf/show
           (if (contains? #{rejected-tag repaired-rejected-tag kept-rejected-tag} tag)
             (cond-> {:content (if (= kept-rejected-tag tag)
-                                (str (tr "workspace.notifications.file-repaired") " "
+                                (str (tr "workspace.notifications.file-repair-complete") " "
                                      (tr "errors.save-rejected-kept-saved-changes"))
-                                (tr "workspace.notifications.file-repaired-changes-undone"))
+                                (tr "workspace.notifications.file-repair-complete-changes-undone"))
                      :type :toast
                      :level :warning
                      :timeout nil
                      :tag (if (= kept-rejected-tag tag) tag repaired-rejected-tag)}
               (seq links)
               (assoc :links links))
-            {:content (tr "workspace.notifications.file-repaired")
+            {:content (tr "workspace.notifications.file-repair-complete")
              :type :toast
              :level :info
              :timeout nil
@@ -1853,7 +1853,7 @@
     (cond
       (seq kept-saved)
       {:hint    (if (and current? repaired?)
-                  (str (tr "workspace.notifications.file-repaired") " "
+                  (str (tr "workspace.notifications.file-repair-complete") " "
                        (tr "errors.save-rejected-kept-saved-changes"))
                   (tr "errors.save-rejected-kept-saved-changes"))
        :tag     (if current? kept-rejected-tag other-file-rejected-tag)
@@ -1865,7 +1865,7 @@
        :timeout rejected-timeout-ms}
 
       (and current? repaired?)
-      {:hint    (tr "workspace.notifications.file-repaired-changes-undone")
+      {:hint    (tr "workspace.notifications.file-repair-complete-changes-undone")
        :tag     repaired-rejected-tag
        :timeout nil}
 

@@ -7416,18 +7416,13 @@ msgstr "Used by %s. To remove it, disconnect %s first."
 msgid "workspace.notification-pill.detail"
 msgstr "Details"
 
-#: src/app/main/data/persistence.cljs:669
-msgid "workspace.notifications.file-repaired"
-msgstr ""
-"We fixed some issues in this file. You can find a copy of the original "
-"version in the version history."
+#: src/app/main/data/persistence.cljs:1773, src/app/main/data/persistence.cljs:1782, src/app/main/data/persistence.cljs:1830
+msgid "workspace.notifications.file-repair-complete"
+msgstr "We fixed some issues in this file."
 
-#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
-msgid "workspace.notifications.file-repaired-changes-undone"
-msgstr ""
-"We fixed some issues in this file. You can find a copy of the original "
-"version in the version history. Some changes couldn't be saved, so your "
-"latest changes were undone."
+#: src/app/main/data/persistence.cljs:1775, src/app/main/data/persistence.cljs:1842
+msgid "workspace.notifications.file-repair-complete-changes-undone"
+msgstr "We fixed some issues in this file. Some changes couldn't be saved, so your latest changes were undone."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:784
 msgid "workspace.options.add-interaction"
@@ -10131,9 +10126,17 @@ msgstr "Restore version"
 msgid "workspace.versions.button.save"
 msgstr "Save version"
 
-#: src/app/main/data/workspace/versions.cljs:93
+#: src/app/main/data/workspace/versions.cljs:124
+msgid "workspace.versions.create-conflict"
+msgstr "This revision already has a version that can't be reused. Make a change and try again."
+
+#: src/app/main/data/workspace/versions.cljs:121
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "The version was not created because your changes could not be saved."
+
+#: src/app/main/data/workspace/versions.cljs:127
+msgid "workspace.versions.create-reload-required"
+msgstr "Reload Penpot to save this revision as a version."
 
 #: src/app/main/ui/workspace/sidebar/versions.cljs:442
 msgid "workspace.versions.empty"

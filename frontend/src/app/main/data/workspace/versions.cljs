@@ -27,8 +27,7 @@
    [potok.v2.core :as ptk]))
 
 (defn repair-snapshot?
-  "True when `snapshot` is the copy the backend keeps of a file before it
-  repairs it."
+  "True when `snapshot` is a historical copy taken before an automatic repair."
   [{:keys [label]}]
   (and (string? label)
        (str/starts-with? label "internal/repair/")))
@@ -89,31 +88,68 @@
         (->> (rp/cmd! :get-file-snapshots {:file-id file-id})
              (rx/map #(update-versions-state {:status :loaded :data %})))))))
 
+(defn- get-opening
+  [state]
+  (select-keys state [:current-file-id :workspace-load-id]))
+
+(defn- request-file-snapshot
+  [file-id label]
+  (rp/cmd! :create-file-snapshot {:file-id file-id :label label :reuse-existing true}))
+
+(defn- reveal-saved-version
+  [opening {:keys [id snapshot-result] :as snapshot} history]
+  (ptk/reify ::reveal-saved-version
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (= opening (get-opening state))
+        (let [listed  (d/seek #(= id (:id %)) history)
+              ;; An older version can be absent from the capped listing.
+              entry   (or listed (when snapshot-result (dissoc snapshot :snapshot-result)))
+              history (if (and entry (not listed)) (conj history entry) history)
+              filter  (get-in state [:workspace-versions :filter])
+              editing (when (not= :existing snapshot-result) id)]
+          (rx/of (update-versions-state {:status :loaded
+                                         :data history
+                                         :filter (when (= filter (:profile-id entry)) filter)
+                                         :reveal (:id entry)
+                                         :editing editing})
+                 (dw/toggle-layout-flag :document-history :force? true)))))))
+
 (defn create-version
   []
   (ptk/reify ::create-version
     ptk/WatchEvent
     (watch [_ state _]
       (let [label   (ct/format-inst (ct/now) :localized-date)
-            file-id (:current-file-id state)]
+            file-id (:current-file-id state)
+            opening (get-opening state)]
 
-        ;; Force persist before creating snapshot, otherwise we could loss changes
+        ;; Do not save a version that omits pending changes.
         (rx/concat
          (rx/of ::dwp/force-persist
                 (ev/event {::ev/name "create-version"}))
 
          (->> (dwp/wait-persisted-or-error)
-              (rx/mapcat #(rp/cmd! :create-file-snapshot {:file-id file-id :label label}))
+              (rx/mapcat #(request-file-snapshot file-id label))
               (rx/mapcat
-               (fn [{:keys [id]}]
-                 (rx/of (update-versions-state {:editing id})
-                        (fetch-versions))))
-              ;; A version of the file without the unsaved changes would
-              ;; lose them, so none is made and the user is told why
-              (rx/catch (fn [cause]
-                          (if (= :persistence (:type (ex-data cause)))
-                            (rx/of (ntf/warn (tr "workspace.versions.create-failed-unsaved")))
-                            (rx/throw cause))))))))))
+               (fn [snapshot]
+                 (->> (rp/cmd! :get-file-snapshots {:file-id file-id})
+                      (rx/map #(reveal-saved-version opening snapshot %)))))
+              (rx/catch
+               (fn [cause]
+                 (let [{:keys [type code]} (ex-data cause)]
+                   (cond
+                     (= :persistence type)
+                     (rx/of (ntf/warn (tr "workspace.versions.create-failed-unsaved")))
+
+                     (= :snapshot-version-conflict code)
+                     (rx/of (ntf/warn (tr "workspace.versions.create-conflict")))
+
+                     (= :snapshot-reload-required code)
+                     (rx/of (ntf/warn (tr "workspace.versions.create-reload-required")))
+
+                     :else
+                     (rx/throw cause)))))))))))
 
 (defn rename-version
   [id label]
@@ -130,10 +166,6 @@
                            :file-id file-id}))
          (->> (rp/cmd! :update-file-snapshot {:id id :file-id file-id :label label})
               (rx/map fetch-versions)))))))
-
-(defn- get-opening
-  [state]
-  (select-keys state [:current-file-id :workspace-load-id]))
 
 (defn- get-active-session
   [state kind]
@@ -451,7 +483,7 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [current-file-id (:current-file-id state)]
-        ;; Force persist before creating snapshot, otherwise we could loss changes
+        ;; Do not save a version that omits pending changes.
         (->> (rx/concat
               (when (= file-id current-file-id)
                 (rx/of ::dwp/force-persist))
@@ -459,14 +491,16 @@
               (->> (if (= file-id current-file-id)
                      (dwp/wait-persisted-or-error)
                      (rx/of :nothing))
+                   (rx/mapcat #(request-file-snapshot file-id label))
                    (rx/mapcat
-                    (fn [_]
-                      (rp/cmd! :create-file-snapshot {:file-id file-id :label label})))
-                   (rx/mapcat
-                    (fn [{:keys [id]}]
-                      (->> (rp/cmd! :get-file-snapshots {:file-id file-id})
-                           (rx/take 1)
-                           (rx/map (fn [versions] (d/seek #(= id (:id %)) versions))))))
+                    (fn [{:keys [id snapshot-result] :as snapshot}]
+                      (if snapshot-result
+                        (rx/of (dissoc snapshot :snapshot-result))
+                        ;; The old response doesn't include the author's profile ID.
+                        (->> (rp/cmd! :get-file-snapshots {:file-id file-id})
+                             (rx/take 1)
+                             (rx/map #(or (d/seek (fn [entry] (= id (:id entry))) %)
+                                          snapshot))))))
                    (rx/tap resolve)
                    (rx/ignore)))
 

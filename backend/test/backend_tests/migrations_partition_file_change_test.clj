@@ -5,16 +5,16 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns backend-tests.migrations-partition-file-change-test
-  "Covers the data copy of 0158-partition-file-change: the rows of the old
-  table move to the partitioned one with their columns in place, the `kind`
-  comes from the label (1 snapshot, 2 revision), it stays nullable so a
-  rollback keeps writing, and the legacy table keeps the rows."
+  "Covers the data copy and rollback compatibility of 0158 and the later
+  migration that makes kind mandatory and revision slots unique."
 
   (:require
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.migrations :as migrations]
    [app.util.blob :as blob]
+   [app.util.migrations :as mg]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [clojure.test :as t]))
@@ -204,7 +204,6 @@
 
                   (db/exec! conn [(str "DROP SCHEMA " schema " CASCADE")])))))
 
-
 (t/deftest drops-the-legacy-table-when-it-is-empty
   ;; On a new instance there is nothing to keep: the migration leaves no
   ;; legacy table behind. The relation is asserted on its own, so a missing
@@ -223,3 +222,159 @@
                         "the empty legacy table is dropped")
 
                   (db/exec! conn [(str "DROP SCHEMA " schema " CASCADE")])))))
+
+;; --- Migration 0161
+
+(def ^:private uniqueness-step "0161-ensure-file-change-kind-and-revision-uniqueness")
+
+(defn- with-schema
+  [schema f]
+  (with-open [conn (db/open th/*pool*)]
+    (db/exec! conn [(str "SET search_path TO " schema)])
+    (try
+      (f conn)
+      (finally
+        (db/exec! conn ["RESET search_path"])))))
+
+(defn- migrate
+  [conn step-names]
+  (mg/migrate! conn {:name "main"
+                     :steps (filterv #(contains? step-names (:name %)) migrations/migrations)}))
+
+(defn- with-pre-0161-schema
+  [f]
+  (let [schema (str "test_0161_" (subs (str (uuid/next)) 0 8))]
+    (db/exec! th/*pool* [(str "CREATE SCHEMA " schema)])
+    (try
+      (with-schema schema
+        (fn [conn]
+          (db/exec! conn [sql:old-schema])
+          (mg/setup! conn)
+          (migrate conn #{"0141-add-file-data-table.sql"
+                          "0158-partition-file-change"
+                          "0160-add-file-change-retention"})
+          ;; Keep this connection checked out while the migrator uses another
+          ;; one. Setup and inspection see only committed state.
+          (f conn schema)))
+      (finally
+        (db/exec! th/*pool* [(str "DROP SCHEMA " schema " CASCADE")])))))
+
+(defn- seed-change
+  [conn file-id params]
+  (let [id      (uuid/next)
+        payload (blob/encode {:file-change-id id})
+        instant (ct/inst "2025-01-01T12:34:56Z")
+        expires (ct/in-past "2h")
+        row     (merge {:id id :file-id file-id :revn 1
+                        :created-at instant :updated-at instant
+                        :deleted-at expires
+                        :changes payload}
+                       params)]
+    (db/insert! conn :file-change row)
+    (db/insert! conn :file-data {:id id :file-id file-id
+                                 :type (if (some? (:label row)) "snapshot" "revision")
+                                 :backend "db" :data payload
+                                 :deleted-at expires
+                                 :metadata (db/json {:retained (:retained row)})})
+    id))
+
+(defn- get-0161-state
+  [conn]
+  {:rows (db/exec! conn ["SELECT id, kind, (to_jsonb(c) - 'kind')::text AS data
+                           FROM file_change AS c WHERE revn = 1 ORDER BY id"])
+   :row-count (:total (db/exec-one! conn ["SELECT count(*) AS total FROM file_change"]))
+   :payloads (db/exec! conn ["SELECT to_jsonb(d)::text AS data FROM file_data AS d ORDER BY id"])
+   :kind-columns (db/exec! conn ["SELECT t.relid::text AS relation, a.attnotnull, a.atthasdef,
+                                         pg_get_constraintdef(c.oid) AS check_definition, c.convalidated
+                                    FROM pg_partition_tree('file_change') AS t
+                                    JOIN pg_attribute AS a ON a.attrelid = t.relid AND a.attname = 'kind'
+                               LEFT JOIN pg_constraint AS c ON c.conrelid = t.relid
+                                     AND c.conname = 'file_change_kind_check'
+                                ORDER BY t.relid::text"])
+   :index (:name (db/exec-one! conn ["SELECT to_regclass('file_change__file_id__kind__revn__idx')::text AS name"]))
+   :registry (db/exec! conn ["SELECT module, step FROM migrations ORDER BY module, step"])})
+
+(defn- run-0161
+  [schema]
+  (with-schema schema #(migrate % #{uniqueness-step})))
+
+(defn- assert-0161-rejected
+  [conn schema sqlstate]
+  (let [before (get-0161-state conn)
+        actual (try
+                 (run-0161 schema)
+                 nil
+                 (catch java.sql.SQLException cause
+                   (.getSQLState cause)))]
+    (t/is (= sqlstate actual))
+    (t/is (= before (get-0161-state conn)))))
+
+(t/deftest makes-kinds-mandatory-without-changing-other-history-data
+  (with-pre-0161-schema
+    (fn [conn schema]
+      (let [file-id (uuid/next)
+            other   (uuid/next)]
+        (db/insert! conn :file {:id file-id})
+        (db/insert! conn :file {:id other})
+        (let [snapshot (seed-change conn file-id {:label "Version"})
+              revision (seed-change conn file-id {:retained true})
+              explicit (seed-change conn other {:kind 2})
+              before   (get-0161-state conn)]
+          (t/is (= {snapshot nil revision nil explicit 2}
+                   (into {} (map (juxt :id :kind)) (:rows before))))
+          (run-0161 schema)
+          (let [after (get-0161-state conn)]
+            (t/is (= {snapshot 1 revision 2 explicit 2}
+                     (into {} (map (juxt :id :kind)) (:rows after))))
+            (t/is (= (mapv #(dissoc % :kind) (:rows before))
+                     (mapv #(dissoc % :kind) (:rows after))))
+            (t/is (= (:row-count before) (:row-count after)))
+            (t/is (= (:payloads before) (:payloads after)))
+            (t/is (= 17 (count (:kind-columns after))))
+            (t/is (every? :attnotnull (:kind-columns after)))
+            (t/is (= "file_change__file_id__kind__revn__idx" (:index after)))
+            (t/is (= (conj (:registry before) {:module "main" :step uniqueness-step})
+                     (:registry after)))))))))
+
+(t/deftest duplicate-revisions-and-snapshots-roll-back-the-backfill-and-registry
+  (doseq [[kind label] [[2 nil] [1 "Version"]]]
+    (t/testing (if label "duplicate snapshots" "duplicate revisions")
+      (with-pre-0161-schema
+        (fn [conn schema]
+          (let [file-id (uuid/next)]
+            (db/insert! conn :file {:id file-id})
+            (seed-change conn file-id {:kind kind :label label})
+            (seed-change conn file-id {:label label})
+            (assert-0161-rejected conn schema "23505")))))))
+
+(t/deftest inconsistent-kind-rolls-back-without-changing-history-or-the-registry
+  (with-pre-0161-schema
+    (fn [conn schema]
+      (let [file-id (uuid/next)]
+        (db/insert! conn :file {:id file-id})
+        (seed-change conn file-id {})
+        (seed-change conn file-id {:kind 2 :label "Wrong kind"})
+        (assert-0161-rejected conn schema "23514")))))
+
+(t/deftest oversized-history-is-rejected-before-checking-or-changing-its-rows
+  (with-pre-0161-schema
+    (fn [conn schema]
+      (let [file-id (uuid/next)]
+        (db/insert! conn :file {:id file-id})
+        (seed-change conn file-id {})
+        (seed-change conn file-id {:kind 2 :label "Wrong kind"})
+        ;; EXTERNAL prevents compression: just over 64 MiB of TOAST data
+        ;; trips the aggregate size guard with only a few rows in one leaf.
+        (db/exec! conn ["ALTER TABLE file_change ALTER COLUMN data SET STORAGE EXTERNAL"])
+        (db/exec! conn ["INSERT INTO file_change (file_id, revn, kind, data)
+                         SELECT ?, revn, 2, decode(repeat('ff', 1024 * 1024), 'hex')
+                           FROM generate_series(2, 66) AS revn" file-id])
+        (assert-0161-rejected conn schema "54000")))))
+
+(t/deftest a-busy-leaf-aborts-the-migration-and-registration
+  (with-pre-0161-schema
+    (fn [conn schema]
+      (db/transact! conn
+                    (fn [conn]
+                      (db/exec! conn ["LOCK TABLE file_change_00 IN ACCESS SHARE MODE"])
+                      (assert-0161-rejected conn schema "55P03"))))))

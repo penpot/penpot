@@ -1444,6 +1444,6 @@
                 (fn [state _]
                   (assoc state :notification {:content "repaired" :tag dps/file-repaired-tag}))
                 identity))]
-    (t/is (= ["workspace.notifications.file-repaired-changes-undone"] hint))
+    (t/is (= ["workspace.notifications.file-repair-complete-changes-undone"] hint))
     (t/is (= dps/repaired-rejected-tag tag))
     (t/is (nil? timeout))))

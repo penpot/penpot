@@ -492,7 +492,7 @@
   (let [file-id (h/parse-uuid file-id)]
     (db/tx-run! sys/system
                 (fn [cfg]
-                  (let [file (bfc/get-file cfg file-id :realize? true)]
+                  (let [file (bfc/get-file cfg file-id :realize? true :lock-for-update? true)]
                     (fsnap/create! cfg file {:label label :created-by "admin"}))))))
 
 (defn restore-file-snapshot!
@@ -503,13 +503,11 @@
                 (fn [{:keys [::db/conn] :as system}]
                   (cond
                     (uuid? snapshot-id)
-                    (fsnap/restore! system file-id snapshot-id)
+                    (fsnap/restore! system file-id snapshot-id :operator true)
 
                     (string? label)
-                    (->> (h/search-file-snapshots conn #{file-id} label)
-                         (map :id)
-                         (first)
-                         (fsnap/restore! system file-id))
+                    (let [snapshot-id (:id (first (h/search-file-snapshots conn #{file-id} label)))]
+                      (fsnap/restore! system file-id snapshot-id :operator true))
 
                     :else
                     (throw (ex-info "snapshot id or label should be provided" {})))))))

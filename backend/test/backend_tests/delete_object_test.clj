@@ -127,9 +127,9 @@
         earlier  (ct/plus now (ct/duration {:days 1}))
         old-date (ct/plus now (ct/duration {:hours 1}))
         snap-date (ct/plus now (ct/duration {:days 2}))]
-    (th/db-insert! :file-change (assoc retained :kind 2 :retained true :updated-at now))
+    (th/db-insert! :file-change (assoc retained :revn 1 :kind 2 :retained true :updated-at now))
     (th/db-insert! :file-data (assoc retained :type "revision" :metadata (db/json {:retained true})))
-    (th/db-insert! :file-change (assoc old :kind 2 :deleted-at old-date))
+    (th/db-insert! :file-change (assoc old :revn 2 :kind 2 :deleted-at old-date))
     (th/db-insert! :file-data (assoc old :type "revision" :deleted-at old-date))
     (th/db-insert! :file-change (assoc snapshot :kind 1 :label "System" :deleted-at snap-date))
     (th/db-insert! :file-data (assoc snapshot :type "snapshot" :deleted-at snap-date))

@@ -8,7 +8,6 @@
   (:require
    [app.common.logging :as l]
    [app.common.time :as ct]
-   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.file-changes :as fchanges]
@@ -100,11 +99,10 @@
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})
-        ids     (repeatedly 5 uuid/next)
-        _       (doseq [id ids]
+        _       (dotimes [revn 5]
                   (th/db-insert! :file-change
-                                 {:id id
-                                  :file-id (:id file)
+                                 {:file-id (:id file)
+                                  :revn revn
                                   :kind fchanges/revision-kind
                                   :deleted-at (ct/in-past "10m")}))
         result  (th/run-task! :objects-gc {:chunk-size 2})]
@@ -124,9 +122,10 @@
                  (th/create-file* 2 opts)]
 
         _       (doseq [file files]
-                  (dotimes [_ 2]
+                  (dotimes [revn 2]
                     (th/db-insert! :file-change
                                    {:file-id (:id file)
+                                    :revn revn
                                     :kind fchanges/revision-kind
                                     :deleted-at (ct/in-past "10m")})))
 

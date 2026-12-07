@@ -213,14 +213,18 @@
 
 (t/deftest does-not-return-part-of-an-ambiguous-or-incomplete-proof
   (let [{:keys [file-id page-id] :as ctx} (create-file)
-        group     (fn [name] (commit [{:type :mod-page :id page-id :name name}]))
-        first     (-> (save ctx {:commits [(group "First")]}) :result :written peek)
-        duplicate (:id (th/db-insert! :file-change {:file-id file-id :revn 1}))]
+        group (fn [name] (commit [{:type :mod-page :id page-id :name name}]))
+        first (-> (save ctx {:commits [(group "First")]}) :result :written peek)
+        exec  db/exec!]
     (t/testing "an unlabeled legacy duplicate invalidates the range"
-      (let [out (save ctx {:commits [(group "Second")]})]
-        (t/is (= {:mode :reload} (get-in out [:result :recovery])))
-        (t/is (= 2 (get-in out [:result :saved-revn])))))
-    (th/db-delete! :file-change {:file-id file-id :id duplicate})
+      (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
+                               (let [rows (apply exec conn query opts)]
+                                 (if (= sql @#'files-update/sql:save-predecessors)
+                                   (conj rows (assoc (peek rows) :id (uuid/next) :kind nil))
+                                   rows)))]
+        (let [out (save ctx {:commits [(group "Second")]})]
+          (t/is (= {:mode :reload} (get-in out [:result :recovery])))
+          (t/is (= 2 (get-in out [:result :saved-revn]))))))
     (th/db-delete! :file-change {:file-id file-id :id (:id first)})
     (t/testing "a later row cannot substitute for a missing predecessor"
       (let [out (save ctx {:commits [(group "Third")]})]

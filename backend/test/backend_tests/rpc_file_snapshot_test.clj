@@ -25,6 +25,7 @@
    [app.http :as http]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
+   [app.srepl.helpers :as srepl]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [clojure.set :as set]
@@ -48,6 +49,164 @@
     ;; (th/print-result! out)
     (t/is (nil? (:error out)))
     (:result out)))
+
+(t/deftest saving-the-same-version-reuses-the-manual-snapshot
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        request {::th/type :create-file-snapshot
+                 ::rpc/profile-id (:id profile)
+                 :file-id (:id file)
+                 :reuse-existing true
+                 :label "Original"}
+        first   (th/command! request)
+        again   (th/command! (assoc request :label "Another name"))
+        old     (th/command! (dissoc request :reuse-existing))]
+    (t/is (th/success? first))
+    (t/is (th/success? again))
+    (t/is (= :created (get-in first [:result :snapshot-result])))
+    (t/is (= :existing (get-in again [:result :snapshot-result])))
+    (t/is (= (get-in first [:result :id]) (get-in again [:result :id])))
+    (t/is (= "Original" (get-in again [:result :label])))
+    (t/is (not (contains? (:result again) :data)))
+    (t/is (= :snapshot-reload-required (th/ex-code (:error old))))
+    (t/is (= 1 (count (th/db-query :file-change {:file-id (:id file)}))))
+    (t/is (= 1 (count (th/db-query :file-data {:file-id (:id file) :type "snapshot"}))))))
+
+(t/deftest saving-a-version-promotes-an-equivalent-automatic-snapshot
+  (let [profile   (th/create-profile* 1)
+        file      (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+        file-id   (:id file)
+        automatic (binding [cf/config (assoc cf/config :file-data-backend "storage")]
+                    (db/tx-run! th/*system*
+                                (fn [cfg]
+                                  (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                                 {:profile-id (:id profile)
+                                                  :label "internal/snapshot/0"
+                                                  :created-by "system"}))))
+        out       (th/command! {::th/type :create-file-snapshot
+                                ::rpc/profile-id (:id profile)
+                                :file-id file-id
+                                :reuse-existing true
+                                :label "Named version"})
+        row-key   {:file-id file-id :id (:id automatic)}]
+    (t/is (th/success? out))
+    (t/is (= {:id (:id automatic) :label "Named version" :snapshot-result :promoted
+              :profile-id (:id profile) :created-by "user"}
+             (select-keys (:result out) [:id :label :snapshot-result :profile-id :created-by])))
+    (t/is (= 1 (count (th/db-query :file-change {:file-id file-id}))))
+    (t/is (nil? (:deleted-at (th/db-get :file-change row-key {::db/remove-deleted false}))))
+    (let [payload (th/db-get :file-data row-key {::db/remove-deleted false})]
+      (t/is (nil? (:deleted-at payload)))
+      (t/is (= "storage" (:backend payload)))
+      (t/is (uuid? (:storage-object-id payload))))))
+
+(t/deftest snapshot-promotion-keeps-the-payload-locked-against-gc
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        snapshot (db/tx-run! th/*system*
+                             (fn [cfg]
+                               (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                              {:label "internal/snapshot/0"
+                                               :deleted-at (ct/in-future {:hours 1})})))
+        load-snapshot @#'fsnap/load-snapshot
+        gc-result     (atom nil)
+        out           (with-redefs [fsnap/load-snapshot
+                                    (fn [& args]
+                                      ;; This read starts after both rows are locked.
+                                      (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 2}))]
+                                        (reset! gc-result (th/run-task! :objects-gc {})))
+                                      (apply load-snapshot args))]
+                        (th/command! {::th/type :create-file-snapshot
+                                      ::rpc/profile-id (:id profile)
+                                      :file-id file-id
+                                      :reuse-existing true
+                                      :label "Keep this copy"}))]
+    (t/is (zero? (:processed @gc-result)))
+    (t/is (th/success? out))
+    (t/is (= :promoted (get-in out [:result :snapshot-result])))
+    (t/is (= (:id snapshot) (get-in out [:result :id])))
+    (t/is (some? (fsnap/get-snapshot th/*system* file-id (:id snapshot))))))
+
+(t/deftest concurrent-version-requests-reuse-one-copy
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        request {::th/type :create-file-snapshot
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id
+                 :reuse-existing true}
+        start   (promise)
+        save    (fn [label]
+                  @start
+                  (th/command! (assoc request :label label)))
+        a       (future (save "first name"))
+        b       (future (save "second name"))]
+    (deliver start true)
+    (let [a (deref a 10000 ::timeout)
+          b (deref b 10000 ::timeout)]
+      (t/is (th/success? a))
+      (t/is (th/success? b))
+      (t/is (= #{:created :existing} (into #{} (map #(get-in % [:result :snapshot-result])) [a b])))
+      (t/is (= (get-in a [:result :id]) (get-in b [:result :id])))
+      (t/is (= (get-in a [:result :label]) (get-in b [:result :label])))
+      (t/is (= 1 (count (th/db-query :file-data {:file-id file-id :type "snapshot"})))))))
+
+(t/deftest a-deleted-snapshot-is-not-recreated-on-the-same-revision
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        request {::th/type :create-file-snapshot
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id
+                 :reuse-existing true
+                 :label "Named"}
+        snapshot-id (get-in (th/command! request) [:result :id])
+        deletion    (th/command! {::th/type :delete-file-snapshot
+                                  ::rpc/profile-id (:id profile)
+                                  :file-id file-id
+                                  :id snapshot-id})
+        retry       (th/command! request)]
+    (t/is (th/success? deletion))
+    (t/is (= :snapshot-version-conflict (th/ex-code (:error retry))))
+    (th/run-pending-jobs)
+    (t/is (some? (:deleted-at (th/db-get :file-change {:file-id file-id :id snapshot-id}
+                                         {::db/remove-deleted false}))))
+    (t/is (= 1 (count (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false}))))))
+
+(t/deftest saving-a-version-does-not-reuse-a-copy-without-its-payload
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        request {::th/type :create-file-snapshot
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id
+                 :reuse-existing true
+                 :label "Original"}
+        saved   (:result (th/command! request))]
+    (t/is (uuid? (:id saved)))
+    (th/db-force-delete :file-data {:file-id file-id :id (:id saved)})
+    (t/is (= :snapshot-version-conflict (th/ex-code (:error (th/command! request)))))
+    (t/is (= [(:id saved)] (mapv :id (th/db-query :file-change {:file-id file-id}))))))
+
+(t/deftest an-explicit-team-backup-is-idempotent-and-restorable-by-label
+  (let [profile (th/create-profile* 1)
+        team-id (:default-team-id profile)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))]
+    (t/is (= 1 (db/tx-run! th/*system* srepl/take-team-snapshot! team-id "Before maintenance")))
+    (t/is (zero? (db/tx-run! th/*system* srepl/take-team-snapshot! team-id "Before maintenance")))
+    (t/is (= ["admin"] (mapv :created-by (th/db-query :file-change {:file-id file-id}))))
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :changes [{:type :mod-page :id page-id :name "After backup"}])
+    (t/is (= 1 (db/tx-run! th/*system* srepl/restore-team-snapshot! team-id "Before maintenance")))
+    (t/is (not= "After backup"
+                (get-in (bfc/get-file th/*system* file-id :realize? true) [:data :pages-index page-id :name])))))
 
 (t/deftest snapshots-crud
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -121,26 +280,26 @@
         (t/is (= "label1-updated" (:label sent)))
         (t/is (ct/inst? (:created-at sent))))
 
-      (let [[row1 row2 :as rows]
+      (let [[row :as rows]
             (th/db-query :file-change
                          {:file-id (:id file)}
                          {:order-by [:created-at]})]
 
-        (t/is (= 2 (count rows)))
-        (t/is (= "user" (:created-by row1)))
-        (t/is (= "system" (:created-by row2)))))
+        (t/is (= 1 (count rows)))
+        (t/is (= @snapshot-id (:id row)))
+        (t/is (= "user" (:created-by row)))))
 
     (t/testing "delete snapshot"
-      (let [[row1 row2 :as rows]
-            (th/db-query :file-change
-                         {:file-id (:id file)}
-                         {:order-by [:created-at]})]
+      (let [automatic (db/tx-run! th/*system*
+                                  (fn [cfg]
+                                    (let [file (bfc/get-file cfg (:id file) :lock-for-update? true)]
+                                      (fsnap/create! cfg file {:profile-id (:id profile)}))))]
 
         (t/testing "delete user created snapshot"
           (let [params {::th/type :delete-file-snapshot
                         ::rpc/profile-id (:id profile)
                         :file-id (:id file)
-                        :id (:id row1)}
+                        :id @snapshot-id}
                 out    (th/command! params)]
 
             ;; (th/print-result! out)
@@ -151,7 +310,7 @@
           (let [params {::th/type :delete-file-snapshot
                         ::rpc/profile-id (:id profile)
                         :file-id (:id file)
-                        :id (:id row2)}
+                        :id (:id automatic)}
                 out    (th/command! params)]
 
             ;; (th/print-result! out)
@@ -426,10 +585,7 @@
     (t/is (= [(str bfc/sql:get-file " FOR UPDATE of f")]
              sqls))))
 
-(t/deftest restore-backup-reads-the-file-row-for-update
-  ;; The backup read is the same reader as the snapshot creation, so it also
-  ;; takes the exclusive lock: the migration-on-read re-read cannot upgrade a
-  ;; shared one and deadlock with a concurrent reader.
+(t/deftest restore-rechecks-the-head-under-the-file-lock
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
@@ -438,14 +594,18 @@
                                             ::rpc/profile-id (:id profile)
                                             :file-id (:id file)
                                             :label "v1"})))
-        [out sqls] (th/read-recording-sql
-                    #(th/command! {::th/type :restore-file-snapshot
-                                   ::rpc/profile-id (:id profile)
-                                   :file-id (:id file)
-                                   :id snap-id}))]
+        get-file bfc/get-minimal-file
+        locks    (atom [])
+        out      (with-redefs [bfc/get-minimal-file
+                               (fn [cfg id & {:as opts}]
+                                 (swap! locks conj (::db/for-update opts))
+                                 (get-file cfg id opts))]
+                   (th/command! {::th/type :restore-file-snapshot
+                                 ::rpc/profile-id (:id profile)
+                                 :file-id (:id file)
+                                 :id snap-id}))]
     (t/is (nil? (:error out)))
-    (t/is (some #(= (str bfc/sql:get-file " FOR UPDATE of f") %) sqls))
-    (t/is (not-any? #(str/includes? % "FOR SHARE") sqls))))
+    (t/is (= [nil true] @locks))))
 
 (t/deftest snapshot-creation-serializes-with-file-gc
   ;; A user snapshot shares fragment rows with the live file, so its
@@ -529,98 +689,45 @@
         (t/is (empty? (fdata/get-used-pointer-ids
                        (get-in out [:result :data]))))))))
 
-(t/deftest restore-backup-serializes-with-file-gc
-  ;; The backup snapshot taken by restore shares fragment rows with
-  ;; the live file, so its creation must serialize with a concurrent
-  ;; :file-gc pass, like ::create-file-snapshot does: with FOR UPDATE
-  ;; held by the GC pass, the restore waits at the locked read instead
-  ;; of snapshotting pre-GC fragment ids that the pass is about to
-  ;; mark as deleted.
+(t/deftest restore-does-not-overwrite-a-save-that-landed-after-reading-the-head
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
                                     :is-shared false})
         file-id (:id file)
         page-id (first (get-in file [:data :pages]))
-        shape-id (uuid/random)
         snap-id (:id (:result (th/command! {::th/type :create-file-snapshot
                                             ::rpc/profile-id (:id profile)
                                             :file-id file-id
-                                            :label "v1"})))]
-    (t/is (uuid? snap-id))
-    (update-file! :profile-id (:id profile)
-                  :file-id file-id
-                  :revn 0
-                  :changes [{:type :add-obj
-                             :page-id page-id
-                             :id shape-id
-                             :parent-id uuid/zero
-                             :frame-id uuid/zero
-                             :components-v2 true
-                             :obj (cts/setup-shape
-                                   {:id shape-id
-                                    :name "rect"
-                                    :frame-id uuid/zero
-                                    :parent-id uuid/zero
-                                    :type :rect})}])
-    (let [orig-reduce  @#'fsnap/reduce-snapshots
-          orig-create  @#'fsnap/create!
-          scan-started (promise)
-          release-scan (promise)
-          reached-insert (promise)
-          do-restore   (fn []
-                         (th/command! {::th/type :restore-file-snapshot
-                                       ::rpc/profile-id (:id profile)
-                                       :file-id file-id
-                                       :id snap-id}))]
-      (with-redefs [fsnap/reduce-snapshots
-                    (fn [cfg file-id xform f init]
-                      (deliver scan-started true)
-                      @release-scan
-                      (orig-reduce cfg file-id xform f init))
-                    fsnap/create!
-                    (fn [& args]
-                      (deliver reached-insert true)
-                      (apply orig-create args))]
-        (let [gc-done (future (th/run-task! :file-gc {:file-id file-id}))]
-          (t/is (= true (deref scan-started 10000 ::timeout)))
-          (let [restored (future (do-restore))]
-            (t/is (= ::timeout (deref reached-insert 10000 ::timeout)))
-            (deliver release-scan true)
-            (t/is (some? (deref gc-done 30000 ::timeout)))
-            (let [out (deref restored 30000 ::timeout)]
-              (t/is (not= ::timeout out))
-              (t/is (nil? (:error out))))))))
-    (let [backup-ids (->> (th/db-query :file-change {:file-id file-id})
-                          (map (juxt :id :label))
-                          (filter (fn [[_ label]]
-                                    (and (string? label)
-                                         (str/starts-with? label "snapshot-"))))
-                          (map first)
-                          (set))
-          backup-ids (set/intersection
-                      backup-ids
-                      (into #{}
-                            (map :id)
-                            (th/db-query :file-data {:file-id file-id
-                                                     :type "snapshot"})))
-          live       (into #{}
-                           (map :id)
-                           (filter #(nil? (:deleted-at %))
-                                   (th/db-query :file-data {:file-id file-id
-                                                            :type "fragment"})))]
-      (t/is (= 1 (count backup-ids)))
-      (doseq [backup-id backup-ids
-              :let [snap (fsnap/get-snapshot th/*system* file-id backup-id)]]
-        (t/is (every? live (fdata/get-used-pointer-ids (:data snap))))
-        (let [out (th/command! {::th/type :get-file-snapshot
-                                ::rpc/profile-id (:id profile)
-                                :file-id file-id
-                                :id backup-id
-                                :features cfeat/supported-features})]
-          (t/is (nil? (:error out)))
-          (t/is (empty? (fdata/get-used-pointer-ids
-                         (get-in out [:result :data])))))))))
+                                            :label "v1"})))
+        request {::th/type :restore-file-snapshot
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id
+                 :id snap-id}
+        get-file bfc/get-minimal-file
+        changed  (atom false)
+        messages (atom [])
+        out      (with-redefs [bfc/get-minimal-file
+                               (fn [cfg id & {:as opts}]
+                                 (let [head (get-file cfg id opts)]
+                                   (when (and (= file-id id)
+                                              (not (::db/for-update opts))
+                                              (compare-and-set! changed false true))
+                                     (update-file! :profile-id (:id profile)
+                                                   :file-id file-id
+                                                   :revn (:revn head)
+                                                   :changes [{:type :mod-page :id page-id :name "Concurrent edit"}]))
+                                   head))
+                               mbus/pub! (fn [_ & {:keys [message]}]
+                                           (swap! messages conj message))]
+                   (th/command! request))]
+    (t/is (= :file-modified (th/ex-code (:error out))))
+    (t/is (not-any? #(= :file-restored (:type %)) @messages))
+    (t/is (= "Concurrent edit" (get-in (bfc/get-file th/*system* file-id :realize? true)
+                                       [:data :pages-index page-id :name])))
+    (t/is (th/success? (th/command! request)))
+    (t/is (= [snap-id] (mapv :id (th/db-query :file-data {:file-id file-id :type "snapshot"}))))
+    (t/is (= 2 (:revn (get-file th/*system* file-id))))))
 
 (t/deftest snapshot-preview-applies-pending-migrations
   ;; A snapshot taken while a migration was pending stores the old
@@ -715,6 +822,47 @@
       (t/is (= {:stroke-width "token"}
                (get-in stored [:data :pages-index page-id
                                :objects shape-id :applied-tokens]))))))
+
+(t/deftest saving-a-version-does-not-reuse-the-state-from-before-a-read-time-migration
+  (let [profile   (th/create-profile* 1)
+        file      (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+        file-id   (:id file)
+        page-id   (first (get-in file [:data :pages]))
+        shape-id  (uuid/next)
+        migration "0031-migrate-stroke-width-token-attr"
+        token-key [:data :pages-index page-id :objects shape-id :applied-tokens]]
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :changes [{:type :add-obj :page-id page-id :id shape-id
+                             :parent-id uuid/zero :frame-id uuid/zero :components-v2 true
+                             :obj (assoc (cts/setup-shape {:id shape-id :name "Rect" :type :rect
+                                                           :parent-id uuid/zero :frame-id uuid/zero})
+                                         :applied-tokens {:stroke-width "token"})}])
+    (th/db-delete! :file-migration {:file-id file-id :name migration})
+    (let [snapshot (db/tx-run! th/*system*
+                               (fn [cfg]
+                                 (let [old (bfc/get-file cfg file-id :migrate? false :lock-for-update? true)]
+                                   (fsnap/create! cfg old {:created-by "system"
+                                                           :label "internal/snapshot/1"}))))
+          _        (bfc/get-file th/*system* file-id)
+          result   (th/command! {::th/type :create-file-snapshot
+                                 ::rpc/profile-id (:id profile)
+                                 :file-id file-id
+                                 :label "After migration"
+                                 :reuse-existing true})
+          live     (bfc/get-file th/*system* file-id :realize? true :migrate? false)
+          original (->> (fsnap/get-snapshot th/*system* file-id (:id snapshot))
+                        (#(assoc % :id file-id))
+                        (fdata/realize th/*system*))]
+      ;; Until revision accounting covers read-time migrations, the same
+      ;; revision number can denote two states.
+      (t/is (= (:revn snapshot) (:revn live) 1))
+      (t/is (= {:stroke-width "token"} (get-in original token-key)))
+      (t/is (contains? (get-in live token-key) :stroke-width-top))
+      (t/is (= :snapshot-version-conflict (th/ex-code (:error result))))
+      (t/is (= {:label "internal/snapshot/1" :created-by "system"}
+               (select-keys original [:label :created-by]))))))
 
 (t/deftest snapshot-preview-keeps-objects-map-for-any-client
   ;; `fdata/objects-map` is not negotiated: the preview materializes the

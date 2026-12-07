@@ -118,11 +118,11 @@
   (let [conn (db/get-connection system)]
     (->> (get-and-lock-team-files conn team-id)
          (reduce (fn [result file-id]
-                   (let [file (bfc/get-file system file-id :realize? true :lock-for-update? true)]
-                     (fsnap/create! system file
-                                    {:label label
-                                     :created-by "admin"})
-                     (inc result)))
+                   (let [file     (bfc/get-file system file-id :realize? true :lock-for-update? true)
+                         snapshot (fsnap/create! system file {:label label :created-by "admin"})]
+                     (if (= :created (:snapshot-result snapshot))
+                       (inc result)
+                       result)))
                  0))))
 
 (defn restore-team-snapshot!
@@ -138,7 +138,7 @@
       (throw (RuntimeException. "no uniform snapshot available")))
 
     (reduce (fn [result {:keys [file-id id]}]
-              (fsnap/restore! system file-id id)
+              (fsnap/restore! system file-id id :operator true)
               (inc result))
             0
             snap)))
@@ -183,7 +183,7 @@
                        {:label snapshot-label
                         :profile-id profile-id
                         :deleted-at (ct/in-future {:days 30})
-                        :created-by "system"}))
+                        :created-by "admin"}))
 
       (let [file' (update file' :revn inc)]
         (bfc/update-file! system file' ::bfc/reset-migrations? (::bfc/reset-migrations? opts))

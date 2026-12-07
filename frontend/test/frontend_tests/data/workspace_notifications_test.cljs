@@ -92,7 +92,8 @@
            (t/is (= :info (:level notice)))
            (t/is (nil? (:timeout notice)) "the toast stays until the user closes it")
            (t/is (= dps/file-repaired-tag (:tag notice)))
-           (t/is (= (i18n/tr "workspace.notifications.file-repaired") (:content notice)))))))))
+           (t/is (= (i18n/tr "workspace.notifications.file-repair-complete") (:content notice)))
+           (t/is (empty? (:links notice)) "No automatic backup is offered")))))))
 
 ;; Scenario: a save of the open file came back rejected and its notice is
 ;; still on screen when the backend repairs the file. The store holds one
@@ -103,7 +104,7 @@
                                     {:notification {:content "rejected"
                                                     :tag dps/rejected-tag
                                                     :links [link]}}))]
-    (t/is (= (i18n/tr "workspace.notifications.file-repaired-changes-undone")
+    (t/is (= (i18n/tr "workspace.notifications.file-repair-complete-changes-undone")
              (:content notice)))
     (t/is (= :warning (:level notice)))
     (t/is (= dps/repaired-rejected-tag (:tag notice)))

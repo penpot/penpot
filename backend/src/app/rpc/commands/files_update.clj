@@ -686,29 +686,16 @@
           response-repair
           (when (:after-edit repair)
             (let [{:keys [id revn redo-changes]} (peek revisions)]
-              {:id id :revn revn :changes redo-changes}))
+              {:id id :revn revn :changes redo-changes}))]
 
-          snapshot-deleted-at
-          (ct/plus timestamp (ldel/get-deletion-delay team))]
-
-      (if repair
-        (let [snapshot-file (or snapshot
-                                (if (:after-edit repair)
-                                  (:original repair)
-                                  (fdata/realize cfg (:original repair))))]
-          (fsnap/create! cfg snapshot-file
-                         {:label (str "internal/repair/" revn)
-                          :created-by "system"
-                          :deleted-at snapshot-deleted-at
-                          :profile-id profile-id
-                          :session-id repair-session-id}))
-        (when snapshot
-          (fsnap/create! cfg snapshot
-                         {:label (str "internal/snapshot/" revn)
-                          :created-by "system"
-                          :deleted-at snapshot-deleted-at
-                          :profile-id profile-id
-                          :session-id session-id})))
+      (when snapshot
+        (fsnap/create! cfg snapshot
+                       {:label (str "internal/snapshot/" revn)
+                        :created-by "system"
+                        :deleted-at (ct/plus timestamp (ldel/get-deletion-delay team))
+                        :profile-id profile-id
+                        :session-id session-id
+                        :skip-existing true}))
 
       (when saved?
         (when repair
@@ -1377,8 +1364,7 @@
         (-> (:file chosen)
             (assoc :revn (+ (:revn original) 2))
             (assoc ::redo-changes changes)
-            (assoc ::repair (assoc (dissoc chosen :file)
-                                   :original (dissoc original ::snapshot))))))))
+            (assoc ::repair (dissoc chosen :file)))))))
 
 (defn- repair-or-reject
   "Handles the failure `cause` of applying all `changes` at once. Repairs

@@ -18,6 +18,7 @@
    [app.db :as db]
    [app.features.fdata :as fdata]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files-update :as files-update]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.test :as t])
@@ -363,13 +364,18 @@
   (let [{:keys [file-id] :as ctx} (create-file)
         _      (add-shape ctx)
         _      (save-rename ctx 1 "Remote")
-        own-id (save-rename ctx 2 "Own")]
+        own-id (save-rename ctx 2 "Own")
+        exec   db/exec!]
     (th/db-insert! :file-change {:file-id file-id :revn 3 :kind 1 :label "Snapshot"})
     (t/is (= {:revn 3 :id own-id}
              (get-in (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)
                      [:result :confirmed-row])))
-    (th/db-insert! :file-change {:file-id file-id :revn 3})
-    (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
+    (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
+                             (let [rows (apply exec conn query opts)]
+                               (if (= sql @#'files-update/sql:catch-up-candidates)
+                                 (conj rows (assoc (peek rows) :id (uuid/next) :kind nil :payload-ready nil))
+                                 rows)))
+                  db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
       (t/is (= {:head 3 :vern 0 :reload true}
                (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id))))
       (t/is (= {:head 3 :vern 0 :reload true} (:result (catch-up ctx 1)))))

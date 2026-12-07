@@ -16,6 +16,7 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.time :as ct]
    [app.common.transit :as transit]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
@@ -127,14 +128,6 @@
   (->> (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false})
        (filter :label)
        (vec)))
-
-(defn- pointer-map-in?
-  [x]
-  (cond
-    (pmap/pointer-map? x) true
-    (map? x) (boolean (some pointer-map-in? (vals x)))
-    (sequential? x) (boolean (some pointer-map-in? x))
-    :else false))
 
 (defn- setup-file
   [& {:keys [is-shared] :or {is-shared false}}]
@@ -398,7 +391,7 @@
           (t/is (= uuid/zero (get-in stored [:data :pages-index page-id :objects child-id :parent-id])))
           (t/is (nil? (cfv/validate-file stored {}))))))))
 
-(t/deftest opt-in-replay-and-snapshot-do-not-load-unaffected-pages
+(t/deftest opt-in-repair-does-not-load-unaffected-pages
   (with-redefs [cf/flags (-> cf/flags (conj :file-validation) (disj :auto-file-snapshot))]
     (let [{:keys [profile file-id page-id shape-b revn] :as ctx} (setup-file)
           unaffected (uuid/next)
@@ -453,11 +446,22 @@
         (t/is (= "application/transit+json" (-> response .headers (.firstValue "content-type") (.orElse nil))))
         [(.statusCode response) (transit/decode-str (.body response))]))))
 
-(defn- get-repair-snapshot-data
-  [file-id revn]
-  (let [row  (first (filter #(= (str "internal/repair/" revn) (:label %)) (label-rows file-id)))
-        snap (fsnap/get-snapshot th/*system* file-id (:id row))]
-    (:data (fdata/realize th/*system* (assoc snap :id file-id)))))
+(t/deftest a-client-without-snapshot-reuse-support-gets-a-recoverable-conflict
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id]} (setup-file)
+            token (make-session-token profile)
+            args  {:file-id file-id :label "Named version"}
+            [created saved] (http-file-request origin token file-id :create-file-snapshot args)
+            [conflict error] (http-file-request origin token file-id :create-file-snapshot args)
+            [reused existing] (http-file-request origin token file-id :create-file-snapshot
+                                                 (assoc args :reuse-existing true))]
+        (t/is (= 200 created reused))
+        (t/is (= 409 conflict))
+        (t/is (= {:type :restriction :code :snapshot-reload-required}
+                 (select-keys error [:type :code])))
+        (t/is (= :existing (:snapshot-result existing)))
+        (t/is (= (:id saved) (:id existing)))))))
 
 (t/deftest transit-opt-in-fallback-replays-relinked-media-without-touching-components
   (thi/reset-idmap!)
@@ -498,7 +502,6 @@
                                                               {:file-id file-id :id id :type "revision"}
                                                               {::db/remove-deleted false}))))
                              rows)
-             snapshot  (get-repair-snapshot-data file-id n)
              refs      (th/db-query :file-media-object {:file-id file-id})
              linked-id (:id (first refs))]
          (t/is (= 200 status get-status))
@@ -511,9 +514,8 @@
          (t/is (= (mapv #(blob/decode (:changes %)) rows)
                   (mapv :redo-changes payloads)))
          (t/is (= [[] []] (mapv :undo-changes payloads)))
-         (t/is (= (:data broken) snapshot))
          (t/is (= (:data (fdata/realize-objects th/*system* recovered))
-                  (reduce cpc/process-changes snapshot (map :redo-changes payloads))))
+                  (reduce cpc/process-changes (:data (fdata/realize-objects th/*system* broken)) (map :redo-changes payloads))))
          (t/is (= 1 (count refs)))
          (t/is (not= (:id image) linked-id))
          (t/is (= (:id image) (fill-id broken copy) (fill-id broken main)))
@@ -670,8 +672,7 @@
                               (blob/decode (:data (th/db-get :file-data
                                                              {:file-id file-id :id id :type "revision"}
                                                              {::db/remove-deleted false}))))
-                            rows)
-             snap     (get-repair-snapshot-data file-id n)]
+                            rows)]
          (t/is (= 200 status get-status))
          (t/is (= (inc n) (:revn (first rows))))
          (t/is (= (+ n 2) (:saved-revn result) (:revn recovered)))
@@ -682,12 +683,12 @@
          (t/is (= [{:redo-changes redo :undo-changes []}
                    {:redo-changes (get-in result [:repair :changes]) :undo-changes []}]
                   payloads))
-         (t/is (= (:data broken) snap))
+         (t/is (= (count missing) (count (get-in result [:repair :changes]))))
          (t/is (= [] (get-in recovered [:data :pages-index page-id :objects damaged :shapes])))
          (t/is (= frame-id (get-in recovered [:data :pages-index page-id :objects shape-b :parent-id])))
          (t/is (= (:data (fdata/realize-objects th/*system* recovered))
-                  (reduce cpc/process-changes snap (map :redo-changes payloads))
-                  (cpc/process-changes snap (into redo (get-in result [:repair :changes]))))))))))
+                  (reduce cpc/process-changes (:data (fdata/realize-objects th/*system* broken)) (map :redo-changes payloads))
+                  (cpc/process-changes (:data (fdata/realize-objects th/*system* broken)) (into redo (get-in result [:repair :changes]))))))))))
 
 (t/deftest transit-opt-in-reports-only-the-accepted-prefix
   (with-full-repair-flags
@@ -785,13 +786,8 @@
                                   (change-rows file-id))]
         (t/is (th/success? out))
         (t/is (= 2 (count rows)))
-        (let [label    (str "internal/repair/" (:revn broken))
-              snapshot (first (filter #(= label (:label %)) (label-rows file-id)))
-              payload  (th/db-get :file-data {:file-id file-id :id (:id snapshot)}
-                                  {::db/remove-deleted false})]
-          (t/is (some? (:deleted-at snapshot)))
-          (t/is (= (:deleted-at snapshot) (:deleted-at payload)))
-          (t/is (false? (:retained snapshot))))
+        (t/is (not-any? #(= (str "internal/repair/" (:revn broken)) (:label %))
+                        (label-rows file-id)))
         (doseq [row rows]
           (let [payload (th/db-get :file-data
                                    {:file-id file-id
@@ -821,16 +817,14 @@
             shape            (get-in stored [:data :pages-index page-id :objects shape-a])
             frame            (get-in stored [:data :pages-index page-id :objects (:frame-id shape)])
             labels           (label-rows file-id)
-            repair           (filter #(= (str "internal/repair/" n) (:label %)) labels)
-            snap             (filter #(= (str "internal/snapshot/" n) (:label %)) labels)]
+            repair           (filter #(= (str "internal/repair/" n) (:label %)) labels)]
         (t/is (th/success? out))
         (t/is (nil? (cfv/validate-file stored {})))
         (t/is (some? frame))
         (t/is (= "renamed"
                  (get-in stored [:data :pages-index page-id :objects shape-b :name])))
         (t/is (= (+ n 2) (:revn stored)))
-        (t/is (= 1 (count repair)))
-        (t/is (zero? (count snap)))
+        (t/is (empty? repair))
         (t/is (= 1.0 (- (repair-count :repaired) before-repaired)))
         (t/is (= 0.0 (- (repair-count :unrepaired) before-unrepaired)))))))
 
@@ -967,7 +961,7 @@
         (t/is (= 1 @calls))
         (t/is (= 1.0 (- (repair-count :unrepaired) before)))))))
 
-(t/deftest repair-writes-change-rows-and-reuses-snapshot
+(t/deftest repair-keeps-the-order-and-retention-of-change-rows
   (with-repair-flags
     (fn []
       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
@@ -985,7 +979,6 @@
             new     (subvec rows before)
             labels  (label-rows file-id)
             repair  (filter #(= (str "internal/repair/" n) (:label %)) labels)
-            snap    (filter #(= (str "internal/snapshot/" n) (:label %)) labels)
             msgs    (filter #(= :file-change (:type (:message %))) @calls)
             stored  (stored-file file-id)]
         (t/is (th/success? out))
@@ -1008,8 +1001,7 @@
         (t/is (= (:created-at (second new)) (:updated-at (second new))))
         (t/is (not (pos? (compare (:created-at (first new))
                                   (:created-at (second new))))))
-        (t/is (= 1 (count repair)))
-        (t/is (zero? (count snap)))
+        (t/is (empty? repair))
         (t/is (>= (count msgs) 2))
         (t/is (true? (get-in (first msgs) [:message :repaired])))
         (t/is (= files-update/repair-session-id
@@ -1038,7 +1030,7 @@
           (t/is (not= files-update/repair-session-id
                       (get-in msg [:message :session-id]))))))))
 
-(t/deftest repair-snapshot-without-auto-snapshot
+(t/deftest repair-does-not-write-a-snapshot-when-periodic-snapshots-are-disabled
   (with-redefs [cf/flags (-> cf/flags
                              (conj :file-validation)
                              (disj :auto-file-snapshot))]
@@ -1048,18 +1040,24 @@
           out    (update-file (:id profile) file-id n
                               [(set-attr page-id shape-b :name "renamed")])
           labels (label-rows file-id)
-          repair (filter #(= (str "internal/repair/" n) (:label %)) labels)
-          snaps  (filter #(re-find #"^internal/snapshot/" (str (:label %))) labels)
-          row    (first repair)
-          snap   (fsnap/get-snapshot th/*system* file-id (:id row))
-          sfile  {:id file-id
-                  :features (:features (stored-file file-id))
-                  :data (:data snap)}]
+          snaps  (filter #(= n (:revn %)) labels)]
       (t/is (th/success? out))
-      (t/is (= 1 (count repair)))
-      (t/is (zero? (count snaps)))
-      (t/is (false? (pointer-map-in? (:data snap))))
-      (t/is (some? (cfv/validate-file sfile {}))))))
+      (t/is (empty? snaps)))))
+
+(t/deftest repair-keeps-the-periodic-snapshot-of-the-original-state
+  (with-redefs [cf/flags (conj cf/flags :file-validation :auto-file-snapshot)]
+    (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+          broken (break-frame ctx)
+          n      (:revn broken)
+          _      (th/db-update! :file {:modified-at (ct/in-past {:days 1})} {:id file-id})
+          out    (update-file (:id profile) file-id n
+                              [(set-attr page-id shape-b :name "renamed")])
+          rows   (filter #(= n (:revn %)) (label-rows file-id))
+          snap   (fsnap/get-snapshot th/*system* file-id (:id (first rows)))]
+      (t/is (th/success? out))
+      (t/is (= [(str "internal/snapshot/" n)] (mapv :label rows)))
+      (t/is (= (:data broken)
+               (:data (fdata/realize th/*system* (assoc snap :id file-id))))))))
 
 (t/deftest srepl-repair-grows-revn-by-iterations
   (thi/reset-idmap!)

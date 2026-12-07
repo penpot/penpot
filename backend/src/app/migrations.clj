@@ -547,7 +547,10 @@
     :fn (mg/resource "app/migrations/sql/0159-consumer-generalization.sql")}
 
    {:name "0160-add-file-change-retention"
-    :fn (mg/resource "app/migrations/sql/0160-add-file-change-retention.sql")}])
+    :fn (mg/resource "app/migrations/sql/0160-add-file-change-retention.sql")}
+
+   {:name "0161-ensure-file-change-kind-and-revision-uniqueness"
+    :fn (mg/resource "app/migrations/sql/0161-ensure-file-change-kind-and-revision-uniqueness.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]
