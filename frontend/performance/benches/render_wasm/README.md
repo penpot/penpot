@@ -1398,9 +1398,27 @@ pnpm run build:renderer-benchmarks:dashboard
 ```
 
 Open `/renderer-benchmarks/` on the devenv frontend's origin. The page lists
-saved runs in `target/performance/render-wasm/runs/`. Choose one to see its run ID
-and saved cases. Reload the page to see newly saved runs. Use the file picker
-for a `run.transit` file from another location.
+saved runs in `target/performance/render-wasm/runs/`. Reload the page to see
+newly saved runs. Use the file picker for a `run.transit` file from another
+location.
+
+Choose a run to open its first planned case. Quantity rows sit under their
+command heading within Preparation, Main, or Reset. Each row pools raw
+readings for one quantity, and setup timings supply one reading per actual
+preparation. Dots spread vertically within each row to reduce overlap. Hover
+over a dot to see its preparation or attempt, recorded call, and position
+within that call.
+
+Use Timings to show all timings, the elapsed time of each measured command
+call, or the internal timings that those commands record. All timings includes
+setup timings.
+
+Color by call uses the same color for the same recorded call position in each
+attempt. The logarithmic option keeps zero visible. Triangles mark warmups and
+crosses mark failed work. Turn off Show warmups to filter warmup readings
+from the plots and row counts. Row labels count invalid readings and
+executions without readings for that row. Saved evidence includes all
+attempts, traces, and failures.
 
 ## How to run
 

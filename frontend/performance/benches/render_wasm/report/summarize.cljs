@@ -111,30 +111,48 @@
   (let [description (get-in run [:quantities metric])]
     (if (sm/validate quantities/schema:description description) [description] [])))
 
-(defn- invalid-reason
+(defn invalid-reason
+  "Returns why a recorded value cannot contribute to a distribution."
   [value]
   (cond
     (not (js/Number.isFinite value)) :non-finite
     (neg? value) :negative
     :else nil))
 
+(defn failed-execution?
+  "Returns whether the phase or its preparation or attempt failed."
+  [{:keys [outcome attempt-outcome preparation-outcome]}]
+  (or (= :failed outcome)
+      (= :failed attempt-outcome)
+      (= :failed preparation-outcome)))
+
+(defn get-metric-calls
+  "Returns the saved vectors for a metric within one phase execution.
+  Call numbers start at one and count every recorded call in the selected scope."
+  [events scope metric]
+  (let [events (filter (fn [[_ event]]
+                         (or (= :global scope) (= scope (:command event))))
+                       (map-indexed vector events))]
+    (into []
+          (keep-indexed (fn [index [event-index event]]
+                          (when-some [values (get-in event [:metrics metric])]
+                            {:event-index event-index :call (inc index) :values values})))
+          events)))
+
 (defn- execution-value
   [block scope metric]
-  (let [events (->> (:events block)
-                    (map-indexed vector)
-                    (filter (fn [[_ event]]
-                              (and (or (= :global scope) (= scope (:command event)))
-                                   (contains? (:metrics event) metric)))))
-        values (vec (mapcat #(get-in (second %) [:metrics metric]) events))
-        invalid (vec (for [[event-index event] events
-                           [value-index value] (map-indexed vector (get-in event [:metrics metric]))
+  (let [calls   (get-metric-calls (:events block) scope metric)
+        values  (vec (mapcat :values calls))
+        invalid (vec (for [{:keys [event-index values]} calls
+                           [value-index value] (map-indexed vector values)
                            :let [reason (invalid-reason value)]
                            :when reason]
                        (merge (select-keys block [:attempt-id :preparation-id])
                               {:event-index event-index :value-index value-index
                                :value value :reason reason})))
-        total (when (and (seq values) (empty? invalid)) (reduce + 0 values))]
-    {:invocations (count events) :raw-values (count values)
+        total   (when (and (seq values) (empty? invalid)) (reduce + 0 values))]
+    {:invocations (count calls)
+     :raw-values (count values)
      :diagnostics (cond-> invalid
                     (and (some? total) (not (js/Number.isFinite total)))
                     (conj {:reason :non-finite-sum}))
@@ -142,11 +160,10 @@
 
 (defn- get-sample-exclusion
   "Returns the reason an execution cannot contribute to statistics."
-  [{:keys [warmup? outcome attempt-outcome preparation-outcome]}]
+  [block]
   (cond
-    warmup? :warmup
-    (or (= :failed outcome) (= :failed attempt-outcome)
-        (= :failed preparation-outcome)) :failed))
+    (:warmup? block) :warmup
+    (failed-execution? block) :failed))
 
 (defn get-phase-elapsed-values
   "Returns pairs of phase and eligible elapsed readings in report order.
@@ -177,10 +194,10 @@
     Valid execution sums, accounting counts and invalidity diagnostics."
   [run case-id [phase scope metric :as id]]
   (let [description (get-in run [:quantities metric])
-        diagnostic (when (empty? (definitions run case-id id))
-                     {:reason (if (contains? (:quantities run) metric)
-                                :malformed-quantity :unknown-quantity)
-                      :metric metric :description description})]
+        diagnostic  (when (empty? (definitions run case-id id))
+                      {:reason (if (contains? (:quantities run) metric)
+                                 :malformed-quantity :unknown-quantity)
+                       :metric metric :description description})]
     (reduce
      (fn [out block]
        (let [{:keys [value invocations raw-values diagnostics]} (execution-value block scope metric)
