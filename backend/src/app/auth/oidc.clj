@@ -1141,22 +1141,35 @@
   [request]
   (dissoc (errors/request->context request) :request/params))
 
+(defn- failure-log-fields
+  "Build the log fields of an unexpected callback failure. Provider failures
+  keep response bodies and request params in their ex-data, and exception
+  messages can quote them, so only the allow-listed keys are copied."
+  [cause]
+  (let [data (ex-data cause)
+        data (assoc data :response-status (or (:response-status data)
+                                              (:http-status data)))]
+    (d/without-nils (select-keys data [:code :response-status]))))
+
 (defn- state-rejection
   "Classify a state verification failure as an expected callback rejection.
   Returns nil for unexpected failures, which keep their error-level log."
   [failure]
   (let [{:keys [type code reason cause]} (ex-data failure)]
     (cond
-      (= :missing-state reason)
-      {:level :wrn :error "oidc-retry" :reason "missing-state"}
+      (and (= :validation type)
+           (= :invalid-token code)
+           (= :missing-state reason))
+      {:code :invalid-token :error "oidc-retry" :reason "missing-state"}
 
       (and (= :validation type)
            (= :invalid-token code)
            (or (= :token-expired reason) (= :invalid-issuer reason)))
-      {:level :wrn :error "oidc-retry" :reason (d/name reason)}
+      {:code :invalid-token :error "oidc-retry" :reason (d/name reason)}
 
-      (and (= :validation type) (= :signature cause))
-      {:level :wrn :error "oidc-retry" :reason "invalid-state"})))
+      (and (= :validation type)
+           (or (= :signature cause) (= :token cause)))
+      {:code :invalid-token :error "oidc-retry" :reason "invalid-state"})))
 
 (defn- token-rejection
   "Classify a provider rejection of the authorization code as expected,
@@ -1225,9 +1238,11 @@
           (binding [l/*context* (callback-log-context request)]
             (if rejection
               (log-rejection "organization sso callback rejected" rejection)
-              (l/err :hint "unexpected error on organization sso callback"
-                     :organization-id (:organization-id state)
-                     :cause cause))))
+              (let [{:keys [code response-status]} (failure-log-fields cause)]
+                (l/err :hint "unexpected error on organization sso callback"
+                       :organization-id (:organization-id state)
+                       :code code
+                       :response-status response-status)))))
         (submit-organization-sso-auth-failed-event
          cfg request (some-> (session/get-session request) :profile-id)
          (:organization-id state) cause)
@@ -1367,11 +1382,17 @@
               (do
                 (log-rejection "oidc callback rejected" rejection)
                 (redirect-with-error (:error rejection)))
-              (do
-                (if (= :unable-to-retrieve-user-info (:code (ex-data cause)))
-                  (l/wrn :hint "error on process oidc callback" :cause cause)
-                  (l/err :hint "error on process oidc callback" :cause cause))
-                (redirect-with-error "unable-to-auth" (ex-message cause))))))))))
+              (let [{:keys [code response-status]} (failure-log-fields cause)]
+                (if (= :unable-to-retrieve-user-info code)
+                  (l/wrn :hint "error on process oidc callback"
+                         :code code
+                         :response-status response-status
+                         :provider (:provider state))
+                  (l/err :hint "error on process oidc callback"
+                         :code code
+                         :response-status response-status
+                         :provider (:provider state)))
+                (redirect-with-error "unable-to-auth")))))))))
 
 (defn- callback-handler
   "Callback entrypoint. The IdP redirect is a browser navigation that
