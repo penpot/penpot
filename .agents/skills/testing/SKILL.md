@@ -45,7 +45,7 @@ Before writing any test, read:
 - Prefer Real > Fake > Stub > Mock
 - Arrange-Act-Assert structure
 - One assertion per concept
-- Never pipe test output to filters — redirect to file first
+- Never pipe test output to filters — let the harness save it, then read that file
 - Register new test files in the module's runner/entrypoint
 
 ## Verification

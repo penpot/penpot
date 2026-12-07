@@ -14,8 +14,9 @@
   via `mem:workflow/updating-changelog` (the `update-changelog` skill flow) or
   on explicit user request.
 - **Never pipe test output directly to filters** (`| head`, `| tail`, `| grep`, etc.).
-  Always redirect to a file first: `command > /tmp/output.txt 2>&1`, then read/grep the file.
-  This prevents hiding test failures. See `mem:testing` for details.
+  Let the harness capture the output: it saves large results to a file you can
+  read and grep. Redirect manually only when you need a stable path. This
+  prevents hiding test failures. See `mem:testing` for details.
 - **Never introduce a new function or macro name ending in `!`.** Side
   effects alone do not justify it: only the exceptions documented in
   `mem:clojure/design-rules` (public mutators of `app.db` and helpers over

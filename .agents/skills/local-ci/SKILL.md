@@ -54,9 +54,9 @@ With no task flags it runs three tasks per module, in order: **lint**, **test**,
 Every task writes its full output to `.ci-logs/<module>-<task>.log`. On
 failure the script prints only the last 30 lines. To diagnose a failure,
 **read the log file** — never re-run the command piped through filters
-(repo rule: redirect to a file first, then read it). The exit code is 1
-when any task failed; the summary lists each failed `module:task` and its
-log path.
+(repo rule: never pipe; read the log or the harness-saved output file). The
+exit code is 1 when any task failed; the summary lists each failed
+`module:task` and its log path.
 
 ## Typical workflows
 

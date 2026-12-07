@@ -116,18 +116,9 @@ Prefer unit tests for pure logic. Reach for integration/E2E tests when covering 
 When running ANY test command (CLJS/JS or JVM):
 
 1. **NEVER pipe test output directly to `| head`, `| tail`, `| grep`, or similar filters** — this can hide failures and cause you to miss critical errors.
-2. **ALWAYS redirect to a file first, then read the file:**
-   ```bash
-   # CORRECT:
-   pnpm run test > /tmp/test-output.txt 2>&1
-   grep -A 5 "failures" /tmp/test-output.txt
-   
-   # WRONG:
-   pnpm run test 2>&1 | tail -20
-   pnpm run test 2>&1 | grep "failures"
-   ```
+2. **Do not redirect by default: let the harness capture the output.** It saves large results to a file and gives you the path; read or grep that file. This keeps the live output visible while the command runs. Redirect manually (`pnpm run test > /tmp/test-output.txt 2>&1`) only when you need a stable path for later commands, and then read the file.
 3. **Use `--focus` to narrow test scope** instead of filtering output.
-4. **Read the full output file** to understand test results completely.
+4. **Read the full output** (the harness file when the result was truncated) to understand test results completely.
 
 When running CLJS/JS tests (frontend, common):
 - **Always use `pnpm run test:quiet`** — it silently builds the test bundle then runs the test runner, giving you clean test output.

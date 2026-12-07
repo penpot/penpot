@@ -1,7 +1,7 @@
 # Updating pnpm Across All Workspaces
 
-Canonical procedure. Run it from the repo root with the log redirected to a
-file (never pipe tool output through filters).
+Canonical procedure. Run it from the repo root; never pipe tool output through
+filters (let the harness save the output and read that file).
 
 ## Layout facts
 
