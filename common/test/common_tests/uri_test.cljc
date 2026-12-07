@@ -80,3 +80,21 @@
   (t/is (= "/path?name=value#fragment"
            (str (u/add-query-param (u/uri "/path#fragment") :name "value"))))
   (t/is (nil? (u/add-query-param nil :name "value"))))
+
+#?(:clj
+   (t/deftest raw-query-returns-the-query-of-an-absolute-uri
+     (t/is (= "screen=workspace&team-id=0e5f"
+              (u/raw-query "https://design.penpot.app/?screen=workspace&team-id=0e5f")))
+     (t/is (= "screen=workspace"
+              (u/raw-query "https:/ruta?screen=workspace")))
+     (t/is (= "name=a%26b"
+              (u/raw-query "https://design.penpot.app/?name=a%26b")))))
+
+#?(:clj
+   (t/deftest raw-query-rejects-values-without-a-usable-query
+     (t/is (nil? (u/raw-query "https://design.penpot.app/path")))
+     (t/is (nil? (u/raw-query "https://design.penpot.app/?")))
+     (t/is (nil? (u/raw-query "/path?screen=workspace")))
+     (t/is (nil? (u/raw-query "https://design penpot.app/?screen=workspace")))
+     (t/is (nil? (u/raw-query nil)))
+     (t/is (nil? (u/raw-query :not-a-string)))))
