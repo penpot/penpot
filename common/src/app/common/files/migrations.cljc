@@ -1373,7 +1373,7 @@
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
 
-(defmethod migrate-data "0042-deprecate-image-type"
+(defmethod migrate-data "0005-deprecate-image-type"
   [data _]
   (letfn [(update-object [object]
             (cts/convert-image-shape object))
@@ -1384,6 +1384,10 @@
     (-> data
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
+
+(defmethod migrate-data "0042-deprecate-image-type"
+  [data _]
+  (migrate-data data "0005-deprecate-image-type"))
 
 (defmethod migrate-data "0006-fix-old-texts-fills"
   [data _]
@@ -2571,6 +2575,7 @@
          "0002-clean-shape-interactions"
          "0003-fix-root-shape"
          "0003-convert-path-content-v2"
+         "0005-deprecate-image-type"
          "0006-fix-old-texts-fills"
          "0008-fix-library-colors-v4"
          "0009-clean-library-colors"
