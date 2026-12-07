@@ -16,6 +16,9 @@
 (def ^:private shape-id (uuid/custom 1 1))
 (def ^:private board-id (uuid/custom 1 2))
 (def ^:private child-id (uuid/custom 1 3))
+(def ^:private inner-id (uuid/custom 1 4))
+(def ^:private group-id (uuid/custom 1 5))
+(def ^:private mask-id (uuid/custom 1 6))
 
 (defn- add-grid
   "Adds 100 rects of 10x10, 20 units apart, from 0,0 to 190,190: enough
@@ -49,6 +52,35 @@
       (fb/add-board {:id board-id :x 0 :y 300 :width 100 :height 100})
       (fb/add-shape {:id child-id :type :rect :x 50 :y 350 :width child-width :height 20})
       (fb/close-board)
+      (fb/get-current-page)))
+
+(defn- make-nested-board-page
+  "A page with the grid and a board, at 0,300 and of 100x100, that holds
+  a board of the same size, that holds a child at 50,350 and of 30x20."
+  []
+  (-> (fb/create-state)
+      (fb/add-file {:name "Test"})
+      (fb/add-page {:name "Page"})
+      (add-grid)
+      (fb/add-board {:id board-id :x 0 :y 300 :width 100 :height 100})
+      (fb/add-board {:id inner-id :x 0 :y 300 :width 100 :height 100})
+      (fb/add-shape {:id child-id :type :rect :x 50 :y 350 :width 30 :height 20})
+      (fb/close-board)
+      (fb/close-board)
+      (fb/get-current-page)))
+
+(defn- make-masked-group-page
+  "A page with the grid and a masked group at 0,300: its mask is 30x30 and
+  the other child, under it, 100x100."
+  []
+  (-> (fb/create-state)
+      (fb/add-file {:name "Test"})
+      (fb/add-page {:name "Page"})
+      (add-grid)
+      (fb/add-group {:id group-id :masked-group true})
+      (fb/add-shape {:id mask-id :type :rect :x 0 :y 300 :width 30 :height 30})
+      (fb/add-shape {:id child-id :type :rect :x 0 :y 300 :width 100 :height 100})
+      (fb/close-group)
       (fb/get-current-page)))
 
 (defn- set-geometry
@@ -135,6 +167,18 @@
                           (selection/update-page page new-page #{grid-id})
                           (get-quadtree new-page))))))
 
+(t/deftest update-of-a-board-changes-the-hits-of-its-children
+  ;; Only the board changes: once it shrinks, the child it clips is no
+  ;; longer hit outside it.
+  (let [page     (make-board-page 30)
+        new-page (set-geometry page board-id 0 300 40 40)
+        state    (selection/add-page {} page)]
+    (t/is (contains? (query state page 55 355) child-id))
+    (t/is (not (contains? (-> state
+                              (selection/update-page page new-page #{board-id})
+                              (query new-page 55 355))
+                          child-id)))))
+
 (t/deftest update-of-an-overflowing-child-edits-the-quadtree-in-place
   (let [page     (make-board-page 2000)
         new-page (set-geometry page child-id 60 350 2000 20)
@@ -144,6 +188,32 @@
     (t/is (identical? quadtree (get-quadtree state new-page)))
     (t/is (contains? (query state new-page 65 355) child-id))
     (t/is (not (contains? (query state new-page 55 355) child-id)))))
+
+(t/deftest update-of-a-board-changes-the-hits-of-its-nested-children
+  (let [page     (make-nested-board-page)
+        new-page (set-geometry page board-id 0 300 40 40)
+        state    (selection/add-page {} page)]
+    (t/is (contains? (query state page 55 355) child-id))
+    (t/is (not (contains? (-> state
+                              (selection/update-page page new-page #{board-id})
+                              (query new-page 55 355))
+                          child-id)))))
+
+(t/deftest update-of-the-clip-of-a-board-changes-the-hits-of-its-children
+  (let [page     (make-board-page 2000)
+        new-page (assoc-in page [:objects board-id :show-content] true)
+        state    (selection/add-page {} page)]
+    (t/is (not (contains? (query state page 500 355) child-id)))
+    (t/is (contains? (-> state
+                         (selection/update-page page new-page #{board-id})
+                         (query new-page 500 355))
+                     child-id))))
+
+(t/deftest query-skips-what-a-mask-hides
+  (let [page  (make-masked-group-page)
+        state (selection/add-page {} page)]
+    (t/is (contains? (query state page 15 315) child-id))
+    (t/is (not (contains? (query state page 50 350) child-id)))))
 
 (t/deftest query-finds-a-child-out-of-the-rect-of-the-quadtree
   ;; The rect of the quadtree holds the root shapes alone: the child, that
