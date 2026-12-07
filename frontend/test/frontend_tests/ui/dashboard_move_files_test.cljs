@@ -133,7 +133,8 @@
                    :layout :list}]))
 
 (defn- ^:async run-line-grid-drop
-  [{:keys [selected-files selected-project gesture? select-in-store? extra-store-id]
+  [{:keys [selected-files selected-project gesture? select-in-store? extra-store-id
+           drop-twice? dragend?]
     :or {gesture? true}}]
   (let [team-id   (uuid/next)
         origin-id (uuid/next)
@@ -166,7 +167,11 @@
            (try
              (when gesture?
                (dispatch-event window card "dragstart" dt))
+             (when dragend?
+               (dispatch-event window card "dragend" dt))
              (dispatch-event window grid "drop" dt)
+             (when drop-twice?
+               (dispatch-event window grid "drop" dt))
              (await (async/settle))
              {:source-id source-id
               :target-id target-id
@@ -178,14 +183,14 @@
                (rd/flushSync #(.unmount target-root))))))))))
 
 (defn- ^:async run-line-grid-highlight
-  []
+  [{:keys [same-project?]}]
   (let [team-id   (uuid/next)
         origin-id (uuid/next)
         target-id (uuid/next)]
     (await
      (with-dashboard-dom
        {:selected-files {}
-        :selected-project target-id}
+        :selected-project origin-id}
        (^:async fn [_ target window]
          (reset! st/state
                  {:current-team-id (uuid/next)
@@ -193,7 +198,7 @@
                   :projects {origin-id {:id origin-id :count 0}
                              target-id {:id target-id :count 0}}
                   :selected-files #{}
-                  :selected-project origin-id
+                  :selected-project (if same-project? target-id origin-id)
                   :dashboard-local {}})
          (let [root   (mount-component target
                                        (line-grid-element target-id team-id true))
@@ -209,6 +214,30 @@
              (finally
                (rd/flushSync #(.unmount root))))))))))
 
+(defn- ^:async run-line-grid-malformed-token
+  []
+  (let [team-id   (uuid/next)
+        origin-id (uuid/next)
+        target-id (uuid/next)
+        source-id (uuid/next)]
+    (await
+     (with-dashboard-dom
+       {:selected-files {}
+        :selected-project nil}
+       (^:async fn [_ target window]
+         (setup-state source-id origin-id target-id #{source-id} origin-id)
+         (let [root (mount-component target
+                                     (line-grid-element target-id team-id true))
+               grid (.-firstChild target)
+               dt   (data-transfer ["x-penpot-dashboard-drag"])]
+           (.setData dt "x-penpot-dashboard-drag" "{not transit")
+           (try
+             (dispatch-event window grid "drop" dt)
+             (await (async/settle))
+             {:moves (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))}
+             (finally
+               (rd/flushSync #(.unmount root))))))))))
+
 (defn- sidebar-element
   [target-id team-id can-edit]
   (mf/html
@@ -220,7 +249,8 @@
                          :can-delete true}]))
 
 (defn- ^:async run-sidebar-drop
-  [can-edit type gesture?]
+  [can-edit type {:keys [gesture? drop-twice? dragend?]
+                  :or {gesture? true}}]
   (let [team-id   (uuid/next)
         origin-id (uuid/next)
         target-id (uuid/next)
@@ -246,12 +276,17 @@
                root        (mount-component target
                                             (sidebar-element target-id team-id can-edit))
                item        (.querySelector target "li")
+               card        (when gesture?
+                             (.querySelector source "[role=button]"))
                dt          (data-transfer [type])]
            (try
              (when gesture?
-               (dispatch-event window (.querySelector source "[role=button]")
-                               "dragstart" dt))
+               (dispatch-event window card "dragstart" dt))
+             (when dragend?
+               (dispatch-event window card "dragend" dt))
              (dispatch-event window item "drop" dt)
+             (when drop-twice?
+               (dispatch-event window item "drop" dt))
              (await (async/settle))
              {:source-id source-id
               :target-id target-id
@@ -262,7 +297,7 @@
                (rd/flushSync #(.unmount root))))))))))
 
 (defn- ^:async run-sidebar-highlight
-  []
+  [{:keys [same-project?]}]
   (let [team-id   (uuid/next)
         origin-id (uuid/next)
         target-id (uuid/next)]
@@ -277,7 +312,7 @@
                   :projects {origin-id {:id origin-id :count 0}
                              target-id {:id target-id :count 0}}
                   :selected-files #{}
-                  :selected-project origin-id
+                  :selected-project (if same-project? target-id origin-id)
                   :dashboard-local {}})
          (let [root   (mount-component target
                                        (sidebar-element target-id team-id false))
@@ -334,32 +369,75 @@
              (get-in (first moves) [:params :ids])))))
 
 (t/deftest ^:async line-grid-highlight-uses-the-current-origin
-  (let [{:keys [before after]} (await (run-line-grid-highlight))]
+  (let [{:keys [before after]} (await (run-line-grid-highlight {}))]
     (t/is (nil? before))
     (t/is (some? after))))
 
+(t/deftest ^:async line-grid-does-not-highlight-the-origin-project
+  (let [{:keys [before after]}
+        (await (run-line-grid-highlight {:same-project? true}))]
+    (t/is (nil? before))
+    (t/is (nil? after))))
+
+(t/deftest ^:async line-grid-drop-ignores-a-malformed-token
+  (let [{:keys [moves]} (await (run-line-grid-malformed-token))]
+    (t/is (empty? moves))))
+
 (t/deftest ^:async sidebar-drop-uses-the-current-selection
   (let [{:keys [source-id target-id moves]}
-        (await (run-sidebar-drop true "penpot/files" true))]
+        (await (run-sidebar-drop true "penpot/files" {}))]
     (t/is (= 1 (count moves)))
     (t/is (= {:ids #{source-id} :project-id target-id}
              (:params (first moves))))))
 
 (t/deftest ^:async sidebar-drop-without-a-local-gesture-does-nothing
   (let [{:keys [moves]}
-        (await (run-sidebar-drop true "penpot/files" false))]
+        (await (run-sidebar-drop true "penpot/files" {:gesture? false}))]
     (t/is (empty? moves))))
 
 (t/deftest ^:async sidebar-drop-requires-edit-permission
   (let [{:keys [moves]}
-        (await (run-sidebar-drop false "penpot/files" true))]
+        (await (run-sidebar-drop false "penpot/files" {}))]
     (t/is (empty? moves))))
 
 (t/deftest ^:async sidebar-drop-requires-internal-files
   (let [{:keys [moves]}
-        (await (run-sidebar-drop true "Files" true))]
+        (await (run-sidebar-drop true "Files" {}))]
     (t/is (empty? moves))))
 
 (t/deftest ^:async sidebar-highlight-does-not-require-edit-permission
-  (let [{:keys [before after]} (await (run-sidebar-highlight))]
+  (let [{:keys [before after]} (await (run-sidebar-highlight {}))]
     (t/is (not= before after))))
+
+(t/deftest ^:async sidebar-does-not-highlight-the-origin-project
+  (let [{:keys [before after]}
+        (await (run-sidebar-highlight {:same-project? true}))]
+    (t/is (= before after))))
+
+(t/deftest ^:async line-grid-drop-cannot-be-replayed
+  (let [{:keys [moves]}
+        (await (run-line-grid-drop
+                {:selected-files {}
+                 :selected-project nil
+                 :select-in-store? true
+                 :drop-twice? true}))]
+    (t/is (= 1 (count moves)))))
+
+(t/deftest ^:async line-grid-drop-after-dragend-does-nothing
+  (let [{:keys [moves]}
+        (await (run-line-grid-drop
+                {:selected-files {}
+                 :selected-project nil
+                 :select-in-store? true
+                 :dragend? true}))]
+    (t/is (empty? moves))))
+
+(t/deftest ^:async sidebar-drop-cannot-be-replayed
+  (let [{:keys [moves]}
+        (await (run-sidebar-drop true "penpot/files" {:drop-twice? true}))]
+    (t/is (= 1 (count moves)))))
+
+(t/deftest ^:async sidebar-drop-after-dragend-does-nothing
+  (let [{:keys [moves]}
+        (await (run-sidebar-drop true "penpot/files" {:dragend? true}))]
+    (t/is (empty? moves))))

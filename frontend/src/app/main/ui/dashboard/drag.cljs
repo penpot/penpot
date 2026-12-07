@@ -13,7 +13,10 @@
   another window, or a synthetic one, has no matching token and does
   nothing."
   (:require
-   [app.common.uuid :as uuid]))
+   [app.common.uuid :as uuid]
+   [app.util.dom.dnd :as dnd]))
+
+(def ^:private token-type "x-penpot-dashboard-drag")
 
 (defonce ^:private active-token (atom nil))
 
@@ -23,6 +26,17 @@
   (let [token (str (uuid/next))]
     (reset! active-token token)
     token))
+
+(defn write-token
+  "Write the drag token in the event's DataTransfer as opaque text."
+  [event token]
+  (dnd/set-data! event token-type token))
+
+(defn read-token
+  "Read the drag token from the event's DataTransfer as opaque text."
+  [event]
+  (some-> (.-dataTransfer event)
+          (.getData token-type)))
 
 (defn end-drag
   "Clear the token of the local drag, if any."
