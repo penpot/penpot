@@ -34,6 +34,10 @@
   [phase prep events]
   {:phase phase :preparation-id prep :outcome :completed :events events})
 
+(defn- timed-block
+  [phase prep elapsed-ms events]
+  (assoc (block phase prep events) :elapsed-ms elapsed-ms))
+
 (defn- preparation
   [id events]
   {:preparation-id id :case-id :saved/pan :warmup? false
@@ -174,19 +178,23 @@
     (t/is (str/includes? (format/format-run (summary/summarize run)) "invocations=4 raw-values=6 n=2"))))
 
 (t/deftest phase-eligibility-keeps-preparation-after-reset-failure
-  (let [run (-> (new-run 1 3 :reuse)
-                (result/record-preparation (preparation :prep [(event :test/setup [8])]))
-                (add-attempt :prep true :completed [(block :main :prep []) (block :reset :prep [])])
-                (add-attempt :prep false :completed
-                             [(block :main :prep [(event :test/pan [2])])
-                              (block :reset :prep [(event :test/restore [3])])])
-                (add-attempt :prep false :failed
-                             [(block :main :prep [(event :test/pan [100])])
-                              (assoc (block :reset :prep [(event :test/restore [200])]) :outcome :failed)])
-                (result/finish-run "end" {:reason :failed})
-                result/encode result/decode)
-        report (first (:cases (summary/summarize run)))
-        prep (get-in report [:metrics [:preparation :test/setup :command/elapsed]])]
+  (let [run     (-> (new-run 1 3 :reuse)
+                    (result/record-preparation
+                     (assoc-in (preparation :prep [(event :test/setup [8])]) [:phases 0 :elapsed-ms] 40))
+                    (add-attempt :prep true :completed
+                                 [(timed-block :main :prep 900 []) (timed-block :reset :prep 700 [])])
+                    (add-attempt :prep false :completed
+                                 [(timed-block :main :prep 16 [(event :test/pan [2])])
+                                  (timed-block :reset :prep 9 [(event :test/restore [3])])])
+                    (add-attempt :prep false :failed
+                                 [(timed-block :main :prep 200 [(event :test/pan [100])])
+                                  (assoc (block :reset :prep [(event :test/restore [200])]) :outcome :failed)])
+                    (result/finish-run "end" {:reason :failed})
+                    result/encode result/decode)
+        summary (summary/summarize run)
+        report  (first (:cases summary))
+        prep    (get-in report [:metrics [:preparation :test/setup :command/elapsed]])
+        text    (format/format-run summary)]
     (t/is (= [0 1 2] (mapv :attempt-id (:attempts run))))
     (t/is (= {:warmups 0 :repetitions 1} (:remaining report)))
     (t/is (= 8 (get-in prep [:statistics :median :value])))
@@ -196,20 +204,30 @@
     (t/is (= [2] (:values (summary/observations run :saved/pan main-pan))))
     (t/is (= [3] (:values (summary/observations run :saved/pan [:reset :test/restore :command/elapsed]))))
     (t/is (= {:executions 3 :completed 3 :failed 0 :warmup 1} (get-in report [:phases :main])))
-    (t/is (= {:executions 3 :completed 2 :failed 1 :warmup 1} (get-in report [:phases :reset])))))
+    (t/is (= {:executions 3 :completed 2 :failed 1 :warmup 1} (get-in report [:phases :reset])))
+    (t/is (re-find #"\n +Preparation +1 +40 +unavailable" text))
+    (t/is (re-find #"\n +Main +1 +16 +unavailable" text))
+    (t/is (re-find #"\n +Reset +1 +9 +unavailable" text))))
 
 (t/deftest fresh-preparations-follow-their-own-slot-eligibility
-  (let [run (-> (new-run 1 2 :fresh)
-                (result/record-preparation (assoc (preparation :warm [(event :test/setup [900])]) :warmup? true))
-                (add-attempt :warm true :completed [(block :main :warm [])])
-                (result/record-preparation (preparation :first [(event :test/setup [5])]))
-                (add-attempt :first false :completed [(block :main :first [])])
-                (result/record-preparation (preparation :second [(event :test/setup [7])]))
-                (add-attempt :second false :failed [(assoc (block :main :second []) :outcome :failed)]))
-        obs (summary/observations run :saved/pan [:preparation :test/setup :command/elapsed])]
+  (let [run  (-> (new-run 1 2 :fresh)
+                 (result/record-preparation
+                  (-> (preparation :warm [(event :test/setup [900])])
+                      (assoc :warmup? true)
+                      (assoc-in [:phases 0 :elapsed-ms] 900)))
+                 (add-attempt :warm true :completed [(block :main :warm [])])
+                 (result/record-preparation
+                  (assoc-in (preparation :first [(event :test/setup [5])]) [:phases 0 :elapsed-ms] 50))
+                 (add-attempt :first false :completed [(block :main :first [])])
+                 (result/record-preparation
+                  (assoc-in (preparation :second [(event :test/setup [7])]) [:phases 0 :elapsed-ms] 90))
+                 (add-attempt :second false :failed [(assoc (block :main :second []) :outcome :failed)]))
+        obs  (summary/observations run :saved/pan [:preparation :test/setup :command/elapsed])
+        text (format/format-run (summary/summarize run))]
     (t/is (= [5 7] (:values obs)))
     (t/is (= 1 (get-in obs [:counts :warmup])))
-    (t/is (= 2 (get-in obs [:counts :valid])))))
+    (t/is (= 2 (get-in obs [:counts :valid])))
+    (t/is (re-find #"\n +Preparation +2 +70 +unavailable" text))))
 
 (t/deftest fresh-warmup-preparation-is-excluded-before-main-delivery
   (let [run (-> (new-run 1 1 :fresh)
@@ -220,6 +238,20 @@
                        [:cases 0 :metrics [:preparation :test/setup :command/elapsed]])]
     (t/is (= 1 (get-in report [:counts :warmup])))
     (t/is (= :no-valid-observations (get-in report [:statistics :median :reason])))))
+
+(t/deftest phase-elapsed-table-counts-zero-and-skips-unrecorded-durations
+  (let [run  (-> (new-run 0 3 :reuse)
+                 (result/record-preparation (preparation :prep [(event :test/setup [2])]))
+                 (add-attempt :prep false :completed [(timed-block :main :prep 0 [])])
+                 (add-attempt :prep false :completed [(block :main :prep [])])
+                 (add-attempt :prep false :completed [(timed-block :main :prep 0 [])])
+                 (result/record-case-outcome :saved/pan {:outcome :completed})
+                 (result/finish-run "end" {:reason :completed})
+                 result/encode result/decode)
+        text (format/format-run (summary/summarize run {:min-ci 2}))]
+    (t/is (str/includes? text "Phase elapsed (ms)"))
+    (t/is (= ["Main"] (mapv second (re-seq #"\n +(Preparation|Main|Reset) +" text))))
+    (t/is (re-find #"\n +Main +2 +0 +\[0, 0\]" text))))
 
 (t/deftest failed-preparation-excludes-a-completed-callback-from-observations
   (let [run (-> (new-run 0 1 :reuse)

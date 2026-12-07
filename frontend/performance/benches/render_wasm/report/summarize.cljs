@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns benches.render-wasm.report.summarize
-  "Offline analysis of raw command histories, grouped within phase executions."
+  "Offline analysis of phase durations and command histories."
   (:require
    [app.common.schema :as sm]
    [benches.render-wasm.quantities :as quantities]
@@ -16,6 +16,8 @@
 
 (def interpretation
   "Intervals are exploratory and conditional on available executions. Incomplete and timed-out cases can select which observations survive. Caches can correlate attempts; repeat whole runs to investigate findings. Full denotes renderer submission completion. Sums combine only one metric type within one phase execution. Finite clock resolution can produce valid zero durations.")
+
+(def ^:private phase-order [:preparation :main :reset])
 
 (defn case-attempts
   "Returns chronological attempts for an exact saved case identifier."
@@ -45,6 +47,7 @@
                 (let [block (first (:phases prep))]
                   {:preparation-id (:preparation-id prep)
                    :events (:events block)
+                   :elapsed-ms (:elapsed-ms block)
                    :warmup? (and (not= :reuse (:context definition)) (:warmup? prep))
                    :outcome (:outcome block)
                    :preparation-outcome (if (:failure prep) :failed :completed)}))
@@ -53,8 +56,8 @@
             (keep (fn [attempt]
                     (when-let [block (some #(when (= phase (:phase %)) %) (:phases attempt))]
                       (merge (select-keys attempt [:attempt-id :preparation-id :warmup?])
-                             {:outcome (:outcome block) :attempt-outcome (:outcome attempt)
-                              :events (:events block)}))))
+                             (select-keys block [:outcome :events :elapsed-ms])
+                             {:attempt-outcome (:outcome attempt)}))))
             attempts))))
 
 (defn phase-counts
@@ -74,7 +77,7 @@
                          :completed (count (filter #(= :completed (:outcome %)) blocks))
                          :failed (count (filter #(= :failed (:outcome %)) blocks))
                          :warmup (count (filter :warmup? blocks))}])))
-        [:preparation :main :reset]))
+        phase-order))
 
 (defn metric-ids
   "Returns [phase command-or-global metric-type] keys in first appearance order.
@@ -87,7 +90,7 @@
     Distinct report keys, including quantities recorded during failed work."
   [run case-id]
   (vec (distinct
-        (for [phase [:preparation :main :reset]
+        (for [phase phase-order
               block (executions run case-id phase)
               event (:events block)
               metric (keys (:metrics event))
@@ -137,6 +140,28 @@
                     (conj {:reason :non-finite-sum}))
      :value total}))
 
+(defn- get-sample-exclusion
+  "Returns the reason an execution cannot contribute to statistics."
+  [{:keys [warmup? outcome attempt-outcome preparation-outcome]}]
+  (cond
+    warmup? :warmup
+    (or (= :failed outcome) (= :failed attempt-outcome)
+        (= :failed preparation-outcome)) :failed))
+
+(defn get-phase-elapsed-values
+  "Returns pairs of phase and eligible elapsed readings in report order.
+
+  Each execution contributes its saved duration in milliseconds when present."
+  [run case-id]
+  (into []
+        (keep (fn [phase]
+                (let [values (into []
+                                   (comp (remove get-sample-exclusion) (keep :elapsed-ms))
+                                   (executions run case-id phase))]
+                  (when (seq values)
+                    [phase values]))))
+        phase-order))
+
 (defn observations
   "Sums one metric type per eligible phase execution.
   Invocation and raw-value counts cover eligible executions, including invalid
@@ -157,16 +182,15 @@
                                 :malformed-quantity :unknown-quantity)
                       :metric metric :description description})]
     (reduce
-     (fn [out {:keys [warmup? outcome attempt-outcome preparation-outcome] :as block}]
+     (fn [out block]
        (let [{:keys [value invocations raw-values diagnostics]} (execution-value block scope metric)
-             kind (cond
-                    warmup? :warmup
-                    (or (= :failed outcome) (= :failed attempt-outcome)
-                        (= :failed preparation-outcome)) :failed
-                    (zero? invocations) :absent
-                    (or diagnostic (seq diagnostics)) :invalid
-                    :else :valid)
-             eligible? (not (#{:warmup :failed} kind))]
+             exclusion (get-sample-exclusion block)
+             kind      (or exclusion
+                           (cond
+                             (zero? invocations) :absent
+                             (or diagnostic (seq diagnostics)) :invalid
+                             :else :valid))
+             eligible? (nil? exclusion)]
          (cond-> (update-in out [:counts kind] inc)
            eligible? (update-in [:counts :invocations] + invocations)
            eligible? (update-in [:counts :raw-values] + raw-values)
@@ -234,5 +258,10 @@
       :termination (:termination run)
       :source-coverage source-coverage :interpretation interpretation
       :cases (mapv (fn [{:keys [id]}]
-                     (case-report run id (metric-ids run id) analysis))
+                     (let [report  (case-report run id (metric-ids run id) analysis)
+                           elapsed (mapv (fn [[phase values]]
+                                           [phase (analysis/statistics values analysis)])
+                                         (get-phase-elapsed-values run id))]
+                       (cond-> report
+                         (seq elapsed) (assoc :phase-elapsed elapsed))))
                    (get-in run [:plan :cases]))})))
