@@ -1,6 +1,6 @@
 # Project anomalies helper
 
-`scripts/project-anomalies.py` implements the `find-project-anomalies` skill: `check <MILESTONE>` fetches milestone issues/PRs with `--state all` via `scripts/gh.py`, resolves outsiders in bulk (one GraphQL call per 50 items), and writes `<YYYY-MM-DD>-<NN>-ANOMALIES-<MILESTONE>.md` under `PROJECT_TMP` (the key defined in the personal AGENTS.md). The skill passes an explicit `--output`; without it the script defaults to `tmp/` relative to the cwd. Every number is a full GitHub link; the personal AGENTS.md defines the directory's location and tracking rules.
+`scripts/project-anomalies.py` implements the `find-project-anomalies` skill: `check <MILESTONE>` fetches milestone issues/PRs with `--state all` via `scripts/gh.py`, resolves outsiders in bulk (one GraphQL call per 50 items), and writes `<YYYY-MM-DD>-<NN>-ANOMALIES-<MILESTONE>.md` under `PROJECT_TMP` (the key defined in the personal AGENTS.md). The skill passes an explicit `--output`; without it the script falls back to a raw `tmp/` path relative to the cwd, which is not `PROJECT_TMP`, and no checkout exposes a shared `tmp/`, so always pass `--output`. Every number is a full GitHub link; the personal AGENTS.md defines the directory's location and tracking rules.
 
 ## Anomaly types (all scoped to the milestone)
 
