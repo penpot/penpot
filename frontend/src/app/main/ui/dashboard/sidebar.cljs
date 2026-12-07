@@ -25,6 +25,7 @@
    [app.main.ui.components.link :refer [link*]]
    [app.main.ui.dashboard.check-updates :as dcu]
    [app.main.ui.dashboard.comments :refer [comments-icon* comments-section]]
+   [app.main.ui.dashboard.drag :as drag]
    [app.main.ui.dashboard.inline-edition :refer [inline-edition]]
    [app.main.ui.dashboard.organization-team-switch :refer [organization-team-switch*]]
    [app.main.ui.dashboard.project-menu :refer [project-menu-items*]]
@@ -133,9 +134,11 @@
          (fn [e]
            (swap! local* assoc :dragging? false)
            (when (and can-edit (dnd/has-type? e "penpot/files"))
-             (st/emit! (dd/move-selected-files
-                        (with-meta {:project-id project-id}
-                          {:on-success on-drop-success}))))))]
+             (when (drag/active-drag? (dnd/get-data e "penpot/dashboard-drag"))
+               (drag/end-drag)
+               (st/emit! (dd/move-selected-files
+                          (with-meta {:project-id project-id}
+                            {:on-success on-drop-success})))))))]
 
     [:> context-menu* {:aria-label (tr "dashboard.options")
                        :is-disabled (not (or can-edit can-delete))

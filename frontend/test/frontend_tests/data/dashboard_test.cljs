@@ -538,3 +538,59 @@
                 (first @calls)))
        (t/is (= 0 (get-in @store [:projects origin-id :count])))
        (t/is (= 2 (get-in @store [:projects target-id :count])))))))
+
+(defn- ^:async run-open-selected
+  [selected]
+  (let [calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {dcm/go-to-workspace (fn [& args]
+                              (swap! calls conj (apply hash-map args))
+                              (ptk/data-event ::opened))}
+       (await (async/observe (ptk/watch (dd/open-selected-file)
+                                        {:selected-files selected}
+                                        nil)))))
+    @calls))
+
+;; Scenario: one file is selected and the user presses Enter.
+;; Proves: the set selection is read without positional destructuring.
+(t/deftest ^:async open-selected-file-opens-the-only-selected-file
+  (let [file-id (uuid/next)]
+    (t/is (= [{:file-id file-id}]
+             (await (run-open-selected #{file-id}))))
+    (t/is (= [{:file-id file-id}]
+             (await (run-open-selected (list file-id)))))))
+
+;; Scenario: nothing is selected or more than one file is selected.
+;; Proves: Enter is a no-op and does not throw on the set.
+(t/deftest ^:async open-selected-file-ignores-empty-and-multiple-selections
+  (let [file-a (uuid/next)
+        file-b (uuid/next)]
+    (t/is (empty? (await (run-open-selected #{}))))
+    (t/is (empty? (await (run-open-selected #{file-a file-b}))))))
+
+;; Scenario: the selected id is a shared library that is not in :files.
+;; Proves: the known origin updates its counter without changing the RPC.
+(t/deftest ^:async move-selected-files-updates-a-shared-library-origin
+  (let [origin-id (uuid/next)
+        target-id (uuid/next)
+        file-id   (uuid/next)
+        calls     (atom [])
+        store     (ptk/store {:state {:files {}
+                                      :shared-files {file-id {:id file-id
+                                                              :project-id origin-id}}
+                                      :selected-files #{file-id}
+                                      :selected-project origin-id
+                                      :projects {origin-id {:id origin-id :count 1}
+                                                 target-id {:id target-id :count 0}}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of {})))}
+       (ptk/emit! store (dd/move-selected-files {:project-id target-id}))
+       (await (async/wait-for #(= 1 (count @calls)) "the move is requested"))
+       (t/is (= [:move-files {:ids #{file-id} :project-id target-id}]
+                (first @calls)))
+       (t/is (= 0 (get-in @store [:projects origin-id :count])))
+       (t/is (= 1 (get-in @store [:projects target-id :count])))))))

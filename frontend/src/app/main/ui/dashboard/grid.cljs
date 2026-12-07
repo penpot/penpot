@@ -26,6 +26,7 @@
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.components.color-bullet :as bc]
+   [app.main.ui.dashboard.drag :as drag]
    [app.main.ui.dashboard.file-menu :refer [file-menu* file-menu-items*]]
    [app.main.ui.dashboard.import :refer [use-import-file]]
    [app.main.ui.dashboard.inline-edition :refer [inline-edition]]
@@ -350,7 +351,8 @@
          (fn [event]
            (reset! menu-open* false)
            (when can-edit
-             (let [selected-ids  (set (get @st/state :selected-files))
+             (let [token         (drag/begin-drag)
+                   selected-ids  (set (get @st/state :selected-files))
                    selected?     (contains? selected-ids file-id)
                    selected-num  (count selected-ids)
                    offset        (dom/get-offset-position (dom/event->native-event event))
@@ -364,6 +366,7 @@
                  (st/emit! (dd/toggle-file-select file)))
 
                (dnd/set-data! event "penpot/files" "dummy")
+               (dnd/set-data! event "penpot/dashboard-drag" token)
                (dnd/set-allowed-effect! event "move")
 
                ;; set-drag-image requires that the element is rendered
@@ -377,6 +380,11 @@
                ;; counter-el is no longer a child — removeChild would throw.
                (ts/raf #(when (dom/child? counter-el item-el)
                           (dom/remove-child! item-el counter-el)))))))
+
+        on-drag-end
+        (mf/use-fn
+         (fn [_]
+           (drag/end-drag)))
 
         on-menu-click
         (mf/use-fn
@@ -483,6 +491,7 @@
                              :on-key-down on-key-down
                              :on-double-click on-navigate
                              :on-drag-start on-drag-start
+                             :on-drag-end on-drag-end
                              :on-context-menu on-context-menu}
 
                             (if ^boolean editing?
@@ -524,6 +533,7 @@
                                   :on-key-down on-key-down
                                   :on-double-click on-navigate
                                   :on-drag-start on-drag-start
+                                  :on-drag-end on-drag-end
                                   :on-context-menu on-context-menu}
 
                             (if ^boolean library-view?
@@ -757,9 +767,11 @@
                (dnd/has-type? e "penpot/files")
                (do
                  (reset! dragging? false)
-                 (st/emit! (dd/move-selected-files
-                            (with-meta {:project-id project-id}
-                              {:on-success on-drop-success}))))
+                 (when (drag/active-drag? (dnd/get-data e "penpot/dashboard-drag"))
+                   (drag/end-drag)
+                   (st/emit! (dd/move-selected-files
+                              (with-meta {:project-id project-id}
+                                {:on-success on-drop-success})))))
 
                (or (dnd/has-type? e "Files")
                    (dnd/has-type? e "application/x-moz-file"))

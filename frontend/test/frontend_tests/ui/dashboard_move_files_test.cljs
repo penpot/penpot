@@ -6,10 +6,11 @@
 
 (ns frontend-tests.ui.dashboard-move-files-test
   "A dashboard drop reads the current selection from the store, not the one
-  captured by the last React render. The target may not have re-rendered
-  after dragstart selected the file; that stale render used to send an
-  empty id set and open the full-screen error page. The documents come
-  from jsdom since the runner has no DOM."
+  captured by the last React render, and it only accepts a drag started in
+  this dashboard. The target may not have re-rendered after dragstart
+  selected the file; that stale render used to send an empty id set and
+  open the full-screen error page. The documents come from jsdom since the
+  runner has no DOM."
   (:require
    ["jsdom" :refer [JSDOM]]
    ["react-dom" :as rd]
@@ -38,16 +39,20 @@
          :getData (fn [type] (get @data type))
          :setDragImage (fn [& _] nil)}))
 
-(defn- dispatch!
-  [window element event-type data-transfer]
-  (rd/flushSync
-   (fn []
-     (let [event (new (.-Event window) event-type
-                      #js {:bubbles true :cancelable true})]
-       (set! (.-dataTransfer event) data-transfer)
-       (.dispatchEvent element event)))))
+(defn- dispatch-event
+  ([window element event-type data-transfer]
+   (dispatch-event window element event-type data-transfer nil))
+  ([window element event-type data-transfer related-target]
+   (rd/flushSync
+    (fn []
+      (let [event (new (.-Event window) event-type
+                       #js {:bubbles true :cancelable true})]
+        (set! (.-dataTransfer event) data-transfer)
+        (when (some? related-target)
+          (set! (.-relatedTarget event) related-target))
+        (.dispatchEvent element event))))))
 
-(defn- mount!
+(defn- mount-component
   [container element]
   (let [root (rdc/createRoot container)]
     (rd/flushSync #(.render root element))
@@ -90,8 +95,8 @@
         (set! (.-window js/globalThis) prev-win)
         (set! (.-document js/globalThis) prev-doc)))))
 
-(defn- setup-state!
-  [source-id origin-id target-id]
+(defn- setup-state
+  [source-id origin-id target-id selected-files selected-project]
   (reset! st/state
           {:current-team-id (uuid/next)
            :files {source-id {:id source-id
@@ -99,12 +104,37 @@
                               :project-id origin-id}}
            :projects {origin-id {:id origin-id :count 1}
                       target-id {:id target-id :count 0}}
-           :selected-files #{}
-           :selected-project nil
+           :selected-files (or selected-files #{})
+           :selected-project selected-project
            :dashboard-local {}}))
 
+(defn- grid-item-element
+  [file-id origin-id]
+  (mf/html
+   [:> grid-item* {:file {:id file-id
+                          :name "Source file"
+                          :project-id origin-id}
+                   :origin :files
+                   :selected-files {}
+                   :can-edit true
+                   :can-restore false
+                   :layout :list}]))
+
+(defn- line-grid-element
+  [project-id team-id can-edit]
+  (mf/html
+   [:> line-grid* {:project {:id project-id :team-id team-id}
+                   :team {:id team-id}
+                   :files []
+                   :limit 10
+                   :create-fn (fn [_] nil)
+                   :can-edit can-edit
+                   :can-restore false
+                   :layout :list}]))
+
 (defn- ^:async run-line-grid-drop
-  [{:keys [selected-files selected-project]}]
+  [{:keys [selected-files selected-project gesture? select-in-store? extra-store-id]
+    :or {gesture? true}}]
   (let [team-id   (uuid/next)
         origin-id (uuid/next)
         target-id (uuid/next)
@@ -114,41 +144,153 @@
        {:selected-files selected-files
         :selected-project selected-project}
        (^:async fn [source target window]
-         (setup-state! source-id origin-id target-id)
-         (let [source-root
-               (mount! source
-                       (mf/html
-                        [:> grid-item* {:file {:id source-id
-                                               :name "Source file"
-                                               :project-id origin-id}
-                                        :origin :files
-                                        :selected-files {}
-                                        :can-edit true
-                                        :can-restore false
-                                        :layout :list}]))
-               target-root
-               (mount! target
-                       (mf/html
-                        [:> line-grid* {:project {:id target-id :team-id team-id}
-                                        :team {:id team-id}
-                                        :files []
-                                        :limit 10
-                                        :create-fn (fn [_] nil)
-                                        :can-edit true
-                                        :can-restore false
-                                        :layout :list}]))
-               card (.querySelector source "[role=button]")
-               grid (.-firstChild target)]
+         (setup-state source-id origin-id target-id #{} nil)
+         (when (or select-in-store? extra-store-id)
+           (swap! st/state assoc
+                  :selected-files (cond-> #{source-id}
+                                    extra-store-id (conj extra-store-id))
+                  :selected-project origin-id))
+         (when extra-store-id
+           (swap! st/state assoc-in
+                  [:files extra-store-id]
+                  {:id extra-store-id :name "Other file" :project-id origin-id}))
+         (let [source-root (when gesture?
+                             (mount-component source
+                                              (grid-item-element source-id origin-id)))
+               target-root (mount-component target
+                                            (line-grid-element target-id team-id true))
+               card        (when gesture?
+                             (.querySelector source "[role=button]"))
+               grid        (.-firstChild target)
+               dt          (data-transfer ["penpot/files"])]
            (try
-             (dispatch! window card "dragstart" (data-transfer ["penpot/files"]))
-             (dispatch! window grid "drop" (data-transfer ["penpot/files"]))
+             (when gesture?
+               (dispatch-event window card "dragstart" dt))
+             (dispatch-event window grid "drop" dt)
+             (await (async/settle))
+             {:source-id source-id
+              :target-id target-id
+              :extra-store-id extra-store-id
+              :moves (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))}
+             (finally
+               (when source-root
+                 (rd/flushSync #(.unmount source-root)))
+               (rd/flushSync #(.unmount target-root))))))))))
+
+(defn- ^:async run-line-grid-highlight
+  []
+  (let [team-id   (uuid/next)
+        origin-id (uuid/next)
+        target-id (uuid/next)]
+    (await
+     (with-dashboard-dom
+       {:selected-files {}
+        :selected-project target-id}
+       (^:async fn [_ target window]
+         (reset! st/state
+                 {:current-team-id (uuid/next)
+                  :files {}
+                  :projects {origin-id {:id origin-id :count 0}
+                             target-id {:id target-id :count 0}}
+                  :selected-files #{}
+                  :selected-project origin-id
+                  :dashboard-local {}})
+         (let [root   (mount-component target
+                                       (line-grid-element target-id team-id true))
+               grid   (.-firstChild target)
+               before (.querySelector target "li")]
+           (try
+             (dispatch-event window grid "dragenter"
+                             (data-transfer ["penpot/files"])
+                             (.-body (.-document window)))
+             (await (async/settle))
+             {:before before
+              :after  (.querySelector target "li")}
+             (finally
+               (rd/flushSync #(.unmount root))))))))))
+
+(defn- sidebar-element
+  [target-id team-id can-edit]
+  (mf/html
+   [:> sidebar-project* {:item {:id target-id
+                                :name "Target"
+                                :team-id team-id}
+                         :is-selected false
+                         :can-edit can-edit
+                         :can-delete true}]))
+
+(defn- ^:async run-sidebar-drop
+  [can-edit type gesture?]
+  (let [team-id   (uuid/next)
+        origin-id (uuid/next)
+        target-id (uuid/next)
+        source-id (uuid/next)]
+    (await
+     (with-dashboard-dom
+       {:selected-files {}
+        :selected-project nil}
+       (^:async fn [source target window]
+         (reset! st/state
+                 {:current-team-id team-id
+                  :files {source-id {:id source-id
+                                     :name "Source file"
+                                     :project-id origin-id}}
+                  :projects {origin-id {:id origin-id :count 1}
+                             target-id {:id target-id :count 0}}
+                  :selected-files #{source-id}
+                  :selected-project origin-id
+                  :dashboard-local {}})
+         (let [source-root (when gesture?
+                             (mount-component source
+                                              (grid-item-element source-id origin-id)))
+               root        (mount-component target
+                                            (sidebar-element target-id team-id can-edit))
+               item        (.querySelector target "li")
+               dt          (data-transfer [type])]
+           (try
+             (when gesture?
+               (dispatch-event window (.querySelector source "[role=button]")
+                               "dragstart" dt))
+             (dispatch-event window item "drop" dt)
              (await (async/settle))
              {:source-id source-id
               :target-id target-id
               :moves (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))}
              (finally
-               (rd/flushSync #(.unmount source-root))
-               (rd/flushSync #(.unmount target-root))))))))))
+               (when source-root
+                 (rd/flushSync #(.unmount source-root)))
+               (rd/flushSync #(.unmount root))))))))))
+
+(defn- ^:async run-sidebar-highlight
+  []
+  (let [team-id   (uuid/next)
+        origin-id (uuid/next)
+        target-id (uuid/next)]
+    (await
+     (with-dashboard-dom
+       {:selected-files {}
+        :selected-project target-id}
+       (^:async fn [_ target window]
+         (reset! st/state
+                 {:current-team-id team-id
+                  :files {}
+                  :projects {origin-id {:id origin-id :count 0}
+                             target-id {:id target-id :count 0}}
+                  :selected-files #{}
+                  :selected-project origin-id
+                  :dashboard-local {}})
+         (let [root   (mount-component target
+                                       (sidebar-element target-id team-id false))
+               item   (.querySelector target "li")
+               before (.-className item)]
+           (try
+             (dispatch-event window item "dragenter"
+                             (data-transfer ["penpot/files"]))
+             (await (async/settle))
+             {:before before
+              :after  (.-className item)}
+             (finally
+               (rd/flushSync #(.unmount root))))))))))
 
 (t/deftest ^:async line-grid-drop-uses-the-current-selection
   (let [{:keys [source-id target-id moves]}
@@ -171,56 +313,53 @@
              (:params (first moves)))
           "the live dragstart selection replaces the stale render")))
 
-(defn- ^:async run-sidebar-drop
-  [can-edit type]
-  (let [team-id   (uuid/next)
-        origin-id (uuid/next)
-        target-id (uuid/next)
-        source-id (uuid/next)]
-    (await
-     (with-dashboard-dom
-       {:selected-files {}
-        :selected-project nil}
-       (^:async fn [source _ window]
-         (reset! st/state
-                 {:current-team-id team-id
-                  :files {source-id {:id source-id
-                                     :name "Source file"
-                                     :project-id origin-id}}
-                  :projects {origin-id {:id origin-id :count 1}
-                             target-id {:id target-id :count 0}}
-                  :selected-files #{source-id}
-                  :selected-project origin-id
-                  :dashboard-local {}})
-         (let [root (mount! source
-                            (mf/html
-                             [:> sidebar-project* {:item {:id target-id
-                                                          :name "Target"
-                                                          :team-id team-id}
-                                                   :is-selected false
-                                                   :can-edit can-edit
-                                                   :can-delete true}]))
-               item (.querySelector source "li")]
-           (try
-             (dispatch! window item "drop" (data-transfer [type]))
-             (await (async/settle))
-             {:source-id source-id
-              :target-id target-id
-              :moves (vec (filter #(= :move-files (:cmd %)) @mock/rpc-calls))}
-             (finally
-               (rd/flushSync #(.unmount root))))))))))
+(t/deftest ^:async line-grid-drop-without-a-local-gesture-does-nothing
+  (let [{:keys [moves]}
+        (await (run-line-grid-drop
+                {:selected-files {}
+                 :selected-project nil
+                 :gesture? false
+                 :select-in-store? true}))]
+    (t/is (empty? moves))))
+
+(t/deftest ^:async line-grid-dragstart-preserves-a-store-group
+  (let [other-id (uuid/next)
+        {:keys [source-id moves]}
+        (await (run-line-grid-drop
+                {:selected-files {}
+                 :selected-project nil
+                 :extra-store-id other-id}))]
+    (t/is (= 1 (count moves)))
+    (t/is (= #{source-id other-id}
+             (get-in (first moves) [:params :ids])))))
+
+(t/deftest ^:async line-grid-highlight-uses-the-current-origin
+  (let [{:keys [before after]} (await (run-line-grid-highlight))]
+    (t/is (nil? before))
+    (t/is (some? after))))
 
 (t/deftest ^:async sidebar-drop-uses-the-current-selection
   (let [{:keys [source-id target-id moves]}
-        (await (run-sidebar-drop true "penpot/files"))]
+        (await (run-sidebar-drop true "penpot/files" true))]
     (t/is (= 1 (count moves)))
     (t/is (= {:ids #{source-id} :project-id target-id}
              (:params (first moves))))))
 
+(t/deftest ^:async sidebar-drop-without-a-local-gesture-does-nothing
+  (let [{:keys [moves]}
+        (await (run-sidebar-drop true "penpot/files" false))]
+    (t/is (empty? moves))))
+
 (t/deftest ^:async sidebar-drop-requires-edit-permission
-  (let [{:keys [moves]} (await (run-sidebar-drop false "penpot/files"))]
+  (let [{:keys [moves]}
+        (await (run-sidebar-drop false "penpot/files" true))]
     (t/is (empty? moves))))
 
 (t/deftest ^:async sidebar-drop-requires-internal-files
-  (let [{:keys [moves]} (await (run-sidebar-drop true "Files"))]
+  (let [{:keys [moves]}
+        (await (run-sidebar-drop true "Files" true))]
     (t/is (empty? moves))))
+
+(t/deftest ^:async sidebar-highlight-does-not-require-edit-permission
+  (let [{:keys [before after]} (await (run-sidebar-highlight))]
+    (t/is (not= before after))))

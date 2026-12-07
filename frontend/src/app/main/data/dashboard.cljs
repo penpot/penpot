@@ -624,7 +624,7 @@
 ;; --- EVENT: move-files
 
 (defn move-files
-  [{:keys [ids project-id] :as params}]
+  [{:keys [ids project-id origin-project] :as params}]
   (assert (uuid? project-id))
   (assert (sm/check-set-of-uuid ids))
 
@@ -636,7 +636,8 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (let [origin-project (get-in state [:files (first ids) :project-id])
+      (let [origin-project (or origin-project
+                               (get-in state [:files (first ids) :project-id]))
             update-project (fn [project delta op]
                              (-> project
                                  (update :count #(op % (count ids)))
@@ -673,7 +674,9 @@
         (if (and (seq ids)
                  (some? origin-project)
                  (not= origin-project project-id))
-          (rx/of (move-files (with-meta {:ids ids :project-id project-id}
+          (rx/of (move-files (with-meta {:ids ids
+                                         :project-id project-id
+                                         :origin-project origin-project}
                                (meta params))))
           (rx/empty))))))
 
@@ -740,9 +743,9 @@
   (ptk/reify ::open-selected-file
     ptk/WatchEvent
     (watch [_ state _]
-      (let [[file-id :as files] (get state :selected-files)]
+      (let [files (get state :selected-files)]
         (if (= 1 (count files))
-          (rx/of (dcm/go-to-workspace :file-id file-id))
+          (rx/of (dcm/go-to-workspace :file-id (first files)))
           (rx/empty))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
