@@ -4,21 +4,65 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Renderer benchmarks</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #182332; }
+      body { margin: 0; background: #f6f7fa; }
+      main { max-width: 76rem; margin-inline: auto; padding: 1.5rem; }
+      h1 { margin-top: 0; }
+      .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
+      main > .controls { margin-bottom: 0.6rem; }
+      select, input { font: inherit; max-width: 100%; }
+      #run-list-status:empty { display: none; }
+      #case-view { background: white; border: 1px solid #d8dfe8; border-radius: 0.5rem; padding: 1rem; }
+      #case-chart { overflow-x: auto; }
+      #case-chart > * { min-width: 36rem; }
+      #case-chart > figure { margin: 0; }
+      #case-evidence { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 36rem; overflow: auto; }
+      summary { cursor: pointer; }
+    </style>
   </head>
   <body>
     <main>
       <h1>Renderer benchmarks</h1>
-      <label for="saved-run">Workspace run</label>
-      <select id="saved-run" aria-describedby="run-list-status" disabled>
-        <option value="" selected disabled>Choose a run</option>
-      </select>
+      <div class="controls">
+        <label for="saved-run">Workspace run</label>
+        <select id="saved-run" aria-describedby="run-list-status" disabled>
+          <option value="" selected disabled>Choose a run</option>
+        </select>
+      </div>
       <p id="run-list-status" role="status">Looking for workspace runs...</p>
-      <label for="run-file">Saved benchmark run</label>
-      <input id="run-file" type="file" accept=".transit" />
+      <div class="controls">
+        <label for="run-file">Saved benchmark run</label>
+        <input id="run-file" type="file" accept=".transit" />
+      </div>
       <p id="run-status" role="status">
         Choose a workspace run or select a run.transit file.
       </p>
-      <ol id="run-cases"></ol>
+      <section id="case-view" aria-label="Case measurements" hidden>
+        <div class="controls">
+          <label for="run-cases">Case</label>
+          <select id="run-cases"></select>
+          <label for="timing-view">Timings</label>
+          <select id="timing-view">
+            <option value="all">All timings</option>
+            <option value="elapsed">Command elapsed</option>
+            <option value="internal">Internal timers</option>
+          </select>
+          <label><input id="show-warmups" type="checkbox" checked /> Show warmups</label>
+          <label><input id="color-calls" type="checkbox" checked /> Color by call</label>
+          <label><input id="log-scale" type="checkbox" /> Logarithmic scale (includes zero)</label>
+        </div>
+        <p id="case-status" role="status"></p>
+        <p>
+          Each dot is one recorded reading. Triangles mark warmups and crosses
+          mark failed work. Missing counts executions with no reading for the row.
+        </p>
+        <div id="case-chart"></div>
+        <details id="case-details">
+          <summary>Saved evidence</summary>
+          <pre id="case-evidence"></pre>
+        </details>
+      </section>
     </main>
     <script type="module" src="./dashboard.js"></script>
   </body>
