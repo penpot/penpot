@@ -3,6 +3,7 @@
 ## Dashboard
 
 - Dashboard initialization fetches projects and fonts for the team, then listens to websocket messages only for global topic `uuid/zero` or the current profile id.
+- Dashboard search takes the team id from the page's `team` prop, the team `team-container*` resolved for the route, and `schema:search-params` requires it. Do not read `:current-team-id` on mount: when the dashboard subtree is rebuilt on navigation from the workspace, the cleanup of the unmounted `team-container*` emits `dtm/finalize-team`, which clears `:current-team-id`, before the child mount effects run, while `dsh/lookup-team` still resolves the team from `:teams` and lets the children render. The parent `dtm/initialize-team` effect runs after them. Test: `frontend-tests.ui.dashboard-search-test`.
 - Project fetch replaces each project map completely instead of merging, so fields such as `deleted-at` can disappear cleanly.
 - Dashboard file/project mutations are often optimistic local updates with fire-and-forget RPC watchers. Bulk permanent delete/restore paths use SSE progress and progress notifications.
 - The v3 format carries no size per file: the size of one is the sum of its own entries plus the `objects/` its media and thumbnail metadata reference, the only link between a file and that shared storage.
