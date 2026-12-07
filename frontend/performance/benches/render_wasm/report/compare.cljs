@@ -273,6 +273,22 @@
                                                allow-all-differences analysis)]))
                     shared)}))
 
+(defn- with-phase-elapsed
+  "Adds changes for phases with elapsed samples in both runs."
+  [pair baseline candidate analysis]
+  (let [baseline-id      (get-in pair [:baseline :case-id])
+        candidate-id     (get-in pair [:candidate :case-id])
+        candidate-values (into {} (summary/get-phase-elapsed-values candidate candidate-id))
+        elapsed          (into {}
+                               (keep (fn [[phase before]]
+                                       (when-let [after (get candidate-values phase)]
+                                         [phase {:baseline-n (count before)
+                                                 :candidate-n (count after)
+                                                 :change (analysis/changes before after analysis)}])))
+                               (summary/get-phase-elapsed-values baseline baseline-id))]
+    (cond-> pair
+      (seq elapsed) (assoc :phase-elapsed elapsed))))
+
 (defn- provenance
   "Retains run identity and facts without using Git/run/time as compatibility gates."
   [run]
@@ -304,7 +320,8 @@
     only by that toggle, with the same recorded default-feature policy.
   - `:edge` attaches checked feature-comparison context: `:from`, `:to`, and the five expected
     feature fields. When both options are supplied, their feature facts must agree.
-    The ordinary encoding boundary validates the saved edge's shape.
+    Compatible case pairs include elapsed changes for phases with samples in both
+    runs. The encoding boundary validates the saved comparison.
   - Internal `:on-unallowed-difference :record` returns diagnostic reports instead
     of throwing for unacknowledged differences. It keeps strict statistics.
   - `:analysis` resolves from method defaults, independent of each run's defaults."
@@ -341,6 +358,11 @@
               :baseline (provenance baseline) :candidate (provenance candidate)
               :permissions permissions
               :source-coverage summary/source-coverage :interpretation summary/interpretation
-              :pairs (mapv #(compare-pair baseline candidate % explicit? permissions expected?
-                                          on-unallowed-difference analysis) pairs)}
+              :pairs (mapv (fn [selection]
+                             (let [pair (compare-pair baseline candidate selection explicit? permissions
+                                                      expected? on-unallowed-difference analysis)]
+                               (cond-> pair
+                                 (and (some? edge) (every? :waived? (:mismatches pair)))
+                                 (with-phase-elapsed baseline candidate analysis))))
+                           pairs)}
        (some? edge) (assoc :edge edge)))))

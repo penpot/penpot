@@ -1370,6 +1370,12 @@ endpoint or an analysis error produces an explicit edge outcome. An edge that
 retains an unacknowledged difference keeps its saved report, is marked failed,
 and makes the invocation exit 1.
 
+A case pair with all differences acknowledged can include `:phase-elapsed` in
+its saved edge report. Each entry gives the sample counts on both sides and
+the median change (candidate minus baseline), in milliseconds and percent,
+with confidence intervals when supported. The entries use the run table's
+sample rules. A phase needs readings on both sides to appear.
+
 Other build differences require `--allow-build-differences`. Scene differences
 require `--allow-scene-differences`. View, context, preparation, graphics,
 runtime environment, and saved quantity-unit differences stay strict unless
