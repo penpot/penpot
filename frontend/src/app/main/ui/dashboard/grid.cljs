@@ -346,16 +346,19 @@
 
         on-drag-start
         (mf/use-fn
-         (mf/deps selected? selected-num)
+         (mf/deps file can-edit)
          (fn [event]
            (reset! menu-open* false)
            (when can-edit
-             (let [offset     (dom/get-offset-position (dom/event->native-event event))
-                   item-el    (mf/ref-val node-ref)
-                   counter-el (create-counter-element item-el
-                                                      (if (not selected?)
-                                                        1
-                                                        selected-num))]
+             (let [selected-ids  (set (get @st/state :selected-files))
+                   selected?     (contains? selected-ids file-id)
+                   selected-num  (count selected-ids)
+                   offset        (dom/get-offset-position (dom/event->native-event event))
+                   item-el       (mf/ref-val node-ref)
+                   counter-el    (create-counter-element item-el
+                                                         (if (not selected?)
+                                                           1
+                                                           selected-num))]
                (when (not selected?)
                  (st/emit! (dd/clear-selected-files))
                  (st/emit! (dd/toggle-file-select file)))
@@ -693,7 +696,6 @@
         team-id          (:id team)
 
         selected-files   (mf/deref refs/selected-files)
-        selected-project (mf/deref refs/selected-project)
 
         on-finish-import
         (mf/use-fn
@@ -706,7 +708,7 @@
 
         on-drag-enter
         (mf/use-fn
-         (mf/deps selected-project can-edit)
+         (mf/deps project-id can-edit)
          (fn [e]
            (when can-edit
              (cond
@@ -715,7 +717,7 @@
                  (dom/prevent-default e)
                  (when-not (or (dnd/from-child? e)
                                (dnd/broken-event? e))
-                   (when (not= selected-project project-id)
+                   (when (not= (get @st/state :selected-project) project-id)
                      (reset! dragging? true))))
 
                (or (dnd/has-type? e "Files")
@@ -748,18 +750,16 @@
 
         on-drop
         (mf/use-fn
-         (mf/deps files selected-files can-edit)
+         (mf/deps project-id can-edit on-drop-success)
          (fn [e]
            (if can-edit
              (cond
                (dnd/has-type? e "penpot/files")
                (do
                  (reset! dragging? false)
-                 (when (not= selected-project project-id)
-                   (let [data  {:ids (into #{} (keys selected-files))
-                                :project-id project-id}
-                         mdata {:on-success on-drop-success}]
-                     (st/emit! (dd/move-files (with-meta data mdata))))))
+                 (st/emit! (dd/move-selected-files
+                            (with-meta {:project-id project-id}
+                              {:on-success on-drop-success}))))
 
                (or (dnd/has-type? e "Files")
                    (dnd/has-type? e "application/x-moz-file"))

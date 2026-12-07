@@ -59,8 +59,6 @@
   {::mf/private true}
   [{:keys [item is-selected can-edit can-delete]}]
   (let [dstate           (mf/deref refs/dashboard-local)
-        selected-files   (:selected-files dstate)
-        selected-project (:selected-project dstate)
         edit-id          (:project-for-edit dstate)
 
         local*           (mf/use-state
@@ -102,12 +100,12 @@
 
         on-drag-enter
         (mf/use-fn
-         (mf/deps selected-project)
+         (mf/deps project-id)
          (fn [e]
            (when (dnd/has-type? e "penpot/files")
              (dom/prevent-default e)
              (when-not (dnd/from-child? e)
-               (when (not= selected-project (:id item))
+               (when (not= (get @st/state :selected-project) project-id)
                  (swap! local* assoc :dragging? true))))))
 
         on-drag-over
@@ -131,14 +129,13 @@
 
         on-drop
         (mf/use-fn
-         (mf/deps item selected-files)
-         (fn [_]
+         (mf/deps project-id can-edit on-drop-success)
+         (fn [e]
            (swap! local* assoc :dragging? false)
-           (when (not= selected-project (:id item))
-             (let [data  {:ids selected-files
-                          :project-id (:id item)}
-                   mdata {:on-success on-drop-success}]
-               (st/emit! (dd/move-files (with-meta data mdata)))))))]
+           (when (and can-edit (dnd/has-type? e "penpot/files"))
+             (st/emit! (dd/move-selected-files
+                        (with-meta {:project-id project-id}
+                          {:on-success on-drop-success}))))))]
 
     [:> context-menu* {:aria-label (tr "dashboard.options")
                        :is-disabled (not (or can-edit can-delete))
