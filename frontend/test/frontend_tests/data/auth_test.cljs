@@ -9,11 +9,14 @@
    [app.common.uuid :as uuid]
    [app.main.data.auth :as da]
    [app.main.data.event :as ev]
+   [app.main.data.notifications :as ntf]
    [app.main.data.team :as dtm]
    [app.main.repo :as rp]
+   [app.util.i18n :as i18n]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.i18n :as i18n-helpers]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
@@ -197,3 +200,22 @@
         events  (await (watch-events event (rx/empty)))
         signin  (some-> (find-data-event events "signin") deref)]
     (t/is (false? (:from-invitation signin)))))
+
+(t/deftest ^:async redirect-error-shows-retry-notice
+  (await
+   (mock/with-mocks*
+     {i18n/tr i18n-helpers/tr-stub}
+     (let [events (await (watch-events (da/show-redirect-error "oidc-retry") (rx/empty)))
+           notice (some #(when (= ::ntf/show (ptk/type %))
+                           (:notification (ptk/update % {})))
+                        events)]
+       (t/is (some? notice))
+       (t/is (= :warning (:level notice)))
+       (t/is (= "errors.oidc-retry" (:content notice)))))))
+
+(t/deftest ^:async redirect-error-unable-to-auth-stays-silent
+  (let [stream (ptk/watch (da/show-redirect-error "unable-to-auth") {} (rx/empty))
+        events (atom [])]
+    (when (some? stream)
+      (await (async/observe stream :on-next #(swap! events conj %))))
+    (t/is (not-any? (ptk/type? ::ntf/show) @events))))

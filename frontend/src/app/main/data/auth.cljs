@@ -409,6 +409,8 @@
                         (tr "errors.auth-provider-not-allowed")
                         "email-domain-not-allowed"
                         (tr "errors.email-domain-not-allowed")
+                        "oidc-retry"
+                        (tr "errors.oidc-retry")
 
                         ;; We explicitly do not show any error here, it a explicit user operation.
                         "unable-to-auth"
