@@ -20,7 +20,7 @@
    [app.common.svg :as csvg]
    [app.common.transit :as t]
    [app.common.types.color :as clr]
-   [app.common.types.fills :refer [schema:fills fill->color]]
+   [app.common.types.fills :as ctf :refer [schema:fills fill->color]]
    [app.common.types.grid :as ctg]
    [app.common.types.path :as path]
    [app.common.types.plugins :as ctpg]
@@ -813,6 +813,24 @@
         (cond-> (nil? (:transform-inverse shape))
           (assoc :transform-inverse (gmt/matrix)))
         (gpr/setup-proportions))))
+
+(defn convert-image-shape
+  "Converts a legacy :image shape into a :rect with its metadata as an image fill."
+  [shape]
+  (if (cfh/image-shape? shape)
+    (let [metadata (:metadata shape)
+          image    (-> (select-keys metadata clr/image-attrs)
+                       (assoc :keep-aspect-ratio false))
+          fill     (when (sm/valid? clr/schema:image image)
+                     {:fill-image image
+                      :fill-opacity 1})]
+      (if (and (some? fill) (sm/valid? ctf/schema:fill fill))
+        (-> shape
+            (assoc :fills (into [fill] (:fills shape)))
+            (dissoc :metadata)
+            (assoc :type :rect))
+        shape))
+    shape))
 
 ;; --- SHAPE SERIALIZATION
 
