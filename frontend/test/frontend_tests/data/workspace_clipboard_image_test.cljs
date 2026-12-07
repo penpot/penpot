@@ -129,6 +129,29 @@
        (fn [change _state]
          (t/is (= :image (:type (:obj change)))))))))
 
+(t/deftest paste-keeps-image-shape-with-missing-mtype
+  (t/async
+    done
+    (let [metadata (dissoc (image-metadata "image/png") :mtype)
+          file     (setup-image-file metadata)]
+      (run-paste
+       file metadata done
+       (fn [change _state]
+         (t/is (= :image (:type (:obj change))))
+         (t/is (= metadata (:metadata (:obj change)))))))))
+
+(t/deftest paste-keeps-image-shape-with-invalid-name
+  (t/async
+    done
+    (let [metadata (image-metadata "image/png" :name "")
+          file     (setup-image-file metadata)]
+      (run-paste
+       file metadata done
+       (fn [change _state]
+         (let [obj (:obj change)]
+           (t/is (= :image (:type obj)))
+           (t/is (= metadata (:metadata obj)))))))))
+
 (t/deftest paste-filters-extra-metadata-keys
   (t/async
     done
