@@ -464,7 +464,7 @@
      :phases [{:phase :preparation :preparation-id id :outcome :completed :events []}]}))
 
 (defn- fake-run-record
-  [selected-build run-home cases options {:keys [kind digest metric-value]
+  [selected-build run-home cases options {:keys [kind digest metric-value preparation-ms main-ms]
                                           :or {kind :completed digest "a" metric-value 10}}]
   (let [run (result/create-run
              {:run-id (:run-id run-home)
@@ -493,7 +493,11 @@
                            :outcome :failed
                            :phases []
                            :failure {:phase "main" :message "fixture failure"}})
-                         (let [prep (preparation case-id digest)]
+                         (let [prep (cond-> (preparation case-id digest)
+                                      (some? preparation-ms) (assoc-in [:phases 0 :elapsed-ms] preparation-ms))
+                               main (cond-> {:phase :main :preparation-id (:preparation-id prep)
+                                             :outcome :completed :events [(metric-entry metric-value)]}
+                                      (some? main-ms) (assoc :elapsed-ms main-ms))]
                            (-> run
                                (result/record-preparation prep)
                                (result/record-attempt
@@ -501,8 +505,7 @@
                                  :preparation-id (:preparation-id prep)
                                  :warmup? false
                                  :outcome :completed
-                                 :phases [{:phase :main :preparation-id (:preparation-id prep)
-                                           :outcome :completed :events [(metric-entry metric-value)]}]}))))))
+                                 :phases [main]}))))))
                    run
                    cases))
         termination (case kind
@@ -1041,6 +1044,30 @@
              (:edge comparison)))
     (t/is (= record (result/decode (fs/readFileSync (get-in result [:home :record-path])
                                                     "utf8"))))))
+
+(t/deftest ^:async saved-edge-compares-phase-samples-present-in-both-runs
+  (create-frontend-root)
+  (let [prepared   (comparison-prepared ["a"])
+        execute    (execute-service
+                    (fn [build]
+                      (if (seq (get-in build [:manifest :functional :features]))
+                        {:main-ms 15}
+                        {:preparation-ms 40 :main-ms 10})))
+        result     (await (feature-comparison/execute
+                           (frontend-root) prepared nil
+                           {:services (comparison-services
+                                       {:prepare-build (build-service {})
+                                        :execute-run execute})}))
+        edge       (first (:edges (saved-comparison result)))
+        comparison (result/decode (fs/readFileSync (:path edge) "utf8"))
+        elapsed    (get-in comparison [:pairs 0 :phase-elapsed])
+        main       (:main elapsed)]
+    (t/is (= 0 (:exit-code result)))
+    (t/is (= #{:main} (set (keys elapsed))))
+    (t/is (= {:baseline-n 1 :candidate-n 1}
+             (select-keys main [:baseline-n :candidate-n])))
+    (t/is (= 5 (get-in main [:change :absolute :value])))
+    (t/is (= 50 (get-in main [:change :percentage :value])))))
 
 (t/deftest ^:async browsers-share-feature-builds-and-save-separate-comparisons
   (create-frontend-root)
