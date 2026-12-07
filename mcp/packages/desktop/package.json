@@ -1,0 +1,23 @@
+{
+  "name": "@penpot/mcp-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Optional native host for persistent local Penpot MCP sessions",
+  "license": "MPL-2.0",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build:desktop": "node scripts/build.mjs",
+    "desktop:open": "electron .",
+    "types:check": "tsc --noEmit",
+    "test": "tsx --test src/*.test.ts",
+    "test:smoke": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "@penpot/mcp-common": "workspace:../common",
+    "@types/node": "^26.6.6",
+    "electron": "45.6.1",
+    "esbuild": "^0.28.1",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

@@ -3,6 +3,8 @@
 - Start at `mcp/README.md` for setup, server modes and release commands. The public high-level overview lives in `mcp/packages/server/data/initial_instructions.md`; API data generation is documented in `mcp/types-generator/README.md`.
 - Plugin WebSocket, session ownership and reconnect: `mem:mcp/connections`. Save results and rollback delivery: `mem:mcp/save-and-rollback`. Remote client authorization and discovery: `mem:mcp/oauth`.
 
+- Dedicated local app design and first-prototype scope (automatic connection, login handling, hidden editor): `mem:mcp/dedicated-app`. Read before implementing native app integration; covers component responsibilities, prototype checks and unresolved transport/lifecycle choices.
+
 ## Tools and tasks
 
 - Keep each concern in one class or component with a small public surface. Prefer explicitly typed abstractions for non-trivial collaborators and concrete classes over interface-only object literals. Use braces even for single-line blocks. Start doc comments with a precise descriptive phrase; short inline comments start lowercase, longer explanations use sentences.

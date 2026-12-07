@@ -12,6 +12,7 @@
    [app.main.data.plugins :as dp]
    [app.main.data.profile :as du]
    [app.main.data.workspace.mcp :as mcp]
+   [app.main.mcp-local :as local]
    [app.plugins.register :as preg]
    [app.util.globals :as globals]
    [beicon.v2.core :as rx]
@@ -313,3 +314,42 @@
         (rx/push! stream (ptk/data-event :app.main.data.workspace.mcp/connect))
         (t/is (= 1 @calls))
         (rx/end! stream)))))
+
+(t/deftest ^:async test-local-init-does-not-fetch-tokens-or-change-profile
+  (let [stream  (rx/subject)
+        events  (atom [])
+        profile {:props {:mcp-enabled false}}]
+    (await
+     (mock/with-mocks*
+       {local/get-config (fn [] {:server-url "ws://localhost:4402"})}
+       (let [event (mcp/init)
+             state (ptk/update event {:profile profile
+                                      :mcp {:token "hosted-secret" :token-valid true}})]
+         (t/is (= profile (:profile state)))
+         (t/is (true? (get-in state [:mcp :local])))
+         (t/is (nil? (get-in state [:mcp :token])))
+         (await (a/observe (ptk/watch event state stream)
+                           :on-next #(swap! events conj (ptk/type %))))
+         (t/is (= [:app.main.data.workspace.mcp/init-mcp-plugin
+                   :app.main.data.workspace.mcp/connect-mcp] @events))
+         (t/is (true? (get-in (ptk/update (mcp/connect-mcp) state)
+                              [:mcp :connection-requested]))))))
+    (rx/end! stream)))
+
+(t/deftest ^:async test-local-init-without-hosted-mcp-feature
+  (let [stream (rx/subject)
+        events (atom [])]
+    (await
+     (mock/with-mocks*
+       {cf/flags #{}
+        local/get-config (fn [] {:server-url "ws://localhost:4402"})
+        preg/wait-for-runtime (fn [] (js/Promise.resolve true))}
+       (let [subscription (rx/subs! #(swap! events conj (ptk/type %))
+                                    (ptk/watch (mcp/initialize) {} stream))]
+         (try
+           (rx/push! stream (du/set-profile {:id (uuid/next)}))
+           (await (a/wait-for #(= 1 (count @events))))
+           (t/is (= [:app.main.data.workspace.mcp/init] @events))
+           (finally
+             (rx/dispose! subscription)
+             (rx/end! stream))))))))

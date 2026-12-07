@@ -58,6 +58,15 @@ To run the Penpot MCP server locally, you must
 
 Follow the steps below to enable the integration.
 
+### Optional dedicated desktop app (prototype)
+
+The local server can optionally launch a persistent Electron app and connect its
+integrated plugin automatically. This requires a webapp build containing the desktop
+integration. Use `pnpm run bootstrap --desktop` from the source checkout, or
+`npx @penpot/mcp --desktop` for the published package. See
+[desktop setup, lifecycle and limits](packages/desktop/README.md).
+Without the option, the ordinary local-server setup below remains unchanged.
+
 ### Prerequisites
 
 The project requires [Node.js](https://nodejs.org/) 20 or later (tested with v22.x).

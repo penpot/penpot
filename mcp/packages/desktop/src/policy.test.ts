@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { allowLocalSocket, getHostStatus } from "./policy";
+
+test("local socket permission preserves script and other connection sources", () => {
+    assert.equal(
+        allowLocalSocket(
+            "default-src 'self'; connect-src 'self' https://assets.example; script-src 'none'; upgrade-insecure-requests"
+        ),
+        "default-src 'self'; connect-src 'self' https://assets.example ws://localhost:4402; script-src 'none'"
+    );
+    assert.equal(allowLocalSocket("default-src 'none'"), "default-src 'none'; connect-src ws://localhost:4402");
+    assert.equal(allowLocalSocket("script-src 'self'"), "script-src 'self'; connect-src * ws://localhost:4402");
+});
+
+test("host reports discard extra fields and reject invalid authentication states", () => {
+    const report = {
+        version: 1,
+        authentication: "login-required",
+        application: "ready",
+        mcp: { status: "disconnected", sessionId: null, token: "secret" },
+        workspace: { status: "none", fileId: null, fileName: null },
+        profile: { password: "secret" },
+    };
+    const accepted = getHostStatus(report);
+    assert.ok(accepted);
+    assert.equal("profile" in accepted, false);
+    assert.equal("token" in accepted.mcp, false);
+    assert.equal(getHostStatus({ ...report, authentication: "maybe" }), null);
+    assert.equal(getHostStatus(null), null);
+});

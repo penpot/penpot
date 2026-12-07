@@ -1,5 +1,7 @@
 interface McpOptions {
-    getToken(): string;
+    getToken(): string | undefined;
+    /** Hosted-mode limits are independent of whether the plugin is bundled. */
+    isRemote?(): boolean;
     getServerUrl(): string;
     isConnectionRequested(): boolean;
     setMcpStatus(status: string, sessionId?: string);

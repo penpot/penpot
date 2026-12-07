@@ -416,3 +416,44 @@ test("dashboard sessions use the short session ID and publish context changes wi
     }
     assert.equal(ui.sockets.length, 1);
 });
+
+test("integrated local plugin auto-connects without hosted credentials or hosted response limits", () => {
+    let onMessage!: (message: any) => void;
+    const messages: any[] = [];
+    let hidden = false;
+    runInNewContext(compile("plugin.ts"), {
+        exports: {},
+        console: { log() {} },
+        PENPOT_MCP_VERSION: "0.0.0",
+        penpot: {
+            theme: "dark",
+            version: "0.0.0",
+            ui: {
+                open: (_title: string, _url: string, options: any) => {
+                    hidden = options.hidden;
+                },
+                onMessage: (handler: (message: any) => void) => {
+                    onMessage = handler;
+                },
+                sendMessage: (message: any) => messages.push(message),
+            },
+            on() {},
+        },
+        penpotMgmt: { on() {} },
+        mcp: {
+            getToken: () => undefined,
+            isRemote: () => false,
+            getServerUrl: () => "ws://localhost:4402",
+            isConnectionRequested: () => true,
+            setMcpStatus() {},
+            on() {},
+        },
+        require: pluginRequire,
+    });
+    onMessage({ type: "ui-initialized" });
+    assert.equal(hidden, true);
+    assert.equal(messages.find((message) => message.type === "mcp-mode").integratedRemoteMcp, false);
+    const start = messages.find((message) => message.type === "start-server");
+    assert.equal(start.url, "ws://localhost:4402");
+    assert.equal(start.token, undefined);
+});
