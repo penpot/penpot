@@ -1127,6 +1127,13 @@ that ended in failure.
 
 ### Summaries
 
+The run report shows a **Phase elapsed (ms)** table for cases with recorded
+durations that qualify for statistics. Each row gives the sample count, median,
+and bootstrap confidence interval for one phase. Each sample is one saved
+`:elapsed-ms` reading. Zero counts as a reading; older blocks without the
+field supply none. Phase rows and command statistics use the same eligibility
+rules.
+
 A summary reports one entry per case and metric key
 `[phase scope metric-type]`. The scope is the command that recorded the metric,
 or `:global` for every command with that type in the phase. For each key, the

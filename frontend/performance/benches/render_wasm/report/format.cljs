@@ -243,6 +243,23 @@
       (str "\nBrowser " (name browser-engine)
            (when browser (str " " (quoted-detail browser)))))))
 
+(defn- phase-elapsed->text
+  "Formats counts, medians and intervals for whole-phase durations."
+  [phase-elapsed]
+  (when (seq phase-elapsed)
+    (let [row (fn [^string phase ^string n ^string median ci]
+                (str "\n    " (.padEnd phase 13) (.padStart n 5)
+                     "  " (.padStart median 12) "  " ci))]
+      (str "\n  Phase elapsed (ms)"
+           (row "Phase" "n" "Median" "Median CI")
+           (apply str
+                  (map (fn [[phase {:keys [count median median-ci]}]]
+                         (row (str/capitalize (name phase))
+                              (str count)
+                              (estimate->text median)
+                              (estimate->text median-ci)))
+                       phase-elapsed))))))
+
 (defn format-run
   "Formats run statistics, recorded failures and screenshot diagnostics."
   [{:keys [run-id metadata analysis termination source-coverage interpretation cases]}]
@@ -254,9 +271,10 @@
          "\n" source-coverage "\n" interpretation
          (when (some #(get-in % [:effective-graphics :software])
                      (mapcat :preparations cases)) "\nSOFTWARE RENDERER recorded")
-         (apply str (map (fn [{:keys [case-id metrics] :as case-report}]
+         (apply str (map (fn [{:keys [case-id metrics phase-elapsed] :as case-report}]
                            (str "\n\nCase " (result/case-name case-id)
                                 (case-status->text case-report)
+                                (phase-elapsed->text phase-elapsed)
                                 (apply str (map (fn [[id metric]] (str "\n" (metric->text id metric))) metrics))))
                          cases))
          (failures->text "Failures" failures)
