@@ -1,7 +1,8 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-03 23:08+0000\n"
-"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-08 06:51+0000\n"
+"Last-Translator: Danial Shirali "
+"<danialshirali16@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Persian <https://hosted.weblate.org/projects/penpot/frontend/"
 "fa/>\n"
 "Language: fa\n"
@@ -9,7 +10,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.12.1.dev0\n"
+"X-Generator: Weblate 2026.12.2.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -922,9 +923,8 @@ msgid "dashboard.num-of-members"
 msgstr "اعضای %s"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
-#, fuzzy
 msgid "dashboard.open-in-new-tab"
-msgstr "باز کردن فایل در تب جدید"
+msgstr "باز کردن در تب جدید"
 
 #: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
@@ -1580,11 +1580,10 @@ msgstr ""
 "«%s» اعمال شوند."
 
 #: src/app/main/ui/dashboard/fonts.cljs:358
-#, fuzzy
 msgid "errors.font-family-invalid-chars"
 msgstr ""
-"نام خانوادهٔ فونت فقط می‌تواند شامل حروف، اعداد، فاصله‌ها، خط تیره، زیرخط و "
-"نقطه باشد."
+"نام خانواده فونت فقط می‌تواند شامل حروف، اعداد، فاصله، خط تیره، زیرخط، نقطه و "
+"آپاستروف باشد."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:564, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -10034,3 +10033,159 @@ msgstr ""
 #: src/app/main/ui/mcp_authorize.cljs:133
 msgid "mcp.oauth.cancelled"
 msgstr "اتصال لغو شد"
+
+#: src/app/main/ui/dashboard/file_menu.cljs:323, src/app/main/ui/dashboard/project_menu.cljs:119
+msgid "dashboard.copy-link"
+msgstr "کپی لینک"
+
+#: src/app/main/ui/dashboard/team_form.cljs:122
+msgid "dashboard.create-team-in-organization"
+msgstr "ایجاد تیم جدید در %s"
+
+#: src/app/main/ui/dashboard/project_menu.cljs:108
+msgid "dashboard.pin"
+msgstr "پین کردن"
+
+#: src/app/main/data/dashboard.cljs:377
+msgid "dashboard.success-copy-link"
+msgstr "لینک در کلیپ‌بورد کپی شد"
+
+#: src/app/main/data/team.cljs:387, src/app/main/ui/dashboard/team.cljs:400
+msgid "dashboard.organization-viewer-role"
+msgstr ""
+"افرادی که در سازمان نقش بیننده را دارند، فقط می‌توانند در تیم‌ها بیننده باشند."
+
+#: src/app/main/data/common.cljs:213
+msgid "dashboard.team-owner-changed-by-organization"
+msgstr "شما اکنون بیننده %s هستید. %s مالک جدید آن است."
+
+#: src/app/main/ui/dashboard/project_menu.cljs:107
+msgid "dashboard.unpin"
+msgstr "برداشتن پین"
+
+msgid "inspect.attributes.typography.list-style-type.disc"
+msgstr "دیسک"
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "مالک سازمان"
+
+#: src/app/main/data/plugins.cljs:129
+msgid "plugins.runtime-unavailable"
+msgstr ""
+"افزونه‌ها در این مرورگر در دسترس نیستند. چیزی در محیط شما (مثلاً افزونه‌ای مانند "
+"Tampermonkey) مانع از شروع زمان اجرای افزونه می‌شود. افزونه‌ها را غیرفعال کنید "
+"یا صفحه را مجددا بارگذاری کنید یا دوباره امتحان کنید."
+
+#: src/app/main/ui/dashboard/subscription.cljs:217
+msgid "subscription.dashboard.banner.unlock-enterprise"
+msgstr "باز کردن قفل سازمانی"
+
+#: src/app/main/ui/dashboard/subscription.cljs:219
+msgid "subscription.dashboard.banner.unlock-features-description"
+msgstr ""
+"برای سازمان‌هایی که به مدیریت پیشرفته، مدیریت متمرکز و همکاری امن نیاز دارند."
+
+#: src/app/main/data/workspace/libraries.cljs:1963
+msgid "workspace.libraries.broken-library-disconnected"
+msgstr ""
+"کتابخانه‌ی \"%s\" قابل بارگیری نیست و از این فایل جدا شده است. اجزا و رنگ‌هایی "
+"که قبلاً در فایل استفاده شده‌اند تحت تأثیر قرار نمی‌گیرند، اما تا زمانی که "
+"کتابخانه اصلاح و دوباره متصل شود، یتیم خواهند ماند."
+
+#: src/app/main/ui/workspace/libraries.cljs:934
+msgid "workspace.libraries.connected-through-hint"
+msgstr "از طریق %s متصل شده است. برای حذف آن، %s را جدا کنید."
+
+#: src/app/main/ui/workspace/libraries.cljs:936
+msgid "workspace.libraries.used-by"
+msgstr "%s از آن استفاده می‌کند. برای حذف آن، ابتدا اتصال %s را قطع کنید."
+
+#: src/app/main/ui/exports/preview.cljs:170
+msgid "workspace.options.export.preview"
+msgstr "پیش‌نمایش"
+
+#: src/app/main/ui/exports/preview.cljs:98
+msgid "workspace.options.export.preview-error"
+msgstr "بارگیری پیش‌نمایش ممکن نشد."
+
+#: src/app/main/ui/exports/preview.cljs:94, src/app/main/ui/exports/preview.cljs:156
+msgid "workspace.options.export.preview-image"
+msgstr "پیش‌نمایش خروجی"
+
+#: src/app/main/ui/exports/preview.cljs:142
+msgid "workspace.options.export.preview-preset"
+msgstr "پیش‌تنظیم پیش‌نمایش خروجی"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:251
+msgid "workspace.options.text-options.list-bullets"
+msgstr "فهرست نشانه‌دار"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:247
+msgid "workspace.options.text-options.list-none"
+msgstr "بدون فهرست"
+
+#: src/app/main/data/plugins.cljs, src/app/main/ui/dashboard.cljs, src/app/main/ui/workspace/plugins.cljs
+msgid "workspace.plugins.error.global-not-allowed"
+msgstr ""
+"در حال حاضر، افزونه‌هایی که خارج از یک فایل کار می‌کنند فقط از منابع "
+"مورداعتماد قابل نصب هستند."
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor-point"
+msgstr "نقطهٔ لنگر"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-center"
+msgstr "مرکز پایین"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-left"
+msgstr "پایین چپ"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-right"
+msgstr "پایین راست"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center"
+msgstr "مرکز"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-left"
+msgstr "مرکز چپ"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-right"
+msgstr "مرکز راست"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-center"
+msgstr "مرکز بالا"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-left"
+msgstr "بالا چپ"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-right"
+msgstr "بالا راست"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.scale-and-anchor"
+msgstr "مقیاس و نقطهٔ لنگر"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.title"
+msgstr "مقیاس"
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:80
+msgid "workspace.tokens.unsupported-token-data-message"
+msgstr ""
+"درون‌ریزی با موفقیت انجام شد، اما بخشی از داده‌های توکن نادیده گرفته شد، چون "
+"Penpot از آن پشتیبانی نمی‌کند. برای دیدن موارد نادیده‌گرفته‌شده، جزئیات را باز "
+"کنید."
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:83
+msgid "workspace.tokens.unsupported-token-data-section"
+msgstr "«%s» پشتیبانی نمی‌شود (%s):"
