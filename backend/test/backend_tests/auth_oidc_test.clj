@@ -1318,7 +1318,7 @@
             loc    (redirect-location result)]
         (t/is (= 302 (::yres/status result)))
         (t/is (.contains loc "http://localhost:3449?screen=auth-login&"))
-        (t/is (.contains loc "error=unable-to-auth"))))))
+        (t/is (.contains loc "error=oidc-retry"))))))
 
 (defn- get-uri-query
   [uri]
@@ -1393,7 +1393,7 @@
                 (t/is (= "http://localhost:3449/penpot"
                          (str (assoc (u/uri location) :query nil))))
                 (t/is (= "auth-login" (:screen (get-uri-query location))))
-                (t/is (= "unable-to-auth" (:error (get-uri-query location))))))))))))
+                (t/is (= "oidc-retry" (:error (get-uri-query location))))))))))))
 
 (t/deftest organization-sso-round-trip-preserves-the-alternate-public-subpath
   (let [manager   (session/inmemory-manager)
@@ -1454,3 +1454,216 @@
             (let [legacy   (tokens/generate cfg (assoc claims :dest-url "https://alt.example.com/other/?screen=workspace"))
                   response (callback (default-request cfg :state legacy))]
               (t/is (= "https://alt.example.com/penpot/" (redirect-location response))))))))))
+
+(t/deftest oidc-round-trip-preserves-the-canonical-public-subpath
+  (let [cfg           (-> base-cfg
+                          (dissoc :app.email/blacklist :app.email/whitelist)
+                          (assoc ::session/manager (session/inmemory-manager)))
+        provider      (assoc trusted-origin-provider
+                             :user-info-source "userinfo"
+                             :token-uri "https://idp.example.com/token"
+                             :user-uri "https://idp.example.com/userinfo")
+        public-config {:public-uri "http://localhost:3449/penpot"
+                       :trusted-origins #{"https://alt.example.com"}}
+        authorize     (mw/wrap-trusted-origin (partial #'oidc/auth-handler cfg))
+        callback      (mw/wrap-trusted-origin (partial #'oidc/callback-handler cfg))
+        token-request (atom nil)]
+    (with-redefs [app.auth.oidc/resolve-provider        (constantly provider)
+                  app.auth.oidc/get-profile             (constantly test-profile)
+                  app.auth.oidc/update-profile-with-info (fn [_ profile _] profile)
+                  app.loggers.audit/submit              (constantly nil)]
+      (with-mocks [http-mock {:target 'app.http.client/req
+                              :return (fn [_ request & _]
+                                        (case (:uri request)
+                                          "https://idp.example.com/token"
+                                          (do (reset! token-request request)
+                                              {:status 200
+                                               :body "{\"access_token\":\"at\",\"token_type\":\"Bearer\"}"})
+
+                                          "https://idp.example.com/userinfo"
+                                          {:status 200
+                                           :body "{\"email\":\"u@e.com\",\"name\":\"U\"}"}))}]
+        (let [auth-response (binding [cf/config public-config]
+                              (authorize {:params {}}))
+              auth-query    (get-uri-query (get-in auth-response [::yres/body :redirect-uri]))
+              state         (:state auth-query)
+              claims        (tokens/verify cfg {:token state :iss "oidc"})
+              request       (default-request cfg :state state)
+              ttl-seconds   (long (/ (.toMillis (ct/diff (ct/now) (:exp claims))) 1000))]
+          (t/is (nil? (:origin claims)))
+          (t/is (<= 14390 ttl-seconds 14410))
+          (t/testing "the headerless callback uses the same redirect_uri under the canonical subpath"
+            (binding [cf/config public-config]
+              (let [response   (callback request)
+                    token-form (u/query-string->map (:body @token-request))]
+                (t/is (= (:redirect_uri auth-query) (:redirect_uri token-form)))
+                (t/is (= 302 (::yres/status response)))
+                (t/is (= "http://localhost:3449/penpot"
+                         (str (assoc (u/uri (redirect-location response)) :query nil))))))))))))
+
+(t/deftest callback-invalid-state-does-not-supply-origin-or-start-exchange
+  (let [cfg           (-> base-cfg
+                          (dissoc :app.email/blacklist :app.email/whitelist)
+                          (assoc ::session/manager (session/inmemory-manager)))
+        provider      (assoc trusted-origin-provider :token-uri "https://idp.example.com/token")
+        callback      (mw/wrap-trusted-origin (partial #'oidc/callback-handler cfg))
+        resolve-calls (atom 0)
+        token-request (atom nil)
+        request       (default-request cfg :state "not-a-valid-state")]
+    (binding [cf/config {:public-uri "http://localhost:3449/penpot"
+                         :trusted-origins #{"https://alt.example.com"}}]
+      (with-redefs [app.auth.oidc/resolve-provider (fn [& _]
+                                                     (swap! resolve-calls inc)
+                                                     provider)
+                    app.loggers.audit/submit       (constantly nil)]
+        (with-mocks [http-mock {:target 'app.http.client/req
+                                :return (fn [_ request & _]
+                                          (reset! token-request request)
+                                          {:status 200 :body "{}"})}]
+          (let [response (callback request)]
+            (t/is (= 302 (::yres/status response)))
+            (t/is (= "http://localhost:3449/penpot"
+                     (str (assoc (u/uri (redirect-location response)) :query nil))))
+            (t/is (zero? @resolve-calls))
+            (t/is (nil? @token-request))
+            (t/is (zero? (:call-count @http-mock)))))))))
+
+(t/deftest state-rejection-classifies-expected-verification-failures
+  (let [expired (try (tokens/verify base-cfg {:token (make-state-token base-cfg {:exp (ct/in-past {:hours 1})}) :iss "oidc"})
+                     (catch Throwable cause cause))
+        issuer  (try (tokens/verify base-cfg {:token (make-state-token base-cfg {:iss "other"}) :iss "oidc"})
+                     (catch Throwable cause cause))
+        corrupt (try (tokens/verify base-cfg {:token "not-a-valid-state" :iss "oidc"})
+                     (catch Throwable cause cause))
+        missing (try (tokens/verify base-cfg {:token nil :iss "oidc"})
+                     (catch Throwable cause cause))]
+    (t/is (= "token-expired" (:reason (#'oidc/state-rejection expired))))
+    (t/is (= "invalid-issuer" (:reason (#'oidc/state-rejection issuer))))
+    (t/is (= "invalid-state" (:reason (#'oidc/state-rejection corrupt))))
+    (t/is (= "invalid-state" (:reason (#'oidc/state-rejection missing))))
+    (t/is (nil? (#'oidc/state-rejection (ex-info "boom" {:type :internal}))))
+    (t/is (nil? (#'oidc/state-rejection
+                 (ex-info "boom" {:type :validation
+                                  :code :invalid-token
+                                  :reason :unknown}))))))
+
+(t/deftest callback-rejected-state-redirects-to-login-retry
+  (let [cfg (dissoc base-cfg :app.email/blacklist :app.email/whitelist)]
+    (doseq [[label state] [["expired" (make-state-token cfg {:exp (ct/in-past {:minutes 1})})]
+                           ["wrong issuer" (make-state-token cfg {:iss "other"})]
+                           ["corrupt" "not-a-valid-state"]]]
+      (t/testing (str label " state")
+        (binding [cf/config {:public-uri "http://localhost:3449/penpot"}]
+          (let [response (#'oidc/callback-handler cfg (default-request cfg :state state))
+                query    (get-uri-query (redirect-location response))]
+            (t/is (= 302 (::yres/status response)))
+            (t/is (= {:screen "auth-login" :error "oidc-retry"} query))
+            (t/is (= "http://localhost:3449/penpot"
+                     (str (assoc (u/uri (redirect-location response)) :query nil))))))))
+    (t/testing "missing state"
+      (binding [cf/config {:public-uri "http://localhost:3449/penpot"}]
+        (let [response (#'oidc/callback-handler cfg (dissoc (default-request cfg) :state))
+              query    (get-uri-query (redirect-location response))]
+          (t/is (= 302 (::yres/status response)))
+          (t/is (= {:screen "auth-login" :error "oidc-retry"} query)))))))
+
+(t/deftest callback-log-context-drops-request-params
+  (let [request (-> (default-request base-cfg
+                                     :state "sentinel-state"
+                                     :code "sentinel-code")
+                    (assoc ::http/auth-data {:token "sentinel-token"}))
+        context (binding [cf/config {:public-uri "http://localhost:3449"}]
+                  (#'oidc/callback-log-context request))]
+    (t/is (not (contains? context :request/params)))
+    (t/is (= "/api/auth/oidc/callback" (:request/path context)))
+    (t/is (not (str/includes? (pr-str context) "sentinel")))))
+
+(t/deftest token-rejection-classifies-only-invalid-grant-400
+  (let [invalid (ex-info "unable to fetch access token"
+                         {:type :internal
+                          :code :unable-to-fetch-access-token
+                          :response-status 400
+                          :response-body "{\"error\":\"invalid_grant\"}"})
+        server  (ex-info "unable to fetch access token"
+                         {:type :internal
+                          :code :unable-to-fetch-access-token
+                          :response-status 500
+                          :response-body "{\"error\":\"invalid_grant\"}"})
+        client  (ex-info "unable to fetch access token"
+                         {:type :internal
+                          :code :unable-to-fetch-access-token
+                          :response-status 400
+                          :response-body "{\"error\":\"invalid_client\"}"})
+        garbage (ex-info "unable to fetch access token"
+                         {:type :internal
+                          :code :unable-to-fetch-access-token
+                          :response-status 400
+                          :response-body "not-json"})
+        rejection (#'oidc/token-rejection invalid)]
+    (t/is (= {:level :wrn
+              :error "oidc-retry"
+              :code :unable-to-fetch-access-token
+              :reason "invalid-grant"
+              :response-status 400}
+             rejection))
+    (t/is (nil? (#'oidc/token-rejection server)))
+    (t/is (nil? (#'oidc/token-rejection client)))
+    (t/is (nil? (#'oidc/token-rejection garbage)))
+    (t/is (not (str/includes? (pr-str rejection) "invalid_grant")))))
+
+(t/deftest callback-invalid-grant-redirects-to-login-retry
+  (let [cfg      (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
+        provider {:type "oidc" :id "oidc" :token-uri "https://idp.example.com/token"}
+        state    (make-state-token cfg {:provider "oidc"})
+        request  (default-request cfg :state state)]
+    (binding [cf/config {:public-uri "http://localhost:3449"}]
+      (with-redefs [app.auth.oidc/resolve-provider (constantly provider)]
+        (with-mocks [http-mock {:target 'app.http.client/req
+                                :return {:status 400 :body "{\"error\":\"invalid_grant\"}"}}]
+          (let [response (#'oidc/callback-handler cfg request)
+                query    (get-uri-query (redirect-location response))]
+            (t/is (= 302 (::yres/status response)))
+            (t/is (= {:screen "auth-login" :error "oidc-retry"} query))))))))
+
+(t/deftest callback-provider-server-error-keeps-generic-error
+  (let [cfg      (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
+        provider {:type "oidc" :id "oidc" :token-uri "https://idp.example.com/token"}
+        state    (make-state-token cfg {:provider "oidc"})
+        request  (default-request cfg :state state)]
+    (binding [cf/config {:public-uri "http://localhost:3449"}]
+      (with-redefs [app.auth.oidc/resolve-provider (constantly provider)]
+        (with-mocks [http-mock {:target 'app.http.client/req
+                                :return {:status 500 :body "{\"error\":\"invalid_grant\"}"}}]
+          (let [response (#'oidc/callback-handler cfg request)
+                query    (get-uri-query (redirect-location response))]
+            (t/is (= 302 (::yres/status response)))
+            (t/is (= "unable-to-auth" (:error query)))))))))
+
+(t/deftest organization-sso-invalid-grant-keeps-sso-redirect-and-audit-event
+  (let [manager (session/inmemory-manager)
+        cfg     (assoc base-cfg ::session/manager manager)
+        sso     {:active true
+                 :organization-id test-organization-id
+                 :issuer "https://idp.example.com"}
+        state   (make-state-token cfg {:dest-url "http://localhost:3449/?screen=workspace"
+                                       :organization-id test-organization-id
+                                       :profile-id test-profile-id})
+        request (assoc (default-request cfg :state state)
+                       ::session/session {:id (uuid/next) :profile-id test-profile-id :props {}})
+        events  (atom [])]
+    (binding [cf/config {:public-uri "http://localhost:3449"}]
+      (with-redefs [app.nitrate/call (constantly sso)
+                    app.auth.oidc/prepare-organization-sso-provider (constantly {})
+                    app.auth.oidc/get-info
+                    (fn [& _]
+                      (ex/raise :type :internal
+                                :code :unable-to-fetch-access-token
+                                :response-status 400
+                                :response-body "{\"error\":\"invalid_grant\"}"))
+                    app.loggers.audit/submit (fn [_ event] (swap! events conj event))]
+        (let [response (#'oidc/organization-sso-callback-handler cfg request state "code")
+              location (redirect-location response)]
+          (t/is (= 302 (::yres/status response)))
+          (t/is (= "true" (:sso-error (get-uri-query location))))
+          (t/is (= "http://localhost:3449/" (str (assoc (u/uri location) :query nil))))
+          (t/is (some? (last @events))))))))

@@ -1135,6 +1135,53 @@
     {::yres/status 200
      ::yres/body {:redirect-uri uri}}))
 
+(defn- callback-log-context
+  "Error context for callback logs. The request params carry the OIDC state
+  and authorization code, so they must not reach the log."
+  [request]
+  (dissoc (errors/request->context request) :request/params))
+
+(defn- state-rejection
+  "Classify a state verification failure as an expected callback rejection.
+  Returns nil for unexpected failures, which keep their error-level log."
+  [failure]
+  (let [{:keys [type code reason cause]} (ex-data failure)]
+    (cond
+      (= :missing-state reason)
+      {:level :wrn :error "oidc-retry" :reason "missing-state"}
+
+      (and (= :validation type)
+           (= :invalid-token code)
+           (or (= :token-expired reason) (= :invalid-issuer reason)))
+      {:level :wrn :error "oidc-retry" :reason (d/name reason)}
+
+      (and (= :validation type) (= :signature cause))
+      {:level :wrn :error "oidc-retry" :reason "invalid-state"})))
+
+(defn- token-rejection
+  "Classify a provider rejection of the authorization code as expected,
+  but only for an HTTP 400 with the `invalid_grant` OAuth error."
+  [cause]
+  (let [{:keys [type code response-status response-body]} (ex-data cause)]
+    (when (and (= :internal type)
+               (= :unable-to-fetch-access-token code)
+               (= 400 response-status)
+               (= "invalid_grant" (token-endpoint-error {:body response-body})))
+      {:level :wrn
+       :error "oidc-retry"
+       :code code
+       :reason "invalid-grant"
+       :response-status response-status})))
+
+(defn- log-rejection
+  [hint rejection]
+  (l/wrn :hint hint
+         :code (:code rejection)
+         :reason (:reason rejection)
+         :provider (:provider rejection)
+         :organization-id (:organization-id rejection)
+         :response-status (:response-status rejection)))
+
 (defn- organization-sso-callback-handler
   "Handle the organization-SSO branch of the OIDC callback: state carries
   :dest-url — exchange the authorization code with the OIDC provider to
@@ -1172,13 +1219,12 @@
              cfg request (:profile-id session) organization-id "organization-sso-auth-succeeded")))
         (redirect-response (or dest-url (public-uri-base))))
       (catch Throwable cause
-        (let [{:keys [code]} (ex-data cause)]
-          (binding [l/*context* (errors/request->context request)]
-            (if (some? code)
-              (l/warn :hint "organization sso callback failed"
-                      :code code
-                      :message (ex-message cause)
-                      :organization-id (:organization-id state))
+        (let [rejection (some-> (token-rejection cause)
+                                (assoc :provider (:provider state)
+                                       :organization-id (:organization-id state)))]
+          (binding [l/*context* (callback-log-context request)]
+            (if rejection
+              (log-rejection "organization sso callback rejected" rejection)
               (l/err :hint "unexpected error on organization sso callback"
                      :organization-id (:organization-id state)
                      :cause cause))))
@@ -1223,10 +1269,15 @@
   exactly one of the two is non-nil: the decoded claims on success, or the
   verification error when the token is missing, invalid or expired."
   [cfg params]
-  (try
-    [(tokens/verify cfg {:token (:state params) :iss "oidc"}) nil]
-    (catch Throwable cause
-      [nil cause])))
+  (if-let [token (:state params)]
+    (try
+      [(tokens/verify cfg {:token token :iss "oidc"}) nil]
+      (catch Throwable cause
+        [nil cause]))
+    [nil (ex-info "missing oidc state"
+                  {:type :validation
+                   :code :invalid-token
+                   :reason :missing-state})]))
 
 (defn- handle-oidc-callback
   [cfg {:keys [params] :as request} state failure]
@@ -1307,11 +1358,20 @@
                      (sxf request)))))))
 
       (catch Throwable cause
-        (binding [l/*context* (errors/request->context request)]
-          (if (= :unable-to-retrieve-user-info (:code (ex-data cause)))
-            (l/wrn :hint "error on process oidc callback" :cause cause)
-            (l/err :hint "error on process oidc callback" :cause cause))
-          (redirect-with-error "unable-to-auth" (ex-message cause)))))))
+        (let [rejection (or (state-rejection failure) (token-rejection cause))
+              rejection (cond-> rejection
+                          (and rejection (some? state))
+                          (assoc :provider (:provider state)))]
+          (binding [l/*context* (callback-log-context request)]
+            (if rejection
+              (do
+                (log-rejection "oidc callback rejected" rejection)
+                (redirect-with-error (:error rejection)))
+              (do
+                (if (= :unable-to-retrieve-user-info (:code (ex-data cause)))
+                  (l/wrn :hint "error on process oidc callback" :cause cause)
+                  (l/err :hint "error on process oidc callback" :cause cause))
+                (redirect-with-error "unable-to-auth" (ex-message cause))))))))))
 
 (defn- callback-handler
   "Callback entrypoint. The IdP redirect is a browser navigation that
