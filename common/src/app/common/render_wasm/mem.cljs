@@ -47,6 +47,23 @@
   []
   (unchecked-get ^js wasm/internal-module "HEAPU32"))
 
+(defn get-allocator-stats
+  "Returns byte counts for allocations in use and free chunks in the active module.
+
+  Returns:
+    A map with :allocator-in-use-bytes and :allocator-free-bytes."
+  []
+  (let [pointer (h/call wasm/internal-module "_get_wasm_allocator_stats")
+        offset  (unsigned-bit-shift-right pointer 2)
+        heap    (get-heap-u32)]
+    {:allocator-in-use-bytes (aget heap offset)
+     :allocator-free-bytes (aget heap (inc offset))}))
+
+(defn get-linear-memory-limit
+  "Returns the configured linear memory limit in bytes for the active module."
+  []
+  (h/call wasm/internal-module "_get_wasm_linear_memory_limit"))
+
 (defn get-heap-i32
   "Returns a Uint32Array view of the heap"
   []
