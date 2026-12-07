@@ -23,13 +23,16 @@
    [:trace {:optional true} :any]])
 
 (def schema:phase
-  "Raw command history for one phase execution, including partial failures."
-  [:map {:closed true}
-   [:phase [:enum :preparation :main :reset]]
-   [:preparation-id some?]
-   [:outcome [:enum :completed :failed]]
-   [:events [:vector schema:event]]
-   [:diagnostics {:optional true} [:vector :any]]])
+  "Raw command history and, for completed phases, elapsed milliseconds."
+  [:and
+   [:map {:closed true}
+    [:phase [:enum :preparation :main :reset]]
+    [:preparation-id some?]
+    [:outcome [:enum :completed :failed]]
+    [:elapsed-ms {:optional true} [:fn #(and (js/Number.isFinite %) (<= 0 %))]]
+    [:events [:vector schema:event]]
+    [:diagnostics {:optional true} [:vector :any]]]
+   [:fn #(or (= :completed (:outcome %)) (not (contains? % :elapsed-ms)))]])
 
 (def schema:fingerprint
   "The content digest of the actual validated starting snapshot."

@@ -570,11 +570,21 @@
                                      (block :reset :prep [])])
                  (assoc-in run [:attempts 0 :preparation-id] :unknown)
                  (assoc-in run [:attempts 0 :phases 0 :preparation-id] :unknown)
+                 (assoc-in run [:attempts 0 :phases 0 :elapsed-ms] -1)
+                 (assoc-in run [:preparations 0 :phases 0 :elapsed-ms] js/Infinity)
                  (assoc-in run [:attempts 0 :phases 0 :events 0 :metrics :command/elapsed] [])
                  (assoc-in run [:attempts 0 :phases 0 :events 0 :metrics :command/elapsed] [1 2])
                  (assoc-in run [:remaining :saved/pan :repetitions] 2)]]
       (t/is (= ::result/invalid-record
                (error-type #(result/decode (transit/encode-str bad))))))))
+
+(t/deftest saved-failed-phase-rejects-a-duration
+  (let [run  (-> (new-run 0 1 :reuse)
+                 (result/record-preparation (preparation :prep []))
+                 (add-attempt :prep false :failed [(assoc (block :main :prep []) :outcome :failed)])
+                 (result/finish-run "end" {:reason :failed}))
+        text (transit/encode-str (assoc-in run [:attempts 0 :phases 0 :elapsed-ms] 1))]
+    (t/is (= ::result/invalid-record (error-type #(result/decode text))))))
 
 (t/deftest saved-failures-reject-malformed-diagnostics
   (let [diagnostic {:phase "main" :message "renderer failed"}

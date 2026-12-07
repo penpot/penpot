@@ -563,7 +563,7 @@
                        (t/is (< viewport-ready-ms full-ms))
                        (t/is (= [{:phase :preparation
                                   :preparation-id (:preparation-id preparation)
-                                  :outcome :completed :events []}]
+                                  :outcome :completed :elapsed-ms 58 :events []}]
                                 (:phases preparation))))
                      (cleanup)
                      (done)))
@@ -612,6 +612,48 @@
                                "preparation and camera finalization each render once"))
                        (cleanup)
                        (done)))))))
+
+(t/deftest ^:async times-full-preparation-and-each-attempt
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 100)
+         (let [import-glue (unchecked-get js/globalThis "dynamicImport")
+               advance     (fn [ms]
+                             (let [now (unchecked-get js/globalThis "__benchNow")]
+                               (unchecked-set js/globalThis "__benchNow" (+ now ms))))
+               finish      (fn [ms rtx]
+                             (-> (js/Promise.resolve rtx)
+                                 (.then (fn [context]
+                                          (advance ms)
+                                          context))))
+               next-ms     (atom 4)
+               work        (fn [rtx] (finish (swap! next-ms inc) rtx))]
+           (unchecked-set js/globalThis "dynamicImport"
+                          (fn [url]
+                            (advance 11)
+                            (import-glue url)))
+           (register-phase-case
+            {:params {:count 2}
+             :context :reuse
+             :preparation {:render :none
+                           :callback #(camera/render-sync* (finish 3 %))}
+             :reset work}
+            work)
+           (let [prepared  (transit/decode-str (await (browser/prepare-scene-request (scene-args 7 {}))))
+                 prep      (:preparation prepared)
+                 request   (transit/encode-str {:preparation-id (:preparation-id prep)})
+                 first     (transit/decode-str (await (browser/run-prepared request)))
+                 second    (transit/decode-str (await (browser/run-prepared request)))
+                 durations (juxt :phase :elapsed-ms)]
+             (t/is (= ["ok" "ok" "ok"] (mapv :status [prepared first second])))
+             (t/is (= [[:preparation 14]] (mapv durations (:phases prep))))
+             (t/is (= [[[:main 5] [:reset 6]]
+                       [[:main 7] [:reset 8]]]
+                      (mapv #(mapv durations (:phases %)) [first second])))))
+         (finally
+           (cleanup)))))))
 
 (t/deftest ^:async reused-context-prepares-once-and-resets-each-main
   (await
@@ -763,7 +805,7 @@
                        {:command ::camera/render-sync :metrics {:command/elapsed [0]}}]
                       (:events block)))
              (t/is (= [{:phase :main :preparation-id (:preparation-id prep)
-                        :outcome :completed :events []}]
+                        :outcome :completed :elapsed-ms 0 :events []}]
                       (:phases evidence)))
              (t/is (= (if (= render :none) 0 1) (effect-count (read-calls) "render"))))
            (finally
@@ -969,6 +1011,8 @@
                (t/is (= (if (= failed-phase :reset) [:main :reset] [failed-phase])
                         (mapv :phase blocks)))
                (t/is (= :failed (:outcome (last blocks))))
+               (t/is (= (if (= failed-phase :reset) [0 nil] [nil])
+                        (mapv :elapsed-ms (:phases stored))))
                (t/is (= (repeat (count blocks)
                                 [{:command ::camera/render-sync :metrics {:command/elapsed [0]}}])
                         (map :events blocks)))
@@ -1201,6 +1245,8 @@
            (t/is (= {:upload-ms 75 :saved-text-upload-ms 49 :view-finalization-ms 23}
                     (select-keys (:diagnostics prep)
                                  [:upload-ms :saved-text-upload-ms :view-finalization-ms])))
+           (t/is (= 117 (get-in prep [:phases 0 :elapsed-ms]))
+                 "preparation spans upload, layout, and initial view finalization")
            (t/is (= [{:command :benches.render-wasm.runtime.text/layout :metrics {:command/elapsed [19]}}]
                     (get-in prep [:phases 0 :events]))))
          (finally

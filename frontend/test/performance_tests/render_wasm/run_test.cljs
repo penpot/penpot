@@ -717,7 +717,7 @@
                                                       :fingerprint {:algorithm :sha-256 :digest (apply str (repeat 64 "a"))}
                                                       :effective-graphics {} :diagnostics {}
                                                       :phases [{:phase :preparation :preparation-id preparation-id
-                                                                :outcome :completed :events []}]}}))
+                                                                :outcome :completed :elapsed-ms 4 :events []}]}}))
                           :run (^:async fn [page request bounds]
                                  (let [id (:preparation-id (transit/decode-str request))
                                        case-id (get @prepared id)
@@ -729,6 +729,7 @@
                                            bounds))
                                    {:status "ok"
                                     :phases [{:phase :main :preparation-id id :outcome :completed
+                                              :elapsed-ms 12
                                               :events [{:command :fixture/work :metrics {:command/elapsed [1]}}]}]})))]
       (fs/writeFileSync (path/join dir "index.html")
                         (str "<!doctype html><script>window.__benchReady=true;"
@@ -743,6 +744,8 @@
                                            [(collected :case/a :reuse) (collected :case/b :reuse)] opts nil))
               saved (saved-record response)]
           (t/is (= [:completed :failed] (mapv :outcome (attempts-for saved :case/a))))
+          (t/is (= [4] (mapv :elapsed-ms (mapcat :phases (preparations-for saved :case/a)))))
+          (t/is (= [[12] []] (mapv #(mapv :elapsed-ms (:phases %)) (attempts-for saved :case/a))))
           (t/is (= :timed-out (get-in saved [:case-outcomes :case/a :outcome])))
           (t/is (= [:completed :completed] (mapv :outcome (attempts-for saved :case/b))))
           (t/is (= :completed (get-in saved [:case-outcomes :case/b :outcome])))
