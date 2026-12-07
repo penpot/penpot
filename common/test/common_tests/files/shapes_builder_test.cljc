@@ -6,7 +6,9 @@
 
 (ns common-tests.files.shapes-builder-test
   (:require
+   [app.common.data :as d]
    [app.common.files.shapes-builder :as sb]
+   [app.common.math :as mth]
    [app.common.svg :as csvg]
    [app.common.types.color :as clr]
    [clojure.test :as t]))
@@ -341,3 +343,111 @@
 
     (t/is (= "my.svg.icon" (:name root)))))
 
+;; Percentage lengths on shapes resolve against the SVG viewport, not
+;; the object bounding box: `width="100%"` must cover the whole viewBox
+;; instead of becoming a 1x1 shape.
+(t/deftest create-svg-shapes-resolves-percent-lengths-against-viewbox
+  (let [svg-data     {:name "percents"
+                      :tag :svg
+                      :attrs {:width "200" :height "100" :viewBox "0 0 200 100"}
+                      :content [{:tag :rect
+                                 :attrs {:width "100%" :height "100%"}
+                                 :content []}
+                                {:tag :rect
+                                 :attrs {:x "25%" :y "10%" :width "50%" :height "80%"}
+                                 :content []}
+                                {:tag :circle
+                                 :attrs {:cx "50%" :cy "50%" :r "10%"}
+                                 :content []}]}
+        [_ children] (sb/create-svg-shapes svg-data {:x 0 :y 0} {} nil nil #{} false)
+        [full part]  (filter #(and (= :rect (:type %)) (not (:hidden %))) children)
+        circle       (first (filter #(= :circle (:type %)) children))
+        ;; A percent radius is relative to sqrt((w^2 + h^2) / 2)
+        radius       (* 0.1 (mth/sqrt (/ (+ (* 200 200) (* 100 100)) 2)))]
+
+    (t/is (mth/close? 200 (:width full)))
+    (t/is (mth/close? 100 (:height full)))
+
+    (t/is (mth/close? 50 (:x part)))
+    (t/is (mth/close? 10 (:y part)))
+    (t/is (mth/close? 100 (:width part)))
+    (t/is (mth/close? 80 (:height part)))
+
+    (t/is (mth/close? (- 100 radius) (:x circle)))
+    (t/is (mth/close? (- 50 radius) (:y circle)))
+    (t/is (mth/close? (* 2 radius) (:width circle)))))
+
+;; A percent coordinate is a length in user units: with a viewBox that
+;; does not start at 0 0, `x="10%"` is the same as `x="20"` here, not
+;; the viewBox origin plus 20.
+(t/deftest create-svg-shapes-ignores-viewbox-origin-for-percent-coords
+  (let [svg-data           {:name "origin"
+                            :tag :svg
+                            :attrs {:width "400" :height "200" :viewBox "10 20 200 100"}
+                            :content [{:tag :rect
+                                       :attrs {:x "10%" :y "20%" :width "50%" :height "40%"}
+                                       :content []}
+                                      {:tag :rect
+                                       :attrs {:x "20" :y "20" :width "100" :height "40"}
+                                       :content []}]}
+        [_ children]       (sb/create-svg-shapes svg-data {:x 0 :y 0} {} nil nil #{} false)
+        [percent absolute] (filter #(and (= :rect (:type %)) (not (:hidden %))) children)]
+
+    (t/is (mth/close? (:x absolute) (:x percent)))
+    (t/is (mth/close? (:y absolute) (:y percent)))
+    (t/is (mth/close? (:width absolute) (:width percent)))
+    (t/is (mth/close? (:height absolute) (:height percent)))))
+
+;; Elements that default to objectBoundingBox units keep percentages as
+;; fractions, and percentages that are not lengths stay ratios.
+(t/deftest create-svg-shapes-keeps-percent-fractions-for-bounding-box-units
+  (let [svg-data        {:name "fractions"
+                         :tag :svg
+                         :attrs {:width "200" :height "100" :viewBox "0 0 200 100"}
+                         :content [{:tag :linearGradient
+                                    :attrs {:id "grad" :x1 "25%" :x2 "75%"}
+                                    :content [{:tag :stop
+                                               :attrs {:offset "50%" :stop-color "#000000"}
+                                               :content []}]}
+                                   {:tag :pattern
+                                    :attrs {:id "pat" :width "25%" :height "50%"}
+                                    :content []}
+                                   {:tag :rect
+                                    :attrs {:width "10" :height "10"
+                                            :fill "#ff0000" :fill-opacity "50%"}
+                                    :content []}]}
+        [root children] (sb/create-svg-shapes svg-data {:x 0 :y 0} {} nil nil #{} false)
+        grad            (get-in root [:svg-defs "grad"])
+        pat             (get-in root [:svg-defs "pat"])
+        rect            (first (filter #(and (= :rect (:type %)) (not (:hidden %))) children))]
+
+    (t/is (= "0.25" (get-in grad [:attrs :x1])))
+    (t/is (= "0.75" (get-in grad [:attrs :x2])))
+    (t/is (= "0.5" (get-in grad [:content 0 :attrs :offset])))
+    (t/is (= "0.25" (get-in pat [:attrs :width])))
+    (t/is (= "0.5" (get-in pat [:attrs :height])))
+    (t/is (= 0.5 (:fill-opacity (first (:fills rect)))))))
+
+(t/deftest create-svg-shapes-resolves-percent-mask-region-in-user-space
+  (let [svg-data {:name "user-space-mask"
+                  :tag :svg
+                  :attrs {:width "200" :height "100" :viewBox "10 20 200 100"}
+                  :content [{:tag :mask
+                             :attrs {:id "mask" :maskUnits "userSpaceOnUse"
+                                     :x "10%" :y "20%" :width "100%" :height "50%"}
+                             :content []}]}
+        [root]   (sb/create-svg-shapes svg-data {:x 0 :y 0} {} nil nil #{} false)
+        attrs    (get-in root [:svg-defs "mask" :attrs])]
+
+    (t/is (= [20.0 20.0 200.0 50.0]
+             (mapv #(d/parse-double (get attrs %)) [:x :y :width :height])))))
+
+(t/deftest create-svg-shapes-keeps-percent-fractions-for-default-mask
+  (let [svg-data {:name "default-mask"
+                  :tag :svg
+                  :attrs {:width "200" :height "100" :viewBox "10 20 200 100"}
+                  :content [{:tag :mask :attrs {:id "mask"} :content []}]}
+        [root]   (sb/create-svg-shapes svg-data {:x 0 :y 0} {} nil nil #{} false)
+        attrs    (get-in root [:svg-defs "mask" :attrs])]
+
+    (t/is (= ["-0.1" "-0.1" "1.2" "1.2"] ((juxt :x :y :width :height) attrs)))))

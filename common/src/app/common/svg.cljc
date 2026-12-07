@@ -1121,6 +1121,11 @@
 
     (->> svg-data (map-nodes fix-node-defaults))))
 
+;; Preserve fractional percentages for definition tags without explicit
+;; units, including filter primitives whose units come from the parent.
+(def ^:private bbox-units-tags
+  (conj filter-tags :linearGradient :radialGradient :pattern :mask))
+
 (defn calculate-ratio
   ;;  sqrt((actual-width)**2 + (actual-height)**2)/sqrt(2).
   [width height]
@@ -1134,17 +1139,13 @@
   normalization; do not switch to kebab."
   [svg-data]
   ;; https://www.w3.org/TR/SVG11/single-page.html#coords-Units
-  (let [viewbox {:x (:offset-x svg-data)
-                 :y (:offset-y svg-data)
-                 :width (:width svg-data)
+  (let [viewbox {:width (:width svg-data)
                  :height (:height svg-data)
                  :ratio (calculate-ratio (:width svg-data) (:height svg-data))}]
+    ;; A percent coordinate is a length in user units, so the viewbox
+    ;; origin is not added to it
     (letfn [(fix-length [prop-length val]
               (* (get viewbox prop-length) (/ val 100.)))
-
-            (fix-coord [prop-coord prop-length val]
-              (+ (get viewbox prop-coord)
-                 (fix-length prop-length val)))
 
             (fix-percent-attr-viewbox [attr-key attr-val]
               (let [is-percent? (str/ends-with? attr-val "%")
@@ -1157,8 +1158,8 @@
                 (if is-percent?
                   (let [attr-num (d/parse-double (str/rtrim attr-val "%"))]
                     (str (cond
-                           (is-x? attr-key)      (fix-coord  :x :width attr-num)
-                           (is-y? attr-key)      (fix-coord  :y :height attr-num)
+                           (is-x? attr-key)      (fix-length :width attr-num)
+                           (is-y? attr-key)      (fix-length :height attr-num)
                            (is-width? attr-key)  (fix-length :width attr-num)
                            (is-height? attr-key) (fix-length :height attr-num)
                            (is-other? attr-key)  (fix-length :ratio attr-num)
@@ -1193,14 +1194,19 @@
               (let [units (or (get-in node [:attrs :filterUnits])
                               (get-in node [:attrs :gradientUnits])
                               (get-in node [:attrs :patternUnits])
-                              (get-in node [:attrs :clipUnits]))]
+                              (get-in node [:attrs :maskUnits])
+                              (get-in node [:attrs :clipUnits])
+                              (when (contains? bbox-units-tags (:tag node))
+                                "objectBoundingBox"))]
 
+                ;; Lengths resolve against the viewbox first, so only
+                ;; the remaining percents (opacity, offset) become ratios
                 (cond-> node
-                  (or (= "objectBoundingBox" units) (nil? units))
-                  (update :attrs #(reduce-kv fix-percent-attr-numeric % %))
-
                   (not= "objectBoundingBox" units)
-                  (update :attrs fix-percent-attrs-viewbox))))]
+                  (update :attrs fix-percent-attrs-viewbox)
+
+                  (or (= "objectBoundingBox" units) (nil? units))
+                  (update :attrs #(reduce-kv fix-percent-attr-numeric % %)))))]
 
       (map-nodes fix-percent-values svg-data))))
 
