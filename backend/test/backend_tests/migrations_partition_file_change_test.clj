@@ -9,9 +9,13 @@
   migration that makes kind mandatory and revision slots unique."
 
   (:require
+   [app.common.files.defaults :as cfd]
+   [app.common.files.migrations :as fmg]
    [app.common.time :as ct]
+   [app.common.types.file :as ctf]
    [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.migrations :as migrations]
    [app.util.blob :as blob]
    [app.util.migrations :as mg]
@@ -293,6 +297,75 @@
                                 ORDER BY t.relid::text"])
    :index (:name (db/exec-one! conn ["SELECT to_regclass('file_change__file_id__kind__revn__idx')::text AS name"]))
    :registry (db/exec! conn ["SELECT module, step FROM migrations ORDER BY module, step"])})
+
+(defn- seed-equivalent-snapshot
+  [conn {:keys [id revn version data migrations features]} profile-id kind]
+  (let [snapshot-id (uuid/next)]
+    (db/insert! conn :file-change
+                {:id snapshot-id :file-id id :revn revn :kind kind
+                 :label "Manual version" :created-by "user" :profile-id profile-id
+                 :version version :features (db/create-array conn "text" features)
+                 :migrations (db/create-array conn "text" migrations)})
+    (db/insert! conn :file-data
+                {:id snapshot-id :file-id id :type "snapshot"
+                 :backend "db" :data (blob/encode data)})
+    snapshot-id))
+
+(defn- check-pre-0161-snapshot-writer
+  [kinds check-result]
+  (with-pre-0161-schema
+    (fn [conn schema]
+      ;; The writer reads the storage pointer even for a DB payload.
+      (db/exec! conn ["CREATE TABLE storage_object (id uuid PRIMARY KEY)"])
+      (migrate conn #{"0159-add-file-data-storage-object-id"})
+      (let [file-id    (uuid/next)
+            profile-id (uuid/next)
+            file       {:id file-id :revn 1 :vern 0 :version cfd/version
+                        :data (ctf/make-file-data file-id)
+                        :features #{"components/v2"}
+                        :migrations fmg/available-migrations}
+            _          (db/insert! conn :file {:id file-id})
+            _          (db/insert! conn :profile {:id profile-id})
+            ids        (mapv #(seed-equivalent-snapshot conn file profile-id %) kinds)
+            before     (get-0161-state conn)]
+        (t/is (seq (:kind-columns before)))
+        (t/is (every? (comp false? :attnotnull) (:kind-columns before)))
+        (t/is (nil? (:index before)))
+        (t/is (= (zipmap ids kinds) (into {} (map (juxt :id :kind)) (:rows before))))
+        (t/is (= (count ids) (:row-count before) (count (:payloads before))))
+        (let [out (th/try-on!
+                   (db/tx-run! conn
+                               (fn [cfg]
+                                 (t/is (= {:schema schema :path schema}
+                                          (db/exec-one! cfg ["SELECT current_schema() AS schema,
+                                                                     current_setting('search_path') AS path"])))
+                                 (t/is (= file-id
+                                          (:id (db/exec-one! cfg ["SELECT id FROM file WHERE id = ? FOR UPDATE"
+                                                                  file-id]))))
+                                 (fsnap/create! cfg file {:created-by "user"
+                                                          :profile-id profile-id
+                                                          :label "Try to save the same state"
+                                                          :reuse-existing true}))))]
+          (check-result ids out))
+        (t/is (= before (get-0161-state conn)))))))
+
+(t/deftest the-snapshot-writer-reuses-a-manual-version-with-null-kind
+  (check-pre-0161-snapshot-writer
+   [nil]
+   (fn [[snapshot-id] out]
+     (t/is (th/success? out))
+     (t/is (= {:id snapshot-id :snapshot-result :existing :label "Manual version"}
+              (select-keys (:result out) [:id :snapshot-result :label]))))))
+
+(t/deftest the-snapshot-writer-refuses-ambiguous-or-inconsistent-legacy-slots
+  (doseq [[description kinds] [["two equivalent manual snapshots" [1 1]]
+                               ["an equivalent labelled row with revision kind" [2]]]]
+    (t/testing description
+      (check-pre-0161-snapshot-writer
+       kinds
+       (fn [_ out]
+         (t/is (= :snapshot-version-conflict (th/ex-code (:error out))))
+         (t/is (nil? (:result out))))))))
 
 (defn- run-0161
   [schema]

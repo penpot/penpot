@@ -10,6 +10,7 @@
   (:require
    [app.binfile.common :as bfc]
    [app.common.data :as d]
+   [app.common.exceptions :as ex]
    [app.common.files.migrations :as fmg]
    [app.common.files.validate :as cfv]
    [app.common.time :as ct]
@@ -92,26 +93,43 @@
                             {:id id}))))
 
 
-(def ^:private sql:snapshots-with-file
-  "WITH files AS (
-     SELECT f.id AS file_id,
-            (SELECT fc.id
-               FROM file_change AS fc
-              WHERE fc.label = ?
-                AND fc.file_id = f.id
-              ORDER BY fc.created_at DESC
-              LIMIT 1) AS id
-       FROM file AS f
-   ) SELECT * FROM files
-      WHERE file_id = ANY(?)
-        AND id IS NOT NULL")
+(def ^:private sql:available-admin-snapshots
+  ;; Match the administrative visibility predicate in fsnap/load-snapshot
+  ;; without loading the payload. Restore rechecks visibility by ID.
+  "SELECT id, file_id, label, revn, created_at, created_by
+     FROM file_change
+    WHERE label IS NOT NULL
+      AND created_by = 'admin'
+      AND (deleted_at IS NULL OR deleted_at >= ?::timestamptz)")
 
-(defn search-file-snapshots
-  "Get a seq parirs of file-id and snapshot-id for a set of files
-   and specified label"
-  [conn file-ids label]
-  (db/exec! conn [sql:snapshots-with-file label
-                  (db/create-array conn "uuid" file-ids)]))
+(defn get-admin-file-snapshots
+  "List available administrative backup metadata for one file."
+  [cfg file-id]
+  (let [sql (str sql:available-admin-snapshots " AND file_id = ? ORDER BY created_at DESC")]
+    (db/exec! cfg [sql (ct/now) file-id])))
+
+(defn- get-team-snapshot-selection
+  [conn team-id file-ids label]
+  (let [sql        (str sql:available-admin-snapshots " AND file_id = ANY(?) AND label = ?")
+        candidates (db/exec! conn [sql (ct/now) (db/create-array conn "uuid" file-ids) label])
+        counts     (frequencies (map :file-id candidates))
+        missing    (filterv #(not (contains? counts %)) file-ids)
+        ambiguous  (filterv #(> (get counts % 0) 1) file-ids)]
+    (when (seq missing)
+      (ex/raise :type :validation
+                :code :incomplete-team-snapshot
+                :hint "no available administrative backup with this label for some files"
+                :team-id team-id
+                :label label
+                :file-ids missing))
+    (when (seq ambiguous)
+      (ex/raise :type :validation
+                :code :ambiguous-team-snapshot
+                :hint "more than one available administrative backup with this label for some files"
+                :team-id team-id
+                :label label
+                :file-ids ambiguous))
+    candidates))
 
 (defn take-team-snapshot!
   [system team-id label]
@@ -127,21 +145,12 @@
 
 (defn restore-team-snapshot!
   [system team-id label]
-  (let [conn (db/get-connection system)
-        ids  (->> (get-and-lock-team-files conn team-id)
-                  (into #{}))
-
-        snap (search-file-snapshots conn ids label)
-        ids' (into #{} (map :file-id) snap)]
-
-    (when (not= ids ids')
-      (throw (RuntimeException. "no uniform snapshot available")))
-
-    (reduce (fn [result {:keys [file-id id]}]
-              (fsnap/restore! system file-id id :operator true)
-              (inc result))
-            0
-            snap)))
+  (let [conn      (db/get-connection system)
+        file-ids  (get-and-lock-team-files conn team-id)
+        snapshots (get-team-snapshot-selection conn team-id file-ids label)]
+    (doseq [{:keys [file-id id]} snapshots]
+      (fsnap/restore! system file-id id :operator true))
+    (count snapshots)))
 
 (defn mark-migrated!
   "A helper that inserts an entry in the file migration table for make

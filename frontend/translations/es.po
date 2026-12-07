@@ -10229,15 +10229,19 @@ msgstr "Restaurar versión"
 msgid "workspace.versions.button.save"
 msgstr "Guardar versión"
 
-#: src/app/main/data/workspace/versions.cljs:124
+#: src/app/main/data/workspace/versions.cljs:143
 msgid "workspace.versions.create-conflict"
 msgstr "Esta revisión ya tiene una versión que no se puede reutilizar. Haz un cambio y vuelve a intentarlo."
 
-#: src/app/main/data/workspace/versions.cljs:121
+#: src/app/main/data/workspace/versions.cljs:89
+msgid "workspace.versions.create-existing"
+msgstr "Esta revisión ya tiene una versión guardada."
+
+#: src/app/main/data/workspace/versions.cljs:140
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "No se ha creado la versión porque tus cambios no se han podido guardar."
 
-#: src/app/main/data/workspace/versions.cljs:127
+#: src/app/main/data/workspace/versions.cljs:146
 msgid "workspace.versions.create-reload-required"
 msgstr "Recarga Penpot para guardar esta revisión como versión."
 

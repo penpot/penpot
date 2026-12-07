@@ -6,13 +6,19 @@
 
 (ns backend-tests.srepl-main-test
   (:require
+   [app.binfile.common :as bfc]
+   [app.common.features :as cfeat]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.jobs :as jobs]
+   [app.rpc :as-alias rpc]
    [app.srepl.main :as srepl]
    [app.system :as sys]
    [backend-tests.helpers :as th]
+   [clojure.string :as str]
    [clojure.test :as t]
    [mockery.core :refer [with-mocks]]))
 
@@ -42,7 +48,224 @@
     (th/db-update! :profile {:deleted-at deleted-at} {:id (:id profile)})
     profile))
 
+(defn- create-snapshot-test-file
+  [profile i]
+  (:id (th/create-file* i {:profile-id (:id profile)
+                           :project-id (:default-project-id profile)})))
+
+(defn- get-file-head
+  [cfg file-id]
+  (let [{:keys [revn vern data]} (bfc/get-file cfg file-id :realize? true :read-only? true)
+        page-id                 (first (:pages data))]
+    {:revn revn :vern vern :page-name (get-in data [:pages-index page-id :name])}))
+
+(defn- save-page-name
+  [profile file-id page-name]
+  (let [{:keys [revn vern data]} (bfc/get-file th/*system* file-id)
+        page-id                 (first (:pages data))
+        out                     (binding [cf/flags (disj cf/flags :auto-file-snapshot)]
+                                  (th/command! {::th/type :update-file-v2
+                                                ::rpc/profile-id (:id profile)
+                                                :id file-id
+                                                :session-id (uuid/next)
+                                                :revn revn
+                                                :vern vern
+                                                :features cfeat/supported-features
+                                                :commits [{:commit-id (uuid/next)
+                                                           :changes [{:type :mod-page
+                                                                      :id page-id
+                                                                      :name page-name}]}]}))
+        revision                (last (get-in out [:result :written]))]
+    (t/is (th/success? out))
+    (t/is (uuid? (:id revision)))
+    revision))
+
+(defn- create-snapshot
+  [file-id opts]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (let [file (bfc/get-file cfg file-id :lock-for-update? true)]
+                  (fsnap/create! cfg file opts)))))
+
+(defn- snapshot-rpc
+  [method profile file-id & {:as params}]
+  (th/command! (assoc params
+                      ::th/type method
+                      ::rpc/profile-id (:id profile)
+                      :file-id file-id)))
+
+(defn- get-restore-error
+  [f]
+  (try
+    (f)
+    nil
+    (catch clojure.lang.ExceptionInfo cause
+      (ex-data cause))))
+
 ;; --- TESTS
+
+(t/deftest single-file-restore-requires-a-snapshot-id
+  (with-redefs [sys/system th/*system*]
+    (let [profile (th/create-profile* 1)
+          file-id (create-snapshot-test-file profile 1)
+          label   "Shared label"
+          change  (save-page-name profile file-id "Administrative copy")
+          admin   (srepl/take-file-snapshot! :file-id file-id :label label)
+          _       (save-page-name profile file-id "Manual version")
+          manual  (snapshot-rpc :create-file-snapshot profile file-id :label label)
+          _       (save-page-name profile file-id "Automatic version")
+          auto    (create-snapshot file-id {:label label :created-by "system"})
+          _       (save-page-name profile file-id "Current version")
+          before  (get-file-head th/*system* file-id)]
+      (t/is (th/success? manual))
+      (t/is (= :edit (:kind change)))
+      (t/is (= (:revn admin) (:revn change)))
+      (t/is (not= (:id admin) (:id change)))
+
+      (t/testing "a matching label cannot stand in for a snapshot ID"
+        (doseq [[error opts] [[:invalid-snapshot-id {:label label}]
+                              [:invalid-snapshot-id {:label label :id "not-a-uuid"}]
+                              [:snapshot-not-found {:label label :id (uuid/next)}]
+                              [:snapshot-not-found {:label label :id (:id change)}]]]
+          (t/is (= error (:code (get-restore-error #(srepl/restore-file-snapshot! file-id opts)))))
+          (t/is (= before (get-file-head th/*system* file-id)))))
+
+      (t/testing "the exact ID selects any available snapshot even if several share the label"
+        (doseq [[id page-name] [[(:id admin) "Administrative copy"]
+                                [(get-in manual [:result :id]) "Manual version"]
+                                [(:id auto) "Automatic version"]]]
+          (let [previous-revn (:revn (get-file-head th/*system* file-id))]
+            (srepl/restore-file-snapshot! (str file-id) :id (str id))
+            (let [head (get-file-head th/*system* file-id)]
+              (t/is (= page-name (:page-name head)))
+              (t/is (= (inc previous-revn) (:revn head))))))))))
+
+(t/deftest admin-backups-are-listed-in-srepl-but-not-exposed-by-public-rpcs
+  (with-redefs [sys/system th/*system*]
+    (let [profile (th/create-profile* 1)
+          file-id (create-snapshot-test-file profile 1)
+          admin   (srepl/take-file-snapshot! :file-id file-id :label "Administrative backup")
+          _       (save-page-name profile file-id "Manual version")
+          manual  (snapshot-rpc :create-file-snapshot profile file-id :label "User version")
+          _       (save-page-name profile file-id "Automatic version")
+          auto    (create-snapshot file-id {:label "Automatic backup" :created-by "system"})
+          _       (save-page-name profile file-id "Current version")
+          expired (create-snapshot file-id {:label "Expired backup" :created-by "admin"
+                                            :deleted-at (ct/in-past {:hours 1})})
+          output  (with-out-str (srepl/list-file-snapshots! file-id))
+          listed  (snapshot-rpc :get-file-snapshots profile file-id)
+          before  (get-file-head th/*system* file-id)]
+      (t/is (th/success? manual))
+      (t/is (th/success? listed))
+      (t/is (= #{(get-in manual [:result :id]) (:id auto)}
+               (into #{} (map :id) (:result listed))))
+      (doseq [snapshot [admin (:result manual) auto]]
+        (t/is (str/includes? output (str (:id snapshot)))))
+      (t/is (not (str/includes? output (str (:id expired)))))
+      (doseq [method [:get-file-snapshot :restore-file-snapshot]]
+        (let [out (snapshot-rpc method profile file-id :id (:id admin))]
+          (t/is (= :snapshot-not-found (th/ex-code (:error out))))))
+      (t/is (= :snapshot-not-found
+               (:code (get-restore-error #(srepl/restore-file-snapshot! file-id :id (:id expired))))))
+      (t/is (= before (get-file-head th/*system* file-id))))))
+
+(t/deftest team-restore-chooses-available-admin-backups-and-rolls-back-by-default
+  (with-redefs [sys/system th/*system*]
+    (let [profile        (th/create-profile* 1)
+          team-id        (:default-team-id profile)
+          file-a         (create-snapshot-test-file profile 1)
+          file-b         (create-snapshot-test-file profile 2)
+          deleted-file   (create-snapshot-test-file profile 3)
+          project        (th/create-project* 2 {:profile-id (:id profile) :team-id team-id})
+          _              (th/create-file* 4 {:profile-id (:id profile) :project-id (:id project)})
+          ;; Use the same precision in PostgreSQL and the application clock.
+          deadline       (ct/inst (inst-ms (ct/now)))
+          label          "Before maintenance"
+          files          [file-a file-b]
+          get-heads      #(mapv (partial get-file-head th/*system*) files)
+          backed-up      (get-heads)]
+      (th/db-update! :file {:deleted-at deadline} {:id deleted-file})
+      (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
+      (binding [ct/*clock* (ct/fixed-clock (ct/minus deadline (ct/duration "2h")))]
+        (srepl/take-file-snapshot! :file-id file-a :label label)
+        (create-snapshot file-b {:label label :created-by "admin" :deleted-at deadline}))
+      (save-page-name profile file-a "Newer manual state")
+      (save-page-name profile file-b "Newer expired state")
+      (binding [ct/*clock* (ct/fixed-clock (ct/minus deadline (ct/duration "1h")))]
+        (t/is (th/success? (snapshot-rpc :create-file-snapshot profile file-a :label label)))
+        (create-snapshot file-b {:label label :created-by "admin"
+                                 :deleted-at (ct/in-future {:minutes 30})}))
+
+      (let [before (get-heads)]
+        (binding [ct/*clock* (ct/fixed-clock deadline)]
+          (t/is (= 2 (srepl/restore-team-snapshot! (str team-id) label)))
+          (t/is (= before (get-heads)))
+          (t/is (= 2 (srepl/restore-team-snapshot! team-id label :rollback? false)))
+          (let [after (get-heads)]
+            (t/is (= (mapv :page-name backed-up) (mapv :page-name after)))
+            (t/is (= (mapv (comp inc :revn) before) (mapv :revn after)))))))))
+
+(t/deftest team-restore-rejects-missing-and-ambiguous-backups-before-restoring
+  (with-redefs [sys/system th/*system*]
+    (let [profile (th/create-profile* 1)
+          team-id (:default-team-id profile)
+          file-a  (create-snapshot-test-file profile 1)
+          file-b  (create-snapshot-test-file profile 2)
+          label   "Before maintenance"
+          calls   (atom [])
+          restore #(srepl/restore-team-snapshot! team-id label :rollback? false)]
+      (srepl/take-file-snapshot! :file-id file-a :label label)
+      (create-snapshot file-b {:label label :created-by "admin"
+                               :deleted-at (ct/in-past {:hours 1})})
+      (with-redefs [fsnap/restore! (fn [& args] (swap! calls conj args))]
+        (let [error (get-restore-error restore)]
+          (t/is (= :incomplete-team-snapshot (:code error)))
+          (t/is (= [file-b] (:file-ids error))))
+        (t/is (empty? @calls))
+
+        (save-page-name profile file-a "Second administrative copy")
+        (save-page-name profile file-b "Available administrative copy")
+        (srepl/take-file-snapshot! :file-id file-a :label label)
+        (srepl/take-file-snapshot! :file-id file-b :label label)
+        (let [error (get-restore-error restore)]
+          (t/is (= :ambiguous-team-snapshot (:code error)))
+          (t/is (= [file-a] (:file-ids error))))
+        (t/is (empty? @calls))))))
+
+(t/deftest team-restore-rolls-back-earlier-files-if-a-later-payload-disappears
+  (with-redefs [sys/system th/*system*]
+    (let [profile   (th/create-profile* 1)
+          team-id   (:default-team-id profile)
+          files     [(create-snapshot-test-file profile 1)
+                     (create-snapshot-test-file profile 2)]
+          get-heads #(mapv (partial get-file-head th/*system*) files)
+          original  (zipmap files (map :page-name (get-heads)))
+          label     "Before maintenance"
+          restore   fsnap/restore!
+          restored  (volatile! nil)]
+      (t/is (= 2 (srepl/take-team-snapshot! team-id :label label :rollback? false)))
+      (doseq [file-id files]
+        (save-page-name profile file-id "Edited after backup"))
+      (let [before (get-heads)
+            error  (with-redefs [fsnap/restore!
+                                 (fn [cfg file-id snapshot-id & opts]
+                                   (if-let [first-file @restored]
+                                     (do
+                                       (t/is (not= first-file file-id))
+                                       (t/is (= (original first-file)
+                                                (:page-name (get-file-head cfg first-file))))
+                                       (t/is (= before (get-heads)))
+                                       ;; Purge from a separate connection only after
+                                       ;; selection and the first real restore.
+                                       (th/db-force-delete :file-data {:file-id file-id :id snapshot-id})
+                                       (apply restore cfg file-id snapshot-id opts))
+                                     (let [result (apply restore cfg file-id snapshot-id opts)]
+                                       (vreset! restored file-id)
+                                       result)))]
+                     (get-restore-error #(srepl/restore-team-snapshot! team-id label :rollback? false)))]
+        (t/is (= :snapshot-without-data (:code error)))
+        (t/is (= (set files) (set [@restored (:file-id error)])))
+        (t/is (= before (get-heads)))))))
 
 (t/deftest parse-emails
   (t/is (= ["some@example.com"]

@@ -168,14 +168,9 @@
   ;; Do not overwrite an edit that landed after this restore observed the head.
   (let [expected-revn (:revn (bfc/get-minimal-file pool file-id))]
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn] :as cfg}]
-                  (let [current (bfc/get-minimal-file conn file-id {::db/for-update true})]
-                    (when (not= (:revn current) expected-revn)
-                      (ex/raise :type :validation
-                                :code :file-modified
-                                :hint "the file was modified during the restore process, please retry")))
+                (fn [cfg]
                   (let [snapshot (fsnap/get-minimal-snapshot cfg file-id id)
-                        vern     (fsnap/restore! cfg file-id id)]
+                        vern     (fsnap/restore! cfg file-id id :expected-revn expected-revn)]
                     ;; Peers name the restored version by its label when a
                     ;; user named it, else by its date
                     (db/after-commit

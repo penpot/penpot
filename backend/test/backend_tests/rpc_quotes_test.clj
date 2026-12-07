@@ -6,11 +6,13 @@
 
 (ns backend-tests.rpc-quotes-test
   (:require
+   [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.http :as http]
    [app.jobs :as jobs]
    [app.rpc :as-alias rpc]
@@ -509,11 +511,12 @@
 
 (defn- check-snapshot-ko
   "Try to save a version of the file and check that the quota refused it."
-  [profile file label target]
-  (let [out   (th/command! {::th/type :create-file-snapshot
-                            ::rpc/profile-id (:id profile)
-                            :file-id (:id file)
-                            :label label})
+  [profile file label target & {:as opts}]
+  (let [out   (th/command! (merge {::th/type :create-file-snapshot
+                                   ::rpc/profile-id (:id profile)
+                                   :file-id (:id file)
+                                   :label label}
+                                  opts))
         error (:error out)]
     ;; (th/print-result! out)
     (t/is (not (th/success? out)))
@@ -521,6 +524,28 @@
     (t/is (= :max-quote-reached (th/ex-code error)))
     (t/is (= target (:target (ex-data error))))
     out))
+
+(defn- check-promotion-over-quota
+  [profile file target]
+  (let [file-id   (:id file)
+        automatic (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                               {:label "internal/snapshot/quota"
+                                                :profile-id (:id profile)
+                                                :deleted-at (ct/in-future "1h")})))
+        get-rows  (fn []
+                    (th/db-exec-one! ["SELECT to_jsonb(c)::text AS snapshot, to_jsonb(d)::text AS payload,
+                                              octet_length(d.data) AS bytes
+                                         FROM file_change AS c
+                                         JOIN file_data AS d USING (file_id, id)
+                                        WHERE c.file_id = ? AND c.id = ? AND d.type = 'snapshot'"
+                                      file-id (:id automatic)]))
+        before    (get-rows)]
+    (t/is (= :created (:snapshot-result automatic)))
+    (t/is (pos? (or (:bytes before) 0)))
+    (check-snapshot-ko profile file "Promote automatic snapshot" target :reuse-existing true)
+    (t/is (= before (get-rows)))))
 
 (t/deftest snapshots-per-file-quote
   (with-mocks [mock {:target 'app.config/get
@@ -547,7 +572,9 @@
         (t/is (= :existing (get-in again [:result :snapshot-result])))
         (t/is (= (get-in version [:result :id]) (get-in again [:result :id]))))
       (advance-revision profile file "Third revision")
-      (check-snapshot-ko profile file "version3" "snapshots-per-file"))))
+      (check-snapshot-ko profile file "version3" "snapshots-per-file")
+      (t/testing "the full file quota also blocks promotion"
+        (check-promotion-over-quota profile file "snapshots-per-file")))))
 
 (t/deftest snapshots-per-team-quote
   (with-mocks [mock {:target 'app.config/get
@@ -571,7 +598,9 @@
       (advance-revision profile file-1 "Third version")
       (check-snapshot-ok profile file-1 "version3")
       (advance-revision profile file-2 "Fourth version")
-      (check-snapshot-ko profile file-2 "version4" "snapshots-per-team"))))
+      (check-snapshot-ko profile file-2 "version4" "snapshots-per-team")
+      (t/testing "the full team quota also blocks promotion"
+        (check-promotion-over-quota profile file-2 "snapshots-per-team")))))
 
 (t/deftest snapshots-quote-freed-on-delete
   (with-mocks [mock {:target 'app.config/get

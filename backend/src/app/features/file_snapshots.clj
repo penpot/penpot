@@ -22,6 +22,7 @@
    [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.storage :as sto]
+   [app.storage.impl :as-alias stimpl]
    [app.util.blob :as blob]
    [cuerdas.core :as str]))
 
@@ -318,15 +319,20 @@
   (or (:migrations snapshot)
       (fmg/generate-migrations-from-version 67)))
 
-(defn- same-snapshot-state?
-  [cfg file snapshot]
-  (and (map? (:data snapshot))
-       (= (:version file) (:version snapshot))
-       (= (:features file) (:features snapshot))
-       (= (seq (:migrations file)) (seq (snapshot-migrations snapshot)))
-       (let [snapshot (assoc snapshot :id (:id file))]
-         (= (:data (fdata/realize cfg file))
-            (:data (fdata/realize cfg snapshot))))))
+(defn- get-comparable-snapshot
+  [cfg file id now]
+  (let [file-id (:id file)]
+    (try
+      (let [snapshot (load-snapshot cfg file-id id now true)]
+        (when (and (map? (:data snapshot))
+                   (= (:version file) (:version snapshot))
+                   (= (:features file) (:features snapshot))
+                   (= (seq (:migrations file)) (seq (snapshot-migrations snapshot))))
+          (assoc snapshot :data (:data (fdata/realize cfg (assoc snapshot :id file-id))))))
+      (catch clojure.lang.ExceptionInfo cause
+        (when-not (contains? #{:fragment-not-found :missing-storage-object ::stimpl/object-bytes-not-found}
+                             (:code (ex-data cause)))
+          (throw cause))))))
 
 (defn- snapshot-conflict
   [file]
@@ -382,17 +388,12 @@
     ;; Lock metadata before payload. Snapshot deletion takes the same order.
     ;; A legacy snapshot can have its data in file_change and no payload row.
     (let [payload  (db/exec-one! cfg [sql:lock-snapshot-payload file-id id])
-          snapshot (try
-                     (when (deadline-covers? (:deleted-at payload) now)
-                       (let [snapshot (load-snapshot cfg file-id id now true)]
-                         (when (same-snapshot-state? cfg file snapshot)
-                           snapshot)))
-                     (catch clojure.lang.ExceptionInfo cause
-                       (when-not (contains? #{:fragment-not-found :missing-storage-object}
-                                            (:code (ex-data cause)))
-                         (throw cause))))]
+          snapshot (when (deadline-covers? (:deleted-at payload) now)
+                     (get-comparable-snapshot cfg file id now))]
       (cond
-        (nil? snapshot)
+        ;; A missing snapshot is a conflict; a failed read of the live file is not.
+        (or (nil? snapshot)
+            (not= (:data snapshot) (:data (fdata/realize cfg file))))
         (snapshot-conflict file)
 
         (= "user" created-by)
@@ -491,7 +492,7 @@
       true)))
 
 (defn restore!
-  [{:keys [::db/conn] :as cfg} file-id snapshot-id & {:keys [operator] :or {operator false}}]
+  [{:keys [::db/conn] :as cfg} file-id snapshot-id & {:keys [operator expected-revn] :or {operator false}}]
   (let [lock-sql (str sql:get-minimal-file " FOR UPDATE OF f SKIP LOCKED")
         row      (db/exec-one! conn [lock-sql file-id])]
 
@@ -499,6 +500,16 @@
       (ex/raise :type :conflict
                 :code :file-locked
                 :hint "the file is currently locked by another operation, retry later"))
+
+    (when (some? expected-revn)
+      (when (:deleted-at row)
+        (ex/raise :type :not-found
+                  :code :object-not-found
+                  :hint "database object not found"))
+      (when (not= (:revn row) expected-revn)
+        (ex/raise :type :validation
+                  :code :file-modified
+                  :hint "the file was modified during the restore process, please retry")))
 
     (let [file (d/update-when row :metadata fdata/decode-metadata)
           vern (rand-int Integer/MAX_VALUE)

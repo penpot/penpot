@@ -96,24 +96,43 @@
   [file-id label]
   (rp/cmd! :create-file-snapshot {:file-id file-id :label label :reuse-existing true}))
 
+(defn- refresh-existing-version
+  [opening history]
+  (ptk/reify ::refresh-existing-version
+    ptk/UpdateEvent
+    (update [_ state]
+      (if (= opening (get-opening state))
+        (update state :workspace-versions assoc :status :loaded :data history)
+        state))
+
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (= opening (get-opening state))
+        (rx/of (ntf/info (tr "workspace.versions.create-existing")))))))
+
 (defn- reveal-saved-version
-  [opening {:keys [id snapshot-result] :as snapshot} history]
+  [opening id entry history]
   (ptk/reify ::reveal-saved-version
     ptk/WatchEvent
     (watch [_ state _]
       (when (= opening (get-opening state))
-        (let [listed  (d/seek #(= id (:id %)) history)
-              ;; An older version can be absent from the capped listing.
-              entry   (or listed (when snapshot-result (dissoc snapshot :snapshot-result)))
-              history (if (and entry (not listed)) (conj history entry) history)
-              filter  (get-in state [:workspace-versions :filter])
-              editing (when (not= :existing snapshot-result) id)]
+        (let [filter (get-in state [:workspace-versions :filter])]
           (rx/of (update-versions-state {:status :loaded
                                          :data history
                                          :filter (when (= filter (:profile-id entry)) filter)
                                          :reveal (:id entry)
-                                         :editing editing})
+                                         :editing id})
                  (dw/toggle-layout-flag :document-history :force? true)))))))
+
+(defn- apply-saved-version
+  [opening {:keys [id snapshot-result] :as snapshot} history]
+  (let [listed  (d/seek #(= id (:id %)) history)
+        ;; An older version can be absent from the capped listing.
+        entry   (or listed (when snapshot-result (dissoc snapshot :snapshot-result)))
+        history (if (and entry (not listed)) (conj history entry) history)]
+    (if (= :existing snapshot-result)
+      (refresh-existing-version opening history)
+      (reveal-saved-version opening id entry history))))
 
 (defn create-version
   []
@@ -134,7 +153,7 @@
               (rx/mapcat
                (fn [snapshot]
                  (->> (rp/cmd! :get-file-snapshots {:file-id file-id})
-                      (rx/map #(reveal-saved-version opening snapshot %)))))
+                      (rx/map #(apply-saved-version opening snapshot %)))))
               (rx/catch
                (fn [cause]
                  (let [{:keys [type code]} (ex-data cause)]

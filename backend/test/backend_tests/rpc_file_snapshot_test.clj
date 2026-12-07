@@ -23,17 +23,36 @@
    [app.features.fdata :as fdata]
    [app.features.file-snapshots :as fsnap]
    [app.http :as http]
+   [app.http.errors :as errors]
+   [app.http.middleware :as mw]
+   [app.http.session :as session]
    [app.msgbus :as mbus]
-   [app.rpc :as-alias rpc]
+   [app.rpc :as rpc]
    [app.srepl.helpers :as srepl]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [clojure.set :as set]
    [clojure.test :as t]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str]
+   [datoteka.io :as io]
+   [yetti.response :as yres])
+  (:import
+   java.nio.file.AccessDeniedException
+   java.nio.file.Files
+   java.nio.file.Path
+   java.util.concurrent.TimeoutException))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(defn- post-rpc
+  [method profile-id params]
+  (let [handler (mw/wrap-errors (rpc/make-rpc-handler (:app.rpc/methods th/*system*)) errors/handle)
+        request (-> (th/make-dummy-request {:method :post})
+                    (assoc :path-params {:method-name (name method)}
+                           :params params
+                           ::session/profile-id profile-id))]
+    (handler request)))
 
 (defn- update-file!
   [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
@@ -101,6 +120,71 @@
       (t/is (nil? (:deleted-at payload)))
       (t/is (= "storage" (:backend payload)))
       (t/is (uuid? (:storage-object-id payload))))))
+
+(t/deftest promoting-an-automatic-snapshot-transfers-the-right-to-lock-it
+  (let [owner       (th/create-profile* 1)
+        editor      (th/create-profile* 2)
+        team        (th/create-team* 1 {:profile-id (:id owner)})
+        project     (th/create-project* 1 {:profile-id (:id owner) :team-id (:id team)})
+        file-id     (:id (th/create-file* 1 {:profile-id (:id owner) :project-id (:id project)}))
+        automatic   (db/tx-run! th/*system*
+                                (fn [cfg]
+                                  (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                                 {:profile-id (:id owner)
+                                                  :label "internal/snapshot/0"})))
+        snapshot-id (:id automatic)
+        row-key     {:file-id file-id :id snapshot-id}
+        lock        (assoc row-key ::th/type :lock-file-snapshot)]
+    (th/create-team-role* {:team-id (:id team)
+                           :profile-id (:id editor)
+                           :role :editor})
+    (t/is (= (:id owner) (:profile-id (th/db-get :file-change row-key {::db/remove-deleted false}))))
+    (let [out (th/command! {::th/type :create-file-snapshot
+                            ::rpc/profile-id (:id editor)
+                            :file-id file-id
+                            :label "Promoted version"
+                            :reuse-existing true})]
+      (t/is (th/success? out))
+      (t/is (= {:id snapshot-id :profile-id (:id editor) :snapshot-result :promoted}
+               (select-keys (:result out) [:id :profile-id :snapshot-result]))))
+    (let [error (:error (th/command! (assoc lock ::rpc/profile-id (:id owner))))]
+      (t/is (= :only-creator-can-lock (th/ex-code error)))
+      (t/is (= (:id editor) (:creator-id (ex-data error)))))
+    (let [out (th/command! (assoc lock ::rpc/profile-id (:id editor)))]
+      (t/is (th/success? out))
+      (t/is (true? (:result out))))
+    (let [row (th/db-get :file-change row-key)]
+      (t/is (= (:profile-id row) (:locked-by row) (:id editor))))))
+
+(t/deftest saving-a-version-does-not-promote-an-expired-automatic-snapshot
+  (binding [ct/*clock* (ct/fixed-clock (ct/now))]
+    (let [profile   (th/create-profile* 1)
+          file-id   (:id (th/create-file* 1 {:profile-id (:id profile)
+                                             :project-id (:default-project-id profile)}))
+          automatic (db/tx-run! th/*system*
+                                (fn [cfg]
+                                  (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                                 {:profile-id (:id profile)
+                                                  :label "internal/snapshot/0"
+                                                  :deleted-at (ct/in-future "1h")})))
+          get-rows  (fn []
+                      (th/db-exec! ["SELECT to_jsonb(c)::text AS snapshot, to_jsonb(d)::text AS payload
+                                       FROM file_change AS c
+                                       JOIN file_data AS d USING (file_id, id)
+                                      WHERE c.file_id = ? AND d.type = 'snapshot'
+                                      ORDER BY c.id" file-id]))
+          before    (get-rows)]
+      (t/is (= 1 (count before)))
+      (binding [ct/*clock* (ct/fixed-clock (ct/in-future "2h"))]
+        (t/is (nil? (fsnap/get-snapshot th/*system* file-id (:id automatic))))
+        (let [out (th/command! {::th/type :create-file-snapshot
+                                ::rpc/profile-id (:id profile)
+                                :file-id file-id
+                                :label "Try to promote an expired copy"
+                                :reuse-existing true})]
+          (t/is (= :snapshot-version-conflict (th/ex-code (:error out))))
+          (t/is (nil? (:result out)))))
+      (t/is (= before (get-rows))))))
 
 (t/deftest snapshot-promotion-keeps-the-payload-locked-against-gc
   (let [profile (th/create-profile* 1)
@@ -175,6 +259,95 @@
     (t/is (some? (:deleted-at (th/db-get :file-change {:file-id file-id :id snapshot-id}
                                          {::db/remove-deleted false}))))
     (t/is (= 1 (count (th/db-query :file-change {:file-id file-id} {::db/remove-deleted false}))))))
+
+(defn- await-snapshot-race
+  [operation]
+  (let [result (deref operation 15000 ::timeout)]
+    (when (= ::timeout result)
+      (throw (ex-info "Timed out waiting for the snapshot deletion race" {})))
+    result))
+
+(defn- save-during-snapshot-deletion
+  [row-key request delete-snapshot]
+  (let [locked     (promise)
+        release    (promise)
+        save-pid   (promise)
+        update-row db/update!
+        create     fsnap/create!
+        get-pid    (fn [cfg] (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))]
+    (with-redefs [db/update!
+                  (fn [cfg table params where & opts]
+                    (let [result (apply update-row cfg table params where opts)]
+                      (when (and (= :file-change table)
+                                 (= row-key where)
+                                 (some? (:deleted-at params)))
+                        ;; Both the RPC and its job mark this row first.
+                        (t/is (= 1 (db/get-update-count result)))
+                        (t/is (nil? (:deleted-at (db/get* cfg :file-data row-key {::db/remove-deleted false}))))
+                        (deliver locked (get-pid cfg))
+                        (await-snapshot-race release))
+                      result))
+                  fsnap/create!
+                  (fn [cfg file & params]
+                    (db/exec! cfg ["SET LOCAL lock_timeout TO '15s'"])
+                    (deliver save-pid (get-pid cfg))
+                    (apply create cfg file params))]
+      (let [deletion (future (delete-snapshot))
+            save     (future
+                       (await-snapshot-race locked)
+                       (th/command! request))]
+        (try
+          (let [blocker (await-snapshot-race locked)
+                waiter  (await-snapshot-race save-pid)]
+            (t/is (not= blocker waiter))
+            (t/is (th/wait-for
+                   #(:blocked (db/exec-one! th/*system*
+                                            ["SELECT ? = ANY(pg_blocking_pids(?)) AS blocked"
+                                             blocker waiter])))))
+          (finally
+            ;; The saving connection cannot finish while deletion holds the lock.
+            (deliver release true)
+            (try
+              (await-snapshot-race deletion)
+              (finally
+                (let [out (await-snapshot-race save)]
+                  (t/is (= :snapshot-version-conflict (th/ex-code (:error out))))
+                  (t/is (nil? (:result out))))))))
+        (await-snapshot-race deletion)))))
+
+(t/deftest saving-a-version-races-with-the-delete-rpc-and-its-job
+  (binding [ct/*clock* (ct/fixed-clock (ct/truncate (ct/now) :millis))]
+    (let [profile     (th/create-profile* 1)
+          file-id     (:id (th/create-file* 1 {:profile-id (:id profile)
+                                               :project-id (:default-project-id profile)}))
+          request     {::th/type :create-file-snapshot
+                       ::rpc/profile-id (:id profile)
+                       :file-id file-id
+                       :label "Named version"
+                       :reuse-existing true}
+          created     (th/command! request)
+          snapshot-id (get-in created [:result :id])
+          row-key     {:file-id file-id :id snapshot-id}
+          opts        {::db/remove-deleted false}
+          delete-rpc  #(th/command! (assoc row-key
+                                           ::th/type :delete-file-snapshot
+                                           ::rpc/profile-id (:id profile)))]
+      (t/is (= :created (get-in created [:result :snapshot-result])))
+      (let [deleted  (save-during-snapshot-deletion row-key request delete-rpc)
+            deadline (:deleted-at (th/db-get :file-change row-key opts))]
+        (t/is (th/success? deleted))
+        (t/is (true? (:result deleted)))
+        (t/is (some? deadline))
+        (t/is (nil? (:deleted-at (th/db-get :file-data row-key opts))))
+
+        (save-during-snapshot-deletion row-key request th/run-pending-jobs)
+        (let [later (th/command! request)]
+          (t/is (= :snapshot-version-conflict (th/ex-code (:error later))))
+          (t/is (nil? (:result later))))
+        (let [snapshots (th/db-query :file-change {:file-id file-id} opts)
+              payloads  (th/db-query :file-data {:file-id file-id :type "snapshot"} opts)]
+          (t/is (= [snapshot-id] (mapv :id snapshots) (mapv :id payloads)))
+          (t/is (= [deadline] (mapv :deleted-at snapshots) (mapv :deleted-at payloads))))))))
 
 (t/deftest saving-a-version-does-not-reuse-a-copy-without-its-payload
   (let [profile (th/create-profile* 1)
@@ -585,28 +758,6 @@
     (t/is (= [(str bfc/sql:get-file " FOR UPDATE of f")]
              sqls))))
 
-(t/deftest restore-rechecks-the-head-under-the-file-lock
-  (let [profile (th/create-profile* 1)
-        file    (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:default-project-id profile)
-                                    :is-shared false})
-        snap-id (:id (:result (th/command! {::th/type :create-file-snapshot
-                                            ::rpc/profile-id (:id profile)
-                                            :file-id (:id file)
-                                            :label "v1"})))
-        get-file bfc/get-minimal-file
-        locks    (atom [])
-        out      (with-redefs [bfc/get-minimal-file
-                               (fn [cfg id & {:as opts}]
-                                 (swap! locks conj (::db/for-update opts))
-                                 (get-file cfg id opts))]
-                   (th/command! {::th/type :restore-file-snapshot
-                                 ::rpc/profile-id (:id profile)
-                                 :file-id (:id file)
-                                 :id snap-id}))]
-    (t/is (nil? (:error out)))
-    (t/is (= [nil true] @locks))))
-
 (t/deftest snapshot-creation-serializes-with-file-gc
   ;; A user snapshot shares fragment rows with the live file, so its
   ;; creation must serialize with a concurrent :file-gc pass (which
@@ -689,6 +840,26 @@
         (t/is (empty? (fdata/get-used-pointer-ids
                        (get-in out [:result :data]))))))))
 
+(defn- pause-before-restore-lock
+  [restore between-read-and-lock]
+  (let [entered (promise)
+        release (promise)
+        restore-original fsnap/restore!]
+    (with-redefs [fsnap/restore!
+                  (fn [& args]
+                    (deliver entered true)
+                    (when-not (deref release 10000 false)
+                      (throw (ex-info "timed out waiting to acquire the restore lock" {})))
+                    (apply restore-original args))]
+      (let [pending (future (restore))]
+        (try
+          (when-not (deref entered 10000 false)
+            (throw (ex-info "timed out waiting for restore" {})))
+          (between-read-and-lock)
+          (finally
+            (deliver release true)))
+        (deref pending 10000 ::timeout)))))
+
 (t/deftest restore-does-not-overwrite-a-save-that-landed-after-reading-the-head
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
@@ -700,34 +871,141 @@
                                             ::rpc/profile-id (:id profile)
                                             :file-id file-id
                                             :label "v1"})))
+        restore #(post-rpc :restore-file-snapshot (:id profile) {:file-id file-id :id snap-id})
+        messages (atom [])
+        get-head #(bfc/get-file th/*system* file-id :realize? true)]
+    (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                              (swap! messages conj message))]
+      (let [saved (atom nil)
+            out   (pause-before-restore-lock
+                   restore
+                   (fn []
+                     (update-file! :profile-id (:id profile)
+                                   :file-id file-id
+                                   :changes [{:type :mod-page :id page-id :name "Concurrent edit"}])
+                     (reset! saved (select-keys (get-head) [:revn :vern :data]))))]
+        (t/is (= 409 (::yres/status out)))
+        (t/is (= :file-modified (get-in out [::yres/body :code])))
+        (t/is (not-any? #(= :file-restored (:type %)) @messages))
+        (t/is (= @saved (select-keys (get-head) [:revn :vern :data])))
+        (t/is (= "Concurrent edit" (get-in @saved [:data :pages-index page-id :name]))))
+
+      (t/is (= 204 (::yres/status (restore))))
+      (t/is (= 1 (count (filter #(= :file-restored (:type %)) @messages))))
+      (t/is (= [snap-id] (mapv :id (th/db-query :file-data {:file-id file-id :type "snapshot"}))))
+      (t/is (= 2 (:revn (get-head)))))))
+
+(t/deftest restore-does-not-write-a-file-marked-for-deletion-after-reading-the-head
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        snap-id (:id (:result (th/command! {::th/type :create-file-snapshot
+                                            ::rpc/profile-id (:id profile)
+                                            :file-id file-id})))
         request {::th/type :restore-file-snapshot
                  ::rpc/profile-id (:id profile)
                  :file-id file-id
                  :id snap-id}
-        get-file bfc/get-minimal-file
-        changed  (atom false)
         messages (atom [])
-        out      (with-redefs [bfc/get-minimal-file
-                               (fn [cfg id & {:as opts}]
-                                 (let [head (get-file cfg id opts)]
-                                   (when (and (= file-id id)
-                                              (not (::db/for-update opts))
-                                              (compare-and-set! changed false true))
-                                     (update-file! :profile-id (:id profile)
-                                                   :file-id file-id
-                                                   :revn (:revn head)
-                                                   :changes [{:type :mod-page :id page-id :name "Concurrent edit"}]))
-                                   head))
-                               mbus/pub! (fn [_ & {:keys [message]}]
-                                           (swap! messages conj message))]
-                   (th/command! request))]
-    (t/is (= :file-modified (th/ex-code (:error out))))
-    (t/is (not-any? #(= :file-restored (:type %)) @messages))
-    (t/is (= "Concurrent edit" (get-in (bfc/get-file th/*system* file-id :realize? true)
-                                       [:data :pages-index page-id :name])))
-    (t/is (th/success? (th/command! request)))
-    (t/is (= [snap-id] (mapv :id (th/db-query :file-data {:file-id file-id :type "snapshot"}))))
-    (t/is (= 2 (:revn (get-file th/*system* file-id))))))
+        deleted-at (ct/now)
+        out (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                                      (swap! messages conj message))]
+              (pause-before-restore-lock
+               #(th/command! request)
+               #(th/db-update! :file {:deleted-at deleted-at} {:id file-id})))
+        row (th/db-get :file {:id file-id} {::db/remove-deleted false})]
+    (t/is (= :object-not-found (th/ex-code (:error out))))
+    (t/is (some? (:deleted-at row)))
+    (t/is (zero? (:revn row)))
+    (t/is (not-any? #(= :file-restored (:type %)) @messages))))
+
+(t/deftest restore-rejects-a-file-locked-by-another-transaction
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        snap-id (:id (:result (th/command! {::th/type :create-file-snapshot
+                                            ::rpc/profile-id (:id profile)
+                                            :file-id file-id})))
+        request {::th/type :restore-file-snapshot
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id
+                 :id snap-id}
+        result (db/tx-run! th/*system*
+                           (fn [cfg]
+                             (db/exec-one! cfg ["SELECT id FROM file WHERE id = ? FOR UPDATE" file-id])
+                             (deref (future (th/command! request)) 10000 ::timeout)))]
+    (t/is (= :file-locked (th/ex-code (:error result))))))
+
+(defn- create-stored-snapshot
+  []
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        request {:file-id file-id :label "Stored version" :reuse-existing true}
+        result  (binding [cf/config (assoc cf/config :file-data-backend "storage")]
+                  (::yres/body (post-rpc :create-file-snapshot (:id profile) request)))
+        row-key {:file-id file-id :id (:id result)}
+        payload (th/db-get :file-data row-key)
+        storage (::sto/storage th/*system*)
+        object  (sto/get-object storage (:storage-object-id payload))]
+    {:request request
+     :profile-id (:id profile)
+     :row-key row-key
+     :object object
+     :path (sto/get-object-path storage object)}))
+
+(t/deftest saving-a-version-with-missing-filesystem-bytes-reports-a-conflict
+  (let [{:keys [request profile-id row-key object path]} (create-stored-snapshot)
+        get-rows (fn []
+                   [(-> (th/db-get :file-change row-key)
+                        (update :features db/decode-pgarray #{})
+                        (update :migrations db/decode-pgarray []))
+                    (th/db-get :file-data row-key)
+                    (th/db-get :storage-object {:id (:id object)})])
+        before   (get-rows)
+        _        (Files/delete ^Path path)
+        response (post-rpc :create-file-snapshot profile-id request)
+        error    (::yres/body response)]
+    (t/is (= 409 (::yres/status response)))
+    (t/is (= #{:type :code :hint :file-id :revn} (set (keys error))))
+    (t/is (= :snapshot-version-conflict (:code error)))
+    (t/is (= before (get-rows)))
+    (t/is (= [(:id row-key)] (mapv :id (th/db-query :file-change {:file-id (:file-id row-key)}))))
+
+    (t/testing "the older client does not receive an ID for the occupied slot"
+      (let [response (post-rpc :create-file-snapshot profile-id (dissoc request :reuse-existing))]
+        (t/is (= 409 (::yres/status response)))
+        (t/is (= :snapshot-reload-required (get-in response [::yres/body :code])))
+        (t/is (nil? (get-in response [::yres/body :id])))))
+
+    (t/testing "preview and restore still fail when the snapshot cannot be read"
+      (let [params   (assoc row-key :features cfeat/supported-features)
+            preview  (th/command! (assoc params ::th/type :get-file-snapshot ::rpc/profile-id profile-id))
+            restore  (post-rpc :restore-file-snapshot profile-id row-key)]
+        (t/is (some? (:error preview)))
+        (t/is (<= 500 (::yres/status restore)))
+        (t/is (zero? (:revn (th/db-get :file {:id (:file-id row-key)}))))))))
+
+(t/deftest saving-a-version-keeps-nonmissing-storage-errors
+  (let [{:keys [request profile-id path]} (create-stored-snapshot)
+        input-stream io/input-stream
+        get-bytes    sto/get-object-bytes]
+    (t/testing "a denied filesystem read is not an absent object"
+      (with-redefs [io/input-stream (fn [input & opts]
+                                      (if (= path input)
+                                        (throw (AccessDeniedException. "snapshot test object"))
+                                        (apply input-stream input opts)))]
+        (let [response (post-rpc :create-file-snapshot profile-id request)]
+          (t/is (<= 500 (::yres/status response)))
+          (t/is (not= :snapshot-version-conflict (get-in response [::yres/body :code]))))))
+    (t/testing "a timeout is not an absent object"
+      (with-redefs [sto/get-object-bytes (fn [storage object]
+                                           (if (= "file-data" (:bucket (meta object)))
+                                             (throw (TimeoutException. "snapshot read timed out"))
+                                             (get-bytes storage object)))]
+        (let [response (post-rpc :create-file-snapshot profile-id request)]
+          (t/is (<= 500 (::yres/status response)))
+          (t/is (not= :snapshot-version-conflict (get-in response [::yres/body :code]))))))))
 
 (t/deftest snapshot-preview-applies-pending-migrations
   ;; A snapshot taken while a migration was pending stores the old

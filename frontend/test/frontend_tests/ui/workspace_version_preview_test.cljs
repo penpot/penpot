@@ -94,24 +94,27 @@
      (when (contains? workspace-layout :document-history)
        [:> sidebar/history-content* {}])]))
 
-(t/deftest ^:async saving-an-existing-version-shows-it-from-the-menu-and-an-author-filter
-  (let [entry    {:id (uuid/next) :label "Original label" :created-at (ct/now)
-                  :created-by "user" :profile-id (uuid/next)}
-        profile  {:id (uuid/next)}
-        author   {:id (:profile-id entry) :fullname "Original author" :photo-url "data:,"}
-        storage  (storage/create-storage nil "save-existing-version-test")
-        requests (atom [])
-        scrolled (atom [])
-        store    (ptk/store {:state {:current-file-id (uuid/next)
-                                     :workspace-layout #{:layers}
-                                     :persistence {:status :saved}}
-                             :on-error #(t/is false (str %))})]
-    (swap! storage assoc ::sidebar/history-sidebar "actions")
+(defn- ^:async with-existing-version
+  [layout tab test-fn]
+  (let [entry     {:id (uuid/next) :label "Original label" :created-at (ct/now)
+                   :created-by "user" :profile-id (uuid/next)}
+        profile   {:id (uuid/next) :fullname "Current user" :photo-url "data:,"}
+        own-entry (assoc entry :id (uuid/next) :profile-id (:id profile) :label "My version")
+        author    {:id (:profile-id entry) :fullname "Original author" :photo-url "data:,"}
+        storage   (storage/create-storage nil "save-existing-version-test")
+        requests  (atom [])
+        scrolled  (atom [])
+        store     (ptk/store {:state {:current-file-id (uuid/next)
+                                      :workspace-load-id (uuid/next)
+                                      :workspace-layout layout
+                                      :persistence {:status :saved}}
+                              :on-error #(t/is false (str %))})]
+    (swap! storage assoc ::sidebar/history-sidebar tab)
     (try
       (await
        (mock/with-mocks* {storage/user storage
                           refs/profile (atom profile)
-                          refs/profiles (atom {(:id author) author})
+                          refs/profiles (atom {(:id author) author (:id profile) profile})
                           sidebar/ref:version-to-reveal (l/derived #(get-in % [:workspace-versions :reveal]) store)
                           versions-ui/versions (l/derived :workspace-versions store)
                           dom/scroll-into-view! (mock/stub (fn [^js node _]
@@ -120,53 +123,88 @@
                                                (swap! requests conj cmd)
                                                (case cmd
                                                  :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
-                                                 :get-file-snapshots (rx/of [entry]))))}
+                                                 :get-file-snapshots
+                                                 (rx/of (if (some #{:create-file-snapshot} @requests)
+                                                          [own-entry]
+                                                          [own-entry entry])))))}
          (await
           (with-mounted-version-controls
             store
-            (^:async fn [^js container]
-              (let [entry-selector "[data-testid='milestone']"
-                    menu-item      (.querySelector container "#file-menu-create-version")
-                    filter-node    #(.querySelector container "[role='combobox']")
-                    click          (^:async fn [^js node]
-                                     (t/is (some? node))
-                                     (when node
-                                       (await (react/act #(.click node)))))]
-                (t/is (nil? (filter-node)) "History starts closed")
-                (await (click menu-item))
-                (t/is (some? (filter-node)) "The History tab opens even if Actions was selected")
-                (t/is (some? (.querySelector container entry-selector)))
-                (t/is (= 1 (count @scrolled)))
-
-                (await (click (filter-node)))
-                (await (click (find-control container "[role='option']" (tr "workspace.versions.filter.mine"))))
-                (t/is (nil? (.querySelector container entry-selector)) "The filter excludes the original author")
-                (await (click (.querySelector container (str "[aria-label='" (tr "workspace.versions.button.save") "'] button"))))
-                (t/is (= 1 (.-length (.querySelectorAll container entry-selector))))
-                (t/is (nil? (.querySelector container (str entry-selector " input"))))
-                (t/is (= 2 (count @scrolled)))
-                (t/is (every? #(.includes ^string % (:label entry)) @scrolled))
-                (t/is (nil? (get-in @store [:workspace-global :preview-id])))
-
-                ;; React was loaded before JSDOM, so it uses its legacy input
-                ;; polyfill. Supply those two methods on this document only.
-                (let [prototype (.. container -ownerDocument -defaultView -HTMLInputElement -prototype)]
-                  (aset prototype "attachEvent" (constantly nil))
-                  (aset prototype "detachEvent" (constantly nil))
-
-                  ;; A previous save may have entered rename. Losing focus on
-                  ;; the unchanged name before saving again must not write it.
-                  (await (react/act #(ptk/emit! store (dwv/update-versions-state {:editing (:id entry)}))))
-                  (let [input (.querySelector container (str entry-selector " input"))]
-                    (t/is (some? input))
-                    (when input
-                      (await (react/act #(.blur input))))
-                    (t/is (nil? (get-in @store [:workspace-versions :editing])))))
-
-                (t/is (= [:create-file-snapshot :get-file-snapshots
-                          :create-file-snapshot :get-file-snapshots] @requests))))
+            (^:async fn [container]
+              (await (test-fn container {:store store :entry entry :own-entry own-entry}))
+              (t/is (some? (find-control container "[role='alert'] div" (tr "workspace.versions.create-existing"))))
+              (t/is (= :info (get-in @store [:notification :level])))
+              (t/is (empty? @scrolled))
+              (t/is (nil? (get-in @store [:workspace-global :preview-id])))
+              (t/is (= (cond->> [:create-file-snapshot :get-file-snapshots]
+                         (= "history" tab) (into [:get-file-snapshots]))
+                       @requests)))
             (mf/html [:> history-menu-and-sidebar* {:store store}])))))
       (finally (rx/dispose! store)))))
+
+(defn- ^:async click-control
+  [^js node]
+  (t/is (some? node))
+  (when node
+    (await (react/act #(.click node)))))
+
+(t/deftest ^:async saving-an-existing-version-from-the-menu-keeps-history-closed
+  (await
+   (with-existing-version
+     #{:layers} "actions"
+     (^:async fn [^js container _]
+       (t/is (nil? (.querySelector container "[role='tablist']")))
+       (await (click-control (.querySelector container "#file-menu-create-version")))
+       (t/is (nil? (.querySelector container "[role='tablist']")))))))
+
+(t/deftest ^:async saving-an-existing-version-from-the-menu-keeps-the-actions-tab
+  (await
+   (with-existing-version
+     #{:layers :document-history} "actions"
+     (^:async fn [^js container _]
+       (let [selected-tab #(.querySelector container "[role='tab'][aria-selected='true']")
+             actions      (tr "workspace.versions.tab.actions")]
+         (t/is (= actions (some-> (selected-tab) .-textContent)))
+         (await (click-control (.querySelector container "#file-menu-create-version")))
+         (t/is (= actions (some-> (selected-tab) .-textContent))))))))
+
+(t/deftest ^:async saving-an-existing-version-keeps-the-history-author-filter
+  (await
+   (with-existing-version
+     #{:layers :document-history} "history"
+     (^:async fn [^js container {:keys [store entry own-entry]}]
+       (let [entry-selector "[data-testid='milestone']"
+             visible-rows   #(.querySelectorAll container entry-selector)
+             filter-node    #(.querySelector container "[role='combobox']")
+             mine           (tr "workspace.versions.filter.mine")
+             save           (.querySelector container (str "[aria-label='" (tr "workspace.versions.button.save") "'] button"))]
+         (t/is (= 2 (.-length (visible-rows))))
+         (await (click-control (filter-node)))
+         (await (click-control (find-control container "[role='option']" mine)))
+         (t/is (= 1 (.-length (visible-rows))) "The filter excludes the original author")
+         (when save (.focus ^js save))
+         (await (click-control save))
+         (t/is (= (:profile-id own-entry) (get-in @store [:workspace-versions :filter])))
+         (t/is (= #{(:id entry) (:id own-entry)} (into #{} (map :id) (get-in @store [:workspace-versions :data]))))
+         (t/is (= 1 (.-length (visible-rows))))
+         (t/is (not (.includes (.-textContent container) (:label entry))))
+         (t/is (nil? (.querySelector container (str entry-selector " input"))))
+         (t/is (= save (.-activeElement (.-ownerDocument container))))
+
+         ;; React was loaded before JSDOM, so it uses its legacy input
+         ;; polyfill. Supply those two methods on this document only.
+         (let [prototype (.. container -ownerDocument -defaultView -HTMLInputElement -prototype)]
+           (aset prototype "attachEvent" (constantly nil))
+           (aset prototype "detachEvent" (constantly nil))
+
+           ;; Losing focus on a name field opened separately still only
+           ;; cancels the edit if the name hasn't changed.
+           (await (react/act #(ptk/emit! store (dwv/update-versions-state {:editing (:id own-entry)}))))
+           (let [input (.querySelector container (str entry-selector " input"))]
+             (t/is (some? input))
+             (when input
+               (await (react/act #(.blur input))))
+             (t/is (nil? (get-in @store [:workspace-versions :editing]))))))))))
 
 (defn- wait-for-request
   [{:keys [requests requests$]} cmd]

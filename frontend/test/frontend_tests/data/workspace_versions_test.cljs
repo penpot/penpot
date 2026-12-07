@@ -26,7 +26,7 @@
    [potok.v2.core :as ptk]))
 
 (t/deftest save-version-reveals-the-returned-entry
-  (doseq [result [:existing :created :promoted nil]]
+  (doseq [result [:created :promoted nil]]
     (t/testing (str "Snapshot result: " result)
       (let [file-id (uuid/next)
             id      (uuid/next)
@@ -59,9 +59,72 @@
               (t/is (nil? filter) "The author filter no longer hides the version")
               (t/is (= id reveal))
               (t/is (= [entry] data) "Show the original label and only one entry, even at the listing limit")
-              (t/is (= (when (not= result :existing) id) editing))
+              (t/is (= id editing))
               (t/is (nil? (get-in @store [:workspace-global :preview-id])))))
           (finally (rx/dispose! store)))))))
+
+(t/deftest saving-an-existing-version-refreshes-only-the-history-data
+  (doseq [listed? [true false]]
+    (t/testing (if listed? "Already in the list" "Absent from the capped list")
+      (let [file-id   (uuid/next)
+            entry     {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Original name"}
+            other     {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Other version"}
+            history   (cond-> [other] listed? (conj entry))
+            prior     (cond-> {:filter (:profile-id other) :status :loading :data [other]}
+                        listed? (assoc :editing (:id other)))
+            requests  (atom [])
+            store     (ptk/store {:state {:current-file-id file-id
+                                          :workspace-load-id (uuid/next)
+                                          :workspace-layout #{:layers}
+                                          :workspace-versions prior}
+                                  :on-error #(t/is false (str %))})]
+        (try
+          (with-redefs [refs/persistence (atom {:status :saved})
+                        layout/persist-layout-flags! (mock/stub identity)
+                        rp/cmd! (mock/stub (fn [cmd params]
+                                             (swap! requests conj [cmd params])
+                                             (case cmd
+                                               :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                               :get-file-snapshots (rx/of history))))]
+            (ptk/emit! store (versions/create-version))
+            (t/is (= [:create-file-snapshot :get-file-snapshots] (mapv first @requests)))
+            (t/is (= {:file-id file-id} (second (peek @requests))))
+            (t/is (= (assoc prior :status :loaded :data [other entry]) (:workspace-versions @store)))
+            (t/is (= #{:layers} (:workspace-layout @store)))
+            (t/is (nil? (get-in @store [:workspace-global :preview-id])))
+            (t/is (= {:type :toast :level :info :content "workspace.versions.create-existing"}
+                     (select-keys (:notification @store) [:type :level :content]))))
+          (finally (rx/dispose! store)))))))
+
+(t/deftest reopening-the-same-file-discards-the-previous-version-refresh
+  (let [file-id  (uuid/next)
+        team-id  (uuid/next)
+        load-id  (uuid/next)
+        entry    {:id (uuid/next) :created-by "user" :profile-id (uuid/next) :label "Original name"}
+        response (rx/subject)
+        requests (atom [])
+        store    (ptk/store {:state {:current-file-id file-id
+                                     :workspace-load-id load-id
+                                     :workspace-layout #{:layers}}
+                             :on-error #(t/is false (str %))})]
+    (try
+      (with-redefs [refs/persistence (atom {:status :saved})
+                    layout/persist-layout-flags! (mock/stub identity)
+                    rp/cmd! (mock/stub (fn [cmd _]
+                                         (swap! requests conj cmd)
+                                         (case cmd
+                                           :create-file-snapshot (rx/of (assoc entry :snapshot-result :existing))
+                                           :get-file-snapshots (rx/take 1 response))))]
+        (ptk/emit! store (versions/create-version))
+        (t/is (= [:create-file-snapshot :get-file-snapshots] @requests))
+        (t/is (nil? (:notification @store)) "Wait for the list to refresh before showing the notice")
+        (ptk/emit! store #(ptk/update (dw/initialize-workspace team-id file-id) %))
+        (t/is (= file-id (:current-file-id @store)))
+        (t/is (not= load-id (:workspace-load-id @store)))
+        (let [before (select-keys @store [:workspace-versions :workspace-layout :notification])]
+          (rx/push! response [entry])
+          (t/is (= before (select-keys @store [:workspace-versions :workspace-layout :notification])))))
+      (finally (rx/dispose! store)))))
 
 (t/deftest snapshot-conflicts-warn-the-editor-and-reject-the-plugin
   (doseq [[code notice-key] [[:snapshot-version-conflict "workspace.versions.create-conflict"]
