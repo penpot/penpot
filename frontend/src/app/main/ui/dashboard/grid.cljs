@@ -401,7 +401,7 @@
                  (st/emit! (dd/toggle-file-select file)))
 
                (dnd/set-data! event "penpot/files" "dummy")
-               (dnd/set-data! event "penpot/dashboard-drag" token)
+               (drag/write-token event token)
                (dnd/set-allowed-effect! event "move")
 
                ;; set-drag-image requires that the element is rendered
@@ -802,7 +802,7 @@
                (dnd/has-type? e "penpot/files")
                (do
                  (reset! dragging? false)
-                 (when (drag/active-drag? (dnd/get-data e "penpot/dashboard-drag"))
+                 (when (drag/active-drag? (drag/read-token e))
                    (drag/end-drag)
                    (st/emit! (dd/move-selected-files
                               (with-meta {:project-id project-id}

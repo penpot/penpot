@@ -134,7 +134,7 @@
          (fn [e]
            (swap! local* assoc :dragging? false)
            (when (and can-edit (dnd/has-type? e "penpot/files"))
-             (when (drag/active-drag? (dnd/get-data e "penpot/dashboard-drag"))
+             (when (drag/active-drag? (drag/read-token e))
                (drag/end-drag)
                (st/emit! (dd/move-selected-files
                           (with-meta {:project-id project-id}
