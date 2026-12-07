@@ -55,7 +55,8 @@ python3 scripts/gh.py create-pr \
 `--base` is optional: by default the command detects the nearest ancestor
 branch of `HEAD`, ported from `scripts/detect-target-branch`. Pass it only
 when the detected base is not the one you want. `--head` defaults to the
-current branch and `--draft` marks the PR as draft.
+current branch, prefixed with its fork owner (`<owner>:<branch>`) when the
+branch is pushed to a fork. `--draft` marks the PR as draft.
 
 If the command fails with `detected base '<name>' is not a local branch; pass
 --base explicitly`, rerun it with `--base <name>` using the name from the

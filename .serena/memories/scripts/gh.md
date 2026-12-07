@@ -141,12 +141,18 @@ python3 scripts/gh.py create-pr \
 when requested.
 `--base` defaults to `detect_target_branch()`, a port of
 `scripts/detect-target-branch` that uses `git name-rev` plus a graph-walk
-fallback; it is local-only and needs no network. It strips trailing `~`/`^`
-suffixes and `remotes/<remote>/`, `heads/`, `refs/heads/` and `tags/` prefixes,
-then checks the result is a local branch. If it is not, the command fails with
+fallback; it is local-only and needs no network. When several branches point
+at the same commit, one published to a remote (`refs/remotes/*/<name>`) beats
+a local-only one, then `staging`/`develop`/`main` beat the rest: a stale local
+branch can alias the integration branch. It strips trailing `~`/`^` suffixes
+and `remotes/<remote>/`, `heads/`, `refs/heads/` and `tags/` prefixes, then
+checks the result is a local branch. If it is not, the command fails with
 `detected base '<name>' is not a local branch; pass --base explicitly`, and the
 caller retries with that `--base`. Pass `--base` to override the detection.
-`--head` defaults to the current branch. The PR number is parsed
+`--head` defaults to the current branch; when the branch's push remote
+(`branch.<name>.remote`, `origin` when unset) is a GitHub fork, the value
+becomes `<owner>:<branch>`, because `gh` looks for a bare head in the base
+repository. An explicit `--head` is passed as-is. The PR number is parsed
 from the URL returned by `gh`. The URL is printed to stderr immediately, before
 any issue linking. When `--issue N` is given, the command calls
 `link_issue_to_pr(N, PR)` after creation; a failure there leaves the PR in
