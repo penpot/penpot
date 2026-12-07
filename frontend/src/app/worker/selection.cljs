@@ -71,13 +71,13 @@
                        :clip-parents clip-parents
                        :parents parents))))
 
-(defn- objects-bounds
-  "Calculates the bounds of the quadtree given a objects map."
+(defn- root-bounds
+  "Calculates the bounds of the root shapes in an objects map."
   [objects]
-  (-> objects
-      (dissoc uuid/zero)
-      vals
-      gsh/shapes->rect))
+  (->> (dissoc objects uuid/zero)
+       vals
+       (filter #(= uuid/zero (:parent-id %)))
+       gsh/shapes->rect))
 
 (defn- add-padding-bounds
   "Adds a padding to the bounds defined as a percent in the constant `padding-percent`.
@@ -270,13 +270,14 @@
             (fn [index]
               (let [new-objects (:objects new-page)
                     old-bounds  (:bounds index)
-                    new-bounds  (objects-bounds new-objects)]
+                    new-bounds  (root-bounds (select-keys new-objects object-ids))]
 
                 ;; If the new bounds are contained within the old bounds
                 ;; we can update the index. Otherwise we need to
                 ;; re-create it.
                 (if (and (some? index)
-                         (grc/contains-rect? old-bounds new-bounds))
+                         (or (nil? new-bounds)
+                             (grc/contains-rect? old-bounds new-bounds)))
                   (update-index index new-objects object-ids)
                   (create-index new-objects)))))))
 

@@ -243,6 +243,7 @@
    [frontend-tests.worker.fonts-sync-test]
    [frontend-tests.worker.index-test]
    [frontend-tests.worker.messages-test]
+   [frontend-tests.worker.selection-test]
    [frontend-tests.worker.trim-test]
    [goog.object :as gobj]))
 
@@ -291,6 +292,7 @@
    'frontend-tests.worker.fonts-sync-test
    'frontend-tests.worker.index-test
    'frontend-tests.worker.messages-test
+   'frontend-tests.worker.selection-test
    'frontend-tests.worker.trim-test
    'frontend-tests.data.svg-upload-test
    'frontend-tests.data.team-test
