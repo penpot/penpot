@@ -1397,28 +1397,38 @@ From `frontend/` inside devenv with dependencies installed:
 pnpm run build:renderer-benchmarks:dashboard
 ```
 
-Open `/renderer-benchmarks/` on the devenv frontend's origin. The page lists
-saved runs in `target/performance/render-wasm/runs/`. Reload the page to see
-newly saved runs. Use the file picker for a `run.transit` file from another
-location.
+Open `/renderer-benchmarks/` on the devenv frontend's origin. The page starts
+with one empty card. **Choose a run** lists saved runs from
+`target/performance/render-wasm/runs/`. Reload to see newly saved runs. Use
+**or choose file** to open a `run.transit` file from another location.
 
-Choose a run to open its first planned case. Quantity rows sit under their
-command heading within Preparation, Main, or Reset. Each row pools raw
-readings for one quantity, and setup timings supply one reading per actual
-preparation. Dots spread vertically within each row to reduce overlap. Hover
-over a dot to see its preparation or attempt, recorded call, and position
-within that call.
+Opening a run fills the card, shows its first planned case, and adds a new
+empty card below it. Each card has its own case controls and chart scales.
+Compare values on the axes.
 
-Use Timings to show all timings, the elapsed time of each measured command
-call, or the internal timings that those commands record. All timings includes
-setup timings.
+Quantity rows sit under their command heading within Preparation, Main, or
+Reset. Each row pools raw readings for one quantity, and setup timings supply
+one reading per actual preparation. Dots spread vertically within each row
+to reduce overlap. Hover over a dot to see its preparation or attempt,
+recorded call, and position within that call.
+
+Use Timings to show command and setup timings together, the elapsed time of
+each measured command call, or the internal timings that those commands
+record. **Group by phase** plots the elapsed time saved for each completed
+Preparation, Main, or Reset. Preparation includes setup, and a reused context
+contributes one Preparation reading. Older runs without phase durations
+still have their command and setup views.
 
 Color by call uses the same color for the same recorded call position in each
-attempt. The logarithmic option keeps zero visible. Triangles mark warmups and
-crosses mark failed work. Turn off Show warmups to filter warmup readings
-from the plots and row counts. Row labels count invalid readings and
-executions without readings for that row. Saved evidence includes all
-attempts, traces, and failures.
+attempt. The logarithmic option keeps zero visible. Triangles mark warmups.
+Crosses mark readings from failed attempts or preparations. Turn off Show
+warmups to filter warmup readings from the plots and row counts. Row labels
+count invalid readings and executions without readings for that row.
+
+Download run saves the opened run as `run.transit`. Download case saves a
+Transit extract with the selected case, its preparations, attempts, traces,
+and failures. Plot filters only affect the chart. The file picker opens full
+run records.
 
 ## How to run
 

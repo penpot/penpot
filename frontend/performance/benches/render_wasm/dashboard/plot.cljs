@@ -65,8 +65,11 @@
           (partition-by (comp second :id) rows)))
 
 (defn- get-entries
-  [rows]
-  (let [by-phase (group-by (comp first :id) rows)]
+  [rows show-empty-phases]
+  (let [by-phase (group-by (comp first :id) rows)
+        phases   (if show-empty-phases
+                   measurements/phases
+                   (filter by-phase measurements/phases))]
     (into []
           (map-indexed (fn [row entry] (assoc entry :row row)))
           (mapcat (fn [phase]
@@ -74,7 +77,7 @@
                           label (str (get-phase-name phase)
                                      (when (empty? rows) " (no readings in this view)"))]
                       (cons {:kind :phase :label label} (get-command-entries rows))))
-                  measurements/phases))))
+                  phases))))
 
 (def ^:private label-width 375)
 
@@ -119,7 +122,7 @@
                          (format-reading value) " " (name unit) "\n"
                          (str/join "\n" (map get-location (take 3 readings)))
                          (when (pos? remaining)
-                           (str "\n" remaining " more at this value. See saved evidence."))
+                           (str "\n" remaining " more at this value. Download the case for the full readings."))
                          (when-let [description (:description definition)]
                            (str "\n" description)))}))
         (group-by (juxt :row :value :y) points)))
@@ -159,8 +162,9 @@
       figure)))
 
 (defn- get-plot
-  [unit rows {:keys [color-calls log-scale]}]
-  (let [entries   (get-entries rows)
+  [unit rows {:keys [color-calls log-scale show-empty-phases]
+              :or {show-empty-phases true}}]
+  (let [entries   (get-entries rows show-empty-phases)
         points    (vec (for [{:keys [id row readings]} entries
                              reading readings
                              :when (not= :invalid (:status reading))]

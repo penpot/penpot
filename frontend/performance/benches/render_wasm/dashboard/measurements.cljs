@@ -59,6 +59,21 @@
      :readings readings
      :missing (- (count preparations) (count readings))}))
 
+(defn- get-phase-row
+  [phase executions]
+  (let [readings (into []
+                       (keep (fn [{:keys [elapsed-ms] :as execution}]
+                               (when (some? elapsed-ms)
+                                 (assoc (select-keys execution [:attempt-id :preparation-id :warmup?])
+                                        :value elapsed-ms
+                                        :status (get-status execution false)))))
+                       executions)]
+    (when (seq readings)
+      {:id [phase nil :elapsed-ms]
+       :definition {:unit :ms :description "Phase elapsed"}
+       :readings readings
+       :missing (- (count executions) (count readings))})))
+
 (defn- get-command-ids
   [run case-id]
   (let [ids      (remove #(= :global (second %)) (report/metric-ids run case-id))
@@ -67,7 +82,7 @@
     (mapcat by-scope (distinct (map scope ids)))))
 
 (defn get-case
-  "Returns the selected case's strip rows and complete saved evidence.
+  "Returns the selected case's command, setup, and phase rows and saved evidence.
   The show-warmups option controls which readings contribute to the rows."
   ([run case-id]
    (get-case run case-id {}))
@@ -88,17 +103,20 @@
                                  (map (fn [phase] [phase (get-visible (report/executions run case-id phase))]))
                                  phases)
          ids               (get-command-ids run case-id)]
-     {:rows (into (vec setup-rows) (map #(get-command-row run case-id executions %)) ids)
+     {:definition definition
+      :rows (into (vec setup-rows) (map #(get-command-row run case-id executions %)) ids)
+      :phase-rows (into [] (keep #(get-phase-row % (get executions %))) phases)
       :outcome (get-in run [:case-outcomes case-id])
       :remaining (get-in run [:remaining case-id])
       :preparations preparations
       :attempts (report/case-attempts run case-id)})))
 
 (defn get-timing-rows
-  "Returns all rows, measured command intervals, or the other command readings."
-  [rows view]
-  (if (= :all view)
-    rows
+  "Returns the case's strip rows for the selected timing view."
+  [{:keys [rows phase-rows]} view]
+  (case view
+    :phase phase-rows
+    :all rows
     (filterv (fn [{[_ command metric] :id}]
                (and command
                     (= view (if (= :command/elapsed metric) :elapsed :internal))))

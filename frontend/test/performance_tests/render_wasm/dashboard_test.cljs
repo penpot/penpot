@@ -6,12 +6,17 @@
 
 (ns performance-tests.render-wasm.dashboard-test
   (:require
+   ["jsdom" :refer [JSDOM]]
+   ["node:fs" :as fs]
    [app.common.transit :as transit]
+   [benches.render-wasm.dashboard.download :as download]
    [benches.render-wasm.dashboard.loader :as loader]
+   [benches.render-wasm.dashboard.main :as dashboard]
    [benches.render-wasm.dashboard.measurements :as measurements]
    [benches.render-wasm.report.compare :as compare]
    [benches.render-wasm.result :as result]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [clojure.string :as str]))
 
 (defn- sample-run
   []
@@ -114,17 +119,64 @@
     (t/is (= [] (:readings row)))
     (t/is (= [7] (get-in view [:attempts 0 :phases 0 :events 0 :metrics :command/elapsed])))))
 
+(t/deftest case-download-keeps-unfiltered-readings-and-original-identities
+  (let [start         (sample-run)
+        other-prep    {:case-id :saved/load :preparation-id :other :warmup? true
+                       :fingerprint (get-in start [:preparations 0 :fingerprint])
+                       :effective-graphics {}
+                       :diagnostics {}
+                       :phases [{:phase :preparation :preparation-id :other :outcome :completed :events []}]}
+        other-attempt (-> (get-attempt true [])
+                          (assoc :case-id :saved/load :preparation-id :other)
+                          (assoc-in [:phases 0 :preparation-id] :other))
+        trace         {:slices [{:duration-ms 0}]}
+        warmup        (-> (get-attempt true [{:command :test/pan :trace trace
+                                              :metrics {:command/elapsed [3] :renderer/call-elapsed [0 js/NaN]}}])
+                          (assoc-in [:phases 0 :elapsed-ms] 12))
+        failure       {:phase "main" :message "Draw failed."}
+        failed       (-> (get-attempt false [])
+                         (assoc :outcome :failed :failure failure)
+                         (assoc-in [:phases 0 :outcome] :failed))
+        selected     (assoc failure :case-id :saved/pan)
+        run          (-> start
+                         (result/record-preparation other-prep)
+                         (result/record-attempt other-attempt)
+                         (result/record-attempt warmup)
+                         (result/record-attempt failed)
+                         (result/record-case-outcome :saved/pan {:outcome :failed :failure failure})
+                         (assoc-in [:metadata :diagnostics :failures] [(assoc failure :case-id :saved/load) selected])
+                         (result/encode)
+                         (loader/decode-run))
+        case-view    (measurements/get-case run :saved/pan {:show-warmups false})
+        {:keys [filename text]} (download/get-case-file run case-view)
+        evidence     (transit/decode-str text)
+        warmup-event (get-in evidence [:attempts 0 :phases 0 :events 0])]
+    (t/is (= "case-saved-pan.transit" filename))
+    (t/is (= [:case-evidence "sample" :saved/pan]
+             ((juxt :type :run-id (comp :id :case)) evidence)))
+    (t/is (= [:prep] (mapv :preparation-id (:preparations evidence))))
+    (t/is (= [[:saved/pan 1 :completed] [:saved/pan 2 :failed]]
+             (mapv (juxt :case-id :attempt-id :outcome) (:attempts evidence))))
+    (t/is (= trace (:trace warmup-event)))
+    (t/is (= 12 (get-in evidence [:attempts 0 :phases 0 :elapsed-ms])))
+    (t/is (js/Number.isNaN (get-in warmup-event [:metrics :renderer/call-elapsed 1])))
+    (t/is (= (get-in run [:case-outcomes :saved/pan]) (:outcome evidence)))
+    (t/is (= (get-in run [:remaining :saved/pan]) (:remaining evidence)))
+    (t/is (= failure (get-in evidence [:attempts 1 :failure])))
+    (t/is (= [selected] (:failures evidence)))))
+
 (t/deftest timing-views-preserve-command-order-and-readings
-  (let [events [{:command :test/resize :metrics {:command/elapsed [12]}}
-                {:command :test/pan :metrics {:command/elapsed [15] :renderer/call-elapsed [3 5]}}
-                {:command :test/resize :metrics {:command/elapsed [17] :modifier/propagate-elapsed [1 2 3]}}]
-        run    (-> (sample-run)
-                   (result/record-attempt (get-attempt true []))
-                   (result/record-attempt (get-attempt false events)))
-        rows   (:rows (measurements/get-case run :saved/pan))
-        values (fn [view]
-                 (mapv (fn [{:keys [id readings]}] [id (mapv :value readings)])
-                       (measurements/get-timing-rows rows view)))]
+  (let [events    [{:command :test/resize :metrics {:command/elapsed [12]}}
+                   {:command :test/pan :metrics {:command/elapsed [15] :renderer/call-elapsed [3 5]}}
+                   {:command :test/resize :metrics {:command/elapsed [17] :modifier/propagate-elapsed [1 2 3]}}]
+        run       (-> (sample-run)
+                      (result/record-attempt (get-attempt true []))
+                      (result/record-attempt (get-attempt false events)))
+        timed     (assoc-in run [:preparations 0 :phases 0 :elapsed-ms] 50)
+        case-view (measurements/get-case timed :saved/pan)
+        values    (fn [view]
+                    (mapv (fn [{:keys [id readings]}] [id (mapv :value readings)])
+                          (measurements/get-timing-rows case-view view)))]
     (t/is (= [[[:preparation :test/prepare :command/elapsed] [6]]
               [[:main :test/resize :command/elapsed] [12 17]]
               [[:main :test/pan :command/elapsed] [15]]]
@@ -133,7 +185,58 @@
               [[:main :test/resize :modifier/propagate-elapsed] [1 2 3]]
               [[:main :test/pan :renderer/call-elapsed] [3 5]]]
              (values :internal)))
-    (t/is (= [0] (get (into {} (values :all)) [:preparation nil :module-init-ms])))))
+    (t/is (= [0] (get (into {} (values :all)) [:preparation nil :module-init-ms])))
+    (t/is (= (measurements/get-timing-rows (measurements/get-case run :saved/pan) :all)
+             (measurements/get-timing-rows case-view :all)))))
+
+(t/deftest phase-view-shows-recorded-durations-and-their-executions
+  (let [reset-block {:phase :reset :preparation-id :prep :outcome :completed :elapsed-ms 9 :events []}
+        warmup      (-> (get-attempt true [])
+                        (assoc-in [:phases 0 :elapsed-ms] 70)
+                        (update :phases conj (assoc reset-block :elapsed-ms 50)))
+        measured    (-> (get-attempt false [])
+                        (assoc-in [:phases 0 :elapsed-ms] 0)
+                        (update :phases conj reset-block))
+        failed      (-> (get-attempt false [])
+                        (assoc :outcome :failed :failure {:phase "reset" :message "Draw failed."})
+                        (assoc-in [:phases 0 :elapsed-ms] 20)
+                        (update :phases conj (-> reset-block (dissoc :elapsed-ms) (assoc :outcome :failed))))
+        run         (-> (sample-run)
+                        (assoc-in [:preparations 0 :warmup?] true)
+                        (assoc-in [:preparations 0 :phases 0 :elapsed-ms] 40)
+                        (result/record-attempt warmup)
+                        (result/record-attempt measured)
+                        (result/record-attempt failed)
+                        (result/encode)
+                        (loader/decode-run))
+        get-rows    (fn [show-warmups]
+                      (let [case-view (measurements/get-case run :saved/pan {:show-warmups show-warmups})]
+                        (measurements/get-timing-rows case-view :phase)))
+        shown       (get-rows true)
+        get-samples (fn [row] (mapv (juxt :attempt-id :value :status) (:readings row)))]
+    (let [[prep main reset] shown]
+      (t/is (= [:preparation :main :reset] (mapv (comp first :id) shown)))
+      (t/is (= [[:prep 40 :completed]]
+               (mapv (juxt :preparation-id :value :status) (:readings prep))))
+      (t/is (= [[0 70 :warmup] [1 0 :completed] [2 20 :failed]] (get-samples main)))
+      (t/is (= [[0 50 :warmup] [1 9 :completed]] (get-samples reset)))
+      (t/is (= 1 (:missing reset))))
+    (t/is (= [[[nil 40 :completed]] [[1 0 :completed] [2 20 :failed]] [[1 9 :completed]]]
+             (mapv get-samples (get-rows false))))))
+
+(t/deftest untimed-executions-are-missing-and-zero-is-a-reading
+  (let [run       (-> (sample-run)
+                      (result/record-attempt (get-attempt true []))
+                      (result/record-attempt
+                       (assoc-in (get-attempt false []) [:phases 0 :elapsed-ms] 0))
+                      (result/encode)
+                      (loader/decode-run))
+        case-view (measurements/get-case run :saved/pan)
+        phases    (measurements/get-timing-rows case-view :phase)
+        phase     (first phases)]
+    (t/is (= [:main] (mapv (comp first :id) phases)))
+    (t/is (= 1 (:missing phase)))
+    (t/is (= [[1 0]] (mapv (juxt :attempt-id :value) (:readings phase))))))
 
 (t/deftest keeps-invalid-execution-readings-distinct-from-missing-ones
   (let [bad    [{:command :test/pan :metrics {:command/elapsed [4] :renderer/call-elapsed [0 -1]}}]
@@ -165,3 +268,176 @@
                    (map (fn [{:keys [id readings]}]
                           [(last id) (mapv (juxt :value :status) readings)]))
                    rows)))))
+
+(defn- ^:async with-dashboard
+  [fetch test]
+  (let [^js window (.-window (JSDOM. (fs/readFileSync "performance/benches/render_wasm/dashboard/index.html" "utf8")))
+        document   (.-document window)
+        globals    {"document" document "window" window "Option" (.-Option window) "fetch" fetch}
+        original   (into {} (map (fn [key] [key (js/Object.getOwnPropertyDescriptor js/globalThis key)]))
+                         (keys globals))]
+    (try
+      (doseq [[key value] globals]
+        (js/Reflect.set js/globalThis key value))
+      (dashboard/init)
+      (await (test document))
+      (finally
+        (.close window)
+        (doseq [[key descriptor] original]
+          (if descriptor
+            (js/Object.defineProperty js/globalThis key descriptor)
+            (js/Reflect.deleteProperty js/globalThis key)))))))
+
+(defn- get-controls
+  [^js document label]
+  (into []
+        (filter (fn [^js control]
+                  (and (not (.closest control "[hidden]"))
+                       (= label
+                          (or (.getAttribute control "aria-label")
+                              (some-> (.-labels control) (.item 0) .-textContent str/trim)
+                              (when (= "BUTTON" (.-tagName control))
+                                (str/trim (.-textContent control))))))))
+        (array-seq (.querySelectorAll document "select, button, input"))))
+
+(defn- get-statuses
+  [^js document]
+  (mapv #(.-textContent ^js %) (array-seq (.querySelectorAll document "[role='status']"))))
+
+(defn- dispatch-change
+  [^js control]
+  (let [Event (.. control -ownerDocument -defaultView -Event)]
+    (.dispatchEvent control (new Event "change"))))
+
+(defn- choose-option
+  [^js select value]
+  (when (not= value (.-value select))
+    (set! (.-value select) value)
+    (dispatch-change select)))
+
+(defn- open-file-picker
+  [^js document]
+  (let [^js button (first (get-controls document "or choose file"))
+        selected   (volatile! nil)
+        capture    (fn [^js event]
+                     (let [^js input (.-target event)]
+                       (when (= "file" (.-type input))
+                         (vreset! selected input))))]
+    (.addEventListener document "click" capture)
+    (try
+      (.click button)
+      @selected
+      (finally
+        (.removeEventListener document "click" capture)))))
+
+(defn- choose-file
+  [^js input text]
+  (let [File (.. input -ownerDocument -defaultView -File)
+        file (new File #js [text] "run.transit")]
+    (js/Object.defineProperty input "files" #js {:value #js {:item (constantly file)}})
+    (dispatch-change input)))
+
+(defn- get-saved-text
+  [id]
+  (-> (sample-run)
+      (assoc :run-id id)
+      (result/record-attempt
+       (get-attempt true [{:command :test/pan :metrics {:command/elapsed [30]}}]))
+      (result/encode)))
+
+(defn- workspace-fetch
+  [runs discovery-count]
+  (fn [url ^js opts]
+    (cond
+      (= url "./runs/")
+      (do
+        (swap! discovery-count inc)
+        (js/Promise.resolve
+         (js/Response.json
+          (clj->js (mapv (fn [home] {:name home :type "directory"}) (keys runs))))))
+
+      (= "HEAD" (some-> opts .-method))
+      (js/Promise.resolve (js/Response.))
+
+      :else
+      (-> (js/Promise.resolve ((get runs (nth (str/split url #"/") 2))))
+          (.then #(js/Response. %))))))
+
+(defn- settle-dashboard
+  []
+  (js/Promise. (fn [resolve _] (js/setImmediate resolve))))
+
+(t/deftest ^:async opens-successive-runs-with-independent-case-controls
+  (let [discoveries (atom 0)
+        ^js pending (js/Promise.withResolvers)
+        fetch       (workspace-fetch {"first" #(get-saved-text "first")
+                                      "third" #(.-promise pending)}
+                                     discoveries)]
+    (await
+     (with-dashboard
+       fetch
+       (^:async fn [^js document]
+         (await (settle-dashboard))
+         (let [[^js picker :as pickers] (get-controls document "Choose a run")]
+           (t/is (= 1 (count pickers)))
+           (.focus picker)
+           (choose-option picker "first"))
+         (await (settle-dashboard))
+         (t/is (= (first (get-controls document "Case")) (.-activeElement document)))
+
+         (choose-option (first (get-controls document "Choose a run")) "third")
+         (let [input (open-file-picker document)]
+           (.resolve pending (get-saved-text "third"))
+           (await (settle-dashboard))
+           (choose-file input (get-saved-text "second")))
+         (await (settle-dashboard))
+         (t/is (some #(str/starts-with? % "Run second ·") (get-statuses document)))
+
+         (let [[_ second-case]   (get-controls document "Case")
+               [_ ^js warmups]  (get-controls document "Show warmups")
+               get-warmups      (fn []
+                                  (mapv #(str/includes? (.-textContent ^js %) "1 attempt")
+                                        (array-seq (.querySelectorAll document "[aria-label='Benchmark readings in ms']"))))]
+           (t/is (= [true true] (get-warmups)))
+           (set! (.-checked warmups) false)
+           (dispatch-change warmups)
+           (t/is (= [true false] (get-warmups)))
+           (choose-option second-case "saved/load"))
+
+         (choose-option (first (get-controls document "Choose a run")) "third")
+         (await (settle-dashboard))
+
+         (t/is (= ["saved/pan" "saved/load" "saved/pan"]
+                  (mapv #(.-value ^js %) (get-controls document "Case"))))
+         (t/is (= 1 (count (get-controls document "Choose a run"))))
+         (t/is (= 1 (count (get-controls document "or choose file"))))
+         (t/is (= 1 @discoveries)))))))
+
+(t/deftest ^:async retries-a-failed-load-and-ignores-a-superseded-read
+  (let [^js slow (js/Promise.withResolvers)
+        reads    (atom 0)
+        fetch    (workspace-fetch {"slow" #(.-promise slow)
+                                   "retry" #(if (= 1 (swap! reads inc))
+                                              "invalid Transit"
+                                              (get-saved-text "retry"))}
+                                  (atom 0))]
+    (await
+     (with-dashboard
+       fetch
+       (^:async fn [^js document]
+         (await (settle-dashboard))
+         (let [select (first (get-controls document "Choose a run"))]
+           (choose-option select "slow")
+           (choose-option select "retry"))
+         (await (settle-dashboard))
+
+         (t/is (some #{"Could not load this renderer benchmark run."} (get-statuses document)))
+         (t/is (= 1 (count (get-controls document "Choose a run"))))
+         (choose-option (first (get-controls document "Choose a run")) "retry")
+         (await (settle-dashboard))
+         (.resolve slow (get-saved-text "slow"))
+         (await (settle-dashboard))
+
+         (t/is (some #(str/starts-with? % "Run retry ·") (get-statuses document)))
+         (t/is (= ["saved/pan"] (mapv #(.-value ^js %) (get-controls document "Case"))))
+         (t/is (= 1 (count (get-controls document "Choose a run")))))))))
