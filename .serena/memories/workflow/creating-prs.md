@@ -13,12 +13,19 @@ PR only on explicit request.
 The `create-pr` shortcut detects the base branch automatically: it ports the
 heuristic of `scripts/detect-target-branch` into `detect_target_branch()` in
 `scripts/gh.py` (local commit graph, no remote/network), usually yielding
-`staging` or `develop`. Do not ask the user for the target branch unless the
-command fails. Pass `--base` only when the detected branch is not the one
-wanted; explicit user context overrides the detection. If detection fails
-with `detected base '<name>' is not a local branch; pass --base explicitly`,
-rerun with `--base <name>` using the name from the error; do not ask the
-user and do not add pre-flight checks for this case.
+`staging` or `develop`. When several branches point at the same commit, it
+prefers one published to a remote and then `staging`/`develop`/`main`, so a
+stale local branch cannot win. Do not ask the user for the target branch
+unless the command fails. Pass `--base` only when the detected branch is not
+the one wanted; explicit user context overrides the detection. If detection
+fails with `detected base '<name>' is not a local branch; pass --base
+explicitly`, rerun with `--base <name>` using the name from the error; do not
+ask the user and do not add pre-flight checks for this case.
+
+The head is the current branch. When it is pushed to a fork, the command
+prefixes it with the fork owner (`<owner>:<branch>`) using the branch's push
+remote, because `gh` looks for a bare head in the base repository. An explicit
+`--head` is passed as-is.
 
 ## Metadata
 
