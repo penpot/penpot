@@ -763,6 +763,8 @@
               (-> obj
                   (update :fills translate-fills)
                   (update :strokes translate-strokes)
+                  (cond-> (cfh/image-shape? obj)
+                    (translate-media media-idx :metadata))
                   (d/update-when :content #(txt/transform-nodes process-text-node %))
                   ;; Removes the position-data so it's regenerated
                   (dissoc :position-data))))

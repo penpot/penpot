@@ -152,6 +152,33 @@
            (t/is (= :image (:type obj)))
            (t/is (= metadata (:metadata obj)))))))))
 
+(t/deftest paste-relinks-unconverted-image-to-uploaded-media
+  (t/async
+    done
+    (let [metadata (image-metadata "image/png" :name "")
+          file     (setup-image-file metadata)
+          new-id   (uuid/next)]
+      (run-paste
+       file metadata done
+       (fn [change _state]
+         (let [obj (:obj change)]
+           (t/is (= :image (:type obj)))
+           (t/is (= (assoc metadata :id new-id) (:metadata obj)))))
+       :images [{:prev-id (:id metadata) :id new-id}]))))
+
+(t/deftest paste-keeps-unconverted-image-media-without-remapping
+  (t/async
+    done
+    (let [metadata (image-metadata "image/png" :name "")
+          file     (setup-image-file metadata)]
+      (run-paste
+       file metadata done
+       (fn [change _state]
+         (let [obj (:obj change)]
+           (t/is (= :image (:type obj)))
+           (t/is (= metadata (:metadata obj)))))
+       :images []))))
+
 (t/deftest paste-filters-extra-metadata-keys
   (t/async
     done

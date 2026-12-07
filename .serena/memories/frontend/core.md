@@ -40,7 +40,7 @@ UI and packages:
 - PO translation workflow and per-locale conventions: `mem:frontend/translations`.
 
 Workspace behavior:
-- Clipboard paste normalizes legacy `:image` shapes with `cts/convert-image-shape` before generating changes; media id remapping for `:fill-image` still happens in `process-rchange-shape`. Shapes that stay legacy keep their old metadata id in the `:add-obj`; the backend relinks it after `update-file` only when it finds the corresponding media.
+- Clipboard paste normalizes legacy `:image` shapes with `cts/convert-image-shape` before generating changes; `process-rchange-shape` remaps media IDs in fills, strokes and the metadata of shapes that stay legacy when uploaded media is available. Without a mapping, the metadata stays unchanged.
 - Workspace state, commits, persistence, undo, repo calls, and refs: `mem:frontend/workspace-state-persistence-subtleties`.
 - Workspace transforms, modifier previews, WASM modifier integration, and transform commits: `mem:frontend/workspace-transform-subtleties`.
 - Workspace token application/propagation: `mem:frontend/workspace-token-subtleties`; shared token data/schema: `mem:common/tokens-schema-subtleties`.
