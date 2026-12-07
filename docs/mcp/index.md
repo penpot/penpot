@@ -93,6 +93,8 @@ Choose a session for your agent:
 * You can also give the agent an ID directly. For remote MCP, open the toolbar's **MCP** menu and choose **Copy session ID**. For local MCP, use **Copy** beside the session ID in the plugin window.
 * For example: "Use Penpot session `o37vgcqsvt` and list the pages in that file."
 
+For a worked example, see [Inspect prototype flows with Penpot MCP](/mcp/inspect-prototype-flows/).
+
 ### Tools and capabilities
 
 The Penpot MCP server exposes tools for reading and writing to design files. For the most part you won't need to use them directly—your AI agent will handle the tool calls based on your prompts.
