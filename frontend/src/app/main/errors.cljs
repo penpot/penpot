@@ -930,12 +930,13 @@
     (show-authentication-error error)))
 
 ;; User-facing permission errors show the backend hint and report as
-;; handled. Every other authorization code is a service-auth or unknown
-;; failure and keeps the generic handling, including the unhandled
-;; report name.
+;; handled. Every other authorization code is a service-auth, edge
+;; (Cloudflare challenge) or unknown failure and keeps the generic
+;; handling, including the unhandled report name.
 (def ^:private handled-authorization-codes
   "Authorization codes that are user-facing permission errors. Every other
-  code is a service-auth or unknown failure and keeps the generic handling."
+  code is a service-auth, edge (Cloudflare challenge) or unknown failure
+  and keeps the generic handling."
   #{:not-share-link-owner :profile-blocked :profile-not-active})
 
 (defmethod ptk/handle-error :authorization
