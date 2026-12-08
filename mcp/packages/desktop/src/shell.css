@@ -12,7 +12,7 @@ header {
     display: flex;
     height: var(--tab-strip-height, 44px);
     align-items: stretch;
-    background: #222226;
+    background: #aaaaaa;
 }
 #tabs {
     display: flex;
@@ -26,11 +26,12 @@ header {
     min-width: 120px;
     max-width: 240px;
     border-right: 1px solid #44444b;
-    border-top: 3px solid transparent;
+    border-top: 3px solid #777780;
+    background: #222226;
 }
 .tab.active {
     background: #35353b;
-    border-top-color: #b7f5d2;
+    border-top-color: #8c33eb;
 }
 button {
     border: 0;
@@ -43,7 +44,7 @@ button:hover {
     background: #44444b;
 }
 button:focus-visible {
-    outline: 2px solid #b7f5d2;
+    outline: 2px solid #8c33eb;
     outline-offset: -3px;
 }
 button:disabled {
@@ -68,6 +69,9 @@ button:disabled {
 #new-tab {
     flex: 0 0 44px;
     font-size: 24px;
+}
+#new-tab:hover:not(:disabled) {
+    background: #8c33eb;
 }
 #empty {
     padding: 64px 32px;
