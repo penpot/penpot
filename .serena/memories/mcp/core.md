@@ -5,11 +5,49 @@
 
 - Dedicated local app design and first-prototype scope (automatic connection, login handling, hidden editor): `mem:mcp/dedicated-app`. Read before implementing native app integration; covers component responsibilities, prototype checks and unresolved transport/lifecycle choices.
 
-## Tools and tasks
+## Principles & Code Style
 
-- Keep each concern in one class or component with a small public surface. Prefer explicitly typed abstractions for non-trivial collaborators and concrete classes over interface-only object literals. Use braces even for single-line blocks. Start doc comments with a precise descriptive phrase; short inline comments start lowercase, longer explanations use sentences.
-- Extend `Tool` and register the tool in `PenpotMcpServer`. Let errors from `executeCore` reach the central handler. For a plugin task, keep input types in `packages/common/src/types.ts`, the server task in `packages/server/src/tasks/`, and the handler in `packages/plugin/src/task-handlers/`. Register the handler in `plugin.ts`; call `task.sendSuccess` on success and let failures propagate.
-- For direct backend tools, start at `PenpotMcpServer` and `PenpotBackendClient`. Keep the tool schema aligned with the authoritative backend schema. For `submit_feedback`, keep the payload out of argument logs and distinguish a queued mail job from delivery.
+IMPORTANT: The mcp package use an idiomatic, object-oriented style (Java-esque principles).
+* You keep each concern in exactly one home.
+  A mechanism whose parts are only correct in combination is implemented as a single component/class, and its parts are private to it;
+  expose a minimal public surface. Java-like encapsulation: If helper functions and constants are only used by one abstraction,
+  make them internal to the respective class.
+* For any non-trivial interfaces, you use functions/methods that expect explicitly typed abstractions
+  rather than mere functions (i.e. use the strategy pattern, for example).
+* Prefer declaring and instantiating concrete classes over defining only interfaces and using object literals.
+
+Comments:
+* When describing parameters, fields, constants, methods/functions and classes, you use a precise style, where the initial (elliptical) phrase
+  clearly defines *what* it is. Any details then follow in subsequent sentences.
+* When describing what blocks of code do, you also use an elliptical style and start with a lower-case letter unless
+  the comment is a lengthy explanation with at least two sentences (in which case you start with a capital letter, as is
+  required for sentences).
+
+Syntax:
+* Never use if blocks (or other blocks) without braces, even for single-line cases.
+
+## Key Development Tasks
+
+Class `PenpotMcpServer` is the key entrypoint.
+
+### Adjusting the Prompts
+
+The system prompt file (aka Penpot High-Level Overview) is located in
+`packages/server/data/initial_instructions.md`.
+
+### Adding a new Tool
+
+1. Implement the tool class in `packages/server/src/tools/` by extending the `Tool` base class.
+   IMPORTANT: Do not catch any exceptions in the `executeCore` method. Let them propagate to be handled centrally.
+2. Register the tool in `PenpotMcpServer`.
+
+Tools can be associated with a `PluginTask` that is executed in the plugin.
+Many tools build on `ExecuteCodePluginTask`, as many operations can be reduced to code execution.
+
+### Direct backend tools
+
+- Use `PenpotBackendClient` for direct backend interaction; keep tool schemas aligned with the authoritative backend schemas.
+- For `submit_feedback`, exclude feedback content from argument logs and report success as queued, not delivered.
 
 ## Local checks
 
