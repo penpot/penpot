@@ -230,6 +230,13 @@
     INNER JOIN project AS p ON (p.id = f.project_id)
     WHERE f.id = ?")
 
+(defn get-shared-page-ids
+  "Read the UUIDs claimed by share links, including links to missing pages."
+  [cfg file-id]
+  (into #{} (keep :page-id)
+        (db/exec! cfg ["SELECT DISTINCT unnest(pages) AS page_id FROM share_link WHERE file_id = ?"
+                       file-id])))
+
 (defn- migrate-file
   "Apply the pending migrations to the file.
 
@@ -244,6 +251,7 @@
   [cfg file {:keys [persist-after-migration?]}]
   (fdata/with-tracked-pointers cfg
     (let [libs                (delay (get-resolved-file-libraries cfg file))
+          reserved-page-ids   (delay (get-shared-page-ids cfg (:id file)))
           ;; Capture the pointer layout before realizing: the migration
           ;; runs on plain data, and unchanged positions must keep their
           ;; original fragment ids instead of being re-wrapped with new
@@ -251,7 +259,9 @@
           original            (fdata/original-pointers (:data file))
           objects-map-before? (contains? (:features file) "fdata/objects-map")
           realized            (-> (fdata/realize cfg file)
-                                  (fmg/migrate-file libs))
+                                  (fmg/migrate-file libs
+                                                    :skip-noop-repair-validation true
+                                                    :reserved-page-ids reserved-page-ids))
           objects-map-added?  (and (not objects-map-before?)
                                    (contains? (:features realized) "fdata/objects-map"))]
 

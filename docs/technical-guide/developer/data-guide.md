@@ -39,20 +39,15 @@ all of this is important in general.
         migrations.cljc
 ```
 
-When changing the model it's essential to take into account that the existing
-Penpot files must keep working without changes. If you follow the general
-considerations stated above, usually this is automatic, since the objects
-already in the database just have the default behavior, that should be the same
-as before the change. And the new features apply to new or edited objects.
+Keep existing Penpot files working when you change the model. Prefer optional attributes whose defaults preserve the previous behavior. This lets new behavior apply to new or edited objects without rewriting existing files.
 
-But if this is not possible, and we are talking of a breaking change, you can
-write a data migration. Just define a new data version and a migration script
-in <code class="language-text">migrations.cljc</code> and increment <code class="language-text">file-version</code> in <code class="language-text">common.cljc</code>.
+When a change requires rewriting existing file data, define a `migrate-data` method and register a new ID in `available-migrations` in `migrations.cljc`. Keep the order of existing IDs. `migrate` applies pending IDs in order, validates the resulting file data, then records the IDs. The numeric version still identifies which legacy migrations a file has applied when it lacks an ID list; do not increment it to add a named migration.
 
-From then on, every time a file is loaded from the database, if its version
-number is lower than the current version in the app, the file data will be
-handled to all the needed migration functions. If you later modify and save
-the file, it will be now updated in database.
+The `get-file` RPC can apply and persist pending migrations when a file opens, without waiting for an edit. A read-only file read applies them in memory and does not write them. Restoring a snapshot restores its recorded migration IDs too, so pending migrations can run again on the restored data.
+
+Run a repair before any pending migration that would discard the data it needs. For example, `0041-repair-nil-page-ids` runs before legacy page cleanup so it can keep the content of pages indexed under `nil`. It removes empty placeholders, recovers a missing ID from a valid index key, and assigns a new ID to content indexed under `nil`. It skips IDs already claimed by share links rather than redirecting those links. Links that depend on an unverified page ID may need to be recreated.
+
+When a migration repairs data that older code can still damage, deploy the write guard to all writers before enabling the migration, or replace all writers at once. An old writer could otherwise reintroduce the damage after a new reader has recorded the repair as applied.
 
 ## Shape edit forms
 

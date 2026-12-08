@@ -13,6 +13,7 @@
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.defaults :as cfd]
    [app.common.files.helpers :as cfh]
+   [app.common.files.page-id-repair :as page-id-repair]
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.geom.matrix :as gmt]
@@ -69,24 +70,33 @@
 (def xf:map-name
   (map :name))
 
+(def ^:private nil-page-repair-id "0041-repair-nil-page-ids")
+
 (defn migrate
-  [{:keys [id] :as file} libs]
+  [{:keys [id] :as file} libs & {:keys [skip-noop-repair-validation reserved-page-ids]}]
 
   (let [diff
         (set/difference available-migrations (:migrations file))
 
-        data (-> (:data file)
-                 (assoc :libs libs))
+        original (-> (:data file)
+                     (assoc :libs libs ::file-id id ::reserved-page-ids reserved-page-ids))
 
         data
-        (reduce migrate-data data diff)
+        (reduce migrate-data original diff)
+
+        ;; Register a no-op without turning an unrelated, previously
+        ;; readable schema defect into an error on open. A repair that
+        ;; changed data, or any other migration, still validates normally.
+        check-data
+        (not (and skip-noop-repair-validation
+                  (= #{nil-page-repair-id} diff)
+                  (identical? original data)))
 
         data
-        (-> data
-            (assoc :id id)
-            (dissoc :version)
-            (dissoc :libs)
-            (ctf/check-file-data))]
+        (cond-> (-> data
+                    (assoc :id id)
+                    (dissoc :version :libs ::file-id ::reserved-page-ids))
+          check-data (ctf/check-file-data))]
 
     (-> file
         (assoc :data data)
@@ -107,7 +117,7 @@
     result))
 
 (defn migrate-file
-  [file libs]
+  [file libs & {:as options}]
   (binding [cfeat/*new* (atom #{})]
     (let [version
           (or (:version file) (-> file :data :version))
@@ -127,7 +137,7 @@
               ;; from this function that executes on each file
               ;; migration operation
               (update :features cfeat/migrate-legacy-features)
-              (migrate libs)
+              (migrate libs options)
               (update :features (fnil into #{}) (deref cfeat/*new*)))]
 
       ;; NOTE: When we have no previous migrations, we report all
@@ -2522,9 +2532,16 @@
                 (cond-> page
                   (seq ids) (assoc :objects objects)))))))
 
+(defmethod migrate-data nil-page-repair-id
+  [data _]
+  (page-id-repair/repair data (or (::file-id data) (:id data)) (::reserved-page-ids data)))
+
 (def available-migrations
   (into (d/ordered-set)
-        ["legacy-2"
+        ;; Recover the stored data before pending legacy migrations can
+        ;; normalize the empty forms or discard pages and objects under nil.
+        [nil-page-repair-id
+         "legacy-2"
          "legacy-3"
          "legacy-5"
          "legacy-6"

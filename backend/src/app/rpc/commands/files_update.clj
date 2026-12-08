@@ -554,7 +554,10 @@
         file
         (if need-migration?
           (fdata/with-untracked
-            (fmg/migrate-file file libs))
+            (fmg/migrate-file (fdata/realize-pointers cfg file)
+                              libs
+                              :skip-noop-repair-validation true
+                              :reserved-page-ids (delay (bfc/get-shared-page-ids cfg id))))
           file)
 
         file
