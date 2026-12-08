@@ -325,6 +325,17 @@
       (t/is (str/includes? text "ACKNOWLEDGED DIFFERENCE"))
       (t/is (str/includes? text ":rule :all")))))
 
+(t/deftest memory-setting-requires-the-allow-all-permission
+  (let [baseline  (write-run (path/join @temporary-root "baseline.transit")
+                             (make-run "baseline" :case/load 10))
+        candidate (write-run (path/join @temporary-root "candidate.transit")
+                             (assoc-in (make-run "candidate" :case/load 12) [:plan :memory] true))
+        cause     (failure #(compare/execute baseline candidate {:allow-build-differences true}))
+        accepted  (compare/execute baseline candidate {:allow-all-differences true})]
+    (t/is (= ::report-compare/incompatible (:type (ex-data cause))))
+    (t/is (= [{:field :memory :baseline false :candidate true :waived? true :rule :all}]
+             (get-in accepted [:comparison :pairs 0 :mismatches])))))
+
 (t/deftest unreadable-records-fail-at-the-boundary
   (let [baseline  (write-run (path/join @temporary-root "baseline.transit")
                              (make-run "baseline" :case/load 10))

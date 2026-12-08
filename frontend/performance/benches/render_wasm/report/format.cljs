@@ -243,6 +243,33 @@
       (str "\nBrowser " (name browser-engine)
            (when browser (str " " (quoted-detail browser)))))))
 
+(defn- memory-statistic->text
+  [{:keys [median median-ci]}]
+  (str (estimate->text median) " CI " (estimate->text median-ci)))
+
+(defn- memory-checkpoint->text
+  [{:keys [id samples measured warmup failed repeated unavailable diagnostics statistics]}]
+  (str "\n  " (pr-str id)
+       " samples=" samples " measured=" measured " warmup=" warmup
+       " failed=" failed " repeated=" repeated
+       (if unavailable
+         (str "; unavailable (" (name unavailable) ")")
+         (str "\n    median allocator in use "
+              (memory-statistic->text (:allocator-in-use-bytes statistics))
+              "; allocator free "
+              (memory-statistic->text (:allocator-free-bytes statistics))
+              "; linear size "
+              (memory-statistic->text (:linear-memory-bytes statistics))))
+       (when (seq diagnostics) (str "\n    diagnostics " (pr-str diagnostics)))))
+
+(defn- memory->text
+  [{:keys [linear-memory-limits checkpoints] :as memory}]
+  (when memory
+    (str "\nMemory snapshots (bytes)"
+         (when (seq linear-memory-limits)
+           (str "\n  Linear memory limit " (str/join ", " linear-memory-limits)))
+         (apply str (map memory-checkpoint->text checkpoints)))))
+
 (defn- phase-elapsed->text
   "Formats counts, medians and intervals for whole-phase durations."
   [phase-elapsed]
@@ -275,7 +302,8 @@
                            (str "\n\nCase " (result/case-name case-id)
                                 (case-status->text case-report)
                                 (phase-elapsed->text phase-elapsed)
-                                (apply str (map (fn [[id metric]] (str "\n" (metric->text id metric))) metrics))))
+                                (apply str (map (fn [[id metric]] (str "\n" (metric->text id metric))) metrics))
+                                (memory->text (:memory case-report))))
                          cases))
          (failures->text "Failures" failures)
          (screenshots->text "Screenshots" metadata failures cases))))

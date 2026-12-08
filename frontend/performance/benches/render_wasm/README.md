@@ -155,10 +155,8 @@ implementation of the whole suite.
   ending the interaction. The observed wait includes scheduling delays.
 - **Camera finalization**: the interval from immediately before ending the
   interaction through the renderer call that returns `Full`.
-- **Frame type**: the completion signal returned by one renderer call. `None`
-  means no frame; `Partial` means visible work remains; `Full` means the
-  renderer finished the current request; `ViewportReady` means the visible
-  viewport was submitted while work outside the viewport may remain.
+- **Frame type**: the completion signal from one renderer call. See
+  [Renderer completion](#renderer-completion) for what each signal means.
 - **Tile**: a unit of renderer work with a fixed size. A logical tile covers
   512 document units. The renderer caches rendered tiles in a texture atlas.
 - **Atlas**: a GPU texture that stores many tiles or a document-space preview.
@@ -871,189 +869,274 @@ controls restoration.
 
 ## Measurement
 
-### Phase and command intervals
+When a benchmark gets slower, start by asking where the extra time went. A run
+times renderer startup, shape upload, and drawing separately. During a gesture
+it also separates time spent inside the renderer from intervals that include
+waiting for the browser.
 
-The browser automatically records elapsed milliseconds for each completed phase,
-including warmups. Each interval includes the waits inside that phase.
-
-| Phase | Starts | Ends |
-| --- | --- | --- |
-| Preparation | Before the renderer module loads, after the page accepts the request | Once the context is ready, after graphics setup, scene build and validation, upload, text setup if needed, view finalization, any callback, and the initial `Full` render if requested |
-| Main | Before the case body runs | When the body and its awaited work finish |
-| Reset | Before the declared reset runs | When reset and its awaited work finish |
-
-A fresh context has one preparation reading per attempt that prepares it. A
-reused context has one for the entire case. Each attempt that completes main
-has its own main reading. A reset reading requires a declared reset that ran
-and completed. If the browser fails to reply, the run keeps any phase
-durations it already received.
-
-Page startup, data transfer between the browser and the runner, screenshots,
-saving results, and teardown run outside these intervals. A phase duration
-includes unmeasured commands and browser waits. Renderer completion refers to
-the renderer finishing its work; it does not imply GPU completion or a
-displayed frame.
-
-Preparation diagnostics time module instantiation, graphics setup, upload
-through the end of bulk loading, initial view finalization, and the optional
-render to `Full` separately. Measured commands record their own intervals.
-For `pan` and `zoom`, the interval includes view updates, cached previews,
-settling, ending the interaction, and the final drain.
+All durations use milliseconds. The diagrams show the order of work and label
+each measured interval.
 
 ### Lifecycle of a fresh load
 
-```mermaid
-flowchart TD
-    A[Import module script] --> B[Time module start]
-    B --> C[Time graphics start]
-    C --> D[Build and validate snapshot]
-    D --> E[Fingerprint and derive upload order]
-    E --> F[Time upload through end of bulk loading]
-    F --> O[Register declared fonts when the scene contains text]
-    O --> P[Measure layout when the scene contains text]
-    P --> V[Time initial view finalization]
-    V --> G[Run preparation callback]
-    G --> H[Render initial Full unless render is none]
-    H --> I[Run main]
-    I --> J[Run reset after successful main]
-    J --> K[Return raw phase records]
-    K --> L[Dispose page and context]
-```
+Before the renderer can draw, the browser starts a WebAssembly module, sets up
+WebGL to draw to a canvas, and transfers the shapes. After a successful
+preparation, the run stores these timings under that preparation's
+`:diagnostics`.
 
-The module instantiation timer starts after the script import. The graphics
-timer covers WebGL2 context creation and drawing buffer setup. Upload covers
-the initial view, shape pool, structural batch, and saved paragraph writes.
-Preparation lays out text before view finalization indexes shape bounds. Each
-measured command starts its clock immediately before its work.
+| Step | Work | Measurement |
+| --- | --- | --- |
+| 1 | Load the renderer script | Preparation elapsed |
+| 2 | Start the WebAssembly module until it is ready | `:module-init-ms` |
+| 3 | Create and bind the WebGL context → resize the view → and start watching for context loss | `:graphics-init-ms` |
+| 4 | Build, validate, fingerprint, and order the shapes | Preparation elapsed |
+| 5 | Set the initial view → allocate space for shapes → encode and transfer the batch → upload saved text → finish bulk loading | `:upload-ms`, including `:saved-text-upload-ms` for text scenes |
+| 6 | Register fonts and lay out saved text | Preparation elapsed and command timings |
+| 7 | Finalize the initial view | `:view-finalization-ms` |
+| 8 | Run the optional preparation callback | Preparation elapsed and any measured commands |
+| 9 | Draw the starting view unless the case skips it | `:setup-render` trace |
+| 10 | Run the case's main work, then reset if defined | Main and reset elapsed |
 
-### Warm interactions
+Preparation elapsed covers steps 1 through 9, from before the browser loads
+the renderer module through the callback and any initial draw. Main and reset
+elapsed each cover their own phase body. Each whole-phase duration includes
+any memory checkpoints that the phase reaches.
 
-A warm case owns one prepared page. Its main body starts from the context
-returned by preparation or the preceding attempt's reset. A `pan` or `zoom`
-command runs this session:
+The upload timer starts when the shapes are ready in the browser and ends
+when `_end_loading` returns. It includes encoding and copying shapes into
+the renderer. For text scenes, `:saved-text-upload-ms` measures the saved
+text writes within that interval. Font registration and layout follow upload
+and precede the separately timed `:view-finalization-ms`. The module
+initialization clock starts after the browser imports the script, and the
+graphics clock starts after the browser adds the canvas to the page.
 
-1. start the camera interaction;
-2. for each view update, wait for the next animation frame, apply the view, and
-   present cached pixels;
-3. wait for the requested settling time;
-4. end the camera interaction;
-5. render until `Full`.
-
-A pure pan can reuse cached textures while it updates which tiles are visible.
-A zoom rebuilds and invalidates tile textures. The standard pan and zoom cases
-request a 100 ms settling wait; `rects/mixed-pans` uses 50 ms for its three
-pans. They record the requested and observed durations separately from renderer
-calls. Camera finalization includes the call that ends the interaction; the run
-also records that call's duration.
-
-### Slices and metrics
-
-The browser returns ordered events within each phase. Preparation diagnostics
-retain `module-init-ms`, `graphics-init-ms`, `upload-ms`, and
-`view-finalization-ms` separately. Text scenes also record
-`saved-text-upload-ms` from the first text shape selection through the last
-paragraph write, including selection, clearing, alignment and encoding. This
-subduration sits inside `upload-ms`. Layout records its own preparation event.
-
-`view-finalization-ms` measures the initial `_set_view_end` call after any font
-registration and text layout, before the preparation callback. It includes the
-tile-index rebuild and any layout the call performs.
-
-A render drain retains these trace fields:
-
-- `slices`: one record per renderer call with `timestamp`, `flags`,
-  `frame-type`, and `duration-ms`;
-- `viewport-ready-ms`: the first `ViewportReady` or `Full` completion from the
-  drain origin;
-- `full-ms`: the `Full` completion from the drain origin.
-
-A `pan` or `zoom` command's trace contains the camera session and final drain:
-
-- `cached-slices`: one record per gesture frame with `timestamp`,
-  `duration-ms` for the cached preview call, and `view-and-preview-ms` for the
-  view update plus preview call;
-- `slices`: the final drain, with the same shape as a fresh drain;
-- `interact-ms`: the whole camera session, from before the interaction starts
-  through the final `Full`;
-- `active-ms`: from before the interaction starts to after the last cached
-  preview and its guard check, or after an explicit pause that follows it;
-- `settling-requested-ms` and `settling-actual-ms`: the declared and observed
-  settling waits;
-- `set-view-end-ms`: elapsed time during the call that ends the interaction;
-- `time-to-viewport-ready-ms` and `time-to-full-ms`: durations from camera
-  finalization through the first `ViewportReady` or `Full`, and through `Full`,
-  respectively;
-- `last-input-to-full-ms`: from before the last view update to the endpoint of
-  the renderer call that returns `Full`.
-
-Both drains and camera sessions return `end-ms`, the clock reading immediately
-after the final renderer call returns `Full`. Completion durations end at that
-reading. Promise callbacks can run later as the browser schedules queued work.
-
-Both `render/to-full*` and `camera/restore*` record the final drain trace and
-its per-call durations. `camera/restore` starts its drain immediately with
-`SyncTiles`.
-
-Measured command events keep each metric's raw values in a vector. Repeated
-commands produce separate events, including when they name the same metric.
-Raw values preserve zero, negative, and non-finite measurements in the saved
-record. Reports sum one metric type within one phase execution before computing
-statistics; saved records contain no aggregates.
+By default, preparation includes an initial draw so that a gesture can start
+with drawn tiles to reuse. The run saves the details of that draw as
+`:setup-render` in the preparation diagnostics. To measure that first draw as
+the main task instead, cases such as `:rects/load` skip the automatic draw
+with `:preparation {:render :none}` and call `render/to-full*` in main. A
+fresh case saves setup timings per attempt; a warm case sets up once and
+shares that preparation across attempts.
 
 ### Renderer completion
 
-The renderer finishes in tile budgets. One renderer call returns a frame type,
-and the caller continues while the renderer reports `Partial` or
-`ViewportReady`. The drain completes when a call returns `Full`. `None` or an
-unknown value fails the attempt.
+A large scene can take several calls to draw. Between calls, the benchmark can
+wait for an **animation frame**, the browser's signal that another drawing
+opportunity has arrived. A call reports how much of the request the renderer
+has submitted:
 
-| Value | Frame type      | Meaning                                                        |
-| ----: | --------------- | -------------------------------------------------------------- |
-|     0 | `None`          | no frame                                                       |
-|     1 | `Partial`       | visible work remains                                           |
-|     2 | `Full`          | the renderer finished the current request                      |
-|     3 | `ViewportReady` | the visible viewport was submitted; work outside it may remain |
+- `Partial`: the renderer paused before finishing the request. It may have
+  already submitted the visible area.
+- `ViewportReady`: the renderer has submitted the visible area and may still
+  have work outside it.
+- `Full`: the renderer has submitted the complete request. If no earlier call
+  returned `ViewportReady`, this return marks both milestones.
 
-`Full` marks renderer submission of the completed request. Skia and WebGL queue
-GPU work, and GPU execution and display follow their own schedules. A call
-duration measures synchronous work on the calling thread, including any driver
-stall. These clock readings describe work through the renderer return.
+The benchmark calls this sequence a *render drain*. It keeps drawing after
+`Partial` or `ViewportReady` and stops the timer at `Full`. A return of `None`
+(no frame) or an unknown value fails the draw, whether it runs in preparation
+or as a measured command. At `Full` the GPU can still have work queued, and
+the browser presents pixels on its own schedule.
 
-For scheduled calls, the browser passes the timestamp of the animation frame.
-For immediate calls, it reads the clock. Each slice records its timestamp to
-describe the call sequence.
+```text
+render/to-full*
+A  Start the command
+   Wait for an animation frame
+   Draw a slice                       :renderer/call-elapsed for this call
+   If needed, wait and draw again     :renderer/call-elapsed for each call
+B  The last call returns Full
+
+A → B  :command/elapsed
+```
+
+The `*` marks a command that saves an event. In this example,
+`:command/elapsed` answers "how long did the draw take including frame waits?"
+Each `:renderer/call-elapsed` value answers "how much time did the calling
+thread spend inside this call?" That duration can include a wait inside the
+graphics driver. The command timer stops at the last renderer return, even if
+the browser runs the command's completion callback later.
+
+The automatic draw during preparation follows the same schedule. Its trace
+records `:viewport-ready-ms` and `:full-ms` from before the first frame wait,
+as well as the individual calls. These milestones tell you how soon the
+renderer submitted the visible area and how long it took to submit the
+entire request. A measured `render/to-full*` event also
+carries these trace fields alongside its metrics.
+
+Two commands use different schedules. `camera/restore*` restores the
+view, then starts its first draw without waiting for a frame. Its
+`:command/elapsed` includes restoring the view, while the two milestones in
+its trace start after the command restores the view. The `:rects/blocking-full`
+case uses `render-sync*` to draw in a single blocking call and saves only
+`:command/elapsed`.
+
+### Warm interactions
+
+**Pan and zoom.** The renderer keeps previously drawn areas in a cache. As
+the benchmark moves the view, it can reuse those areas to draw a quick
+preview before it finishes drawing the new view. Panning can reuse tiles at
+the same scale; zooming changes the scale and requires new tiles. Each preview
+starts on an animation frame. After the last preview the benchmark pauses
+before it ends the interaction. The case sets the length of this *settling
+wait*.
+
+```text
+pan* or zoom*
+A  Start the command
+   Enter camera interaction
+   Repeat: wait for frame → change view → draw cached preview
+                                         └ :renderer/cache-call-elapsed
+   Wait for the case's settling time
+B  Tell the renderer the interaction has ended
+   Draw without a frame wait, then wait between further calls
+   └ :renderer/call-elapsed for each call in this final draw
+C  The last call returns Full
+
+A → C  :command/elapsed
+B → C  :camera/finalization-to-full
+```
+
+Use the whole command to compare the duration of the scripted gesture,
+including the settling wait. The standard pan and zoom cases request a 100 ms
+wait, so the whole command can exceed 100 ms even when the renderer spends
+very little time drawing. Use `:camera/finalization-to-full` to see how long
+the benchmark spends finishing the view after that wait. This timer includes
+the call that ends the interaction. The preview metric times the cached draw
+alone; it starts after the view update.
+
+**Drag and resize.** A shape change can also move or resize related shapes.
+For example, widening a row can make a child grow to fill the extra space.
+The renderer uses temporary transforms, called *modifiers*, to preview those
+changes. Each step of a drag or resize computes the transforms for that
+position, applies them, and draws one preview.
+
+```text
+drag* or resize*
+Start the command
+For each step:
+    Wait for an animation frame
+ A  Work out what changes and how    :modifier/propagate-elapsed
+ B  Apply the temporary transforms   :modifier/apply-preview-elapsed
+ C  Draw the preview                 :renderer/call-elapsed
+ D  The call returns
+
+A → D                    :modifier/update-elapsed, once per step
+Command start → last D   :command/elapsed, including frame waits
+```
+
+If an update takes longer, the three narrower timings help you check whether
+the extra time went into working out the changes, applying them, or drawing
+the preview. The gesture ends at the last preview call. In `:groups/drag-child`,
+for example, the case then makes the change permanent and draws through
+`Full` as separate steps.
+
+### Read a saved measurement
+
+Each measured command starts its clock when its own work begins. Waiting for
+a preceding command and checking the arguments happen before that clock
+starts. The benchmark saves results and takes any requested screenshots
+outside these intervals.
+
+If a first draw took 18 ms and made two renderer calls that took 3 ms and
+4 ms, the event's `:metrics` map would contain:
+
+```clojure
+{:command/elapsed [18.0]
+ :renderer/call-elapsed [3.0 4.0]}
+```
+
+The 7 ms sum gives the time inside renderer calls. The other 11 ms include
+animation-frame waits and work between calls. If the total goes up but the
+call sum stays steady, look at that time outside the calls. Adding 18 and 7
+would count the calls twice. The same overlap applies to camera finalization
+and the work inside each modifier update.
+
+Look in the corresponding [case phase](#case-phases) for the event. Each
+measured invocation saves its own event. For example,
+`:rects/mixed-pans` performs three pans but saves two main events, one for
+each starred pan. It also measures the view restore in reset. In the first
+draw example above, if no other event in the same phase contributes to that
+metric, the report uses the 7 ms sum as one observation. See
+[Summaries](#summaries) for how reports group values and which observations
+qualify.
+
+### Read the details behind a measurement
+
+A *trace* lets you look inside a draw or gesture. Reports use the command
+metrics; inspect the saved trace when you need to explain what happened during
+one invocation. For the automatic draw, look under `:setup-render` in
+preparation diagnostics. For a measured command, look at its event's `:trace`.
+
+A draw trace lists the calls under `:slices`. Each entry records what mode
+the call requested (`:flags`), its result (`:frame-type`), and the time it
+spent in the renderer (`:duration-ms`). The `:timestamp` is the time the
+benchmark passed into the renderer, usually the browser's animation-frame
+timestamp. Use it to follow the sequence, and use `:duration-ms` to time
+each call. In a modifier gesture, `:poses` holds the call for each step, with
+`:wait-ms` for the preceding frame wait.
+
+For a pan or zoom, the trace puts the previews in `:cached-slices` and the
+final draw in `:slices`. Use the saved timings to answer questions such as:
+
+| Question | Where to look |
+| --- | --- |
+| How much time did the view update add? | In a cached slice, compare `:view-and-preview-ms` (both steps) with `:duration-ms` (the preview alone). |
+| How long did movement and previewing last? | `:active-ms` runs from the start of the interaction through the last preview and its check, or through a pause that follows it. The trace lists any explicit pauses under `:authored-sleeps`. |
+| How much time went into settling? | Compare `:settling-requested-ms` with `:settling-actual-ms`, which includes the browser's delay before it resumes work. |
+| Was ending the interaction itself slow? | `:set-view-end-ms` times just the call that ends it. |
+| How long did finalization take? | `:time-to-viewport-ready-ms` and `:time-to-full-ms` measure both milestones from before the call that ends the interaction. The second is also the value saved as `:camera/finalization-to-full`. |
+| How long did the last view update take to reach `Full`? | `:last-input-to-full-ms` starts just before that update, so it includes its preview and the settling wait. |
+
+The trace's `:interact-ms` measures from entering the camera interaction
+through `Full`, while `:command/elapsed` also includes the command's work
+before entering it. For draws and camera sessions, `:end-ms` is the
+clock reading at the last renderer return, useful as an endpoint rather than
+a duration.
 
 ### Graphics environment
 
-The benchmark uses WebGL2 with `antialias=false`, `depth=true`, `stencil=true`,
-`alpha=true`, and `preserveDrawingBuffer=true`. The default viewport is 1920 by
-1080 at device pixel ratio 2. The preparation records the effective CSS size,
-drawing-buffer size, device pixel ratio, context attributes, renderer and vendor
-strings, and a software rendering warning.
+Check how the browser rendered before interpreting a timing difference.
+WebGL can use a GPU or a software renderer. A change between those paths,
+or a change in how many pixels the browser draws, can affect the measurements
+even when the scene and renderer build match.
 
-Benchmarks run inside the Linux development container. Start it with
-`./manage.sh run-devenv --gpu` to enable hardware access. This sets
-`PENPOT_GPU=1`. Chromium uses ANGLE Vulkan, and the `render-bench` wrapper
-starts Xvfb for `run` and `ab` to supply its display in the container. Headless
-Firefox uses EGL for WebGL2 and inherits the GPU driver settings of the
-process. Firefox results describe Playwright's bundled Firefox with its browser
-patches.
+The run records the browser's renderer and vendor, whether it identified
+software rendering, and the WebGL settings under `:effective-graphics` for
+each successful preparation. The same record gives the CSS size, device
+pixel ratio, and actual drawing buffer size. The default
+viewport request is 1920 by 1080 at a device pixel ratio of 2. That means two
+drawing pixels per CSS pixel along each axis, or a request for a 3840 by 2160
+drawing buffer. The benchmark requests WebGL2 with `antialias=false`,
+`depth=true`, `stencil=true`, `alpha=true`, and `preserveDrawingBuffer=true`.
 
-`--require-gpu` makes `run` and `ab` require hardware WebGL2. The command first
-checks for `PENPOT_GPU=1`, before builds, catalogue checks, or output allocation.
-After each preparation returns, the runner checks its existing
-`:effective-graphics` metadata before executing attempts. It requires WebGL2,
-usable vendor and renderer identities, and `:software false`. A rejected
-preparation aborts the run with exit 1 and stops later A/B configurations. The
-record retains the preparation and graphics failure evidence, and leaves pending
-attempt slots unattempted. The failure names the observed renderer and the
-commands needed to enable GPU access. `ab --dry-run` skips these GPU checks.
+To measure on hardware in the Linux development container, start it with
+`./manage.sh run-devenv --gpu` and use `--require-gpu` with
+`pnpm run render-bench run` or `pnpm run render-bench ab`. The flag checks the
+container's `PENPOT_GPU=1` signal before building. For each prepared page, it
+requires a WebGL2 context with a recognized hardware renderer and usable
+vendor and renderer names. It checks the recorded graphics identity for each
+preparation. If the check fails, the runner saves the graphics details and
+ends the run with exit status 1. An A/B run skips later configurations. A dry
+run of `ab` skips these checks. Without `--require-gpu`, the runner accepts
+software rendering, and the report flags cases where the browser identified
+a software renderer.
 
-Each preparation records the graphics identity of its own context. The run stores
-the GPU policy and environment signal under diagnostics. Default runs allow
-software rendering and warn when they record it. Comparisons check effective graphics settings and resolved launch
-arguments. Comparing hardware and software runs requires
-`--allow-all-differences`.
+With GPU access enabled, the runner asks Chromium to use ANGLE Vulkan, which
+translates the browser's graphics calls to Vulkan. The `render-bench` wrapper
+starts a virtual display (Xvfb) for `run` and `ab` in a GPU-enabled container.
+For headless Firefox, the runner requests EGL to create the WebGL context.
+Firefox inherits the process's driver settings and uses the browser build
+that ships with Playwright. Check `:effective-graphics` for the renderer the
+browser reported.
+
+Start a comparison with matching graphics settings. To compare Chromium
+with Firefox, use `--allow-browser-differences` to acknowledge changes in
+browser and renderer identity. Check that both browsers reported the same
+rendering class (hardware or software) and effective WebGL settings. A
+comparison between known hardware and software runs requires
+`--allow-all-differences` and measures the combined effect of the graphics
+environment and any other changes you allow. See
+[Comparison permissions](#comparison-permissions) for the matching rules.
 
 ## Results and reports
 

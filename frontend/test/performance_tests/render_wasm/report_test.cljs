@@ -178,6 +178,91 @@
     (t/is (= 8 (get-in global [:counts :raw-values])))
     (t/is (str/includes? (format/format-run summary) "invocations=4 raw-values=6 n=2"))))
 
+(defn- memory-sample
+  [phase tag in-use]
+  {:phase phase :source :case :tag tag
+   :values {:allocator-in-use-bytes in-use :allocator-free-bytes 20 :linear-memory-bytes 100}})
+
+(t/deftest memory-checkpoints-summarize-single-readings-and-retain-raw-history
+  (let [main          (timed-block :main :prep 5 [(event :test/pan [1])])
+        warmup        [(memory-sample :main :after-pan 80)]
+        first-samples [(memory-sample :main :after-pan 30)
+                       (memory-sample :main :during-pan 15)
+                       (memory-sample :main :during-pan 20)
+                       (memory-sample :main :suspect 40)]
+        second-samples [(memory-sample :main :after-pan 50)
+                        (memory-sample :main :during-pan 25)
+                        (assoc (memory-sample :main :suspect 100)
+                               :invalid-reason :allocator-footprint-exceeds-linear-memory)]
+        prep          (-> (preparation :prep [])
+                          (assoc :warmup? true
+                                 :memory-samples [(memory-sample :preparation :after-upload 20)])
+                          (assoc-in [:diagnostics :linear-memory-limit-bytes] 200)
+                          (assoc-in [:phases 0 :elapsed-ms] 12))
+        record        (fn [run warmup samples]
+                        (result/record-attempt
+                         run (measurement/attempt :saved/pan :prep warmup
+                                                  {:status "ok" :phases [main] :memory-samples samples})))
+        run           (-> (new-run 1 2 :reuse)
+                          (assoc-in [:plan :memory] true)
+                          (result/record-preparation prep)
+                          (record true warmup)
+                          (record false first-samples)
+                          (record false second-samples)
+                          (result/record-case-outcome :saved/pan {:outcome :completed})
+                          (result/finish-run "end" {:reason :completed})
+                          result/encode
+                          result/decode)
+        report        (summary/summarize run)
+        case-report   (first (:cases report))
+        elapsed       (into {} (:phase-elapsed case-report))
+        memory        (:memory case-report)
+        checkpoints   (into {} (map (juxt :id identity)) (:checkpoints memory))
+        after-pan     (get checkpoints [:main :case :after-pan])
+        during-pan    (get checkpoints [:main :case :during-pan])
+        suspect       (get checkpoints [:main :case :suspect])]
+    (t/is (= [warmup first-samples second-samples] (mapv :memory-samples (:attempts run))))
+    (t/is (= [12 5] (mapv #(get-in elapsed [% :median :value]) [:preparation :main])))
+    (t/is (= 1 (get-in case-report [:metrics main-pan :statistics :median :value])))
+    (t/is (= [200] (:linear-memory-limits memory)))
+    (t/is (= 1 (get-in checkpoints [[:preparation :case :after-upload] :measured])))
+    (t/is (= 2 (get-in after-pan [:statistics :allocator-in-use-bytes :count])))
+    (t/is (= 40 (get-in after-pan [:statistics :allocator-in-use-bytes :median :value])))
+    (t/is (= 1 (:warmup after-pan)))
+    (t/is (= :repeated-tag (:unavailable during-pan)))
+    (t/is (= 3 (:samples during-pan)))
+    (t/is (= :invalid-sample (:unavailable suspect)))
+    (t/is (= [:allocator-footprint-exceeds-linear-memory]
+             (mapv :reason (:diagnostics suspect))))
+    (t/is (str/includes? (format/format-run report) "median allocator in use 40"))))
+
+(t/deftest unmarked-invalid-memory-readings-survive-the-record-and-suppress-statistics
+  (let [samples [(memory-sample :main :impossible 100)
+                 (memory-sample :main :non-finite js/NaN)
+                 (assoc-in (memory-sample :main :over-limit 10) [:values :linear-memory-bytes] 256)]
+        run     (-> (sample-run [12])
+                    (assoc-in [:plan :memory] true)
+                    (assoc-in [:preparations 0 :diagnostics :linear-memory-limit-bytes] 200)
+                    (assoc-in [:attempts 0 :memory-samples] samples)
+                    result/encode
+                    result/decode)
+        raw     (get-in run [:attempts 0 :memory-samples])
+        report  (first (:cases (summary/summarize run)))
+        points  (get-in report [:memory :checkpoints])]
+    (t/is (= 100 (get-in raw [0 :values :allocator-in-use-bytes])))
+    (t/is (js/Number.isNaN (get-in raw [1 :values :allocator-in-use-bytes])))
+    (t/is (= [:invalid-sample :invalid-sample :invalid-sample] (mapv :unavailable points)))
+    (t/is (= [:allocator-footprint-exceeds-linear-memory :invalid-byte-count :linear-memory-exceeds-limit]
+             (mapv #(get-in % [:diagnostics 0 :reason]) points)))
+    (t/is (= 12 (get-in report [:metrics main-pan :statistics :median :value])))))
+
+(t/deftest completed-attempts-need-phase-evidence-for-memory-samples
+  (let [run (-> (sample-run [1])
+                (assoc-in [:plan :memory] true)
+                (assoc-in [:attempts 0 :memory-samples] [(memory-sample :reset :after-reset 30)]))]
+    (t/is (= ::result/invalid-record
+             (error-type #(result/decode (transit/encode-str run)))))))
+
 (t/deftest phase-eligibility-keeps-preparation-after-reset-failure
   (let [run     (-> (new-run 1 3 :reuse)
                     (result/record-preparation

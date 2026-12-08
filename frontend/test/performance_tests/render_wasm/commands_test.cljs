@@ -17,6 +17,7 @@
    [benches.render-wasm.errors :as errors]
    [benches.render-wasm.runtime.camera :as camera]
    [benches.render-wasm.runtime.commands :as cmd :refer [defcommand]]
+   [benches.render-wasm.runtime.memory :as memory]
    [benches.render-wasm.runtime.modifiers :as modifiers]
    [benches.render-wasm.runtime.render :as render]
    [benches.render-wasm.runtime.text :as text]
@@ -781,6 +782,19 @@
     (t/is (= ::cmd/ownership-lost (:type (ex-data (:error result)))))
     (t/is (= [] (:events result)))
     (t/is (= ::cmd/missing-execution (:type (ex-data cause))))))
+
+(t/deftest ^:async memory-sampling-rejects-a-context-after-its-phase
+  (try
+    (let [sampled (volatile! [])
+          result  (await (cmd/execute (context (volatile! 0))
+                                      #(memory/sample % :in-phase)
+                                      #(vswap! sampled conj %)))
+          cause   (await (.then (memory/sample (:context result) :late) (constantly nil) identity))]
+      (t/is (= :completed (:outcome result)))
+      (t/is (= ::cmd/inactive-execution (:type (ex-data cause))))
+      (t/is (= [:in-phase] @sampled)))
+    (catch :default cause
+      (t/do-report {:type :error :message "Could not exercise the memory sampler" :actual cause}))))
 
 (t/deftest ^:async completed-context-starts-a-new-execution
   (let [first-result (await (cmd/execute (context (volatile! 0))

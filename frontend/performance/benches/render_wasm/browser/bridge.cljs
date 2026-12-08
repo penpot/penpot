@@ -69,6 +69,7 @@
    [app.common.render-wasm.api.select :as wselect]
    [app.common.render-wasm.api.text :as text-api]
    [app.common.render-wasm.helpers :as h]
+   [app.common.render-wasm.mem :as mem]
    [app.common.render-wasm.serialize-shape :as serialize-shape]
    [app.common.render-wasm.serializers :as sr]
    [app.common.render-wasm.text-content :as text-content]
@@ -81,6 +82,7 @@
    ;; at load
    [app.render-wasm.api.enums]
    [app.render-wasm.api.webgl :as webgl]
+   [benches.render-wasm.browser.memory :as memory]
    [benches.render-wasm.cases]
    [benches.render-wasm.codec :as codec]
    [benches.render-wasm.declarations :as decl]
@@ -108,11 +110,13 @@
   `:case` is a collected case descriptor. `:preparation-id` labels the
   preparation and defaults to the owner epoch. `:timeout-ms` bounds setup and,
   through the stored preparation, later attempts that omit their own timeout.
-  `:module-url` and `:wasm-url` override the renderer artifacts."
+  `:module-url` and `:wasm-url` override the renderer artifacts. `:memory`
+  enables case-authored memory sampling."
   [:map {:closed true}
    [:case decl/schema:collected-case]
    [:preparation-id {:optional true} some?]
    [:timeout-ms {:optional true} [:int {:min 1}]]
+   [:memory {:optional true} :boolean]
    [:module-url {:optional true} string?]
    [:wasm-url {:optional true} string?]])
 
@@ -506,17 +510,19 @@
     rtx: command context supplied to the command executor.
     run: function from a command context to the next context or a Promise.
     phases: volatile that receives each raw phase block.
+    record-memory: optional function of phase and checkpoint tag.
 
   Returns:
     A Promise of the next command context. A failed command outcome rejects
     the Promise with a phase-labeled error after the block is recorded."
-  [phase preparation-id started-ms rtx run phases]
-  (let [outcome    (await (commands/execute rtx run))
-        elapsed-ms (when (= :completed (:outcome outcome))
-                     (- (now) started-ms))
-        block      (cond-> (assoc (select-keys outcome [:outcome :events :diagnostics])
-                                  :phase phase :preparation-id preparation-id)
-                     (some? elapsed-ms) (assoc :elapsed-ms elapsed-ms))]
+  [phase preparation-id started-ms rtx run phases record-memory]
+  (let [sample-memory (when record-memory (partial record-memory phase))
+        outcome       (await (commands/execute rtx run sample-memory))
+        elapsed-ms    (when (= :completed (:outcome outcome))
+                        (- (now) started-ms))
+        block         (cond-> (assoc (select-keys outcome [:outcome :events :diagnostics])
+                                     :phase phase :preparation-id preparation-id)
+                        (some? elapsed-ms) (assoc :elapsed-ms elapsed-ms))]
     (vswap! phases conj block)
     (when (= :failed (:outcome outcome))
       (let [cause (:error outcome)]
@@ -547,29 +553,35 @@
     to failed evidence with this attempt's preparation and blocks, even when
     a newer owner exists. A top-level `::errors/stale` marker resolves to the
     stale result."
-  [{:keys [epoch hooks]} case-desc local-case graphics context]
+  [{:keys [epoch hooks memory]} case-desc local-case graphics context]
   (let [phases         (volatile! [])
+        samples        (when memory (volatile! []))
+        record-memory  (memory/recorder samples (:linear-memory-limit-bytes graphics))
         preparation    (:preparation graphics)
         preparation-id (:preparation-id preparation)]
     (try
       (let [rtx (assoc context :hooks hooks)
-            rtx (await (run-phase :main preparation-id (now) rtx (:run! local-case) phases))
+            rtx (await (run-phase :main preparation-id (now) rtx (:run! local-case) phases record-memory))
             rtx (if-some [reset (:reset local-case)]
-                  (await (run-phase :reset preparation-id (now) rtx reset phases))
+                  (await (run-phase :reset preparation-id (now) rtx reset phases record-memory))
                   rtx)]
         (guard-current! epoch "main")
         (when-not (wasm/live?)
           (throw (ex-info "disposed or context lost during case" {:phase "main"})))
         (swap! prepared* assoc :context rtx)
-        {:status "ok"
-         :preparation preparation
-         :phases @phases
-         :scene {:shapes (count (:objects (:snapshot graphics)))
-                 :seed (:scene-seed case-desc)}
-         :effective-graphics (:effective-graphics preparation)})
+        (memory/with-samples
+          {:status "ok"
+           :preparation preparation
+           :phases @phases
+           :scene {:shapes (count (:objects (:snapshot graphics)))
+                   :seed (:scene-seed case-desc)}
+           :effective-graphics (:effective-graphics preparation)}
+          samples))
       (catch :default cause
-        (cond-> (terminal-failure epoch cause "main")
-          (not (errors/stale? cause)) (assoc :preparation preparation :phases @phases))))))
+        (let [failure (terminal-failure epoch cause "main")]
+          (if (errors/stale? cause)
+            failure
+            (memory/with-samples (assoc failure :preparation preparation :phases @phases) samples)))))))
 
 (defn- parse-load-request
   "Decodes and validates a Transit scene request before claiming the page.
@@ -815,7 +827,8 @@
     diagnostics."
   [id case-desc effective-graphics graphics phases]
   (let [{:keys [module-ms graphics-ms upload-ms saved-text-upload-ms
-                view-finalization-ms snapshot fingerprint setup-render]} graphics]
+                view-finalization-ms snapshot fingerprint setup-render
+                linear-memory-limit-bytes]} graphics]
     {:preparation-id id
      :case-id (:id case-desc)
      :phases phases
@@ -826,7 +839,9 @@
                            :view-finalization-ms view-finalization-ms
                            :scene {:shapes (count (:objects snapshot)) :seed (:scene-seed case-desc)}}
                     (some? saved-text-upload-ms) (assoc :saved-text-upload-ms saved-text-upload-ms)
-                    setup-render (assoc :setup-render setup-render))}))
+                    setup-render (assoc :setup-render setup-render)
+                    (contains? graphics :linear-memory-limit-bytes)
+                    (assoc :linear-memory-limit-bytes linear-memory-limit-bytes))}))
 
 (defn- command-context
   "Returns the initial command context for one preparation.
@@ -915,12 +930,13 @@
     phases: volatile that receives the raw phase block.
     available: volatile that receives the view finalization duration.
     graphics: prepared graphics map with the uploaded snapshot and view.
+    record-memory: optional function of phase and checkpoint tag.
 
   Returns:
     A Promise of `graphics` with the prepared command context, the initial
     view finalization duration and the optional setup render trace.
     A failed preparation phase rejects the Promise."
-  [{:keys [owner case-desc local-case preparation-id started-ms]} phases available graphics]
+  [{:keys [owner case-desc local-case preparation-id started-ms]} phases available graphics record-memory]
   (let [setup-render (volatile! nil)
         callback     (get-in local-case [:preparation :callback] identity)
         render-mode  (get-in case-desc [:preparation :render])
@@ -928,7 +944,7 @@
         context      (await (run-phase :preparation preparation-id started-ms context
                                        (partial prepare-initial-view (:text-ids graphics)
                                                 callback render-mode available setup-render)
-                                       phases))]
+                                       phases record-memory))]
     (assoc graphics
            :context context
            :view-finalization-ms (:view-finalization-ms @available)
@@ -959,6 +975,7 @@
     preparation: map with `:owner`, `:case-desc` and `:preparation-id`.
     phases: volatile of raw preparation blocks.
     graphics: prepared graphics map with the live context and setup facts.
+    samples: optional buffer of preparation memory snapshots.
 
   Returns:
     `{:status \"ok\" :preparation evidence}` after storing the preparation for
@@ -966,20 +983,19 @@
 
   Throws:
     A top-level stale marker when the owner changed during preparation."
-  [{:keys [owner case-desc preparation-id] :as preparation} phases graphics]
+  [{:keys [owner case-desc preparation-id] :as preparation} phases graphics samples]
   (guard-current! (:epoch owner) "prepare")
   (let [{:keys [width height dpr]} (:dims owner)
         {:keys [ctx renderer]}     graphics
         effective-graphics         (read-graphics (:context ctx) width height dpr renderer)
-        evidence                   (preparation-data preparation-id case-desc effective-graphics graphics @phases)]
+        evidence                   (memory/with-samples
+                                     (preparation-data preparation-id case-desc effective-graphics graphics @phases)
+                                     samples)]
     (reset! prepared* (prepared-state preparation graphics evidence))
     {:status "ok" :preparation evidence}))
 
 (defn- record-setup
   "Records setup facts for partial failure evidence and returns `graphics`.
-
-  Stores the available initialization timings, scene fingerprint, and upload
-  timings.
 
   Args:
     available: volatile map that receives the available setup facts.
@@ -989,7 +1005,8 @@
     `graphics`, unchanged."
   [available graphics]
   (vreset! available (select-keys graphics [:module-ms :graphics-ms :fingerprint
-                                            :upload-ms :saved-text-upload-ms]))
+                                            :upload-ms :saved-text-upload-ms
+                                            :linear-memory-limit-bytes]))
   graphics)
 
 (defn- preparation-failure
@@ -1001,6 +1018,7 @@
     epoch: owner epoch that the preparation belongs to.
     available: volatile of setup facts recorded before the failure.
     phases: volatile of raw preparation blocks.
+    samples: optional buffer of preparation memory snapshots.
     cause: failure that ended preparation.
 
   Returns:
@@ -1009,14 +1027,16 @@
     partial render data from the cause, and the raw preparation blocks at the
     top level under `:phases`. It releases the owner when `epoch` is still
     current."
-  [epoch available phases cause]
+  [epoch available phases samples cause]
   (if (errors/stale? cause)
     (terminal-failure epoch cause "aborted")
-    (assoc (terminal-failure epoch
-                             (errors/with-context cause (errors/message-of cause "setup failed")
-                               {:partial {:setup @available}})
-                             "aborted")
-           :phases @phases)))
+    (memory/with-samples
+      (assoc (terminal-failure epoch
+                               (errors/with-context cause (errors/message-of cause "setup failed")
+                                 {:partial {:setup @available}})
+                               "aborted")
+             :phases @phases)
+      samples)))
 
 (defn- ^:async prepare-owned-scene
   "Prepares a claimed scene from a supplied module installation Promise.
@@ -1034,24 +1054,28 @@
     blocks at the top level under `:phases`. A top-level stale marker produces
     the stale result."
   [{:keys [owner case-desc scene] :as preparation} module-promise]
-  (let [{:keys [epoch dims]} owner
-        available            (volatile! {})
-        phases               (volatile! [])]
+  (let [{:keys [epoch dims memory]} owner
+        available                   (volatile! {})
+        phases                      (volatile! [])
+        samples                     (when memory (volatile! []))]
     (try
-      (let [module   (await module-promise)
-            graphics (->> module
-                          (initialize-graphics! epoch dims)
-                          (record-setup available))
-            graphics (->> graphics
-                          (prepare-scene epoch scene case-desc)
-                          (record-setup available))
-            graphics (->> graphics
-                          (upload-scene! epoch case-desc available)
-                          (record-setup available))
-            graphics (await (prepare-context preparation phases available graphics))]
-        (complete-preparation preparation phases graphics))
+      (let [module        (await module-promise)
+            graphics      (->> module
+                               (initialize-graphics! epoch dims)
+                               (record-setup available))
+            graphics      (if memory
+                            (record-setup available (assoc graphics :linear-memory-limit-bytes (mem/get-linear-memory-limit)))
+                            graphics)
+            graphics      (->> graphics
+                               (prepare-scene epoch scene case-desc)
+                               (record-setup available)
+                               (upload-scene! epoch case-desc available)
+                               (record-setup available))
+            record-memory (memory/recorder samples (:linear-memory-limit-bytes graphics))
+            graphics      (await (prepare-context preparation phases available graphics record-memory))]
+        (complete-preparation preparation phases graphics samples))
       (catch :default cause
-        (preparation-failure epoch available phases cause)))))
+        (preparation-failure epoch available phases samples cause)))))
 
 (defn- prepare-request
   "Validates a Transit scene request, claims the page and prepares the scene.
@@ -1081,6 +1105,7 @@
               started-ms                 (now)
               deadline-ms                (+ started-ms timeout-ms)
               owner                      (assoc owner :deadline-ms deadline-ms
+                                                :memory (:memory params)
                                                 :hooks (browser-hooks epoch deadline-ms))]
           (prepare-owned-scene (assoc parsed
                                       :owner owner
@@ -1154,17 +1179,21 @@
                          (seq (get-in evidence [:preparation :phases]))
                          (assoc :phases (encodable-phase-prefix (get-in evidence [:preparation :phases]))))
             recovered  (reduce (fn [out key]
-                                 (if (contains? evidence key)
+                                 (if-let [[_ value] (or (find evidence key)
+                                                        (when (and (= :memory-samples key)
+                                                                   (not (contains? evidence :phases))
+                                                                   (nil? (:preparation out)))
+                                                          (find (:preparation evidence) key)))]
                                    (try
-                                     (codec/encode-str (get evidence key))
-                                     (assoc out key (get evidence key))
+                                     (codec/encode-str value)
+                                     (assoc out key value)
                                      (catch :default _
                                        (if (= :phases key)
                                          (assoc out :phases (encodable-phase-prefix (:phases evidence)))
                                          out)))
                                    out))
                                recovered
-                               [:preparation :phases :scene :effective-graphics])
+                               [:preparation :phases :scene :effective-graphics :memory-samples])
             setup      (get-in evidence [:preparation :diagnostics])
             recovered  (if (and (nil? (:preparation recovered)) (seq setup))
                          (try
