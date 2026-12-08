@@ -707,32 +707,28 @@
                        (:dest-url claims)))
               (t/is (not (str/includes? (:dest-url claims) "evil.example"))))))))))
 
-(t/deftest check-nitrate-sso-uses-the-trusted-origin-with-a-legacy-url
+(t/deftest check-nitrate-sso-ignores-the-request-origin-with-a-legacy-url
+  ;; The destination always comes from public-uri, never from the request
+  ;; origin: a legacy URL cannot move the redirect to another origin.
   (let [team-owner      (th/create-profile* 1 {:is-active true})
         team            (th/create-team* 1 {:profile-id (:id team-owner)})
         organization-id (uuid/random)
-        params          {::th/type :check-nitrate-sso
-                         ::rpc/profile-id (:id team-owner)
-                         :team-id (:id team)
-                         :url "https://design.penpot.app/?screen=workspace"}]
+        params          (with-meta
+                          {::th/type :check-nitrate-sso
+                           ::rpc/profile-id (:id team-owner)
+                           :team-id (:id team)
+                           :url "https://design.penpot.app/?screen=workspace"}
+                          {::http/request {:headers {"origin" "https://alt.example.com"}}})]
     (with-active-sso team-owner team organization-id
-      {:public-uri "http://localhost:3449"
-       :trusted-origins #{"https://alt.example.com"}}
+      {:public-uri "https://penpot.example.com"}
       (fn []
-        (let [out (th/command-through-middleware
-                   params {:headers {"origin" "https://alt.example.com"}})]
+        (let [out (th/command! params)]
           (t/is (th/success? out))
           (when (th/success? out)
-            (let [redirect-uri (-> out :result :redirect-uri)
-                  claims       (redirect-state-claims redirect-uri)
-                  callback-uri (-> (u/uri redirect-uri)
-                                   :query
-                                   u/query-string->map
-                                   :redirect_uri)]
-              (t/is (= "https://alt.example.com" (:origin claims)))
-              (t/is (= "https://alt.example.com/?screen=workspace" (:dest-url claims)))
-              (t/is (= "https://alt.example.com/api/auth/oidc/callback"
-                       callback-uri)))))))))
+            (let [claims (redirect-state-claims (-> out :result :redirect-uri))]
+              (t/is (= "https://penpot.example.com/?screen=workspace"
+                       (:dest-url claims)))
+              (t/is (not (str/includes? (:dest-url claims) "alt.example.com"))))))))))
 
 (t/deftest nitrate-sso-required-error-resolves-the-team-from-the-file
   (t/testing "the workspace path, where the file id arrives as :id, still reports the team"
