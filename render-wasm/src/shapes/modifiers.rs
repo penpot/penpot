@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
 
 mod constraints;
 mod flex_layout;
@@ -26,7 +27,7 @@ fn propagate_children(
     parent_bounds_before: &Bounds,
     parent_bounds_after: &Bounds,
     transform: Matrix,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Result<VecDeque<Modifier>> {
     let mut result = VecDeque::new();
 
@@ -93,7 +94,7 @@ fn propagate_children(
 fn calculate_group_bounds(
     shape: &Shape,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Option<Bounds> {
     let shape_bounds = bounds.find(shape);
     let mut result = Vec::<Point>::new();
@@ -112,7 +113,7 @@ fn calculate_group_bounds(
 fn calculate_masked_group_bounds(
     shape: &Shape,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Option<Bounds> {
     let mask = shape.mask_id().and_then(|id| shapes.get(&id))?;
     Some(bounds.find(mask))
@@ -121,8 +122,8 @@ fn calculate_masked_group_bounds(
 fn calculate_bool_bounds(
     shape: &Shape,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
-    modifiers: &HashMap<Uuid, Matrix>,
+    bounds: &FxHashMap<Uuid, Bounds>,
+    modifiers: &FxHashMap<Uuid, Matrix>,
 ) -> Option<Bounds> {
     let shape_bounds = bounds.find(shape);
     let children_ids = shape.children_ids(true);
@@ -248,11 +249,11 @@ fn propagate_transform(
     pixel_precision: PixelPrecision,
     state: &State,
     entries: &mut VecDeque<Modifier>,
-    bounds: &mut HashMap<Uuid, Bounds>,
-    modifiers: &mut HashMap<Uuid, Matrix>,
-    reflown: &mut HashSet<Uuid>,
-    reflowed_shapes: &mut HashSet<Uuid>,
-    pending_reflows: &mut HashSet<Uuid>,
+    bounds: &mut FxHashMap<Uuid, Bounds>,
+    modifiers: &mut FxHashMap<Uuid, Matrix>,
+    reflown: &mut FxHashSet<Uuid>,
+    reflowed_shapes: &mut FxHashSet<Uuid>,
+    pending_reflows: &mut FxHashSet<Uuid>,
 ) -> Result<()> {
     let Some(shape) = state.shapes.get(&entry.id) else {
         return Ok(());
@@ -419,11 +420,11 @@ fn propagate_reflow(
     id: &Uuid,
     state: &State,
     entries: &mut VecDeque<Modifier>,
-    bounds: &mut HashMap<Uuid, Bounds>,
-    layout_reflows: &mut HashSet<Uuid>,
-    reflown: &mut HashSet<Uuid>,
-    modifiers: &HashMap<Uuid, Matrix>,
-    pending_reflows: &mut HashSet<Uuid>,
+    bounds: &mut FxHashMap<Uuid, Bounds>,
+    layout_reflows: &mut FxHashSet<Uuid>,
+    reflown: &mut FxHashSet<Uuid>,
+    modifiers: &FxHashMap<Uuid, Matrix>,
+    pending_reflows: &mut FxHashSet<Uuid>,
 ) {
     let Some(shape) = state.shapes.get(id) else {
         return;
@@ -474,7 +475,7 @@ fn propagate_reflow(
 fn propagate_nested_reflows(
     ids: &[Uuid],
     shapes: ShapesPoolRef,
-    reflown: &HashSet<Uuid>,
+    reflown: &FxHashSet<Uuid>,
     entries: &mut VecDeque<Modifier>,
 ) {
     for shape in ids.iter().filter_map(|id| shapes.get(id)) {
@@ -490,9 +491,9 @@ fn propagate_nested_reflows(
 fn reflow_shape(
     id: &Uuid,
     state: &State,
-    reflown: &mut HashSet<Uuid>,
+    reflown: &mut FxHashSet<Uuid>,
     entries: &mut VecDeque<Modifier>,
-    bounds: &mut HashMap<Uuid, Bounds>,
+    bounds: &mut FxHashMap<Uuid, Bounds>,
 ) -> Result<()> {
     let Some(shape) = state.shapes.get(id) else {
         return Ok(());
@@ -540,18 +541,18 @@ pub fn propagate_modifiers(
         .collect();
 
     let shapes = &state.shapes;
-    let mut modifiers = HashMap::<Uuid, Matrix>::new();
-    let mut bounds = HashMap::<Uuid, Bounds>::new();
-    let mut reflown = HashSet::<Uuid>::new();
-    let mut layout_reflows = HashSet::<Uuid>::new();
+    let mut modifiers = FxHashMap::<Uuid, Matrix>::default();
+    let mut bounds = FxHashMap::<Uuid, Bounds>::default();
+    let mut reflown = FxHashSet::<Uuid>::default();
+    let mut layout_reflows = FxHashSet::<Uuid>::default();
     // Tracks text shapes that have already triggered a reflow across all outer
     // iterations, preventing oscillation when a parent layout re-emits a
     // transform for the same text shape in a later pass.
-    let mut reflowed_shapes = HashSet::<Uuid>::new();
+    let mut reflowed_shapes = FxHashSet::<Uuid>::default();
     // Tracks reflow ids already queued to avoid flooding entries with
     // duplicate Reflow entries when many children of the same parent
     // are transformed in the same pass.
-    let mut pending_reflows = HashSet::<Uuid>::new();
+    let mut pending_reflows = FxHashSet::<Uuid>::default();
 
     let requested_reflows: Vec<Uuid> = entries
         .iter()
@@ -685,7 +686,7 @@ mod tests {
             &bounds_before,
             &bounds_after,
             transform,
-            &HashMap::new(),
+            &FxHashMap::default(),
         )
         .unwrap();
 
@@ -876,7 +877,7 @@ mod tests {
                 .bounds()
                 .transform(&transform);
 
-            state.set_modifiers(HashMap::from([(shape_id, transform)]));
+            state.set_modifiers(FxHashMap::from_iter([(shape_id, transform)]));
             bounds
         };
 
@@ -960,7 +961,7 @@ mod tests {
 
         let parent = shapes.get(&parent_id).unwrap();
 
-        let bounds = calculate_group_bounds(parent, &shapes, &HashMap::new()).unwrap();
+        let bounds = calculate_group_bounds(parent, &shapes, &FxHashMap::default()).unwrap();
 
         assert_eq!(bounds.width(), 3.0);
         assert_eq!(bounds.height(), 3.0);
@@ -991,7 +992,7 @@ mod tests {
 
         let parent = shapes.get(&parent_id).unwrap();
 
-        let bounds = calculate_masked_group_bounds(parent, &shapes, &HashMap::new()).unwrap();
+        let bounds = calculate_masked_group_bounds(parent, &shapes, &FxHashMap::default()).unwrap();
 
         assert_eq!(bounds.width(), 4.0);
         assert_eq!(bounds.height(), 4.0);

@@ -16,7 +16,7 @@ mod view;
 mod wapi;
 mod wasm;
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 #[allow(unused_imports)]
 use crate::error::{Error, Result};
@@ -672,8 +672,8 @@ pub extern "C" fn set_structure_modifiers() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
 
     with_state!(state, {
-        let mut structure = HashMap::new();
-        let mut scale_content = HashMap::new();
+        let mut structure = FxHashMap::default();
+        let mut scale_content = FxHashMap::default();
         for entry in entries {
             match entry.entry_type {
                 StructureEntryType::ScaleContent => {
@@ -734,7 +734,7 @@ pub extern "C" fn set_modifiers() -> Result<()> {
         .map(|data| TransformEntry::try_from(data).map_err(|e| Error::CriticalError(e.to_string())))
         .collect::<Result<Vec<_>>>()?;
 
-    let mut modifiers = HashMap::new();
+    let mut modifiers = FxHashMap::default();
     let mut ids = Vec::<Uuid>::new();
     for entry in entries {
         modifiers.insert(entry.id, entry.transform);

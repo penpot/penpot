@@ -3,9 +3,9 @@ use skia_safe::{self as skia};
 use indexmap::IndexSet;
 
 use crate::uuid::Uuid;
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashSet;
 use std::iter::once;
 
 mod blend;
@@ -227,7 +227,7 @@ pub fn all_with_ancestors(
 ) -> Vec<Uuid> {
     let mut pending = Vec::from_iter(shapes.iter());
     let mut result = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
 
     while !pending.is_empty() {
         let Some(current_id) = pending.pop() else {
@@ -684,8 +684,8 @@ impl Shape {
     }
 
     pub fn compute_children_differences(&mut self, children: &[Uuid]) -> (Vec<Uuid>, Vec<Uuid>) {
-        let current_set: HashSet<Uuid> = self.children.iter().copied().collect();
-        let new_set: HashSet<Uuid> = children.iter().copied().collect();
+        let current_set: FxHashSet<Uuid> = self.children.iter().copied().collect();
+        let new_set: FxHashSet<Uuid> = children.iter().copied().collect();
 
         let added: Vec<Uuid> = new_set.difference(&current_set).copied().collect();
         let removed: Vec<Uuid> = current_set.difference(&new_set).copied().collect();
@@ -1756,8 +1756,8 @@ impl Shape {
     }
 
     pub fn apply_structure(&mut self, structure: &Vec<StructureEntry>) {
-        let mut result = IndexSet::<Uuid>::from_iter(self.children.iter().copied());
-        let mut to_remove = HashSet::<&Uuid>::new();
+        let mut result = IndexSet::<Uuid, FxBuildHasher>::from_iter(self.children.iter().copied());
+        let mut to_remove = FxHashSet::<&Uuid>::default();
 
         for st in structure {
             match st.entry_type {

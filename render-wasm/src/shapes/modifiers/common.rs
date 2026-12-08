@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use crate::math::Bounds;
 use crate::shapes::Shape;
@@ -9,7 +9,7 @@ pub trait GetBounds {
     fn find(&self, shape: &Shape) -> Bounds;
 }
 
-impl GetBounds for HashMap<Uuid, Bounds> {
+impl GetBounds for FxHashMap<Uuid, Bounds> {
     fn find(&self, shape: &Shape) -> Bounds {
         self.get(&shape.id).copied().unwrap_or(shape.bounds())
     }
