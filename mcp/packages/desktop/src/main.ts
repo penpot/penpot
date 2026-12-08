@@ -239,24 +239,11 @@ function update(): void {
             {
                 label: "Penpot",
                 submenu: [
-                    { label: "Show editor", click: () => showWindow() },
                     { label: "Minimize", click: () => window.minimize() },
                     { label: "Quit", click: () => app.quit() },
                 ],
             },
             { label: "Tabs", submenu: tabMenu },
-            {
-                label: "Edit",
-                submenu: [
-                    { role: "undo" },
-                    { role: "redo" },
-                    { type: "separator" },
-                    { role: "cut" },
-                    { role: "copy" },
-                    { role: "paste" },
-                    { role: "selectAll" },
-                ],
-            },
             {
                 label: "Debug",
                 submenu: [
