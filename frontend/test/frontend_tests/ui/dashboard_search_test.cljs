@@ -22,6 +22,7 @@
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
+   [potok.v2.core :as ptk]
    [rumext.v2 :as mf]))
 
 (defn- next-immediate
@@ -32,25 +33,30 @@
 
 (defn- ^:async mounted-search-calls
   "Mounts `search-page*` for `team` and resolves to the `search-files`
-  calls the page produces. Restores the store and the jsdom globals
-  before resolving.
+  calls the page produces, plus the global event buffer before and after.
 
-  The page emits into the real store, so the test covers the page, the
-  event and its watch. jsdom has no `ResizeObserver`, so the grid width
-  hook receives an empty resize stream. The result store is emptied for
-  the mount so the page only renders the searching placeholder."
+  The page emits into a local Potok store, so the global store's event
+  buffer for error reports is not touched. The result store is emptied for
+  the mount so the page only renders the searching placeholder, and jsdom
+  has no `ResizeObserver`, so the grid width hook receives an empty resize
+  stream. The root always unmounts, and the stores and the jsdom globals
+  are restored before resolving."
   [team]
-  (let [calls     (atom [])
-        original  @st/state
-        window    (.-window (JSDOM. "<!doctype html><div id=\"root\"></div>"))
-        document  (.-document window)
-        container (.getElementById document "root")
-        root      (rdc/createRoot container)
-        prev-win  (.-window js/globalThis)
-        prev-doc  (.-document js/globalThis)]
+  (let [calls         (atom [])
+        local-store   (ptk/store {:state {}})
+        original      st/state
+        original-data @original
+        events-before @st/last-events
+        window        (.-window (JSDOM. "<!doctype html><div id=\"root\"></div>"))
+        document      (.-document window)
+        container     (.getElementById document "root")
+        root          (rdc/createRoot container)
+        prev-win      (.-window js/globalThis)
+        prev-doc      (.-document js/globalThis)]
     (set! (.-window js/globalThis) window)
     (set! (.-document js/globalThis) document)
-    (reset! st/state {})
+    (reset! original {})
+    (set! st/state local-store)
     (try
       (let [result (await
                     (mock/with-mocks*
@@ -58,19 +64,24 @@
                                             (swap! calls conj [cmd params])
                                             (rx/of [])))
                        wapi/observe-resize (mock/stub (fn [_] (rx/empty)))}
-                      (rd/flushSync
-                       (fn []
-                         (.render root (mf/element search/search-page*
-                                                   #js {:team team :searchTerm "logo"}))))
-                      (await (async/wait-for #(seq @calls) "the page requests the search"))
-                      (rd/flushSync #(.unmount root))
-                      @calls))]
+                      (try
+                        (rd/flushSync
+                         (fn []
+                           (.render root (mf/element search/search-page*
+                                                     #js {:team team :searchTerm "logo"}))))
+                        (await (async/wait-for #(seq @calls) "the page requests the search"))
+                        @calls
+                        (finally
+                          (rd/flushSync #(.unmount root))))))]
         ;; react-dom reads the global `window` again from its scheduler,
         ;; so it stays installed until that turn has run.
         (await (next-immediate))
-        result)
+        {:calls result
+         :events-before events-before
+         :events-after @st/last-events})
       (finally
-        (reset! st/state original)
+        (set! st/state original)
+        (reset! original original-data)
         (set! (.-window js/globalThis) prev-win)
         (set! (.-document js/globalThis) prev-doc)
         (.close window)))))
@@ -78,5 +89,8 @@
 (t/deftest ^:async the-search-page-passes-the-team-id-from-its-props
   (let [team-id (uuid/next)
         team    {:id team-id :name "Team" :is-default false}
-        calls   (await (mounted-search-calls team))]
-    (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]] calls))))
+        {:keys [calls events-before events-after]}
+        (await (mounted-search-calls team))]
+    (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]] calls))
+    (t/is (= events-before events-after)
+          "the test must not write to the global event buffer")))

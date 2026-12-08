@@ -302,24 +302,18 @@
 (t/deftest ^:async search-files-sends-the-team-id-from-its-parameters
   (let [team-id  (uuid/next)
         other-id (uuid/next)
-        calls    (atom [])
-        event    (try
-                   (dd/search {:team-id team-id :search-term "logo"})
-                   (catch :default cause
-                     (t/is false (str "the search event must accept a team id: " cause))
-                     nil))]
-    (when event
-      (await
-       (mock/with-mocks*
-         {rp/cmd! (mock/stub (fn [cmd params]
-                               (swap! calls conj [cmd params])
-                               (rx/of [])))}
+        calls    (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of [])))}
+       (let [event (dd/search {:team-id team-id :search-term "logo"})]
          (await (async/observe (ptk/watch event
                                           {:current-team-id other-id
                                            :teams {other-id {:id other-id}}}
                                           (rx/empty)))))))
-    (when event
-      (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]] @calls)))))
+    (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]] @calls))))
 
 (t/deftest search-files-requires-a-team-id
   (t/is (thrown? js/Error (dd/search {:search-term "logo"})))
