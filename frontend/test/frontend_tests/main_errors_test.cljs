@@ -263,6 +263,71 @@
            (t/is (= (i18n/tr "errors.connection-error")
                     (get-in (ptk/update toast-event {}) [:notification :content])))))))))
 
+;; ---------------------------------------------------------------------------
+;; :authorization / :challenge-required
+;;
+;; A backend permission error is a handled condition: show its hint and
+;; report it as handled. A challenge keeps the generic toast and the
+;; unhandled report name.
+;; ---------------------------------------------------------------------------
+
+(defn- ^:async run-authorization-handler
+  "Run the global handler for `cause` and return the emitted events.
+
+  The scheduler runs inline and `flash` generates a full report, so
+  `st/format-last-events` must return a string."
+  [cause]
+  (let [events (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
+        rt/get-current-href   (constantly "https://penpot.example.com/#/viewer")
+        tm/schedule           (mock/stub (fn [f] (f)))
+        st/format-last-events (mock/stub (fn [& _] "(stub last events)"))}
+       (errors/on-error cause)
+       (await (async/settle))))
+    @events))
+
+(t/deftest ^:async authorization-error-shows-the-backend-hint-as-handled
+  (errors/reset-report-governor!)
+  (let [hint   "You can only delete share-links you created"
+        cause  (ex-info "http error" {:type :authorization
+                                      :code :not-share-link-owner
+                                      :hint hint})
+        events (await (run-authorization-handler cause))
+        report (first (report-events events))
+        toast  (second events)]
+    (t/is (= 2 (count events)))
+    (t/is (= "handled-exception" (::ev/name (deref report))))
+    (t/is (= hint (get-in (ptk/update toast {}) [:notification :content])))))
+
+(t/deftest ^:async challenge-required-authorization-keeps-the-generic-toast-and-unhandled-report
+  (errors/reset-report-governor!)
+  (let [cause  (ex-info "http error" {:type :authorization
+                                      :code :challenge-required
+                                      :hint "challenge required"})
+        events (await (run-authorization-handler cause))
+        report (first (report-events events))
+        toast  (second events)]
+    (t/is (= 2 (count events)))
+    (t/is (= "unhandled-exception" (::ev/name (deref report))))
+    (t/is (= (i18n/tr "errors.generic")
+             (get-in (ptk/update toast {}) [:notification :content])))))
+
+(t/deftest ^:async authorization-error-without-hint-falls-back-to-the-generic-toast
+  (let [events (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
+        rt/get-current-href   (constantly "https://penpot.example.com/#/viewer")
+        tm/schedule           (mock/stub (fn [f] (f)))
+        st/format-last-events (mock/stub (fn [& _] "(stub last events)"))}
+       (ptk/handle-error {:type :authorization :code :not-share-link-owner})
+       (await (async/settle))))
+    (t/is (= 1 (count @events)))
+    (t/is (= (i18n/tr "errors.generic")
+             (get-in (ptk/update (first @events) {}) [:notification :content])))))
+
 (t/deftest ^:async flash-keeps-the-canonical-event-name-and-derives-the-format
   ;; Scenario: an environment failure flashed as `:handled` and as
   ;; `:unhandled`. The audit event name is the canonical one requested by

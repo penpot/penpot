@@ -929,6 +929,20 @@
     (renew-organization-sso error)
     (show-authentication-error error)))
 
+;; A backend permission error is not an application defect: show the
+;; reason it sent and report it as handled. A challenge keeps the
+;; generic handling, including the unhandled report name.
+(defmethod ptk/handle-error :authorization
+  [{:keys [code hint] :as error}]
+  (if (= :challenge-required code)
+    (ptk/handle-error (assoc error :type :default))
+    (do
+      (when-let [cause (::instance error)]
+        (ex/print-throwable cause :prefix "Authorization Error"))
+      (flash :type :handled
+             :hint hint
+             :cause (::instance error)))))
+
 ;; Error that happens on an active business model validation does not
 ;; passes an validation (example: profile can't leave a team). From
 ;; the user perspective a error flash message should be visualized but
