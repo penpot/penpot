@@ -140,6 +140,13 @@
     (t/is (= 3 (count (:attempts merged))))
     (t/is (= "measured-prep" (:preparation-id (last (:attempts merged)))))))
 
+(t/deftest rejects-merging-runs-with-different-memory-settings
+  (let [options    {:cases [:case/load] :warmups 0 :repetitions 1}
+        base       (make-run (assoc options :run-id "without-memory"))
+        additional (assoc-in (make-run (assoc options :run-id "with-memory")) [:plan :memory] true)]
+    (t/is (thrown-with-msg? js/Error #"different memory mode"
+                            (result/merge-runs base additional {:run-id "merged"})))))
+
 (t/deftest rejects-incompatible-runs
   (let [base (make-run {:run-id "base"
                         :cases [:case/load]

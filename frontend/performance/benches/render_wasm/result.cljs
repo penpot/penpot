@@ -12,6 +12,7 @@
    [benches.render-wasm.codec :as codec]
    [benches.render-wasm.errors :as errors]
    [benches.render-wasm.features.plan :as feature-plan]
+   [benches.render-wasm.memory :as memory]
    [benches.render-wasm.quantities :as quantities]
    [benches.render-wasm.report.analysis :as analysis]))
 
@@ -50,6 +51,7 @@
    [:effective-graphics {:optional true} map?]
    [:diagnostics map?]
    [:phases [:vector schema:phase]]
+   [:memory-samples {:optional true} [:vector memory/schema:sample]]
    [:failure {:optional true} errors/schema:diagnostic]])
 
 (def schema:attempt
@@ -61,6 +63,7 @@
    [:warmup? boolean?]
    [:outcome [:enum :completed :failed]]
    [:phases [:vector schema:phase]]
+   [:memory-samples {:optional true} [:vector memory/schema:sample]]
    [:failure {:optional true} errors/schema:diagnostic]
    [:partial {:optional true} map?]])
 
@@ -100,6 +103,7 @@
            [:cases [:vector [:map [:id some?]]]]
            [:warmups [:int {:min 0}]]
            [:repetitions [:int {:min 0}]]
+           [:memory :boolean]
            [:timeout-policy [:map {:closed true} [:case-ms [:int {:min 1}]]]]]]
    [:metadata schema:metadata]
    [:analysis analysis/schema:settings]
@@ -351,10 +355,13 @@
 
 (defn- check-phases
   [record allowed]
-  (let [phases (:phases record)]
-    (require-valid! (= (mapv :phase phases)
-                       (filterv (set (map :phase phases)) allowed))
+  (let [phases        (:phases record)
+        phase-order   (mapv :phase phases)
+        sample-phases (map :phase (:memory-samples record))]
+    (require-valid! (= phase-order (filterv (set phase-order) allowed))
                     "phase order or identity is invalid" {})
+    (require-valid! (every? (set allowed) sample-phases)
+                    "memory sample belongs to a different phase" {})
     (doseq [phase phases]
       (require-valid! (= (:preparation-id record) (:preparation-id phase))
                       "phase references a different preparation" {})
@@ -363,7 +370,9 @@
                         "command needs one elapsed value" {:command (:command event)})))
     (when-not (or (:failure record) (= :failed (:outcome record)))
       (require-valid! (every? #(= :completed (:outcome %)) phases)
-                      "successful execution has a failed phase" {}))))
+                      "successful execution has a failed phase" {})
+      (require-valid! (= (dedupe sample-phases) (filter (set sample-phases) phase-order))
+                      "memory sample order or phase is invalid" {}))))
 
 (defn- check-preparation
   [preparation]
@@ -430,11 +439,12 @@
 
 (defn create-run
   "Creates an empty raw run from externally supplied identities and facts.
-  The plan defaults to 3 warmups, 10 repetitions and a 30000 ms case timeout.
+  The plan defaults to 3 warmups, 10 repetitions, a 30000 ms case timeout
+  and memory collection off.
   For each case, all warmup slots precede measured slots. Failed attempts consume
   their slot too; attempts retain chronological order across cases."
   [{:keys [run-id started-at plan metadata analysis quantities]}]
-  (let [plan (merge {:warmups 3 :repetitions 10 :timeout-policy {:case-ms 30000}} plan)]
+  (let [plan (merge {:warmups 3 :repetitions 10 :timeout-policy {:case-ms 30000} :memory false} plan)]
     (check-run {:type :run-record
                 :run-id run-id :started-at started-at :ended-at nil
                 :plan plan :metadata metadata :analysis (analysis/resolve-settings analysis)
@@ -533,6 +543,7 @@
     (doseq [[path label] [[[:plan :cases] "case definitions"]
                           [[:plan :timeout-policy] "timeout policy"]
                           [[:plan :warmups] "warmup count"]
+                          [[:plan :memory] "memory mode"]
                           [[:analysis] "analysis settings"]
                           [[:metadata :git] "git provenance"]
                           [[:metadata :build] "build facts"]

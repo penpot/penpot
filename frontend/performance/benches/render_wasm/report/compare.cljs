@@ -168,6 +168,8 @@
                          (get-in candidate [:metadata :build :environment]))
              (difference :warmups (get-in baseline [:plan :warmups])
                          (get-in candidate [:plan :warmups]))
+             (difference :memory (get-in baseline [:plan :memory])
+                         (get-in candidate [:plan :memory]))
              (difference :timeout-policy (get-in baseline [:plan :timeout-policy])
                          (get-in candidate [:plan :timeout-policy]))
              (difference :scored? (get-in baseline [:metadata :scored?])

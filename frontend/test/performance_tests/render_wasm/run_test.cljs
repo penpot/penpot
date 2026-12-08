@@ -383,6 +383,34 @@
       (t/is (= (:report result) (format/format-run (summary/summarize (saved-record result)))))
       (t/is (= 1 (:exit-code result))))))
 
+(t/deftest ^:async a-failed-fresh-preparation-keeps-its-memory-evidence-once
+  (try
+    (let [sample {:phase :preparation :source :case :tag :before-failure
+                  :values {:allocator-in-use-bytes 10 :allocator-free-bytes 20 :linear-memory-bytes 100}}
+          fake   (assoc-in (fake-browser {}) [:service :prepare]
+                           (fn [_ request _]
+                             (let [{:keys [preparation-id memory]} (transit/decode-str request)]
+                               {:status "failed" :phase "bridge" :message "response could not be encoded"
+                                :operation :encode-response
+                                :partial {:setup {:linear-memory-limit-bytes 200}}
+                                :phases [{:phase :preparation :preparation-id preparation-id
+                                          :outcome :completed :elapsed-ms 23 :events []}]
+                                :memory-samples (if memory [sample] [])})))
+          result (await (execute fake [(collected :case/fresh :fresh)]
+                                 (assoc (options fake (output-dir)) :memory true)))
+          run    (saved-record result)
+          prep   (first (:preparations run))
+          tries  (:attempts run)]
+      (t/is (true? (get-in run [:plan :memory])))
+      (t/is (= [sample] (:memory-samples prep)))
+      (t/is (= 200 (get-in prep [:diagnostics :linear-memory-limit-bytes])))
+      (t/is (= [:completed 23] ((juxt :outcome :elapsed-ms) (first (:phases prep)))))
+      (t/is (= [{:preparation-id (:preparation-id prep) :outcome :failed}]
+               (mapv #(select-keys % [:preparation-id :outcome]) tries)))
+      (t/is (= [sample] (vec (mapcat :memory-samples (cons prep tries))))))
+    (catch :default cause
+      (t/do-report {:type :error :message "Failed to read the saved run" :actual cause}))))
+
 (t/deftest ^:async reuse-attempt-failure-leaves-pending-slots-and-continues-to-the-next-case
   (doseq [kind [:throw :response]]
     (let [fake   (fake-browser {:run-failure (fn [case-id n]
