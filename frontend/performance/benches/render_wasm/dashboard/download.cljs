@@ -12,10 +12,9 @@
 
 (defn get-case-file
   "Returns a Transit file with the selected case's saved evidence and source facts."
-  [run {:keys [definition preparations attempts outcome remaining]}]
-  (let [id       (:id definition)
-        slug     (str/replace (result/case-name id) #"[^a-zA-Z0-9._-]+" "-")
-        failures (filterv #(= id (:case-id %)) (get-in run [:metadata :diagnostics :failures]))]
+  [run {:keys [case-id definition preparations attempts outcome remaining]}]
+  (let [slug     (str/replace (result/case-name case-id) #"[^a-zA-Z0-9._-]+" "-")
+        failures (filterv #(= case-id (:case-id %)) (get-in run [:metadata :diagnostics :failures]))]
     {:filename (str "case-" slug ".transit")
      :text (codec/encode-str
             {:type :case-evidence

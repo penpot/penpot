@@ -37,13 +37,11 @@
         <article class="run-card">
           <div id="run-source">
             <div class="run-picker">
-              <select id="saved-run" aria-label="Choose a run" aria-describedby="run-list-status" disabled>
-                <option value="" selected disabled>Choose a run</option>
-              </select>
+              <select id="saved-run" aria-label="Choose a run" aria-describedby="run-list-status" disabled></select>
               <button id="choose-run-file" type="button">or choose file</button>
               <input id="run-file" type="file" accept=".transit" hidden />
             </div>
-            <p id="run-list-status" class="optional-status" role="status">Looking for workspace runs...</p>
+            <p id="run-list-status" class="optional-status" role="status"></p>
           </div>
           <div class="controls run-summary">
             <p id="run-status" class="optional-status" role="status"></p>
@@ -61,8 +59,8 @@
                 <option value="internal">Internal timers</option>
                 <option value="phase">Group by phase</option>
               </select>
-              <label><input id="show-warmups" type="checkbox" checked /> Show warmups</label>
-              <label><input id="color-calls" type="checkbox" checked /> Color by call</label>
+              <label><input id="show-warmups" type="checkbox" /> Show warmups</label>
+              <label><input id="color-calls" type="checkbox" /> Color by call</label>
               <label><input id="log-scale" type="checkbox" /> Log scale </label>
               <button id="download-case" class="download-case" type="button" aria-label="Download case" disabled>Download</button>
             </div>

@@ -6,118 +6,122 @@
 
 (ns benches.render-wasm.dashboard.measurements
   (:require
-   [benches.render-wasm.report.summarize :as report]))
-
-(def phases [:preparation :main :reset])
+   [benches.render-wasm.report.evidence :as evidence]))
 
 (defn- get-status
-  [block invalid?]
+  [invalid? failed? warmup?]
   (cond
     invalid? :invalid
-    (report/failed-execution? block) :failed
-    (:warmup? block) :warmup
+    failed? :failed
+    warmup? :warmup
     :else :completed))
 
+(defn- get-execution-reading
+  [execution value invalid?]
+  (assoc (select-keys execution [:attempt-id :preparation-id :warmup?])
+         :value value
+         :status (get-status invalid? (evidence/failed-execution? execution) (:warmup? execution))))
+
+(defn- get-call-readings
+  [execution definition {:keys [call values]}]
+  (let [length (count values)]
+    (map-indexed (fn [index value]
+                   (let [invalid? (or (nil? definition) (evidence/invalid-reason value))]
+                     (assoc (get-execution-reading execution value invalid?)
+                            :call call :reading (inc index) :length length)))
+                 values)))
+
 (defn- get-command-row
-  [run case-id executions [phase command metric :as id]]
-  (let [definition   (first (report/definitions run case-id id))
-        measurements (mapv (fn [block]
-                             [block (report/get-metric-calls (:events block) command metric)])
-                           (get executions phase))]
+  [quantities executions [phase command metric :as id]]
+  (let [definition         (evidence/get-quantity-description quantities metric)
+        calls-by-execution (mapv (fn [execution]
+                                   [execution (evidence/get-metric-calls (:events execution) command metric)])
+                                 (get executions phase))]
     {:id id
      :definition definition
-     :missing (count (filter (comp empty? second) measurements))
-     :readings
-     (vec (for [[block calls] measurements
-                {:keys [call values]} calls
-                [index value] (map-indexed vector values)]
-            (assoc (select-keys block [:attempt-id :preparation-id :warmup?])
-                   :value value
-                   :status (get-status block (or (nil? definition)
-                                                 (report/invalid-reason value)))
-                   :call call
-                   :reading (inc index)
-                   :length (count values))))}))
+     :missing (count (filter (comp empty? second) calls-by-execution))
+     :readings (into []
+                     (mapcat (fn [[execution calls]]
+                               (mapcat #(get-call-readings execution definition %) calls)))
+                     calls-by-execution)}))
+
+(defn- group-command-ids
+  [ids]
+  (let [scope    (juxt first second)
+        by-scope (group-by scope ids)]
+    (mapcat by-scope (distinct (map scope ids)))))
+
+(defn- get-visible
+  [show-warmups records]
+  (if show-warmups
+    records
+    (filterv (complement :warmup?) records)))
+
+(defn- get-setup-reading
+  [metric fallback-metric {:keys [preparation-id diagnostics failure warmup?]}]
+  (let [key (if (contains? diagnostics metric) metric fallback-metric)]
+    (when (contains? diagnostics key)
+      (let [value (get diagnostics key)]
+        {:preparation-id preparation-id
+         :warmup? warmup?
+         :value value
+         :status (get-status (evidence/invalid-reason value) (boolean failure) warmup?)}))))
 
 (defn- get-setup-row
-  [preparations reuse? metric partial-metric description]
-  (let [readings (into []
-                       (keep (fn [{:keys [preparation-id diagnostics failure warmup?]}]
-                               (let [key (if (contains? diagnostics metric) metric partial-metric)]
-                                 (when (contains? diagnostics key)
-                                   (let [value  (get diagnostics key)
-                                         block  {:warmup? (and (not reuse?) warmup?)
-                                                 :preparation-outcome (if failure :failed :completed)}
-                                         status (get-status block (report/invalid-reason value))]
-                                     {:preparation-id preparation-id
-                                      :warmup? (:warmup? block)
-                                      :value value
-                                      :status status})))))
-                       preparations)]
+  [preparations metric fallback-metric description]
+  (let [readings (into [] (keep #(get-setup-reading metric fallback-metric %)) preparations)]
     {:id [:preparation nil metric]
      :definition {:unit :ms :description description}
      :readings readings
      :missing (- (count preparations) (count readings))}))
 
+(defn- get-setup-rows
+  [definition preparations show-warmups]
+  (if (seq preparations)
+    (let [preparations (mapv #(assoc % :warmup? (evidence/preparation-warmup? definition %)) preparations)
+          visible      (get-visible show-warmups preparations)]
+      [(get-setup-row visible :module-init-ms :module-ms "Module initialization")
+       (get-setup-row visible :graphics-init-ms :graphics-ms "Graphics initialization")
+       (get-setup-row visible :upload-ms :upload-ms "Scene upload")])
+    []))
+
+(defn- get-phase-reading
+  [{:keys [elapsed-ms] :as execution}]
+  (when (some? elapsed-ms)
+    (get-execution-reading execution elapsed-ms false)))
+
 (defn- get-phase-row
   [phase executions]
-  (let [readings (into []
-                       (keep (fn [{:keys [elapsed-ms] :as execution}]
-                               (when (some? elapsed-ms)
-                                 (assoc (select-keys execution [:attempt-id :preparation-id :warmup?])
-                                        :value elapsed-ms
-                                        :status (get-status execution false)))))
-                       executions)]
+  (let [readings (into [] (keep get-phase-reading) executions)]
     (when (seq readings)
       {:id [phase nil :elapsed-ms]
        :definition {:unit :ms :description "Phase elapsed"}
        :readings readings
        :missing (- (count executions) (count readings))})))
 
-(defn- get-command-ids
-  [run case-id]
-  (let [ids      (remove #(= :global (second %)) (report/metric-ids run case-id))
-        scope    (juxt first second)
-        by-scope (group-by scope ids)]
-    (mapcat by-scope (distinct (map scope ids)))))
-
-(defn get-case
-  "Returns the selected case's command, setup, and phase rows and saved evidence.
+(defn get-case-rows
+  "Returns setup, command and phase rows for a saved case.
   The show-warmups option controls which readings contribute to the rows."
-  ([run case-id]
-   (get-case run case-id {}))
-  ([run case-id {:keys [show-warmups] :or {show-warmups true}}]
-   (let [preparations      (filterv #(= case-id (:case-id %)) (:preparations run))
-         definition        (some #(when (= case-id (:id %)) %) (get-in run [:plan :cases]))
-         reuse?            (= :reuse (:context definition))
-         get-visible       (fn [blocks]
-                             (if show-warmups
-                               blocks
-                               (filterv (complement :warmup?) blocks)))
-         plotted-preps     (if reuse? preparations (get-visible preparations))
-         setup-rows        (when (seq preparations)
-                             [(get-setup-row plotted-preps reuse? :module-init-ms :module-ms "Module initialization")
-                              (get-setup-row plotted-preps reuse? :graphics-init-ms :graphics-ms "Graphics initialization")
-                              (get-setup-row plotted-preps reuse? :upload-ms :upload-ms "Scene upload")])
-         executions        (into {}
-                                 (map (fn [phase] [phase (get-visible (report/executions run case-id phase))]))
-                                 phases)
-         ids               (get-command-ids run case-id)]
-     {:definition definition
-      :rows (into (vec setup-rows) (map #(get-command-row run case-id executions %)) ids)
-      :phase-rows (into [] (keep #(get-phase-row % (get executions %))) phases)
-      :outcome (get-in run [:case-outcomes case-id])
-      :remaining (get-in run [:remaining case-id])
-      :preparations preparations
-      :attempts (report/case-attempts run case-id)})))
+  [{:keys [definition preparations quantities executions command-ids]}
+   {:keys [show-warmups] :or {show-warmups true}}]
+  (let [visible (update-vals executions #(get-visible show-warmups %))
+        ids     (group-command-ids command-ids)]
+    {:setup-rows (get-setup-rows definition preparations show-warmups)
+     :command-rows (mapv #(get-command-row quantities visible %) ids)
+     :phase-rows (into []
+                       (keep #(get-phase-row % (get visible %)))
+                       evidence/phase-order)}))
+
+(defn- command-elapsed?
+  [{[_phase _command metric] :id}]
+  (= :command/elapsed metric))
 
 (defn get-timing-rows
   "Returns the case's strip rows for the selected timing view."
-  [{:keys [rows phase-rows]} view]
+  [{:keys [setup-rows command-rows phase-rows]} view]
   (case view
     :phase phase-rows
-    :all rows
-    (filterv (fn [{[_ command metric] :id}]
-               (and command
-                    (= view (if (= :command/elapsed metric) :elapsed :internal))))
-             rows)))
+    :all (into setup-rows command-rows)
+    :elapsed (filterv command-elapsed? command-rows)
+    :internal (filterv (complement command-elapsed?) command-rows)
+    []))
