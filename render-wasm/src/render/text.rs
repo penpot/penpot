@@ -11,6 +11,7 @@ use crate::{
     },
     utils::{get_fallback_fonts, get_font_collection},
 };
+use rustc_hash::FxHashMap;
 use skia_safe::{
     self as skia,
     canvas::SaveLayerRec,
@@ -32,8 +33,7 @@ pub fn stroke_paragraph_builder_group_from_text(
     let anchors = text_content.trailing_space_anchors();
 
     for (index, paragraph) in text_content.paragraphs().iter().enumerate() {
-        let mut stroke_paragraphs_map: std::collections::HashMap<usize, ParagraphBuilder> =
-            std::collections::HashMap::new();
+        let mut stroke_paragraphs_map: FxHashMap<usize, ParagraphBuilder> = FxHashMap::default();
 
         for span in paragraph.children().iter() {
             let (stroke_paints, stroke_layer_opacity) =

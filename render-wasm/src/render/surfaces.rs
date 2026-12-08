@@ -9,7 +9,7 @@ use super::{gpu_state::GpuState, tiles, tiles::Tile, tiles::TileRect, tiles::Til
 use crate::math::Point;
 
 use base64::{engine::general_purpose, Engine as _};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 const TEXTURES_CACHE_CAPACITY: usize = 1024;
 const TEXTURES_BATCH_DELETE: usize = 256;
@@ -160,7 +160,7 @@ pub struct DocAtlas {
     pub doc_bounds: Option<skia::Rect>,
     /// Last atlas write per (tile, scale). Scale is part of the key so zoom
     /// levels do not overwrite each other's placement metadata.
-    pub tile_doc_rects: HashMap<TileCacheKey, skia::Rect>,
+    pub tile_doc_rects: FxHashMap<TileCacheKey, skia::Rect>,
 }
 
 impl DocAtlas {
@@ -177,7 +177,7 @@ impl DocAtlas {
             size: skia::ISize::new(0, 0),
             scale: 1.0,
             doc_bounds: None,
-            tile_doc_rects: HashMap::default(),
+            tile_doc_rects: FxHashMap::default(),
         })
     }
 
@@ -1679,8 +1679,8 @@ pub struct TileTextureCache {
     provider: TileAtlasTextureProvider,
     transforms: Vec<skia::RSXform>,
     textures: Vec<skia::Rect>,
-    grid: HashMap<TileCacheKey, TileAtlasTextureRef>,
-    removed: HashSet<TileCacheKey>,
+    grid: FxHashMap<TileCacheKey, TileAtlasTextureRef>,
+    removed: FxHashSet<TileCacheKey>,
 }
 
 pub struct AtlasDrawBatch {
@@ -1703,8 +1703,8 @@ impl TileTextureCache {
             provider: TileAtlasTextureProvider::new(texture_width, texture_height, TILE_SIZE),
             transforms: Vec::with_capacity(capacity),
             textures: Vec::with_capacity(capacity),
-            grid: HashMap::with_capacity(capacity),
-            removed: HashSet::with_capacity(capacity),
+            grid: FxHashMap::with_capacity_and_hasher(capacity, FxBuildHasher),
+            removed: FxHashSet::with_capacity_and_hasher(capacity, FxBuildHasher),
         }
     }
 
@@ -1722,8 +1722,8 @@ impl TileTextureCache {
         self.provider = TileAtlasTextureProvider::new(texture_width, texture_height, slot_size);
         self.transforms = Vec::with_capacity(capacity);
         self.textures = Vec::with_capacity(capacity);
-        self.grid = HashMap::with_capacity(capacity);
-        self.removed = HashSet::with_capacity(capacity);
+        self.grid = FxHashMap::with_capacity_and_hasher(capacity, FxBuildHasher);
+        self.removed = FxHashSet::with_capacity_and_hasher(capacity, FxBuildHasher);
     }
 
     fn gc(&mut self) {
@@ -1741,7 +1741,7 @@ impl TileTextureCache {
         tile_viewbox: &TileViewbox,
         scale: f32,
         view_doc: skia::Rect,
-        tile_doc_rects: &mut HashMap<TileCacheKey, skia::Rect>,
+        tile_doc_rects: &mut FxHashMap<TileCacheKey, skia::Rect>,
     ) {
         // Evict by document coverage, not grid index: other-scale tiles can
         // still cover the viewport even when their index is outside visible_rect.
@@ -1834,7 +1834,7 @@ impl TileTextureCache {
         &self,
         viewbox: &Viewbox,
         tile_viewbox: &TileViewbox,
-        tile_doc_rects: &HashMap<TileCacheKey, skia::Rect>,
+        tile_doc_rects: &FxHashMap<TileCacheKey, skia::Rect>,
     ) -> AtlasDrawBatch {
         let mut transforms = Vec::new();
         let mut textures = Vec::new();
@@ -1916,7 +1916,7 @@ impl TileTextureCache {
         tile: &Tile,
         scale: f32,
         view_doc: skia::Rect,
-        tile_doc_rects: &mut HashMap<TileCacheKey, skia::Rect>,
+        tile_doc_rects: &mut FxHashMap<TileCacheKey, skia::Rect>,
     ) -> TileAtlasTextureRef {
         // Evict against the real slot count (`provider.length`), not the
         // hardcoded capacity — otherwise the guard never fires and the atlas
