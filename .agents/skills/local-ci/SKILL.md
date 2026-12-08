@@ -17,7 +17,7 @@ Full details: `mem:scripts/ci` (file: `.serena/memories/scripts/ci.md`)
 
 **Skip:** while exploring, planning, or reading code.
 
-Do not run the full CI task set for a module during ordinary implementation. Reserve full module CI for the end of a plan, or when the user explicitly asks for full CI. A request for a specific check does not imply a request for full CI.
+Do not run the full CI task set for a module during ordinary implementation. Reserve full module CI for the end of a plan, when the user explicitly asks for full CI, or for a step of the `resolve-git-conflicts` flow: that flow runs the full task set of the modules a step touches before continuing the operation, because the step becomes a commit. A request for a specific check does not imply a request for full CI.
 
 ## Command reference
 
@@ -30,7 +30,7 @@ Run from the repo root:
 Modules: `frontend` `backend` `common` `render-wasm` `exporter` `mcp`
 `plugins` `library` `media-processor`, or `--all` for every module.
 
-With no task flags it runs three tasks per module, in order: **lint**, **test**, **fmt** (format check; `--fix` formats files instead). This default full task set is for the end of a plan or an explicit full-CI request. During implementation, select only the applicable task and module. **build** is opt-in: it compiles the module the way production does and is the slow one, so it never runs unless you ask for it.
+With no task flags it runs three tasks per module, in order: **lint**, **test**, **fmt** (format check; `--fix` formats files instead). This default full task set is for the end of a plan, an explicit full-CI request, or a `resolve-git-conflicts` step. During implementation, select only the applicable task and module. **build** is opt-in: it compiles the module the way production does and is the slow one, so it never runs unless you ask for it.
 
 | Flag | Effect |
 |------|--------|

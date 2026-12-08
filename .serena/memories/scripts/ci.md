@@ -7,7 +7,7 @@ It also exports `PENPOT_FLAGS` with `enable-backend-asserts` appended (keeping w
 ## When to use
 
 - During implementation, run focused tests and applicable lint and format checks for the changed code.
-- Run the full task set for each affected module at the end of a plan, or whenever the user explicitly asks for full CI. Do not run it after each plan task or for ordinary implementation work.
+- Run the full task set for each affected module at the end of a plan, whenever the user explicitly asks for full CI, or for a step of the `resolve-git-conflicts` flow. Do not run it after each plan task or for ordinary implementation work.
 - When `common/` changed: run focused checks for affected consumers too (frontend, backend, exporter; see the dependency graph in `mem:critical-info`), and include them in final full module CI.
 - For a full task-set run, pass every affected module, `common` included: the backend `lint:clj` lints `../common/src` with clj-kondo but does not run `cljfmt` over it, so a `common/` formatting error only shows in the `common:fmt` task (its own `check-fmt:clj`), which is what CI runs.
 - To fix formatting across a module (`--fix`) or repair delimiters (`--paren-repair`) before linting.
@@ -35,7 +35,7 @@ Flags:
 - `--lint` / `--test` / `--fmt` / `--build` run one task only; `--no-lint` / `--no-test` / `--no-fmt` / `--no-build` drop one task from the default set.
 - `scripts/ci` uses the existing test environment unless passed `--isolated`; follow the agent isolation rule in `mem:backend/testing` whenever backend tests are selected. `--isolated` runs them via `scripts/run-isolated` with private PostgreSQL and Valkey, tenant, filesystem storage and temporary directory. PostgreSQL 18 is the default; `--postgres-version 16` selects 16 and requires `--isolated`. See `mem:backend/testing` for prerequisites, concurrency limits, diagnostics and recovery. GitHub Actions uses an explicitly configured external service.
 - `--paren-repair` runs only the delimiter repair — it wraps `scripts/paren-repair` over each module's Clojure/CLJS sources; see `mem:scripts/paren-repair`.
-- For routine implementation checks, select only the needed module and task (for example, `./scripts/ci --lint backend`); use the module's focused test command for changed behavior. The no-task-flags form runs the full task set and is reserved for plan completion or an explicit full-CI request.
+- For routine implementation checks, select only the needed module and task (for example, `./scripts/ci --lint backend`); use the module's focused test command for changed behavior. The no-task-flags form runs the full task set and is reserved for plan completion, an explicit full-CI request, or a `resolve-git-conflicts` step.
 - `--all` selects every module; `--exclude MOD` drops one (repeatable).
 - `--fail-fast` stops at the first failure; `--quiet` suppresses failure output; `--dry-run` prints commands without running; `--clean` removes the log directory.
 
