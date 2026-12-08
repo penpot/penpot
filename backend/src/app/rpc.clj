@@ -240,6 +240,30 @@
       f)
     f))
 
+(defn- change-type
+  "Returns the keyword naming the change type when the failing parameter is
+  nested under `:changes` in an explainer path, or nil otherwise."
+  [path]
+  (when-let [idx (first (keep-indexed #(when (= :changes %2) %1) path))]
+    (->> (drop (inc idx) path)
+         (drop-while #(not (keyword? %)))
+         first)))
+
+(defn- validation-hint
+  "Builds the stable hint of a `:params-validation` error. Reports group by
+  this hint, so it names the method and the failing parameter or change type
+  and never carries a value."
+  [mdata explain]
+  (let [method (some-> (::sv/name mdata) name)
+        path   (or (some-> explain :errors first :in)
+                   (some-> explain first :in))
+        tag    (or (some-> (change-type path) name)
+                   (some->> path (filter keyword?) first name))]
+    (cond
+      (nil? method) "invalid request parameters"
+      (nil? tag)    (str "invalid params for " method)
+      :else         (str "invalid params for " method " (" tag ")"))))
+
 (defn- wrap-params-validation
   [_ f mdata]
   (if-let [schema (::sm/params mdata)]
@@ -267,9 +291,11 @@
                 (if (instance? clojure.lang.IObj result)
                   (vary-meta result assoc :encode/json encode)
                   result)))
-            (ex/raise :type :validation
-                      :code :params-validation
-                      ::sm/explain (explain request-params))))))
+            (let [explain (explain request-params)]
+              (ex/raise :type :validation
+                        :code :params-validation
+                        :hint (validation-hint mdata explain)
+                        ::sm/explain explain))))))
     f))
 
 

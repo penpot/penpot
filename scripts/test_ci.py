@@ -13,6 +13,7 @@ default task list staying free of build.
 
 import os
 import pathlib
+import pty
 import re
 import shutil
 import subprocess
@@ -53,6 +54,37 @@ def run_ci(*args, cwd=REPO_ROOT):
         text=True,
     )
     return proc.returncode, ANSI.sub("", proc.stdout + proc.stderr)
+
+
+def run_ci_in_tty(*args, env=None):
+    """Run scripts/ci with a pseudo-terminal as stdout and return its output."""
+    master, slave = pty.openpty()
+    try:
+        proc = subprocess.Popen(
+            [str(CI), *args],
+            cwd=REPO_ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+        )
+        os.close(slave)
+        slave = None
+        chunks = []
+        while True:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        proc.wait(timeout=30)
+        return proc.returncode, b"".join(chunks).decode(errors="replace")
+    finally:
+        if slave is not None:
+            os.close(slave)
+        os.close(master)
 
 
 def log_snapshot():
@@ -335,6 +367,32 @@ class ModuleCommandTests(unittest.TestCase):
 
         self.assertEqual(code, 0, out)
         self.assertIn("pnpm run build:bundle && pnpm run test", out)
+
+
+class ColorOutputTests(unittest.TestCase):
+    def test_no_ansi_escapes_when_stdout_is_not_a_terminal(self):
+        proc = subprocess.run(
+            [str(CI), "--dry-run", "frontend"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("\x1b[", proc.stdout + proc.stderr)
+
+    def test_ansi_escapes_when_stdout_is_a_terminal(self):
+        code, out = run_ci_in_tty("--dry-run", "frontend")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("\x1b[", out)
+
+    def test_no_ansi_escapes_when_no_color_is_set(self):
+        code, out = run_ci_in_tty("--dry-run", "frontend",
+                                  env={**os.environ, "NO_COLOR": "1"})
+
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("\x1b[", out)
 
 
 class HelpTests(unittest.TestCase):
