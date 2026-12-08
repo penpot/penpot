@@ -5,9 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.file-gc
-  "A maintenance task that cleans unused fragments after file inactivity.
-  Resource cleanup does not run here because retained revisions may
-  reference resources missing from the current file and snapshots."
+  "Legacy file maintenance, paused until the separate GC jobs are integrated."
   (:require
    [app.binfile.cleaner :as bfl]
    [app.binfile.common :as bfc]
@@ -107,7 +105,7 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn execute-file-gc
-  "Plain job handler: clean unused data fragments of one file."
+  "Run the legacy background repair and fragment cleanup for one file."
   [cfg params]
   (try
     (-> cfg
@@ -139,11 +137,10 @@
    [:revn ::sm/int]])
 
 (defmethod ig/init-key ::job-def
-  [_ cfg]
+  [_ _]
   {::jobs/name      :file-gc
    ::jobs/schema    schema:file-gc-params
-   ::jobs/handler
-   (fn [_context params]
-     (execute-file-gc cfg params))
+   ;; Keep the job name registered so queued jobs can finish without work.
+   ::jobs/handler   (constantly nil)
    ::jobs/decoder   (sm/decoder schema:file-gc-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:file-gc-params)})

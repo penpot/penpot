@@ -904,9 +904,6 @@
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :jobs-gc}
 
-         {:cron #penpot/cron "0 0 2 * * ?" ;; daily
-          :job :file-gc-scheduler}
-
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}
 

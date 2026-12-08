@@ -164,7 +164,7 @@
         shape-id (uuid/random)]
 
     ;; Preventive file-gc
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file) :revn (:revn file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file) :revn (:revn file)})))
 
     ;; Check the number of fragments before adding the page
     ;; (no churn: the preventive GC above reuses the single id).
@@ -195,7 +195,7 @@
     (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
     ;; The file-gc should mark for remove unused fragments
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; Check the number of fragments (no churn: unchanged pages keep
     ;; their ids, so nothing is marked and nothing new is persisted).
@@ -241,7 +241,7 @@
     (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
     ;; The file-gc should mark for remove unused fragments
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; Only the replaced page fragment is marked; the live pages keep
     ;; their ids instead of being re-persisted.
@@ -255,7 +255,7 @@
       (t/is (= 2 (count rows))))
 
     ;; Running file-gc again on unchanged data leaves the live fragments alone.
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; Check the number of fragments; without churn the two live
     ;; pages simply stay where they are (was 4 with 2 re-persisted).
@@ -339,7 +339,7 @@
         (t/is (= 0 (:delete res))))
 
       ;; run the task again
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
       ;; retrieve file and check trimmed attribute
       (let [row (th/db-get :file {:id (:id file)})]
@@ -359,7 +359,7 @@
                   :page-id (first (get-in file [:data :pages]))
                   :id shid}])
 
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
       ;; The deleted shape's fragment is pinned by the automatic
       ;; snapshot taken before the deletion, and its media is still
@@ -384,7 +384,7 @@
           (t/is (nil? (get-in head [:data :pages-index page-id :objects shid])))
           (t/is (some #(= (:id fmo1) (get-in % [:obj :fills 0 :fill-image :id])) edits)))
 
-        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
         ;; Only the two orphaned page fragments are purged.
         (t/is (= 2 (:processed (th/run-task! :objects-gc {}))))
 
@@ -503,7 +503,7 @@
 
 
       ;; run the task again
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
       (let [res (th/run-task! :objects-gc {})]
         ;; 0 (was 2, then 1): no churn orphans and every replaced page
@@ -547,7 +547,7 @@
                   :page-id (first (get-in file [:data :pages]))
                   :id s2-shid}])
 
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
       ;; The deleted shapes' fragments stay pinned by the automatic
       ;; snapshots taken before the deletion, and the media is still
@@ -559,7 +559,7 @@
       (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
       (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
       (let [res (th/run-task! :objects-gc {})]
         ;; The two orphaned page fragments are purged, not the media.
         (t/is (= 2 (:processed res))))
@@ -666,7 +666,7 @@
         (t/is (= 1 (:freeze res)))
         (t/is (= 0 (:delete res))))
 
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
       ;; retrieve file and check trimmed attribute
       (let [row (th/db-get :file {:id (:id file)})]
@@ -696,7 +696,7 @@
                   :page-id page-id
                   :id frame-id-2}])
 
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
       (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id file-id :deleted-at nil})]
         (t/is (= 2 (count rows))))
@@ -732,7 +732,7 @@
                   :page-id page-id
                   :id frame-id-1}])
 
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
       (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id file-id :deleted-at nil})]
         (t/is (= 1 (count rows)))
@@ -1493,7 +1493,7 @@
         (t/is (= 2 (count rows)))))
 
     (t/testing "file GC retains both thumbnail revisions"
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
       (let [rows (th/db-query :file-thumbnail {:file-id (:id file) :deleted-at nil})]
         (t/is (= #{1 2} (into #{} (map :revn) rows)))
         (t/is (= 1 (count (into #{} (map :media-id) rows))))))))
@@ -1509,7 +1509,7 @@
         sobject  (volatile! nil)]
 
     ;; Preventive file-gc
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; Preventive objects-gc
     (let [result (th/run-task! :objects-gc {})]
@@ -1529,7 +1529,7 @@
 
     ;; Run FileGC again, with tiered storage activated
     (with-redefs [app.config/flags (conj app.config/flags :tiered-file-data-storage)]
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)}))))
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)}))))
 
     ;; The FileGC task will schedule an inner taskq
     (th/run-pending-jobs)
@@ -1589,7 +1589,7 @@
 
 
     ;; The file-gc should mark for remove unused fragments
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; The file-gc only marks fragments nothing references: the live
     ;; pages keep their ids (no churn re-persist), row1 stays alive on
@@ -1706,7 +1706,7 @@
        :anotation nil}])
 
     ;; Run the task again
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; Retrieve file and check trimmed attribute
     (let [row (th/db-get :file {:id (:id file)})]
@@ -1752,7 +1752,7 @@
         (t/is (some? (not-empty (:objects component))))))
 
     ;; Re-run the file-gc task
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
     (let [row (th/db-get :file {:id (:id file)})]
       (t/is (true? (:has-media-trimmed row))))
 
@@ -1780,7 +1780,7 @@
        :id s-id-2
        :ignore-touched true}])
 
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; The deleted component stays available even without a live instance.
     (let [data {::th/type :get-file
@@ -1868,8 +1868,8 @@
               :component-id c-id})}])
 
     ;; Run the file-gc on file and library
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-1)})))
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-2)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-1)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-2)})))
 
     ;; Check that component exists
     (let [data {::th/type :get-file
@@ -1911,7 +1911,7 @@
         (t/is (some? (not-empty (:objects component))))))
 
     ;; Re-run the file-gc task
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-1)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-1)})))
 
     ;; Check that component is still there after file-gc task
     (let [data {::th/type :get-file
@@ -1937,7 +1937,7 @@
        :id s-id-2
        :ignore-touched true}])
 
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-1)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-1)})))
 
     ;; The library keeps the deleted component after its last remote instance goes away.
     (let [data {::th/type :get-file
@@ -2086,8 +2086,8 @@
         (t/is (not= (:id fill) (:id fmedia)))))
 
     ;; Run the file-gc on file and library
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-1)})))
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file-2)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-1)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-2)})))
 
     ;; Now proceed to delete file and absorb it
     (let [data {::th/type :delete-file
@@ -3672,7 +3672,7 @@
     ;; Even with audit persistence on, file-gc does not trim media or report a trim.
     (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
       (th/with-audit-config (conj cf/flags :nexus)
-        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
         (t/is (not-any? #(= "file-gc" (:name (second %)))
                         (:call-args-list @audit-mock)))))
 

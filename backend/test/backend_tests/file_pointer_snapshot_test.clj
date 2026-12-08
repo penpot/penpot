@@ -173,7 +173,7 @@
           orphan  (first (remove #(contains? new-ids %) old-ids))]
       (t/is (some? orphan))
 
-      (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
 
       ;; The old fragment is still alive because the snapshot needs it.
       (let [rows (fragment-rows file-id)
@@ -221,7 +221,7 @@
             orphan  (first (remove #(contains? new-ids %) old-ids))]
         (t/is (some? orphan))
 
-        (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
         (t/is (nil? (:deleted-at (first (filter #(= orphan (:id %))
                                                 (fragment-rows file-id))))))
 
@@ -237,7 +237,7 @@
         (th/run-pending-jobs)
         (t/is (pos? (:processed (th/run-task! :objects-gc {}))))
 
-        (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
         (let [row (first (filter #(= orphan (:id %)) (fragment-rows file-id)))]
           (t/is (some? row))
           (t/is (some? (:deleted-at row))))))))
@@ -252,10 +252,10 @@
         file-id (:id file)
         before  (live-fragment-ids file-id)]
     (t/is (pos? (count before)))
-    (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
     (let [after-first (live-fragment-ids file-id)]
       (t/is (= before after-first))
-      (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
       (t/is (= after-first (live-fragment-ids file-id)))
       (t/is (every? #(nil? (:deleted-at %)) (fragment-rows file-id))))))
 
@@ -283,7 +283,7 @@
       ;; really unreferenced (same cleanup the rpc-file-test fragment
       ;; test performs before asserting GC marking).
       (delete-snapshot-rows file-id)
-      (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+      (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
       (let [row (first (filter #(= orphan (:id %)) (fragment-rows file-id)))]
         (t/is (some? row))
         (t/is (some? (:deleted-at row)))))))
@@ -573,7 +573,7 @@
         ;; drop them so it is really unreferenced (same cleanup the
         ;; gc-marks test performs before asserting marking).
         (delete-snapshot-rows file-id)
-        (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
         ;; Unchanged page kept its id through the pass.
         (let [f3     (bfc/get-file th/*system* file-id)
               pages-3 (:pages-index (:data f3))]
@@ -670,7 +670,7 @@
       (t/is (nil? (seq (th/db-query :file-data {:file-id file-id :type "snapshot"}))))
       (t/is (some? (:data (th/db-get :file-change {:id snap-id} {::db/remove-deleted false})))))
     ;; file-gc scans the legacy snapshot without failing...
-    (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
     ;; ...the live file still resolves fully...
     (let [live (:data (bfc/get-file th/*system* file-id :realize? true))]
       (t/is (empty? (fdata/get-used-pointer-ids live))))
@@ -710,7 +710,7 @@
     (t/is (pos? (count (filter #(= "db" (:backend %))
                                (th/db-query :file-data {:file-id file-id})))))
     (delete-snapshot-rows file-id)
-    (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
     (let [live (:data (bfc/get-file th/*system* file-id :realize? true))]
       (t/is (empty? (fdata/get-used-pointer-ids live))))
     ;; Every referenced fragment is live.
@@ -1198,7 +1198,7 @@
             snap     (fsnap/get-snapshot th/*system* file-id (:id snapshot))]
         (t/is (uuid? (:id snapshot)))
         (t/is (empty? (fdata/get-used-pointer-ids (:data snap))))
-        (t/is (true? (th/run-task! :file-gc {:file-id file-id})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
         (t/is (empty? (fragment-rows file-id)))
 
         (let [out (th/command! {::th/type :get-file-snapshot

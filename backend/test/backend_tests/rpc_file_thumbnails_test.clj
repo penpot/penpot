@@ -128,7 +128,7 @@
         (t/is (= 7923 (:size sobject))))
 
       (t/testing "file GC keeps both thumbnails, including the one without a frame"
-        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
         (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)
                                                                :deleted-at nil})]
           (t/is (= #{(:object-id data1) (:object-id data2)}
@@ -242,7 +242,7 @@
         (t/is (= 312043 (:size sobject))))
 
       (t/testing "file GC preserves older thumbnail revisions"
-        (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
         (let [rows (th/db-query :file-thumbnail {:file-id (:id file) :deleted-at nil})]
           (t/is (= #{2 3} (into #{} (map :revn) rows)))))
 

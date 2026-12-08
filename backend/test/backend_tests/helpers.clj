@@ -39,6 +39,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
    [app.storage.tmp :as tmp]
+   [app.tasks.file-gc :as fgc]
    [app.util.blob :as blob]
    [app.util.services :as sv]
    [app.worker.runner]
@@ -739,6 +740,11 @@
    (jobs/invoke (-> *system*
                     (assoc ::jobs/name name)
                     (assoc ::jobs/params params)))))
+
+(defn run-legacy-file-gc
+  "Exercise the cleanup implementation without invoking the paused worker job."
+  [params]
+  (fgc/execute-file-gc *system* params))
 
 (def sql:pending-jobs
   "select * from job

@@ -1016,7 +1016,7 @@ You can change the file data storage backend with `PENPOT_FILE_DATA_BACKEND` env
 
 The `legacy-db` value is still accepted as a **read-only** alias for the payloads written by versions before 2.11.0: the backend reads them, but it no longer writes file data there. **If you upgrade a deployment with `PENPOT_FILE_DATA_BACKEND=legacy-db`, remove the variable (or set it to `db`) before the upgrade**: the backend reads `legacy-db` as `db` and logs a warning, so saves keep working, but remove the variable anyway so the deployment does not claim a read-only backend.
 
-This also comes with an additional feature that allows offload the "inactive" files on file storage backend and leaves the database only for the active files. To enable it, you should use the `enable-tiered-file-data-storage` flag and `db` as file data storage backend.
+Tiered file data storage can move inactive file data from the database to object storage. Automatic offload is paused while the legacy `file-gc` job is paused. On builds that schedule offload, enable it with the `enable-tiered-file-data-storage` flag and use `db` as the file data storage backend.
 
 ```bash
 # Backend
@@ -1024,13 +1024,15 @@ PENPOT_FLAGS: [...] enable-tiered-file-data-storage
 PENPOT_FILE_DATA_BACKEND: db
 ```
 
-Once enabled, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to the objects storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment|revision"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
+When it runs, the offload job moves one file per run inside a single transaction: it locks the file row (skipping the run while the file is being edited) and migrates every live data row to object storage. You can follow it with `penpot_file_data_offload_rows_total` and `penpot_file_data_offload_bytes_total` (label `type="main|snapshot|fragment|revision"`) and `penpot_file_data_offload_timing_ms` (label `result="ok|skip|error"`).
 
 ### File revision retention
 
 Penpot keeps new save revisions and their payloads while a file is active or can still be restored from the trash. Restoring the file within that period restores its retained revisions. Permanently deleting the file also removes its revisions. This does not change the policy for versions shown in the History tab, and it does not extend the expiry of older revisions.
 
-Retention does not require a flag. Before upgrading, apply database migration `0160-add-file-change-retention` and drain incompatible save servers and cleanup workers. Do not run an older garbage collector against retained data if it can remove images that only revisions reference. The file cleanup job still collects unused fragments but no longer trims media, components or thumbnails from active files.
+Retention does not require a flag. Before upgrading, apply database migration `0160-add-file-change-retention` and drain incompatible save servers and cleanup workers. Do not run an older garbage collector against retained data if it can remove images that only revisions reference.
+
+The legacy `file-gc` job is paused until its work moves to separate jobs that account for retained history. The cron does not schedule it, and any queued `file-gc-scheduler` and `file-gc` jobs finish without changing files. This pauses background repair, marking of unused file fragments, and scheduling of `offload-file-data` by `file-gc`. Compatible `objects-gc` and storage GC jobs still purge eligible data, including files whose time in the trash has expired.
 
 ### Autosave
 
