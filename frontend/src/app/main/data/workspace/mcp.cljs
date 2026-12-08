@@ -81,6 +81,21 @@
     (reset! session-lock-release nil)
     (release)))
 
+(defn menu-visible?
+  "Whether MCP menus are available for this tab, including local mode without hosted MCP."
+  [mcp-state]
+  (boolean (or (:local mcp-state)
+               (contains? cf/flags :mcp))))
+
+(defn connection-controls-visible?
+  "Whether the tab can show MCP status and connection controls.
+  Local connections need no hosted token; hosted connections require a valid one."
+  [mcp-state]
+  (boolean (and (menu-visible? mcp-state)
+                (:enabled mcp-state)
+                (or (:local mcp-state)
+                    (:token-valid mcp-state)))))
+
 (defn connect-mcp
   []
   (ptk/reify ::connect-mcp

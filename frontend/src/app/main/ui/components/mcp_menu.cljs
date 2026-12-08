@@ -7,7 +7,6 @@
 (ns app.main.ui.components.mcp-menu
   (:require-macros [app.main.style :as stl])
   (:require
-   [app.config :as cf]
    [app.main.data.event :as ev]
    [app.main.data.notifications :as ntf]
    [app.main.data.workspace.mcp :as mcp]
@@ -143,9 +142,7 @@
 (mf/defc dashboard-mcp-menu*
   []
   (let [mcp-state (mf/deref refs/mcp)]
-    (when (and (contains? cf/flags :mcp)
-               (:enabled mcp-state)
-               (:token-valid mcp-state))
+    (when (mcp/connection-controls-visible? mcp-state)
       [:> mcp-menu* {:dashboard true
                      :is-mcp-connected (= "connected" (:connection-status mcp-state))
                      :is-connection-requested (:connection-requested mcp-state)
