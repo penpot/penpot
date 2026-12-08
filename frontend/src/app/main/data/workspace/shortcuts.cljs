@@ -263,6 +263,13 @@
                           :section [:workspace]
                           :fn #(emit-when-no-readonly dwl/detach-selected-components)}
 
+   :show-main-component  {:tooltip (ds/alt-shift "K")
+                          :label (fn [] (tr "shortcuts.show-main-component"))
+                          :command "shift+alt+k"
+                          :subsections [:modify-layers]
+                          :section [:workspace]
+                          :fn #(st/emit! dwl/show-selected-main-component)}
+
    :flip-vertical        {:tooltip (ds/shift "V")
                           :label (fn [] (tr "shortcuts.flip-vertical"))
                           :command "shift+v"
