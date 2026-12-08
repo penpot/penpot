@@ -53,6 +53,22 @@ export class OpenTabRequests {
         }
     }
 
+    /** Closing a tab must not leave creation waiting or deliver a connection that no longer exists. */
+    tabClosed(tab: TabStatus): void {
+        const error = "tab_closed: The user closed the desktop tab before its connection was delivered.";
+        for (const [id, request] of this.pending) {
+            if (request.tabId === tab.id) {
+                this.fail(id, error);
+            }
+        }
+        const sessionId = tab.status?.mcp.sessionId;
+        for (const [id, result] of this.completed) {
+            if (sessionId && result.sessionId === sessionId) {
+                this.fail(id, error);
+            }
+        }
+    }
+
     getResults(): DesktopOpenResult[] {
         return [...this.completed.values()];
     }

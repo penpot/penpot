@@ -55,6 +55,35 @@ test("creation timeout ends the request without later completing it", (t) => {
     assert.equal(requests.getResults()[0].sessionId, undefined);
 });
 
+test("closing a tab fails only its pending creation and clears its timeout", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const requests = new OpenTabRequests(() => {});
+    requests.start("closed", "a", 10);
+    requests.start("other", "b", 10);
+    requests.tabClosed(tab("a", "checking"));
+    assert.deepEqual(
+        requests.getResults().map((result) => result.id),
+        ["closed"]
+    );
+    assert.match(requests.getResults()[0].error!, /^tab_closed:/);
+    requests.observe(tab("b", "authenticated", "session-b"));
+    t.mock.timers.tick(10);
+    assert.match(requests.getResults()[0].error!, /^tab_closed:/);
+    assert.equal(requests.getResults()[1].sessionId, "session-b");
+});
+
+test("closing a connected tab replaces an undelivered success and survives a stale acknowledgement", () => {
+    const requests = new OpenTabRequests(() => {});
+    const connected = tab("a", "authenticated", "session-a");
+    requests.start("request", "a");
+    requests.observe(connected);
+    const inFlight = requests.getResults();
+    requests.tabClosed(connected);
+    requests.acknowledge(inFlight);
+    assert.match(requests.getResults()[0].error!, /^tab_closed:/);
+    assert.equal(requests.getResults()[0].sessionId, undefined);
+});
+
 test("renderer failure returns an error instead of waiting for connection timeout", () => {
     const requests = new OpenTabRequests(() => {});
     requests.start("request", "tab");

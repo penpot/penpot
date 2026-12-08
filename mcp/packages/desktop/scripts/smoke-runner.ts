@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { app, BrowserWindow, dialog } from "electron";
+import { app, BrowserWindow, dialog, Menu } from "electron";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Native smoke test: run the production entry without an inspector, against a
@@ -106,7 +107,14 @@ async function run() {
         "--open-request-id",
         "initial"
     );
-    dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+    let closeChoice = 0;
+    let unsavedChoice = 0;
+    let unsavedPrompts = 0;
+    dialog.showMessageBox = async () => ({ response: closeChoice, checkboxChecked: false });
+    dialog.showMessageBoxSync = () => {
+        unsavedPrompts++;
+        return unsavedChoice;
+    };
     // Show startup failures in the test log instead of waiting for a modal dialog.
     dialog.showErrorBox = (title, message) => {
         throw new Error(title + ": " + message);
@@ -216,8 +224,81 @@ async function run() {
     assert.ok(appEvents.includes("received-instance-handoff"));
     assert.equal(await page("savedClosure()"), 3);
     assert.ok(window.isMinimized() || window.isVisible());
+    const shell = (code: string) => window.webContents.executeJavaScript(code);
+    const stripCount = () => shell('document.querySelectorAll(".tab").length');
+    // Rendering, selection and closing go through the real local UI and its restricted IPC bridge.
+    assert.equal(await page("typeof window.penpotDesktopTabs"), "undefined");
+    await waitFor(() => !window.webContents.isLoading(), "Tab strip did not load");
+    assert.equal(await stripCount(), 3);
+    const firstView = window.contentView.children[0] as any;
+    const thirdView = window.contentView.children[2] as any;
+    const thirdContents = thirdView.webContents;
+    const resizeListeners = window.listenerCount("resize");
+    await shell('document.querySelectorAll(".select-tab")[0].click()');
+    await waitFor(() => firstView.getVisible(), "Tab click did not select the first editor");
+    assert.equal(thirdView.getVisible(), false);
+    assert.equal(firstView.getBounds().y, 44);
+    await page('snapshot.workspace.fileName = "Example <design>"; changeStatus("checking")');
+    await waitFor(() => appEvents.includes("host-api-attached"), "Status unavailable");
+    // A round trip through status is asynchronous, so wait on the shell's observed title.
+    await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3000;
+        const poll = async () => {
+            if (await shell('document.querySelector(".select-tab").textContent === "Example <design>"')) {
+                resolve();
+            } else if (Date.now() > deadline) {
+                reject(new Error("File name did not reach the tab strip"));
+            } else {
+                setTimeout(() => void poll().catch(reject), 30);
+            }
+        };
+        void poll().catch(reject);
+    });
+    writeFileSync(join(__dirname, "tab-strip-smoke.png"), (await window.capturePage()).toPNG());
+    await shell('document.querySelectorAll(".close-tab")[2].click()');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(window.contentView.children.length, 3, "Cancel must preserve the tab");
+    closeChoice = 1;
+    await shell('document.querySelectorAll(".close-tab")[2].click()');
+    await waitFor(() => window.contentView.children.length === 2, "Close button did not remove the tab");
+    assert.equal(thirdContents.isDestroyed(), true);
+    assert.equal(window.listenerCount("resize"), resizeListeners - 1);
+    assert.equal(firstView.getVisible(), true, "Closing a background tab must preserve selection");
+    assert.equal(await page("savedClosure()"), 4);
+    await waitFor(() => reports.at(-1)?.report.tabs.length === 2, "Closed tab remained in native status");
+    await shell('document.querySelectorAll(".select-tab")[1].click()');
+    const secondView = window.contentView.children[1] as any;
+    await waitFor(() => secondView.getVisible(), "Second tab was not selected");
+    const second = secondView.webContents;
+    await second.executeJavaScript("window.onbeforeunload = () => false; undefined");
+    await shell('document.querySelectorAll(".close-tab")[1].click()');
+    await waitFor(() => unsavedPrompts === 1, "Closing did not honour beforeunload");
+    assert.equal(second.isDestroyed(), false);
+    unsavedChoice = 1;
+    await shell('document.querySelectorAll(".close-tab")[1].click()');
+    await waitFor(() => second.isDestroyed(), "Confirmed unsaved-work close failed");
+    assert.equal(firstView.getVisible(), true, "Closing the active tab must select its neighbour");
+    const closeMenu = Menu.getApplicationMenu()!
+        .items.find((item) => item.label === "Tabs")!
+        .submenu!.items.find((item) => item.label === "Close tab")!;
+    assert.equal(closeMenu.accelerator, "CmdOrCtrl+W");
+    closeMenu.click();
+    await waitFor(() => window.contentView.children.length === 0, "Closing the last tab failed");
+    assert.equal(window.isDestroyed(), false);
+    assert.equal(window.listenerCount("resize"), resizeListeners - 3);
+    await waitFor(() => reports.at(-1)?.report.tabs.length === 0, "Empty app status was not delivered");
+    assert.equal(await shell('document.getElementById("empty").hidden'), false);
+    await shell('document.getElementById("new-tab").click()');
+    await waitFor(() => window.contentView.children.length === 1, "New-tab button did not work after closing all tabs");
+    await waitFor(
+        () => reports.at(-1)?.report.tabs[0]?.status?.mcp.status === "connected",
+        "New user tab did not connect"
+    );
+    await invoke("after-close");
+    await waitFor(() => !!result("after-close")?.sessionId, "Agent could not open a tab after closing others");
+    assert.equal(window.contentView.children.length, 2);
     console.log(
-        "PASS: explicit tab creation, immediate login failure, retry after login, separate sessions, discoverable window, background timers, callback reattachment and persistent closures."
+        "PASS: explicit tab creation, login retry, persistent closures, visible tab strip, selection, cancel/close, unsaved-work protection, empty app and tab recreation."
     );
 }
 

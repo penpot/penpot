@@ -7,6 +7,7 @@ import { allowLocalSocket } from "./policy";
 import { DesktopTab } from "./DesktopTab";
 import { OpenTabRequests, LOGIN_REQUIRED } from "./OpenTabRequests";
 import { DesktopLogger, getLogUrl } from "./DesktopLogger";
+import type { TabStripState } from "./TabStrip";
 
 app.setName("Penpot MCP Desktop");
 // Launching the bundle file and opening the package must use the same persistent profile.
@@ -58,7 +59,7 @@ function openTab(requestId: string): void {
     if (tabs.length >= 32) {
         requests.fail(
             requestId,
-            "tab_limit: The desktop prototype supports at most 32 tabs. Quit the app to release them."
+            "tab_limit: The desktop prototype supports at most 32 tabs. Close an unused tab before opening another."
         );
         return;
     }
@@ -66,6 +67,50 @@ function openTab(requestId: string): void {
     logger.info("open-tab-created", { requestId, tabId: created.id });
     requests.start(requestId, created.id);
     requests.observe(created.getStatus());
+}
+
+/** Keep an empty app discoverable after the last tab closes. */
+function showWindow(): void {
+    if (tab) {
+        tab.show();
+    } else if (window && !window.isDestroyed()) {
+        if (window.isMinimized()) {
+            window.restore();
+        }
+        window.show();
+        window.focus();
+    }
+}
+
+/** A user-created tab uses the same profile/connection, without an agent creation request. */
+function newUserTab(): void {
+    if (tabs.length < 32) {
+        createTab?.().show();
+    }
+}
+
+function removeTab(closed: DesktopTab): void {
+    const index = tabs.indexOf(closed);
+    if (index < 0) {
+        return;
+    }
+    tabs.splice(index, 1);
+    const wasActive = tab === closed;
+    if (wasActive) {
+        tab = tabs[Math.min(index, tabs.length - 1)];
+    }
+    if (quitting || window.isDestroyed() || window.webContents.isDestroyed() || tray?.isDestroyed()) {
+        return;
+    }
+    requests.tabClosed(closed.getStatus());
+    if (wasActive && tab) {
+        tab.show();
+    } else {
+        update();
+        if (!tab) {
+            window.webContents.focus();
+        }
+    }
 }
 
 function selectTab(selected: DesktopTab): void {
@@ -135,27 +180,48 @@ async function report(target: DesktopConfig = config, override?: DesktopStatus):
 }
 
 function update(): void {
+    if (quitting || window.isDestroyed() || window.webContents.isDestroyed() || tray?.isDestroyed()) {
+        return;
+    }
     for (const item of tabs) {
         requests.observe(item.getStatus());
     }
+    const strip: TabStripState = {
+        tabs: tabs.map((item) => ({
+            id: item.id,
+            title: item.getStatus().status?.workspace.fileName ?? "Penpot",
+            active: item === tab,
+        })),
+        canCreate: tabs.length < 32,
+    };
+    window.webContents.send("penpot-desktop:tabs", strip);
     const status = tab?.getStatus();
-    const label =
-        status?.status?.authentication === "login-required"
-            ? "Sign in to Penpot"
-            : (status?.error ?? `MCP: ${status?.status?.mcp.status ?? "starting"}`);
+    const label = !tab
+        ? "No tabs open"
+        : status?.status?.authentication === "login-required"
+          ? "Sign in to Penpot"
+          : (status?.error ?? `MCP: ${status?.status?.mcp.status ?? "starting"}`);
     tray?.setToolTip(`Penpot MCP — ${label}`);
+    // Build separate native menus from this template; a submenu cannot own two parents.
+    const tabMenu: Electron.MenuItemConstructorOptions[] = [
+        ...tabs.map((item, index) => ({
+            label: `${index + 1}: ${item.getStatus().status?.workspace.fileName ?? "Penpot"}`,
+            type: "radio" as const,
+            checked: item === tab,
+            click: () => item.show(),
+        })),
+        { type: "separator" },
+        { label: "New tab", accelerator: "CmdOrCtrl+T", enabled: tabs.length < 32, click: newUserTab },
+        { label: "Close tab", accelerator: "CmdOrCtrl+W", enabled: !!tab, click: () => void tab?.close() },
+    ];
     const menu = Menu.buildFromTemplate([
         { label: label.slice(0, 100), enabled: false },
-        { label: "Show Penpot", click: () => tab?.show() },
+        { label: "Show Penpot", click: () => showWindow() },
         { label: "Minimize Penpot", click: () => window.minimize() },
         {
             label: "Tabs",
-            submenu: tabs.map((item, index) => ({
-                label: `${index + 1}: ${item.getStatus().status?.workspace.fileName ?? "Penpot"}`,
-                type: "radio" as const,
-                checked: item === tab,
-                click: () => item.show(),
-            })),
+            // Keyboard shortcuts belong to the application menu, not the tray popup.
+            submenu: tabMenu.map((item) => ({ ...item, accelerator: undefined })),
         },
         { type: "separator" },
         { label: "Quit Penpot Desktop", click: () => app.quit() },
@@ -166,12 +232,12 @@ function update(): void {
             {
                 label: "Penpot",
                 submenu: [
-                    { label: "Show editor", click: () => tab?.show() },
+                    { label: "Show editor", click: () => showWindow() },
                     { label: "Minimize", click: () => window.minimize() },
                     { label: "Quit", click: () => app.quit() },
                 ],
             },
-            { label: "Tabs", submenu: menu.items.find((item) => item.label === "Tabs")!.submenu },
+            { label: "Tabs", submenu: tabMenu },
             {
                 label: "Edit",
                 submenu: [
@@ -213,7 +279,7 @@ if (!app.requestSingleInstanceLock({ config })) {
             if (!next.openRequestId && !next.statusUrl) {
                 // A manual launch is a request to show the existing UI, not replace its callback.
                 logger.info("manual-show-requested");
-                tab?.show();
+                showWindow();
                 return;
             }
             if (next.penpotUrl !== config.penpotUrl) {
@@ -253,7 +319,7 @@ if (!app.requestSingleInstanceLock({ config })) {
         logger.info("app-quitting", { tabs: tabs.length });
         quitting = true;
     });
-    app.on("activate", () => tab?.show());
+    app.on("activate", () => showWindow());
     app.on("window-all-closed", () => {
         /* explicit quit owns app lifetime */
     });
@@ -304,8 +370,41 @@ if (!app.requestSingleInstanceLock({ config })) {
                 show: true,
                 skipTaskbar: false,
                 title: "Penpot MCP Desktop",
-                webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+                webPreferences: {
+                    preload: join(__dirname, "shell-preload.cjs"),
+                    contextIsolation: true,
+                    sandbox: true,
+                    nodeIntegration: false,
+                },
             });
+            // Tab controls belong only to the bundled local shell, never to hosted Penpot pages.
+            const fromShell = (event: Electron.IpcMainEvent) =>
+                event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
+            ipcMain.on("penpot-desktop:tabs-ready", (event) => {
+                if (fromShell(event)) {
+                    update();
+                }
+            });
+            ipcMain.on("penpot-desktop:new-tab", (event) => {
+                if (fromShell(event)) {
+                    newUserTab();
+                }
+            });
+            ipcMain.on("penpot-desktop:select-tab", (event, id) => {
+                if (fromShell(event) && typeof id === "string") {
+                    tabs.find((item) => item.id === id)?.show();
+                }
+            });
+            ipcMain.on("penpot-desktop:close-tab", (event, id) => {
+                if (fromShell(event) && typeof id === "string") {
+                    void tabs.find((item) => item.id === id)?.close();
+                }
+            });
+            window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+            window.webContents.on("will-navigate", (event) => event.preventDefault());
+            void window
+                .loadFile(join(__dirname, "shell.html"))
+                .catch((error) => logger.error("tab-strip-load-failed", error));
             window.on("show", () => logger.info("window-shown"));
             window.on("minimize", () => logger.info("window-minimized"));
             window.on("restore", () => logger.info("window-restored"));
@@ -326,7 +425,7 @@ if (!app.requestSingleInstanceLock({ config })) {
                 { width: 16, height: 16 }
             );
             tray = new Tray(icon);
-            tray.on("click", () => tab?.show());
+            tray.on("click", () => showWindow());
             createTab = () => {
                 let created: DesktopTab;
                 created = new DesktopTab(
@@ -336,6 +435,7 @@ if (!app.requestSingleInstanceLock({ config })) {
                     update,
                     randomUUID(),
                     () => selectTab(created),
+                    () => removeTab(created),
                     logger
                 );
                 tabs.push(created);

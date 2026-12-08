@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { DesktopStatus, PenpotHostStatus } from "@penpot/mcp-common";
 import { getHostStatus } from "./policy";
 import { DesktopLogger, getLogUrl } from "./DesktopLogger";
+import { TAB_STRIP_HEIGHT } from "./TabStrip";
 
 type TabStatus = DesktopStatus["tabs"][number];
 
@@ -13,6 +14,8 @@ export class DesktopTab {
     private status: PenpotHostStatus | null = null;
     private error?: string;
     private loginPrompted = false;
+    private closed = false;
+    private confirmingClose = false;
     private hostTimer?: ReturnType<typeof setTimeout>;
     private readonly origin: string;
 
@@ -23,6 +26,7 @@ export class DesktopTab {
         private readonly changed: () => void,
         readonly id: string,
         private readonly select: () => void,
+        private readonly removed: () => void,
         private readonly logger: DesktopLogger
     ) {
         this.origin = new URL(url).origin;
@@ -44,10 +48,35 @@ export class DesktopTab {
         this.view.setVisible(false);
         const resize = () => {
             const [width, height] = window.getContentSize();
-            this.view.setBounds({ x: 0, y: 0, width, height });
+            this.view.setBounds({ x: 0, y: TAB_STRIP_HEIGHT, width, height: Math.max(0, height - TAB_STRIP_HEIGHT) });
         };
         window.on("resize", resize);
         resize();
+        contents.once("destroyed", () => {
+            this.closed = true;
+            clearTimeout(this.hostTimer);
+            window.removeListener("resize", resize);
+            if (!window.isDestroyed()) {
+                window.contentView.removeChildView(this.view);
+            }
+            this.logger.info("tab-closed", { tabId: this.id });
+            this.removed();
+        });
+        // Honour the editor's unsaved-work protection instead of silently destroying its page.
+        contents.on("will-prevent-unload", (event) => {
+            const choice = dialog.showMessageBoxSync(window, {
+                type: "warning",
+                title: "Unsaved work",
+                message: "Penpot reports that work may not be saved.",
+                detail: "Keep the tab open to finish saving, or close anyway and discard unsaved work.",
+                buttons: ["Keep tab open", "Close anyway"],
+                defaultId: 0,
+                cancelId: 0,
+            });
+            if (choice === 1) {
+                event.preventDefault();
+            }
+        });
         contents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
             if (mainFrame && !inPlace) {
                 this.logger.info("page-navigation", { tabId: this.id, url: getLogUrl(_url) });
@@ -119,6 +148,9 @@ export class DesktopTab {
 
     /** Reads/subscribes to the public API in the page world, with no store introspection. */
     private async attach(): Promise<void> {
+        if (this.closed) {
+            return;
+        }
         if (new URL(this.view.webContents.getURL()).origin !== this.origin) {
             this.logger.info("authentication-navigation", {
                 tabId: this.id,
@@ -141,6 +173,9 @@ export class DesktopTab {
                 window.addEventListener("penpot-host-ready", attach);
                 attach();
             })()`);
+            if (this.closed) {
+                return;
+            }
             this.hostTimer = setTimeout(() => {
                 if (!this.status) {
                     this.fail("Penpot host API unavailable. Use a webapp build containing the desktop integration.");
@@ -154,6 +189,7 @@ export class DesktopTab {
     /** Checks sender identity as well as payload before accepting a tab status report. */
     receive(event: IpcMainEvent, value: unknown): void {
         if (
+            this.closed ||
             event.sender !== this.view.webContents ||
             event.senderFrame !== this.view.webContents.mainFrame ||
             new URL(event.senderFrame.url).origin !== this.origin
@@ -205,7 +241,35 @@ export class DesktopTab {
         return { id: this.id, health: this.health, status: this.status, error: this.error };
     }
 
+    /** User-requested close ends this tab's agent state; the app and other tabs survive. */
+    async close(): Promise<void> {
+        if (this.closed || this.confirmingClose) {
+            return;
+        }
+        this.confirmingClose = true;
+        try {
+            const { response } = await dialog.showMessageBox(this.window, {
+                type: "question",
+                title: "Close tab",
+                message: `Close ${this.status?.workspace.fileName ?? "this Penpot tab"}?`,
+                detail: "This disconnects the tab's agent and clears its JavaScript variables and functions. Saved designs remain available.",
+                buttons: ["Cancel", "Close tab"],
+                defaultId: 0,
+                cancelId: 0,
+            });
+            if (response === 1 && !this.closed) {
+                this.logger.info("tab-close-requested", { tabId: this.id });
+                this.view.webContents.close({ waitForBeforeUnload: true });
+            }
+        } finally {
+            this.confirmingClose = false;
+        }
+    }
+
     show(): void {
+        if (this.closed) {
+            return;
+        }
         this.select();
         if (this.window.isMinimized()) {
             this.window.restore();
@@ -216,6 +280,9 @@ export class DesktopTab {
     }
 
     private fail(message: string): void {
+        if (this.closed) {
+            return;
+        }
         this.logger.error("tab-failed", message, { tabId: this.id });
         this.health = "unavailable";
         this.error = message;

@@ -69,6 +69,23 @@ pnpm run bootstrap --desktop
   - If the app is already running, a manual launch restores its existing window and preserves its server callback.
   - A fresh manual launch has no status callback; a later `open_tab` request supplies it and creates its own tab.
 
+## Tabs
+
+- The visible tab strip shows each open file name and the active tab.
+  - Click a tab to switch editors; inactive tabs keep their agent execution state.
+  - Use **+** or **Ctrl+T** (**Cmd+T** on macOS) to open another Penpot tab.
+  - Manually created tabs use the same login profile and automatic local connection.
+- Click a tab's **×**, or press **Ctrl+W** (**Cmd+W** on macOS) to close the active tab.
+  - Confirm closing because it disconnects that tab and clears its agent variables and functions.
+  - If Penpot prevents unloading because work may be unsaved, choose whether to keep the tab open or discard that work.
+  - Closing a background tab leaves the current selection unchanged; closing the active tab selects a neighbour.
+  - The native view, timers and resize listener are released; closed tabs disappear from desktop status.
+  - A pending `open_tab` request for that tab fails immediately with `tab_closed`.
+- Closing the last tab leaves an empty app with the **+** button available.
+  - A later agent `open_tab` request can create another tab normally.
+  - Closing the window still minimizes the app; it does not close its tabs.
+- Application and tray Tabs menus remain available alongside the strip.
+
 ## Diagnostics
 
 - The Electron app logs to the console only.
@@ -86,7 +103,7 @@ pnpm run bootstrap --desktop
 
 - Desktop package
   - Electron lifecycle, persistent profile, hosted view, tray and status adapter.
-  - Separate persistent views, selectable through the application or tray Tabs menu.
+  - Separate persistent views, selected through the visible tab strip or application/tray Tabs menus.
   - Temporary creation-request correlation; no durable tab IDs or implicit agent ownership.
   - Explicit build/start scripts; recursive server builds do not launch Electron.
 - Penpot frontend
@@ -131,6 +148,9 @@ pnpm run bootstrap --desktop
 ## Browser policies and state lifetime
 
 - Context isolation, renderer sandboxing, web security and TLS validation remain enabled.
+- Tab controls run in a bundled local shell with a separate preload.
+  - Only that shell's main frame can request native tab selection, creation or closing.
+  - Hosted Penpot pages do not receive the shell's native API.
 - The hosted view allows mixed content; its configured origin receives loopback-network permission.
 - CSP adjustment is limited to responses from the configured Penpot origin.
   - Add the local socket to `connect-src`.
@@ -154,6 +174,7 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 - The smoke test requires a graphical display, or a virtual display on Linux.
   - Starts the real Electron app with a temporary profile and a fixture implementing the public API.
   - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-minimize, background timers and callback reattachment with surviving closures.
+  - Exercises the visible tab strip, selection, close cancellation, unsaved-work protection, empty-app handling and subsequent user/agent tab creation.
   - Opens a real WebSocket on a separate nondefault port to validate endpoint propagation and the connection policy.
   - Does not exercise a real Penpot login, document or rendering engine.
 - Frontend tests cover local startup, token/preference isolation and public status.
@@ -162,8 +183,8 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 
 ## Prototype limits
 
-- Tabs remain alive until app quit; up to 32 tabs per app and 16 concurrent creation requests per server.
-  - The native Tabs menu selects a view without unloading the others.
+- Tabs remain alive until individually closed or app quit; up to 32 tabs per app and 16 concurrent creation requests per server.
+  - The tab strip and native Tabs menus select a view without unloading the others.
   - Exclusive agent ownership is not implemented; do not assign the same Penpot session to concurrent agents.
   - Failed connection attempts can leave tabs available for inspection; check `desktop_status` before retrying a timeout.
 - One local server callback per running app.
@@ -173,4 +194,4 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 - One configured local WebSocket endpoint per running app.
   - Quit the app before changing the endpoint; existing tabs are never silently moved to another server.
 - No production installer, signing or auto-update.
-- Windows/macOS lifecycle, broader SSO flows and real Penpot editing/export still require end-to-end validation on the target desktop.
+- Initial Windows login, agent retry, automatic connection and editing were validated against the development HTTP instance. The new tab strip, broader Windows/macOS lifecycle, SSO flows and exports still need target-desktop validation.

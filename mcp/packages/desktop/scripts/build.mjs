@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { copyFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 
@@ -15,7 +16,7 @@ console.log("Electron runtime prepared.");
 
 // Explicit script name prevents recursive server-only builds from packaging Electron.
 await build({
-    entryPoints: ["src/main.ts", "src/preload.ts"],
+    entryPoints: ["src/main.ts", "src/preload.ts", "src/shell-preload.ts"],
     outdir: "dist",
     outExtension: { ".js": ".cjs" },
     bundle: true,
@@ -25,3 +26,12 @@ await build({
     external: ["electron"],
     sourcemap: true,
 });
+await build({
+    entryPoints: ["src/shell.ts"],
+    outfile: "dist/shell.js",
+    bundle: true,
+    platform: "browser",
+    format: "iife",
+    sourcemap: true,
+});
+await Promise.all(["shell.html", "shell.css"].map((file) => copyFile(`src/${file}`, `dist/${file}`)));

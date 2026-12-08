@@ -44,12 +44,12 @@
   - Each tab hosts a separate Penpot webapp instance and execution environment.
   - At most one agent may control a given tab at a time.
   - Multiple tabs must be able to run agent work concurrently, including when they show the same file.
-  - Configuration, status and control are associated with individual tabs; the native Tabs menu switches visible views without unloading them.
+  - Configuration, status and control are associated with individual tabs; the visible tab strip and native Tabs menus switch views without unloading them.
 - Prototype status
   - Initial implementation lives in `mcp/packages/desktop`; setup and public contracts are documented in its `README.md`.
   - Frontend and MCP module checks, TypeScript checks and server/plugin builds passed.
   - A real Electron smoke test with a fixture validates explicit multi-tab creation, login failure and retry, separate session IDs, background timers, close-to-minimize and callback reattachment with surviving closures.
-  - Real Penpot login/editing/export, hosted HTTPS policies and Windows/macOS behaviour still require end-to-end validation.
+  - Initial Windows login, agent retry, automatic connection and editing were validated by the user against the development HTTP instance (`http://localhost:3450`). New tab controls, exports, hosted HTTPS policies and broader Windows/macOS behaviour still require target-desktop validation.
 
 ## Intended user experience
 
@@ -103,8 +103,8 @@
   - Electron returns login failure immediately when detected; later login cannot resume that failed request.
   - The server returns the reported Penpot session ID only after the plugin bridge confirms that connection is usable.
   - Connection readiness is bounded to 25 seconds in Electron and 30 seconds in the server.
-  - Native Tabs menus select among persistent views; no durable tab ID or server/agent ownership association is stored.
-  - Limits: 32 tabs per app, 16 pending creation requests per server, one configured Penpot URL and server callback per running app. Individual tab closing and coordination between independent server processes remain future work.
+  - A visible tab strip and native Tabs menus select among persistent views; no durable tab ID or server/agent ownership association is stored.
+  - Limits: 32 tabs per app, 16 pending creation requests per server, one configured Penpot URL and server callback per running app. Coordination between independent server processes remains future work.
 
 ## Component changes
 
@@ -117,6 +117,11 @@
   - Register the package in the explicit workspace list.
   - Provide deliberate desktop build/start commands so existing recursive MCP scripts do not accidentally launch or package Electron in server-only workflows.
 - Tab management
+  - Local shell provides file-labelled tabs, close buttons and a new-tab button; Ctrl/Cmd+W closes the active tab, Ctrl/Cmd+T creates one.
+  - Shell-only preload exposes narrow tab commands. Main-process handlers accept only the shell's main frame; Penpot pages keep the status-only preload.
+  - Confirm closing because agent state ends; honour the editor's `beforeunload` protection before releasing the view.
+  - Remove closed views, timers and resize listeners; cancel their pending creation requests and remove them from native status.
+  - Closing the last tab leaves the app open and empty; subsequent user or agent requests can create tabs. Window close still minimizes without closing tabs.
   - Maintain a separate webapp instance, execution environment, connection target and readiness state for each tab.
   - Preserve inactive tabs during agent work rather than unloading them.
   - Distinguish the app's tab identity, the Penpot connection/session ID and the agent's ownership of that tab.
@@ -363,7 +368,7 @@
 - Broader OS and SSO coverage.
 - Agent assignment and richer tab lifecycle.
   - Explicit multi-tab creation is implemented; automatic selection of an existing tab and exclusive ownership remain open.
-  - Add individual tab closing and validate concurrent real Penpot editing.
+  - Validate tab controls on target desktops and concurrent real Penpot editing.
 - Coordination with multiple local server processes, if needed beyond the normal shared-server launch.
 
 ## Code and documentation anchors

@@ -1,0 +1,80 @@
+/* The strip stays above the editor's native view; its height is set by shell.ts. */
+:root {
+    color-scheme: dark;
+    font-family: system-ui, sans-serif;
+    background: #18181b;
+    color: #e4e4e7;
+}
+body {
+    margin: 0;
+}
+header {
+    display: flex;
+    height: var(--tab-strip-height, 44px);
+    align-items: stretch;
+    background: #222226;
+}
+#tabs {
+    display: flex;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+.tab {
+    display: flex;
+    flex: 0 0 auto;
+    min-width: 120px;
+    max-width: 240px;
+    border-right: 1px solid #44444b;
+    border-top: 3px solid transparent;
+}
+.tab.active {
+    background: #35353b;
+    border-top-color: #b7f5d2;
+}
+button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+button:hover {
+    background: #44444b;
+}
+button:focus-visible {
+    outline: 2px solid #b7f5d2;
+    outline-offset: -3px;
+}
+button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.select-tab {
+    flex: 1;
+    min-width: 0;
+    padding: 0 12px;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+}
+.close-tab {
+    flex: 0 0 30px;
+    padding: 0;
+    font-size: 20px;
+}
+#new-tab {
+    flex: 0 0 44px;
+    font-size: 24px;
+}
+#empty {
+    padding: 64px 32px;
+    text-align: center;
+    color: #b4b4bf;
+}
+#empty h1 {
+    font-size: 22px;
+    color: #e4e4e7;
+}
