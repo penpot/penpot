@@ -482,7 +482,7 @@ JSON, REPL access, and so on.
 | [`implement-plan`](skills/implement-plan/SKILL.md) | Shows you the full flow first — the issue and branch it will create (or the branch it continues on), the execution style, and the task checklist — and, after your go-ahead, executes a ready plan. Default: every task, one commit. On request ("step by step"): one task, one commit, your confirmation between tasks. On request ("direct"): no issue and no branch, commits on the current branch. | "implement the plan" · "step by step, one commit per task" · "direct, no branch" |
 | [`review-code`](skills/review-code/SKILL.md) | Reviews a diff, branch, or PR and returns findings ranked by impact. | "review my changes before I push" |
 | [`create-pr`](skills/create-pr/SKILL.md) | Opens a pull request for the current branch with `scripts/gh.py create-pr` (base autodetection, optional issue link) or updates an existing PR's title and description. | "open a PR for this branch" |
-| [`resolve-git-conflicts`](skills/resolve-git-conflicts/SKILL.md) | Untangles merge or rebase conflicts: explains both sides, proposes a resolution, applies it after you approve, then asks whether to stop or continue the operation with `GIT_EDITOR=true`. On request, it keeps resolving and continuing on its own. | "resolve these conflicts" |
+| [`resolve-git-conflicts`](skills/resolve-git-conflicts/SKILL.md) | Untangles merge or rebase conflicts: explains both sides, proposes a resolution and, when you approve it, asks whether to stop or continue the operation with `GIT_EDITOR=true`. Stages the result, runs the step's checks, and continues only when they pass. | "resolve these conflicts" |
 
 ### References
 

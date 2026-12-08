@@ -1,7 +1,7 @@
 # Local CI (`scripts/ci`)
 
 - From the repo root, use `./scripts/ci MODULE...` for the selected modules' lint, tests and format check. Build is opt-in. Run `./scripts/ci --help` for flags, modules and commands; `--dry-run` previews them without executing. For test design and output discipline, read `mem:testing`.
-- Run the full task set (no task flags) at plan completion or on an explicit full-CI request; during implementation select only the task and module you need.
+- Run the full task set (no task flags) at plan completion, on an explicit full-CI request, or for a `resolve-git-conflicts` step, which becomes a commit; during implementation select only the task and module you need.
 - Backend test tasks default to isolated services: pass `--isolated` to run them through `scripts/run-isolated` with private PostgreSQL and Valkey, a unique tenant, filesystem storage and temporary directory. `--postgres-version N` selects the major (18 by default, 16 available) and requires `--isolated`. Without it the task uses the existing test environment, which shares the cluster. See `mem:backend/testing` for the rule, prerequisites, concurrency and recovery; isolated runs write to a unique `.ci-logs/isolated-<id>/` directory.
 - Pass every changed module. A `common` change can affect frontend, backend, exporter and library; select affected consumers too. Backend lint includes common sources but its format task does not check common, so include `common` explicitly.
 - The script appends `enable-backend-asserts` to `PENPOT_FLAGS`. Backend assertions are selected when code loads; running tests without the flag can compile them out. See `mem:backend/testing`.
