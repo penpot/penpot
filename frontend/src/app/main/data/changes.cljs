@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-builder :as-alias pcb]
    [app.common.logging :as log]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -50,14 +51,19 @@
 (defn- update-indexes
   "Given a commit, send the changes to the worker for updating the
   indexes."
-  [commit attr]
+  [file-id commit attr]
   (ptk/reify ::update-indexes
     ptk/WatchEvent
-    (watch [_ _ _]
-      (let [changes (->> (get commit attr)
-                         (map fix-page-id)
-                         (filter :page-id)
-                         (group-by :page-id))]
+    (watch [_ state _]
+      (let [pages-index (:pages-index (dsh/lookup-file-data state file-id))
+            changes     (->> (get commit attr)
+                             ;; The worker only knows indexed pages, not the
+                             ;; file order or the outcome of replay.
+                             (remove #(and (= :del-page (:type %))
+                                           (contains? pages-index (:id %))))
+                             (map fix-page-id)
+                             (filter :page-id)
+                             (group-by :page-id))]
 
         (->> (rx/from changes)
              (rx/merge-map (fn [[page-id changes]]
@@ -205,11 +211,11 @@
            (if pending
              (rx/concat
               (->> (rx/from (reverse pending))
-                   (rx/map (fn [commit] (update-indexes commit :undo-changes))))
-              (rx/of (update-indexes commit :redo-changes))
+                   (rx/map (fn [commit] (update-indexes file-id commit :undo-changes))))
+              (rx/of (update-indexes file-id commit :redo-changes))
               (->> (rx/from pending)
-                   (rx/map (fn [commit] (update-indexes commit :redo-changes)))))
-             (rx/of (update-indexes commit :redo-changes)))))))))
+                   (rx/map (fn [commit] (update-indexes file-id commit :redo-changes)))))
+             (rx/of (update-indexes file-id commit :redo-changes)))))))))
 
 (defn rebase-commits
   "Undoes `undo`, applies `remote` and redoes `redo` on the local data of
@@ -254,7 +260,7 @@
           (dsh/lookup-file-data state file-id)
           (rx/merge
            (or (ptk/watch event state stream) (rx/empty))
-           (rx/of (update-indexes commit :redo-changes)))
+           (rx/of (update-indexes file-id commit :redo-changes)))
 
           :else
           (rx/empty))))))
@@ -279,6 +285,24 @@
                (some? index)
                (>= index 0))
       (dm/get-in items [index :undo-group]))))
+
+(defn- omit-present-page-restores
+  [data redo-changes undo-changes]
+  (let [pair-id (comp ::pcb/page-delete-id meta)
+        [_ redo skipped]
+        (reduce (fn [[data kept skipped] {:keys [type if-absent] :as change}]
+                  (let [result (cond-> data
+                                 (#{:add-page :del-page} type)
+                                 (cpc/process-change change))]
+                    (if-let [pair (when (and (= :add-page type) if-absent (identical? data result))
+                                    (pair-id change))]
+                      [result kept (conj skipped pair)]
+                      [result (conj kept change) skipped])))
+                [data [] #{}]
+                redo-changes)]
+    ;; Leave the other changes of an undo group alone, even another deletion
+    ;; of the same UUID. Only the skipped restore's own inverse is unsafe.
+    [redo (filterv #(not (contains? skipped (pair-id %))) undo-changes)]))
 
 (defn commit-changes
   "Schedules a list of changes to execute now, and add the corresponding undo changes to
@@ -308,8 +332,10 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-id     (or file-id (:current-file-id state))
-            uchg        (vec undo-changes)
-            rchg        (vec redo-changes)
+            [rchg uchg] (if (some :if-absent redo-changes)
+                          (omit-present-page-restores (dsh/lookup-file-data state file-id)
+                                                      redo-changes undo-changes)
+                          [(vec redo-changes) (vec undo-changes)])
             features    (get state :features)
             permissions (get state :permissions)]
 
@@ -318,7 +344,8 @@
         ;; While saves fail, a user edit would queue behind the failed save.
         ;; Refusals answer with an empty stream (never nil) so callers can
         ;; uniformly subscribe and observe termination.
-        (if (and (:can-edit permissions)
+        (if (and (or (empty? redo-changes) (seq rchg))
+                 (:can-edit permissions)
                  (not (dm/get-in state [:workspace-global :preview-id]))
                  (or ignore-save-lock (not (plk/locked? state))))
           (do

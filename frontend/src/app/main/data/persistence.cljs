@@ -358,22 +358,37 @@
                  nil
                  lagged))))
 
+(defn- page-delta-omitted?
+  [state {:keys [id]} lagged]
+  (let [saved (last lagged)]
+    (when (and (some? saved) (= (:session-id saved) (:session-id state)))
+      (let [commits (dm/get-in state [:persistence :index id :commits])
+            page?   (comp dch/page-change? :type)]
+        ;; Rejected commits have already been removed from the queue entry.
+        (< (count (filter page? (:changes saved)))
+           (count (filter page? (mapcat :redo-changes commits))))))))
+
 (defn- settle-saved-commit
   "Acknowledges the saved `commit` once this tab received every change the
   server stored before it (from `lagged`, the save answer's rows), such as
   the repair of a damaged file. Until then its commits stay pending, so a
   late change is applied under them, in the server's order. A change that
-  does not arrive in time reloads the file."
+  does not arrive in time reloads the file. If the backend skipped a page
+  change, reload after acknowledging so it is no longer replayed."
   [commit lagged]
-  (let [needed (volatile! nil)]
+  (let [needed  (volatile! nil)
+        reload? (volatile! false)]
     (ptk/reify ::settle-saved-commit
       ptk/UpdateEvent
       (update [_ state]
         (let [file-id (:file-id commit)
+              active? (and (= file-id (:current-file-id state))
+                           (not (stale-commit? state commit)))
+              reload  (and active? (page-delta-omitted? state commit lagged))
               seen    (dm/get-in state [:persistence :remote-revn file-id] -1)
-              revn    (when (and (= file-id (:current-file-id state))
-                                 (not (stale-commit? state commit)))
+              revn    (when (and active? (not reload))
                         (last-unseen-revn lagged (:session-id state) seen))]
+          (vreset! reload? reload)
           (vreset! needed revn)
           (cond-> state
             (some? revn)
@@ -381,8 +396,13 @@
 
       ptk/WatchEvent
       (watch [_ _ stream]
-        (if-let [revn @needed]
-          (let [file-id   (:file-id commit)
+        (cond
+          @reload?
+          (rx/of (commit-persisted commit) (ptk/event ::dw/reload-current-file))
+
+          (some? @needed)
+          (let [revn      @needed
+                file-id   (:file-id commit)
                 arrived-s (->> stream
                                (rx/filter (ptk/type? ::record-remote-changes))
                                (rx/map deref)
@@ -402,6 +422,7 @@
                                (if (= ::timeout outcome)
                                  (rx/of (ptk/event ::dw/reload-current-file))
                                  (rx/empty)))))))
+          :else
           (rx/of (commit-persisted commit)))))))
 
 (defn- discard-commit

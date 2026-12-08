@@ -346,11 +346,12 @@
 
 (defn del-page
   [changes page]
-  (let [page-id (:id page)]
+  (let [page-id (:id page)
+        pair    {::page-delete-id (uuid/next)}]
     (assert (some? page-id) "page must have a valid :id")
     (-> changes
-        (update :redo-changes conj {:type :del-page :id page-id})
-        (update :undo-changes conj {:type :add-page :id page-id :page page})
+        (update :redo-changes conj (with-meta {:type :del-page :id page-id} pair))
+        (update :undo-changes conj (with-meta {:type :add-page :id page-id :page page :if-absent true} pair))
         (apply-changes-local))))
 
 (defn move-page

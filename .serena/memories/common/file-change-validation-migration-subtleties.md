@@ -3,6 +3,7 @@
 ## Change application
 
 - `process-changes` validates the whole change vector once by default, reduces changes, then performs a second pass for collected touched changes. Callers that already validated can pass `verify? false`.
+- `:add-page` checks the resolved page's UUID while applying the change, independently of `:file-schema-validation`, so a grouped `update-file` can still save the valid prefix. `:mov-page` can't reintroduce a deleted/unindexed page, and `:del-page` leaves the last valid page in place, including when `verify?` is false. The no-op is per change, not per gesture or commit: a separate `:del-component` is not rolled back.
 - `process-operation :set` delegates to `ctn/set-shape-attr`; `:assign` first decodes attrs with the shape-attrs JSON transformer and then emits per-attr set operations.
 - `set-shape-attr` treats `:position-data` as derived and never touched. Geometry/content-path changes use approximate equality; geometry differences under about 1px can be ignored for touched purposes.
 - Width/height are excluded from the `is-geometry?` branch in `set-shape-attr`; do not assume all geometry-group attrs follow identical ignore-geometry behavior.

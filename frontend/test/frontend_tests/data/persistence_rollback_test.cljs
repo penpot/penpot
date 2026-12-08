@@ -10,6 +10,7 @@
   changes survive, and how the UI state follows. The pure plan behind it
   is tested in `frontend-tests.data.persistence-commits-test`."
   (:require
+   [app.common.files.changes-builder :as pcb]
    [app.common.geom.point :as gpt]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -21,7 +22,10 @@
    [app.main.data.workspace.comments :as dwcm]
    [app.main.data.workspace.undo :as dwu]
    [app.main.errors :as errors]
+   [app.main.worker :as mw]
    [app.util.i18n :as i18n]
+   [app.worker.impl :as wi]
+   [app.worker.index :as idx]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -54,6 +58,203 @@
   "The changes of each group of the `n`th save request."
   [requests n]
   (mapv :changes (get-in (nth @requests n) [1 :changes-with-metadata])))
+
+(t/deftest ^:async a-last-page-delete-noop-keeps-worker-indexes-during-replay
+  (await
+   (thp/with-persistence
+     (^:async fn [{:keys [file-id requests store]}]
+       (let [id   (uuid/next)
+             data (thp/file-data id (uuid/next) "Rectangle")
+             page (get-in data [:pages-index id])
+             prev @idx/state]
+         (try
+           (reset! idx/state {:pages-index {}})
+           (wi/handler {:cmd :index/initialize :page page})
+           (await
+            (mock/with-mocks*
+              {mw/ask! (mock/stub (fn [message]
+                                    (wi/handler message)
+                                    (rx/empty)))}
+              (ptk/emit! store
+                         (thp/open-file file-id id data)
+                         (dch/commit {:file-id file-id
+                                      :file-revn 0
+                                      :file-vern 0
+                                      :source :local
+                                      :redo-changes [{:type :del-page :id id}]
+                                      :undo-changes [{:type :add-page :page page :if-absent true}]}))
+              (await (async/wait-for #(seq (get-in @store [:persistence :buffer]))
+                                     "the ineffective delete is pending"))
+              (ptk/emit! store (thp/remote-commit file-id 1 [{:type :mod-page :id id :name "Edited"}]))
+              (await (async/wait-for #(= "Edited" (get-in @store [:files file-id :data :pages-index id :name]))
+                                     "the remote edit is applied and the delete is replayed"))
+              (ptk/emit! store ::dps/force-persist)
+              (await (async/wait-for #(= 1 (count @requests)) "the ineffective delete enters the queue"))
+              (ptk/emit! store (thp/remote-commit file-id 2 [{:type :mod-page :id id :name "Edited again"}]))
+              (await (async/wait-for #(= "Edited again" (get-in @store [:files file-id :data :pages-index id :name]))
+                                     "the queued delete is replayed"))
+              (await (async/settle))
+              (t/is (contains? (:pages-index @idx/state) id))
+              (t/is (contains? (::idx/selection @idx/state) id))
+              (t/is (contains? (::idx/snap @idx/state) id))))
+           (finally
+             (reset! idx/state prev))))))))
+
+(t/deftest ^:async undo-of-a-page-delete-noop-preserves-a-remote-edit-across-replays
+  (await
+   (thp/with-persistence
+     (^:async fn [{:keys [file-id requests response store]}]
+       (let [a      (uuid/next)
+             b      (uuid/next)
+             c      (uuid/next)
+             base   (thp/file-data a (uuid/next) "Rectangle")
+             page-b (get-in (thp/file-data b (uuid/next) "Rectangle B") [:pages-index b])
+             data   (-> base (update :pages conj b) (assoc-in [:pages-index b] page-b))
+             page-a (get-in data [:pages-index a])
+             delete (pcb/del-page (pcb/empty-changes nil) (assoc page-a :index 0))
+             commit (dch/commit {:file-id file-id
+                                 :file-revn 0
+                                 :file-vern 0
+                                 :undo-group (uuid/next)
+                                 :redo-changes (:redo-changes delete)
+                                 :undo-changes (vec (:undo-changes delete))})
+             page-name #(get-in @store [:files file-id :data :pages-index a :name])
+             pages     #(get-in @store [:files file-id :data :pages])]
+         (ptk/emit! store
+                    (thp/open-file file-id a data)
+                    #(assoc % :workspace-undo {:items [(thp/undo-entry commit)] :index 0})
+                    commit ::dps/force-persist)
+         (await (async/wait-for #(= 1 (count @requests)) "the local delete is sent"))
+         (t/is (= [b] (pages)))
+
+         (ptk/emit! store (thp/remote-commit file-id 1 [{:type :del-page :id b}
+                                                        {:type :mod-page :id a :name "Remote edit"}]))
+         (await (async/wait-for #(= "Remote edit" (page-name)) "the local delete replays as a no-op"))
+         (t/is (= [a] (pages)))
+         (ptk/emit! store (thp/remote-commit file-id 2 [{:type :mod-page :id a :name "New remote edit"}]))
+         (await (async/wait-for #(= "New remote edit" (page-name)) "the next replay preserves the edit"))
+         (rx/push! response {:revn 2})
+         (await (async/wait-for #(= :saved (get-in @store [:persistence :status]))
+                                "the ineffective delete is acknowledged"))
+
+         (ptk/emit! store dwu/undo)
+         (await (async/wait-for #(= -1 (get-in @store [:workspace-undo :index]))
+                                "Ctrl+Z moves undo history"))
+         (ptk/emit! store (thp/remote-commit file-id 4 [{:type :add-page :id c :name "Third"}]))
+         (await (async/wait-for #(= [a c] (pages)) "the first peer commit after undo adds another page"))
+         (ptk/emit! store (thp/remote-commit file-id 5 [{:type :mod-page :id c :name "Edited third"}]))
+         (await (async/wait-for #(= "Edited third" (get-in @store [:files file-id :data :pages-index c :name]))
+                                "the second peer commit after undo is applied"))
+         (t/is (= [a c] (pages)))
+         (t/is (= "New remote edit" (page-name)))
+         (t/is (empty? (get-in @store [:persistence :buffer])))
+         (t/is (= 1 (count @requests)) "Ctrl+Z did not queue an ineffective page restoration"))))))
+
+(t/deftest ^:async acknowledging-a-skipped-delete-restores-the-authoritative-order
+  (let [original (get-method ptk/resolve ::dw/reload-current-file)
+        reloads  (atom 0)]
+    (try
+      (await
+       (thp/with-persistence
+         (^:async fn [{:keys [file-id requests response store]}]
+           (let [a       (uuid/next)
+                 b       (uuid/next)
+                 c       (uuid/next)
+                 session (uuid/next)
+                 first   (thp/file-data a (uuid/next) "Rectangle")
+                 page-b  (get-in (thp/file-data b (uuid/next) "Rectangle B") [:pages-index b])
+                 page-c  (get-in (thp/file-data c (uuid/next) "Rectangle C") [:pages-index c])
+                 page-a  (get-in first [:pages-index a])
+                 data    (-> first (update :pages conj b) (assoc-in [:pages-index b] page-b))
+                 server  (-> first
+                             (update :pages conj c)
+                             (assoc-in [:pages-index c] page-c)
+                             (assoc-in [:pages-index a :name] "Remote edit"))
+                 delete  (pcb/del-page (pcb/empty-changes nil) (assoc page-a :index 0))
+                 commit  (dch/commit {:file-id file-id
+                                      :file-revn 0
+                                      :file-vern 0
+                                      :undo-group (uuid/next)
+                                      :redo-changes (:redo-changes delete)
+                                      :undo-changes (vec (:undo-changes delete))})
+                 pages   #(get-in @store [:files file-id :data :pages])]
+             (-add-method ptk/resolve ::dw/reload-current-file
+                          (fn [_ _]
+                            (swap! reloads inc)
+                            (thp/open-file file-id a server)))
+             (ptk/emit! store
+                        (thp/open-file file-id a data)
+                        #(assoc % :session-id session
+                                :workspace-undo {:items [(thp/undo-entry commit)] :index 0})
+                        commit ::dps/force-persist)
+             (await (async/wait-for #(= 1 (count @requests)) "the local deletion is in flight"))
+             (ptk/emit! store (thp/remote-commit file-id 1 [{:type :del-page :id b}
+                                                            {:type :mod-page :id a :name "Remote edit"}]))
+             (await (async/wait-for #(= [a] (pages)) "the pending deletion is a no-op"))
+             (ptk/emit! store dwu/undo)
+             (await (async/wait-for #(= -1 (get-in @store [:workspace-undo :index]))
+                                    "Ctrl+Z is used before the save answer"))
+             (ptk/emit! store (thp/remote-commit file-id 3 [{:type :add-page :page page-c}]))
+             (await (async/wait-for #(some #{c} (pages)) "another page arrives before the save answer"))
+             ;; The server made the local delete a no-op at revision 2,
+             ;; before C was added at revision 3.
+             (rx/push! response {:revn 1 :lagged [{:session-id session :revn 2 :changes []}]})
+             (await (async/wait-for #(= :saved (get-in @store [:persistence :status]))
+                                    "the skipped deletion is acknowledged"))
+             (await (async/wait-for #(= 1 @reloads) "the server's effective page order is reloaded"))
+             (t/is (= [a c] (pages)))
+             (t/is (= "Remote edit" (get-in @store [:files file-id :data :pages-index a :name])))
+             (t/is (empty? (get-in @store [:persistence :queue])))))))
+      (finally
+        (-add-method ptk/resolve ::dw/reload-current-file original)))))
+
+(t/deftest ^:async compensating-a-page-delete-noop-does-not-queue-its-inverse
+  (await
+   (thp/with-persistence
+     (^:async fn [{:keys [file-id store]}]
+       (let [a      (uuid/next)
+             data   (thp/file-data a (uuid/next) "Rectangle")
+             page   (get-in data [:pages-index a])
+             delete (pcb/del-page (pcb/empty-changes nil) (assoc page :index 0))]
+         (ptk/emit! store
+                    (thp/open-file file-id a data)
+                    (dch/commit-changes {:file-id file-id
+                                         :redo-changes (:undo-changes delete)
+                                         :undo-changes (:redo-changes delete)
+                                         :save-undo? false
+                                         :ignore-save-lock true}))
+         (await (async/settle))
+         (t/is (empty? (get-in @store [:persistence :buffer])))
+         (t/is (= [a] (get-in @store [:files file-id :data :pages]))))))))
+
+(t/deftest ^:async reloading-a-page-restores-its-worker-indexes-without-navigation
+  (let [file-id (uuid/next)
+        page-id (uuid/next)
+        data    (thp/file-data page-id (uuid/next) "Rectangle")
+        event   (#'dw/bundle-fetched {:file-id file-id
+                                      :file {:id file-id :data data :vern 0}
+                                      :thumbnails {}})
+        before  {:current-file-id file-id
+                 :current-page-id page-id
+                 :files {file-id {:id file-id :data {:pages [] :pages-index {}}}}}
+        store   (ptk/store {:state before :on-error #(t/is false (str %))})
+        old     @idx/state]
+    (try
+      (reset! idx/state {:pages-index {}})
+      (await
+       (mock/with-mocks*
+         {mw/ask! (mock/stub (fn [message]
+                               (wi/handler message)
+                               (rx/empty)))}
+         (ptk/emit! store event)
+         (await (async/settle))
+         (t/is (= page-id (:current-page-id @store)))
+         (t/is (contains? (:pages-index @idx/state) page-id))
+         (t/is (contains? (::idx/selection @idx/state) page-id))
+         (t/is (contains? (::idx/snap @idx/state) page-id))))
+      (finally
+        (rx/dispose! store)
+        (reset! idx/state old)))))
 
 ;; Scenario: the first save carries two commits; while it is in flight a
 ;; third one is queued, an edit of another file is queued too, and a fourth

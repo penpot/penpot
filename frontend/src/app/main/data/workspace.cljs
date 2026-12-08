@@ -24,6 +24,7 @@
    [app.common.transit :as t]
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
+   [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.variant :as ctv]
@@ -77,6 +78,7 @@
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
+   [app.main.worker :as mw]
    [app.render-wasm :as wasm]
    [app.render-wasm.api :as wasm.api]
    [app.util.dom :as dom]
@@ -340,18 +342,28 @@
 
 (defn- bundle-fetched
   [{:keys [file file-id thumbnails] :as bundle}]
-  (ptk/reify ::bundle-fetched
-    IDeref
-    (-deref [_] bundle)
+  (let [reload? (volatile! false)]
+    (ptk/reify ::bundle-fetched
+      IDeref
+      (-deref [_] bundle)
 
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [file (restore-pending-changes state file)]
+          (vreset! reload? (some? (dsh/lookup-file-data state file-id)))
+          (-> state
+              (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
+              (update :files assoc file-id file)
+              (dps/forget-other-versions file))))
 
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [file (restore-pending-changes state file)]
-        (-> state
-            (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-            (update :files assoc file-id file)
-            (dps/forget-other-versions file))))))
+      ptk/WatchEvent
+      (watch [_ state _]
+        (let [page-id (:current-page-id state)
+              page    (when (and @reload? (= file-id (:current-file-id state)) (uuid? page-id))
+                        (dsh/lookup-page state file-id page-id))]
+          (if (and page (= page-id (:id page)))
+            (->> (mw/ask! {:cmd :index/initialize :page page}) (rx/ignore))
+            (rx/empty)))))))
 
 (defn zoom-to-frame
   []
@@ -1057,16 +1069,25 @@
 ;; --- Change Page Order (D&D Ordering)
 
 (defn relocate-page
-  [id index]
+  [source-id target-id target-index insert-index]
   (ptk/reify ::relocate-page
     ptk/WatchEvent
     (watch [it state _]
-      (let [prev-index (-> (dsh/lookup-file-data state)
-                           (get :pages)
-                           (d/index-of id))
-            changes    (-> (pcb/empty-changes it)
-                           (pcb/move-page id index prev-index))]
-        (rx/of (dch/commit-changes changes))))))
+      (let [{:keys [pages pages-index]} (dsh/lookup-file-data state)
+            prev-index (d/index-of pages source-id)
+            page-count (count pages)]
+        (if (and (some? prev-index)
+                 (integer? target-index)
+                 (<= 0 target-index (dec page-count))
+                 (= target-id (nth pages target-index))
+                 (integer? insert-index)
+                 (<= 0 insert-index page-count)
+                 (every? #(ctpl/page-id-matches? pages-index %) pages)
+                 (= page-count (count (set pages))))
+          (let [changes (-> (pcb/empty-changes it)
+                            (pcb/move-page source-id insert-index prev-index))]
+            (rx/of (dch/commit-changes changes)))
+          (rx/empty))))))
 
 ;; --- Shape / Selection Alignment and Distribution
 

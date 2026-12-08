@@ -15,6 +15,7 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.page :as ctp]
+   [app.common.types.pages-list :as ctpl]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -376,32 +377,34 @@
                         components-to-delete)]
     changes))
 
+(defn get-page-rows
+  "Return the valid [index page-id] rows without compacting the page order."
+  [{:keys [pages pages-index]}]
+  (into []
+        (comp (keep-indexed (fn [index id]
+                              (when (ctpl/page-id-matches? pages-index id)
+                                [index id])))
+              (d/distinct-xf second))
+        pages))
+
 (defn delete-page
   [id]
   (ptk/reify ::delete-page
     ptk/WatchEvent
     (watch [it state _]
-      (let [file-id (:current-file-id state)
-            fdata   (dsh/lookup-file-data state file-id)
-            pindex  (:pages-index fdata)
-            pages   (:pages fdata)
-
+      (let [{:keys [pages pages-index] :as fdata} (dsh/lookup-file-data state)
             index   (d/index-of pages id)
-            page    (get pindex id)]
-
-        (if (nil? page)
-          (rx/empty)
-          (let [page    (assoc page :index index)
-                pages   (filter #(not= % id) pages)
-
+            next-id (d/seek #(and (not= id %) (ctpl/page-id-matches? pages-index %)) pages)]
+        (if (and (some? index) (ctpl/page-id-matches? pages-index id) (some? next-id))
+          (let [page    (assoc (get pages-index id) :index index)
                 changes (-> (pcb/empty-changes it)
                             (pcb/with-library-data fdata)
                             (delete-page-components page)
                             (pcb/del-page page))]
-
             (rx/of (dch/commit-changes changes)
                    (when (= id (:current-page-id state))
-                     (dcm/go-to-workspace {:page-id (first pages)})))))))))
+                     (dcm/go-to-workspace :page-id next-id))))
+          (rx/empty))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Page selection (sitemap multi-selection)
@@ -470,36 +473,25 @@
   (ptk/reify ::delete-pages
     ptk/WatchEvent
     (watch [it state _]
-      (let [file-id (:current-file-id state)
-            fdata   (dsh/lookup-file-data state file-id)
-            pindex  (:pages-index fdata)
-            pages   (:pages fdata)
-
-            ids     (set ids)
-            ;; A file must keep at least one page: if every page is
-            ;; selected, keep the first one in page order.
-            ids     (if (>= (count ids) (count pages))
-                      (set (rest (filter ids pages)))
-                      ids)
-
-            ;; Pages to delete, in page order.
-            del-ids   (filter ids pages)
-            remaining (remove ids pages)
-
-            changes (reduce
-                     (fn [changes id]
-                       (let [page (-> (get pindex id)
-                                      (assoc :index (d/index-of pages id)))]
-                         (-> changes
-                             (delete-page-components page)
-                             (pcb/del-page page))))
-                     (-> (pcb/empty-changes it)
-                         (pcb/with-library-data fdata))
-                     (reverse del-ids))]
-
-        (if (empty? del-ids)
-          (rx/empty)
-          (rx/of (dch/commit-changes changes)
-                 (clear-page-selection)
-                 (when (contains? ids (:current-page-id state))
-                   (dcm/go-to-workspace {:page-id (first remaining)}))))))))
+      (let [{:keys [pages-index] :as fdata} (dsh/lookup-file-data state)
+            rows      (get-page-rows fdata)
+            ids       (set ids)
+            remaining (d/seek #(not (contains? ids (second %))) rows)
+            ;; If every valid page is selected, keep the first one.
+            keep-id   (second (or remaining (first rows)))
+            del-rows  (filter (comp (disj ids keep-id) second) rows)]
+        (if (seq del-rows)
+          (let [changes (reduce
+                         (fn [changes [index id]]
+                           (let [page (assoc (get pages-index id) :index index)]
+                             (-> changes
+                                 (delete-page-components page)
+                                 (pcb/del-page page))))
+                         (-> (pcb/empty-changes it)
+                             (pcb/with-library-data fdata))
+                         (reverse del-rows))]
+            (rx/of (dch/commit-changes changes)
+                   (clear-page-selection)
+                   (when (some #(= (:current-page-id state) (second %)) del-rows)
+                     (dcm/go-to-workspace :page-id keep-id))))
+          (rx/empty))))))

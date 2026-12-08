@@ -13,6 +13,8 @@ Each change is a map such as `{:type ... :id ... :page-id ...}`. Common families
 
 Each transaction carries `:redo-changes` and inverse `:undo-changes`. The undo stack stores transactions and can move its index backward/forward.
 
+- `pcb/del-page` saves the original order index on the inverse `:add-page`, which carries `:if-absent true` so undo and replay cannot replace a surviving page with a stale copy. Ordinary `:add-page` still allows replacing the page under an existing UUID. The builder pairs the two changes with local metadata; the workspace uses that pair to avoid queueing the inverse of a restore it skipped.
+
 ## changes-builder API
 
 `common/src/app/common/files/changes_builder.cljc` (usually alias `pcb`) is the fluent builder. Start from `(pcb/empty-changes <it> <page-id>)` or `(pcb/empty-changes nil <page-id>)` for tests.
