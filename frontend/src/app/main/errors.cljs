@@ -929,12 +929,14 @@
     (renew-organization-sso error)
     (show-authentication-error error)))
 
-;; A backend permission error is not an application defect: show the
-;; reason it sent and report it as handled. A challenge keeps the
+;; A user permission error is not an application defect: show the
+;; reason it sent and report it as handled. A challenge or a service-auth
+;; failure (:forbidden, e.g. media-processor's shared key) keeps the
 ;; generic handling, including the unhandled report name.
 (defmethod ptk/handle-error :authorization
   [{:keys [code hint] :as error}]
-  (if (= :challenge-required code)
+  (if (or (= :challenge-required code)
+          (= :forbidden code))
     (ptk/handle-error (assoc error :type :default))
     (do
       (when-let [cause (::instance error)]
