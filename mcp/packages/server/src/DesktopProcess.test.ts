@@ -8,9 +8,19 @@ import { join } from "node:path";
 import { DesktopProcess, getElectronExecutable } from "./DesktopProcess";
 
 test(
-    "detached process inherits console output and reports abnormal exit after spawn",
+    "desktop launch separates app URLs from Electron switches and reports abnormal exits",
     { timeout: 10000 },
     async (t) => {
+        const directory = mkdtempSync(join(tmpdir(), "penpot-desktop-launch-"));
+        const entry = join(directory, "main.cjs");
+        // A real child verifies launch/exit handling without requiring a graphical display.
+        writeFileSync(entry, "process.exit(7);");
+        const appArgs = [
+            "--penpot-url",
+            "https://localhost:3449",
+            "--status-url",
+            "http://localhost:4411/desktop/status",
+        ];
         const launcher = new DesktopProcess();
         const spawn = childProcess.spawn;
         t.mock.method(childProcess, "spawn", ((
@@ -18,6 +28,9 @@ test(
             args: string[],
             options: import("node:child_process").SpawnOptions
         ) => {
+            // Electron's Windows URL guard exits before JS starts if a URL is followed
+            // by another argument without this delimiter (exit -1 / 4294967295).
+            assert.deepEqual(args, [entry, "--", ...appArgs]);
             assert.deepEqual(options.stdio, ["ignore", "inherit", "inherit"]);
             assert.equal(options.detached, true);
             return spawn(command, args, options);
@@ -28,11 +41,12 @@ test(
             const failure = new Promise<Error>((resolve) => {
                 failed = resolve;
             });
-            await launcher.launch(process.execPath, ["-e", "process.exit(7);"], process.env, failed);
+            await launcher.launch(process.execPath, entry, appArgs, process.env, failed);
             assert.match((await failure).message, /code 7.*console/);
         } finally {
             t.mock.restoreAll();
             syncBuiltinESMExports();
+            rmSync(directory, { recursive: true, force: true });
         }
     }
 );

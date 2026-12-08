@@ -192,8 +192,8 @@ export class DesktopApp {
         delete env.ELECTRON_RUN_AS_NODE;
         await this.process.launch(
             executable,
+            entry,
             [
-                entry,
                 "--penpot-url",
                 url.href,
                 "--mcp-websocket-url",

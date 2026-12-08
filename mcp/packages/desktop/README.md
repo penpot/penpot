@@ -75,6 +75,9 @@ pnpm run bootstrap --desktop
   - Includes process startup, instance handoff, window visibility, tab navigation, host API readiness, authentication/connection transitions, renderer/preload failures and status callback failures.
   - Credentials, URL parameters, page payloads and executed code are excluded.
   - Automatic launches forward stdout/stderr to the MCP server console; `pnpm run desktop:open` prints directly to its terminal.
+- Native launch arguments use `electron <entry> -- <app arguments>`.
+  - The separator is required: Electron's Windows URL guard rejects arguments following a URL without it, exiting before app code runs with `-1` (`4294967295`).
+  - Keep Electron switches such as `--user-data-dir` before the separator; Penpot URLs and callback options go after it.
 - Abnormal process exits fail the pending `open_tab` request immediately and direct the agent to the server console.
   - A missing Electron runtime fails with a bootstrap instruction; tool calls never download the runtime.
   - A manual launch does not update a server's status unless that app already has the server callback.

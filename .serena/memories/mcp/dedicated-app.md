@@ -287,6 +287,10 @@
 
 ### Startup diagnostics
 
+- Separate native switches from app arguments: `electron <entry> -- <app arguments>`.
+  - Electron's Windows URL guard rejects subsequent arguments after a URL without this separator, returning `-1` (`4294967295`) before app JavaScript or logging starts.
+  - This explains why a manual `electron .` launch can succeed while automatic `open_tab` fails.
+  - Place native switches such as `--user-data-dir` before `--`; put Penpot URLs and callback options after it.
 - Prepare the Electron runtime during desktop build/bootstrap, before the MCP server starts.
   - The installed Electron package can download synchronously when imported; never trigger that downloader inside an `open_tab` readiness timeout.
   - Server launches resolve an already prepared executable; missing runtime returns a bootstrap instruction.

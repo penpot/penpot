@@ -26,12 +26,15 @@ export function getElectronExecutable(desktopRoot: string): string {
 export class DesktopProcess {
     async launch(
         executable: string,
+        entry: string,
         args: string[],
         env: NodeJS.ProcessEnv,
         failed: (error: Error) => void
     ): Promise<void> {
         await new Promise<void>((resolve, reject) => {
-            const child = spawn(executable, args, {
+            // End Electron switch parsing before app URLs. On Windows, its URL guard
+            // otherwise rejects subsequent arguments with exit -1 before app JS runs.
+            const child = spawn(executable, [entry, "--", ...args], {
                 detached: true,
                 // Preserve app diagnostics in the server console; never log the secret launch arguments.
                 stdio: ["ignore", "inherit", "inherit"],

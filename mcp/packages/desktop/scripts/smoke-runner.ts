@@ -94,6 +94,7 @@ async function run() {
     const statusUrl = `http://localhost:${port}/desktop/status`;
     const entry = join(__dirname, "main.cjs");
     process.argv.push(
+        "--",
         "--penpot-url",
         penpotUrl,
         "--mcp-websocket-url",
@@ -148,9 +149,15 @@ async function run() {
     const ticks = await page("ticks");
     await new Promise((resolve) => setTimeout(resolve, 600));
     assert.ok((await page("ticks")) > ticks);
-    const args = [
+    // Native switches must precede the app-argument delimiter, including on Windows.
+    const nativeArgs = [
         entry,
         "--user-data-dir=" + app.getPath("userData"),
+        ...(app.commandLine.hasSwitch("no-sandbox") ? ["--no-sandbox"] : []),
+        "--",
+    ];
+    const args = [
+        ...nativeArgs,
         "--penpot-url",
         penpotUrl,
         "--mcp-websocket-url",
@@ -160,18 +167,9 @@ async function run() {
         "--status-token",
         "second",
     ];
-    if (app.commandLine.hasSwitch("no-sandbox")) {
-        args.push("--no-sandbox");
-    }
     const invoke = async (id?: string, manual = false) => {
         const command = manual
-            ? [
-                  entry,
-                  "--user-data-dir=" + app.getPath("userData"),
-                  "--mcp-websocket-url",
-                  webSocketUrl,
-                  ...(app.commandLine.hasSwitch("no-sandbox") ? ["--no-sandbox"] : []),
-              ]
+            ? [...nativeArgs, "--mcp-websocket-url", webSocketUrl]
             : [...args, ...(id ? ["--open-request-id", id] : [])];
         const child = spawn(process.execPath, command, {
             stdio: "inherit",
