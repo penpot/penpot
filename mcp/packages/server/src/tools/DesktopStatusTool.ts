@@ -14,7 +14,7 @@ export class DesktopStatusTool extends Tool<EmptyToolArgs> {
 
     getToolDescription(): string {
         return (
-            "Read the dedicated app's tab, login, MCP connection and workspace status. " +
+            "Read the status of the user's Penpot Desktop app (tabs, login status, MCP connection and workspace status). " +
             "Use while waiting for login or diagnosing a missing Penpot connection."
         );
     }

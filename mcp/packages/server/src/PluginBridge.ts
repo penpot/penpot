@@ -113,8 +113,8 @@ export class PluginBridge implements TaskDispatchHost {
         private readonly redisBridge?: RedisBridge
     ) {
         this.dispatcher = redisBridge
-            ? new MultiInstanceTaskDispatcher(this, redisBridge)
-            : new SingleInstanceTaskDispatcher(this);
+            ? new MultiInstanceTaskDispatcher(this, mcpServer, redisBridge)
+            : new SingleInstanceTaskDispatcher(this, mcpServer);
         this.wsServer = new WebSocketServer({ port: port, host: mcpServer.host });
         this.setupWebSocketHandlers();
     }

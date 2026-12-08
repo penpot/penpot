@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PenpotSession, PluginTaskRequest, PluginTaskResponse } from "@penpot/mcp-common";
+import type { PenpotMcpServer } from "../PenpotMcpServer";
 import type { PenpotConnection } from "../PenpotConnection";
 import { PluginTask, type AbstractPluginTask } from "../PluginTask";
 import type { RedisBridge, SessionClaim, SessionDiscoveryRequest, SessionDiscoveryResponse } from "../RedisBridge";
@@ -145,7 +146,8 @@ class Instance implements TaskDispatchHost {
 
     constructor(network: RedisNetwork) {
         this.redis = new RedisPeer(network);
-        this.dispatcher = new MultiInstanceTaskDispatcher(this, this.redis.asBridge(), 20);
+        const server = { isDesktopMode: () => false } as PenpotMcpServer;
+        this.dispatcher = new MultiInstanceTaskDispatcher(this, server, this.redis.asBridge(), 20);
     }
 
     async connect(token: string, sessionId: string, fileName = "Design") {

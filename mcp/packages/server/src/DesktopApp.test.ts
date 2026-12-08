@@ -11,7 +11,7 @@ class DesktopHarness extends DesktopApp {
     }
 }
 
-test("open_tab correlates concurrent reports and confirms the live plugin connection", async (t) => {
+test("desktop_open_tab correlates concurrent reports and confirms the live plugin connection", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     const desktop = new DesktopHarness({}, false);
     const connected = new Set<string>();

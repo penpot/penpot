@@ -30,7 +30,7 @@ import { McpAuthentication } from "./McpAuthentication";
 import { RequestGuard } from "./RequestGuard";
 import { DesktopApp } from "./DesktopApp";
 import { DesktopStatusTool } from "./tools/DesktopStatusTool";
-import { OpenTabTool } from "./tools/OpenTabTool";
+import { DesktopOpenTabTool } from "./tools/DesktopOpenTabTool";
 
 /**
  * Time that in-flight requests get to deliver their replies during shutdown.
@@ -214,6 +214,8 @@ export class PenpotMcpServer {
         // prepare instructions
         let instructions = this.configLoader.getInitialInstructions();
         instructions = instructions.replace("$api_types", this.apiDocs.getTypeNames().join(", "));
+        const dynamicInstructions = this.isDesktopMode() ? this.configLoader.getDesktopAppInstructions() : "";
+        instructions = instructions.replace("$dynamic_instructions", dynamicInstructions);
         this.penpotHighLevelOverview = instructions;
         this.connectionInstructions = this.configLoader.getBaseInstructions();
 
@@ -245,6 +247,14 @@ export class PenpotMcpServer {
      */
     public isMultiUserMode(): boolean {
         return this.isMultiUser;
+    }
+
+    /**
+     * Indicates whether the server is running in desktop mode, where the server can interact with
+     * the local Penpot desktop app running on the user's machine.
+     */
+    public isDesktopMode(): boolean {
+        return this.desktopApp !== undefined;
     }
 
     /**
@@ -316,7 +326,7 @@ export class PenpotMcpServer {
             new ExportShapeTool(this),
         ];
         if (this.desktopApp) {
-            toolInstances.push(new DesktopStatusTool(this), new OpenTabTool(this));
+            toolInstances.push(new DesktopStatusTool(this), new DesktopOpenTabTool(this));
         }
         if (this.isFileSystemAccessEnabled()) {
             toolInstances.push(new ImportImageTool(this));

@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { DesktopProcess, getElectronExecutable } from "./DesktopProcess";
 import { z } from "zod";
 import type { DesktopOpenResult, DesktopStatus } from "@penpot/mcp-common";
+import { DesktopOpenTabTool } from "./tools/DesktopOpenTabTool";
 
 /** Validates the small report sent by the native process; no arbitrary app data is retained. */
 const statusSchema = z.object({
@@ -115,7 +116,7 @@ export class DesktopApp {
             ...this.report,
             guidance: this.launchError
                 ? "Electron failed to start. Inspect the MCP server console for desktop diagnostics; authentication state is not known."
-                : "Login-required: ask the user to log in and confirm when finished, then retry open_tab. A ready app is not necessarily a connected plugin or an open document.",
+                : `Login-required: ask the user to log in and confirm when finished, then retry ${DesktopOpenTabTool.TOOL_NAME}. A ready app is not necessarily a connected plugin or an open document.`,
         };
     }
 
@@ -126,7 +127,7 @@ export class DesktopApp {
         timeoutMs = 30000
     ): Promise<{ sessionId: string }> {
         if (this.pending.size >= 16) {
-            throw new Error("desktop_busy: Too many pending open_tab requests.");
+            throw new Error(`desktop_busy: Too many pending ${DesktopOpenTabTool.TOOL_NAME} requests.`);
         }
         const id = randomUUID();
         return new Promise((resolve, reject) => {

@@ -11,17 +11,20 @@ let bridge: PluginBridge;
 let port = 17_600;
 let userToken: string | undefined;
 let multiUser: boolean;
+let desktop: boolean;
 let sockets: WebSocket[];
 
 beforeEach(() => {
     port++;
     userToken = "alice";
     multiUser = true;
+    desktop = false;
     sockets = [];
     bridge = new PluginBridge(
         {
             host: "127.0.0.1",
             isMultiUserMode: () => multiUser,
+            isDesktopMode: () => desktop,
             getSessionContext: () => ({ userToken }),
             requestGuard: RequestGuard.allowing(["localhost", "127.0.0.1"]),
         } as PenpotMcpServer,
@@ -80,6 +83,8 @@ test("requires user selection when more than one session is connected", async ()
         assert.match(error.message, /Ask the user/);
         assert.match(error.message, /tab-1.*First design/);
         assert.match(error.message, /tab-2.*Second design/);
+        assert.match(error.message, /two agents should never share/);
+        assert.doesNotMatch(error.message, /desktop_open_tab/);
         return true;
     });
 });
@@ -98,7 +103,41 @@ test("does not dispatch to another user's session", async () => {
 });
 
 test("reports no sessions when no plugin has initialized", async () => {
-    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), /No Penpot.*connected/);
+    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
+        assert.match(error.message, /No Penpot.*connected/);
+        assert.match(error.message, /Ask the user to connect/);
+        assert.doesNotMatch(error.message, /desktop_open_tab/);
+        return true;
+    });
+});
+
+test("desktop mode suggests opening a tab when no sessions are connected", async () => {
+    desktop = true;
+    multiUser = false;
+    userToken = undefined;
+    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
+        assert.match(error.message, /No Penpot sessions/);
+        assert.match(error.message, /desktop_open_tab/);
+        return true;
+    });
+});
+
+test("desktop mode offers a new tab or existing session when selection is ambiguous", async () => {
+    desktop = true;
+    multiUser = false;
+    userToken = undefined;
+    await connect("first", "", "First design");
+    await connect("second", "", "Second design");
+    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
+        assert.match(error.message, /Ask the user/);
+        assert.match(error.message, /desktop_open_tab/);
+        assert.match(error.message, /existing sessions/);
+        assert.match(error.message, /first.*First design/);
+        assert.match(error.message, /second.*Second design/);
+        assert.match(error.message, /two agents should never share/);
+        return true;
+    });
+    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "second")).data, "second");
 });
 
 test("regular plugins without user tokens can select among multiple sessions", async () => {

@@ -3,7 +3,7 @@ import type { DesktopOpenResult, DesktopStatus } from "@penpot/mcp-common";
 type TabStatus = DesktopStatus["tabs"][number];
 
 export const LOGIN_REQUIRED =
-    "login_required: Sign in to Penpot in the desktop app. Tell the user to notify you when login is complete, then retry open_tab.";
+    "login_required: The user is required to sign in to Penpot in the desktop app. Tell them to notify you when login is complete, then retry.";
 
 /** Correlates only outstanding creation requests; it does not assign tabs to agents. */
 export class OpenTabRequests {

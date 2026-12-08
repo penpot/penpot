@@ -45,15 +45,19 @@ for (const desktop of [false, true]) {
     test(`HTTP tool discovery gates desktop tools (desktop=${desktop})`, async () => {
         const connected = await connect(desktop);
         const names = (await connected.listTools()).tools.map((tool) => tool.name);
-        assert.equal(names.includes("open_tab"), desktop);
+        assert.equal(names.includes("desktop_open_tab"), desktop);
         assert.equal(names.includes("desktop_status"), desktop);
+        assert.equal(names.includes("open_tab"), false);
+        const overview = await connected.callTool({ name: "high_level_overview", arguments: {} });
+        assert.notEqual(overview.isError, true);
+        assert.equal(JSON.stringify(overview.content).includes("desktop_open_tab"), desktop);
         if (desktop) {
             assert.equal(server!.desktopApp!.getStatus().state, "not-started");
         }
     });
 }
 
-test("open_tab reports a usable connection on configured nondefault ports", async (t) => {
+test("desktop_open_tab reports a usable connection on configured nondefault ports", async (t) => {
     const connected = await connect(true);
     const desktop = server!.desktopApp!;
     t.mock.method(desktop, "launch", async (port: number, id: string) => {
@@ -77,13 +81,13 @@ test("open_tab reports a usable connection on configured nondefault ports", asyn
         );
         await initialized;
     });
-    const result = await connected.callTool({ name: "open_tab", arguments: {} });
+    const result = await connected.callTool({ name: "desktop_open_tab", arguments: {} });
     assert.notEqual(result.isError, true);
     assert.deepEqual(result.content, [{ type: "text", text: '{"sessionId":"new-tab-session"}' }]);
     assert.ok(server!.pluginBridge.getUserConnections(null)?.get("new-tab-session"));
 });
 
-test("open_tab exposes missing login as a tool error without a plugin connection", async (t) => {
+test("desktop_open_tab exposes missing login as a tool error without a plugin connection", async (t) => {
     const connected = await connect(true);
     const desktop = server!.desktopApp!;
     t.mock.method(desktop, "launch", async (_port: number, id: string) => {
@@ -92,7 +96,7 @@ test("open_tab exposes missing login as a tool error without a plugin connection
             requests: [{ id, error: "login_required: Ask the user to log in and confirm when finished." }],
         });
     });
-    const result = await connected.callTool({ name: "open_tab", arguments: {} });
+    const result = await connected.callTool({ name: "desktop_open_tab", arguments: {} });
     assert.equal(result.isError, true);
     assert.match(JSON.stringify(result.content), /login_required/);
 });

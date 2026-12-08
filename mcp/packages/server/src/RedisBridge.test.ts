@@ -163,6 +163,7 @@ function instance(t: TestContext) {
         {
             host: "127.0.0.1",
             isMultiUserMode: () => true,
+            isDesktopMode: () => false,
             getSessionContext: () => ({ userToken: "alice" }),
             requestGuard: RequestGuard.allowingAny(),
         } as PenpotMcpServer,

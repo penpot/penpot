@@ -11,6 +11,7 @@ import {
     TaskDispatcher,
     type TaskDispatchHost,
 } from "./TaskDispatcher";
+import { PenpotMcpServer } from "../PenpotMcpServer";
 
 /** Routes tasks over Redis and discovers live sessions across MCP instances. */
 export class MultiInstanceTaskDispatcher extends TaskDispatcher {
@@ -24,11 +25,12 @@ export class MultiInstanceTaskDispatcher extends TaskDispatcher {
     private readonly confirmedClaims = new WeakSet<PenpotConnection>();
 
     constructor(
-        private readonly host: TaskDispatchHost,
+        host: TaskDispatchHost,
+        mcpServer: PenpotMcpServer,
         private readonly redisBridge: RedisBridge,
         private readonly discoveryTimeoutMs = 5000
     ) {
-        super();
+        super(host, mcpServer);
     }
 
     async dispatch(task: AbstractPluginTask, userToken: string | null, sessionId?: string): Promise<void> {

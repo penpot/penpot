@@ -1,11 +1,12 @@
 import type { PenpotSession } from "@penpot/mcp-common";
 import type { AbstractPluginTask } from "../PluginTask";
 import { TaskDispatcher, type TaskDispatchHost } from "./TaskDispatcher";
+import { PenpotMcpServer } from "../PenpotMcpServer";
 
 /** Routes tasks to connections held by this MCP server instance. */
 export class SingleInstanceTaskDispatcher extends TaskDispatcher {
-    constructor(private readonly host: TaskDispatchHost) {
-        super();
+    constructor(host: TaskDispatchHost, mcpServer: PenpotMcpServer) {
+        super(host, mcpServer);
     }
 
     async discoverSessions(userToken: string | null): Promise<PenpotSession[]> {

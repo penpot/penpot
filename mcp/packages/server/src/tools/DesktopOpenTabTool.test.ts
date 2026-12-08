@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OpenTabTool } from "./OpenTabTool";
+import { DesktopOpenTabTool } from "./DesktopOpenTabTool";
 import { PenpotMcpServer } from "../PenpotMcpServer";
 import { RollbackNotices } from "../RollbackNotices";
 
@@ -20,13 +20,13 @@ for (const desktop of [false, true]) {
             }
         ).initTools;
         const names = register.call(server).map((tool) => tool.name);
-        assert.equal(names.includes("open_tab"), desktop);
+        assert.equal(names.includes("desktop_open_tab"), desktop);
         assert.equal(names.includes("desktop_status"), desktop);
         assert.equal(names.includes("execute_code"), true);
     });
 }
 
-test("open_tab returns the connection ID and propagates login errors through the tool handler", async () => {
+test("desktop_open_tab returns the connection ID and propagates login errors through the tool handler", async () => {
     let loginRequired = false;
     const server = {
         port: 4401,
@@ -49,7 +49,7 @@ test("open_tab returns the connection ID and propagates login errors through the
             },
         },
     } as unknown as PenpotMcpServer;
-    const tool = new OpenTabTool(server);
+    const tool = new DesktopOpenTabTool(server);
     const success = await tool.execute({});
     assert.equal(success.isError, undefined);
     assert.equal(success.content[0].type, "text");

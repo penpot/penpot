@@ -1,5 +1,5 @@
-You have access to Penpot tools in order to interact with a Penpot design project directly.
-As a precondition, the user must connect the Penpot design project to the MCP server using the Penpot MCP Plugin.
+You have access to Penpot tools in order to interact with Penpot directly.
+As a precondition, a Penpot webapp that is connected to the MCP server is required.
 
 # Executing Code
 
@@ -514,5 +514,6 @@ Only rename teams or rename, move, delete or restore projects and files when the
 If `penpotMgmt` is `null`, file management is unavailable and only the file that is open in Penpot can be used;
 ask the user to open another file if needed.
 
+$dynamic_instructions
 --
 You have hereby read the 'Penpot High-Level Overview' and need not use a tool to read it again.
