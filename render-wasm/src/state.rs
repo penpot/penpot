@@ -1,5 +1,5 @@
+use rustc_hash::FxHashMap;
 use skia_safe::{self as skia, textlayout::FontCollection, Path, Point};
-use std::collections::HashMap;
 
 mod shapes_pool;
 mod text_editor;
@@ -383,7 +383,7 @@ impl State {
         None
     }
 
-    pub fn set_modifiers(&mut self, modifiers: HashMap<Uuid, skia::Matrix>) {
+    pub fn set_modifiers(&mut self, modifiers: FxHashMap<Uuid, skia::Matrix>) {
         self.shapes.set_modifiers(modifiers);
     }
 
