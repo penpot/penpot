@@ -8,6 +8,23 @@ import { join } from "node:path";
 // Native smoke test: run the production entry without an inspector, against a
 // fixture implementing only the public host API. No real account is touched.
 const reports: any[] = [];
+const childProcesses = new Set<ReturnType<typeof spawn>>();
+function finish(code: number): void {
+    for (const child of childProcesses) {
+        child.kill();
+    }
+    app.exit(code);
+}
+const appEvents: string[] = [];
+const consoleInfo = console.info;
+console.info = (...values: unknown[]) => {
+    for (const value of values) {
+        if (typeof value === "string" && value.startsWith('{"time":')) {
+            appEvents.push(JSON.parse(value).event);
+        }
+    }
+    consoleInfo(...values);
+};
 // A real socket on a separate ephemeral port exercises the native connection policy.
 const socketServer = createServer();
 socketServer.on("upgrade", (request, socket) => {
@@ -108,7 +125,7 @@ async function run() {
     const contents = (window.contentView.children[0] as any).webContents;
     const page = (code: string) => contents.executeJavaScript(code);
     assert.equal(await page('sessionStorage.getItem("activation")'), "local");
-    assert.equal(window.isVisible(), false);
+    assert.equal(window.isVisible(), true);
     await page('changeStatus("login-required")');
     await waitFor(
         () => reports.some((item) => item.report.tabs[0]?.status?.authentication === "login-required"),
@@ -125,7 +142,9 @@ async function run() {
     await page('changeStatus("authenticated")');
     assert.equal(await page("savedClosure()"), 1);
     window.close();
-    assert.equal(window.isVisible(), false);
+    assert.equal(window.isDestroyed(), false);
+    // Xvfb without a window manager cannot iconify; it must still never hide the window.
+    assert.ok(window.isMinimized() || window.isVisible());
     const ticks = await page("ticks");
     await new Promise((resolve) => setTimeout(resolve, 600));
     assert.ok((await page("ticks")) > ticks);
@@ -144,10 +163,21 @@ async function run() {
     if (app.commandLine.hasSwitch("no-sandbox")) {
         args.push("--no-sandbox");
     }
-    const invoke = async (id?: string) => {
-        const child = spawn(process.execPath, [...args, ...(id ? ["--open-request-id", id] : [])], {
+    const invoke = async (id?: string, manual = false) => {
+        const command = manual
+            ? [
+                  entry,
+                  "--user-data-dir=" + app.getPath("userData"),
+                  "--mcp-websocket-url",
+                  webSocketUrl,
+                  ...(app.commandLine.hasSwitch("no-sandbox") ? ["--no-sandbox"] : []),
+              ]
+            : [...args, ...(id ? ["--open-request-id", id] : [])];
+        const child = spawn(process.execPath, command, {
             stdio: "inherit",
         });
+        childProcesses.add(child);
+        child.once("exit", () => childProcesses.delete(child));
         const exitCode = await new Promise((resolve, reject) => {
             child.once("exit", resolve);
             child.once("error", reject);
@@ -157,7 +187,7 @@ async function run() {
     await invoke();
     await waitFor(() => reports.some((item) => item.token === "Bearer second"), "Server reattachment failed");
     assert.equal(await page("savedClosure()"), 2);
-    assert.equal(window.isVisible(), false);
+    assert.ok(window.isMinimized() || window.isVisible());
     assert.equal(window.contentView.children.length, 1);
     assert.equal(
         reports.some((item) => item.report.requests?.some((r: any) => r.id === "initial" && r.sessionId)),
@@ -172,24 +202,38 @@ async function run() {
     );
     assert.notEqual(result("second-tab").sessionId, result("third-tab").sessionId);
     assert.equal(window.contentView.children.length, 3);
+    await invoke(undefined, true);
+    assert.equal(window.isVisible(), true);
+    await page('changeStatus("checking")');
+    await waitFor(
+        () =>
+            reports.some(
+                (item) => item.token === "Bearer second" && item.report.tabs[0]?.status?.authentication === "checking"
+            ),
+        "Manual reopen replaced the server callback"
+    );
+    assert.ok(appEvents.includes("process-started"));
+    assert.ok(appEvents.includes("authentication-changed"));
+    assert.ok(appEvents.includes("mcp-connection-changed"));
+    assert.ok(appEvents.includes("received-instance-handoff"));
     assert.equal(await page("savedClosure()"), 3);
-    assert.equal(window.isVisible(), false);
+    assert.ok(window.isMinimized() || window.isVisible());
     console.log(
-        "PASS: explicit tab creation, immediate login failure, retry after login, separate sessions, hidden timers, callback reattachment and persistent closures."
+        "PASS: explicit tab creation, immediate login failure, retry after login, separate sessions, discoverable window, background timers, callback reattachment and persistent closures."
     );
 }
 
 setTimeout(() => {
     console.error("Native smoke test timed out");
-    app.exit(1);
+    finish(1);
 }, 40000);
 void run().then(
-    () => app.exit(0),
+    () => finish(0),
     (error) => {
         console.error(error, JSON.stringify(reports));
         console.error(
             BrowserWindow.getAllWindows().map((w) => w.contentView.children.map((v: any) => v.webContents?.getURL()))
         );
-        app.exit(1);
+        finish(1);
     }
 );

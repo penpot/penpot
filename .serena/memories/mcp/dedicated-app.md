@@ -4,7 +4,7 @@
 
 - Reliable agent operation without managing a browser tab
   - Prevent background-tab suspension from interrupting MCP activity.
-  - Keep Penpot available while hidden, with the editor accessible on demand.
+  - Keep Penpot available while minimized, with a persistent taskbar/dock entry so the user can always inspect it.
 - Automatic connection to the local MCP server
   - Launch or reuse the dedicated app when a client explicitly requests a new tab.
   - Eliminate manual plugin connection steps.
@@ -34,7 +34,7 @@
   - Continues to handle agent requests and local filesystem operations.
 - Electron hosts the regular Penpot webapp
   - Owns the browser profile, window, tray and process lifecycle.
-  - Keeps the existing execution environment alive while hidden.
+  - Starts visibly and keeps the existing execution environment alive while minimized.
   - Shows the editor when requested or when interaction is necessary.
 - Webapp and integrated plugin support native-app integration
   - Accept a session-specific MCP target and automatic-connect request.
@@ -48,7 +48,7 @@
 - Prototype status
   - Initial implementation lives in `mcp/packages/desktop`; setup and public contracts are documented in its `README.md`.
   - Frontend and MCP module checks, TypeScript checks and server/plugin builds passed.
-  - A real Electron smoke test with a fixture validates explicit multi-tab creation, login failure and retry, separate session IDs, hidden timers, close-to-tray and callback reattachment with surviving closures.
+  - A real Electron smoke test with a fixture validates explicit multi-tab creation, login failure and retry, separate session IDs, background timers, close-to-minimize and callback reattachment with surviving closures.
   - Real Penpot login/editing/export, hosted HTTPS policies and Windows/macOS behaviour still require end-to-end validation.
 
 ## Intended user experience
@@ -56,7 +56,7 @@
 - Startup with a valid retained login
   - An explicit client request creates a tab in the app; server startup alone does not select or create an agent tab.
   - Plugin connects automatically.
-  - App remains available in the background without connection clicks.
+  - App starts visibly without connection clicks; the user can minimize it without losing access through the taskbar/dock.
 - New-tab request without a valid login
   - App shows the normal Penpot login UI; the request immediately returns a login-required error.
   - The agent asks the user to log in and report when finished.
@@ -65,8 +65,8 @@
   - App requests interaction again.
   - Agent receives an actionable login-required status.
 - Normal operation
-  - User can show or hide the editor at any time.
-  - Closing the window normally hides it to the tray.
+  - User can restore or minimize the editor at any time.
+  - Closing the window minimizes it and preserves its taskbar/dock entry; explicit Quit ends the app.
   - Unrelated Penpot tabs retain their existing connection settings.
 
 ### Desktop session selection
@@ -123,8 +123,8 @@
   - Reuse the current connection-selection mechanism; do not make a single global active tab the routing target for agent requests.
 - Browser lifecycle and visibility
   - Host the existing editor in a controlled browser window.
-  - Configure background operation and retain the window while hidden.
-  - Manage tray, show, hide and explicit quit actions.
+  - Start with a visible window; background operation must retain a discoverable taskbar/dock entry.
+  - Manage tray, restore, minimize and explicit quit actions. A manual launch of an already running app restores its window without replacing the active server callback.
   - Detect page-load failures, unresponsive content and renderer crashes.
 - Persistent browser profile
   - Retain cookies and browser storage across launches.
@@ -278,21 +278,35 @@
   - Login validity remains subject to server policy.
 - Execution persistence
   - Closures and live proxies require their JavaScript environment to remain alive.
-  - Normal hidden/tray operation must retain that environment.
+  - Normal minimized operation must retain that environment.
   - Reload, crash or explicit quit can destroy execution state.
 - Recovery
   - Report lost execution state explicitly.
   - Reconnect after login or transient failures.
   - Do not blindly replay a mutating operation whose outcome is unknown.
 
+### Startup diagnostics
+
+- Prepare the Electron runtime during desktop build/bootstrap, before the MCP server starts.
+  - The installed Electron package can download synchronously when imported; never trigger that downloader inside an `open_tab` readiness timeout.
+  - Server launches resolve an already prepared executable; missing runtime returns a bootstrap instruction.
+- Log native app events to the console only.
+  - Include startup, handoff, window/tab lifecycle, host API readiness, authentication/connection transitions, renderer/preload failures and callback failure/recovery.
+  - Do not log credentials, URL parameters, page payloads or executed code.
+  - Automatic launches inherit server stdout/stderr; direct `desktop:open` prints to its terminal.
+  - Do not add log files or persistent log storage for now.
+- Propagate abnormal Electron exits immediately to pending `open_tab` requests.
+  - `launch-failed` means the process failed; it cannot establish that login is missing.
+  - A fresh manual launch has no status callback, so it cannot update the MCP server's previous failure report. An explicit `open_tab` request supplies the callback.
+
 ### User intervention
 
-- Show the UI only when interaction is required
+- Show the window initially and restore it when interaction is required
   - Initial authentication checks must not cause premature login prompts.
   - Network outages and MCP disconnections must not be classified as login failures.
 - Avoid repeated focus changes
   - Reveal the app once per intervention episode.
-  - The prototype leaves a revealed window visible after login so the user can continue working; hiding remains explicit.
+  - Leave the window visible after login so the user can continue working; minimizing remains explicit.
 
 ## First prototype
 
@@ -316,10 +330,10 @@
   - Connection failures do not generate false login prompts.
 - Hidden operation
   - Repeated JavaScript calls retain closures and proxies.
-  - Shape export works while hidden.
+  - Shape export works while minimized.
   - Background activity remains reliable over a representative idle period.
 - Lifecycle
-  - Show/hide and close-to-tray preserve execution state.
+  - Restore/minimize and close-to-minimize preserve execution state and a discoverable taskbar/dock entry.
   - Stopping the MCP server leaves the app usable and its execution state intact.
   - Reusing an explicitly selected surviving session preserves its tab and execution state; only an explicit new-tab request creates a tab.
   - Navigation/reload retains connection configuration.

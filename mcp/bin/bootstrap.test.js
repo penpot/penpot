@@ -54,6 +54,12 @@ test("a failed build prevents desktop build and server startup", () => {
   assert.deepEqual(result.calls, [["-r", "install"], ["run", "build"]]);
 });
 
+test("failed desktop preparation prevents server startup", () => {
+  const result = bootstrap(["--desktop"], { BOOTSTRAP_TEST_FAIL: "run build:desktop" });
+  assert.equal(result.status, 23);
+  assert.deepEqual(result.calls, [["-r", "install"], ["run", "build"], ["run", "build:desktop"]]);
+});
+
 test("help and invalid options do not install anything", () => {
   const help = bootstrap(["--help"]);
   assert.equal(help.status, 0);

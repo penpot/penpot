@@ -31,7 +31,7 @@ function runBootstrap(args, env = process.env) {
   if (options.help) {
     console.log("Usage: pnpm run bootstrap [--desktop]");
     console.log("Install dependencies, build and start the local MCP server.");
-    console.log("  --desktop  Also build and launch/reuse the dedicated app.");
+    console.log("  --desktop  Prepare the desktop runtime and enable desktop tools.");
     return 0;
   }
   const pnpm = env.npm_execpath || "pnpm";

@@ -2,6 +2,7 @@ import { BrowserWindow, WebContentsView, dialog, type Session, type IpcMainEvent
 import { join } from "node:path";
 import type { DesktopStatus, PenpotHostStatus } from "@penpot/mcp-common";
 import { getHostStatus } from "./policy";
+import { DesktopLogger, getLogUrl } from "./DesktopLogger";
 
 type TabStatus = DesktopStatus["tabs"][number];
 
@@ -21,9 +22,11 @@ export class DesktopTab {
         readonly url: string,
         private readonly changed: () => void,
         readonly id: string,
-        private readonly select: () => void
+        private readonly select: () => void,
+        private readonly logger: DesktopLogger
     ) {
         this.origin = new URL(url).origin;
+        this.logger.info("tab-created", { tabId: id, url: getLogUrl(url) });
         this.view = new WebContentsView({
             webPreferences: {
                 session,
@@ -47,6 +50,7 @@ export class DesktopTab {
         resize();
         contents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
             if (mainFrame && !inPlace) {
+                this.logger.info("page-navigation", { tabId: this.id, url: getLogUrl(_url) });
                 this.health = "loading";
                 this.status = null;
                 this.error = undefined;
@@ -55,23 +59,30 @@ export class DesktopTab {
             }
         });
         contents.on("dom-ready", () => {
+            this.logger.info("page-dom-ready", { tabId: this.id });
             void this.attach();
+        });
+        contents.on("preload-error", (_event, preloadPath, error) => {
+            this.logger.error("preload-failed", error, { tabId: this.id, preloadPath });
         });
         contents.on("did-fail-load", (_event, code, description, _url, mainFrame) => {
             if (mainFrame && code !== -3) {
-                this.fail(description);
+                this.fail(`${description} (${code})`);
             }
         });
         contents.on("unresponsive", () => {
+            this.logger.warn("renderer-unresponsive", { tabId: this.id });
             this.health = "unresponsive";
             this.changed();
             this.show();
         });
         contents.on("responsive", () => {
+            this.logger.info("renderer-responsive", { tabId: this.id });
             this.health = this.status ? "ready" : "loading";
             this.changed();
         });
         contents.on("render-process-gone", (_event, details) => {
+            this.logger.error("renderer-crashed", details.reason, { tabId: this.id, exitCode: details.exitCode });
             this.health = "crashed";
             this.status = null;
             this.error = `Renderer ${details.reason}; execution state was lost. Reload explicitly to recover.`;
@@ -109,6 +120,10 @@ export class DesktopTab {
     /** Reads/subscribes to the public API in the page world, with no store introspection. */
     private async attach(): Promise<void> {
         if (new URL(this.view.webContents.getURL()).origin !== this.origin) {
+            this.logger.info("authentication-navigation", {
+                tabId: this.id,
+                url: getLogUrl(this.view.webContents.getURL()),
+            });
             // An SSO/challenge redirect may need interaction outside the app's API.
             this.error = "Authentication navigation requires user interaction.";
             this.changed();
@@ -150,6 +165,22 @@ export class DesktopTab {
             return;
         }
         clearTimeout(this.hostTimer);
+        if (!this.status) {
+            this.logger.info("host-api-attached", { tabId: this.id });
+        }
+        if (this.status?.authentication !== status.authentication) {
+            this.logger.info("authentication-changed", { tabId: this.id, authentication: status.authentication });
+        }
+        if (this.status?.mcp.status !== status.mcp.status || this.status?.mcp.sessionId !== status.mcp.sessionId) {
+            this.logger.info("mcp-connection-changed", {
+                tabId: this.id,
+                status: status.mcp.status,
+                sessionId: status.mcp.sessionId,
+            });
+        }
+        if (this.status?.application !== status.application && status.application === "error") {
+            this.logger.warn("penpot-application-error", { tabId: this.id });
+        }
         this.status = status;
         this.health = "ready";
         this.error = undefined;
@@ -185,6 +216,7 @@ export class DesktopTab {
     }
 
     private fail(message: string): void {
+        this.logger.error("tab-failed", message, { tabId: this.id });
         this.health = "unavailable";
         this.error = message;
         this.changed();

@@ -65,6 +65,9 @@ test("unconfirmed connections time out and launch failures propagate", async (t)
         desktop.openTab(4401, () => true),
         /Cannot start Electron/
     );
+    assert.equal(desktop.getStatus().state, "launch-failed");
+    assert.match(desktop.getStatus().error!, /Cannot start Electron/);
+    assert.match(desktop.getStatus().guidance, /console.*authentication state is not known/);
 });
 
 test("desktop mode rejects remote/multi-user mode and unsupported endpoints", () => {

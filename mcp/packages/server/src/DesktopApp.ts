@@ -1,9 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { DesktopProcess, getElectronExecutable } from "./DesktopProcess";
 import { z } from "zod";
 import type { DesktopOpenResult, DesktopStatus } from "@penpot/mcp-common";
 
@@ -54,6 +53,7 @@ export class DesktopApp {
     private receivedAt = 0;
     private launched = false;
     private launchError: string | null = null;
+    private readonly process = new DesktopProcess();
     private readonly pending = new Map<string, (result: DesktopOpenResult) => void>();
 
     constructor(env: NodeJS.ProcessEnv, multiUser: boolean) {
@@ -113,8 +113,9 @@ export class DesktopApp {
                     : "running",
             error: this.launchError,
             ...this.report,
-            guidance:
-                "Login-required: complete login in the desktop app. A ready app is not necessarily a connected plugin or an open document.",
+            guidance: this.launchError
+                ? "Electron failed to start. Inspect the MCP server console for desktop diagnostics; authentication state is not known."
+                : "Login-required: ask the user to log in and confirm when finished, then retry open_tab. A ready app is not necessarily a connected plugin or an open document.",
         };
     }
 
@@ -164,20 +165,23 @@ export class DesktopApp {
                 result = value;
                 check();
             });
-            void this.launch(port, id).catch((error: Error) => finish(error));
+            void this.launch(port, id).catch((error: Error) => {
+                this.launchError = error.message;
+                finish(error);
+            });
         });
     }
 
-    /** Launches without a shell or inherited terminal; stopping the server leaves the app alive. */
+    /** Launches detached without a shell, forwarding console output while keeping app lifetime independent. */
     async launch(port: number, openRequestId?: string): Promise<void> {
         this.launched = true;
+        this.launchError = null;
         const desktopRoot = fileURLToPath(new URL("../../desktop/", import.meta.url));
         const entry = resolve(desktopRoot, "dist/main.cjs");
         if (!existsSync(entry)) {
             throw new Error("Build the desktop prototype first: pnpm run build:desktop (from mcp/).");
         }
-        const require = createRequire(resolve(desktopRoot, "package.json"));
-        const executable = require("electron") as string;
+        const executable = getElectronExecutable(desktopRoot);
         const url = new URL(this.penpotUrl);
         url.searchParams.set("mcp", "local");
         const statusUrl = new URL(this.webSocketUrl);
@@ -186,37 +190,27 @@ export class DesktopApp {
         statusUrl.pathname = "/desktop/status";
         const env = { ...process.env };
         delete env.ELECTRON_RUN_AS_NODE;
-        await new Promise<void>((done, reject) => {
-            const child = spawn(
-                executable,
-                [
-                    entry,
-                    "--penpot-url",
-                    url.href,
-                    "--mcp-websocket-url",
-                    this.webSocketUrl,
-                    "--status-url",
-                    statusUrl.href,
-                    "--status-token",
-                    this.token,
-                    ...(openRequestId ? ["--open-request-id", openRequestId] : []),
-                ],
-                { detached: true, stdio: "ignore", windowsHide: true, env }
-            );
-            child.once("error", (error) => {
+        await this.process.launch(
+            executable,
+            [
+                entry,
+                "--penpot-url",
+                url.href,
+                "--mcp-websocket-url",
+                this.webSocketUrl,
+                "--status-url",
+                statusUrl.href,
+                "--status-token",
+                this.token,
+                ...(openRequestId ? ["--open-request-id", openRequestId] : []),
+            ],
+            env,
+            (error) => {
                 this.launchError = error.message;
-                reject(error);
-            });
-            child.once("spawn", () => {
-                child.unref();
-                done();
-            });
-            child.once("exit", (code) => {
-                // A second instance exits successfully after handing its configuration to the first.
-                if (code && this.receivedAt === 0) {
-                    this.launchError = `Desktop process exited with code ${code}. Try desktop:open to inspect startup errors.`;
+                if (openRequestId) {
+                    this.pending.get(openRequestId)?.({ id: openRequestId, error: `launch_failed: ${error.message}` });
                 }
-            });
-        });
+            }
+        );
     }
 }

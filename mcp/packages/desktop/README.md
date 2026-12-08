@@ -3,7 +3,7 @@
 ## Purpose
 
 - Run the existing Penpot webapp in a persistent native browser host.
-  - Keep agent execution available while the window is hidden.
+  - Keep agent execution available while minimized, with a persistent taskbar/dock entry.
   - Retain normal editing, login and rendering.
 - Connect the integrated MCP plugin to the local server automatically.
   - No manual plugin installation or connection selection.
@@ -41,7 +41,8 @@ pnpm run bootstrap --desktop
 
 - One startup command, optional desktop mode.
   - Without the option: existing dependency installation, MCP build and server/plugin startup.
-  - With `--desktop`: also build Electron and start the MCP server with desktop interaction enabled.
+  - With `--desktop`: prepare the platform-specific Electron runtime, build the app and start the MCP server with desktop interaction enabled.
+  - Runtime download happens before server startup, outside the tool connection timeout.
   - `PENPOT_MCP_DESKTOP=true` selects the same mode.
   - The published launcher uses the same bootstrap workflow: `npx @penpot/mcp --desktop`.
   - Build-only commands remain available for development; no separate desktop bootstrap/start command is needed.
@@ -61,11 +62,22 @@ pnpm run bootstrap --desktop
 - Missing login immediately fails `open_tab` with `login_required` and reveals the app.
   - The agent asks the user to log in and notify it when finished, then retries `open_tab`.
   - The failed request never resumes after login; the retry creates a new tab using the shared authenticated profile.
-  - The window stays visible after prompted login; hide it through the app/tray menu when desired.
-  - Window close hides to tray. Explicit Quit ends the app and its execution state.
+  - The app starts visibly, even before login status is known. Minimize it through the window or app/tray menu when desired.
+  - Window close minimizes and keeps the taskbar/dock entry. Explicit Quit ends the app and its execution state.
 - `pnpm run desktop:open` opens the native app directly for diagnosis.
   - It uses `PENPOT_MCP_DESKTOP_URL` and the same persistent profile.
-  - A later `open_tab` request attaches the server status callback and creates its own tab.
+  - If the app is already running, a manual launch restores its existing window and preserves its server callback.
+  - A fresh manual launch has no status callback; a later `open_tab` request supplies it and creates its own tab.
+
+## Diagnostics
+
+- The Electron app logs to the console only.
+  - Includes process startup, instance handoff, window visibility, tab navigation, host API readiness, authentication/connection transitions, renderer/preload failures and status callback failures.
+  - Credentials, URL parameters, page payloads and executed code are excluded.
+  - Automatic launches forward stdout/stderr to the MCP server console; `pnpm run desktop:open` prints directly to its terminal.
+- Abnormal process exits fail the pending `open_tab` request immediately and direct the agent to the server console.
+  - A missing Electron runtime fails with a bootstrap instruction; tool calls never download the runtime.
+  - A manual launch does not update a server's status unless that app already has the server callback.
 
 ## Component boundaries
 
@@ -138,7 +150,7 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 
 - The smoke test requires a graphical display, or a virtual display on Linux.
   - Starts the real Electron app with a temporary profile and a fixture implementing the public API.
-  - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-tray, hidden timers and callback reattachment with surviving closures.
+  - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-minimize, background timers and callback reattachment with surviving closures.
   - Opens a real WebSocket on a separate nondefault port to validate endpoint propagation and the connection policy.
   - Does not exercise a real Penpot login, document or rendering engine.
 - Frontend tests cover local startup, token/preference isolation and public status.

@@ -6,13 +6,34 @@ import { getConfig, getHandoffConfig, type DesktopConfig } from "./config";
 import { allowLocalSocket } from "./policy";
 import { DesktopTab } from "./DesktopTab";
 import { OpenTabRequests, LOGIN_REQUIRED } from "./OpenTabRequests";
+import { DesktopLogger, getLogUrl } from "./DesktopLogger";
+
+app.setName("Penpot MCP Desktop");
+// Launching the bundle file and opening the package must use the same persistent profile.
+if (!app.commandLine.hasSwitch("user-data-dir")) {
+    app.setPath("userData", join(app.getPath("appData"), "PenpotMcpDesktop"));
+}
+const logger = new DesktopLogger();
+logger.info("process-started", { platform: process.platform, arch: process.arch, electron: process.versions.electron });
+process.on("uncaughtExceptionMonitor", (error) => logger.error("uncaught-exception", error));
+process.on("unhandledRejection", (error) => logger.error("unhandled-rejection", error));
+app.on("child-process-gone", (_event, details) =>
+    logger.error("native-child-process-gone", details.reason, { type: details.type, exitCode: details.exitCode })
+);
 
 let config = getConfig(process.argv, process.env);
+logger.info("configured", {
+    penpotUrl: getLogUrl(config.penpotUrl),
+    webSocketUrl: config.webSocketUrl,
+    hasStatusCallback: !!config.statusUrl,
+    requestId: config.openRequestId,
+});
 let tab: DesktopTab | undefined;
 let window: BrowserWindow;
 let tray: Tray;
 let quitting = false;
 let reporting = false;
+let reportFailure: string | null = null;
 let reportAgain = false;
 const queuedReports: Array<{ target: DesktopConfig; status: DesktopStatus }> = [];
 const tabs: DesktopTab[] = [];
@@ -22,6 +43,7 @@ let createTab: (() => DesktopTab) | undefined;
 
 /** A launch is a command to create a tab, not a claim on an existing agent session. */
 function openTab(requestId: string): void {
+    logger.info("open-tab-requested", { requestId });
     if (!createTab) {
         queuedOpens.push(requestId);
         return;
@@ -29,6 +51,7 @@ function openTab(requestId: string): void {
     const loginTab = tabs.find((item) => item.getStatus().status?.authentication === "login-required");
     if (loginTab) {
         loginTab.show();
+        logger.info("open-tab-login-required", { requestId, tabId: loginTab.id });
         requests.fail(requestId, LOGIN_REQUIRED);
         return;
     }
@@ -40,6 +63,7 @@ function openTab(requestId: string): void {
         return;
     }
     const created = createTab();
+    logger.info("open-tab-created", { requestId, tabId: created.id });
     requests.start(requestId, created.id);
     requests.observe(created.getStatus());
 }
@@ -52,13 +76,7 @@ function selectTab(selected: DesktopTab): void {
     update();
 }
 
-app.setName("Penpot MCP Desktop");
-// Launching the bundle file and opening the package must use the same persistent profile.
-if (!app.commandLine.hasSwitch("user-data-dir")) {
-    app.setPath("userData", join(app.getPath("appData"), "PenpotMcpDesktop"));
-}
-
-/** Native reports continue while hidden; a server restart replaces only the callback, not the page. */
+/** Native reports continue while minimized; a server restart replaces only the callback, not the page. */
 async function report(target: DesktopConfig = config, override?: DesktopStatus): Promise<void> {
     if (!target.statusUrl || !target.statusToken) {
         return;
@@ -80,11 +98,30 @@ async function report(target: DesktopConfig = config, override?: DesktopStatus):
             body: JSON.stringify(override ?? { tabs: tabs.map((item) => item.getStatus()), requests: results }),
             signal: AbortSignal.timeout(2000),
         });
-        if (response.ok && !override) {
+        if (!response.ok) {
+            throw new Error(`Status callback returned HTTP ${response.status}`);
+        }
+        if (reportFailure) {
+            logger.info("status-callback-restored", { target: getLogUrl(target.statusUrl) });
+            reportFailure = null;
+        }
+        if (!override) {
+            for (const result of results) {
+                logger.info("open-tab-result-delivered", {
+                    requestId: result.id,
+                    sessionId: result.sessionId,
+                    error: result.error,
+                });
+            }
             requests.acknowledge(results);
         }
-    } catch {
-        // Server downtime must not terminate the editor or prompt for login.
+    } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        // Log transitions rather than every retry while the server is stopped.
+        if (reason !== reportFailure) {
+            logger.warn("status-callback-failed", { target: getLogUrl(target.statusUrl), reason });
+            reportFailure = reason;
+        }
     } finally {
         reporting = false;
         const queued = queuedReports.shift();
@@ -110,7 +147,7 @@ function update(): void {
     const menu = Menu.buildFromTemplate([
         { label: label.slice(0, 100), enabled: false },
         { label: "Show Penpot", click: () => tab?.show() },
-        { label: "Hide Penpot", click: () => window.hide() },
+        { label: "Minimize Penpot", click: () => window.minimize() },
         {
             label: "Tabs",
             submenu: tabs.map((item, index) => ({
@@ -130,7 +167,7 @@ function update(): void {
                 label: "Penpot",
                 submenu: [
                     { label: "Show editor", click: () => tab?.show() },
-                    { label: "Hide to tray", click: () => window.hide() },
+                    { label: "Minimize", click: () => window.minimize() },
                     { label: "Quit", click: () => app.quit() },
                 ],
             },
@@ -162,13 +199,25 @@ function update(): void {
 }
 
 if (!app.requestSingleInstanceLock({ config })) {
+    logger.info("request-handed-to-existing-app", { requestId: config.openRequestId });
     app.quit();
 } else {
     app.on("second-instance", (_event, _argv, _directory, data) => {
         try {
             // Chromium can reorder argv; additionalData preserves the launch contract.
             const next = getHandoffConfig(data);
+            logger.info("received-instance-handoff", {
+                requestId: next.openRequestId,
+                target: getLogUrl(next.penpotUrl),
+            });
+            if (!next.openRequestId && !next.statusUrl) {
+                // A manual launch is a request to show the existing UI, not replace its callback.
+                logger.info("manual-show-requested");
+                tab?.show();
+                return;
+            }
             if (next.penpotUrl !== config.penpotUrl) {
+                logger.warn("configuration-conflict", { requestId: next.openRequestId });
                 void report(next, {
                     requests: next.openRequestId
                         ? [
@@ -196,11 +245,12 @@ if (!app.requestSingleInstanceLock({ config })) {
             void report();
             // Existing tabs remain alive; no server or agent implicitly owns them.
         } catch (error) {
-            console.error("Could not reattach desktop server", error);
+            logger.error("instance-handoff-failed", error);
         }
     });
 
     app.on("before-quit", () => {
+        logger.info("app-quitting", { tabs: tabs.length });
         quitting = true;
     });
     app.on("activate", () => tab?.show());
@@ -211,6 +261,7 @@ if (!app.requestSingleInstanceLock({ config })) {
     void app
         .whenReady()
         .then(() => {
+            logger.info("app-ready");
             const origin = new URL(config.penpotUrl).origin;
             const browserSession = session.fromPartition("persist:penpot-mcp");
             const permitted = (permission: string, url: string) => {
@@ -250,14 +301,20 @@ if (!app.requestSingleInstanceLock({ config })) {
             window = new BrowserWindow({
                 width: 1400,
                 height: 900,
-                show: false,
+                show: true,
+                skipTaskbar: false,
                 title: "Penpot MCP Desktop",
                 webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
             });
+            window.on("show", () => logger.info("window-shown"));
+            window.on("minimize", () => logger.info("window-minimized"));
+            window.on("restore", () => logger.info("window-restored"));
+            logger.info("window-created", { visible: window.isVisible() });
             window.on("close", (event) => {
                 if (!quitting) {
                     event.preventDefault();
-                    window.hide();
+                    // Keep a taskbar/dock entry so the user can always return to the editor.
+                    window.minimize();
                 }
             });
             const icon = nativeImage.createFromBitmap(
@@ -272,8 +329,14 @@ if (!app.requestSingleInstanceLock({ config })) {
             tray.on("click", () => tab?.show());
             createTab = () => {
                 let created: DesktopTab;
-                created = new DesktopTab(window, browserSession, config.penpotUrl, update, randomUUID(), () =>
-                    selectTab(created)
+                created = new DesktopTab(
+                    window,
+                    browserSession,
+                    config.penpotUrl,
+                    update,
+                    randomUUID(),
+                    () => selectTab(created),
+                    logger
                 );
                 tabs.push(created);
                 selectTab(created);
@@ -299,7 +362,7 @@ if (!app.requestSingleInstanceLock({ config })) {
             update();
         })
         .catch((error) => {
-            console.error("Penpot Desktop could not start", error);
+            logger.error("app-start-failed", error);
             dialog.showErrorBox("Penpot Desktop could not start", String(error));
             app.exit(1);
         });
