@@ -313,6 +313,22 @@
     (t/is (str/includes? (:report props) "(stub last events)"))
     (t/is (= hint (get-in (ptk/update toast {}) [:notification :content])))))
 
+(t/deftest ^:async authorization-profile-blocked-shows-the-backend-hint-as-handled
+  (errors/reset-report-governor!)
+  (let [hint   "profile is marked as blocked"
+        cause  (ex-info "http error" {:type :authorization
+                                      :code :profile-blocked
+                                      :hint hint})
+        events (await (run-authorization-handler cause))
+        report (first (report-events events))
+        toast  (first (toast-events events))
+        props  (deref report)]
+    (t/is (= 1 (count (report-events events))))
+    (t/is (= 1 (count (toast-events events))))
+    (t/is (= "handled-exception" (::ev/name props)))
+    (t/is (= hint (:hint props)))
+    (t/is (= hint (get-in (ptk/update toast {}) [:notification :content])))))
+
 (t/deftest ^:async challenge-required-authorization-keeps-the-generic-toast-and-unhandled-report
   (errors/reset-report-governor!)
   (let [cause  (ex-info "http error" {:type :authorization
@@ -334,6 +350,23 @@
   (let [hint   "Shared key not configured"
         cause  (ex-info "http error" {:type :authorization
                                       :code :forbidden
+                                      :hint hint})
+        events (await (run-authorization-handler cause))
+        report (first (report-events events))
+        toast  (first (toast-events events))
+        props  (deref report)]
+    (t/is (= 1 (count (report-events events))))
+    (t/is (= 1 (count (toast-events events))))
+    (t/is (= "unhandled-exception" (::ev/name props)))
+    (t/is (= hint (:hint props)))
+    (t/is (= (i18n/tr "errors.generic")
+             (get-in (ptk/update toast {}) [:notification :content])))))
+
+(t/deftest ^:async authorization-unknown-code-is-unhandled
+  (errors/reset-report-governor!)
+  (let [hint   "access token authentication required for this endpoint"
+        cause  (ex-info "http error" {:type :authorization
+                                      :code :token-auth-required
                                       :hint hint})
         events (await (run-authorization-handler cause))
         report (first (report-events events))
