@@ -1,4 +1,4 @@
-import type { PenpotSession } from "@penpot/mcp-common";
+import type { DiscoveredPenpotSession } from "../PenpotSessionSchema";
 import type { PenpotConnection } from "../PenpotConnection";
 import type { AbstractPluginTask } from "../PluginTask";
 import type { UserPenpotConnections } from "../UserPenpotConnections";
@@ -20,41 +20,85 @@ export abstract class TaskDispatcher {
         protected readonly mcpServer: PenpotMcpServer
     ) {}
 
-    abstract discoverSessions(userToken: string | null): Promise<PenpotSession[]>;
-    abstract dispatch(task: AbstractPluginTask, userToken: string | null, sessionId?: string): Promise<void>;
+    abstract discoverSessions(userToken: string | null): Promise<DiscoveredPenpotSession[]>;
+    abstract dispatch(task: AbstractPluginTask, userToken: string | null, sessionId: string): Promise<void>;
     abstract onNewConnection(connection: PenpotConnection): Promise<void>;
     abstract onConnectionClosed(connection: PenpotConnection): Promise<void>;
     abstract close(): Promise<void>;
 
-    /** Selects the sole session from a complete discovery result. */
-    protected selectOnlySession(sessions: PenpotSession[]): string {
-        const isDesktopMode = this.mcpServer.isDesktopMode();
+    /**
+     * Returns information about available sessions and pointers on how an agent should choose one.
+     */
+    public async getCurrentSessionInfo(userToken: string | null): Promise<string> {
+        const sessions = await this.discoverSessions(userToken);
+        const desktop = this.mcpServer.isDesktopMode();
         if (sessions.length === 0) {
-            let errorMessage = "No Penpot sessions are connected. ";
-            if (isDesktopMode) {
-                errorMessage += `You may use the ${DesktopOpenTabTool.TOOL_NAME} tool to open a Penpot instance to work in.`;
-            } else {
-                errorMessage += "Ask the user to connect a Penpot instance to the MCP server and retry.";
-            }
-            throw new Error(errorMessage);
-        }
-        if (sessions.length !== 1) {
+            return (
+                "\n\nNo Penpot sessions are connected.\n" +
+                (desktop
+                    ? `You may use the ${DesktopOpenTabTool.TOOL_NAME} tool to open a Penpot instance to work in.\n`
+                    : "Ask the user to connect a Penpot instance to the MCP server and retry.\n")
+            );
+        } else {
+            const now = Date.now();
             const sessionList = sessions
                 .map(
                     (session) =>
-                        `${session.sessionId}: ${session.fileId ? `${JSON.stringify(session.fileName)} (file ${session.fileId})` : "no active workspace"}`
+                        `- ${session.sessionId}: ${session.fileId ? `${JSON.stringify(session.fileName)} (file ${session.fileId})` : "no active workspace"}; last agent use: ${session.lastUsedAt === null ? "none recorded" : this.formatElapsedTime(session.lastUsedAt, now)}`
                 )
                 .join("\n");
-            let errorMessage = "Multiple Penpot sessions are connected. ";
-            if (isDesktopMode) {
-                errorMessage += `Ask the user whether you should open a new tab to work in within the desktop app (${DesktopOpenTabTool.TOOL_NAME} tool) or whether they want to select one of the existing sessions, then retry with its sessionId:\n${sessionList}`;
+            const guidance = [];
+            if (sessions.every((session) => session.lastUsedAt !== null)) {
+                guidance.push(
+                    "All connected sessions have previous agent activity. Ask the user which session, if any, may be reused" +
+                        (desktop
+                            ? `, or whether to open a new tab using ${DesktopOpenTabTool.TOOL_NAME}.`
+                            : ", or ask them to connect another Penpot instance.")
+                );
             } else {
-                errorMessage += `Ask the user to select one of the active sessions/provide a new session, then retry with its sessionId:\n${sessionList}`;
+                guidance.push(
+                    "You may select a suitable session with no recorded agent use. If the intended session is unclear, ask the user to choose" +
+                        (desktop ? ` or to authorize a new tab using ${DesktopOpenTabTool.TOOL_NAME}.` : ".")
+                );
             }
-            errorMessage += "\nRemind the user that two agents should never share a Penpot instance.";
-            throw new Error(errorMessage);
+            return sessionList + "\n\n" + guidance.join("\n");
         }
-        return sessions[0].sessionId;
+    }
+
+    /** Formats age at discovery time; clamp clock skew between server instances to zero. */
+    private formatElapsedTime(lastUsedAt: string, now: number): string {
+        let seconds = Math.max(0, Math.floor((now - Date.parse(lastUsedAt)) / 1000));
+        if (seconds === 0) {
+            return "less than a second ago";
+        }
+        const units: Array<[string, number]> = [
+            ["day", 86400],
+            ["hour", 3600],
+            ["minute", 60],
+            ["second", 1],
+        ];
+        const parts: string[] = [];
+        for (const [unit, size] of units) {
+            const count = Math.floor(seconds / size);
+            seconds %= size;
+            if (count > 0) {
+                parts.push(`${count} ${unit}${count === 1 ? "" : "s"}`);
+            }
+            if (parts.length === 2) {
+                break;
+            }
+        }
+        return parts.join(" ") + " ago";
+    }
+
+    /** Reject missing IDs even for callers that bypass MCP input validation. */
+    protected requireSessionId(sessionId: string): string {
+        if (typeof sessionId !== "string" || sessionId.trim().length === 0) {
+            throw new Error(
+                "An explicit sessionId is required. Read high_level_overview initially, or list_sessions to refresh the connected sessions."
+            );
+        }
+        return sessionId;
     }
 }
 
@@ -83,7 +127,7 @@ export class InvalidDiscoveryResponseError extends SessionDiscoveryError {
         super(
             `an MCP server instance sent a session list that cannot be read (${cause.message})`,
             "Retrying will not help; the MCP server instances may be running different versions. " +
-                "To work around it, ask the user for the session ID shown in the Penpot MCP menu and pass it as sessionId."
+                "To work around it, ask the user for the session ID of a Penpot instance that is safe to use (shown in its MCP menu) and pass it as sessionId."
         );
         this.name = "InvalidDiscoveryResponseError";
     }

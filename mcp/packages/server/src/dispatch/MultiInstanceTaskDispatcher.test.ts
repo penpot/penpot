@@ -152,7 +152,13 @@ class Instance implements TaskDispatchHost {
 
     async connect(token: string, sessionId: string, fileName = "Design") {
         const session: PenpotSession = { sessionId, fileId: "same-file", fileName };
-        const connection = { userToken: token, session, ready: false, socket: { readyState: 1 } } as PenpotConnection;
+        const connection = {
+            userToken: token,
+            session,
+            lastUsedAt: null,
+            ready: false,
+            socket: { readyState: 1 },
+        } as PenpotConnection;
         const connections = this.users.get(token) ?? new UserPenpotConnections();
         this.users.set(token, connections);
         connections.add(connection);
@@ -193,7 +199,7 @@ class Instance implements TaskDispatchHost {
             });
     }
 
-    async execute(token: string, sessionId?: string) {
+    async execute(token: string, sessionId: string) {
         const task = new PluginTask("test", {});
         await this.dispatcher.dispatch(task, token, sessionId);
         return await task.getResultPromise();
@@ -238,27 +244,30 @@ test("explicit session IDs cannot route tasks across user boundaries", async () 
     assert.deepEqual(owner.executions, []);
 });
 
-test("complete discovery dispatches when exactly one session exists", async () => {
+test("dispatch requires an explicit ID even when exactly one session exists", async () => {
     const network = new RedisNetwork();
     const owner = new Instance(network);
     await owner.connect("alice", "only");
-    assert.equal((await new Instance(network).execute("alice")).data, "only");
+    const requester = new Instance(network);
+    await assert.rejects(requester.execute("alice", ""), /explicit sessionId/);
+    assert.deepEqual(owner.executions, []);
+    assert.equal((await requester.execute("alice", "only")).data, "only");
 });
 
-test("complete discovery requires selection when more than one session exists", async () => {
+test("session guidance includes every discovered session", async () => {
     const network = new RedisNetwork();
     await new Instance(network).connect("alice", "first", "First file");
     await new Instance(network).connect("alice", "second", "Second file");
-    await assert.rejects(new Instance(network).execute("alice"), (error: Error) => {
-        assert.match(error.message, /Ask the user/);
-        assert.match(error.message, /first.*First file/);
-        assert.match(error.message, /second.*Second file/);
-        return true;
-    });
+    const instructions = await new Instance(network).dispatcher.getCurrentSessionInfo("alice");
+    assert.match(instructions, /first.*First file.*none recorded/);
+    assert.match(instructions, /second.*Second file.*none recorded/);
 });
 
 test("zero discovery subscribers reports no connected sessions", async () => {
-    await assert.rejects(new Instance(new RedisNetwork()).execute("alice"), /No Penpot sessions/);
+    assert.match(
+        await new Instance(new RedisNetwork()).dispatcher.getCurrentSessionInfo("alice"),
+        /No Penpot sessions/
+    );
 });
 
 test("incomplete discovery never dispatches even when it yields exactly one session", async () => {
@@ -268,7 +277,7 @@ test("incomplete discovery never dispatches even when it yields exactly one sess
     await responsive.connect("alice", "visible");
     await slow.connect("alice", "hidden");
     slow.redis.replyToDiscovery = false;
-    await assert.rejects(new Instance(network).execute("alice"), (error: Error) => {
+    await assert.rejects(new Instance(network).dispatcher.discoverSessions("alice"), (error: Error) => {
         assert.ok(error instanceof SessionDiscoveryError);
         assert.match(error.message, /not every MCP server instance replied within 20ms/);
         assert.match(error.message, /temporary server load.*retry/);
@@ -286,13 +295,13 @@ test("duplicate replies from one instance do not substitute for a missing reply"
     await slow.connect("alice", "hidden");
     responsive.redis.repeatDiscoveryReplies = true;
     slow.redis.replyToDiscovery = false;
-    await assert.rejects(new Instance(network).execute("alice"), SessionDiscoveryError);
+    await assert.rejects(new Instance(network).dispatcher.discoverSessions("alice"), SessionDiscoveryError);
 });
 
 test("discovery transport failures use the retryable discovery error", async () => {
     const network = new RedisNetwork();
     network.failDiscovery = true;
-    await assert.rejects(new Instance(network).execute("alice"), (error: Error) => {
+    await assert.rejects(new Instance(network).dispatcher.discoverSessions("alice"), (error: Error) => {
         assert.ok(error instanceof SessionDiscoveryError);
         assert.match(error.message, /the Redis request failed \(Redis unavailable for discovery\)/);
         assert.match(error.message, /temporary server load.*retry/);
@@ -307,7 +316,7 @@ test("an invalid reply fails discovery without dispatching even when another ins
     await responsive.connect("alice", "visible");
     await otherVersion.connect("alice", "unreadable");
     otherVersion.redis.sendInvalidDiscoveryReplies = true;
-    await assert.rejects(new Instance(network).execute("alice"), (error: Error) => {
+    await assert.rejects(new Instance(network).dispatcher.discoverSessions("alice"), (error: Error) => {
         assert.ok(error instanceof InvalidDiscoveryResponseError);
         assert.ok(error.message.includes(INVALID_REPLY_REASON));
         assert.match(error.message, /Retrying will not help/);
@@ -330,7 +339,7 @@ test("an invalid reply after discovery settled leaves its outcome unchanged", as
         ["only"]
     );
     late.onInvalidResponse(new Error(INVALID_REPLY_REASON));
-    assert.equal((await requester.execute("alice")).data, "only");
+    assert.equal((await requester.execute("alice", "only")).data, "only");
 });
 
 test("closing the dispatcher fails pending discoveries without blaming server load", async () => {
@@ -339,7 +348,7 @@ test("closing the dispatcher fails pending discoveries without blaming server lo
     await silent.connect("alice", "tab");
     silent.redis.replyToDiscovery = false;
     const requester = new Instance(network);
-    const rejected = assert.rejects(requester.execute("alice"), (error: Error) => {
+    const rejected = assert.rejects(requester.dispatcher.discoverSessions("alice"), (error: Error) => {
         assert.ok(error instanceof SessionDiscoveryError);
         assert.match(error.message, /the MCP server is shutting down/);
         assert.match(error.message, /You can retry the request/);
@@ -359,7 +368,7 @@ test("disconnecting one tab retains discovery and dispatch for the remaining tab
     const first = await owner.connect("alice", "first");
     await owner.connect("alice", "second");
     await owner.disconnect(first);
-    assert.equal((await new Instance(network).execute("alice")).data, "second");
+    assert.equal((await new Instance(network).execute("alice", "second")).data, "second");
 });
 
 test("disconnecting the last tab removes its discovery subscription", async () => {
@@ -368,7 +377,7 @@ test("disconnecting the last tab removes its discovery subscription", async () =
     const connection = await owner.connect("alice", "only");
     await owner.disconnect(connection);
     assert.equal(network.discovery.get("alice")?.size, 0);
-    await assert.rejects(new Instance(network).execute("alice"), /No Penpot sessions/);
+    assert.match(await new Instance(network).dispatcher.getCurrentSessionInfo("alice"), /No Penpot sessions/);
 });
 
 test("concurrent discoveries keep response channels and users separate", async () => {
@@ -377,9 +386,12 @@ test("concurrent discoveries keep response channels and users separate", async (
     const requester = new Instance(network);
     await owner.connect("alice", "alice-tab");
     await owner.connect("bob", "bob-tab");
-    const results = await Promise.all([requester.execute("alice"), requester.execute("bob")]);
+    const results = await Promise.all([
+        requester.dispatcher.discoverSessions("alice"),
+        requester.dispatcher.discoverSessions("bob"),
+    ]);
     assert.deepEqual(
-        results.map((result) => result.data),
+        results.map((result) => result[0].sessionId),
         ["alice-tab", "bob-tab"]
     );
     assert.equal(network.discoveryResponses.size, 0);
@@ -394,7 +406,7 @@ test("a publish completing after timeout cannot dispatch or retain its response 
         new Promise<void>((resolve) => {
             release = resolve;
         });
-    await assert.rejects(new Instance(network).execute("alice"), SessionDiscoveryError);
+    await assert.rejects(new Instance(network).dispatcher.discoverSessions("alice"), SessionDiscoveryError);
     release();
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(owner.executions, []);
@@ -409,7 +421,7 @@ test("a newer connection for a session on another instance displaces the older o
     await current.connect("alice", "tab");
     assert.deepEqual(previous.displaced, ["tab"]);
     assert.deepEqual(current.displaced, []);
-    assert.equal((await new Instance(network).execute("alice")).data, "tab");
+    assert.equal((await new Instance(network).execute("alice", "tab")).data, "tab");
     assert.deepEqual(previous.executions, []);
     assert.deepEqual(current.executions, ["tab"]);
 });

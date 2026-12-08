@@ -71,6 +71,13 @@ integration. Use `pnpm run bootstrap --desktop` from the source checkout, or
 [desktop setup, lifecycle and limits](packages/desktop/README.md).
 Without the option, the ordinary local-server setup below remains unchanged.
 
+### Selecting a Penpot session
+
+- `high_level_overview` returns the connected sessions, the elapsed time since their last agent use, and selection guidance. `list_sessions` refreshes this information.
+- Tools that operate on Penpot require an explicit `sessionId`, even when only one session is connected.
+- An agent may select a suitable session with no recorded use. Reusing a previously used session requires the user's approval; if all sessions have been used, the agent asks which may be reused or whether to open a new desktop tab.
+- Usage is advisory, not a reservation. An old timestamp does not prove that the previous agent has finished. History survives reconnects to the same MCP server process, but resets on restart or migration to another process.
+
 ### Prerequisites
 
 The project requires [Node.js](https://nodejs.org/) 20 or later (tested with v22.x).

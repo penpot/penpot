@@ -101,7 +101,7 @@ test("Redis discovery receives one reply per subscribed instance and returns pub
     await first.subscribeToDiscovery("alice", ({ id }) => {
         first.publishDiscoveryResponse(id, {
             instanceId: "first",
-            sessions: [{ sessionId: "one", fileId: "file", fileName: "Design" }],
+            sessions: [{ sessionId: "one", fileId: "file", fileName: "Design", lastUsedAt: null }],
         });
     });
     await second.subscribeToDiscovery("alice", ({ id }) => {
@@ -216,18 +216,18 @@ test("full Redis forwarding resolves the selected WebSocket's result", async (t)
     assert.equal((await owner.bridge.executePluginTask(new PluginTask("test", {}), "first")).data, "first");
 });
 
-test("full Redis discovery implicitly selects a sole remote WebSocket", async (t) => {
+test("full Redis routing reaches an explicitly selected remote WebSocket", async (t) => {
     const owner = instance(t);
     const requester = instance(t);
     await owner.connect("only");
-    assert.equal((await requester.bridge.executePluginTask(new PluginTask("test", {}))).data, "only");
+    assert.equal((await requester.bridge.executePluginTask(new PluginTask("test", {}), "only")).data, "only");
 });
 
-test("full Redis discovery implicitly selects a sole remote WebSocket without an open file", async (t) => {
+test("full Redis routing reaches an explicitly selected remote WebSocket without an open file", async (t) => {
     const owner = instance(t);
     const requester = instance(t);
     await owner.connect("dashboard", "success", "dashboard", { fileId: null, fileName: null });
-    assert.equal((await requester.bridge.executePluginTask(new PluginTask("test", {}))).data, "dashboard");
+    assert.equal((await requester.bridge.executePluginTask(new PluginTask("test", {}), "dashboard")).data, "dashboard");
 });
 
 test("an unreadable discovery reply fails discovery at once without suggesting a retry", async (t) => {
@@ -236,11 +236,13 @@ test("an unreadable discovery reply fails discovery at once without suggesting a
     await responder.subscribeToDiscovery("alice", ({ id }) => {
         responder.publishDiscoveryResponse(id, {
             instanceId: "other-version",
-            sessions: [{ sessionId: "tab", fileId: 42 } as unknown as PenpotSession],
+            sessions: [
+                { sessionId: "tab", fileId: 42 } as unknown as import("./PenpotSessionSchema").DiscoveredPenpotSession,
+            ],
         });
     });
     const started = Date.now();
-    await assert.rejects(requester.bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
+    await assert.rejects(requester.bridge.getSessionInstructions(), (error: Error) => {
         assert.ok(error instanceof InvalidDiscoveryResponseError);
         assert.match(error.message, /cannot be read/);
         assert.match(error.message, /fileId/);
@@ -251,6 +253,24 @@ test("an unreadable discovery reply fails discovery at once without suggesting a
     assert.ok(Date.now() - started < 1000);
 });
 
+test("remote discovery reports actual task usage and does not itself record usage", async (t) => {
+    const owner = instance(t);
+    const requester = instance(t);
+    await owner.connect("used");
+    await owner.connect("unused");
+    const before = await requester.bridge.getSessionInstructions();
+    assert.match(before, /used:.*none recorded/);
+    assert.match(before, /unused:.*none recorded/);
+    await requester.bridge.executePluginTask(new PluginTask("test", {}), "used");
+    const usedAt = owner.bridge.getUserConnections("alice")!.get("used")!.lastUsedAt!;
+    assert.ok(usedAt);
+    t.mock.method(Date, "now", () => Date.parse(usedAt) + 7200000);
+    const after = await requester.bridge.getSessionInstructions();
+    assert.match(after, /last agent use: 2 hours ago/);
+    assert.ok(!after.includes(usedAt));
+    assert.match(after, /unused:.*none recorded/);
+});
+
 test("forwarded plugin failures retain the regular execution failure route", async (t) => {
     const owner = instance(t);
     const requester = instance(t);
@@ -258,6 +278,10 @@ test("forwarded plugin failures retain the regular execution failure route", asy
     await assert.rejects(
         requester.bridge.executePluginTask(new PluginTask("test", {}), "failing"),
         /Plugin execution failed/
+    );
+    assert.match(
+        await requester.bridge.getSessionInstructions(),
+        /All connected sessions have previous agent activity/
     );
 });
 
@@ -278,5 +302,5 @@ test("a reconnect on another instance closes the previous instance's connection 
     const closed = once(previousSocket, "close");
     await current.connect("tab", "success", "current");
     assert.equal((await closed)[0], 1008);
-    assert.equal((await requester.bridge.executePluginTask(new PluginTask("test", {}))).data, "current");
+    assert.equal((await requester.bridge.executePluginTask(new PluginTask("test", {}), "tab")).data, "current");
 });

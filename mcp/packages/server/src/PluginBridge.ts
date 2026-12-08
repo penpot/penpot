@@ -254,6 +254,7 @@ export class PluginBridge implements TaskDispatchHost {
             ready: false,
             lastHeartbeat: Date.now(),
             frozen: false,
+            lastUsedAt: this.lastUseBySession.get(JSON.stringify([userToken, session.sessionId])) ?? null,
         };
         // the same tab reconnecting reuses its session ID while its previous socket may still be half-open
         const replaced = connections.add(connection);
@@ -418,6 +419,37 @@ export class PluginBridge implements TaskDispatchHost {
         return true;
     }
 
+    /**
+     * Maps a JSON-encoded [userToken, sessionId] pair to the ISO timestamp of the last
+     * task sent to that session. The user token is null in single-user mode.
+     *
+     * Entries remain after disconnect so a reconnect to this server restores the session's
+     * usage history instead of presenting it as unused. History is kept until server shutdown;
+     * it is not shared with other server instances and does not indicate agent ownership.
+     */
+    private readonly lastUseBySession = new Map<string, string>();
+
+    private sessionUsageKey(connection: PenpotConnection): string {
+        return JSON.stringify([connection.userToken, connection.session.sessionId]);
+    }
+
+    /** Resolves the authenticated user for both discovery and task dispatch. */
+    private getUserToken(): string | null {
+        if (!this.mcpServer.isMultiUserMode()) {
+            return null;
+        }
+        const userToken = this.mcpServer.getSessionContext()?.userToken;
+        if (!userToken) {
+            throw new Error("No userToken found in session context. Multi-user mode requires authentication.");
+        }
+        return userToken;
+    }
+
+    /** Returns the current user's sessions and selection guidance without marking usage. */
+    public getSessionInstructions(): Promise<string> {
+        return this.dispatcher.getCurrentSessionInfo(this.getUserToken());
+    }
+
     getUserConnections(userToken: string | null): UserPenpotConnections | undefined {
         return userToken === null ? this.singleUserConnections : this.userPenpotConnectionsByToken.get(userToken);
     }
@@ -429,21 +461,14 @@ export class PluginBridge implements TaskDispatchHost {
      * Rollbacks the response reports go to {@link rollbackNotices}.
      *
      * @param task - The plugin task to execute
-     * @param sessionId - The target session; when omitted, discovery must yield exactly one session
+     * @param sessionId - The explicitly selected target session
      * @throws Error if no plugin instances are connected or available
      */
     public async executePluginTask<TResult extends PluginTaskResult<any>>(
         task: PluginTask<any, TResult>,
-        sessionId?: string
+        sessionId: string
     ): Promise<TResult> {
-        let userToken: string | null = null;
-        if (this.mcpServer.isMultiUserMode()) {
-            const sessionContext = this.mcpServer.getSessionContext();
-            if (!sessionContext?.userToken) {
-                throw new Error("No userToken found in session context. Multi-user mode requires authentication.");
-            }
-            userToken = sessionContext.userToken;
-        }
+        const userToken = this.getUserToken();
         // attach the result handler before dispatch can reject the task
         const resultPromise = task.getResultPromise();
         void this.dispatcher.dispatch(task, userToken, sessionId).catch((error) => {
@@ -521,6 +546,9 @@ export class PluginBridge implements TaskDispatchHost {
         this.pendingTasks.set(task.id, task);
         this.taskConnections.set(task.id, target);
         target.socket.send(JSON.stringify(task.toRequest()));
+        // Count attempted executions even if they later fail; discovery and heartbeats do not count.
+        target.lastUsedAt = new Date().toISOString();
+        this.lastUseBySession.set(this.sessionUsageKey(target), target.lastUsedAt);
         this.startTaskTimeout(task);
     }
 
@@ -555,6 +583,7 @@ export class PluginBridge implements TaskDispatchHost {
             socket.terminate();
         }
         await this.dispatcher.close();
+        this.lastUseBySession.clear();
         return new Promise((resolve) => {
             this.wsServer.close(() => {
                 this.logger.info("WebSocket server closed");

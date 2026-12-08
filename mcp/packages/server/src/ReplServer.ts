@@ -57,7 +57,7 @@ export class ReplServer {
         // API endpoint for executing code
         this.app.post("/execute", async (req, res) => {
             try {
-                const { code } = req.body;
+                const { code, sessionId } = req.body;
 
                 if (!code || typeof code !== "string") {
                     return res.status(400).json({
@@ -65,8 +65,12 @@ export class ReplServer {
                     });
                 }
 
+                if (typeof sessionId !== "string" || sessionId.trim().length === 0) {
+                    return res.status(400).json({ error: "An explicit sessionId is required" });
+                }
+
                 const task = new ExecuteCodePluginTask({ code });
-                const result = await this.pluginBridge.executePluginTask(task);
+                const result = await this.pluginBridge.executePluginTask(task, sessionId);
 
                 // extract the result member from ExecuteCodeTaskResultData
                 const executeResult = result.data?.result;

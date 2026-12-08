@@ -16,6 +16,17 @@ This is the full list of types/interfaces in the Penpot API: $api_types
 You use the `storage` object extensively to store data and utility functions you define across tool calls.
 This allows you to inspect intermediate results while still being able to build on them in subsequent code executions.
 
+# Sessions
+
+* Code execution requires a Penpot session. Select a session deliberately and pass its sessionId to the respective tools.
+* When choosing a session, do not use one with previous agent activity without the user's approval. Once selected, continue using that session.
+* Two agents must never share a Penpot instance (reported times since last agent usage are informational and do not establish whether an agent has finished).
+
+Current sessions:
+$current_session_info
+
+To obtain up-to-date session info later, use the `list_sessions` tool.
+
 ## Asynchronous Updates
 
 Changes made to a design may take effect asynchronously. 

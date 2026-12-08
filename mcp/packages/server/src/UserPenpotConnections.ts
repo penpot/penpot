@@ -1,4 +1,4 @@
-import type { PenpotSession } from "@penpot/mcp-common";
+import type { DiscoveredPenpotSession } from "./PenpotSessionSchema";
 import type { PenpotConnection } from "./PenpotConnection";
 import { WebSocket } from "ws";
 
@@ -35,9 +35,9 @@ export class UserPenpotConnections {
         return connection?.ready && connection.socket.readyState === WebSocket.OPEN ? connection : undefined;
     }
 
-    getSessions(): PenpotSession[] {
+    getSessions(): DiscoveredPenpotSession[] {
         return [...this.connectionsBySessionId.values()]
             .filter((connection) => connection.ready && connection.socket.readyState === WebSocket.OPEN)
-            .map((connection) => ({ ...connection.session }));
+            .map((connection) => ({ ...connection.session, lastUsedAt: connection.lastUsedAt }));
     }
 }

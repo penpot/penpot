@@ -189,6 +189,8 @@
         </style>
     </head>
     <body>
+        <label for="session-id">Penpot session ID (shown in the Penpot MCP menu)</label>
+        <input id="session-id" type="text" maxlength="128" placeholder="Required session ID" />
         <div class="repl-container" id="repl-container">
             <!-- REPL entries will be dynamically added here -->
         </div>
@@ -512,7 +514,7 @@ return 'This will be the result';`
                         url: "/execute",
                         method: "POST",
                         contentType: "application/json",
-                        data: JSON.stringify({ code: code }),
+                        data: JSON.stringify({ code: code, sessionId: $("#session-id").val().trim() }),
                         success: function (data) {
                             displayResult(entryNum, data, false);
 

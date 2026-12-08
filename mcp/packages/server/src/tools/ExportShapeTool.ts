@@ -47,7 +47,7 @@ export class ExportShapeArgs {
 
     filePath?: string;
 
-    sessionId?: string;
+    sessionId!: string;
 }
 
 /**

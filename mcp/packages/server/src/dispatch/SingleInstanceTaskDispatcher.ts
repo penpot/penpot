@@ -1,4 +1,4 @@
-import type { PenpotSession } from "@penpot/mcp-common";
+import type { DiscoveredPenpotSession } from "../PenpotSessionSchema";
 import type { AbstractPluginTask } from "../PluginTask";
 import { TaskDispatcher, type TaskDispatchHost } from "./TaskDispatcher";
 import { PenpotMcpServer } from "../PenpotMcpServer";
@@ -9,12 +9,12 @@ export class SingleInstanceTaskDispatcher extends TaskDispatcher {
         super(host, mcpServer);
     }
 
-    async discoverSessions(userToken: string | null): Promise<PenpotSession[]> {
+    async discoverSessions(userToken: string | null): Promise<DiscoveredPenpotSession[]> {
         return this.host.getUserConnections(userToken)?.getSessions() ?? [];
     }
 
-    async dispatch(task: AbstractPluginTask, userToken: string | null, sessionId?: string): Promise<void> {
-        const targetId = sessionId ?? this.selectOnlySession(await this.discoverSessions(userToken));
+    async dispatch(task: AbstractPluginTask, userToken: string | null, sessionId: string): Promise<void> {
+        const targetId = this.requireSessionId(sessionId);
         const connection = this.host.getUserConnections(userToken)?.get(targetId);
         if (!connection) {
             throw new Error(`Penpot session ${JSON.stringify(targetId)} is not connected for this user.`);

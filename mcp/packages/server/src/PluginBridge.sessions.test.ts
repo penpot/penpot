@@ -76,24 +76,35 @@ test("keeps two tabs for the same file and dispatches to the selected session", 
     assert.equal(result.data, "tab-2");
 });
 
-test("requires user selection when more than one session is connected", async () => {
+test("discovery lists sessions without recording agent use", async () => {
     await connect("tab-1", "alice", "First design");
     await connect("tab-2", "alice", "Second design");
-    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
-        assert.match(error.message, /Ask the user/);
-        assert.match(error.message, /tab-1.*First design/);
-        assert.match(error.message, /tab-2.*Second design/);
-        assert.match(error.message, /two agents should never share/);
-        assert.doesNotMatch(error.message, /desktop_open_tab/);
-        return true;
-    });
+    const instructions = await bridge.getSessionInstructions();
+    assert.match(instructions, /tab-1.*First design.*none recorded/);
+    assert.match(instructions, /tab-2.*Second design.*none recorded/);
+    assert.doesNotMatch(instructions, /desktop_open_tab/);
+    assert.deepEqual(
+        bridge
+            .getUserConnections("alice")!
+            .getSessions()
+            .map((s) => s.lastUsedAt),
+        [null, null]
+    );
 });
 
-test("implicitly selects the only session belonging to the requesting user", async () => {
+test("requires an explicit session even when only one belongs to the requesting user", async () => {
     await connect("alice-tab");
     await connect("bob-tab", "bob");
-    const result = await bridge.executePluginTask(new PluginTask("test", {}));
-    assert.equal(result.data, "alice-tab");
+    for (const id of [undefined, "", "   "]) {
+        await assert.rejects(
+            bridge.executePluginTask(new PluginTask("test", {}), id as string),
+            /explicit sessionId is required/
+        );
+    }
+    const instructions = await bridge.getSessionInstructions();
+    assert.match(instructions, /alice-tab/);
+    assert.doesNotMatch(instructions, /bob-tab/);
+    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "alice-tab")).data, "alice-tab");
 });
 
 test("does not dispatch to another user's session", async () => {
@@ -103,58 +114,52 @@ test("does not dispatch to another user's session", async () => {
 });
 
 test("reports no sessions when no plugin has initialized", async () => {
-    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
-        assert.match(error.message, /No Penpot.*connected/);
-        assert.match(error.message, /Ask the user to connect/);
-        assert.doesNotMatch(error.message, /desktop_open_tab/);
-        return true;
-    });
+    const instructions = await bridge.getSessionInstructions();
+    assert.match(instructions, /No Penpot.*connected/);
+    assert.match(instructions, /Ask the user to connect/);
+    assert.doesNotMatch(instructions, /desktop_open_tab/);
 });
 
 test("desktop mode suggests opening a tab when no sessions are connected", async () => {
     desktop = true;
     multiUser = false;
     userToken = undefined;
-    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
-        assert.match(error.message, /No Penpot sessions/);
-        assert.match(error.message, /desktop_open_tab/);
-        return true;
-    });
+    const instructions = await bridge.getSessionInstructions();
+    assert.match(instructions, /No Penpot sessions/);
+    assert.match(instructions, /desktop_open_tab/);
 });
 
-test("desktop mode offers a new tab or existing session when selection is ambiguous", async () => {
+test("desktop mode asks the user before reusing sessions when all have agent activity", async () => {
     desktop = true;
     multiUser = false;
     userToken = undefined;
     await connect("first", "", "First design");
     await connect("second", "", "Second design");
-    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), (error: Error) => {
-        assert.match(error.message, /Ask the user/);
-        assert.match(error.message, /desktop_open_tab/);
-        assert.match(error.message, /existing sessions/);
-        assert.match(error.message, /first.*First design/);
-        assert.match(error.message, /second.*Second design/);
-        assert.match(error.message, /two agents should never share/);
-        return true;
-    });
-    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "second")).data, "second");
+    await bridge.executePluginTask(new PluginTask("test", {}), "first");
+    await bridge.executePluginTask(new PluginTask("test", {}), "second");
+    const instructions = await bridge.getSessionInstructions();
+    assert.match(instructions, /All connected sessions have previous agent activity/);
+    assert.match(instructions, /Ask the user which session/);
+    assert.match(instructions, /desktop_open_tab/);
+    assert.match(instructions, /first.*First design/);
+    assert.match(instructions, /second.*Second design/);
 });
 
 test("regular plugins without user tokens can select among multiple sessions", async () => {
     multiUser = false;
     await connect("first", "");
     await connect("second", "");
-    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), /Ask the user/);
+    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {}), ""), /explicit sessionId/);
     assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "second")).data, "second");
 });
 
-test("disconnecting one session leaves its sibling available for implicit selection", async () => {
+test("disconnecting one session leaves its sibling available for explicit selection", async () => {
     const first = await connect("first");
     await connect("second");
     const closed = once(first, "close");
     first.close();
     await closed;
-    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}))).data, "second");
+    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "second")).data, "second");
     await assert.rejects(bridge.executePluginTask(new PluginTask("test", {}), "first"), /not connected/);
 });
 
@@ -164,7 +169,7 @@ test("a reconnect with the same session ID replaces the previous connection", as
     await connect("tab", "alice", "Design", "current");
     const [code] = await closed;
     assert.equal(code, 1008);
-    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}))).data, "current");
+    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "tab")).data, "current");
     assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "tab")).data, "current");
 });
 
@@ -188,7 +193,7 @@ test("uninitialized sockets are not candidates for discovery", async () => {
     const pending = new WebSocket(`ws://127.0.0.1:${port}?userToken=alice`);
     sockets.push(pending);
     await once(pending, "open");
-    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}))).data, "ready");
+    assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "ready")).data, "ready");
 });
 
 test("invalid initialization metadata cannot register a session", async () => {
@@ -198,7 +203,7 @@ test("invalid initialization metadata cannot register a session", async () => {
     const closed = once(socket, "close");
     socket.send(JSON.stringify({ type: "initialize", session: { sessionId: "bad", fileId: 42 } }));
     assert.equal((await closed)[0], 1008);
-    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {})), /No Penpot sessions/);
+    assert.match(await bridge.getSessionInstructions(), /No Penpot sessions/);
 });
 
 test("a dashboard session remains routable while its workspace metadata changes", async () => {
@@ -223,8 +228,73 @@ test("a dashboard session remains routable while its workspace metadata changes"
     ]) {
         socket.send(JSON.stringify({ type: "context-update", context }));
         assert.equal((await bridge.executePluginTask(new PluginTask("test", {}), "tab")).data, "ok");
-        assert.deepEqual(bridge.getUserConnections("alice")!.getSessions(), [{ sessionId: "tab", ...context }]);
+        assert.deepEqual(bridge.getUserConnections("alice")!.getSessions(), [
+            { sessionId: "tab", ...context, lastUsedAt: bridge.getUserConnections("alice")!.get("tab")!.lastUsedAt },
+        ]);
     }
+});
+
+test("usage timestamps survive reconnects and cannot be overwritten by plugin context", async () => {
+    const socket = await connect("tab");
+    const before = Date.now();
+    await bridge.executePluginTask(new PluginTask("test", {}), "tab");
+    const usedAt = bridge.getUserConnections("alice")!.getSessions()[0].lastUsedAt!;
+    assert.ok(Date.parse(usedAt) >= before && Date.parse(usedAt) <= Date.now());
+    socket.send(
+        JSON.stringify({
+            type: "context-update",
+            context: { fileId: "other", fileName: "Other", lastUsedAt: null },
+        })
+    );
+    // A round trip ensures the server processed the preceding context update.
+    const pong = once(socket, "pong");
+    socket.ping();
+    await pong;
+    assert.equal(bridge.getUserConnections("alice")!.getSessions()[0].lastUsedAt, usedAt);
+    const closed = once(socket, "close");
+    socket.close();
+    await closed;
+    await connect("tab");
+    assert.equal(bridge.getUserConnections("alice")!.getSessions()[0].lastUsedAt, usedAt);
+    const instructions = await bridge.getSessionInstructions();
+    assert.match(instructions, /All connected sessions have previous agent activity/);
+});
+
+test("session discovery refreshes elapsed time without changing the stored timestamp", async (t) => {
+    await connect("tab");
+    await bridge.executePluginTask(new PluginTask("test", {}), "tab");
+    const connection = bridge.getUserConnections("alice")!.get("tab")!;
+    const usedAt = connection.lastUsedAt!;
+    let elapsed = 0;
+    t.mock.method(Date, "now", () => Date.parse(usedAt) + elapsed);
+    for (const [milliseconds, expected] of [
+        [-1000, "less than a second ago"],
+        [999, "less than a second ago"],
+        [1000, "1 second ago"],
+        [59000, "59 seconds ago"],
+        [60000, "1 minute ago"],
+        [61000, "1 minute 1 second ago"],
+        [7380000, "2 hours 3 minutes ago"],
+        [176400000, "2 days 1 hour ago"],
+    ] as const) {
+        elapsed = milliseconds;
+        const instructions = await bridge.getSessionInstructions();
+        assert.ok(instructions.includes("last agent use: " + expected), instructions);
+        assert.ok(!instructions.includes(usedAt));
+        assert.equal(connection.lastUsedAt, usedAt);
+    }
+});
+
+test("usage history is isolated between users and sessions", async () => {
+    await connect("used");
+    await connect("unused");
+    await connect("used", "bob");
+    await assert.rejects(bridge.executePluginTask(new PluginTask("test", {}), "missing"), /not connected/);
+    await bridge.executePluginTask(new PluginTask("test", {}), "used");
+    assert.equal(bridge.getUserConnections("alice")!.get("unused")!.lastUsedAt, null);
+    assert.equal(bridge.getUserConnections("bob")!.get("used")!.lastUsedAt, null);
+    assert.ok(bridge.getUserConnections("alice")!.get("used")!.lastUsedAt);
+    assert.doesNotMatch(await bridge.getSessionInstructions(), /All connected sessions have previous/);
 });
 
 test("a task fails at once when its plugin connection closes before answering", async () => {

@@ -52,7 +52,7 @@ async function callExportShape(url: URL, idx: number): Promise<unknown> {
     try {
         return await client.callTool({
             name: "export_shape",
-            arguments: { shapeId: "selection" },
+            arguments: { shapeId: "selection", sessionId: "stubbed-session" },
         });
     } finally {
         await client.close();

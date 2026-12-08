@@ -5,6 +5,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import WebSocket from "ws";
 import { PenpotMcpServer } from "./PenpotMcpServer";
 import { DesktopApp } from "./DesktopApp";
+import { SessionDiscoveryError } from "./dispatch/TaskDispatcher";
 
 let previousEnv: NodeJS.ProcessEnv;
 let server: PenpotMcpServer | undefined;
@@ -78,6 +79,80 @@ for (const desktop of [false, true]) {
         }
     });
 }
+
+test("session-dependent HTTP tools require nonempty explicit session IDs", async () => {
+    const connected = await connect(false);
+    const tools = (await connected.listTools()).tools;
+    assert.ok(tools.some((tool) => tool.name === "list_sessions"));
+    for (const name of ["execute_code", "export_shape", "import_image"]) {
+        assert.ok(tools.find((tool) => tool.name === name)!.inputSchema.required!.includes("sessionId"));
+    }
+    for (const sessionId of [undefined, "", "   "]) {
+        const response = await connected.callTool({ name: "execute_code", arguments: { code: "return 1", sessionId } });
+        assert.equal(response.isError, true);
+        assert.match(JSON.stringify(response.content), /sessionId/);
+    }
+});
+
+test("HTTP overview returns live sessions and list_sessions refreshes their usage", async (t) => {
+    const connected = await connect(false);
+    const fileName = "Design $& $$";
+    socket = new WebSocket(`ws://127.0.0.1:${server!.webSocketPort}`);
+    await once(socket, "open");
+    const initialized = once(socket, "message");
+    socket.send(
+        JSON.stringify({
+            type: "initialize",
+            session: { sessionId: "selected", fileId: "file", fileName },
+        })
+    );
+    await initialized;
+    socket.on("message", (raw) => {
+        const request = JSON.parse(raw.toString());
+        if (request.type === "heartbeat-request") {
+            return;
+        }
+        socket!.send(JSON.stringify({ id: request.id, success: true, data: { result: 1, log: "" } }));
+    });
+    const overview = await connected.callTool({ name: "high_level_overview", arguments: {} });
+    assert.notEqual(overview.isError, true);
+    const overviewText = JSON.stringify(overview.content);
+    assert.match(overviewText, /selected:.*Design.*none recorded/);
+    assert.ok(overviewText.includes(fileName), "file names must be inserted literally");
+    assert.doesNotMatch(overviewText, /\$current_session_info/);
+    assert.match(overviewText, /Two agents must never share/);
+    assert.match(overviewText, /do not use one with previous agent activity without the user's approval/);
+    assert.match(overviewText, /do not establish whether an agent has finished/);
+    assert.equal(server!.pluginBridge.getUserConnections(null)!.get("selected")!.lastUsedAt, null);
+    const executed = await connected.callTool({
+        name: "execute_code",
+        arguments: { code: "return 1", sessionId: "selected" },
+    });
+    assert.notEqual(executed.isError, true);
+    const lastUsedAt = server!.pluginBridge.getUserConnections(null)!.get("selected")!.lastUsedAt!;
+    t.mock.method(Date, "now", () => Date.parse(lastUsedAt) + 185000);
+    const sessions = await connected.callTool({ name: "list_sessions", arguments: {} });
+    assert.notEqual(sessions.isError, true);
+    assert.match(JSON.stringify(sessions.content), /All connected sessions have previous agent activity/);
+    assert.match(JSON.stringify(sessions.content), /Ask the user which session/);
+    assert.match(JSON.stringify(sessions.content), /last agent use: 3 minutes 5 seconds ago/);
+    assert.ok(!JSON.stringify(sessions.content).includes(lastUsedAt));
+});
+
+test("overview preserves API instructions when session discovery fails", async (t) => {
+    const connected = await connect(false);
+    t.mock.method(server!.pluginBridge, "getSessionInstructions", async () => {
+        throw new SessionDiscoveryError("a server did not reply");
+    });
+    const overview = await connected.callTool({ name: "high_level_overview", arguments: {} });
+    assert.notEqual(overview.isError, true);
+    const text = JSON.stringify(overview.content);
+    assert.match(text, /Penpot High-Level Overview/);
+    assert.match(text, /session discovery failed/);
+    assert.match(text, /To obtain up-to-date session info later, use the `list_sessions` tool/);
+    assert.doesNotMatch(text, /\$current_session_info/);
+    assert.doesNotMatch(text, /No Penpot sessions are connected/);
+});
 
 test("desktop_open_tab reports a usable connection on configured nondefault ports", async (t) => {
     const connected = await connect(true);
