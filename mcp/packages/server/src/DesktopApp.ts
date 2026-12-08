@@ -49,6 +49,7 @@ const statusSchema = z.object({
 export class DesktopApp {
     readonly token = randomBytes(32).toString("hex");
     readonly penpotUrl: URL;
+    readonly webSocketUrl: string;
     private report: DesktopStatus = { tabs: [] };
     private receivedAt = 0;
     private launched = false;
@@ -59,13 +60,15 @@ export class DesktopApp {
         if (multiUser || env.PENPOT_MCP_REMOTE_MODE === "true") {
             throw new Error("Desktop integration is available only in local single-user mode.");
         }
-        // A fixed endpoint keeps URL activation small for the first prototype.
-        if (
-            (env.PENPOT_MCP_WEBSOCKET_PORT ?? "4402") !== "4402" ||
-            (env.PENPOT_MCP_SERVER_HOST ?? "localhost") !== "localhost"
-        ) {
-            throw new Error("The desktop prototype requires SERVER_HOST=localhost and WEBSOCKET_PORT=4402.");
+        const host = env.PENPOT_MCP_SERVER_HOST ?? "localhost";
+        if (!["localhost", "127.0.0.1", "::1"].includes(host)) {
+            throw new Error("Desktop integration requires a loopback PENPOT_MCP_SERVER_HOST.");
         }
+        const port = env.PENPOT_MCP_WEBSOCKET_PORT ?? "4402";
+        if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+            throw new Error("PENPOT_MCP_WEBSOCKET_PORT must be a port between 1 and 65535.");
+        }
+        this.webSocketUrl = `ws://${host === "::1" ? "[::1]" : host}:${Number(port)}`;
         this.penpotUrl = new URL(env.PENPOT_MCP_DESKTOP_URL ?? "https://design.penpot.app");
         if (
             !["http:", "https:"].includes(this.penpotUrl.protocol) ||
@@ -177,6 +180,10 @@ export class DesktopApp {
         const executable = require("electron") as string;
         const url = new URL(this.penpotUrl);
         url.searchParams.set("mcp", "local");
+        const statusUrl = new URL(this.webSocketUrl);
+        statusUrl.protocol = "http:";
+        statusUrl.port = String(port);
+        statusUrl.pathname = "/desktop/status";
         const env = { ...process.env };
         delete env.ELECTRON_RUN_AS_NODE;
         await new Promise<void>((done, reject) => {
@@ -186,8 +193,10 @@ export class DesktopApp {
                     entry,
                     "--penpot-url",
                     url.href,
+                    "--mcp-websocket-url",
+                    this.webSocketUrl,
                     "--status-url",
-                    `http://localhost:${port}/desktop/status`,
+                    statusUrl.href,
                     "--status-token",
                     this.token,
                     ...(openRequestId ? ["--open-request-id", openRequestId] : []),

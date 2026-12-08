@@ -133,7 +133,11 @@
 - Session bootstrap
   - Open new agent tabs with a URL that selects local MCP mode and automatic connection.
   - Activation syntax: `?mcp=local`; `?mcp=default` clears the tab-local override.
-  - The prototype uses `ws://localhost:4402` and requires the server to bind to `localhost`.
+  - Derive the local socket from `PENPOT_MCP_WEBSOCKET_PORT` (default 4402) and `PENPOT_MCP_SERVER_HOST` (`localhost`, `127.0.0.1` or `::1`). Derive the native HTTP status callback from the same host and the configured HTTP port.
+  - Windows-host testing alongside the devenv can use HTTP 4411, WebSocket 4412 and explicit bind address `127.0.0.1` to avoid occupied ports and localhost IPv4/IPv6 resolution differences.
+  - The server passes `--mcp-websocket-url` to Electron, which adds `mcp-ws` to the tab activation URL and allows that same endpoint in the configured origin's CSP.
+  - Local-mode endpoints are validated as loopback WebSocket URLs without credentials, paths, query strings or fragments; arbitrary remote targets are not accepted by local mode.
+  - Changing the configured endpoint while Electron is running returns a configuration conflict; quit the app before switching targets.
   - Preserve surviving tabs and their execution environments; subsequent requests select an existing Penpot connection explicitly.
 - Webapp status integration
   - Read each tab's initial status through Penpot's read-only JavaScript host API.
@@ -154,12 +158,12 @@
   - Use the same connection mechanism for manual configuration and URL-based activation.
 - URL-based local-mode activation
   - Read the mode parameter early, before authentication redirects.
-  - Store local-mode activation in tab-local `sessionStorage`; the prototype derives its fixed endpoint and automatic-connect intent from that mode.
-  - Remove the activation parameter from the address bar after consuming it.
+  - Store the resolved endpoint in tab-local `sessionStorage`; preserve it through login/navigation and accept the old stored "local" value as the default endpoint.
+  - Remove both `mcp` and `mcp-ws` activation parameters from the address bar after consuming them.
   - Preserve the configuration through reloads, login redirects and workspace navigation in that tab.
   - Do not write the override to profile settings or shared `localStorage`.
   - Ordinary tabs without an override retain normal behaviour.
-  - A fixed localhost endpoint is sufficient initially; configurable endpoints remain part of the wider design.
+  - `?mcp=local` uses `ws://localhost:4402`; an optional URL-encoded `mcp-ws` overrides it for that tab. `?mcp=default` clears the entire override.
 - Local plugin startup
   - Wait for confirmed authentication and plugin-runtime readiness.
   - Initialise the integrated plugin with the tab-local target and request connection automatically.

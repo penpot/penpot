@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { app, BrowserWindow, dialog } from "electron";
 import { join } from "node:path";
@@ -7,6 +8,19 @@ import { join } from "node:path";
 // Native smoke test: run the production entry without an inspector, against a
 // fixture implementing only the public host API. No real account is touched.
 const reports: any[] = [];
+// A real socket on a separate ephemeral port exercises the native connection policy.
+const socketServer = createServer();
+socketServer.on("upgrade", (request, socket) => {
+    const accept = createHash("sha1")
+        .update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+        .digest("base64");
+    socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+            accept +
+            "\r\n\r\n"
+    );
+    socket.on("error", () => {});
+});
 const server = createServer((request, response) => {
     if (request.url === "/desktop/status") {
         let body = "";
@@ -27,12 +41,16 @@ const server = createServer((request, response) => {
 sessionStorage.setItem("activation", new URL(location.href).searchParams.get("mcp"));
 window.snapshot = {version:1, authentication:localStorage.getItem("signed-in") ? "authenticated" : "checking", application:"ready",
  mcp:{status:"disconnected",sessionId:null},workspace:{status:"none",fileId:null,fileName:null}};
-if (snapshot.authentication === "authenticated") snapshot.mcp = {status:"connected", sessionId:crypto.randomUUID()};
 const listeners = new Set();
+const connect = () => {
+ const socket = new WebSocket(new URL(location.href).searchParams.get("mcp-ws"));
+ socket.onopen = () => {snapshot.mcp = {status:"connected", sessionId:crypto.randomUUID()}; listeners.forEach(cb=>cb(structuredClone(snapshot)));};
+};
+if (snapshot.authentication === "authenticated") connect();
 window.penpotHost = {getStatus:()=>structuredClone(snapshot),
  subscribe: cb => {listeners.add(cb); cb(structuredClone(snapshot)); return ()=>listeners.delete(cb);}};
 window.changeStatus = auth => {snapshot.authentication=auth;
- if (auth === "authenticated") {localStorage.setItem("signed-in","yes"); snapshot.mcp = {status:"connected", sessionId:crypto.randomUUID()};}
+ if (auth === "authenticated") {localStorage.setItem("signed-in","yes"); connect();}
  listeners.forEach(cb=>cb(structuredClone(snapshot)));};
 window.savedClosure = (()=>{let count=0; return ()=>++count;})();
 window.ticks = 0; setInterval(()=>window.ticks++,100);
@@ -53,12 +71,16 @@ async function waitFor(predicate: () => boolean, message: string) {
 async function run() {
     await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
     const port = (server.address() as any).port;
+    await new Promise<void>((resolve) => socketServer.listen(0, "localhost", resolve));
+    const webSocketUrl = `ws://localhost:${(socketServer.address() as any).port}`;
     const penpotUrl = `http://localhost:${port}/?mcp=local`;
     const statusUrl = `http://localhost:${port}/desktop/status`;
     const entry = join(__dirname, "main.cjs");
     process.argv.push(
         "--penpot-url",
         penpotUrl,
+        "--mcp-websocket-url",
+        webSocketUrl,
         "--status-url",
         statusUrl,
         "--status-token",
@@ -112,6 +134,8 @@ async function run() {
         "--user-data-dir=" + app.getPath("userData"),
         "--penpot-url",
         penpotUrl,
+        "--mcp-websocket-url",
+        webSocketUrl,
         "--status-url",
         statusUrl,
         "--status-token",

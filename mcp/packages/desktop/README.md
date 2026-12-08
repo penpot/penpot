@@ -33,6 +33,9 @@ Add `--desktop` to install, build and start with the dedicated app. For a Window
 
 ```powershell
 $env:PENPOT_MCP_DESKTOP_URL = "https://localhost:3449"
+$env:PENPOT_MCP_SERVER_HOST = "127.0.0.1"
+$env:PENPOT_MCP_SERVER_PORT = "4411"
+$env:PENPOT_MCP_WEBSOCKET_PORT = "4412"
 pnpm run bootstrap --desktop
 ```
 
@@ -42,10 +45,14 @@ pnpm run bootstrap --desktop
   - `PENPOT_MCP_DESKTOP=true` selects the same mode.
   - The published launcher uses the same bootstrap workflow: `npx @penpot/mcp --desktop`.
   - Build-only commands remain available for development; no separate desktop bootstrap/start command is needed.
-- The prototype uses `ws://localhost:4402`.
-  - Keep `PENPOT_MCP_SERVER_HOST=localhost` and WebSocket port 4402.
-  - The MCP HTTP port remains configurable; its default endpoint is `http://localhost:4401/mcp`.
+- The server's existing port settings also configure the desktop app.
+  - Defaults remain HTTP 4401 and WebSocket 4402; the example uses 4411/4412 to avoid ports published by the devenv container.
+  - Point the agent's MCP configuration at `http://127.0.0.1:4411/mcp` for this example.
+  - `PENPOT_MCP_SERVER_HOST` accepts `localhost` (default), `127.0.0.1` or `::1`; desktop mode supports any WebSocket port from 1 to 65535.
+  - The example uses explicit IPv4 to avoid differences in how clients resolve `localhost`. Both the socket and native status callback use the configured loopback address.
+  - The server passes its socket URL to Electron; Electron uses it in both the tab activation URL and the scoped connection policy.
   - Remote/multi-user mode cannot enable desktop interaction.
+  - TLS validation remains enabled; the Windows host must trust the development webapp's HTTPS certificate.
 - Connect the agent to the normal local MCP HTTP endpoint.
   - `open_tab` explicitly opens a new tab, launching Electron if necessary, and returns its Penpot `sessionId` after the server confirms the plugin connection.
   - Pass that `sessionId` to subsequent tools. Existing browser sessions remain usable through their existing IDs.
@@ -68,8 +75,11 @@ pnpm run bootstrap --desktop
   - Temporary creation-request correlation; no durable tab IDs or implicit agent ownership.
   - Explicit build/start scripts; recursive server builds do not launch Electron.
 - Penpot frontend
-  - `?mcp=local` selects the local endpoint and automatic connection.
-  - Activation is consumed before login/routing and retained in tab-local `sessionStorage`.
+  - `?mcp=local` selects the default local endpoint and automatic connection.
+  - `?mcp=local&mcp-ws=ws%3A%2F%2Flocalhost%3A4412` selects a different tab-local endpoint.
+  - Only loopback `ws:`/`wss:` endpoints are accepted in local mode, without credentials, paths, query strings or fragments.
+  - Invalid explicit endpoints fail instead of silently connecting to another server.
+  - Both activation parameters are consumed before login/routing; the resolved endpoint is retained in tab-local `sessionStorage`.
   - `?mcp=default` clears the override.
   - No profile settings or shared `localStorage` writes.
 - Integrated plugin
@@ -129,6 +139,7 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 - The smoke test requires a graphical display, or a virtual display on Linux.
   - Starts the real Electron app with a temporary profile and a fixture implementing the public API.
   - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-tray, hidden timers and callback reattachment with surviving closures.
+  - Opens a real WebSocket on a separate nondefault port to validate endpoint propagation and the connection policy.
   - Does not exercise a real Penpot login, document or rendering engine.
 - Frontend tests cover local startup, token/preference isolation and public status.
 - Plugin tests cover integrated local auto-connect and mode selection.
@@ -144,6 +155,7 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
   - Multiple clients can share that HTTP server; coordination between independent server processes remains future work.
 - One configured Penpot instance per running app.
   - Quit the app before changing the instance URL.
-- Fixed local WebSocket endpoint.
+- One configured local WebSocket endpoint per running app.
+  - Quit the app before changing the endpoint; existing tabs are never silently moved to another server.
 - No production installer, signing or auto-update.
 - Windows/macOS lifecycle, broader SSO flows and real Penpot editing/export still require end-to-end validation on the target desktop.

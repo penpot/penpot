@@ -1,7 +1,7 @@
 import type { PenpotHostStatus } from "@penpot/mcp-common";
 
-/** Adds only the prototype's socket to connect-src, preserving other resource restrictions. */
-export function allowLocalSocket(policy: string): string {
+/** Adds only the configured socket to connect-src, preserving other resource restrictions. */
+export function allowLocalSocket(policy: string, webSocketUrl: string): string {
     return policy
         .split(",")
         .map((part) => {
@@ -13,7 +13,7 @@ export function allowLocalSocket(policy: string): string {
             const inherited = directives.find((value) => /^default-src(?:\s|$)/i.test(value));
             const directive =
                 index < 0 ? (inherited?.replace(/^default-src/i, "connect-src") ?? "connect-src *") : directives[index];
-            const allowed = directive.replace(/(?:^|\s)'none'(?=\s|$)/g, "") + " ws://localhost:4402";
+            const allowed = directive.replace(/(?:^|\s)'none'(?=\s|$)/g, "") + " " + webSocketUrl;
             if (index < 0) {
                 directives.push(allowed);
             } else {

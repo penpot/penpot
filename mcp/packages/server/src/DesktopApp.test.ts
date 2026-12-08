@@ -70,7 +70,19 @@ test("unconfirmed connections time out and launch failures propagate", async (t)
 test("desktop mode rejects remote/multi-user mode and unsupported endpoints", () => {
     assert.throws(() => new DesktopApp({}, true), /local single-user/);
     assert.throws(() => new DesktopApp({ PENPOT_MCP_REMOTE_MODE: "true" }, false), /local single-user/);
-    assert.throws(() => new DesktopApp({ PENPOT_MCP_WEBSOCKET_PORT: "4502" }, false), /4402/);
+    assert.equal(new DesktopApp({ PENPOT_MCP_WEBSOCKET_PORT: "4412" }, false).webSocketUrl, "ws://localhost:4412");
+    assert.equal(
+        new DesktopApp({ PENPOT_MCP_SERVER_HOST: "127.0.0.1", PENPOT_MCP_WEBSOCKET_PORT: "4412" }, false).webSocketUrl,
+        "ws://127.0.0.1:4412"
+    );
+    assert.equal(
+        new DesktopApp({ PENPOT_MCP_SERVER_HOST: "::1", PENPOT_MCP_WEBSOCKET_PORT: "4412" }, false).webSocketUrl,
+        "ws://[::1]:4412"
+    );
+    assert.throws(() => new DesktopApp({ PENPOT_MCP_SERVER_HOST: "0.0.0.0" }, false), /loopback/);
+    for (const port of ["0", "65536", "4412oops", ""]) {
+        assert.throws(() => new DesktopApp({ PENPOT_MCP_WEBSOCKET_PORT: port }, false), /port/i);
+    }
     assert.throws(() => new DesktopApp({ PENPOT_MCP_DESKTOP_URL: "file:///etc/passwd" }, false), /HTTP/);
 });
 

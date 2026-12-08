@@ -4,8 +4,31 @@ import { getConfig, getHandoffConfig } from "./config";
 
 test("local activation preserves configured Penpot path and route", () => {
     const config = getConfig(["--penpot-url", "https://penpot.example/app/?screen=workspace"], {});
-    assert.equal(config.penpotUrl, "https://penpot.example/app/?screen=workspace&mcp=local");
+    assert.equal(
+        config.penpotUrl,
+        "https://penpot.example/app/?screen=workspace&mcp=local&mcp-ws=ws%3A%2F%2Flocalhost%3A4402"
+    );
     assert.equal(config.statusUrl, undefined);
+});
+
+test("configured socket is propagated to the tab and survives native handoff", () => {
+    const config = getConfig(["--mcp-websocket-url", "ws://localhost:4412"], {});
+    assert.equal(new URL(config.penpotUrl).searchParams.get("mcp-ws"), "ws://localhost:4412");
+    assert.deepEqual(getHandoffConfig({ config }), config);
+});
+
+test("local socket configuration rejects remote targets and malformed endpoints", () => {
+    for (const url of [
+        "https://localhost:4412",
+        "ws://foreign.example:4412",
+        "ws://user@localhost:4412",
+        "ws://localhost:4412/path",
+        "ws://localhost:4412/?token=x",
+        "ws://localhost:70000",
+        "ws://localhost:0",
+    ]) {
+        assert.throws(() => getConfig(["--mcp-websocket-url", url], {}));
+    }
 });
 
 test("desktop reports can only target the local server with a token", () => {

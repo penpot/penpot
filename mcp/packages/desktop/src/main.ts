@@ -174,7 +174,7 @@ if (!app.requestSingleInstanceLock({ config })) {
                         ? [
                               {
                                   id: next.openRequestId,
-                                  error: "desktop_configuration_conflict: Quit the app before changing Penpot instances.",
+                                  error: "desktop_configuration_conflict: Quit the app before changing Penpot instances or local endpoints.",
                               },
                           ]
                         : [],
@@ -183,7 +183,7 @@ if (!app.requestSingleInstanceLock({ config })) {
                             id: "unavailable",
                             health: "unavailable",
                             status: null,
-                            error: "Prototype already hosts another Penpot URL. Quit the app before changing instances.",
+                            error: "Prototype already uses another Penpot URL or local endpoint. Quit the app before changing configuration.",
                         },
                     ],
                 });
@@ -241,7 +241,7 @@ if (!app.requestSingleInstanceLock({ config })) {
                         name.toLowerCase() === "content-security-policy" ||
                         name.toLowerCase() === "content-security-policy-report-only"
                     ) {
-                        headers[name] = headers[name].map(allowLocalSocket);
+                        headers[name] = headers[name].map((policy) => allowLocalSocket(policy, config.webSocketUrl));
                     }
                 }
                 callback({ responseHeaders: headers });

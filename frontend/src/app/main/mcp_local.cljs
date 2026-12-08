@@ -19,26 +19,46 @@
   []
   @configuration)
 
+(defn- get-server-url
+  "Validates a local-mode endpoint before it can override the plugin target."
+  [value]
+  (let [url (js/URL. value)]
+    (when-not (and (#{"ws:" "wss:"} (.-protocol url))
+                   (#{"localhost" "127.0.0.1" "[::1]"} (.-hostname url))
+                   (not= "0" (.-port url))
+                   (= "/" (.-pathname url))
+                   (= "" (.-search url) (.-hash url) (.-username url) (.-password url)))
+      (throw (js/Error. "Local MCP requires a loopback WebSocket URL with a valid port and no credentials, path, query or fragment.")))
+    (.-origin url)))
+
 (defn initialize
-  "Consumes ?mcp=local before routing/login and retains the override in this
-  tab's sessionStorage. ?mcp=default explicitly clears it. The prototype
-  deliberately accepts no arbitrary WebSocket URL from navigation parameters."
+  "Consumes ?mcp=local and optional mcp-ws before routing/login. Retains the
+  endpoint in tab-local sessionStorage; ?mcp=default clears the override."
   []
-  (let [url   (js/URL. (.-href globals/location))
-        mode  (.get (.-searchParams url) "mcp")
-        store (.-sessionStorage globals/window)]
-    (try
-      (case mode
-        "local" (.setItem store storage-key "local")
-        "default" (.removeItem store storage-key)
-        nil)
-      (reset! configuration
-              (when (= "local" (.getItem store storage-key))
-                {:server-url default-server-url}))
-      (catch :default _
-        ;; Storage may be disabled. Honour explicit activation for this load.
-        (reset! configuration
-                (when (= mode "local") {:server-url default-server-url}))))
+  ;; Invalid explicit configuration must not leave a previous target active.
+  (reset! configuration nil)
+  (let [url      (js/URL. (.-href globals/location))
+        mode     (.get (.-searchParams url) "mcp")
+        explicit (when (= mode "local")
+                   (get-server-url (or (.get (.-searchParams url) "mcp-ws")
+                                       default-server-url)))
+        stored   (try
+                   (let [store (.-sessionStorage globals/window)]
+                     (case mode
+                       "local" (.setItem store storage-key explicit)
+                       "default" (.removeItem store storage-key)
+                       nil)
+                     (.getItem store storage-key))
+                   (catch :default _
+                     ;; Storage may be disabled; explicit activation still works for this load.
+                     nil))
+        target   (case mode
+                   "local" explicit
+                   "default" nil
+                   (when (some? stored)
+                     (get-server-url (if (= stored "local") default-server-url stored))))]
+    (reset! configuration (when target {:server-url target}))
     (when (#{"local" "default"} mode)
       (.delete (.-searchParams url) "mcp")
+      (.delete (.-searchParams url) "mcp-ws")
       (.replaceState (.-history globals/window) nil "" (str url)))))
