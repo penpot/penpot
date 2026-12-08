@@ -1,14 +1,23 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { z } from "zod";
-import type { DesktopStatus } from "@penpot/mcp-common";
+import type { DesktopOpenResult, DesktopStatus } from "@penpot/mcp-common";
 
 /** Validates the small report sent by the native process; no arbitrary app data is retained. */
 const statusSchema = z.object({
+    requests: z
+        .array(
+            z.union([
+                z.object({ id: z.string().max(128), sessionId: z.string().min(1).max(128) }),
+                z.object({ id: z.string().max(128), error: z.string().min(1).max(2000) }),
+            ])
+        )
+        .max(32)
+        .optional(),
     tabs: z
         .array(
             z.object({
@@ -42,7 +51,9 @@ export class DesktopApp {
     readonly penpotUrl: URL;
     private report: DesktopStatus = { tabs: [] };
     private receivedAt = 0;
+    private launched = false;
     private launchError: string | null = null;
+    private readonly pending = new Map<string, (result: DesktopOpenResult) => void>();
 
     constructor(env: NodeJS.ProcessEnv, multiUser: boolean) {
         if (multiUser || env.PENPOT_MCP_REMOTE_MODE === "true") {
@@ -79,6 +90,9 @@ export class DesktopApp {
         this.report = statusSchema.parse(body);
         this.receivedAt = Date.now();
         this.launchError = null;
+        for (const result of this.report.requests ?? []) {
+            this.pending.get(result.id)?.(result);
+        }
         return true;
     }
 
@@ -88,7 +102,9 @@ export class DesktopApp {
             state: this.launchError
                 ? "launch-failed"
                 : this.receivedAt === 0
-                  ? "starting"
+                  ? this.launched
+                      ? "starting"
+                      : "not-started"
                   : Date.now() - this.receivedAt > 15000
                     ? "unreachable"
                     : "running",
@@ -99,8 +115,59 @@ export class DesktopApp {
         };
     }
 
+    /** Opens one new tab on explicit request; the returned ID belongs to Penpot, not MCP transport. */
+    async openTab(
+        port: number,
+        isConnected: (sessionId: string) => boolean,
+        timeoutMs = 30000
+    ): Promise<{ sessionId: string }> {
+        if (this.pending.size >= 16) {
+            throw new Error("desktop_busy: Too many pending open_tab requests.");
+        }
+        const id = randomUUID();
+        return new Promise((resolve, reject) => {
+            let result: DesktopOpenResult | undefined;
+            const finish = (error?: Error, sessionId?: string) => {
+                if (!this.pending.delete(id)) {
+                    return;
+                }
+                clearTimeout(timeout);
+                clearInterval(poll);
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve({ sessionId: sessionId! });
+                }
+            };
+            const check = () => {
+                if (result?.error) {
+                    finish(new Error(result.error));
+                } else if (result?.sessionId && isConnected(result.sessionId)) {
+                    finish(undefined, result.sessionId);
+                }
+            };
+            const timeout = setTimeout(
+                () =>
+                    finish(
+                        new Error(
+                            "connection_timeout: The new desktop tab did not establish a usable Penpot connection. Inspect desktop_status before opening another tab."
+                        )
+                    ),
+                timeoutMs
+            );
+            // Native status and the plugin handshake travel independently; check both before success.
+            const poll = setInterval(check, 100);
+            this.pending.set(id, (value) => {
+                result = value;
+                check();
+            });
+            void this.launch(port, id).catch((error: Error) => finish(error));
+        });
+    }
+
     /** Launches without a shell or inherited terminal; stopping the server leaves the app alive. */
-    async launch(port: number): Promise<void> {
+    async launch(port: number, openRequestId?: string): Promise<void> {
+        this.launched = true;
         const desktopRoot = fileURLToPath(new URL("../../desktop/", import.meta.url));
         const entry = resolve(desktopRoot, "dist/main.cjs");
         if (!existsSync(entry)) {
@@ -123,6 +190,7 @@ export class DesktopApp {
                     `http://localhost:${port}/desktop/status`,
                     "--status-token",
                     this.token,
+                    ...(openRequestId ? ["--open-request-id", openRequestId] : []),
                 ],
                 { detached: true, stdio: "ignore", windowsHide: true, env }
             );

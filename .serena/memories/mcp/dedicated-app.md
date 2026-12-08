@@ -6,7 +6,7 @@
   - Prevent background-tab suspension from interrupting MCP activity.
   - Keep Penpot available while hidden, with the editor accessible on demand.
 - Automatic connection to the local MCP server
-  - Launch or reuse the dedicated app when the local server starts.
+  - Launch or reuse the dedicated app when a client explicitly requests a new tab.
   - Eliminate manual plugin connection steps.
 - Normal Penpot login and editor
   - Open `https://design.penpot.app` or a configured Penpot instance.
@@ -29,7 +29,7 @@
   - `PENPOT_MCP_DESKTOP=true` selects the same mode. No separate `bootstrap:desktop` or `start:desktop` commands.
   - Existing developer start/build commands retain their meanings.
   - Reject desktop mode in remote/multi-user mode.
-  - Start or reuse the app and supply its connection configuration.
+  - Start or reuse the app and supply its connection configuration when servicing an explicit client request for a new tab.
   - Receives connection and readiness status.
   - Continues to handle agent requests and local filesystem operations.
 - Electron hosts the regular Penpot webapp
@@ -44,22 +44,23 @@
   - Each tab hosts a separate Penpot webapp instance and execution environment.
   - At most one agent may control a given tab at a time.
   - Multiple tabs must be able to run agent work concurrently, including when they show the same file.
-  - The initial implementation may expose one tab, but configuration, status and control must be associated with individual tabs from the outset.
+  - Configuration, status and control are associated with individual tabs; the native Tabs menu switches visible views without unloading them.
 - Prototype status
   - Initial implementation lives in `mcp/packages/desktop`; setup and public contracts are documented in its `README.md`.
   - Frontend and MCP module checks, TypeScript checks and server/plugin builds passed.
-  - A real Electron smoke test with a fixture validated login reveal, hidden timers, close-to-tray and reattachment with a surviving closure.
+  - A real Electron smoke test with a fixture validates explicit multi-tab creation, login failure and retry, separate session IDs, hidden timers, close-to-tray and callback reattachment with surviving closures.
   - Real Penpot login/editing/export, hosted HTTPS policies and Windows/macOS behaviour still require end-to-end validation.
 
 ## Intended user experience
 
 - Startup with a valid retained login
-  - Local MCP server opens or reuses its app session.
+  - An explicit client request creates a tab in the app; server startup alone does not select or create an agent tab.
   - Plugin connects automatically.
   - App remains available in the background without connection clicks.
-- Startup without a valid login
-  - App shows the normal Penpot login UI and prompts the user.
-  - Successful authentication automatically completes the MCP connection.
+- New-tab request without a valid login
+  - App shows the normal Penpot login UI; the request immediately returns a login-required error.
+  - The agent asks the user to log in and report when finished.
+  - After the user's confirmation, the agent retries the request; login does not resume or complete the failed request.
 - Login expiry or logout
   - App requests interaction again.
   - Agent receives an actionable login-required status.
@@ -67,6 +68,43 @@
   - User can show or hide the editor at any time.
   - Closing the window normally hides it to the tray.
   - Unrelated Penpot tabs retain their existing connection settings.
+
+### Desktop session selection
+
+- Explicit client requests govern tab creation
+  - The local HTTP MCP server is potentially shared; its startup or restart does not represent a new agent conversation or imply ownership of a tab.
+  - Create a new tab only when a client explicitly requests one; omission of a session ID from an ordinary tool call does not trigger tab creation.
+  - Open the tab with automatic local MCP connection, obtain its Penpot connection/session ID through the public host status API, and confirm the corresponding plugin connection before returning that ID.
+  - The client supplies the returned Penpot session ID in subsequent requests using existing routing.
+  - Clients can instead use an existing connection, including one manually connected in the user's regular browser.
+- Identity and request correlation
+  - No durable tab identifier or persistent server-to-tab ownership association is required by this flow.
+  - Electron may use an in-memory tab reference and a temporary request identifier to correlate concurrent creation requests with the correct status reports.
+  - The Penpot session ID is an application-level connection handle, not an MCP protocol session or agent identity.
+  - Matching a Penpot URL, WebSocket endpoint, transport connection or server process does not identify an agent's intended tab.
+- Login is a prerequisite, not part of the tab-creation request
+  - If missing authentication is detected, immediately return a login-required error to the agent and reveal the Electron app for login.
+  - The agent tells the user to log in and to notify the agent when login is complete.
+  - End the request on that error; do not keep it pending during login or introduce a continuation handle for login.
+  - After the user's confirmation, the agent retries the explicit new-tab request; verify authentication again rather than treating confirmation as proof.
+  - Keep any UI needed for login available, but do not leave a pending agent tab-creation operation that completes automatically after login.
+  - With authentication established, bound the wait for plugin connection readiness and report connection failures normally.
+- Future investigation: agent assignment
+  - The server cannot currently tell whether another agent is already using a connected session; explicit selection does not guarantee exclusive ownership.
+  - Requiring users to supply a session ID at the start of every conversation is not satisfactory UX for reusing the browser tab already in front of them.
+  - Consider application-level assignment tracking for convenient existing-connection selection and conflicting-agent prevention.
+  - Agent identity, assignment lifetime, release and recovery remain open; no ownership model is implied by the current design.
+- Protocol context
+  - MCP specification 2026-07-28 is stateless: application state spanning requests must be addressed by an explicit client-supplied identifier, and even a stdio process must not be treated as a conversation identity.
+  - Reference: https://modelcontextprotocol.io/specification/2026-07-28/basic/index#statelessness
+- Implementation status
+  - `open_tab` and `desktop_status` are registered only in desktop mode; server startup no longer launches a tab.
+  - `open_tab` launches Electron on demand and uses a temporary creation-request ID in the single-instance handoff and native status report.
+  - Electron returns login failure immediately when detected; later login cannot resume that failed request.
+  - The server returns the reported Penpot session ID only after the plugin bridge confirms that connection is usable.
+  - Connection readiness is bounded to 25 seconds in Electron and 30 seconds in the server.
+  - Native Tabs menus select among persistent views; no durable tab ID or server/agent ownership association is stored.
+  - Limits: 32 tabs per app, 16 pending creation requests per server, one configured Penpot URL and server callback per running app. Individual tab closing and coordination between independent server processes remain future work.
 
 ## Component changes
 
@@ -96,7 +134,7 @@
   - Open new agent tabs with a URL that selects local MCP mode and automatic connection.
   - Activation syntax: `?mcp=local`; `?mcp=default` clears the tab-local override.
   - The prototype uses `ws://localhost:4402` and requires the server to bind to `localhost`.
-  - Reattach to surviving tabs without reopening the URL or reloading the page.
+  - Preserve surviving tabs and their execution environments; subsequent requests select an existing Penpot connection explicitly.
 - Webapp status integration
   - Read each tab's initial status through Penpot's read-only JavaScript host API.
   - Subscribe to subsequent changes instead of polling or inspecting internal application state.
@@ -170,18 +208,18 @@
 - App lifecycle management
   - Launch or reuse the app and provide its configuration.
   - Leave the app running when the MCP server stops, disconnects or restarts.
-  - Reattach to the surviving app/tabs after restart without reloading their execution environments.
+  - Reuse the surviving app process; tab selection follows the desktop session-selection flow above rather than inferring a tab from the app instance or endpoint.
   - Use Electron's single-instance `additionalData` handoff; Chromium can reorder command-line arguments.
   - Native reports use Electron `net.fetch` and a fresh per-server callback token.
   - Register `desktop_status` only in desktop mode; it remains usable before the plugin connects.
   - Wait for the plugin handshake before reporting a usable connection.
   - Expose startup, login-required, connection and error states to the agent.
 - Connection routing and agent ownership
-  - Associate each controlled tab with its Penpot connection/session ID.
+  - Correlate each requested new tab with its Penpot connection/session ID until creation completes; no durable server-to-tab ownership association is required.
   - Preserve existing selection by `sessionId`.
   - Treat process launch and page load as intermediate states, not connection completion.
   - Current routing selects a connection; it does not reserve that tab for one agent.
-  - Define exclusive agent assignment before enabling concurrent agents, including how an owner is identified, how ownership is released and how it is recovered after disconnection.
+  - Investigate exclusive agent assignment separately, including identity, release and recovery; current explicit session routing provides no ownership guarantee.
   - Do not assume one MCP client connection necessarily identifies one agent conversation.
 - Existing local launch mode
   - The documented launcher starts a single-user server with a shared local Streamable HTTP endpoint.
@@ -229,7 +267,7 @@
 - App lifetime independent of server lifetime
   - Keep the app and its tabs alive when the local MCP server stops or restarts.
   - Users may continue editing or inspecting results while MCP is unavailable.
-  - A server restart should restore connectivity without closing or reloading the tabs.
+  - Surviving tabs may reconnect after a server restart without reloading; reconnecting sockets does not by itself select a tab for an agent.
   - Explicit app quit remains the user's way to end the application.
 - Authentication persistence
   - Cookies and browser storage can survive app restarts.
@@ -256,9 +294,9 @@
 
 ### Scope
 
-- One local MCP server, one controlled tab, one configured Penpot instance.
-  - This is the initial implementation scope, not the final concurrency model.
-  - Use tab-specific interfaces and state so parallel tabs can be added without redesigning control and routing.
+- One shared local HTTP MCP server and one configured Penpot instance, with explicit creation of multiple tabs.
+  - Each new-tab request returns its own Penpot session ID; no exclusive agent assignment is implied.
+  - The app and its tabs remain alive across server shutdown; routing uses the existing Penpot connection IDs.
 - Electron shell with frontend/plugin bootstrap and status integration.
 - Direct WebSocket connection first; native transport if necessary.
 
@@ -279,7 +317,7 @@
 - Lifecycle
   - Show/hide and close-to-tray preserve execution state.
   - Stopping the MCP server leaves the app usable and its execution state intact.
-  - Restarting the server reconnects to the same surviving tab without reloading it.
+  - Reusing an explicitly selected surviving session preserves its tab and execution state; only an explicit new-tab request creates a tab.
   - Navigation/reload retains connection configuration.
   - Any lost execution state is reported.
 - Session-local configuration
@@ -294,16 +332,16 @@
 
 - Validate the implemented direct WebSocket path against the target hosted HTTPS instance.
 - Use native WebSocket transport only if those tests demonstrate a need.
-- Mapping app tabs to Penpot connections.
+- Implement and validate the tab-to-connection mapping and bounded readiness wait described under desktop session selection.
 - Agent ownership identity, exclusive assignment, release and recovery for parallel operation.
 
 ### Subsequent product work
 
 - Installation, updates and signing.
 - Broader OS and SSO coverage.
-- Parallel agent sessions in separate tabs.
-  - Required product capability, supported by the initial architecture.
-  - Validate exclusive tab ownership and concurrent execution.
+- Agent assignment and richer tab lifecycle.
+  - Explicit multi-tab creation is implemented; automatic selection of an existing tab and exclusive ownership remain open.
+  - Add individual tab closing and validate concurrent real Penpot editing.
 - Coordination with multiple local server processes, if needed beyond the normal shared-server launch.
 
 ## Code and documentation anchors

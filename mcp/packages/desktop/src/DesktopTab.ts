@@ -8,7 +8,6 @@ type TabStatus = DesktopStatus["tabs"][number];
 /** One persistent webapp instance. Routing/status belong to this tab, never to UI focus. */
 export class DesktopTab {
     readonly view: WebContentsView;
-    readonly id = "primary";
     private health: TabStatus["health"] = "loading";
     private status: PenpotHostStatus | null = null;
     private error?: string;
@@ -20,7 +19,9 @@ export class DesktopTab {
         private readonly window: BrowserWindow,
         session: Session,
         readonly url: string,
-        private readonly changed: () => void
+        private readonly changed: () => void,
+        readonly id: string,
+        private readonly select: () => void
     ) {
         this.origin = new URL(url).origin;
         this.view = new WebContentsView({
@@ -37,6 +38,7 @@ export class DesktopTab {
         });
         const contents = this.view.webContents;
         window.contentView.addChildView(this.view);
+        this.view.setVisible(false);
         const resize = () => {
             const [width, height] = window.getContentSize();
             this.view.setBounds({ x: 0, y: 0, width, height });
@@ -158,7 +160,7 @@ export class DesktopTab {
                 type: "info",
                 title: "Sign in to Penpot",
                 message: "Sign in to Penpot to connect your agent.",
-                detail: "The local MCP connection starts automatically after login.",
+                detail: "Tell your agent when login is complete so it can retry opening a tab.",
                 buttons: ["Continue"],
             });
         } else if (status.authentication === "authenticated") {
@@ -173,6 +175,7 @@ export class DesktopTab {
     }
 
     show(): void {
+        this.select();
         if (this.window.isMinimized()) {
             this.window.restore();
         }

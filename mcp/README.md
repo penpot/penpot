@@ -60,8 +60,10 @@ Follow the steps below to enable the integration.
 
 ### Optional dedicated desktop app (prototype)
 
-The local server can optionally launch a persistent Electron app and connect its
-integrated plugin automatically. This requires a webapp build containing the desktop
+In desktop mode, the local server exposes `open_tab` to launch a persistent Electron
+app on demand, open a new tab and return its connected Penpot session ID.
+If login is missing, the tool immediately reports an error and shows the login UI;
+the agent retries after the user confirms login. This requires a webapp build containing the desktop
 integration. Use `pnpm run bootstrap --desktop` from the source checkout, or
 `npx @penpot/mcp --desktop` for the published package. See
 [desktop setup, lifecycle and limits](packages/desktop/README.md).

@@ -1,9 +1,11 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage, session, ipcMain, dialog, net } from "electron";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import type { DesktopStatus } from "@penpot/mcp-common";
 import { getConfig, getHandoffConfig, type DesktopConfig } from "./config";
 import { allowLocalSocket } from "./policy";
 import { DesktopTab } from "./DesktopTab";
+import { OpenTabRequests, LOGIN_REQUIRED } from "./OpenTabRequests";
 
 let config = getConfig(process.argv, process.env);
 let tab: DesktopTab | undefined;
@@ -11,6 +13,44 @@ let window: BrowserWindow;
 let tray: Tray;
 let quitting = false;
 let reporting = false;
+let reportAgain = false;
+const queuedReports: Array<{ target: DesktopConfig; status: DesktopStatus }> = [];
+const tabs: DesktopTab[] = [];
+const requests = new OpenTabRequests(() => void report());
+const queuedOpens: string[] = [];
+let createTab: (() => DesktopTab) | undefined;
+
+/** A launch is a command to create a tab, not a claim on an existing agent session. */
+function openTab(requestId: string): void {
+    if (!createTab) {
+        queuedOpens.push(requestId);
+        return;
+    }
+    const loginTab = tabs.find((item) => item.getStatus().status?.authentication === "login-required");
+    if (loginTab) {
+        loginTab.show();
+        requests.fail(requestId, LOGIN_REQUIRED);
+        return;
+    }
+    if (tabs.length >= 32) {
+        requests.fail(
+            requestId,
+            "tab_limit: The desktop prototype supports at most 32 tabs. Quit the app to release them."
+        );
+        return;
+    }
+    const created = createTab();
+    requests.start(requestId, created.id);
+    requests.observe(created.getStatus());
+}
+
+function selectTab(selected: DesktopTab): void {
+    tab = selected;
+    for (const item of tabs) {
+        item.view.setVisible(item === selected);
+    }
+    update();
+}
 
 app.setName("Penpot MCP Desktop");
 // Launching the bundle file and opening the package must use the same persistent profile.
@@ -20,25 +60,47 @@ if (!app.commandLine.hasSwitch("user-data-dir")) {
 
 /** Native reports continue while hidden; a server restart replaces only the callback, not the page. */
 async function report(target: DesktopConfig = config, override?: DesktopStatus): Promise<void> {
-    if (!target.statusUrl || !target.statusToken || reporting) {
+    if (!target.statusUrl || !target.statusToken) {
+        return;
+    }
+    if (reporting) {
+        if (override) {
+            queuedReports.push({ target, status: override });
+        } else {
+            reportAgain = true;
+        }
         return;
     }
     reporting = true;
+    const results = requests.getResults();
     try {
-        await net.fetch(target.statusUrl, {
+        const response = await net.fetch(target.statusUrl, {
             method: "POST",
             headers: { "content-type": "application/json", authorization: `Bearer ${target.statusToken}` },
-            body: JSON.stringify(override ?? { tabs: tab ? [tab.getStatus()] : [] }),
+            body: JSON.stringify(override ?? { tabs: tabs.map((item) => item.getStatus()), requests: results }),
             signal: AbortSignal.timeout(2000),
         });
+        if (response.ok && !override) {
+            requests.acknowledge(results);
+        }
     } catch {
         // Server downtime must not terminate the editor or prompt for login.
     } finally {
         reporting = false;
+        const queued = queuedReports.shift();
+        if (queued) {
+            void report(queued.target, queued.status);
+        } else if (reportAgain) {
+            reportAgain = false;
+            void report();
+        }
     }
 }
 
 function update(): void {
+    for (const item of tabs) {
+        requests.observe(item.getStatus());
+    }
     const status = tab?.getStatus();
     const label =
         status?.status?.authentication === "login-required"
@@ -49,10 +111,53 @@ function update(): void {
         { label: label.slice(0, 100), enabled: false },
         { label: "Show Penpot", click: () => tab?.show() },
         { label: "Hide Penpot", click: () => window.hide() },
+        {
+            label: "Tabs",
+            submenu: tabs.map((item, index) => ({
+                label: `${index + 1}: ${item.getStatus().status?.workspace.fileName ?? "Penpot"}`,
+                type: "radio" as const,
+                checked: item === tab,
+                click: () => item.show(),
+            })),
+        },
         { type: "separator" },
         { label: "Quit Penpot Desktop", click: () => app.quit() },
     ]);
     tray?.setContextMenu(menu);
+    Menu.setApplicationMenu(
+        Menu.buildFromTemplate([
+            {
+                label: "Penpot",
+                submenu: [
+                    { label: "Show editor", click: () => tab?.show() },
+                    { label: "Hide to tray", click: () => window.hide() },
+                    { label: "Quit", click: () => app.quit() },
+                ],
+            },
+            { label: "Tabs", submenu: menu.items.find((item) => item.label === "Tabs")!.submenu },
+            {
+                label: "Edit",
+                submenu: [
+                    { role: "undo" },
+                    { role: "redo" },
+                    { type: "separator" },
+                    { role: "cut" },
+                    { role: "copy" },
+                    { role: "paste" },
+                    { role: "selectAll" },
+                ],
+            },
+            {
+                label: "Debug",
+                submenu: [
+                    {
+                        label: "Open editor developer tools",
+                        click: () => tab?.view.webContents.openDevTools({ mode: "detach" }),
+                    },
+                ],
+            },
+        ])
+    );
     void report();
 }
 
@@ -65,9 +170,17 @@ if (!app.requestSingleInstanceLock({ config })) {
             const next = getHandoffConfig(data);
             if (next.penpotUrl !== config.penpotUrl) {
                 void report(next, {
+                    requests: next.openRequestId
+                        ? [
+                              {
+                                  id: next.openRequestId,
+                                  error: "desktop_configuration_conflict: Quit the app before changing Penpot instances.",
+                              },
+                          ]
+                        : [],
                     tabs: [
                         {
-                            id: "primary",
+                            id: "unavailable",
                             health: "unavailable",
                             status: null,
                             error: "Prototype already hosts another Penpot URL. Quit the app before changing instances.",
@@ -77,8 +190,11 @@ if (!app.requestSingleInstanceLock({ config })) {
                 return;
             }
             config = next;
+            if (next.openRequestId) {
+                openTab(next.openRequestId);
+            }
             void report();
-            // Reattachment must not focus, reload or discard a user's live tab.
+            // Existing tabs remain alive; no server or agent implicitly owns them.
         } catch (error) {
             console.error("Could not reattach desktop server", error);
         }
@@ -154,41 +270,29 @@ if (!app.requestSingleInstanceLock({ config })) {
             );
             tray = new Tray(icon);
             tray.on("click", () => tab?.show());
-            Menu.setApplicationMenu(
-                Menu.buildFromTemplate([
-                    {
-                        label: "Penpot",
-                        submenu: [
-                            { label: "Show editor", click: () => tab?.show() },
-                            { label: "Hide to tray", click: () => window.hide() },
-                            { label: "Quit", click: () => app.quit() },
-                        ],
-                    },
-                    {
-                        label: "Edit",
-                        submenu: [
-                            { role: "undo" },
-                            { role: "redo" },
-                            { type: "separator" },
-                            { role: "cut" },
-                            { role: "copy" },
-                            { role: "paste" },
-                            { role: "selectAll" },
-                        ],
-                    },
-                    {
-                        label: "Debug",
-                        submenu: [
-                            {
-                                label: "Open editor developer tools",
-                                click: () => tab?.view.webContents.openDevTools({ mode: "detach" }),
-                            },
-                        ],
-                    },
-                ])
-            );
-            tab = new DesktopTab(window, browserSession, config.penpotUrl, update);
-            ipcMain.on("penpot-desktop:status", (event, value) => tab?.receive(event, value));
+            createTab = () => {
+                let created: DesktopTab;
+                created = new DesktopTab(window, browserSession, config.penpotUrl, update, randomUUID(), () =>
+                    selectTab(created)
+                );
+                tabs.push(created);
+                selectTab(created);
+                return created;
+            };
+            ipcMain.on("penpot-desktop:status", (event, value) => {
+                for (const item of tabs) {
+                    item.receive(event, value);
+                }
+            });
+            if (config.openRequestId) {
+                openTab(config.openRequestId);
+            } else if (!config.statusUrl) {
+                // Direct diagnostic launches provide a UI without creating an MCP request.
+                createTab().show();
+            }
+            for (const id of queuedOpens.splice(0)) {
+                openTab(id);
+            }
             setInterval(() => {
                 void report();
             }, 5000);

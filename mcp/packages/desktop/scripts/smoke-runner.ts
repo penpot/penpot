@@ -25,12 +25,15 @@ const server = createServer((request, response) => {
     });
     response.end(`<!doctype html><title>Host fixture</title><h1>Host fixture</h1><script>
 sessionStorage.setItem("activation", new URL(location.href).searchParams.get("mcp"));
-window.snapshot = {version:1, authentication:"checking", application:"ready",
+window.snapshot = {version:1, authentication:localStorage.getItem("signed-in") ? "authenticated" : "checking", application:"ready",
  mcp:{status:"disconnected",sessionId:null},workspace:{status:"none",fileId:null,fileName:null}};
+if (snapshot.authentication === "authenticated") snapshot.mcp = {status:"connected", sessionId:crypto.randomUUID()};
 const listeners = new Set();
 window.penpotHost = {getStatus:()=>structuredClone(snapshot),
  subscribe: cb => {listeners.add(cb); cb(structuredClone(snapshot)); return ()=>listeners.delete(cb);}};
-window.changeStatus = auth => {snapshot.authentication=auth; listeners.forEach(cb=>cb(structuredClone(snapshot)));};
+window.changeStatus = auth => {snapshot.authentication=auth;
+ if (auth === "authenticated") {localStorage.setItem("signed-in","yes"); snapshot.mcp = {status:"connected", sessionId:crypto.randomUUID()};}
+ listeners.forEach(cb=>cb(structuredClone(snapshot)));};
 window.savedClosure = (()=>{let count=0; return ()=>++count;})();
 window.ticks = 0; setInterval(()=>window.ticks++,100);
 dispatchEvent(new Event("penpot-host-ready"));
@@ -53,7 +56,16 @@ async function run() {
     const penpotUrl = `http://localhost:${port}/?mcp=local`;
     const statusUrl = `http://localhost:${port}/desktop/status`;
     const entry = join(__dirname, "main.cjs");
-    process.argv.push("--penpot-url", penpotUrl, "--status-url", statusUrl, "--status-token", "first");
+    process.argv.push(
+        "--penpot-url",
+        penpotUrl,
+        "--status-url",
+        statusUrl,
+        "--status-token",
+        "first",
+        "--open-request-id",
+        "initial"
+    );
     dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
     // Show startup failures in the test log instead of waiting for a modal dialog.
     dialog.showErrorBox = (title, message) => {
@@ -81,6 +93,13 @@ async function run() {
         "Login-required status was not delivered"
     );
     assert.equal(window.isVisible(), true);
+    await waitFor(
+        () =>
+            reports.some((item) =>
+                item.report.requests?.some((r: any) => r.id === "initial" && r.error?.startsWith("login_required"))
+            ),
+        "Missing login did not fail the request"
+    );
     await page('changeStatus("authenticated")');
     assert.equal(await page("savedClosure()"), 1);
     window.close();
@@ -101,17 +120,38 @@ async function run() {
     if (app.commandLine.hasSwitch("no-sandbox")) {
         args.push("--no-sandbox");
     }
-    const reattach = spawn(process.execPath, args, { stdio: "inherit" });
-    const exitCode = await new Promise((resolve, reject) => {
-        reattach.once("exit", resolve);
-        reattach.once("error", reject);
-    });
-    assert.equal(exitCode, 0);
+    const invoke = async (id?: string) => {
+        const child = spawn(process.execPath, [...args, ...(id ? ["--open-request-id", id] : [])], {
+            stdio: "inherit",
+        });
+        const exitCode = await new Promise((resolve, reject) => {
+            child.once("exit", resolve);
+            child.once("error", reject);
+        });
+        assert.equal(exitCode, 0);
+    };
+    await invoke();
     await waitFor(() => reports.some((item) => item.token === "Bearer second"), "Server reattachment failed");
     assert.equal(await page("savedClosure()"), 2);
     assert.equal(window.isVisible(), false);
+    assert.equal(window.contentView.children.length, 1);
+    assert.equal(
+        reports.some((item) => item.report.requests?.some((r: any) => r.id === "initial" && r.sessionId)),
+        false
+    );
+    await invoke("second-tab");
+    await invoke("third-tab");
+    const result = (id: string) => reports.flatMap((item) => item.report.requests ?? []).find((r) => r.id === id);
+    await waitFor(
+        () => !!result("second-tab")?.sessionId && !!result("third-tab")?.sessionId,
+        "New tabs did not report separate sessions"
+    );
+    assert.notEqual(result("second-tab").sessionId, result("third-tab").sessionId);
+    assert.equal(window.contentView.children.length, 3);
+    assert.equal(await page("savedClosure()"), 3);
+    assert.equal(window.isVisible(), false);
     console.log(
-        "PASS: URL activation, pre-login status, login reveal, close-to-tray, hidden timers, server reattachment and persistent closure."
+        "PASS: explicit tab creation, immediate login failure, retry after login, separate sessions, hidden timers, callback reattachment and persistent closures."
     );
 }
 

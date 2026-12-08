@@ -30,6 +30,7 @@ import { McpAuthentication } from "./McpAuthentication";
 import { RequestGuard } from "./RequestGuard";
 import { DesktopApp } from "./DesktopApp";
 import { DesktopStatusTool } from "./tools/DesktopStatusTool";
+import { OpenTabTool } from "./tools/OpenTabTool";
 
 /**
  * Time that in-flight requests get to deliver their replies during shutdown.
@@ -315,7 +316,7 @@ export class PenpotMcpServer {
             new ExportShapeTool(this),
         ];
         if (this.desktopApp) {
-            toolInstances.push(new DesktopStatusTool(this));
+            toolInstances.push(new DesktopStatusTool(this), new OpenTabTool(this));
         }
         if (this.isFileSystemAccessEnabled()) {
             toolInstances.push(new ImportImageTool(this));

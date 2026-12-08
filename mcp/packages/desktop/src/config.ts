@@ -1,6 +1,7 @@
 /** Native-process configuration. Never exposed to the hosted page (in particular the report token). */
 export interface DesktopConfig {
     penpotUrl: string;
+    openRequestId?: string;
     statusUrl?: string;
     statusToken?: string;
 }
@@ -39,7 +40,11 @@ export function getConfig(args: string[], env: NodeJS.ProcessEnv): DesktopConfig
             throw new Error("Status reports require a localhost /desktop/status endpoint and token.");
         }
     }
-    return { penpotUrl: url.href, statusUrl, statusToken };
+    const openRequestId = option("--open-request-id");
+    if (openRequestId && (!/^[a-zA-Z0-9-]{1,128}$/.test(openRequestId) || !statusUrl)) {
+        throw new Error("Tab creation requires a request ID and authenticated status callback.");
+    }
+    return { penpotUrl: url.href, statusUrl, statusToken, openRequestId };
 }
 
 /** Validates the structured single-instance handoff, avoiding Chromium argv reordering. */
@@ -54,6 +59,12 @@ export function getHandoffConfig(data: unknown): DesktopConfig {
             throw new Error("Invalid desktop callback configuration");
         }
         args.push("--status-url", value.statusUrl, "--status-token", value.statusToken);
+    }
+    if (value.openRequestId !== undefined) {
+        if (typeof value.openRequestId !== "string") {
+            throw new Error("Invalid tab request identifier");
+        }
+        args.push("--open-request-id", value.openRequestId);
     }
     return getConfig(args, {});
 }

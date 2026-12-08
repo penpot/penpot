@@ -10,7 +10,8 @@
   - No changes to the user's global MCP preference.
 - Keep the editor alive when the MCP server stops.
   - Users can continue editing or inspecting results.
-  - Restarting the server reattaches without reloading the tab.
+  - Existing plugin connections can reconnect after server restart without reloading their tabs.
+  - Server startup never creates or claims a tab.
 
 ## Run from a source checkout
 
@@ -46,21 +47,25 @@ pnpm run bootstrap --desktop
   - The MCP HTTP port remains configurable; its default endpoint is `http://localhost:4401/mcp`.
   - Remote/multi-user mode cannot enable desktop interaction.
 - Connect the agent to the normal local MCP HTTP endpoint.
+  - `open_tab` explicitly opens a new tab, launching Electron if necessary, and returns its Penpot `sessionId` after the server confirms the plugin connection.
+  - Pass that `sessionId` to subsequent tools. Existing browser sessions remain usable through their existing IDs.
   - `desktop_status` reports app health, authentication, connection and workspace readiness.
-  - It is registered only in desktop mode.
-- First login reveals the editor and a sign-in prompt.
-  - The plugin connects after authentication.
+  - Both tools are registered only in desktop mode.
+- Missing login immediately fails `open_tab` with `login_required` and reveals the app.
+  - The agent asks the user to log in and notify it when finished, then retries `open_tab`.
+  - The failed request never resumes after login; the retry creates a new tab using the shared authenticated profile.
   - The window stays visible after prompted login; hide it through the app/tray menu when desired.
   - Window close hides to tray. Explicit Quit ends the app and its execution state.
 - `pnpm run desktop:open` opens the native app directly for diagnosis.
   - It uses `PENPOT_MCP_DESKTOP_URL` and the same persistent profile.
-  - A later desktop-enabled server launch attaches its status callback.
+  - A later `open_tab` request attaches the server status callback and creates its own tab.
 
 ## Component boundaries
 
 - Desktop package
   - Electron lifecycle, persistent profile, hosted view, tray and status adapter.
-  - A tab-specific controller even though the prototype exposes only one tab.
+  - Separate persistent views, selectable through the application or tray Tabs menu.
+  - Temporary creation-request correlation; no durable tab IDs or implicit agent ownership.
   - Explicit build/start scripts; recursive server builds do not launch Electron.
 - Penpot frontend
   - `?mcp=local` selects the local endpoint and automatic connection.
@@ -72,7 +77,9 @@ pnpm run bootstrap --desktop
   - Local integration does not require or forward a hosted MCP token.
   - Bundled UI visibility is independent of hosted response-size limits.
 - Local MCP server
-  - Starts Electron detached, or reattaches through Electron's single-instance handoff.
+  - Starts Electron detached on an explicit `open_tab` call, or hands the creation request to the existing process.
+  - Correlates native results with each request and confirms the reported session exists in the plugin bridge.
+  - Creation waits at most 30 seconds; Electron reports its own readiness timeout after 25 seconds. Login failure returns as soon as detected.
   - Adds the configured Penpot hostname to its request guard.
   - Accepts native status reports using a fresh per-server token.
   - Reports older than 15 seconds are marked unreachable.
@@ -121,7 +128,7 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 
 - The smoke test requires a graphical display, or a virtual display on Linux.
   - Starts the real Electron app with a temporary profile and a fixture implementing the public API.
-  - Checks URL activation, pre-login reports, login reveal, close-to-tray, hidden timers and reattachment with a surviving closure.
+  - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-tray, hidden timers and callback reattachment with surviving closures.
   - Does not exercise a real Penpot login, document or rendering engine.
 - Frontend tests cover local startup, token/preference isolation and public status.
 - Plugin tests cover integrated local auto-connect and mode selection.
@@ -129,9 +136,12 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 
 ## Prototype limits
 
-- One tab exposed initially.
-  - Multiple parallel agent tabs remain required.
-  - Exclusive agent ownership is not yet implemented; do not share the prototype tab between agents.
+- Tabs remain alive until app quit; up to 32 tabs per app and 16 concurrent creation requests per server.
+  - The native Tabs menu selects a view without unloading the others.
+  - Exclusive agent ownership is not implemented; do not assign the same Penpot session to concurrent agents.
+  - Failed connection attempts can leave tabs available for inspection; check `desktop_status` before retrying a timeout.
+- One local server callback per running app.
+  - Multiple clients can share that HTTP server; coordination between independent server processes remains future work.
 - One configured Penpot instance per running app.
   - Quit the app before changing the instance URL.
 - Fixed local WebSocket endpoint.

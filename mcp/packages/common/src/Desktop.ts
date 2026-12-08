@@ -16,8 +16,14 @@ export interface PenpotHostApi {
     subscribe(callback: (status: PenpotHostStatus) => void): () => void;
 }
 
-/** Desktop reports are tab-specific even though the first prototype opens only one tab. */
+/** Result of one explicit tab-creation request; never an agent ownership token. */
+export type DesktopOpenResult = { id: string } & (
+    { sessionId: string; error?: never } | { error: string; sessionId?: never }
+);
+
+/** Tab identities are internal to the running app and are not persisted. */
 export interface DesktopStatus {
+    requests?: DesktopOpenResult[];
     tabs: Array<{
         id: string;
         health: "loading" | "ready" | "unavailable" | "unresponsive" | "crashed";

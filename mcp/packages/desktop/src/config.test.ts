@@ -24,6 +24,12 @@ test("desktop reports can only target the local server with a token", () => {
 test("single-instance handoff preserves callback configuration and validates its origin", () => {
     const config = getConfig(["--status-url", "http://localhost:4401/desktop/status", "--status-token", "restart"], {});
     assert.deepEqual(getHandoffConfig({ config }), config);
+    assert.deepEqual(getHandoffConfig({ config: { ...config, openRequestId: "request-1" } }), {
+        ...config,
+        openRequestId: "request-1",
+    });
+    assert.throws(() => getHandoffConfig({ config: { ...config, openRequestId: "bad id" } }));
+    assert.throws(() => getConfig(["--open-request-id", "request-1"], {}));
     assert.throws(() => getHandoffConfig({ config: { ...config, statusUrl: "https://foreign.example" } }));
     assert.throws(() => getHandoffConfig(null));
 });
