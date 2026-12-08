@@ -7,7 +7,7 @@
 (ns benches.render-wasm.dashboard.plot
   (:require
    ["@observablehq/plot" :as plot]
-   [benches.render-wasm.dashboard.measurements :as measurements]
+   [benches.render-wasm.report.evidence :as evidence]
    [benches.render-wasm.result :as result]
    [clojure.string :as str]))
 
@@ -68,8 +68,8 @@
   [rows show-empty-phases]
   (let [by-phase (group-by (comp first :id) rows)
         phases   (if show-empty-phases
-                   measurements/phases
-                   (filter by-phase measurements/phases))]
+                   evidence/phase-order
+                   (filter by-phase evidence/phase-order))]
     (into []
           (map-indexed (fn [row entry] (assoc entry :row row)))
           (mapcat (fn [phase]

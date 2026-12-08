@@ -14,6 +14,7 @@
    [benches.render-wasm.dashboard.main :as dashboard]
    [benches.render-wasm.dashboard.measurements :as measurements]
    [benches.render-wasm.report.compare :as compare]
+   [benches.render-wasm.report.evidence :as evidence]
    [benches.render-wasm.result :as result]
    [cljs.test :as t :include-macros true]
    [clojure.string :as str]))
@@ -63,9 +64,14 @@
    :outcome :completed
    :phases [{:phase :main :preparation-id :prep :outcome :completed :events events}]})
 
+(defn- get-chart
+  [run case-id options]
+  (measurements/get-case-rows (evidence/get-case run case-id) options))
+
 (defn- get-row
   [run id]
-  (some #(when (= id (:id %)) %) (:rows (measurements/get-case run :saved/pan))))
+  (some #(when (= id (:id %)) %)
+        (measurements/get-timing-rows (get-chart run :saved/pan {}) :all)))
 
 (t/deftest pools-repeated-command-readings-with-their-saved-positions
   (let [events [{:command :test/pan :metrics {:command/elapsed [4] :renderer/call-elapsed [0 1]}}
@@ -76,9 +82,9 @@
                    (result/record-attempt (get-attempt false events))
                    (result/record-attempt (get-attempt false events)))
         row    (get-row run [:main :test/pan :renderer/call-elapsed])]
-    (t/is (= [[1 1 1 0] [1 1 2 1] [1 3 1 2]
-              [2 1 1 0] [2 1 2 1] [2 3 1 2]]
-             (mapv (juxt :attempt-id :call :reading :value) (:readings row))))))
+    (t/is (= [[1 1 1 2 0] [1 1 2 2 1] [1 3 1 1 2]
+              [2 1 1 2 0] [2 1 2 2 1] [2 3 1 1 2]]
+             (mapv (juxt :attempt-id :call :reading :length :value) (:readings row))))))
 
 (t/deftest distinguishes-warmups-and-partial-failures-from-completed-evidence
   (let [events [{:command :test/pan :metrics {:command/elapsed [4]}}]
@@ -98,28 +104,30 @@
 
 (t/deftest hiding-warmups-keeps-measured-and-reused-preparation-readings
   (let [run    (-> (sample-run)
+                   (assoc-in [:preparations 0 :warmup?] true)
                    (result/record-attempt (get-attempt true []))
                    (result/record-attempt
                     (get-attempt false [{:command :test/pan :metrics {:command/elapsed [8]}}])))
-        view   (measurements/get-case run :saved/pan {:show-warmups false})
-        by-id  (into {} (map (juxt :id identity)) (:rows view))
+        chart  (get-chart run :saved/pan {:show-warmups false})
+        by-id  (into {} (map (juxt :id identity)) (measurements/get-timing-rows chart :all))
         setup  (get by-id [:preparation nil :module-init-ms])
         main   (get by-id [:main :test/pan :command/elapsed])]
-    (t/is (= [0] (mapv :value (:readings setup))))
+    (t/is (= [[0 :completed]] (mapv (juxt :value :status) (:readings setup))))
     (t/is (= [8] (mapv :value (:readings main))))
     (t/is (zero? (:missing main)))))
 
-(t/deftest hiding-warmups-keeps-failed-warmup-evidence-available
+(t/deftest hiding-warmups-keeps-rows-for-metrics-recorded-only-during-warmups
   (let [failed (-> (get-attempt true [{:command :test/pan :metrics {:command/elapsed [7]}}])
                    (assoc :outcome :failed)
                    (assoc-in [:phases 0 :outcome] :failed))
         run    (result/record-attempt (sample-run) failed)
-        view   (measurements/get-case run :saved/pan {:show-warmups false})
-        row    (some #(when (= [:main :test/pan :command/elapsed] (:id %)) %) (:rows view))]
-    (t/is (= [] (:readings row)))
-    (t/is (= [7] (get-in view [:attempts 0 :phases 0 :events 0 :metrics :command/elapsed])))))
+        chart  (get-chart run :saved/pan {:show-warmups false})
+        row    (first (filter #(= [:main :test/pan :command/elapsed] (:id %))
+                              (measurements/get-timing-rows chart :elapsed)))]
+    (t/is (= {:readings [] :missing 0}
+             (select-keys row [:readings :missing])))))
 
-(t/deftest case-download-keeps-unfiltered-readings-and-original-identities
+(t/deftest case-download-keeps-saved-readings-and-original-identities
   (let [start         (sample-run)
         other-prep    {:case-id :saved/load :preparation-id :other :warmup? true
                        :fingerprint (get-in start [:preparations 0 :fingerprint])
@@ -147,8 +155,8 @@
                          (assoc-in [:metadata :diagnostics :failures] [(assoc failure :case-id :saved/load) selected])
                          (result/encode)
                          (loader/decode-run))
-        case-view    (measurements/get-case run :saved/pan {:show-warmups false})
-        {:keys [filename text]} (download/get-case-file run case-view)
+        case-data    (evidence/get-case run :saved/pan)
+        {:keys [filename text]} (download/get-case-file run case-data)
         evidence     (transit/decode-str text)
         warmup-event (get-in evidence [:attempts 0 :phases 0 :events 0])]
     (t/is (= "case-saved-pan.transit" filename))
@@ -157,6 +165,7 @@
     (t/is (= [:prep] (mapv :preparation-id (:preparations evidence))))
     (t/is (= [[:saved/pan 1 :completed] [:saved/pan 2 :failed]]
              (mapv (juxt :case-id :attempt-id :outcome) (:attempts evidence))))
+    (t/is (get-in evidence [:attempts 0 :warmup?]))
     (t/is (= trace (:trace warmup-event)))
     (t/is (= 12 (get-in evidence [:attempts 0 :phases 0 :elapsed-ms])))
     (t/is (js/Number.isNaN (get-in warmup-event [:metrics :renderer/call-elapsed 1])))
@@ -173,10 +182,10 @@
                       (result/record-attempt (get-attempt true []))
                       (result/record-attempt (get-attempt false events)))
         timed     (assoc-in run [:preparations 0 :phases 0 :elapsed-ms] 50)
-        case-view (measurements/get-case timed :saved/pan)
+        chart     (get-chart timed :saved/pan {})
         values    (fn [view]
                     (mapv (fn [{:keys [id readings]}] [id (mapv :value readings)])
-                          (measurements/get-timing-rows case-view view)))]
+                          (measurements/get-timing-rows chart view)))]
     (t/is (= [[[:preparation :test/prepare :command/elapsed] [6]]
               [[:main :test/resize :command/elapsed] [12 17]]
               [[:main :test/pan :command/elapsed] [15]]]
@@ -185,9 +194,18 @@
               [[:main :test/resize :modifier/propagate-elapsed] [1 2 3]]
               [[:main :test/pan :renderer/call-elapsed] [3 5]]]
              (values :internal)))
-    (t/is (= [0] (get (into {} (values :all)) [:preparation nil :module-init-ms])))
-    (t/is (= (measurements/get-timing-rows (measurements/get-case run :saved/pan) :all)
-             (measurements/get-timing-rows case-view :all)))))
+    (t/is (= [[[:preparation nil :module-init-ms] [0]]
+              [[:preparation nil :graphics-init-ms] []]
+              [[:preparation nil :upload-ms] []]
+              [[:preparation :test/prepare :command/elapsed] [6]]
+              [[:preparation :test/prepare :renderer/call-elapsed] [1 2]]
+              [[:main :test/resize :command/elapsed] [12 17]]
+              [[:main :test/resize :modifier/propagate-elapsed] [1 2 3]]
+              [[:main :test/pan :command/elapsed] [15]]
+              [[:main :test/pan :renderer/call-elapsed] [3 5]]]
+             (values :all)))
+    (t/is (= (measurements/get-timing-rows (get-chart run :saved/pan {}) :all)
+             (measurements/get-timing-rows chart :all)))))
 
 (t/deftest phase-view-shows-recorded-durations-and-their-executions
   (let [reset-block {:phase :reset :preparation-id :prep :outcome :completed :elapsed-ms 9 :events []}
@@ -210,8 +228,8 @@
                         (result/encode)
                         (loader/decode-run))
         get-rows    (fn [show-warmups]
-                      (let [case-view (measurements/get-case run :saved/pan {:show-warmups show-warmups})]
-                        (measurements/get-timing-rows case-view :phase)))
+                      (let [chart (get-chart run :saved/pan {:show-warmups show-warmups})]
+                        (measurements/get-timing-rows chart :phase)))
         shown       (get-rows true)
         get-samples (fn [row] (mapv (juxt :attempt-id :value :status) (:readings row)))]
     (let [[prep main reset] shown]
@@ -231,8 +249,8 @@
                        (assoc-in (get-attempt false []) [:phases 0 :elapsed-ms] 0))
                       (result/encode)
                       (loader/decode-run))
-        case-view (measurements/get-case run :saved/pan)
-        phases    (measurements/get-timing-rows case-view :phase)
+        chart     (get-chart run :saved/pan {})
+        phases    (measurements/get-timing-rows chart :phase)
         phase     (first phases)]
     (t/is (= [:main] (mapv (comp first :id) phases)))
     (t/is (= 1 (:missing phase)))
@@ -260,7 +278,7 @@
                    :failure {:phase "preparation" :message "Setup render failed."}})
                  (result/encode)
                  (loader/decode-run))
-        rows (:rows (measurements/get-case run :saved/load))]
+        rows (measurements/get-timing-rows (get-chart run :saved/load {}) :all)]
     (t/is (= {:module-init-ms [[0 :failed]]
               :graphics-init-ms [[15 :failed]]
               :upload-ms [[4 :failed]]}
@@ -402,7 +420,8 @@
            (set! (.-checked warmups) false)
            (dispatch-change warmups)
            (t/is (= [true false] (get-warmups)))
-           (choose-option second-case "saved/load"))
+           (choose-option second-case "saved/load")
+           (t/is (= [true] (get-warmups))))
 
          (choose-option (first (get-controls document "Choose a run")) "third")
          (await (settle-dashboard))

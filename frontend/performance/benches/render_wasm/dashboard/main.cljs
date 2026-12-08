@@ -9,58 +9,239 @@
    [benches.render-wasm.dashboard.download :as download]
    [benches.render-wasm.dashboard.loader :as loader]
    [benches.render-wasm.dashboard.measurements :as measurements]
+   [benches.render-wasm.dashboard.model :as model]
    [benches.render-wasm.dashboard.plot :as plot]
    [benches.render-wasm.result :as result]))
 
-(defn- show-run
-  [^js status ^js cases run]
-  (let [planned (get-in run [:plan :cases])
-        browser (get-in run [:metadata :environment :browser-engine])]
-    (.replaceChildren cases)
-    (doseq [{:keys [id]} planned]
-      (.add cases (js/Option. (result/case-name id))))
-    (set! (.-textContent status)
-          (str "Run " (:run-id run)
-               " · " (name (get-in run [:termination :reason]))
-               (when browser (str " · " (result/case-name browser)))
-               (when (empty? planned) " · no planned cases.")))))
-
-(defn- ^:async open-run
-  [^js status ^js select request read-text on-open]
-  (let [request-id (swap! request inc)]
-    (set! (.-textContent status) "Reading run...")
-    (let [snapshot (try
-                     (let [text (await (read-text))]
-                       (when (= request-id @request)
-                         {:run (loader/decode-run text) :text text}))
-                     (catch :default _
-                       (when (= request-id @request)
-                         (set! (.-value select) "")
-                         (set! (.-textContent status) "Could not load this renderer benchmark run."))
-                       nil))]
-      (when snapshot (on-open snapshot)))))
-
-(defn- ^:async show-saved-runs
-  [^js select ^js status workspace-runs]
-  (let [available (try
-                    (await workspace-runs)
-                    (catch :default _ nil))]
-    (when (.-isConnected select)
-      (if-some [{:keys [runs failed-checks]} available]
-        (do
-          (doseq [{:keys [home saved-at]} runs]
-            (.add select (js/Option. (if saved-at (str saved-at " | " home) home) home)))
-          (set! (.-disabled select) (empty? runs))
-          (set! (.-textContent status)
-                (cond
-                  (pos? failed-checks) "The workspace run list is incomplete. Reload to try again."
-                  (empty? runs) "No workspace runs found."
-                  :else "")))
-        (set! (.-textContent status) "Could not read the workspace run list.")))))
-
 (defn- ^js get-element
   [^js card id]
-  (.querySelector card (str "#" id)))
+  (.querySelector card (str "#" (.-id card) "-" id)))
+
+(defn- set-text
+  [card id text]
+  (let [^js element (get-element card id)]
+    (set! (.-textContent element) text)))
+
+(defn- get-workspace-status
+  [{:keys [status runs failed-checks]}]
+  (case status
+    :loading "Looking for workspace runs..."
+    :failed "Could not read the workspace run list."
+    :loaded (cond
+              (pos? failed-checks) "The workspace run list is incomplete. Reload to try again."
+              (empty? runs) "No workspace runs found."
+              :else "")))
+
+(defn- get-run-heading
+  [run]
+  (let [browser (get-in run [:metadata :environment :browser-engine])]
+    (str "Run " (:run-id run)
+         " · " (name (get-in run [:termination :reason]))
+         (when browser (str " · " (result/case-name browser)))
+         (when (empty? (get-in run [:plan :cases])) " · no planned cases."))))
+
+(defn- get-run-status
+  [{:keys [load snapshot]}]
+  (case load
+    :empty ""
+    :reading "Reading run..."
+    :failed "Could not load this renderer benchmark run."
+    :loaded (get-run-heading (:run snapshot))))
+
+(defn- get-progress-text
+  [{:keys [snapshot case-evidence]}]
+  (when-let [{:keys [attempts remaining outcome]} case-evidence]
+    (let [completed (count (filter #(and (= :completed (:outcome %)) (not (:warmup? %))) attempts))]
+      (str completed " of " (get-in snapshot [:run :plan :repetitions]) " measured attempts completed"
+           " · " (:repetitions remaining) " unattempted"
+           (when outcome (str " · case " (name (:outcome outcome))))))))
+
+(defn- replace-run-options
+  [^js select runs]
+  (let [^js placeholder (js/Option. "Choose a run" "")]
+    (set! (.-disabled placeholder) true)
+    (.replaceChildren select placeholder))
+  (doseq [{:keys [home saved-at]} runs]
+    (.add select (js/Option. (if saved-at (str saved-at " | " home) home) home))))
+
+(defn- render-run-picker
+  [card data workspace refresh-options]
+  (let [^js select (get-element card "saved-run")
+        runs       (:runs workspace)]
+    (when refresh-options
+      (replace-run-options select runs)
+      (set! (.-disabled select) (empty? runs))
+      (set-text card "run-list-status" (get-workspace-status workspace)))
+    (set! (.-value select) (or (:home data) ""))))
+
+(defn- render-selected-case
+  [card data]
+  (let [^js select (get-element card "run-cases")
+        ^js button (get-element card "download-case")]
+    (set! (.-value select) (or (model/get-case-value data) ""))
+    (set! (.-disabled button) (nil? (:case-evidence data)))
+    (set-text card "case-status" (or (get-progress-text data) ""))))
+
+(defn- reveal-run
+  [card {:keys [case-id] :as data}]
+  (let [^js source   (get-element card "run-source")
+        ^js cases    (get-element card "run-cases")
+        ^js section  (get-element card "case-view")
+        ^js button   (get-element card "download-run")
+        focus-source (.contains source (.-activeElement js/document))]
+    (doseq [{:keys [value label]} (model/get-case-options data)]
+      (.add cases (js/Option. label value)))
+    (render-selected-case card data)
+    (set! (.-hidden section) (nil? case-id))
+    (set! (.-hidden button) false)
+    (.remove source)
+    (when focus-source
+      (.focus (if (some? case-id) cases button)))))
+
+(defn- render-view-controls
+  [card {:keys [timings show-warmups color-calls log-scale]}]
+  (let [^js select (get-element card "timing-view")
+        ^js warmup (get-element card "show-warmups")
+        ^js color  (get-element card "color-calls")
+        ^js scale  (get-element card "log-scale")]
+    (set! (.-value select) (name timings))
+    (set! (.-checked warmup) show-warmups)
+    (set! (.-checked color) color-calls)
+    (set! (.-checked scale) log-scale)))
+
+(defn- chart-changed?
+  [before after]
+  (or (not= (:case-id before) (:case-id after))
+      (not= (:view before) (:view after))
+      (not= (:chart-error before) (:chart-error after))
+      (not (identical? (:chart-rows before) (:chart-rows after)))))
+
+(defn- render-chart
+  [^js chart {:keys [case-evidence chart-error chart-rows view]}]
+  (if chart-error
+    (set! (.-textContent chart)
+          (if case-evidence
+            "Could not draw this case. Download the case to inspect its data."
+            "Could not draw this case. Download the run to inspect its data."))
+    (let [timings (:timings view)
+          rows    (measurements/get-timing-rows chart-rows timings)]
+      (if (and (= :phase timings) (empty? rows))
+        (set! (.-textContent chart) "No recorded phase durations in this view.")
+        (try
+          (plot/render chart rows {:color-calls (:color-calls view)
+                                   :log-scale (:log-scale view)
+                                   :show-empty-phases (not= :phase timings)})
+          (catch :default _ :failed))))))
+
+(defn- render-loaded-card
+  [card before data]
+  (let [opening? (not (model/loaded? before))]
+    (if opening?
+      (reveal-run card data)
+      (when (or (not= (:case-id before) (:case-id data))
+                (not (identical? (:case-evidence before) (:case-evidence data))))
+        (render-selected-case card data)))
+    (when (or opening? (not= (:view before) (:view data)))
+      (render-view-controls card (:view data)))
+    (when (and (some? (:case-id data)) (chart-changed? before data))
+      (render-chart (get-element card "case-chart") data))))
+
+(defn- render-card
+  [card before data workspace refresh-options]
+  (when (not= (:load before) (:load data))
+    (set-text card "run-status" (get-run-status data)))
+  (when (not= (boolean (:download-error before)) (boolean (:download-error data)))
+    (set-text card "download-status" (if (:download-error data) "Could not download this file." "")))
+  (if (model/loaded? data)
+    (render-loaded-card card before data)
+    (render-run-picker card data workspace refresh-options)))
+
+(defn- get-card-state
+  [state index]
+  (get-in @state [:cards index]))
+
+(defn- ^:async read-run
+  [state dispatch index home read-text]
+  (when-not (model/loaded? (get-card-state state index))
+    (let [started    (dispatch {:type :run/read-started :card-index index :home home})
+          request-id (get-in started [:cards index :request-id])
+          result     (try
+                       (let [text (await (read-text))]
+                         (when (model/current-read? (get-card-state state index) request-id)
+                           {:type :run/read-succeeded
+                            :snapshot {:run (loader/decode-run text) :text text}}))
+                       (catch :default _
+                         {:type :run/read-failed}))]
+      (when result
+        (dispatch (assoc result :card-index index :request-id request-id))))))
+
+(defn- ^:async read-workspace
+  [dispatch]
+  (let [result (try
+                 {:type :workspace/loaded :workspace (await (loader/fetch-runs))}
+                 (catch :default _ {:type :workspace/failed}))]
+    (dispatch result)))
+
+(defn- save-file
+  [dispatch index get-file]
+  (dispatch {:type :download/started :card-index index})
+  (try
+    (download/save-transit (get-file))
+    (catch :default _
+      (dispatch {:type :download/failed :card-index index}))))
+
+(defn- on-value-change
+  [^js input change]
+  (.addEventListener input "change" (fn [_] (change (.-value input)))))
+
+(defn- on-check-change
+  [^js input change]
+  (.addEventListener input "change" (fn [_] (change (.-checked input)))))
+
+(defn- bind-run-controls
+  [card state dispatch index]
+  (let [^js select (get-element card "saved-run")
+        ^js choose (get-element card "choose-run-file")
+        ^js input  (get-element card "run-file")]
+    (on-value-change select
+                     (fn [home]
+                       (when (seq home)
+                         (read-run state dispatch index home #(loader/fetch-run-text home)))))
+    (.addEventListener choose "click"
+                       (fn [_]
+                         (when-not (model/loaded? (get-card-state state index))
+                           (dispatch {:type :run/picker-opened :card-index index})
+                           (.click input))))
+    (.addEventListener input "change"
+                       (fn [_]
+                         (when-let [^js file (.item (.-files input) 0)]
+                           (set! (.-value input) "")
+                           (read-run state dispatch index nil #(.text file)))))))
+
+(defn- bind-case-controls
+  [card dispatch index]
+  (let [change-view (fn [setting value]
+                      (dispatch {:type :view/changed :card-index index :setting setting :value value}))]
+    (on-value-change (get-element card "run-cases")
+                     #(dispatch {:type :case/selected :card-index index :value %}))
+    (on-value-change (get-element card "timing-view") #(change-view :timings (keyword %)))
+    (on-check-change (get-element card "show-warmups") #(change-view :show-warmups %))
+    (on-check-change (get-element card "color-calls") #(change-view :color-calls %))
+    (on-check-change (get-element card "log-scale") #(change-view :log-scale %))))
+
+(defn- bind-downloads
+  [card state dispatch index]
+  (let [^js run-button  (get-element card "download-run")
+        ^js case-button (get-element card "download-case")]
+    (.addEventListener run-button "click"
+                       (fn [_]
+                         (when-let [text (get-in (get-card-state state index) [:snapshot :text])]
+                           (save-file dispatch index (fn [] {:filename "run.transit" :text text})))))
+    (.addEventListener case-button "click"
+                       (fn [_]
+                         (let [{:keys [snapshot case-evidence]} (get-card-state state index)]
+                           (when case-evidence
+                             (save-file dispatch index #(download/get-case-file (:run snapshot) case-evidence))))))))
 
 (defn- prefix-card-ids
   [^js card prefix]
@@ -69,128 +250,56 @@
   (doseq [^js label (array-seq (.querySelectorAll card "label[for]"))]
     (set! (.-htmlFor label) (str prefix (.-htmlFor label)))))
 
-(defn- show-progress
-  [^js status run {:keys [attempts remaining outcome]}]
-  (let [completed (count (filter #(and (= :completed (:outcome %)) (not (:warmup? %))) attempts))]
-    (set! (.-textContent status)
-          (str completed " of " (get-in run [:plan :repetitions]) " measured attempts completed"
-               " · " (:repetitions remaining) " unattempted"
-               (when outcome (str " · case " (name (:outcome outcome))))))))
+(defn- get-card-id
+  [index]
+  (str "run-" (inc index)))
 
-(defn- save-file
-  [^js status get-file]
-  (set! (.-textContent status) "")
-  (try
-    (download/save-transit (get-file))
-    (catch :default _
-      (set! (.-textContent status) "Could not download this file."))))
+(defn- ^js append-card
+  [^js stack ^js template bind-card index]
+  (let [^js card (.cloneNode (.. template -content -firstElementChild) true)
+        id       (get-card-id index)]
+    (set! (.-id card) id)
+    (prefix-card-ids card (str id "-"))
+    (.setAttribute card "aria-label" (str "Run card " (inc index)))
+    (.setAttribute (get-element card "saved-run") "aria-describedby"
+                   (.-id (get-element card "run-list-status")))
+    (bind-card card index)
+    (.append stack card)
+    card))
 
-(defn- init-card
-  [^js card number workspace-runs on-fill]
-  (let [source          (get-element card "run-source")
-        input           (get-element card "run-file")
-        choose-file     (get-element card "choose-run-file")
-        select          (get-element card "saved-run")
-        list-status     (get-element card "run-list-status")
-        status          (get-element card "run-status")
-        cases           (get-element card "run-cases")
-        case-view       (get-element card "case-view")
-        case-status     (get-element card "case-status")
-        chart           (get-element card "case-chart")
-        download-run    (get-element card "download-run")
-        download-case   (get-element card "download-case")
-        download-status (get-element card "download-status")
-        color           (get-element card "color-calls")
-        warmups         (get-element card "show-warmups")
-        timings         (get-element card "timing-view")
-        log-scale       (get-element card "log-scale")
-        request         (atom 0)
-        state           (atom nil)
-        redraw          (fn []
-                          (when-let [case-data (:case @state)]
-                            (try
-                              (let [view (keyword (.-value timings))
-                                    rows (measurements/get-timing-rows case-data view)]
-                                (if (and (= :phase view) (empty? rows))
-                                  (set! (.-textContent chart) "No recorded phase durations in this view.")
-                                  (plot/render chart rows {:color-calls (.-checked color)
-                                                           :log-scale (.-checked log-scale)
-                                                           :show-empty-phases (not= :phase view)})))
-                              (catch :default _
-                                (set! (.-textContent chart)
-                                      "Could not draw this case. Download the case to inspect its data.")))))
-        refresh-case    (fn []
-                          (let [run (:run @state)]
-                            (when-some [id (get-in run [:plan :cases (.-selectedIndex cases) :id])]
-                              (let [case-data (measurements/get-case run id {:show-warmups (.-checked warmups)})]
-                                (swap! state assoc :case case-data)
-                                (set! (.-disabled download-case) false)
-                                (show-progress case-status run case-data)
-                                (redraw)))))
-        open            (fn [read-text]
-                          (when-not @state
-                            (open-run status select request read-text
-                                      (fn [{:keys [run] :as snapshot}]
-                                        (let [focus-in-source (.contains source (.-activeElement js/document))]
-                                          (reset! state snapshot)
-                                          (show-run status cases run)
-                                          (refresh-case)
-                                          (let [has-cases (pos? (.-length cases))]
-                                            (set! (.-hidden case-view) (not has-cases))
-                                            (set! (.-hidden download-run) false)
-                                            (.replaceChildren select)
-                                            (.remove source)
-                                            (when focus-in-source
-                                              (.focus (if has-cases cases download-run))))
-                                          (on-fill))))))]
-    (prefix-card-ids card (str "run-" number "-"))
-    (.setAttribute card "aria-label" (str "Run card " number))
-    (.setAttribute select "aria-describedby" (.-id list-status))
-    (.addEventListener select "change"
-                       (fn [_]
-                         (let [home (.-value select)]
-                           (when (seq home)
-                             (open #(loader/fetch-run-text home))))))
-    (.addEventListener choose-file "click"
-                       (fn [_]
-                         (when-not @state
-                           (swap! request inc)
-                           (set! (.-value select) "")
-                           (set! (.-textContent status) "")
-                           (.click input))))
-    (.addEventListener input "change"
-                       (fn [_]
-                         (when-let [file (.item (.-files input) 0)]
-                           (set! (.-value input) "")
-                           (open #(.text file)))))
-    (.addEventListener cases "change"
-                       (fn [_]
-                         (set! (.-textContent download-status) "")
-                         (refresh-case)))
-    (.addEventListener color "change" redraw)
-    (.addEventListener warmups "change" refresh-case)
-    (.addEventListener log-scale "change" redraw)
-    (.addEventListener timings "change" redraw)
-    (.addEventListener download-run "click"
-                       (fn [_]
-                         (when-let [text (:text @state)]
-                           (save-file download-status (fn [] {:filename "run.transit" :text text})))))
-    (.addEventListener download-case "click"
-                       (fn [_]
-                         (let [{case-data :case :keys [run]} @state]
-                           (when case-data
-                             (save-file download-status #(download/get-case-file run case-data))))))
-    (show-saved-runs select list-status workspace-runs)))
+(defn- render-dashboard
+  [^js stack ^js template bind-card previous {:keys [workspace cards]}]
+  (let [workspace-changed? (not (identical? (:workspace previous) workspace))]
+    (into []
+          (keep-indexed
+           (fn [index data]
+             (let [before (get-in previous [:cards index])]
+               (when (or (not (identical? before data))
+                         (and workspace-changed? (not (model/loaded? data))))
+                 (let [card (if before
+                              (.querySelector stack (str "#" (get-card-id index)))
+                              (append-card stack template bind-card index))]
+                   (when (= :failed (render-card card before data workspace (or workspace-changed? (nil? before))))
+                     index))))))
+          cards)))
 
 (defn init
   "Shows saved renderer benchmark runs in separate cards."
   []
-  (let [^js stack       (.getElementById js/document "run-cards")
-        ^js template    (.getElementById js/document "run-card-template")
-        workspace-runs  (loader/fetch-runs)]
-    (letfn [(append-empty-card []
-              (let [^js card (.cloneNode (.. template -content -firstElementChild) true)
-                    number   (inc (.-childElementCount stack))]
-                (init-card card number workspace-runs append-empty-card)
-                (.append stack card)))]
-      (append-empty-card))))
+  (let [^js stack    (.getElementById js/document "run-cards")
+        ^js template (.getElementById js/document "run-card-template")
+        state        (atom model/initial-model)]
+    (letfn [(bind-card [card index]
+              (bind-run-controls card state dispatch index)
+              (bind-case-controls card dispatch index)
+              (bind-downloads card state dispatch index))
+            (dispatch [event]
+              (let [before @state
+                    after  (model/update-model before event)]
+                (when-not (identical? before after)
+                  (reset! state after)
+                  (doseq [index (render-dashboard stack template bind-card before after)]
+                    (dispatch {:type :chart/failed :card-index index})))
+                @state))]
+      (render-dashboard stack template bind-card nil @state)
+      (read-workspace dispatch))))
