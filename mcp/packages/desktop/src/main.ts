@@ -10,6 +10,10 @@ import { DesktopLogger, getLogUrl } from "./DesktopLogger";
 import type { TabStripState } from "./TabStrip";
 
 app.setName("Penpot MCP Desktop");
+if (process.platform === "win32") {
+    // Give this app its own taskbar identity instead of grouping it with other Electron apps.
+    app.setAppUserModelId("Penpot.McpDesktop");
+}
 // Launching the bundle file and opening the package must use the same persistent profile.
 if (!app.commandLine.hasSwitch("user-data-dir")) {
     app.setPath("userData", join(app.getPath("appData"), "PenpotMcpDesktop"));
@@ -23,6 +27,9 @@ app.on("child-process-gone", (_event, details) =>
 );
 
 let config = getConfig(process.argv, process.env);
+// A second-instance handoff can arrive before readiness and replace config. Keep
+// the initial command separate so a queued tab request is not processed twice.
+const initialOpenRequestId = config.openRequestId;
 logger.info("configured", {
     penpotUrl: getLogUrl(config.penpotUrl),
     webSocketUrl: config.webSocketUrl,
@@ -42,7 +49,7 @@ const requests = new OpenTabRequests(() => void report());
 const queuedOpens: string[] = [];
 let createTab: (() => DesktopTab) | undefined;
 
-/** A launch is a command to create a tab, not a claim on an existing agent session. */
+/** An explicit tab request creates a tab without claiming an existing agent session. */
 function openTab(requestId: string): void {
     logger.info("open-tab-requested", { requestId });
     if (!createTab) {
@@ -364,12 +371,20 @@ if (!app.requestSingleInstanceLock({ config })) {
                 callback({ responseHeaders: headers });
             });
 
+            const appIcon = nativeImage.createFromPath(join(__dirname, "assets/penpot.png"));
+            // Electron loads the @2x/@3x siblings for high-DPI tray displays.
+            const trayIcon = nativeImage.createFromPath(join(__dirname, "assets/tray.png"));
+            if (appIcon.isEmpty() || trayIcon.isEmpty()) {
+                throw new Error("Desktop icons are missing. Rebuild the desktop app.");
+            }
+            app.dock?.setIcon(appIcon);
             window = new BrowserWindow({
                 width: 1400,
                 height: 900,
                 show: true,
                 skipTaskbar: false,
                 title: "Penpot MCP Desktop",
+                icon: appIcon,
                 webPreferences: {
                     preload: join(__dirname, "shell-preload.cjs"),
                     contextIsolation: true,
@@ -416,15 +431,7 @@ if (!app.requestSingleInstanceLock({ config })) {
                     window.minimize();
                 }
             });
-            const icon = nativeImage.createFromBitmap(
-                Buffer.from(
-                    Array(16 * 16)
-                        .fill([165, 122, 18, 255])
-                        .flat()
-                ),
-                { width: 16, height: 16 }
-            );
-            tray = new Tray(icon);
+            tray = new Tray(trayIcon);
             tray.on("click", () => showWindow());
             createTab = () => {
                 let created: DesktopTab;
@@ -447,10 +454,12 @@ if (!app.requestSingleInstanceLock({ config })) {
                     item.receive(event, value);
                 }
             });
-            if (config.openRequestId) {
-                openTab(config.openRequestId);
-            } else if (!config.statusUrl) {
-                // Direct diagnostic launches provide a UI without creating an MCP request.
+            if (initialOpenRequestId) {
+                // A tool launching a fresh process creates only its requested tab.
+                openTab(initialOpenRequestId);
+            } else {
+                // Fresh server/manual launches provide an initial editor for login and use.
+                // Reattachments go through second-instance and never reach this branch.
                 createTab().show();
             }
             for (const id of queuedOpens.splice(0)) {

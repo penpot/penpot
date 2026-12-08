@@ -103,10 +103,12 @@ async function run() {
         "--status-url",
         statusUrl,
         "--status-token",
-        "first",
-        "--open-request-id",
-        "initial"
+        "first"
     );
+    const initialToolRequest = process.env.PENPOT_DESKTOP_SMOKE_INITIAL_MODE === "tool";
+    if (initialToolRequest) {
+        process.argv.push("--open-request-id", "initial");
+    }
     let closeChoice = 0;
     let unsavedChoice = 0;
     let unsavedPrompts = 0;
@@ -133,6 +135,37 @@ async function run() {
     const window = BrowserWindow.getAllWindows()[0];
     const contents = (window.contentView.children[0] as any).webContents;
     const page = (code: string) => contents.executeJavaScript(code);
+    // Native switches must precede the app-argument delimiter, including on Windows.
+    const nativeArgs = [
+        entry,
+        "--user-data-dir=" + app.getPath("userData"),
+        ...(app.commandLine.hasSwitch("no-sandbox") ? ["--no-sandbox"] : []),
+        "--",
+    ];
+    const args = [
+        ...nativeArgs,
+        "--penpot-url",
+        penpotUrl,
+        "--mcp-websocket-url",
+        webSocketUrl,
+        "--status-url",
+        statusUrl,
+    ];
+    const invoke = async (id?: string, manual = false, token = "second") => {
+        const command = manual
+            ? [...nativeArgs, "--mcp-websocket-url", webSocketUrl]
+            : [...args, "--status-token", token, ...(id ? ["--open-request-id", id] : [])];
+        const child = spawn(process.execPath, command, {
+            stdio: "inherit",
+        });
+        childProcesses.add(child);
+        child.once("exit", () => childProcesses.delete(child));
+        const exitCode = await new Promise((resolve, reject) => {
+            child.once("exit", resolve);
+            child.once("error", reject);
+        });
+        assert.equal(exitCode, 0);
+    };
     assert.equal(await page('sessionStorage.getItem("activation")'), "local");
     assert.equal(window.isVisible(), true);
     await page('changeStatus("login-required")');
@@ -141,6 +174,20 @@ async function run() {
         "Login-required status was not delivered"
     );
     assert.equal(window.isVisible(), true);
+    assert.equal(window.contentView.children.length, 1);
+    if (!initialToolRequest) {
+        assert.equal(
+            reports.some((item) => item.report.requests?.length),
+            false,
+            "Server startup must not create an agent request"
+        );
+        await invoke("initial", false, "first");
+        assert.equal(
+            window.contentView.children.length,
+            1,
+            "A tool request with missing login must reuse the visible login prompt"
+        );
+    }
     await waitFor(
         () =>
             reports.some((item) =>
@@ -157,40 +204,11 @@ async function run() {
     const ticks = await page("ticks");
     await new Promise((resolve) => setTimeout(resolve, 600));
     assert.ok((await page("ticks")) > ticks);
-    // Native switches must precede the app-argument delimiter, including on Windows.
-    const nativeArgs = [
-        entry,
-        "--user-data-dir=" + app.getPath("userData"),
-        ...(app.commandLine.hasSwitch("no-sandbox") ? ["--no-sandbox"] : []),
-        "--",
-    ];
-    const args = [
-        ...nativeArgs,
-        "--penpot-url",
-        penpotUrl,
-        "--mcp-websocket-url",
-        webSocketUrl,
-        "--status-url",
-        statusUrl,
-        "--status-token",
-        "second",
-    ];
-    const invoke = async (id?: string, manual = false) => {
-        const command = manual
-            ? [...nativeArgs, "--mcp-websocket-url", webSocketUrl]
-            : [...args, ...(id ? ["--open-request-id", id] : [])];
-        const child = spawn(process.execPath, command, {
-            stdio: "inherit",
-        });
-        childProcesses.add(child);
-        child.once("exit", () => childProcesses.delete(child));
-        const exitCode = await new Promise((resolve, reject) => {
-            child.once("exit", resolve);
-            child.once("error", reject);
-        });
-        assert.equal(exitCode, 0);
-    };
+    const visibilityBeforeRestart = { visible: window.isVisible(), minimized: window.isMinimized() };
+    const showsBeforeRestart = appEvents.filter((event) => event === "window-shown").length;
     await invoke();
+    assert.deepEqual({ visible: window.isVisible(), minimized: window.isMinimized() }, visibilityBeforeRestart);
+    assert.equal(appEvents.filter((event) => event === "window-shown").length, showsBeforeRestart);
     await waitFor(() => reports.some((item) => item.token === "Bearer second"), "Server reattachment failed");
     assert.equal(await page("savedClosure()"), 2);
     assert.ok(window.isMinimized() || window.isVisible());
@@ -288,6 +306,8 @@ async function run() {
     assert.equal(window.listenerCount("resize"), resizeListeners - 3);
     await waitFor(() => reports.at(-1)?.report.tabs.length === 0, "Empty app status was not delivered");
     assert.equal(await shell('document.getElementById("empty").hidden'), false);
+    await invoke();
+    assert.equal(window.contentView.children.length, 0, "Server restart must preserve an intentionally empty app");
     await shell('document.getElementById("new-tab").click()');
     await waitFor(() => window.contentView.children.length === 1, "New-tab button did not work after closing all tabs");
     await waitFor(

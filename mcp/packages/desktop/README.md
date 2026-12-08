@@ -11,7 +11,7 @@
 - Keep the editor alive when the MCP server stops.
   - Users can continue editing or inspecting results.
   - Existing plugin connections can reconnect after server restart without reloading their tabs.
-  - Server startup never creates or claims a tab.
+  - Server startup launches the app if needed, with one initial tab for login and editing. Reusing an existing app preserves its tabs without assigning any to an agent.
 
 ## Run from a source checkout
 
@@ -41,7 +41,10 @@ pnpm run bootstrap --desktop
 
 - One startup command, optional desktop mode.
   - Without the option: existing dependency installation, MCP build and server/plugin startup.
-  - With `--desktop`: prepare the platform-specific Electron runtime, build the app and start the MCP server with desktop interaction enabled.
+  - With `--desktop`: prepare the platform-specific Electron runtime, build the app and start the MCP server and desktop app.
+  - After the status endpoint is listening, the server launches or reattaches Electron without waiting for login or a plugin connection.
+  - A fresh app opens one visible tab; an existing app keeps its tabs, selection and visibility, including an intentionally empty app.
+  - Startup errors appear in the server console and `desktop_status`; MCP remains available, and a later tab request retries the launch.
   - Runtime download happens before server startup, outside the tool connection timeout.
   - `PENPOT_MCP_DESKTOP=true` selects the same mode.
   - The published launcher uses the same bootstrap workflow: `npx @penpot/mcp --desktop`.
@@ -55,19 +58,19 @@ pnpm run bootstrap --desktop
   - Remote/multi-user mode cannot enable desktop interaction.
   - TLS validation remains enabled; the Windows host must trust the development webapp's HTTPS certificate.
 - Connect the agent to the normal local MCP HTTP endpoint.
-  - `open_tab` explicitly opens a new tab, launching Electron if necessary, and returns its Penpot `sessionId` after the server confirms the plugin connection.
+  - `desktop_open_tab` explicitly opens a new tab, launching Electron if necessary, and returns its Penpot `sessionId` after the server confirms the plugin connection.
   - Pass that `sessionId` to subsequent tools. Existing browser sessions remain usable through their existing IDs.
   - `desktop_status` reports app health, authentication, connection and workspace readiness.
   - Both tools are registered only in desktop mode.
-- Missing login immediately fails `open_tab` with `login_required` and reveals the app.
-  - The agent asks the user to log in and notify it when finished, then retries `open_tab`.
+- Missing login immediately fails `desktop_open_tab` with `login_required` and reveals the app.
+  - The agent asks the user to log in and notify it when finished, then retries `desktop_open_tab`.
   - The failed request never resumes after login; the retry creates a new tab using the shared authenticated profile.
   - The app starts visibly, even before login status is known. Minimize it through the window or app/tray menu when desired.
   - Window close minimizes and keeps the taskbar/dock entry. Explicit Quit ends the app and its execution state.
 - `pnpm run desktop:open` opens the native app directly for diagnosis.
   - It uses `PENPOT_MCP_DESKTOP_URL` and the same persistent profile.
   - If the app is already running, a manual launch restores its existing window and preserves its server callback.
-  - A fresh manual launch has no status callback; a later `open_tab` request supplies it and creates its own tab.
+  - A fresh manual launch has no status callback; server startup supplies it without adding a tab. A later `desktop_open_tab` request also supplies it and creates its requested tab.
 
 ## Tabs
 
@@ -80,11 +83,21 @@ pnpm run bootstrap --desktop
   - If Penpot prevents unloading because work may be unsaved, choose whether to keep the tab open or discard that work.
   - Closing a background tab leaves the current selection unchanged; closing the active tab selects a neighbour.
   - The native view, timers and resize listener are released; closed tabs disappear from desktop status.
-  - A pending `open_tab` request for that tab fails immediately with `tab_closed`.
+  - A pending `desktop_open_tab` request for that tab fails immediately with `tab_closed`.
 - Closing the last tab leaves an empty app with the **+** button available.
-  - A later agent `open_tab` request can create another tab normally.
+  - A later agent `desktop_open_tab` request can create another tab normally.
   - Closing the window still minimizes the app; it does not close its tabs.
 - Application and tray Tabs menus remain available alongside the strip.
+
+## App icons
+
+- Window/taskbar, tray and macOS Dock use the existing Penpot logo.
+- `assets/` contains unchanged PNG copies from `mcp/packages/browser-extension/public/icons/`.
+  - `penpot.png`: `icon-128.png` for the window and Dock.
+  - `tray.png`, `tray@2x.png`, `tray@3x.png`: the 16, 32 and 48 pixel icons for display scaling.
+  - The source artwork is the extension's `icon.svg`; copy regenerated PNGs here when updating it.
+- The desktop build includes these files in `dist/assets`; runtime does not depend on the extension package.
+- Executable/installer branding remains part of future app packaging; the source launcher still uses Electron's executable.
 
 ## Diagnostics
 
@@ -95,7 +108,7 @@ pnpm run bootstrap --desktop
 - Native launch arguments use `electron <entry> -- <app arguments>`.
   - The separator is required: Electron's Windows URL guard rejects arguments following a URL without it, exiting before app code runs with `-1` (`4294967295`).
   - Keep Electron switches such as `--user-data-dir` before the separator; Penpot URLs and callback options go after it.
-- Abnormal process exits fail the pending `open_tab` request immediately and direct the agent to the server console.
+- Abnormal process exits fail the pending `desktop_open_tab` request immediately and direct the agent to the server console.
   - A missing Electron runtime fails with a bootstrap instruction; tool calls never download the runtime.
   - A manual launch does not update a server's status unless that app already has the server callback.
 
@@ -119,7 +132,9 @@ pnpm run bootstrap --desktop
   - Local integration does not require or forward a hosted MCP token.
   - Bundled UI visibility is independent of hosted response-size limits.
 - Local MCP server
-  - Starts Electron detached on an explicit `open_tab` call, or hands the creation request to the existing process.
+  - Starts or reattaches Electron after binding the native status endpoint.
+  - Every explicit `desktop_open_tab` call also invokes the launcher, even if cached status says the app is running; the user may have quit it.
+  - A tool launching a fresh process creates only its requested tab, without an additional startup tab.
   - Correlates native results with each request and confirms the reported session exists in the plugin bridge.
   - Creation waits at most 30 seconds; Electron reports its own readiness timeout after 25 seconds. Login failure returns as soon as detected.
   - Adds the configured Penpot hostname to its request guard.
@@ -172,7 +187,8 @@ pnpm --filter @penpot/mcp-desktop run test:smoke
 ```
 
 - The smoke test requires a graphical display, or a virtual display on Linux.
-  - Starts the real Electron app with a temporary profile and a fixture implementing the public API.
+  - Starts the real Electron app with a temporary profile and a fixture implementing the public API, once for server startup and once for a fresh tool launch.
+  - Checks that server reattachment preserves tabs, closures and visibility, including when all tabs have been closed.
   - Checks URL activation, immediate login failure, explicit retry, separate tab sessions, close-to-minimize, background timers and callback reattachment with surviving closures.
   - Exercises the visible tab strip, selection, close cancellation, unsaved-work protection, empty-app handling and subsequent user/agent tab creation.
   - Opens a real WebSocket on a separate nondefault port to validate endpoint propagation and the connection policy.

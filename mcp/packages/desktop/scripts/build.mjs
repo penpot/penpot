@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { copyFile } from "node:fs/promises";
+import { copyFile, cp } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 
@@ -34,4 +34,7 @@ await build({
     format: "iife",
     sourcemap: true,
 });
-await Promise.all(["shell.html", "shell.css"].map((file) => copyFile(`src/${file}`, `dist/${file}`)));
+await Promise.all([
+    ...["shell.html", "shell.css"].map((file) => copyFile(`src/${file}`, `dist/${file}`)),
+    cp("assets", "dist/assets", { recursive: true }),
+]);

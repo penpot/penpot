@@ -447,7 +447,7 @@ export class PenpotMcpServer {
 
         this.setupHttpEndpoints();
 
-        return new Promise((resolve, reject) => {
+        await new Promise<void>((resolve, reject) => {
             this.httpServer = this.app.listen(this.port, this.host, async () => {
                 this.logger.info(`Multi-user mode: ${this.isMultiUserMode()}`);
                 this.logger.info(`OAuth enabled: ${this.authentication.isOAuthEnabled}`);
@@ -481,6 +481,8 @@ export class PenpotMcpServer {
             });
             this.httpServer.once("error", reject);
         });
+        // The native app can report login/status immediately; bind the callback endpoint first.
+        await this.desktopApp?.start(this.port);
     }
 
     /**

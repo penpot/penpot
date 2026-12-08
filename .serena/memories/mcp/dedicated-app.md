@@ -29,7 +29,7 @@
   - `PENPOT_MCP_DESKTOP=true` selects the same mode. No separate `bootstrap:desktop` or `start:desktop` commands.
   - Existing developer start/build commands retain their meanings.
   - Reject desktop mode in remote/multi-user mode.
-  - Start or reuse the app and supply its connection configuration when servicing an explicit client request for a new tab.
+  - Start or reuse the app after the server status endpoint is listening; also invoke the launcher for every explicit new-tab request so the tool can recover after the user quits the app.
   - Receives connection and readiness status.
   - Continues to handle agent requests and local filesystem operations.
 - Electron hosts the regular Penpot webapp
@@ -53,10 +53,11 @@
 
 ## Intended user experience
 
-- Startup with a valid retained login
-  - An explicit client request creates a tab in the app; server startup alone does not select or create an agent tab.
-  - Plugin connects automatically.
-  - App starts visibly without connection clicks; the user can minimize it without losing access through the taskbar/dock.
+- Server startup in desktop mode
+  - Launch a fresh app visibly with one initial tab for login and editing; connect automatically when authenticated.
+  - Reattach an existing app without creating tabs, changing selection or revealing its window, including if the user closed all tabs.
+  - Startup does not assign a tab to an agent or wait for login/plugin readiness.
+  - A launch failure leaves MCP available for diagnostics and a later tool retry.
 - New-tab request without a valid login
   - App shows the normal Penpot login UI; the request immediately returns a login-required error.
   - The agent asks the user to log in and report when finished.
@@ -71,9 +72,9 @@
 
 ### Desktop session selection
 
-- Explicit client requests govern tab creation
+- Explicit client requests govern agent tab creation
   - The local HTTP MCP server is potentially shared; its startup or restart does not represent a new agent conversation or imply ownership of a tab.
-  - Create a new tab only when a client explicitly requests one; omission of a session ID from an ordinary tool call does not trigger tab creation.
+  - Apart from the initial tab in a fresh app and user-created tabs, create tabs only on explicit client requests; omission of a session ID from an ordinary tool call does not trigger tab creation.
   - Open the tab with automatic local MCP connection, obtain its Penpot connection/session ID through the public host status API, and confirm the corresponding plugin connection before returning that ID.
   - The client supplies the returned Penpot session ID in subsequent requests using existing routing.
   - Clients can instead use an existing connection, including one manually connected in the user's regular browser.
@@ -98,8 +99,8 @@
   - MCP specification 2026-07-28 is stateless: application state spanning requests must be addressed by an explicit client-supplied identifier, and even a stdio process must not be treated as a conversation identity.
   - Reference: https://modelcontextprotocol.io/specification/2026-07-28/basic/index#statelessness
 - Implementation status
-  - `open_tab` and `desktop_status` are registered only in desktop mode; server startup no longer launches a tab.
-  - `open_tab` launches Electron on demand and uses a temporary creation-request ID in the single-instance handoff and native status report.
+  - `desktop_open_tab` and `desktop_status` are registered only in desktop mode; server startup launches or reattaches the app without an agent creation request.
+  - `desktop_open_tab` always invokes the launcher and uses a temporary creation-request ID in the single-instance handoff and native status report. A fresh tool launch creates only the requested tab, without an additional initial tab.
   - Electron returns login failure immediately when detected; later login cannot resume that failed request.
   - The server returns the reported Penpot session ID only after the plugin bridge confirms that connection is usable.
   - Connection readiness is bounded to 25 seconds in Electron and 30 seconds in the server.
@@ -219,6 +220,7 @@
   - Leave the app running when the MCP server stops, disconnects or restarts.
   - Reuse the surviving app process; tab selection follows the desktop session-selection flow above rather than inferring a tab from the app instance or endpoint.
   - Use Electron's single-instance `additionalData` handoff; Chromium can reorder command-line arguments.
+  - Keep the initial creation-request ID separate from mutable callback configuration: a handoff received before app readiness must not execute both as the initial request and as a queued request.
   - Native reports use Electron `net.fetch` and a fresh per-server callback token.
   - Register `desktop_status` only in desktop mode; it remains usable before the plugin connects.
   - Wait for the plugin handshake before reporting a usable connection.
@@ -294,19 +296,19 @@
 
 - Separate native switches from app arguments: `electron <entry> -- <app arguments>`.
   - Electron's Windows URL guard rejects subsequent arguments after a URL without this separator, returning `-1` (`4294967295`) before app JavaScript or logging starts.
-  - This explains why a manual `electron .` launch can succeed while automatic `open_tab` fails.
+  - This explains why a manual `electron .` launch can succeed while automatic `desktop_open_tab` fails.
   - Place native switches such as `--user-data-dir` before `--`; put Penpot URLs and callback options after it.
 - Prepare the Electron runtime during desktop build/bootstrap, before the MCP server starts.
-  - The installed Electron package can download synchronously when imported; never trigger that downloader inside an `open_tab` readiness timeout.
+  - The installed Electron package can download synchronously when imported; never trigger that downloader inside an `desktop_open_tab` readiness timeout.
   - Server launches resolve an already prepared executable; missing runtime returns a bootstrap instruction.
 - Log native app events to the console only.
   - Include startup, handoff, window/tab lifecycle, host API readiness, authentication/connection transitions, renderer/preload failures and callback failure/recovery.
   - Do not log credentials, URL parameters, page payloads or executed code.
   - Automatic launches inherit server stdout/stderr; direct `desktop:open` prints to its terminal.
   - Do not add log files or persistent log storage for now.
-- Propagate abnormal Electron exits immediately to pending `open_tab` requests.
+- Propagate abnormal Electron exits immediately to pending `desktop_open_tab` requests.
   - `launch-failed` means the process failed; it cannot establish that login is missing.
-  - A fresh manual launch has no status callback, so it cannot update the MCP server's previous failure report. An explicit `open_tab` request supplies the callback.
+  - A fresh manual launch has no status callback, so it cannot update the MCP server's previous failure report. An explicit `desktop_open_tab` request supplies the callback.
 
 ### User intervention
 

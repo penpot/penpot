@@ -60,8 +60,10 @@ Follow the steps below to enable the integration.
 
 ### Optional dedicated desktop app (prototype)
 
-In desktop mode, the local server exposes `open_tab` to launch a persistent Electron
-app on demand, open a new tab and return its connected Penpot session ID.
+In desktop mode, the local server starts the persistent Electron app with one initial
+tab for login and editing. If the app is already running, it reconnects without adding
+tabs or bringing the window forward. The `desktop_open_tab` tool opens a new tab and
+returns its connected Penpot session ID, relaunching the app if the user has quit it.
 If login is missing, the tool immediately reports an error and shows the login UI;
 the agent retries after the user confirms login. This requires a webapp build containing the desktop
 integration. Use `pnpm run bootstrap --desktop` from the source checkout, or

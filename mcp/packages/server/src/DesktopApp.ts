@@ -6,6 +6,7 @@ import { DesktopProcess, getElectronExecutable } from "./DesktopProcess";
 import { z } from "zod";
 import type { DesktopOpenResult, DesktopStatus } from "@penpot/mcp-common";
 import { DesktopOpenTabTool } from "./tools/DesktopOpenTabTool";
+import { createLogger } from "./logger";
 
 /** Validates the small report sent by the native process; no arbitrary app data is retained. */
 const statusSchema = z.object({
@@ -47,6 +48,7 @@ const statusSchema = z.object({
  * it starts a detached process or reattaches through Electron's single-instance mechanism.
  */
 export class DesktopApp {
+    private readonly logger = createLogger("DesktopApp");
     readonly token = randomBytes(32).toString("hex");
     readonly penpotUrl: URL;
     readonly webSocketUrl: string;
@@ -118,6 +120,17 @@ export class DesktopApp {
                 ? "Electron failed to start. Inspect the MCP server console for desktop diagnostics; authentication state is not known."
                 : `Login-required: ask the user to log in and confirm when finished, then retry ${DesktopOpenTabTool.TOOL_NAME}. A ready app is not necessarily a connected plugin or an open document.`,
         };
+    }
+
+    /** Starts or reattaches the app without requesting an agent tab or waiting for login. */
+    async start(port: number): Promise<void> {
+        try {
+            await this.launch(port);
+        } catch (error) {
+            this.launchError = error instanceof Error ? error.message : String(error);
+            // Keep MCP available for diagnostics and a later desktop_open_tab retry.
+            this.logger.error(error, "Desktop startup failed; the MCP server remains available");
+        }
     }
 
     /** Opens one new tab on explicit request; the returned ID belongs to Penpot, not MCP transport. */
@@ -207,6 +220,7 @@ export class DesktopApp {
             ],
             env,
             (error) => {
+                this.logger.error(error, "Desktop process launch failed");
                 this.launchError = error.message;
                 if (openRequestId) {
                     this.pending.get(openRequestId)?.({ id: openRequestId, error: `launch_failed: ${error.message}` });

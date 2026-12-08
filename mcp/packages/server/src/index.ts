@@ -32,7 +32,7 @@ async function main(): Promise<void> {
                 logger.info("Usage: node dist/index.js [options]");
                 logger.info("Options:");
                 logger.info("  --multi-user           Enable multi-user mode (default: single-user)");
-                logger.info("  --desktop              Enable desktop tools (local mode only)");
+                logger.info("  --desktop              Start the desktop app and enable its tools (local mode only)");
                 logger.info("  --help, -h             Show this help message");
                 logger.info("");
                 logger.info("Note that configuration is mostly handled through environment variables.");
@@ -43,7 +43,6 @@ async function main(): Promise<void> {
 
         const server = new PenpotMcpServer(multiUser, desktop);
         await server.start();
-        // Desktop tabs are created only by explicit open_tab requests.
 
         // keep the process alive
         process.on("SIGINT", async () => {
