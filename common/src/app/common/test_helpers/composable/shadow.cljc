@@ -10,6 +10,7 @@
   (:require
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
+   [app.common.logic.libraries :as cll]
    [app.common.math :as mth]
    [app.common.test-helpers.composable.comp.nodes :as n]
    [app.common.test-helpers.composable.geometry :as geom]
@@ -838,6 +839,54 @@
                                   (mapcat #(rest (subtree-shapes before (:id %))))
                                   (map :id))
                             (subtree-shapes before root-id))
+        ;; the heads an outer main swapped, with no swap of their own: the
+        ;; references of each reach that swap before the old main, `level`
+        ;; links up, by id
+        outer-levels (into {}
+                           (keep (fn [shape]
+                                   (when (and (not= root-id (:id shape))
+                                              (some? (:component-id shape))
+                                              (not (contains? (get model (:id shape)) :swap-group))
+                                              (not (contains? swapped-below (:id shape))))
+                                     (->> (iterate #(get before (:shape-ref %)) shape)
+                                          rest
+                                          (take-while #(and (some? %) (not (contains? old-paths (:id %)))))
+                                          (take 16)
+                                          (map-indexed vector)
+                                          (some (fn [[level ref]]
+                                                  (when (contains? (get model (:id ref)) :swap-group)
+                                                    [(:id shape) (inc level)])))))))
+                           (subtree-shapes before root-id))
+        ;; only the outermost of them, which carries the ones below
+        outer-levels (into {}
+                           (remove (fn [[id _]]
+                                     (->> (iterate #(get before (:parent-id %)) (get before id))
+                                          rest
+                                          (take-while #(and (some? %) (not= root-id (:id %))))
+                                          (some #(contains? outer-levels (:id %))))))
+                           outer-levels)
+        ;; kept, such a head and the shapes below it take the overrides the
+        ;; references they skip author; a swap below takes only its placement
+        outer-inherited
+        (into {}
+              (mapcat
+               (fn [[head-id level]]
+                 (let [swapped (into #{}
+                                     (comp (filter #(and (not= head-id (:id %))
+                                                         (contains? (get model (:id %)) :swap-group)))
+                                           (map :id))
+                                     (subtree-shapes before head-id))
+                       below   (into #{} (comp (mapcat #(rest (subtree-shapes before %))) (map :id)) swapped)]
+                   (for [shape (subtree-shapes before head-id)
+                         :when (not (contains? below (:id shape)))]
+                     (let [links  (->> (iterate #(get before (:shape-ref %)) shape)
+                                       rest
+                                       (take level)
+                                       (take-while some?))
+                           groups (apply merge (map #(get model (:id %)) (reverse links)))]
+                       [(:id shape) (cond-> (dissoc groups :swap-group)
+                                      (contains? swapped (:id shape)) (select-keys cll/placement-groups))]))))
+               outer-levels))
         old-copies (into {} (keep (fn [shape]
                                     (when-not (contains? swapped-below (:id shape))
                                       (when-let [[main groups] (source before old-paths old-main-id shape)]
@@ -879,13 +928,16 @@
           (reduce
            (fn [result shape]
              (if (and (not= root-id (:id shape)) (contains? before (:id shape)))
-               ;; A switch keeps an authored swapped subtree with its ids; the
-               ;; swap ends where the new position holds the same component.
+               ;; A switch keeps an authored swapped subtree, or one an outer
+               ;; main swapped, with its ids; the swap ends where the new
+               ;; position holds the same component.
                (let [position (get after (:shape-ref shape))
                      same?    (and position
                                    (= (:component-id position) (:component-id shape))
                                    (= (:component-file position) (:component-file shape)))
-                     groups   (cond-> (get model (:id shape)) same? (dissoc :swap-group))]
+                     groups   (cond-> (merge (get outer-inherited (:id shape)) (get model (:id shape)))
+                                (and (contains? outer-levels (:id shape)) (not same?)) (assoc :swap-group {})
+                                same? (dissoc :swap-group))]
                  (cond-> result (seq groups) (assoc (:id shape) groups)))
                (if-let [[main _] (source after new-paths new-main-id shape)]
                  (let [path (get new-paths (:id main))
