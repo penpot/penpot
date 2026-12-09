@@ -59,6 +59,7 @@ Policy: `CONTRIBUTING.md` → "Merging", under "Pull Requests".
 Include concise sections covering:
 - what changed and why;
 - related GitHub issues or Taiga stories (`Closes #NNNN` for issues resolved by the PR, `Relates to #NNNN` for context, `Taiga #NNNN`); use the explicit issue assignment process below for each `Closes` issue;
+- security fixes labelled `pr pt`: the advisory as a markdown link, or its GHSA id on its own line after a short label (`Fixes GHSA-…`, `Security advisory: GHSA-…`); the changelog generator ignores ids mentioned only in passing;
 - screenshots or recordings for UI-visible changes;
 - testing performed and residual risk;
 - breaking changes or migration notes, if any.
