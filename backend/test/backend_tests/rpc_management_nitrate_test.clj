@@ -2339,6 +2339,197 @@
         (t/is (th/success? out))
         (t/is (empty? @sent))))))
 
+(t/deftest notify-organization-sso-change-leaves-out-sso-exceptions
+  (let [mock-data-ref (atom nil)
+        sent          (atom [])]
+    (with-mocks
+      [nitrate-mock {:target 'app.nitrate/call
+                     :return (fn [_cfg method _params]
+                               (if-let [{:keys [owner-id member-id organization-summary]} @mock-data-ref]
+                                 (case method
+                                   :get-organization-members        [owner-id member-id]
+                                   :get-organization-summary        organization-summary
+                                   ;; The member is listed by profile and the
+                                   ;; invitee by email, in another case.
+                                   :get-organization-sso-exceptions {:profile-ids [member-id]
+                                                                     :emails ["External@Example.com"]}
+                                   nil)
+                                 nil))}
+       email-mock  {:target 'app.email/send-template
+                    :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [owner           (th/create-profile* 1 {:is-active true})
+            member          (th/create-profile* 2 {:is-active true
+                                                   :email "member@example.com"})
+            team            (th/create-team* 1 {:profile-id (:id owner)})
+            organization-id (uuid/random)]
+        (th/db-insert! :team-invitation
+                       {:id (uuid/random)
+                        :team-id (:id team)
+                        :org-id nil
+                        :email-to "external@example.com"
+                        :created-by (:id owner)
+                        :role "editor"
+                        :valid-until (ct/in-future "24h")})
+        (th/db-insert! :team-invitation
+                       {:id (uuid/random)
+                        :team-id (:id team)
+                        :org-id nil
+                        :email-to "other@example.com"
+                        :created-by (:id owner)
+                        :role "editor"
+                        :valid-until (ct/in-future "24h")})
+        (reset! mock-data-ref {:owner-id (:id owner)
+                               :member-id (:id member)
+                               :organization-summary {:id organization-id
+                                                      :name "Acme Inc"
+                                                      :teams [{:id (:id team)}]}})
+
+        (th/management-command! {::th/type :notify-organization-sso-change
+                                 :organization-id organization-id
+                                 :updated-props false
+                                 :announce-activation true})
+
+        (t/is (= #{(:email owner) "other@example.com"}
+                 (->> @sent (map :to) set)))
+        (t/is (= 2 (count @sent)))))))
+
+(t/deftest send-organization-setup-sso-emails-for-team-leaves-out-sso-exceptions
+  (let [sent       (atom [])
+        listed-ref (atom nil)]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso            {:active true}
+                                           :get-organization-summary        {:name "Acme Inc"}
+                                           :get-organization-sso-exceptions {:profile-ids [@listed-ref]
+                                                                             :emails []}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [owner      (th/create-profile* 1 {:is-active true})
+            listed     (th/create-profile* 2 {:is-active true
+                                              :email "listed@example.com"})
+            new-member (th/create-profile* 3 {:is-active true
+                                              :email "new@example.com"})
+            team       (th/create-team* 1 {:profile-id (:id owner)})
+            _          (th/create-team-role* {:team-id (:id team)
+                                              :profile-id (:id listed)
+                                              :role :editor})
+            _          (th/create-team-role* {:team-id (:id team)
+                                              :profile-id (:id new-member)
+                                              :role :editor})
+            _          (reset! listed-ref (:id listed))
+            out        (th/management-command!
+                        {::th/type :send-organization-setup-sso-emails-for-team
+                         :organization-id (uuid/random)
+                         :team-id (:id team)
+                         :organization-member-ids [(:id owner)]})]
+
+        (t/is (th/success? out))
+        (t/is (= ["new@example.com"] (map :to @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-emails-the-person-while-sso-is-active
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [profile (th/create-profile* 1 {:is-active true
+                                           :email "removed@example.com"})
+            out     (th/management-command!
+                     {::th/type :notify-organization-sso-exception-removed
+                      :organization-id (uuid/random)
+                      :profile-id (:id profile)
+                      :email "removed@example.com"})]
+        (t/is (th/success? out))
+        (t/is (= [{:to "removed@example.com"
+                   :organization-name "Acme Inc"
+                   ::eml/template "organization-setup-sso"}]
+                 (map #(select-keys % [:to :organization-name ::eml/template]) @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-emails-a-member-sent-without-email
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [profile (th/create-profile* 1 {:is-active true
+                                           :email "member@example.com"})
+            out     (th/management-command!
+                     {::th/type :notify-organization-sso-exception-removed
+                      :organization-id (uuid/random)
+                      :profile-id (:id profile)})]
+        (t/is (th/success? out))
+        (t/is (= ["member@example.com"] (map :to @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-skips-email-for-a-deleted-member
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [profile (th/create-profile* 1 {:is-active true
+                                           :email "deleted@example.com"})
+            _       (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id profile)})
+            out     (th/management-command!
+                     {::th/type :notify-organization-sso-exception-removed
+                      :organization-id (uuid/random)
+                      :profile-id (:id profile)})]
+        (t/is (th/success? out))
+        (t/is (empty? @sent))))))
+
+(t/deftest notify-organization-sso-exception-removed-emails-a-pending-invitee
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [out (th/management-command!
+                 {::th/type :notify-organization-sso-exception-removed
+                  :organization-id (uuid/random)
+                  :email "invitee@example.com"})]
+        (t/is (th/success? out))
+        (t/is (= ["invitee@example.com"] (map :to @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-skips-email-when-sso-is-not-active
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso {:active false}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [out (th/management-command!
+                 {::th/type :notify-organization-sso-exception-removed
+                  :organization-id (uuid/random)
+                  :email "removed@example.com"})]
+        (t/is (th/success? out))
+        (t/is (empty? @sent))))))
+
+(t/deftest notify-organization-sso-exception-removed-requires-the-person
+  (let [out (th/management-command!
+             {::th/type :notify-organization-sso-exception-removed
+              :organization-id (uuid/random)})]
+    (t/is (not (th/success? out)))
+    (t/is (th/ex-of-code? (:error out) :params-validation))))
+
 (t/deftest check-organization-sso-returns-valid-true
   (let [organization-id (uuid/random)
         out             (with-redefs [ssrf/safe-url? (constantly true)

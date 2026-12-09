@@ -16,6 +16,7 @@
    [app.email :as eml]
    [app.http :as-alias http]
    [app.http.errors :as http-errors]
+   [app.http.session :as session]
    [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
    [app.rpc :as rpc]
@@ -104,7 +105,7 @@
   SSO the session does not satisfy. Pass nil to leave the organization out of
   the nitrate payload."
   [organization-id]
-  (fn [_cfg _organization-id _team-id _request]
+  (fn [_cfg _organization-id _team-id _profile-id _request]
     {:authorized false
      :sso (cond-> {:active true
                    :issuer "https://idp.example.com"}
@@ -297,7 +298,7 @@
                           {::http/request {}})]
     (binding [cf/flags (conj cf/flags :admin-console)]
       (with-redefs [nitrate/sso-session-authorized?
-                    (fn [_cfg _organization-id _team-id _request]
+                    (fn [_cfg _organization-id _team-id _profile-id _request]
                       {:authorized true
                        :sso {:active true
                              :issuer "https://idp.example.com"
@@ -305,6 +306,27 @@
         (let [out (th/command! params)]
           (t/is (th/success? out))
           (t/is (= {:authorized true :reason :sso-satisfied} (:result out))))))))
+
+(t/deftest check-nitrate-sso-checks-the-requesting-profile
+  (let [team-owner      (th/create-profile* 1 {:is-active true})
+        team            (th/create-team* 1 {:profile-id (:id team-owner)})
+        checked-profile (atom nil)
+        params          (with-meta
+                          {::th/type :check-nitrate-sso
+                           ::rpc/profile-id (:id team-owner)
+                           :team-id (:id team)
+                           :query-string "screen=workspace"}
+                          {::http/request {}})]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (with-redefs [nitrate/sso-session-authorized?
+                    (fn [_cfg _organization-id _team-id profile-id _request]
+                      (reset! checked-profile profile-id)
+                      {:authorized true
+                       :sso {:active true
+                             :issuer "https://idp.example.com"
+                             :exempt true}})]
+        (t/is (th/success? (th/command! params)))
+        (t/is (= (:id team-owner) @checked-profile))))))
 
 (t/deftest check-nitrate-sso-denies-an-organization-the-profile-does-not-belong-to
   (let [profile         (th/create-profile* 1 {:is-active true})
@@ -516,6 +538,226 @@
           (t/is (= :nitrate-sso-required (:code body)))
           (t/is (= organization-id (:organization-id body)))
           (t/is (= team-id (:team-id body))))))))
+
+(defn- sso-gate
+  "Builds the SSO gate around a handler that answers ::handler-called."
+  []
+  (binding [cf/flags (conj cf/flags :admin-console)]
+    (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) {})))
+
+(defn- sso-gate-params
+  "Request params for `profile-id` in `organization-id`, with a session that
+  holds no organization SSO entry."
+  [profile-id organization-id]
+  (with-meta {::rpc/profile-id profile-id
+              :organization-id organization-id}
+    {::http/request {::session/session {:profile-id profile-id}}}))
+
+(t/deftest sso-gate-lets-a-profile-on-the-exceptions-list-through
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        lookups         (atom [])
+        events          (atom [])
+        gate            (sso-gate)
+        params          (sso-gate-params profile-id organization-id)]
+    (with-redefs [nitrate/call (fn [_cfg method params]
+                                 (when (= method :get-organization-sso)
+                                   (swap! lookups conj params)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt true}))
+                  audit/submit (fn [_cfg event] (swap! events conj event) nil)]
+      (t/is (= ::handler-called (gate th/*system* params)))
+      ;; The second request is served from the cache.
+      (t/is (= ::handler-called (gate th/*system* params)))
+      ;; Nitrate needs the profile to tell whether it is on the list.
+      (t/is (= [profile-id] (map ::rpc/profile-id @lookups)))
+      (t/is (= [{:name "organization-sso-exception-access"
+                 :profile-id profile-id
+                 :props {:organization-id organization-id}}]
+               (map #(select-keys % [:name :profile-id :props]) @events))))))
+
+(t/deftest sso-gate-checks-a-profile-again-after-it-leaves-the-exceptions-list
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        exempt          (atom true)
+        gate            (sso-gate)
+        params          (sso-gate-params profile-id organization-id)]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt @exempt}))
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (reset! exempt false)
+      (rpc/invalidate-organization-sso-cache-for-profile organization-id profile-id)
+      (let [cause (try (gate th/*system* params) nil
+                       (catch Throwable cause cause))]
+        (t/is (= :nitrate-sso-required (:code (ex-data cause))))))))
+
+(t/deftest sso-gate-keeps-other-profiles-cached-when-one-leaves-the-exceptions-list
+  (let [profile-id      (uuid/random)
+        other-id        (uuid/random)
+        organization-id (uuid/random)
+        lookups         (atom 0)
+        gate            (sso-gate)]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso)
+                                   (swap! lookups inc)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt true}))
+                  audit/submit (constantly nil)]
+      (gate th/*system* (sso-gate-params other-id organization-id))
+      (rpc/invalidate-organization-sso-cache-for-profile organization-id profile-id)
+      (gate th/*system* (sso-gate-params other-id organization-id))
+      (t/is (= 1 @lookups)))))
+
+(defn- sso-gate-token-params
+  "Request params for `profile-id` in `organization-id` authenticated by an
+  access token: the profile is known but the request has no session."
+  [profile-id organization-id]
+  (with-meta {::rpc/profile-id profile-id
+              :organization-id organization-id}
+    {::http/request {}}))
+
+(t/deftest sso-gate-lets-an-exempt-profile-through-with-an-access-token
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        lookups         (atom [])
+        gate            (sso-gate)]
+    (with-redefs [nitrate/call (fn [_cfg method params]
+                                 (when (= method :get-organization-sso)
+                                   (swap! lookups conj params)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt (= profile-id (::rpc/profile-id params))}))
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called
+               (gate th/*system* (sso-gate-token-params profile-id organization-id))))
+      (t/is (= [profile-id] (map ::rpc/profile-id @lookups))))))
+
+(t/deftest sso-gate-blocks-a-non-exempt-profile-with-an-access-token
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        gate            (sso-gate)]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt false}))
+                  audit/submit (constantly nil)]
+      (let [cause (try (gate th/*system* (sso-gate-token-params profile-id organization-id)) nil
+                       (catch Throwable cause cause))]
+        (t/is (= :nitrate-sso-required (:code (ex-data cause))))))))
+
+(t/deftest sso-gate-records-no-exception-access-when-the-profile-passed-sso
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        events          (atom [])
+        gate            (sso-gate)
+        params          (with-meta {::rpc/profile-id profile-id
+                                    :organization-id organization-id}
+                          {::http/request {::session/session
+                                           {:profile-id profile-id
+                                            :props {:sso {organization-id (ct/in-future {:hours 1})}}}}})]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt true}))
+                  audit/submit (fn [_cfg event] (swap! events conj event) nil)]
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (empty? @events)))))
+
+(t/deftest sso-gate-records-exception-access-once-per-organization
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        events          (atom [])
+        gate            (sso-gate)
+        params-for-team (fn [team-id]
+                          (with-meta {::rpc/profile-id profile-id
+                                      :team-id team-id}
+                            {::http/request {::session/session {:profile-id profile-id}}}))]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso-by-team)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt true}))
+                  audit/submit (fn [_cfg event] (swap! events conj event) nil)]
+      (t/is (= ::handler-called (gate th/*system* (params-for-team (uuid/random)))))
+      (t/is (= ::handler-called (gate th/*system* (params-for-team (uuid/random)))))
+      (t/is (= ["organization-sso-exception-access"] (map :name @events))))))
+
+(t/deftest sso-gate-denies-when-the-exceptions-lookup-fails
+  (let [profile-id      (uuid/random)
+        organization-id (uuid/random)
+        available       (atom false)
+        gate            (sso-gate)
+        params          (sso-gate-params profile-id organization-id)]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso)
+                                   (when-not @available
+                                     (ex/raise :type :nitrate-unavailable
+                                               :hint "nitrate is unavailable"))
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt false}))
+                  audit/submit (constantly nil)]
+      (let [cause (try (gate th/*system* params) nil
+                       (catch Throwable cause cause))]
+        (t/is (= :nitrate-unavailable (:type (ex-data cause)))))
+      ;; Nothing was cached: once Nitrate answers, the profile is checked again.
+      (reset! available true)
+      (let [cause (try (gate th/*system* params) nil
+                       (catch Throwable cause cause))]
+        (t/is (= :nitrate-sso-required (:code (ex-data cause))))))))
+
+(t/deftest leaving-the-organization-drops-the-cached-sso-pass
+  (let [profile-owner             (th/create-profile* 1 {:is-active true})
+        profile-user              (th/create-profile* 2 {:is-active true})
+        organization-default-team (th/create-team* 99 {:profile-id (:id profile-user)})
+        organization-id           (uuid/random)
+        organization-summary      (make-organization-summary
+                                   :organization-id    organization-id
+                                   :organization-name  "Test Org"
+                                   :owner-id           (:id profile-owner)
+                                   :your-penpot-teams  [(:id organization-default-team)]
+                                   :organization-teams [])
+        exempt                    (atom true)
+        call-mock                 (nitrate-call-mock organization-summary)
+        gate                      (sso-gate)
+        params                    (sso-gate-params (:id profile-user) organization-id)]
+    (with-redefs [nitrate/call (fn [cfg method params]
+                                 (if (= method :get-organization-sso)
+                                   {:active true
+                                    :issuer "https://idp.example.com"
+                                    :organization-id organization-id
+                                    :exempt @exempt}
+                                   (call-mock cfg method params)))
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (gate th/*system* params)))
+      (t/is (th/success? (th/command! {::th/type        :leave-organization
+                                       ::rpc/profile-id (:id profile-user)
+                                       :id              organization-id
+                                       :name            "Test Org"
+                                       :default-team-id (:id organization-default-team)
+                                       :teams-to-delete []
+                                       :teams-to-leave  []})))
+      ;; Invited back, but no longer on the list.
+      (reset! exempt false)
+      (let [cause (try (gate th/*system* params) nil
+                       (catch Throwable cause cause))]
+        (t/is (= :nitrate-sso-required (:code (ex-data cause))))))))
 
 (t/deftest leave-organization-happy-path-no-extra-teams
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
