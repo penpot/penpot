@@ -47,3 +47,12 @@
 (t/deftest a-branch-with-nothing-ahead-has-nothing-to-apply
   (t/is (true? (:empty (brs/apply-dialog (assoc ready :ahead 0) nil {:reviews true}))))
   (t/is (false? (:empty (brs/apply-dialog ready nil {:reviews true})))))
+
+(t/deftest after-a-partial-apply-of-a-review-a-new-review-is-offered
+  (t/is (true? (brs/offers-new-review? review 2))))
+
+(t/deftest a-full-apply-offers-no-new-review
+  (t/is (false? (brs/offers-new-review? review 0))))
+
+(t/deftest an-apply-without-a-review-offers-no-new-review
+  (t/is (false? (brs/offers-new-review? nil 2))))

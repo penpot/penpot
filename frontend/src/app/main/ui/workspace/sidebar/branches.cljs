@@ -307,6 +307,51 @@
      :pending (count (remove :verdict (:reviews review)))
      :empty (zero? (or ahead 0))}))
 
+(defn offers-new-review?
+  "Whether, after an apply that closed `review` and left `left-out`
+  changes on the branch, the user is offered a new review of them. A
+  closed review never reopens: it records what entered main."
+  [review left-out]
+  (boolean (and (some? review) (pos? left-out))))
+
+(mf/defc branch-applied-dialog*
+  "Shown after an apply that completed a review and left changes out: the
+  `remaining` changes left out stay on the branch, and a new review with
+  the same reviewers is one step away. The props reach the dialog through
+  `modal/show!` as a map, so their names keep to one word."
+  {::mf/register modal/components
+   ::mf/register-as :branch-applied}
+  [{:keys [branch review remaining]}]
+  (let [on-close
+        (mf/use-fn #(st/emit! (modal/hide)))
+
+        on-new-review
+        (mf/use-fn
+         (mf/deps branch review)
+         (fn [_]
+           (st/emit! (modal/hide))
+           (modal/show! :create-branch-review
+                        {:branch branch
+                         :reviewers (into #{} (map :profile-id) (:reviews review))})))]
+
+    [:> modal* {:is-open true
+                :on-open-change (brui/on-dismiss on-close)}
+     [:> modal-header* {:title (tr "workspace.branches.applied.title")}]
+
+     [:> modal-content* {:class (stl/css :dialog-content)}
+      [:p {:class (stl/css :modal-message)}
+       (tr "workspace.branches.applied.message" (:title review))]
+      [:> context-notification* {:level :info :type :context}
+       (tr "workspace.branches.applied.left-out" (i18n/c remaining))]]
+
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary" :on-click on-close}
+       (tr "workspace.branches.applied.not-now")]
+      [:> button* {:variant "primary"
+                   :icon i/git-pull-request-create-arrow
+                   :on-click on-new-review}
+       (tr "workspace.branches.applied.new-review")]]]))
+
 (mf/defc apply-branch-dialog*
   "Bring the changes of a branch into main, keeping the branch open. A
   branch with conflicts resolves them on the branch first, and a branch
@@ -386,13 +431,25 @@
            (st/emit! (modal/hide))
            (modal/show! :create-branch-review {:branch branch})))
 
+        ;; after an apply that completed the review and left changes out,
+        ;; the user is offered a new review of what stays
+        on-applied
+        (mf/use-fn
+         (mf/deps branch review left-out)
+         (fn [_]
+           (when (offers-new-review? review left-out)
+             (modal/show! :branch-applied {:branch branch
+                                           :review review
+                                           :remaining left-out}))))
+
         on-submit
         (mf/use-fn
-         (mf/deps branch comment excluded)
+         (mf/deps branch comment excluded on-applied)
          (fn [_]
-           (st/emit! (dwb/apply-branch-to-main branch {:comment comment
-                                                       :excluded excluded})
-                     (modal/hide))))]
+           (st/emit! (modal/hide)
+                     (dwb/apply-branch-to-main branch {:comment comment
+                                                       :excluded excluded
+                                                       :on-success on-applied}))))]
 
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}

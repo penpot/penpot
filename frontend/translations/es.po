@@ -6821,6 +6821,28 @@ msgid "workspace.assets.ungroup"
 msgstr "Desagrupar"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.left-out"
+msgid_plural "workspace.branches.applied.left-out"
+msgstr[0] "El cambio que quedó fuera se queda en esta rama. Para revisarlo, pide una nueva revisión con los mismos revisores."
+msgstr[1] "Los %s cambios que quedaron fuera se quedan en esta rama. Para revisarlos, pide una nueva revisión con los mismos revisores."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.message"
+msgstr "La revisión \"%s\" está completa y sus cambios están en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.new-review"
+msgstr "Pedir una nueva revisión"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.not-now"
+msgstr "Ahora no"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.title"
+msgstr "Aplicado a main"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.apply-now"
 msgstr "Aplicar ahora"
 

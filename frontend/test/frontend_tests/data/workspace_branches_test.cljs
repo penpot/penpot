@@ -921,3 +921,19 @@
                (t/is (= :branch-review-already-exists @code)
                      "the dialog stays open and names the refusal")
                (rx/dispose! store))))))
+
+(t/deftest ^:async a-successful-apply-reports-its-answer
+  (let [calls  (atom [])
+        answer (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd! (apply-stub calls (rx/of {:status :applied
+                                                :source-file-id applied-main-id
+                                                :branch-revn 3}))
+              dom/reload-current-window (reload-stub (atom 0))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch
+                                                          {:on-success #(reset! answer %)}))
+               (await (async/wait-for #(some? @answer) "the apply answers"))
+               (t/is (= :applied (:status @answer))
+                     "the dialog learns the apply went in")
+               (rx/dispose! store))))))

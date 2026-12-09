@@ -264,7 +264,7 @@
 (mf/defc create-branch-review-dialog*
   {::mf/register modal/components
    ::mf/register-as :create-branch-review}
-  [{:keys [branch]}]
+  [{:keys [branch reviewers]}]
   (let [profile     (mf/deref refs/profile)
         team        (mf/deref refs/team)
         desc-id     (mf/use-id)
@@ -276,7 +276,8 @@
         title       (deref title*)
         description* (mf/use-state "")
         description (deref description*)
-        selected*   (mf/use-state #{})
+        ;; `reviewers` comes picked when the review follows an earlier one
+        selected*   (mf/use-state (set reviewers))
         selected    (deref selected*)
         valid?      (not (str/blank? title))
 

@@ -6720,6 +6720,28 @@ msgid "workspace.assets.ungroup"
 msgstr "Ungroup"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.left-out"
+msgid_plural "workspace.branches.applied.left-out"
+msgstr[0] "The change left out stays on this branch. To review it, request a new review with the same reviewers."
+msgstr[1] "The %s changes left out stay on this branch. To review them, request a new review with the same reviewers."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.message"
+msgstr "The review \"%s\" is complete, and its changes are in main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.new-review"
+msgstr "Request a new review"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.not-now"
+msgstr "Not now"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.title"
+msgstr "Applied to main"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.apply-now"
 msgstr "Apply now"
 

@@ -979,9 +979,12 @@
 
   When the current diff in state belongs to this branch, its source revn
   is sent as `expected-source-revn`, as a merge does; a refusal for a
-  stale diff re-fetches it."
+  stale diff re-fetches it.
+
+  `on-success` gets the answer of an apply that went in, so the dialog
+  that asked can offer what comes next."
   ([branch] (apply-branch-to-main branch nil))
-  ([branch {:keys [comment excluded]}]
+  ([branch {:keys [comment excluded on-success]}]
    (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
    (ptk/reify ::apply-branch-to-main
      ptk/WatchEvent
@@ -1000,11 +1003,16 @@
                (rx/mapcat
                 (fn [{:keys [status source-file-id branch-revn]}]
                   (case status
-                    :applied     (rx/of (ntf/success (tr "workspace.branches.apply.success"))
-                                        (show-apply-result {:source-file-id source-file-id
-                                                            :branch-file-id (:branch-file-id branch)
-                                                            :branch-id branch-id
-                                                            :branch-revn branch-revn}))
+                    :applied     (do
+                                   (when on-success
+                                     (on-success {:status status
+                                                  :source-file-id source-file-id
+                                                  :branch-revn branch-revn}))
+                                   (rx/of (ntf/success (tr "workspace.branches.apply.success"))
+                                          (show-apply-result {:source-file-id source-file-id
+                                                              :branch-file-id (:branch-file-id branch)
+                                                              :branch-id branch-id
+                                                              :branch-revn branch-revn})))
                     :unsupported (rx/of (ntf/warn (tr "workspace.branches.merge.unsupported")))
                     (rx/of (ntf/error (tr "workspace.branches.apply.error"))))))
                (rx/catch
