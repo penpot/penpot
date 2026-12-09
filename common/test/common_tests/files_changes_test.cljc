@@ -142,6 +142,30 @@
          value)))
    data))
 
+(t/deftest preparing-page-changes-keeps-the-shared-touched-pass
+  (let [file-id (uuid/next)
+        page-id (uuid/next)
+        comp-id (uuid/next)
+        main-id (uuid/next)
+        shape   (cts/setup-shape {:id main-id :type :frame :name "Main"
+                                  :parent-id uuid/zero :frame-id uuid/zero
+                                  :component-file file-id :component-id comp-id
+                                  :component-root true :main-instance true})
+        data    (-> (make-file-data file-id page-id)
+                    (assoc-in [:pages-index page-id :objects main-id] shape)
+                    (assoc-in [:components comp-id] {:id comp-id :name "Main"}))
+        edit    {:type :mod-obj :id main-id :page-id page-id
+                 :operations [{:type :set :attr :name :val "Renamed"}]}
+        restore {:type :add-page :if-absent true :page (get-in data [:pages-index page-id])}
+        skip    (volatile! [])
+        now     (ct/inst 1234)]
+    (with-redefs [ct/now (constantly now)]
+      (let [result (ch/process-changes data [restore edit] false #(vswap! skip conj %)
+                                       (fn [_ change] (when-not (= restore change) change)))]
+        (t/is (= (ch/process-changes data [edit] false) result))
+        (t/is (= now (get-in result [:components comp-id :modified-at])))
+        (t/is (empty? @skip) "A change omitted by prepare never reaches the page guard")))))
+
 (defn- assert-idempotent
   [data changes]
   ;; Modification timestamps may differ; all other stored data must agree.

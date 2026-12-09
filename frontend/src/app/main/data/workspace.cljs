@@ -39,6 +39,7 @@
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
+   [app.main.data.persistence.page-replay :as pr]
    [app.main.data.plugins :as dp]
    [app.main.data.profile :as du]
    [app.main.data.project :as dpj]
@@ -324,21 +325,32 @@
                                 :team-id team-id
                                 :renderer (features/get-active-renderer state))))))))
 
-(defn- restore-pending-changes
-  "Applies the edits still waiting to be saved to a freshly loaded `file`.
-  An edit that no longer applies to the loaded data leaves the file as the
-  server sent it; the save queue keeps the edits either way."
+(defn- install-loaded-file
+  "Install a fetched file and replay the pending changes for its version.
+  If the replay fails, keep the server data and leave the queue intact."
   [state file]
-  (let [changes (dps/pending-file-changes state file)]
-    (if (empty? changes)
-      file
-      (try
-        (update file :data cpc/process-changes changes false)
-        (catch :default cause
-          (log/wrn :hint "unable to restore pending changes"
-                   :file-id (dm/str (:id file))
-                   :cause cause)
-          file)))))
+  (let [file-id (:id file)
+        pending (dps/pending-file-commits state file)
+        changes (into [] (mapcat :redo-changes) pending)
+        state   (-> state
+                    (assoc-in [:files file-id] file)
+                    (d/update-in-when [:persistence :page-replays] dissoc file-id)
+                    (d/update-in-when [:persistence :page-confirmed] dissoc file-id)
+                    (d/update-in-when [:persistence :page-base-revn] dissoc file-id))]
+    (try
+      (cond
+        (some pr/guarded? changes)
+        (dch/project-pages state file-id (pr/start (:data file) (:revn file) (:vern file) [] nil) pending)
+
+        (seq changes)
+        (update-in state [:files file-id :data] cpc/process-changes changes false)
+
+        :else state)
+      (catch :default cause
+        (log/wrn :hint "unable to restore pending changes"
+                 :file-id (dm/str file-id)
+                 :cause cause)
+        state))))
 
 (defn- bundle-fetched
   [{:keys [file file-id thumbnails] :as bundle}]
@@ -349,12 +361,11 @@
 
       ptk/UpdateEvent
       (update [_ state]
-        (let [file (restore-pending-changes state file)]
-          (vreset! reload? (some? (dsh/lookup-file-data state file-id)))
-          (-> state
-              (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-              (update :files assoc file-id file)
-              (dps/forget-other-versions file))))
+        (vreset! reload? (some? (dsh/lookup-file-data state file-id)))
+        (-> state
+            (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
+            (install-loaded-file file)
+            (dps/forget-other-versions file)))
 
       ptk/WatchEvent
       (watch [_ state _]

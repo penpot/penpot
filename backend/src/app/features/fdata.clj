@@ -54,15 +54,19 @@
   "Wrap existing non-nil page objects in an ObjectsMap. Unloaded pointers are left
   untouched: the fragment they point to was written by an `encode-file`
   that already wrapped its objects, and loading it only to wrap it again
-  costs one page read per untouched page on every save. A page whose
-  fragment predates the feature is wrapped when it is first loaded or
-  edited; a data migration that enables the feature must rewrite the
-  data itself. Do not turn absent or nil objects into an empty map: restores
-  must preserve those values for data migrations."
+  costs one page read per untouched page on every save. An unchanged legacy
+  ObjectsMap fragment is already wrapped too: inspecting its page need not
+  decode and re-encode its shapes. Edited fragments use the current format.
+  A plain fragment is wrapped when first loaded or edited; a migration that
+  enables the feature must rewrite the data itself. Do not turn absent or
+  nil objects into an empty map: restores must preserve those values."
   [file & _opts]
   (let [update-page
         (fn [page]
-          (if (and (pmap/pointer-map? page) (not (pmap/loaded? page)))
+          (if (and (pmap/pointer-map? page)
+                   (or (not (pmap/loaded? page))
+                       (and (not (pmap/modified? page))
+                            (omap.legacy/objects-map? (:objects page)))))
             page
             (d/update-when page :objects #(some-> % omap/wrap))))
 
@@ -470,6 +474,7 @@
   [{:keys [root pages]} file]
   (letfn [(reattach [current orig]
             (if (or (identical? current orig)
+                    (identical? current @orig)
                     (= (realize-entry current) (realize-entry orig)))
               orig
               current))

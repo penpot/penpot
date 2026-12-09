@@ -72,11 +72,41 @@
 
 (def ^:private nil-page-repair-id "0041-repair-nil-page-ids")
 
+(defn generate-migrations-from-version
+  "A function that generates new format migration from the old,
+  version based migration system"
+  [version]
+  (let [xform  (comp
+                (take-while #(<= % version))
+                (map #(str "legacy-" %))
+                (filter #(contains? available-migrations %)))
+        result (transduce xform conj (d/ordered-set) (range 1 (inc cfd/version)))]
+    result))
+
+(defn- get-applied-migrations
+  [file]
+  (or (not-empty (:migrations file))
+      (generate-migrations-from-version (or (:version file) (get-in file [:data :version])))))
+
+(defn- get-pending-migrations
+  [applied]
+  (set/difference available-migrations applied))
+
+(defn- only-page-id-repair?
+  [pending]
+  (= #{nil-page-repair-id} pending))
+
+(defn page-id-repair-only?
+  "Whether `migrate-file` would apply only the page ID repair. Use a decoded file
+   so its data version can supply the legacy history if needed."
+  [file]
+  (only-page-id-repair? (get-pending-migrations (get-applied-migrations file))))
+
 (defn migrate
   [{:keys [id] :as file} libs & {:keys [skip-noop-repair-validation reserved-page-ids]}]
 
   (let [diff
-        (set/difference available-migrations (:migrations file))
+        (get-pending-migrations (:migrations file))
 
         original (-> (:data file)
                      (assoc :libs libs ::file-id id ::reserved-page-ids reserved-page-ids))
@@ -89,7 +119,7 @@
         ;; changed data, or any other migration, still validates normally.
         check-data
         (not (and skip-noop-repair-validation
-                  (= #{nil-page-repair-id} diff)
+                  (only-page-id-repair? diff)
                   (identical? original data)))
 
         data
@@ -105,33 +135,15 @@
         (update :migrations #(into (d/ordered-set) (set/union % diff)))
         (vary-meta assoc ::migrated (not-empty diff)))))
 
-(defn generate-migrations-from-version
-  "A function that generates new format migration from the old,
-  version based migration system"
-  [version]
-  (let [xform  (comp
-                (take-while #(<= % version))
-                (map #(str "legacy-" %))
-                (filter #(contains? available-migrations %)))
-        result (transduce xform conj (d/ordered-set) (range 1 (inc cfd/version)))]
-    result))
-
 (defn migrate-file
   [file libs & {:as options}]
   (binding [cfeat/*new* (atom #{})]
-    (let [version
-          (or (:version file) (-> file :data :version))
-
-          migrations
-          (not-empty (get file :migrations))
+    (let [recorded-migrations?
+          (boolean (seq (:migrations file)))
 
           file
           (-> file
-              (assoc :version cfd/version)
-              (assoc :migrations
-                     (if migrations
-                       migrations
-                       (generate-migrations-from-version version)))
+              (assoc :version cfd/version :migrations (get-applied-migrations file))
               ;; NOTE: in some future we can consider to apply a
               ;; migration to the whole database and remove this code
               ;; from this function that executes on each file
@@ -143,7 +155,7 @@
       ;; NOTE: When we have no previous migrations, we report all
       ;; migrations as migrated in order to correctly persist them all
       ;; and not only the really applied migrations
-      (if (not migrations)
+      (if (not recorded-migrations?)
         (vary-meta file assoc ::migrated (:migrations file))
         file))))
 

@@ -8,6 +8,9 @@
   (:require
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
+   [app.common.files.page-id-repair :as page-id-repair]
+   [app.common.fressian :as fres]
+   [app.common.transit :as transit]
    [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
@@ -18,6 +21,7 @@
    [app.features.file-snapshots :as fsnap]
    [app.rpc :as-alias rpc]
    [app.util.blob :as blob]
+   [app.util.objects-map :as legacy-omap]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -50,6 +54,60 @@
 (defn- get-raw-file
   [file-id]
   (bfc/get-file th/*system* file-id :migrate? false))
+
+(defn- make-page-with-shape
+  [page-id shape-id]
+  (let [shape   (cts/setup-shape {:id shape-id :type :rect :name "Decode witness"
+                                  :parent-id uuid/zero :frame-id uuid/zero})
+        objects {shape-id shape}]
+    (assoc (ctp/make-empty-page {:id page-id})
+           :objects (assoc objects uuid/zero (ctp/make-root-shape objects)))))
+
+(defn- make-lazy-fixture
+  []
+  (let [profile        (th/create-profile* 1)
+        file           (th/create-file* 1 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)})
+        file-id        (:id file)
+        page-id        (first (get-in file [:data :pages]))
+        other-page-id  (uuid/next)
+        shape-id       (uuid/next)
+        other-shape-id (uuid/next)
+        file           (-> (get-raw-file file-id)
+                           (update-in [:data :pages] conj other-page-id)
+                           (assoc-in [:data :pages-index]
+                                     {page-id (make-page-with-shape page-id shape-id)
+                                      other-page-id (make-page-with-shape other-page-id other-shape-id)}))]
+    (db/tx-run! th/*system* #(bfc/update-file! % file))
+    (th/db-delete! :file-migration {:file-id file-id :name migration-id})
+    (let [stored (get-raw-file file-id)
+          page   (get-in stored [:data :pages-index page-id])
+          other  (get-in stored [:data :pages-index other-page-id])]
+      {:file-id file-id :profile-id (:id profile)
+       :page-id page-id :shape-id shape-id :pointer-id (pmap/get-id page)
+       :other-page-id other-page-id :other-shape-id other-shape-id :other-pointer-id (pmap/get-id other)
+       :revn (:revn stored) :vern (:vern stored)})))
+
+(defn- with-shape-decodes
+  [run]
+  (let [decoded (atom #{})
+        watch   (fn [decode]
+                  (fn [& args]
+                    (let [value (apply decode args)]
+                      (when (cts/shape? value)
+                        (swap! decoded conj (:id value)))
+                      value)))]
+    ;; ObjectsMap v2 uses Transit for individual shapes; v1 uses Fressian.
+    (with-redefs [fres/decode (watch fres/decode)
+                  transit/decode-str (watch transit/decode-str)]
+      (run decoded))))
+
+(defn- seed-legacy-fragment
+  [file-id fragment-id]
+  (let [row-key {:file-id file-id :id fragment-id :type "fragment"}
+        page    (-> (th/db-get :file-data row-key) :data blob/decode
+                    (update :objects legacy-omap/wrap))]
+    (th/db-update! :file-data {:data (blob/encode page)} row-key)))
 
 (defn- open-file
   [{:keys [file-id profile-id]}]
@@ -109,6 +167,145 @@
     (t/is (= #{page-id} (set (keys (get-in stored [:data :pages-index])))))
     (t/is (contains? (:migrations stored) migration-id))
     (t/is (= pointer-id (pmap/get-id (get-in stored [:data :pages-index page-id]))))))
+
+(t/deftest a-cold-fragment-decodes-a-shape-when-it-is-read
+  (let [{:keys [file-id other-page-id other-shape-id]} (make-lazy-fixture)]
+    (with-shape-decodes
+      (fn [decoded]
+        (let [page (get-in (get-raw-file file-id) [:data :pages-index other-page-id])]
+          (t/is (not (pmap/loaded? page)))
+          (fdata/with-pointers th/*system*
+            (let [objects (:objects @page)]
+              (t/is (omap/objects-map? objects))
+              (t/is (empty? @decoded))
+              (t/is (= other-shape-id (:id (get objects other-shape-id))))
+              (t/is (contains? @decoded other-shape-id)))))))))
+
+(t/deftest first-open-keeps-unedited-shapes-deferred
+  (let [{:keys [file-id other-page-id other-shape-id other-pointer-id] :as fixture}
+        (make-lazy-fixture)]
+    (with-shape-decodes
+      (fn [decoded]
+        (let [{:keys [error result]} (open-file fixture)]
+          (t/is (nil? error))
+          (t/is (not (contains? @decoded other-shape-id)))
+          (t/is (= other-pointer-id (pmap/get-id (get-in result [:data :pages-index other-page-id])))))))
+    (let [stored (get-raw-file file-id)]
+      (t/is (contains? (:migrations stored) migration-id))
+      (t/is (= other-pointer-id (pmap/get-id (get-in stored [:data :pages-index other-page-id])))))))
+
+(t/deftest first-open-replaces-only-the-fragment-with-a-missing-page-id
+  (let [{:keys [file-id page-id shape-id pointer-id other-page-id other-pointer-id] :as fixture}
+        (make-lazy-fixture)
+        fragment-key {:file-id file-id :id pointer-id :type "fragment"}
+        damaged      (-> (th/db-get :file-data fragment-key) :data blob/decode (dissoc :id))]
+    (th/db-update! :file-data {:data (blob/encode damaged)} fragment-key)
+    (t/is (nil? (:error (open-file fixture))))
+    (let [stored (get-raw-file file-id)
+          page   (get-in stored [:data :pages-index page-id])]
+      (t/is (not= pointer-id (pmap/get-id page)))
+      (t/is (= other-pointer-id (pmap/get-id (get-in stored [:data :pages-index other-page-id]))))
+      (fdata/with-pointers th/*system*
+        (t/is (= page-id (:id @page)))
+        (t/is (= shape-id (get-in @page [:objects shape-id :id])))))))
+
+(t/deftest first-save-validates-the-edited-page-without-decoding-other-shapes
+  (let [{:keys [file-id page-id shape-id pointer-id other-page-id other-shape-id other-pointer-id] :as fixture}
+        (make-lazy-fixture)]
+    (with-shape-decodes
+      (fn [decoded]
+        (with-redefs [cf/flags (conj cf/flags :file-validation :file-schema-validation)]
+          (let [{:keys [error]} (update-page fixture)]
+            (t/is (nil? error))
+            (t/is (contains? @decoded shape-id))
+            (t/is (not (contains? @decoded other-shape-id)))))))
+    (let [stored (get-raw-file file-id)
+          page   (get-in stored [:data :pages-index page-id])]
+      (t/is (contains? (:migrations stored) migration-id))
+      (t/is (not= pointer-id (pmap/get-id page)))
+      (t/is (= other-pointer-id (pmap/get-id (get-in stored [:data :pages-index other-page-id]))))
+      (fdata/with-pointers th/*system*
+        (t/is (= "Edited after recovery" (:name @page)))))))
+
+(t/deftest first-open-keeps-a-lazy-legacy-fragment
+  (let [{:keys [file-id other-page-id other-shape-id other-pointer-id] :as fixture}
+        (make-lazy-fixture)]
+    (seed-legacy-fragment file-id other-pointer-id)
+    (with-shape-decodes
+      (fn [decoded]
+        (t/is (nil? (:error (open-file fixture))))
+        (t/is (empty? @decoded))
+        (let [page (get-in (get-raw-file file-id) [:data :pages-index other-page-id])]
+          (t/is (= other-pointer-id (pmap/get-id page)))
+          (fdata/with-pointers th/*system*
+            (let [objects (:objects @page)]
+              (t/is (legacy-omap/objects-map? objects))
+              (t/is (= other-shape-id (:id (get objects other-shape-id))))
+              (t/is (contains? @decoded other-shape-id)))))))))
+
+(t/deftest first-save-does-not-reencode-an-unedited-legacy-fragment
+  (let [{:keys [file-id page-id shape-id pointer-id other-page-id other-shape-id other-pointer-id] :as fixture}
+        (make-lazy-fixture)]
+    (seed-legacy-fragment file-id pointer-id)
+    (seed-legacy-fragment file-id other-pointer-id)
+    (with-shape-decodes
+      (fn [decoded]
+        (with-redefs [cf/flags (conj cf/flags :file-validation :file-schema-validation)]
+          (t/is (nil? (:error (update-page fixture)))))
+        (t/is (contains? @decoded shape-id))
+        (t/is (not (contains? @decoded other-shape-id)))))
+    (let [pages (get-in (get-raw-file file-id) [:data :pages-index])
+          page  (get pages page-id)]
+      (t/is (= other-pointer-id (pmap/get-id (get pages other-page-id))))
+      (t/is (not= pointer-id (pmap/get-id page)))
+      (fdata/with-pointers th/*system*
+        (t/is (= "Edited after recovery" (:name @page)))
+        (t/is (omap/objects-map? (:objects @page)))))))
+
+(t/deftest inspecting-an-empty-page-placeholder-does-not-decode-healthy-shapes
+  (let [{:keys [file-id page-id other-page-id] :as fixture} (make-lazy-fixture)
+        data           (-> (:data (get-raw-file file-id))
+                           (assoc :pages [page-id nil other-page-id])
+                           (assoc-in [:pages-index nil] {:objects (omap/wrap {})}))
+        repair         page-id-repair/repair
+        during-inspect (atom nil)]
+    (th/db-update! :file-data {:data (blob/encode data)}
+                   {:file-id file-id :id file-id :type "main"})
+    (with-shape-decodes
+      (fn [decoded]
+        (with-redefs [page-id-repair/repair
+                      (fn [& args]
+                        (let [before @decoded
+                              result (apply repair args)]
+                          (reset! during-inspect [before @decoded])
+                          result))]
+          (let [{:keys [error result]} (open-file fixture)]
+            (t/is (nil? error))
+            (t/is (= [#{} #{}] @during-inspect))
+            (t/is (= [page-id other-page-id] (get-in result [:data :pages])))))))))
+
+(t/deftest explicit-realization-still-decodes-shapes-during-a-pending-repair
+  (let [{:keys [file-id other-page-id other-shape-id]} (make-lazy-fixture)]
+    (with-shape-decodes
+      (fn [decoded]
+        (let [file    (bfc/get-file th/*system* file-id :realize? true)
+              objects (get-in file [:data :pages-index other-page-id :objects])]
+          (t/is (contains? @decoded other-shape-id))
+          (t/is (not (omap/objects-map? objects)))
+          (t/is (= other-shape-id (:id (get objects other-shape-id)))))))))
+
+(t/deftest missing-migration-history-still-applies-the-general-migration-path
+  (let [{:keys [file-id other-page-id other-shape-id]} (make-lazy-fixture)]
+    (th/db-delete! :file-migration {:file-id file-id})
+    (with-shape-decodes
+      (fn [decoded]
+        (let [file    (bfc/get-file th/*system* file-id :read-only? true)
+              objects (get-in file [:data :pages-index other-page-id :objects])]
+          (t/is (contains? @decoded other-shape-id))
+          (t/is (not (omap/objects-map? objects)))
+          (t/is (= other-shape-id (:id (get objects other-shape-id))))
+          (t/is (contains? (:migrations file) "0040-repair-collapsed-layout-children"))
+          (t/is (contains? (:migrations file) migration-id)))))))
 
 (t/deftest a-no-op-migration-does-not-block-a-previously-readable-file
   (let [{:keys [file-id page-id] :as fixture} (make-fixture nil)

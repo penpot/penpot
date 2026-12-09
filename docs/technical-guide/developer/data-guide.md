@@ -41,11 +41,15 @@ all of this is important in general.
 
 Keep existing Penpot files working when you change the model. Prefer optional attributes whose defaults preserve the previous behavior. This lets new behavior apply to new or edited objects without rewriting existing files.
 
-When a change requires rewriting existing file data, define a `migrate-data` method and register a new ID in `available-migrations` in `migrations.cljc`. Keep the order of existing IDs. `migrate` applies pending IDs in order, validates the resulting file data, then records the IDs. The numeric version still identifies which legacy migrations a file has applied when it lacks an ID list; do not increment it to add a named migration.
+When a change requires rewriting existing file data, define a `migrate-data` method and register a new ID in `available-migrations` in `migrations.cljc`. Keep the order of existing IDs. `migrate` applies pending IDs in order and normally validates the resulting file data before recording the IDs. The numeric version still identifies which legacy migrations a file has applied when it lacks an ID list; do not increment it to add a named migration.
+
+Callers that read previously stored file data can opt in to `:skip-noop-repair-validation`. This skips the final schema check only when `0041-repair-nil-page-ids` is the sole pending migration and returns the original data unchanged. Imports do not opt in. If the repair changes data or another migration is pending, the schema check still runs.
 
 The `get-file` RPC can apply and persist pending migrations when a file opens, without waiting for an edit. A read-only file read applies them in memory and does not write them. Restoring a snapshot restores its recorded migration IDs too, so pending migrations can run again on the restored data.
 
 Run a repair before any pending migration that would discard the data it needs. For example, `0041-repair-nil-page-ids` runs before legacy page cleanup so it can keep the content of pages indexed under `nil`. It removes empty placeholders, recovers a missing ID from a valid index key, and assigns a new ID to content indexed under `nil`. It skips IDs already claimed by share links rather than redirecting those links. Links that depend on an unverified page ID may need to be recreated.
+
+The repair fills a single gap in the page order only when exactly one recovered page still has no position. Otherwise it appends recovered pages in ID order without moving the pages already listed. It restores an internal link to a component's main instance only when the matching shape is on a recovered page and no other page has the same match. It leaves valid links and deleted components alone.
 
 When a migration repairs data that older code can still damage, deploy the write guard to all writers before enabling the migration, or replace all writers at once. An old writer could otherwise reintroduce the damage after a new reader has recorded the repair as applied.
 

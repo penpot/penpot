@@ -104,65 +104,74 @@
       (nil? (:name page)) (assoc :name "Recovered page"))))
 
 (defn- get-page-order
-  [pages pages-index recovered-id]
-  (let [single-gap (and recovered-id
-                        (not-any? #{recovered-id} pages)
-                        (= 1 (count (filter #(nil? (first %)) (partition-by nil? pages)))))
-        ordered    (into []
-                         (comp (map #(if (and single-gap (nil? %)) recovered-id %))
-                               (filter #(and (uuid? %) (contains? pages-index %)))
-                               (distinct))
-                         pages)
-        listed     (set ordered)
-        ordered    (into ordered
-                         (comp (remove listed) (remove #{recovered-id}) (filter uuid?))
-                         (sort-by str (keys pages-index)))]
-    (cond-> ordered
-      (and recovered-id (not (contains? listed recovered-id))) (conj recovered-id))))
+  [pages pages-index recovered-ids]
+  (let [unlisted-recovered (remove (set pages) recovered-ids)
+        gap-id             (when (and (= 1 (count unlisted-recovered))
+                                      (= 1 (count (filter #(nil? (first %)) (partition-by nil? pages)))))
+                             (first unlisted-recovered))
+        ordered            (into []
+                                 (comp (map #(if (nil? %) gap-id %))
+                                       (filter #(and (uuid? %) (contains? pages-index %)))
+                                       (distinct))
+                                 pages)
+        listed             (set ordered)
+        ordered            (into ordered
+                                 (comp (remove listed) (remove recovered-ids) (filter uuid?))
+                                 (sort-by str (keys pages-index)))]
+    (into ordered (remove #{gap-id}) (sort-by str unlisted-recovered))))
 
 (defn- relink-main-instances
-  [data file-id recovered]
+  [data file-id recovered-ids]
   (let [pages-index (:pages-index data)]
     (d/update-when data :components d/update-vals
                    (fn [{:keys [id main-instance-page main-instance-id deleted] :as component}]
-                     (let [main (get-in recovered [:objects main-instance-id])]
-                       (if (and (not deleted)
-                                (:main-instance main)
-                                (= id (:component-id main))
-                                (= file-id (:component-file main))
-                                (not (get-in pages-index [main-instance-page :objects main-instance-id])))
-                         (assoc component :main-instance-page (:id recovered))
-                         component))))))
+                     (if (or deleted (not (uuid? main-instance-id)))
+                       component
+                       (let [main-at?      (fn [pid]
+                                             (let [shape (get-in pages-index [pid :objects main-instance-id])]
+                                               (and (= main-instance-id (:id shape))
+                                                    (true? (:main-instance shape))
+                                                    (= id (:component-id shape))
+                                                    (= file-id (:component-file shape)))))
+                             recovered-id (d/seek main-at? recovered-ids)]
+                         ;; A valid current destination on another page also counts as a match.
+                         (if (and recovered-id
+                                  (not= recovered-id main-instance-page)
+                                  (not-any? #(and (not= recovered-id %) (main-at? %)) (keys pages-index)))
+                           (assoc component :main-instance-page recovered-id)
+                           component)))))))
 
 (defn repair
   "Recover page data before any legacy migration can discard nil entries."
   [{:keys [pages pages-index] :as data} file-id reserved-page-ids]
-  (let [missing-ids (into []
+  (let [missing-ids (into #{}
                           (keep (fn [[pid page]]
                                   (when (and (uuid? pid) (map? page) (nil? (:id page)))
                                     pid)))
                           pages-index)]
     (if (or (some nil? pages) (contains? pages-index nil) (seq missing-ids)
             (and (empty? pages) (empty? pages-index)))
-      (let [orphan      (get pages-index nil)
-            pages-index (reduce (fn [index pid]
-                                  (update index pid recover-page file-id pid))
-                                (dissoc pages-index nil) missing-ids)
-            claimed     (into (set (keys pages-index)) (keep :id) (vals pages-index))
-            occupied    (conj (into claimed pages) (:id orphan))
-            recovered   (when-not (discardable-page? orphan)
-                          ;; A UUID claimed only by the orphan cannot prove
-                          ;; which historical page its share grants refer to.
-                          (let [pid (get-unused-id file-id
-                                                   (digest (pr-str (canonical-value orphan)))
-                                                   (into occupied (some-> reserved-page-ids deref)))]
-                            (recover-page orphan file-id pid)))
-            pages-index (cond-> pages-index
-                          recovered (assoc (:id recovered) recovered))
-            order       (get-page-order pages pages-index (:id recovered))]
+      (let [orphan        (get pages-index nil)
+            pages-index   (reduce (fn [index pid]
+                                    (update index pid recover-page file-id pid))
+                                  (dissoc pages-index nil) missing-ids)
+            claimed       (into (set (keys pages-index)) (keep :id) (vals pages-index))
+            occupied      (conj (into claimed pages) (:id orphan))
+            recovered     (when-not (discardable-page? orphan)
+                            ;; A UUID claimed only by the orphan cannot prove
+                            ;; which historical page its share grants refer to.
+                            (let [pid (get-unused-id file-id
+                                                     (digest (pr-str (canonical-value orphan)))
+                                                     (into occupied (some-> reserved-page-ids deref)))]
+                              (recover-page orphan file-id pid)))
+            pages-index   (cond-> pages-index
+                            recovered (assoc (:id recovered) recovered))
+            recovered-ids (cond-> missing-ids
+                            recovered (conj (:id recovered)))
+            order         (get-page-order pages pages-index recovered-ids)]
         (if (seq order)
           (cond-> (assoc data :pages order :pages-index pages-index)
-            recovered (relink-main-instances file-id recovered))
+            (seq recovered-ids) (relink-main-instances file-id recovered-ids))
           (let [pid (get-unused-id file-id "default-page" (into occupied (some-> reserved-page-ids deref)))]
             (assoc data :pages [pid] :pages-index
                    (assoc pages-index pid (ctp/make-empty-page {:id pid}))))))

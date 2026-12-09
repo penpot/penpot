@@ -513,7 +513,8 @@
 
 (defn process-changes
   "Apply changes and optionally report the positions of page changes that do nothing.
-  The observer arity accepts a vector of changes."
+  The observer arities accept a vector. `prepare` can replace or omit a change
+  against the state at its position without splitting the touched pass."
   ([data items]
    (process-changes data items true))
 
@@ -521,16 +522,21 @@
    (process-changes data items verify? nil))
 
   ([data items verify? on-page-noop]
+   (process-changes data items verify? on-page-noop nil))
+
+  ([data items verify? on-page-noop prepare]
    ;; When verify? false we spec the schema validation. Currently used
    ;; to make just 1 validation even if the changes are applied twice
    (when verify?
      (check-changes items))
 
    (binding [*touched-changes* (volatile! #{})]
-     (let [result (if on-page-noop
+     (let [result (if (or on-page-noop prepare)
                     (reduce-kv (fn [data pos change]
-                                 (let [result (or (process-change data change) data)]
-                                   (when (and (identical? result data)
+                                 (let [change (if prepare (prepare data change) change)
+                                       result (if change (or (process-change data change) data) data)]
+                                   (when (and on-page-noop
+                                              (identical? result data)
                                               (or (#{:mov-page :del-page} (:type change))
                                                   (and (= :add-page (:type change))
                                                        (:if-absent change))))
