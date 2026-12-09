@@ -3166,17 +3166,18 @@
         has-flow?        (partial ctp/get-frame-flow flows)]
 
     (reduce (fn [changes frame-id]
-              (let [name     (cfh/generate-unique-name "Flow" @unames :immediate-suffix? true)
-                    frame-id (get ids-map frame-id)
-                    flow-id  (uuid/next)
-                    new-flow {:id flow-id
-                              :name name
-                              :starting-frame frame-id}]
+              (if-let [new-frame-id (get ids-map frame-id)]
+                (let [name     (cfh/generate-unique-name "Flow" @unames :immediate-suffix? true)
+                      flow-id  (uuid/next)
+                      new-flow {:id flow-id
+                                :name name
+                                :starting-frame new-frame-id}]
 
-                (vswap! unames conj name)
-                (-> changes
-                    (pcb/with-page page)
-                    (pcb/set-flow flow-id new-flow))))
+                  (vswap! unames conj name)
+                  (-> changes
+                      (pcb/with-page page)
+                      (pcb/set-flow flow-id new-flow)))
+                changes))
 
             changes
             (->> shapes
