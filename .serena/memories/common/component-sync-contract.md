@@ -32,15 +32,15 @@ Intended semantics of copies, `:touched` and component sync. This is the spec: w
 - Instantiate / nest a copy: the new subtree has no touched groups.
 - Relocate into a blocked parent: the move also locks each moved root (`generate-relocate`). A copy root whose blocked value changes gains `:modifiable-group`; predict this from the destination before the move, rather than reading the resulting touched set.
 - Duplicate a copy: the new subtree keeps the source's values and touched; if its nesting level changes, touched is inherited as in detach. Paste and move out of a copy follow the same rule.
-- Swap without keep-touched: the new subtree keeps `swap-keep-attrs` values; the new head keeps the old shape's id. A retained rotation or flip that differs from the new component's expected placement becomes a `:geometry-group` override so later sync preserves it, including orientation inherited from the old component. The swap authors that choice. Size-only overrides clear. Orientation inherited from the position source or
-  the parent stays untouched, including references into deleted mains (F154). Other content overrides clear. Inside a copy it keeps the old `:shape-ref` and gets `:swap-group` (none when the new component is the near main's); inside a main it is a plain nested copy. Swapping back produces a clean copy of the near position, including its content overrides, without authoring new groups (F176). Sync through the enclosing copy that owns the new refs; direct sync from the chosen component skips those indirect refs.
+- Swap without keep-touched: the new subtree keeps `swap-keep-attrs` values; the new head keeps the old shape's id. A retained rotation or flip that differs from the new component's expected placement becomes a `:geometry-group` override so later sync preserves it, including orientation inherited from the old component. The swap authors that choice. Size-only overrides clear. Orientation inherited from the position source or the parent stays untouched, including references into deleted mains (F154). Other content overrides clear. Inside a copy it keeps the old `:shape-ref` and gets `:swap-group` (none when the new component is the near main's); inside a main it is a plain nested copy. Swapping back produces a clean copy of the near position, including its content overrides, without authoring new groups (F176). Sync through the enclosing copy that owns the new refs; direct sync from the chosen component skips those indirect refs.
 - Variant switch with keep-touched: an attr is carried from the old copy only when its group is touched and the old and new mains hold the same value for it. Resulting touched = groups of carried attrs (+ `:swap-group` when the head is inside a copy). The root also keeps a retained rotation or flip as a geometry override when it differs from the new expected placement, including orientation supplied by the old component (F146, F175). Placement still supplied by an enclosing copy remains inherited when no root geometry override was carried. A value equal to the new main is not carried and not touched. Texts: the same per text group (letters carried only when both mains have the same letters; a style group when both mains agree on it once placed on each other's letters).
 - Delete component: copies keep their data. The deleted main cannot be edited, so it starts no sync, but changes from components nested in it still pass through: sync updates its stored shapes (`:objects` of the deleted component), its copies, and the components that nest it. Restore brings back an up-to-date main.
 - Undo/redo: restores the exact prior state, `:touched` and `:remote-synced` included, of the op and the sync it caused together (same undo group, one step). Undo never needs a re-sync.
-- Sync skips exactly equal numeric values, including integer/float forms
-  inside points and selection rectangles (F187). Representation alone must
-  not create changes or undo entries. This comparison has no tolerance:
-  a real subpixel difference still syncs.
+- Sync skips exactly equal numeric values, including integer/float forms inside points and selection rectangles (F187). Representation alone must not create changes or undo entries. This comparison has no tolerance: a real subpixel difference still syncs.
+- A parent turn settles swapped descendant placement in the transform's change builder (F182): content and position reference can differ in size, so a rigid turn can leave the untransformed anchor different from full sync. The swapped head and children stay untouched; the derived correction joins the transform's undo group; authored geometry stays.
+- Reset drops the root's geometry override from the whole sync context (F185), including the branch that clones replacement children; clearing it only while updating existing shapes turns a newly added child by the old override. Reset and replacement children share one undo group.
+- Update main also settles untouched swapped heads carried through a parent turn in the updated main (F186): it applies the main's nonlocal changes to its own file, settles changed placement and appends those changes to the same inverse-sync group. The source copy's local changes stay routed separately, linked libraries included.
+- Detach settles inherited placement of surviving swapped heads whose position references advance to another frame (F219), in detach's own undo group, without pulling content from the new reference or creating a geometry override. Authored geometry stays.
 
 ## Text overrides
 
@@ -54,18 +54,12 @@ Intended semantics of copies, `:touched` and component sync. This is the spec: w
 ## Geometry ownership
 
 - Copy root: position is its own; rotation/flip belong to it only when its `:geometry-group` is touched. Resizing it touches the root only.
-- Content scaling is distinct from constraint resize. `:content-scale`
-  stores the accumulated scale (default 1); expected placement scales
-  styles by copy/main scale before syncing. Descendants remain untouched;
-  later main style edits still reach them at that scale. Reset restores
-  the near main's scale together with its geometry and styles.
+- Content scaling is distinct from constraint resize. `:content-scale` (in `:geometry-group`) stores the accumulated scale and leaves the data when it returns to 1; expected placement scales styles by copy/main scale before syncing. Descendants remain untouched; later main style edits still reach them at that scale. Reset restores the near main's scale together with its geometry and styles. Old files default to 1: historical scale gestures cannot be reconstructed.
 - Children of a resized or transformed shape: derived (expected geometry), untouched, and still follow later main edits. Code: a transform touches only the shapes the user transformed (`clp/calculate-ignore-tree` takes their ids; the frontend keeps them in `:workspace-modifiers-ids`); sync places the main subtree of a copy shape with its own geometry like that shape before walking its children.
 - Layout-owned (never touched; sync writes, then reflow): x/y of non-absolute children of flex/grid frames; width/height on axes sized fill, or auto on a layout frame.
 - Grid copy cell overrides do not own untouched track lists. Inherit shrinking track counts, move or shorten affected cells, preserve their other metadata, and retain explicit track-list overrides (user decision, F247). Do not retain extra tracks solely to keep out-of-bounds cell coordinates; the existing minimum-track rule for participating children still applies.
 - Grow-owned (never touched; sync writes, then re-measure on SVG and WASM): width+height of auto-width text, height of auto-height text. Every editor and resize path writes the measured size as derived; on WASM `sync-file` re-measures the auto-grow texts of the current page it wrote (texts on other pages keep the synced size until measured).
-- Transform settlement corrects geometry on the existing copy subtree
-  (F223). Its sync proposal must not pull pending library content, styles
-  or structure. Path content can carry geometry; text content cannot.
+- Transform settlement corrects geometry on the existing copy subtree (F223). Its sync proposal must not pull pending library content, styles or structure. Path content can carry geometry; text content cannot.
 - `set-shape-attr`'s `ignore-geometry` does not cover `:width`/`:height`; a derived size write needs `ignore-touched` (transforms get it from the ignore tree).
 - Repairs are not overrides: `files/repair` writes with `ignore-touched`; only the text repairs set groups, explicitly.
 
@@ -77,28 +71,3 @@ Intended semantics of copies, `:touched` and component sync. This is the spec: w
 
 - `{:type :set-touched}` replaces `:touched` wholesale and only on copies (an empty set is dropped). The builders write only it (`pcb/update-shapes` turns a `:touched` change into it); `{:type :set :attr :touched}`, a raw assoc with no copy guard, is still applied for stored changes.
 - Builders that write to copies must emit the inverse `:set-touched` in undo (as `pcb/update-shapes` does).
-
-A parent turn settles swapped descendant placement in the transform's
-change builder (F182). Its content and position reference can have different
-sizes, so rotating the content rigidly can leave its untransformed anchor
-different from full sync. Keep the swapped head/children untouched and put
-the derived correction in the same undo group. Authored geometry stays.
-
-Reset drops the root's geometry override from the whole sync context
-(F185), including the branch that clones replacement children. Clearing it
-only while updating existing shapes can turn a newly added child by the
-old override after its parent has already reset. The reset and replacement
-children share one undo group and stay stable through later sync.
-
-Update-main also settles untouched swapped heads carried through a parent
-turn in the updated main (F186). A rigid rotation can leave the wrong
-anchor when the replaced position and swap content have different sizes.
-Apply the main's nonlocal changes to its own file, settle changed placement,
-and append those changes to the same inverse-sync group. Keep the source
-copy's local changes routed separately, including for linked libraries.
-
-Detach settles inherited placement for surviving swapped heads whose
-position references advance to another frame (F219). A rotated head's old
-and new position frames can have different dimensions. Correct the head
-and children in detach's own undo group, without pulling content from the
-new reference or creating a geometry override. Authored geometry stays.
