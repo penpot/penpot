@@ -864,11 +864,12 @@
   [^js blob]
   (str/starts-with? (.-type blob) "image/svg"))
 
-(defn- store-svg-image
-  "Sends raw SVG bytes to WASM so Skia parses and rasterizes them there.
-   Browsers reject SVG blobs in `createImageBitmap`, so SVGs skip the
-   shared-texture path. Bytes that arrive after the renderer is torn down
-   are dropped, as in `store-image-texture`."
+(defn- store-image-bytes
+  "Sends encoded image bytes to WASM so Skia decodes them there. Used for
+   SVGs, which browsers reject in `createImageBitmap`, and for images over
+   the GPU texture limit, which WASM scales down for the canvas while exports
+   keep the original. Bytes that arrive after the renderer is torn down are
+   dropped, as in `store-image-texture`."
   [shape-id image-id thumbnail? ^js blob]
   (-> (.arrayBuffer blob)
       (p/then
@@ -877,7 +878,7 @@
          (when (wasm/live?)
            (let [image-bytes (js/Uint8Array. buffer)
                  ;; Header: 16 bytes shape uuid + 16 bytes image uuid
-                 ;; + 4 bytes thumbnail flag, then the raw SVG payload.
+                 ;; + 4 bytes thumbnail flag, then the encoded image.
                  offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
                  heap   (mem/get-heap-u8)
                  dview  (mem/get-data-view)]
@@ -907,6 +908,12 @@
               (aget buffer 2)
               (aget buffer 3))
       true)))
+
+(defn- fits-texture?
+  [^js gl ^js img]
+  (let [max-size (.getParameter gl (.-MAX_TEXTURE_SIZE gl))]
+    (and (<= (.-width img) max-size)
+         (<= (.-height img) max-size))))
 
 (defn- store-image-texture
   "Creates a WebGL texture from a decoded image and passes the texture ID to
@@ -944,10 +951,20 @@
       (h/call wasm/internal-module "_store_image_from_texture")
       true)))
 
+(defn- store-raster-image
+  "Shares a decoded image as a WebGL texture. Images over the GPU texture
+   limit go as encoded bytes instead."
+  [shape-id image-id thumbnail? ^js blob ^js img]
+  (when-let [gl (webgl/get-webgl-context)]
+    (if (fits-texture? gl img)
+      (store-image-texture shape-id image-id thumbnail? img)
+      (do (.close img)
+          (store-image-bytes shape-id image-id thumbnail? blob)))))
+
 (defn- fetch-image
   "Loads an image and hands it to WASM. Raster images are decoded by the
-   browser and shared as a WebGL texture; SVG images are sent as raw bytes
-   so Skia rasterizes them."
+   browser and shared as a WebGL texture; SVG images and images over the GPU
+   texture limit are sent as encoded bytes so Skia decodes them."
   [shape-id image-id thumbnail?]
   (let [url (cf/resolve-file-media {:id image-id} thumbnail?)]
     (store-image-url! image-id url)
@@ -961,9 +978,9 @@
              (fn [^js blob]
                (rx/from
                 (if (svg-blob? blob)
-                  (store-svg-image shape-id image-id thumbnail? blob)
+                  (store-image-bytes shape-id image-id thumbnail? blob)
                   (p/then (js/createImageBitmap blob)
-                          (partial store-image-texture shape-id image-id thumbnail?))))))
+                          (partial store-raster-image shape-id image-id thumbnail? blob))))))
             (rx/catch
              (fn [cause]
                (log/error :hint "Could not fetch image"
