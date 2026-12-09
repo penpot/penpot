@@ -87,7 +87,7 @@
     (t/is (= :error kind))
     (t/is (= [0 1 2] @calls))
     (t/is (= :module-load (:type (ex-data error))))
-    (t/is (= "main-auth" (:module (ex-data error))))
+    (t/is (= "js/main-auth.js" (:uri (ex-data error))))
     (t/is (identical? cause (ex-cause error)))))
 
 (t/deftest ^:async non-fetch-error-rejects-unchanged-without-retry
