@@ -201,6 +201,21 @@
         (t/is (= :referential-integrity (:code (ex-data (:error out)))))
         (t/is (= (:revn before) (:revn after)))))))
 
+(t/deftest rejects-deleting-the-page-root
+  ;; A client that deletes the root shape of a page would empty the page
+  ;; and leave it unusable: the save is rejected and nothing is stored
+  (with-repair-flags
+    (fn []
+      (let [{:keys [profile file-id page-id shape-a shape-b revn]} (setup-file)
+            out     (update-file (:id profile) file-id revn
+                                 [{:type :del-obj :page-id page-id :id uuid/zero}])
+            stored  (stored-file file-id)
+            objects (get-in stored [:data :pages-index page-id :objects])]
+        (t/is (not (th/success? out)))
+        (t/is (= :referential-integrity (:code (ex-data (:error out)))))
+        (t/is (= revn (:revn stored)))
+        (t/is (= [shape-a shape-b] (get-in objects [uuid/zero :shapes])))))))
+
 (t/deftest skip-validate-does-not-repair
   (with-repair-flags
     (fn []

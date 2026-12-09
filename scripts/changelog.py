@@ -50,9 +50,20 @@ BREAKING_LABEL = "breaking change"
 EXCLUDED_LABELS = {"no changelog"}
 
 # PR label carried by the security fixes that reference their advisory in the
-# PR body, and the GHSA id pattern used to find that reference.
+# PR body, and the patterns that find such a reference. A GHSA id written as a
+# markdown link is always a reference; so is an id that starts a line, after an
+# optional list marker and a short label (``Fixes``, ``Security advisory:``).
+# An id mentioned inside a sentence is prose, not a reference.
 SECURITY_PR_LABEL = "pr pt"
-GHSA_ID_RE = re.compile(r"GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}", re.IGNORECASE)
+GHSA_ID_PATTERN = r"GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}"
+GHSA_LINK_RE = re.compile(rf"\[({GHSA_ID_PATTERN})\]\(", re.IGNORECASE)
+GHSA_LINE_RE = re.compile(rf"^\[?({GHSA_ID_PATTERN})", re.IGNORECASE)
+ADVISORY_LABEL_RE = re.compile(
+    r"^(?:fix(?:es|ed)?|closes?|resolves?|relates?\s+to|related(?:\s+to)?|"
+    r"security\s+advisories?|advisories?|advisory|see\s+also|references?)\b",
+    re.IGNORECASE,
+)
+LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
 
 # Marker line of the issue comment that carries the changelog text of a
 # breaking change. Everything after the marker line is the entry content.
@@ -486,6 +497,25 @@ def fetch_security_prs(milestone: str) -> dict[str, list[int]]:
     return security_prs_by_advisory(fetch_milestone_prs(milestone, "all"))
 
 
+def advisory_references(body: str) -> set[str]:
+    """Return the GHSA ids that a PR body references.
+
+    A reference is the id written as a markdown link or starting a line,
+    optionally after a list marker and a short label (``Fixes``, ``Closes``,
+    ``Relates to``, ``Security advisory:``). An id mentioned inside a sentence,
+    such as a sibling advisory named in passing, is not a reference.
+    """
+    references: set[str] = set()
+    for line in (body or "").splitlines():
+        references.update(GHSA_LINK_RE.findall(line))
+        content = LIST_MARKER_RE.sub("", line.strip())
+        content = ADVISORY_LABEL_RE.sub("", content).lstrip(" :-")
+        match = GHSA_LINE_RE.match(content)
+        if match:
+            references.add(match.group(1))
+    return references
+
+
 def security_prs_by_advisory(prs: list[dict]) -> dict[str, list[int]]:
     by_ghsa: dict[str, list[int]] = {}
     for pr in prs:
@@ -493,7 +523,7 @@ def security_prs_by_advisory(prs: list[dict]) -> dict[str, list[int]]:
             continue
         if SECURITY_PR_LABEL not in pr.get("labels", []):
             continue
-        for ghsa_id in GHSA_ID_RE.findall(pr.get("body") or ""):
+        for ghsa_id in advisory_references(pr.get("body") or ""):
             by_ghsa.setdefault(ghsa_id.upper(), []).append(pr["number"])
     return {ghsa_id: sorted(set(numbers)) for ghsa_id, numbers in by_ghsa.items()}
 

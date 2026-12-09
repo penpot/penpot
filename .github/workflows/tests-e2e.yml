@@ -83,7 +83,14 @@ on:
       - '.github/workflows/tests-e2e.yml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs.gh_ref || github.ref }}
+  # A label other than ci:run starts a run whose jobs all skip. Giving that
+  # run a group of its own keeps it from cancelling the tests in progress.
+  group: >-
+    ${{
+      (github.event.action == 'labeled' && github.event.label.name != 'ci:run')
+      && format('{0}-skip-{1}', github.workflow, github.run_id)
+      || format('{0}-{1}', github.workflow, github.event.pull_request.number || inputs.gh_ref || github.ref)
+    }}
   cancel-in-progress: true
 
 permissions:

@@ -644,6 +644,62 @@ class FetchSecurityPrsTests(unittest.TestCase):
             result = ch.fetch_security_prs("2.19.1")
         self.assertEqual(result, {"GHSA-4MMC-J8RH-74PF": [10]})
 
+    def test_matches_an_unlinked_advisory_after_a_reference_label(self):
+        prs = [
+            {
+                "number": 15,
+                "state": "MERGED",
+                "labels": ["pr pt"],
+                "body": "Closes GHSA-j4vc-cmf6-jhr7",
+            }
+        ]
+        with patch.object(ch, "fetch_milestone_prs", return_value=prs):
+            result = ch.fetch_security_prs("2.19.1")
+        self.assertEqual(result, {"GHSA-J4VC-CMF6-JHR7": [15]})
+
+    def test_matches_an_advisory_listed_under_a_heading(self):
+        prs = [
+            {
+                "number": 16,
+                "state": "MERGED",
+                "labels": ["pr pt"],
+                "body": (
+                    "## Advisories\n\n"
+                    "- [GHSA-7x37-x2r5-9c55]"
+                    "(https://github.com/penpot/penpot/security/advisories/"
+                    "GHSA-7x37-x2r5-9c55) — view-only bundle\n"
+                    "- [GHSA-xr4q-h3c3-j7rw]"
+                    "(https://github.com/penpot/penpot/security/advisories/"
+                    "GHSA-xr4q-h3c3-j7rw) — components fragment\n"
+                ),
+            }
+        ]
+        with patch.object(ch, "fetch_milestone_prs", return_value=prs):
+            result = ch.fetch_security_prs("2.19.1")
+        self.assertEqual(
+            result,
+            {"GHSA-7X37-X2R5-9C55": [16], "GHSA-XR4Q-H3C3-J7RW": [16]},
+        )
+
+    def test_ignores_an_advisory_mentioned_inside_a_sentence(self):
+        prs = [
+            {
+                "number": 17,
+                "state": "MERGED",
+                "labels": ["pr pt"],
+                "body": (
+                    "- Fixes [GHSA-3j2p-qr45-q365]"
+                    "(https://github.com/penpot/penpot/security/advisories/"
+                    "GHSA-3j2p-qr45-q365)\n\n"
+                    "The sibling GHSA-mj9f-5cwq-7p3q logout fix moved the "
+                    "logout path to explicit session deletion."
+                ),
+            }
+        ]
+        with patch.object(ch, "fetch_milestone_prs", return_value=prs):
+            result = ch.fetch_security_prs("2.19.1")
+        self.assertEqual(result, {"GHSA-3J2P-QR45-Q365": [17]})
+
 
 class ReplaceSecuritySectionTests(unittest.TestCase):
     ENTRY = (
