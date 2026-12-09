@@ -365,6 +365,10 @@
        "globalThis.__benchFactoryCalls.push(opts || null);"
        "var rec = globalThis.__benchCalls;"
        "function push(e) { rec.push(e); }"
+       "function spend(p) {"
+       "var durations = globalThis.__benchCallDurations;"
+       "if (durations && durations[p]) globalThis.__benchNow += durations[p];"
+       "}"
        "var GL = {"
        "registerContext: function () { push(['register']); return 7; },"
        "makeContextCurrent: function () {},"
@@ -384,6 +388,7 @@
        "_read_error_code: function () { return 0; },"
        "_get_wasm_allocator_stats: function () {"
        "push(['memory-sample']);"
+       "spend('_get_wasm_allocator_stats');"
        "var script = globalThis.__benchMemoryScript;"
        "base.HEAPU32.set((script && script.shift()) || [1024, 4096], 16);"
        "return 64;"
@@ -407,8 +412,7 @@
        "return function () {"
        "push(p === '_use_shape' || p === '_update_shape_text_layout_for'"
        " ? ['call', p, ...arguments] : ['call', p]);"
-       "var durations = globalThis.__benchCallDurations;"
-       "if (durations && durations[p]) globalThis.__benchNow += durations[p];"
+       "spend(p);"
        "var faults = globalThis.__benchThrowIn;"
        "if (Array.isArray(faults) ? faults.includes(p) : faults === p) throw new Error('fake ' + p + ' failure');"
        "if (p === '_store_font' && base.HEAPU8[payloadStart] === 1) fonts.add(JSON.stringify([...arguments].slice(0, 7)));"
@@ -624,12 +628,17 @@
                        (cleanup)
                        (done)))))))
 
-(t/deftest ^:async times-full-preparation-and-each-attempt
+(defn- memory-request
+  [args]
+  (transit/encode-str (assoc (transit/decode-str args) :memory true)))
+
+(t/deftest ^:async automatic-memory-snapshots-follow-the-phase-clocks
   (await
    (with-entry-env
      (^:async fn [cleanup]
        (try
          (unchecked-set js/globalThis "__benchNow" 100)
+         (unchecked-set js/globalThis "__benchCallDurations" #js {"_get_wasm_allocator_stats" 20})
          (let [import-glue (unchecked-get js/globalThis "dynamicImport")
                advance     (fn [ms]
                              (let [now (unchecked-get js/globalThis "__benchNow")]
@@ -652,17 +661,24 @@
                            :callback #(camera/render-sync* (finish 3 %))}
              :reset work}
             work)
-           (let [prepared  (transit/decode-str (await (browser/prepare-scene-request (scene-args 7 {}))))
+           (let [args      (memory-request (scene-args 7 {}))
+                 prepared  (transit/decode-str (await (browser/prepare-scene-request args)))
                  prep      (:preparation prepared)
                  request   (transit/encode-str {:preparation-id (:preparation-id prep)})
                  first     (transit/decode-str (await (browser/run-prepared request)))
                  second    (transit/decode-str (await (browser/run-prepared request)))
-                 durations (juxt :phase :elapsed-ms)]
+                 durations (juxt :phase :elapsed-ms)
+                 snapshot  (juxt :phase :source :tag)]
              (t/is (= ["ok" "ok" "ok"] (mapv :status [prepared first second])))
              (t/is (= [[:preparation 14]] (mapv durations (:phases prep))))
              (t/is (= [[[:main 5] [:reset 6]]
                        [[:main 7] [:reset 8]]]
-                      (mapv #(mapv durations (:phases %)) [first second])))))
+                      (mapv #(mapv durations (:phases %)) [first second])))
+             (t/is (= [[:preparation :automatic :after-preparation]]
+                      (mapv snapshot (:memory-samples prep))))
+             (t/is (= [[:main :automatic :after-main] [:reset :automatic :after-reset]]
+                      (mapv snapshot (:memory-samples first))
+                      (mapv snapshot (:memory-samples second))))))
          (finally
            (cleanup)))))))
 
@@ -764,10 +780,6 @@
              (t/is (= "deadline" (:phase expired)))))
          (finally
            (cleanup)))))))
-
-(defn- memory-request
-  [args]
-  (transit/encode-str (assoc (transit/decode-str args) :memory true)))
 
 (t/deftest ^:async memory-sampling-is-opt-in-for-a-reused-case
   (await
