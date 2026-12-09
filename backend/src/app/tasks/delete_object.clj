@@ -247,6 +247,9 @@
    [:object [:enum :snapshot :team :project :profile :file]]
    [:deleted-at ::ct/inst]
    [:id ::sm/uuid]
+   ;; DEPRECATED: no code reads it. Jobs queued by earlier releases may still
+   ;; carry it, and the open map decodes it without this entry; it stays
+   ;; documented so nobody reuses the name with a new meaning.
    [:purge {:optional true} :boolean]
    [:file-id {:optional true} ::sm/uuid]
    ;; DEPRECATED: only jobs queued before the cascade owned the

@@ -6,9 +6,11 @@
 
 (ns backend-tests.migrations-test
   (:require
+   [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.migrations :as migrations]
    [app.util.migrations :as mg]
    [backend-tests.helpers :as th]
@@ -658,3 +660,112 @@
                                       "file_data_storage_object_id_fkey"))))
     (finally
       (apply-file-data-migration!))))
+
+;; --- Legacy trash dates (migration 0161)
+
+(def ^:private clear-legacy-trash-dates
+  (mg/resource "app/migrations/sql/0161-clear-legacy-trash-dates.sql"))
+
+(defn- apply-clear-legacy-trash-dates!
+  []
+  (db/tx-run! (::db/pool th/*system*)
+              (fn [{:keys [::db/conn]}]
+                (clear-legacy-trash-dates conn))))
+
+(defn- insert-legacy-change!
+  [file-id {:keys [label deleted-at]}]
+  (let [id (uuid/next)]
+    (th/db-insert! :file-change
+                   {:id         id
+                    :file-id    file-id
+                    :revn       1
+                    :kind       (if label fchanges/snapshot-kind fchanges/revision-kind)
+                    :label      label
+                    :created-at (ct/in-past {:days 1})
+                    :updated-at (ct/in-past {:days 1})
+                    :deleted-at deleted-at}
+                   {::db/return-keys false})
+    id))
+
+(defn- insert-legacy-data!
+  [file-id id type deleted-at]
+  (th/db-insert! :file-data
+                 {:file-id     file-id
+                  :id          id
+                  :type        type
+                  :backend     "db"
+                  :created-at  (ct/in-past {:days 1})
+                  :modified-at (ct/in-past {:days 1})
+                  :deleted-at  deleted-at}
+                 {::db/return-keys false}))
+
+(defn- find-legacy-data
+  [file-id id]
+  (th/db-get :file-data {:file-id file-id :id id} {::db/remove-deleted false}))
+
+(defn- find-legacy-change
+  [id]
+  (th/db-get :file-change {:id id} {::db/remove-deleted false}))
+
+(t/deftest clear-legacy-trash-dates-only-touches-trashed-children
+  (let [profile  (th/create-profile* 1)
+        opts     {:profile-id (:id profile)
+                  :project-id (:default-project-id profile)}
+        trashed  (th/create-file* 1 opts)
+        live     (th/create-file* 2 opts)
+        past     (ct/in-past {:hours 2})
+        future   (ct/in-future {:days 7})
+        seeded   (ct/in-past {:days 1})
+        fragment (uuid/next)
+        revision (uuid/next)
+
+        trashed-version (insert-legacy-change! (:id trashed)
+                                               {:label "automatic" :deleted-at past})
+        trashed-rev     (insert-legacy-change! (:id trashed) {:deleted-at past})
+        live-version    (insert-legacy-change! (:id live)
+                                               {:label "automatic" :deleted-at future})]
+
+    ;; The previous release dated every `file_data` row and every undated
+    ;; `file_change` row when a file went to the trash. The same shape reaches
+    ;; a revision payload written by the new backend and dated by an old
+    ;; worker.
+    (th/db-update! :file {:deleted-at future} {:id (:id trashed)})
+    (th/db-update! :file-data {:deleted-at past} {:file-id (:id trashed) :id (:id trashed)})
+    (insert-legacy-data! (:id trashed) fragment "fragment" past)
+    (insert-legacy-data! (:id trashed) revision "revision" past)
+    (insert-legacy-data! (:id trashed) trashed-version "snapshot" past)
+
+    ;; A live file keeps its own dates: a main, a revision payload and a
+    ;; future snapshot, as a writer that predates the cleanup can leave them.
+    (th/db-update! :file-data {:deleted-at past} {:file-id (:id live) :id (:id live)})
+    (insert-legacy-data! (:id live) revision "revision" past)
+    (insert-legacy-data! (:id live) live-version "snapshot" future)
+
+    (apply-clear-legacy-trash-dates!)
+
+    (t/testing "every data row of the trashed file is undated"
+      (doseq [id [(:id trashed) fragment revision trashed-version]]
+        (t/is (nil? (:deleted-at (find-legacy-data (:id trashed) id))))))
+
+    (t/testing "a labelled version is undated and moves its write mark"
+      (let [row (find-legacy-change trashed-version)]
+        (t/is (nil? (:deleted-at row)))
+        (t/is (> (inst-ms (:updated-at row)) (inst-ms seeded)))))
+
+    (t/testing "a revision without a label keeps its own schedule"
+      (let [row (find-legacy-change trashed-rev)]
+        (t/is (= (inst-ms past) (inst-ms (:deleted-at row))))
+        (t/is (= (inst-ms seeded) (inst-ms (:updated-at row))))))
+
+    (t/testing "a live file keeps every date"
+      (t/is (= (inst-ms past) (inst-ms (:deleted-at (find-legacy-data (:id live) (:id live))))))
+      (t/is (= (inst-ms past) (inst-ms (:deleted-at (find-legacy-data (:id live) revision)))))
+      (t/is (= (inst-ms future) (inst-ms (:deleted-at (find-legacy-data (:id live) live-version)))))
+      (t/is (= (inst-ms future) (inst-ms (:deleted-at (find-legacy-change live-version))))))
+
+    (t/testing "a second application changes nothing"
+      (let [data-before   (find-legacy-data (:id trashed) trashed-version)
+            change-before (find-legacy-change trashed-version)]
+        (apply-clear-legacy-trash-dates!)
+        (t/is (= data-before (find-legacy-data (:id trashed) trashed-version)))
+        (t/is (= change-before (find-legacy-change trashed-version)))))))

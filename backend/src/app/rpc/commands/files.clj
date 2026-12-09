@@ -1169,14 +1169,13 @@
    RETURNING name, deleted_at, project_id, created_at, modified_at")
 
 (defn- schedule-file-deletion
-  [{:keys [::db/conn] :as cfg} file-id deleted-at & {:keys [purge]}]
+  [{:keys [::db/conn] :as cfg} file-id deleted-at]
   (when-let [file (db/exec-one! conn [sql:mark-file-deleted deleted-at file-id])]
     (jobs/submit cfg
                  {::jobs/name :delete-object
-                  ::jobs/params (cond-> {:object :file
-                                         :deleted-at (:deleted-at file)
-                                         :id file-id}
-                                  purge (assoc :purge true))})
+                  ::jobs/params {:object :file
+                                 :deleted-at (:deleted-at file)
+                                 :id file-id}})
     file))
 
 (defn- mark-file-deleted
@@ -1412,7 +1411,6 @@
                    {::jobs/name :delete-object
                     ::jobs/params {:object :project
                                    :deleted-at deleted-at
-                                   :purge true
                                    :id id}}))))
 
 (defn- permanently-delete-team-files
@@ -1425,7 +1423,7 @@
 
     (reduce (fn [acc {:keys [id deleted-at]}]
               (events/tap :progress {:file-id id :index (inc (count acc)) :total (count files)})
-              (schedule-file-deletion cfg id deleted-at :purge true)
+              (schedule-file-deletion cfg id deleted-at)
               (conj acc id))
             #{}
             files)))

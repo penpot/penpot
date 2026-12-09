@@ -114,6 +114,27 @@
       (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id rev-id}
                              {::db/remove-deleted false}))))))
 
+(t/deftest a-dated-main-of-a-live-file-survives-the-collector
+  ;; `0161` clears the main dates that earlier releases wrote on trashed
+  ;; files. Until it runs, or if a writer puts one back, a dated main of a
+  ;; live file must not be read as its own schedule: the main guard in the
+  ;; lock query is the last defense.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+
+    (th/db-update! :file-data {:deleted-at (ct/in-past "10m")}
+                   {:file-id (:id file) :id (:id file)})
+
+    (th/run-task! :objects-gc {})
+
+    (t/testing "the file content is still there"
+      (t/is (some? (th/db-get :file-data {:file-id (:id file) :id (:id file)}
+                              {::db/remove-deleted false}))))
+
+    (t/testing "and so is the file"
+      (t/is (some? (find-file (:id file)))))))
+
 (t/deftest deletes-the-pending-file-changes-of-several-chunks
   ;; More pending rows than the chunk size: the plan walks the cursor and each
   ;; chunk locks its own rows, one query per file, with a constant `file_id`

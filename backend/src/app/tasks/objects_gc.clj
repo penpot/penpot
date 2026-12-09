@@ -549,6 +549,10 @@
                              (db/plan conn [sql:get-file-object-thumbnails threshold]
                                       {:fetch-size 5}))))))
 
+;; Media and thumbnails follow the file, but their expiry is their own and
+;; this proc does not take the file lock. A restore that runs at the same
+;; instant can bring the file back after these rows are gone. The cascade
+;; delete rework owns that race; do not add the file lock here piecemeal.
 (def ^:private sql:get-file-media-objects
   "SELECT id FROM file_media_object
     WHERE deleted_at IS NOT NULL
@@ -641,6 +645,12 @@
                     ;; Serialize the file's main data and the undated
                     ;; children with a trash restore. Fragment, snapshot and
                     ;; legacy revision expiry are independent of the file.
+                    ;;
+                    ;; `main` and revision payloads of a live file carry no
+                    ;; date: they follow the file. A `main` date is not its own
+                    ;; schedule, so the lock only accepts the row when the file
+                    ;; is expired. That guard is the last defense for the dated
+                    ;; rows that migration 0161 clears after an upgrade.
                     (->> (db/exec! conn [sql:lock-file-data file-ids threshold
                                          file-ids ids threshold])
                          (reduce (fn [total {:keys [file-id id type deleted-at backend storage-object-id]}]

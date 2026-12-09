@@ -23,6 +23,7 @@
    [app.rpc.commands.files :as files]
    [app.tasks.objects-gc :as objects-gc]
    [app.util.blob :as blob]
+   [app.util.migrations :as mg]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -202,13 +203,19 @@
 
 (t/deftest a-restore-admitted-before-expiry-keeps-both-rows-during-gc
   (binding [ct/*clock* (ct/fixed-clock test-now)]
-    (let [[profile file] (create-file 1)
-          file-id        (:id file)
-          revision-id    (save-file :update-file profile file)
-          payload        (blob/decode (:data (find-file-data file-id revision-id)))
-          restore        @#'files/restore-files
-          admitted       (promise)
-          release        (promise)]
+    (let [[profile file]  (create-file 1)
+          [_ control]     (create-file 2)
+          file-id         (:id file)
+          control-id      (:id control)
+          revision-id     (save-file :update-file profile file)
+          payload         (blob/decode (:data (find-file-data file-id revision-id)))
+          restore         @#'files/restore-files
+          admitted        (promise)
+          release         (promise)]
+      ;; The control file is expired in the same pass. The collector must
+      ;; delete its undated main row, which proves that the `file_data` chunk
+      ;; ran and was not skipped silently.
+      (th/db-update! :file {:deleted-at (ct/in-past {:hours 1})} {:id control-id})
       (request-delete profile file)
       (let [deadline (:deleted-at (find-file file-id))]
         (with-redefs-fn {#'files/restore-files
@@ -227,6 +234,8 @@
                   (th/run-task! :objects-gc {}))
                 (t/is (some? (find-change revision-id)))
                 (t/is (some? (find-file-data file-id revision-id)))
+                (t/is (nil? (find-file-data control-id control-id))
+                      "the control file's payload is deleted in the same pass")
                 (finally
                   (deliver release true)))
               (t/is (= #{file-id} (deref restoring 10000 ::timeout)))))))
@@ -303,7 +312,7 @@
     (let [[_ file] (create-file 1)
           file-id   (:id file)
           old-at    (ct/in-past {:hours 2})
-          auto-at   (ct/in-future {:days 7})
+          auto-at   (ct/in-future {:days 2})
           trash-at  (ct/in-future {:days 7})
 
           legacy-id (insert-revision file-id old-at)
@@ -313,6 +322,9 @@
                                             :created-by "system"
                                             :label      "automatic"
                                             :deleted-at auto-at})
+          _         (insert-file-data file-id auto-id {:type "snapshot"
+                                                       :created-at old-at
+                                                       :deleted-at auto-at})
 
           manual-id (insert-change file-id {:created-at old-at
                                             :created-by "user"
@@ -330,6 +342,9 @@
 
       (t/testing "an automatic snapshot keeps its retention"
         (t/is (= auto-at (:deleted-at (find-change auto-id)))))
+
+      (t/testing "and so does its payload"
+        (t/is (= auto-at (:deleted-at (find-file-data file-id auto-id)))))
 
       (t/testing "a manual version stays undated and follows the file"
         (t/is (nil? (:deleted-at (find-change manual-id))))))))
@@ -466,3 +481,60 @@
       (t/testing "the version the user deleted stays deleted"
         (t/is (= deleted-at (:deleted-at (find-change version-id))))
         (t/is (= deleted-at (:deleted-at (find-file-data file-id version-id))))))))
+
+;; --- Legacy trash dates (migration 0161)
+
+(def ^:private clear-legacy-trash-dates
+  (mg/resource "app/migrations/sql/0161-clear-legacy-trash-dates.sql"))
+
+(defn- apply-clear-legacy-trash-dates!
+  []
+  (db/tx-run! th/*system*
+              (fn [{:keys [::db/conn]}]
+                (clear-legacy-trash-dates conn))))
+
+(t/deftest a-migration-clears-the-dates-of-a-trashed-file-before-its-restore
+  (binding [ct/*clock* (ct/fixed-clock test-now)]
+    (let [[_ file]   (create-file 1)
+          file-id     (:id file)
+          old-at      (ct/in-past {:hours 2})
+          trash-at    (ct/in-future {:days 7})
+          version-id  (insert-change file-id {:created-at old-at
+                                              :created-by "system"
+                                              :label      "automatic"
+                                              :deleted-at old-at})
+          revision-id (insert-revision file-id old-at)
+          fragment-id (uuid/next)]
+
+      ;; The previous release dated every child when the file went to the
+      ;; trash. Without the migration the collector deletes them after the
+      ;; file comes back.
+      (th/db-update! :file {:deleted-at trash-at} {:id file-id})
+      (th/db-update! :file-data {:deleted-at old-at} {:file-id file-id :id file-id})
+      (insert-file-data file-id version-id {:type "snapshot"
+                                            :created-at old-at
+                                            :deleted-at old-at})
+      (insert-file-data file-id revision-id {:type "revision"
+                                             :created-at old-at
+                                             :deleted-at old-at})
+      (insert-file-data file-id fragment-id {:type "fragment"
+                                             :created-at old-at
+                                             :deleted-at old-at})
+
+      (apply-clear-legacy-trash-dates!)
+      (restore-file file-id)
+      (th/run-task! :objects-gc {})
+
+      (t/testing "the main row the migration cleared survives the collector"
+        (t/is (some? (find-file-data file-id file-id))))
+
+      (t/testing "a version dated by the old trash follows the file again"
+        (t/is (nil? (:deleted-at (find-change version-id))))
+        (t/is (some? (find-file-data file-id version-id))))
+
+      (t/testing "the fragment and the revision payload follow the file"
+        (t/is (some? (find-file-data file-id fragment-id)))
+        (t/is (some? (find-file-data file-id revision-id))))
+
+      (t/testing "a legacy revision keeps its own hour and the collector takes it"
+        (t/is (nil? (find-change revision-id)))))))
