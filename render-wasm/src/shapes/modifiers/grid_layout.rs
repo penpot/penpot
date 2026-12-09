@@ -8,7 +8,8 @@ use crate::shapes::{
 use crate::state::ShapesPoolRef;
 use crate::uuid::Uuid;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
 
 use super::common::{has_non_absolute_children, GetBounds};
 
@@ -47,7 +48,7 @@ pub fn calculate_tracks(
     layout_bounds: &Bounds,
     cells: &Vec<GridCell>,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Vec<TrackData> {
     let layout_size = if is_column {
         layout_bounds.width() - layout_data.padding_left - layout_data.padding_right
@@ -104,7 +105,7 @@ fn init_tracks(track: &[GridTrack], size: f32) -> Vec<TrackData> {
         .collect()
 }
 
-fn min_size(column: bool, shape: &Shape, bounds: &HashMap<Uuid, Bounds>) -> f32 {
+fn min_size(column: bool, shape: &Shape, bounds: &FxHashMap<Uuid, Bounds>) -> f32 {
     if column && shape.is_layout_horizontal_fill() {
         shape.layout_item.and_then(|i| i.min_w).unwrap_or(MIN_SIZE)
     } else if !column && shape.is_layout_vertical_fill() {
@@ -124,7 +125,7 @@ fn set_auto_base_size(
     tracks: &mut [TrackData],
     cells: &Vec<GridCell>,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) {
     for cell in cells {
         let (prop, prop_span) = if column {
@@ -175,7 +176,7 @@ fn set_auto_multi_span(
     tracks: &mut [TrackData],
     cells: &[GridCell],
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) {
     // Remove groups with flex (will be set in flex_multi_span)
     let mut selected_cells: Vec<&GridCell> = cells
@@ -250,7 +251,7 @@ fn set_flex_multi_span(
     tracks: &mut [TrackData],
     cells: &[GridCell],
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) {
     // Remove groups without flex
     let mut selected_cells: Vec<&GridCell> = cells
@@ -539,7 +540,7 @@ fn cell_bounds(
 
 pub fn create_cell_data<'a>(
     layout_bounds: &Bounds,
-    children: &HashSet<Uuid>,
+    children: &FxHashSet<Uuid>,
     shapes: ShapesPoolRef<'a>,
     cells: &Vec<GridCell>,
     column_tracks: &[TrackData],
@@ -614,9 +615,9 @@ pub fn grid_cell_data<'a>(
         return vec![];
     };
 
-    let bounds = &mut HashMap::<Uuid, Bounds>::new();
+    let bounds = &mut FxHashMap::<Uuid, Bounds>::default();
     let layout_bounds = shape.bounds();
-    let children: HashSet<Uuid> = shape.children_ids_iter(false).copied().collect();
+    let children: FxHashSet<Uuid> = shape.children_ids_iter(false).copied().collect();
 
     let column_tracks = calculate_tracks(
         true,
@@ -741,11 +742,11 @@ pub fn reflow_grid_layout(
     layout_data: &LayoutData,
     grid_data: &GridData,
     shapes: ShapesPoolRef,
-    bounds: &mut HashMap<Uuid, Bounds>,
+    bounds: &mut FxHashMap<Uuid, Bounds>,
 ) -> Result<VecDeque<Modifier>> {
     let mut result = VecDeque::new();
     let layout_bounds = bounds.find(shape);
-    let children: HashSet<Uuid> = shape.children_ids_iter(true).copied().collect();
+    let children: FxHashSet<Uuid> = shape.children_ids_iter(true).copied().collect();
 
     let column_tracks = calculate_tracks(
         true,

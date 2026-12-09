@@ -7,7 +7,8 @@ use crate::shapes::{
 use crate::state::ShapesPoolRef;
 use crate::uuid::Uuid;
 
-use std::collections::{HashMap, VecDeque};
+use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
 
 use super::common::{has_in_flow_children, GetBounds};
 
@@ -183,7 +184,7 @@ fn initialize_tracks(
     layout_axis: &LayoutAxis,
     flex_data: &FlexData,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Vec<TrackData> {
     let mut tracks = Vec::<TrackData>::new();
     let mut current_track = TrackData::default();
@@ -460,7 +461,7 @@ fn calculate_track_data(
     flex_data: &FlexData,
     layout_bounds: &Bounds,
     shapes: ShapesPoolRef,
-    bounds: &HashMap<Uuid, Bounds>,
+    bounds: &FxHashMap<Uuid, Bounds>,
 ) -> Vec<TrackData> {
     let layout_axis = LayoutAxis::new(shape, layout_bounds, layout_data, flex_data);
     let mut tracks = initialize_tracks(
@@ -609,7 +610,7 @@ pub fn reflow_flex_layout(
     layout_data: &LayoutData,
     flex_data: &FlexData,
     shapes: ShapesPoolRef,
-    bounds: &mut HashMap<Uuid, Bounds>,
+    bounds: &mut FxHashMap<Uuid, Bounds>,
 ) -> Result<VecDeque<Modifier>> {
     let mut result = VecDeque::new();
     let layout_bounds = &bounds.find(shape);

@@ -4,10 +4,10 @@ use crate::uuid::Uuid;
 
 use crate::error::Result;
 use crate::get_gpu_state;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use skia_safe::gpu::{surfaces, Budgeted, DirectContext};
 use skia_safe::{self as skia, Codec, ISize, Size};
 use std::cell::Cell;
-use std::collections::HashMap;
 
 pub type Image = skia::Image;
 
@@ -81,14 +81,14 @@ struct StoredEntry {
 }
 
 pub struct ImageStore {
-    images: HashMap<(Uuid, bool), StoredEntry>,
+    images: FxHashMap<(Uuid, bool), StoredEntry>,
     total_bytes: usize,
     tick: Cell<u64>,
     /// gpu-only
     context: Option<Box<DirectContext>>,
     /// Source URL registered when the image was fetched (SVG export references
     /// this in linked `<image>` elements).
-    source_urls: HashMap<Uuid, String>,
+    source_urls: FxHashMap<Uuid, String>,
 }
 
 /// Creates a Skia image from an existing WebGL texture.
@@ -231,11 +231,11 @@ impl ImageStore {
         let gpu_state = get_gpu_state();
         let context = &gpu_state.context;
         Self {
-            images: HashMap::with_capacity(2048),
+            images: FxHashMap::with_capacity_and_hasher(2048, FxBuildHasher),
             total_bytes: 0,
             tick: Cell::new(0),
             context: Some(Box::new(context.clone())),
-            source_urls: HashMap::new(),
+            source_urls: FxHashMap::default(),
         }
     }
 
@@ -244,11 +244,11 @@ impl ImageStore {
     /// (see `get_cpu_image`).
     pub fn new_without_gpu() -> Self {
         Self {
-            images: HashMap::with_capacity(16),
+            images: FxHashMap::with_capacity_and_hasher(16, FxBuildHasher),
             total_bytes: 0,
             tick: Cell::new(0),
             context: None,
-            source_urls: HashMap::new(),
+            source_urls: FxHashMap::default(),
         }
     }
 

@@ -19,9 +19,9 @@ pub mod text_editor;
 mod ui;
 mod vector;
 
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use skia_safe::{self as skia, Matrix, RRect, Rect};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
 
 use options::RenderOptions;
 pub(crate) use strokes::per_side_stroke_outline;
@@ -378,14 +378,14 @@ fn exit_draws_strokes_over_children(element: &Shape, visited_mask: bool) -> bool
 }
 
 struct RenderStats {
-    pub counts: HashMap<Uuid, i32>,
+    pub counts: FxHashMap<Uuid, i32>,
 }
 
 #[allow(dead_code)]
 impl RenderStats {
     pub fn new() -> Self {
         Self {
-            counts: HashMap::new(),
+            counts: FxHashMap::default(),
         }
     }
 
@@ -447,12 +447,12 @@ pub(crate) struct RenderState {
     pub show_grid: Option<Uuid>,
     pub focus_mode: FocusMode,
     /// Viewer-only whitelist for fixed-scroll layer passes.
-    pub include_filter: Option<HashSet<Uuid>>,
+    pub include_filter: Option<FxHashSet<Uuid>>,
     /// Frame id passed as `base_object` for viewer renders; always traversed.
     pub viewer_render_root: Option<Uuid>,
-    pub touched_ids: HashSet<Uuid>,
+    pub touched_ids: FxHashSet<Uuid>,
     /// Pre-edit extrects for old∪new tile eviction (captured on first touch).
-    touched_prev_extrects: HashMap<Uuid, Rect>,
+    touched_prev_extrects: FxHashMap<Uuid, Rect>,
     /// Temporary flag used for off-screen passes (drop-shadow masks, filter surfaces, etc.)
     /// where we must render shapes without inheriting ancestor layer blurs. Toggle it through
     /// `with_nested_blurs_suppressed` to ensure it's always restored.
@@ -481,9 +481,9 @@ pub(crate) struct RenderState {
     pub preserve_target_during_render: bool,
     /// GPU crops from `Backbuffer` or tile atlas keyed by shape id. Filled on full-frame completion; during
     /// drag, entries for the moved top-level selection are ensured here
-    pub backbuffer_crop_cache: HashMap<Uuid, InteractiveDragCrop>,
+    pub backbuffer_crop_cache: FxHashMap<Uuid, InteractiveDragCrop>,
     /// Extrect of each moved shape at the previous interactive frame; reset per gesture.
-    pub moving_extrects: HashMap<Uuid, Rect>,
+    pub moving_extrects: FxHashMap<Uuid, Rect>,
     /// Whether we've already forced a GPU flush+submit before a tile-atlas
     /// snapshot this render. The first snapshot of a pass can otherwise capture
     /// a tile before its text glyph uploads complete (blank first/center tile).
@@ -675,8 +675,8 @@ impl RenderState {
             focus_mode: FocusMode::new(),
             include_filter: None,
             viewer_render_root: None,
-            touched_ids: HashSet::default(),
-            touched_prev_extrects: HashMap::default(),
+            touched_ids: FxHashSet::default(),
+            touched_prev_extrects: FxHashMap::default(),
             ignore_nested_blurs: false,
             preview_mode: false,
             export_context: None,
@@ -684,8 +684,8 @@ impl RenderState {
             current_tile_had_shapes: false,
             interactive_target_seeded: false,
             preserve_target_during_render: false,
-            backbuffer_crop_cache: HashMap::default(),
-            moving_extrects: HashMap::default(),
+            backbuffer_crop_cache: FxHashMap::default(),
+            moving_extrects: FxHashMap::default(),
             tile_atlas_flushed: false,
             drop_shadows_ops_warmed: false,
             drop_shadow_filter_cache: shadows::DropShadowFilterCache::new(),
@@ -4599,7 +4599,7 @@ impl RenderState {
         &mut self,
         shape: &Shape,
         tree: ShapesPoolRef,
-    ) -> HashSet<tiles::Tile> {
+    ) -> FxHashSet<tiles::Tile> {
         let tile_rect = self.get_tiles_for_shape(shape, tree);
 
         // Collect old tiles to avoid borrow conflict with remove_shape_at
@@ -4608,7 +4608,8 @@ impl RenderState {
             .get_tiles_of(shape.id)
             .map_or(Vec::new(), |t| t.iter().copied().collect());
 
-        let mut result = HashSet::<tiles::Tile>::with_capacity(old_tiles.len());
+        let mut result =
+            FxHashSet::<tiles::Tile>::with_capacity_and_hasher(old_tiles.len(), FxBuildHasher);
 
         // When the shape has an active modifier (i.e. is being moved/resized),
         // clear its OLD doc-space extent from the atlas using the raw
@@ -4655,12 +4656,14 @@ impl RenderState {
         tree: ShapesPoolRef,
     ) -> Vec<tiles::Tile> {
         let tile_rect = self.get_tiles_for_shape(shape, tree);
-        let old_tiles: HashSet<tiles::Tile> = self
+        let old_tiles: FxHashSet<tiles::Tile> = self
             .tiles
             .get_tiles_of(shape.id)
-            .map_or(HashSet::new(), |tiles| tiles.iter().copied().collect());
+            .map_or(FxHashSet::default(), |tiles| {
+                tiles.iter().copied().collect()
+            });
 
-        let new_tiles: HashSet<tiles::Tile> = tile_rect.iter(true).collect();
+        let new_tiles: FxHashSet<tiles::Tile> = tile_rect.iter(true).collect();
 
         // Tiles where shape is being removed from index (left interest area)
         let removed: Vec<_> = old_tiles.difference(&new_tiles).copied().collect();
@@ -4752,7 +4755,7 @@ impl RenderState {
 
         self.tiles.invalidate();
 
-        let mut all_tiles = HashSet::<tiles::Tile>::new();
+        let mut all_tiles = FxHashSet::<tiles::Tile>::default();
         let mut nodes = {
             if let Some(base_id) = base_id {
                 vec![*base_id]
@@ -4863,12 +4866,12 @@ impl RenderState {
         self.surfaces.invalidate_cached_tiles_intersecting(dirty);
     }
 
-    fn index_dependent_ancestors(&mut self, ids: &HashSet<Uuid>, tree: ShapesPoolRef) {
+    fn index_dependent_ancestors(&mut self, ids: &FxHashSet<Uuid>, tree: ShapesPoolRef) {
         if ids.is_empty() {
             return;
         }
 
-        let mut seen = HashSet::<Uuid>::new();
+        let mut seen = FxHashSet::<Uuid>::default();
 
         for id in ids.iter() {
             for ancestor_id in tree.dependent_ancestor_ids(id) {
@@ -4910,7 +4913,7 @@ impl RenderState {
     /// Evicts each moved shape's previous-frame ∪ current coverage. Tiles it left
     /// before the previous frame were already repainted without it.
     fn update_moving_tiles(&mut self, ids: &[Uuid], tree: ShapesPoolRef) {
-        let mut next = HashMap::with_capacity(ids.len());
+        let mut next = FxHashMap::with_capacity_and_hasher(ids.len(), FxBuildHasher);
         for id in ids {
             let Some(shape) = tree.get(id) else {
                 continue;
