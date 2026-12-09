@@ -392,6 +392,13 @@
             :allocator-free-bytes 2048
             :linear-memory-bytes capacity}})
 
+(defn- get-memory-axis-labels
+  [^js document axis]
+  (mapv #(.-textContent ^js %)
+        (array-seq (.querySelectorAll document
+                                      (str "[aria-label='Memory snapshots'] "
+                                           "[aria-label='" (name axis) "-axis tick label'] text")))))
+
 (t/deftest ^:async plots-saved-memory-for-the-selected-case
   (let [main    (memory-sample :main 1000100 4194304)
         warmup  (assoc (get-attempt true [])
@@ -423,25 +430,38 @@
                                 (or (some-> (.querySelector document "[aria-label='Memory snapshots']:not([hidden])")
                                             .-textContent)
                                     ""))
-               get-ticks      (fn []
-                                (mapv #(.-textContent ^js %)
-                                      (array-seq (.querySelectorAll document "[aria-label='Memory snapshots'] [aria-label='x-axis tick label'] text"))))
-               chart          (get-chart-text)
-               ^js warmups   (first (get-controls document "Show warmups"))]
-           (t/is (str/includes? chart "Linear capacity (plotted snapshots): 2 MiB (2,097,152 B) to 4 MiB (4,194,304 B)"))
-           (t/is (str/includes? chart "Configured limit: 8 MiB (8,388,608 B)"))
-           (t/is (str/includes? chart "Size (MiB)"))
-           (t/is (< 0 (reduce max 0 (map #(js/Number %) (get-ticks))) 2))
-           (let [labels   (array-seq (.querySelectorAll document "[aria-label='Memory snapshots'] svg text"))
-                 headings (into []
-                                (comp (map #(.-textContent ^js %))
-                                      (filter #{"checkpoint" "another-checkpoint"}))
-                                labels)]
-             (t/is (= ["checkpoint" "checkpoint" "another-checkpoint" "checkpoint"] headings)))
-           (t/is (str/includes? chart "Allocator in use"))
-           (t/is (str/includes? chart "Allocator free chunks"))
-           (t/is (str/includes? chart "4 readings · 1 invalid"))
-           (t/is (str/includes? chart "1 attempt · 100 KiB"))
+               get-ticks      #(get-memory-axis-labels document :x)
+               memory-view    (first (get-controls document "Memory view"))
+               ^js warmups    (first (get-controls document "Show warmups"))]
+           (t/is (str/includes? (get-chart-text) "Allocator in use (MiB)"))
+           (t/is (= ["checkpoint" "checkpoint" "checkpoint" "another-checkpoint"
+                     "checkpoint" "checkpoint" "checkpoint"]
+                    (get-ticks)))
+
+           (set! (.-checked warmups) false)
+           (dispatch-change warmups)
+           (t/is (= ["checkpoint" "checkpoint" "another-checkpoint" "checkpoint"
+                     "checkpoint" "checkpoint"]
+                    (get-ticks)))
+           (set! (.-checked warmups) true)
+           (dispatch-change warmups)
+
+           (choose-option memory-view "checkpoint")
+           (let [chart (get-chart-text)]
+             (t/is (str/includes? chart "Linear capacity (plotted snapshots): 2 MiB (2,097,152 B) to 4 MiB (4,194,304 B)"))
+             (t/is (str/includes? chart "Configured limit: 8 MiB (8,388,608 B)"))
+             (t/is (str/includes? chart "Size (MiB)"))
+             (t/is (< 0 (reduce max 0 (map #(js/Number %) (get-ticks))) 2))
+             (let [labels   (array-seq (.querySelectorAll document "[aria-label='Memory snapshots'] svg text"))
+                   headings (into []
+                                  (comp (map #(.-textContent ^js %))
+                                        (filter #{"checkpoint" "another-checkpoint"}))
+                                  labels)]
+               (t/is (= ["checkpoint" "checkpoint" "another-checkpoint" "checkpoint"] headings)))
+             (t/is (str/includes? chart "Allocator in use"))
+             (t/is (str/includes? chart "Allocator free chunks"))
+             (t/is (str/includes? chart "4 readings · 1 invalid"))
+             (t/is (str/includes? chart "1 attempt · 100 KiB")))
 
            (set! (.-checked warmups) false)
            (dispatch-change warmups)
@@ -459,6 +479,61 @@
 
            (choose-option (first (get-controls document "Case")) "saved/load")
            (t/is (= "" (get-chart-text)))))))))
+
+(t/deftest ^:async traces-fresh-renderers-separately
+  (let [initial (assoc-in (sample-run) [:plan :memory] true)
+        setup   (assoc-in (first (:preparations initial))
+                          [:diagnostics :linear-memory-limit-bytes] 65536)
+        run     (reduce (fn [run [id warmup]]
+                          (let [phase (fn [phase]
+                                        {:phase phase :preparation-id id :outcome :completed :events []})]
+                            (-> run
+                                (result/record-preparation
+                                 (assoc setup :case-id :saved/load :preparation-id id
+                                        :warmup? warmup :phases [(phase :preparation)]
+                                        :memory-samples [(assoc (memory-sample :preparation 0 32768)
+                                                                :source :automatic :tag :after-preparation)]))
+                                (result/record-attempt
+                                 {:case-id :saved/load :preparation-id id :warmup? warmup
+                                  :outcome :completed :phases [(phase :main)]
+                                  :memory-samples [(assoc (memory-sample :main 2048 32768)
+                                                          :tag :before-draw)
+                                                   (assoc (memory-sample :main 6144 32768)
+                                                          :source :automatic :tag :after-main)]}))))
+                        initial
+                        [[:warmup true] [:measured false]])
+        fetch   (workspace-fetch {"memory" #(result/encode run)} (atom 0))]
+    (await
+     (with-dashboard
+       fetch
+       (^:async fn [^js document]
+         (await (settle-dashboard))
+         (choose-option (first (get-controls document "Choose a run")) "memory")
+         (await (settle-dashboard))
+         (choose-option (first (get-controls document "Case")) "saved/load")
+         (let [get-renderers (fn []
+                               (into []
+                                     (comp (map #(.-textContent ^js %))
+                                           (filter #(str/starts-with? % "Renderer ")))
+                                     (array-seq (.querySelectorAll document "[aria-label='Memory snapshots'] svg text"))))
+               ^js warmups   (first (get-controls document "Show warmups"))]
+           (t/is (= ["Renderer 1" "Renderer 2"] (get-renderers)))
+           (t/is (= ["after-preparation" "before-draw" "after-main"
+                     "after-preparation" "before-draw" "after-main"]
+                    (get-memory-axis-labels document :x)))
+
+           (set! (.-checked warmups) false)
+           (dispatch-change warmups)
+           (t/is (= ["Renderer 2"] (get-renderers)))
+           (t/is (= ["after-preparation" "before-draw" "after-main"]
+                    (get-memory-axis-labels document :x)))
+
+           (let [^js log-scale (first (get-controls document "Log scale"))]
+             (set! (.-checked log-scale) true)
+             (dispatch-change log-scale)
+             (let [labels (get-memory-axis-labels document :y)]
+               (t/is (some #{"0 B"} labels))
+               (t/is (some #(str/ends-with? % " KiB") labels))))))))))
 
 (t/deftest ^:async opens-successive-runs-with-independent-case-controls
   (let [discoveries (atom 0)

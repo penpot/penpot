@@ -11,7 +11,7 @@
   "One tagged memory snapshot with the raw byte readings."
   [:map {:closed true}
    [:phase [:enum :preparation :main :reset]]
-   [:source [:= :case]]
+   [:source [:enum :automatic :case]]
    [:tag :keyword]
    [:values [:map {:closed true}
              [:allocator-in-use-bytes number?]

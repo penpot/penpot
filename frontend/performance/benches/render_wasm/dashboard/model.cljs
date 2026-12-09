@@ -14,6 +14,7 @@
 (def ^:private empty-card
   {:request-id 0
    :view {:timings :all
+          :memory-view :trace
           :show-warmups true
           :color-calls true
           :log-scale false}})

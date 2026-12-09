@@ -195,7 +195,8 @@ implementation of the whole suite.
 - **Report**: the statistics and tables computed from one or more run records.
   Reports run in Node or the browser and do not load the renderer.
 - **Comparison**: an offline analysis of two saved run records. It pairs cases,
-  checks compatibility, and reports changes for each metric key with intervals.
+  checks which settings match, and reports changes for each metric key with
+  intervals.
 - **A/B comparison**: a comparison of two runs that differ by one renderer
   feature. The feature is off in one run and on in the other.
 - **Permission**: In principle, only run records with equal builds and equal
@@ -255,7 +256,7 @@ This code performs the analysis offline:
 
 - it normalizes run records into summaries;
 - it computes statistics and intervals for each metric;
-- it pairs saved cases and checks compatibility;
+- it pairs saved cases and checks their recorded settings;
 - it formats run summaries, comparisons, and feature-comparison edge reports;
 - it imports no browser, server, or renderer code.
 
@@ -834,14 +835,10 @@ in `:phases`:
            :metrics {:command/elapsed [7]}}]}
 ```
 
-Each block retains ordered command events, raw numeric vectors, and any
-completion diagnostics. A completed block also carries `:elapsed-ms`, even if
-its event vector is empty. Failed blocks and older records omit the duration.
-Initialization, upload, and initial view finalization durations belong in
-preparation `:diagnostics`.
-Automatic initial rendering retains its raw trace under
-`[:diagnostics :setup-render]`. Measured commands in the callback supply the
-preparation block's selected events.
+Each block retains ordered command events with raw numeric vectors, plus any
+completion diagnostics. A completed block carries `:elapsed-ms` even when it
+has no measured command events. See [Lifecycle of a fresh load](#lifecycle-of-a-fresh-load)
+for the timing boundaries and the separate setup measurements.
 
 Reset runs after successful main. Its returned context supplies the next reused
 attempt. A phase failure releases its owned context and returns the failed
@@ -879,36 +876,54 @@ each measured interval.
 
 ### Lifecycle of a fresh load
 
-Before the renderer can draw, the browser starts a WebAssembly module, sets up
-WebGL to draw to a canvas, and transfers the shapes. After a successful
-preparation, the run stores these timings under that preparation's
-`:diagnostics`.
+Start with preparation elapsed when you want to know how long it took to get
+a scene ready. The steps inside that interval include narrower measurements
+that help explain where the time went.
 
-| Step | Work | Measurement |
-| --- | --- | --- |
-| 1 | Load the renderer script | Preparation elapsed |
-| 2 | Start the WebAssembly module until it is ready | `:module-init-ms` |
-| 3 | Create and bind the WebGL context → resize the view → and start watching for context loss | `:graphics-init-ms` |
-| 4 | Build, validate, fingerprint, and order the shapes | Preparation elapsed |
-| 5 | Set the initial view → allocate space for shapes → encode and transfer the batch → upload saved text → finish bulk loading | `:upload-ms`, including `:saved-text-upload-ms` for text scenes |
-| 6 | Register fonts and lay out saved text | Preparation elapsed and command timings |
-| 7 | Finalize the initial view | `:view-finalization-ms` |
-| 8 | Run the optional preparation callback | Preparation elapsed and any measured commands |
-| 9 | Draw the starting view unless the case skips it | `:setup-render` trace |
-| 10 | Run the case's main work, then reset if defined | Main and reset elapsed |
+```text
+Preparation elapsed (:elapsed-ms)
+│ Load the renderer script
+│ Start the WebAssembly module                 :module-init-ms
+│ Set up WebGL and size the view               :graphics-init-ms
+│ Build, validate, fingerprint, and order shapes
+│ Upload the scene                             :upload-ms
+│   Set the initial view and allocate space for shapes
+│   Encode and copy the shapes into the renderer
+│   Write saved text, if any                   :saved-text-upload-ms
+│   Finish bulk loading
+│ For scenes with text:
+│   Fetch each declared font
+│   Transfer and register its bytes            fonts/upload* → :command/elapsed
+│   Lay out the text                           text/layout* → :command/elapsed
+│ Finalize the initial view                    :view-finalization-ms
+│ Run the optional preparation callback
+│ Draw the starting view if enabled            :setup-render trace
+└ Context ready for main
+```
 
-Preparation elapsed covers steps 1 through 9, from before the browser loads
-the renderer module through the callback and any initial draw. Main and reset
-elapsed each cover their own phase body. Each whole-phase duration includes
-any memory checkpoints that the phase reaches.
+Preparation starts after the browser accepts the request, before it loads
+the renderer script. The run saves the whole span as `:elapsed-ms` on the
+completed preparation phase block. Main and reset get their own
+`:elapsed-ms` readings on the attempt's phase blocks, from before each body
+runs through its awaited work and completion checks. These clocks include
+unmeasured work and waits inside each phase. The runner sends its requests,
+receives replies, launches and closes pages, saves results, and takes
+screenshots outside the phase clocks.
 
-The upload timer starts when the shapes are ready in the browser and ends
-when `_end_loading` returns. It includes encoding and copying shapes into
-the renderer. For text scenes, `:saved-text-upload-ms` measures the saved
-text writes within that interval. Font registration and layout follow upload
-and precede the separately timed `:view-finalization-ms`. The module
-initialization clock starts after the browser imports the script, and the
-graphics clock starts after the browser adds the canvas to the page.
+Look in the preparation's `:diagnostics` for the startup, upload, and view
+finalization timings. The module clock starts after script import, and the
+graphics clock starts after the browser adds the canvas to the page. Upload
+ends when the renderer finishes bulk loading. For scenes with saved text,
+`:saved-text-upload-ms` covers selecting and clearing text shapes, setting
+their vertical alignment, and encoding and writing their paragraphs. After
+bulk loading, the browser registers any declared fonts and lays out the
+text. Finalizing the view then updates which tiles the renderer needs to
+draw for the shapes.
+
+The preparation block's `:events` list holds command timings. For instance, a
+slow font fetch increases preparation elapsed. The `fonts/upload*` event times
+transferring and registering bytes that are already in the browser.
+`text/layout*` records a separate event for laying out the saved text.
 
 By default, preparation includes an initial draw so that a gesture can start
 with drawn tiles to reuse. The run saves the details of that draw as
@@ -1030,6 +1045,46 @@ the preview. The gesture ends at the last preview call. In `:groups/drag-child`,
 for example, the case then makes the change permanent and draws through
 `Full` as separate steps.
 
+### WASM memory snapshots
+
+Pass `--memory` to take an automatic snapshot after each completed preparation,
+main, or reset phase. Cases can also place named snapshots around individual
+operations. For example, `rects/pan` takes readings before and after the pan:
+
+```bash
+pnpm run render-bench run --filter rects/pan --memory --warmups 0 --repetitions 2
+```
+
+The phase clock stops at `|`, before the automatic snapshot:
+
+```text
+Preparation  Finalize view → :after-upload → draw the starting view  | :after-preparation
+Main         :before-pan   → pan*          → :after-pan              | :after-main
+Reset        Restore view  → :after-restore                           | :after-reset
+```
+
+The phase clock includes the time to take the case-authored snapshots. In
+main, `:command/elapsed` for `pan*` starts after `:before-pan` and ends before
+`:after-pan`. A snapshot stores byte readings separately from command events.
+See the [case authoring guide](CASE_AUTHORING.md#sample-wasm-memory-at-a-checkpoint)
+to add a checkpoint.
+
+Start with bytes in use (`:allocator-in-use-bytes`) to see how much memory
+the allocator counts as allocated. The allocator also reports bytes in free
+chunks it can reuse (`:allocator-free-bytes`). The module's linear memory is
+the buffer those allocations come from. Its current size
+(`:linear-memory-bytes`) can stay the same as allocations come and go. For
+example, if in-use drops from 3 MiB to 2 MiB after a pan and linear memory
+stays at 258 MiB, the allocator uses fewer bytes while the module keeps the
+same capacity. The preparation records the maximum size the module can grow
+to as `:linear-memory-limit-bytes`.
+
+Read [checkpoint statistics](#memory-snapshots) in the run report or
+[open the saved run](#open-a-saved-run) to see individual readings. The before
+and after snapshots describe those two points. Measuring a peak between them,
+or measuring GPU memory or the browser's total memory, takes a different
+measurement.
+
 ### Read a saved measurement
 
 Each measured command starts its clock when its own work begins. Waiting for
@@ -1049,7 +1104,9 @@ The 7 ms sum gives the time inside renderer calls. The other 11 ms include
 animation-frame waits and work between calls. If the total goes up but the
 call sum stays steady, look at that time outside the calls. Adding 18 and 7
 would count the calls twice. The same overlap applies to camera finalization
-and the work inside each modifier update.
+and the work inside each modifier update. If this draw is the only command
+and main's `:elapsed-ms` reads 22 ms, the other 4 ms come from work around the
+command, such as phase setup and completion checks.
 
 Look in the corresponding [case phase](#case-phases) for the event. Each
 measured invocation saves its own event. For example,
@@ -1062,10 +1119,10 @@ qualify.
 
 ### Read the details behind a measurement
 
-A *trace* lets you look inside a draw or gesture. Reports use the command
-metrics; inspect the saved trace when you need to explain what happened during
-one invocation. For the automatic draw, look under `:setup-render` in
-preparation diagnostics. For a measured command, look at its event's `:trace`.
+A *trace* lets you look inside one draw or gesture. Use it when you need to
+know which calls ran and when they finished. For the automatic draw, look
+under `:setup-render` in preparation diagnostics. For a measured command,
+look at its event's `:trace`.
 
 A draw trace lists the calls under `:slices`. Each entry records what mode
 the call requested (`:flags`), its result (`:frame-type`), and the time it
@@ -1144,8 +1201,8 @@ environment and any other changes you allow. See
 
 A run record contains:
 
-- the plan: selected case descriptors, warmup count, repetition count, and
-  timeout policy (`:case-ms`);
+- the plan: selected case descriptors, warmup and repetition counts, timeout
+  policy (`:case-ms`), and the memory sampling setting (`:memory`);
 - metadata: Git revision and dirty flag, build facts, environment, and diagnostics;
 - the resolved analysis settings;
 - saved quantity descriptions;
@@ -1163,6 +1220,12 @@ graphics. An attempt records one outcome and its main and optional reset phase
 blocks. A phase block retains ordered command events, raw metric vectors,
 optional completion diagnostics, and the duration if the phase completed.
 Errors retain available phase evidence and traces after a failure.
+
+The preparation or attempt saves its memory readings in order under
+`:memory-samples`. Each snapshot carries the `:phase`, `:source` (`:automatic`
+or `:case`), checkpoint `:tag`, and byte `:values`. The preparation diagnostics
+store the module's configured memory limit for all attempts that use that
+preparation.
 
 Each case has a terminal entry in `:case-outcomes` with `:outcome` set to
 `:completed`, `:failed`, `:timed-out`, or `:interrupted` and an optional
@@ -1210,12 +1273,11 @@ that ended in failure.
 
 ### Summaries
 
-The run report shows a **Phase elapsed (ms)** table for cases with recorded
-durations that qualify for statistics. Each row gives the sample count, median,
-and bootstrap confidence interval for one phase. Each sample is one saved
-`:elapsed-ms` reading. Zero counts as a reading; older blocks without the
-field supply none. Phase rows and command statistics use the same eligibility
-rules.
+The run report shows a **Phase elapsed (ms)** table for cases with eligible
+readings. Each row gives a sample count and median, plus a bootstrap confidence
+interval when enough readings are available. Each sample is one saved
+`:elapsed-ms` reading from a completed phase. Zero counts as a reading.
+Phase rows and command statistics use the same eligibility rules.
 
 A summary reports one entry per case and metric key
 `[phase scope metric-type]`. The scope is the command that recorded the metric,
@@ -1278,6 +1340,21 @@ Incomplete and timed-out cases can select which observations survive. Attempts
 within one run share evolving caches and can have dependent durations. Repeated
 whole runs provide evidence about reproducibility across those cache conditions.
 
+#### Memory snapshots
+
+The **Memory snapshots (bytes)** section gives a median for each byte
+quantity at a checkpoint and a confidence interval when there are enough
+readings. For example, `[:main :case :before-pan]` identifies the checkpoint
+that the case declared in main. Look at `measured` to see how many eligible
+executions sampled it. Each supplies one reading for the median if it sampled
+the checkpoint once. The `samples` count includes every saved snapshot there,
+including readings from warmups and failed executions.
+
+If an eligible execution repeats the checkpoint or produces an invalid
+reading, the report gives a reason instead of statistics for that checkpoint.
+The run keeps the readings in order. An execution that skips the checkpoint
+contributes no reading.
+
 ### Comparisons
 
 A comparison pairs saved cases by identical case id unless `--cases A,B`
@@ -1294,12 +1371,12 @@ By default, a comparison requires equal:
 - effective graphics settings and runtime environment;
 - build mode, effective features, instrumentation settings, and recorded build
   environment;
-- warmup count, timeout policy (`:case-ms`), and saved quantity units.
+- warmup count, timeout policy (`:case-ms`), memory sampling setting, and saved
+  quantity units.
 
-Comparison pairs metric keys `[phase scope metric-type]`. Quantity description
-text does not affect compatibility; changed prose is not a difference. Unknown
-or malformed quantity metadata appears in the per-side report diagnostics and
-leaves that key without usable statistics.
+Comparison pairs metric keys `[phase scope metric-type]` and checks their
+units. Unknown or malformed quantity metadata appears in the report diagnostics
+for each run and leaves that key without usable statistics.
 
 Git revision, dirty state, run ids, timestamps, and saved analysis defaults
 provide provenance for interpreting the paired cases.
@@ -1310,11 +1387,17 @@ percentage change. The comparison leaves a metric key with differing quantity
 units or incomplete quantity evidence out unless the all-differences
 permission allows its valid raw values.
 
+Keep the memory sampling setting the same for timing comparisons. Sampling
+costs time within the phase and can change when a command reaches its next
+animation frame. To compare timings with sampling on and off, pass
+`--allow-all-differences`. For memory readings, [open each run](#open-a-saved-run)
+and inspect the same checkpoints; `compare` reports changes in command
+metrics.
+
 ### Comparison permissions
 
-The comparison records every compatibility difference. A permission acknowledges
-a class of differences and labels each acknowledged
-mismatch with the rule that allowed it.
+The comparison records differences in inputs and settings, then labels each
+allowed difference with the rule that allowed it.
 
 - `--allow-build-differences` acknowledges recorded build settings, effective
   features, instrumentation, and the recorded build environment. Runtime
@@ -1327,15 +1410,15 @@ mismatch with the rule that allowed it.
   version, launch settings and graphics identity differences. It requires the
   same rendering class (both hardware or both software) and the same effective
   WebGL settings. The report keeps both vendor and renderer strings visible.
-- `--allow-all-differences` acknowledges every compatibility difference,
-  including mixed quantity units. The report compares valid raw execution sums
-  in their recorded units. Record validation and measurement validity still
-  govern the analysis.
+- `--allow-all-differences` acknowledges every recorded difference,
+  including different memory sampling settings or mixed quantity units. The
+  report compares valid raw execution sums in their recorded units.
 
 Build and scene permissions combine by union. All-differences includes both.
 A report shows the selected permissions, every recorded difference, and the
-rule that acknowledged it. Exit status reports execution and compatibility
-checks; the estimates describe the observed timing differences.
+rule that acknowledged it. Exit status tells you whether the command
+completed and accepted the differences. The estimates describe the timing
+changes.
 
 ## A/B feature experiments
 
@@ -1387,9 +1470,9 @@ Each feature configuration gets one compiled build. Each selected browser
 runs the configurations in turn and writes its own feature comparison, with
 edges between runs from that browser. Each run owns its asset server and
 browser. All runs share the selected cases, seeds, parameters, views, context
-policies, preparation settings, and case deadlines. Collection checks each
-configuration's catalogue identity and requires the same selected case
-descriptors in the same order.
+policies, preparation settings, memory sampling setting, and case deadlines.
+Collection checks each configuration's catalogue identity and requires the
+same selected case descriptors in the same order.
 
 ```bash
 pnpm run build:renderer-benchmarks:runner
@@ -1435,6 +1518,10 @@ command appends a `Failures` section with saved reasons and artefact references.
 The section shows up to eight failed configurations and comparisons, then names
 the saved record and log with the complete evidence. Progress and runtime
 failures go to stderr. Each configuration has its own build and run log.
+
+With `ab --memory`, look for checkpoint readings in each configuration's
+`configs/<slug>/run.transit` file. The edges compare timings. To inspect the
+readings, [open the configuration's saved run](#open-a-saved-run).
 
 ### Edge comparisons
 
@@ -1503,8 +1590,7 @@ Use Timings to show command and setup timings together, the elapsed time of
 each measured command call, or the internal timings that those commands
 record. **Group by phase** plots the elapsed time saved for each completed
 Preparation, Main, or Reset. Preparation includes setup, and a reused context
-contributes one Preparation reading. Older runs without phase durations
-still have their command and setup views.
+contributes one Preparation reading.
 
 Color by call uses the same color for the same recorded call position in each
 attempt. The logarithmic option keeps zero visible. Triangles mark warmups.
@@ -1512,15 +1598,22 @@ Crosses mark readings from failed attempts or preparations. Turn off Show
 warmups to filter warmup readings from the plots and row counts. Row labels
 count invalid readings and executions without readings for that row.
 
-For cases with WASM memory snapshots, a separate plot shows allocator bytes
-in use and bytes in free chunks for each phase and tag. Each valid snapshot
-contributes a dot to both rows, including repeated snapshots with the same
-tag. The header shows the observed linear capacity of the plotted snapshots
-and the configured memory limit. The linear axis uses one unit per chart.
-Log ticks and individual readings choose B, KiB (1,024 B), or MiB
-(1,048,576 B) by size. Tooltips and the header include exact byte counts.
-Hover over a dot for its snapshot number, linear capacity, and preparation
-or attempt. Show warmups and Log scale apply to timing and memory charts.
+In **Memory snapshots**, **Renderer trace** follows allocator bytes in use
+through each renderer's lifetime. From left to right, it shows automatic
+phase-end snapshots and case checkpoints in the order they were taken.
+Preparation, main, and reset each use a consistent color. The trace ends at
+the renderer's last snapshot and breaks at invalid readings or hidden
+warmups. Each fresh renderer starts a separate trace.
+
+Choose **By checkpoint** to compare the spread at each phase and tag.
+Each valid snapshot contributes one dot to **Allocator in use** and one to
+**Allocator free chunks**. The plot shows repeated snapshots separately.
+
+Look above either plot for the observed linear memory sizes and configured
+limits. Hover over a dot for its exact bytes, snapshot number, and preparation
+or attempt. The linear value axis uses one unit per chart. Log ticks and
+individual readings choose B, KiB (1,024 B), or MiB (1,048,576 B) by size.
+**Show warmups** and **Log scale** apply to both timing and memory charts.
 
 Download run saves the opened run as `run.transit`. Download case saves a
 Transit extract with the selected case, its preparations, attempts, traces,
@@ -1617,9 +1710,6 @@ pnpm run render-bench compare out/chromium/run.transit out/firefox/run.transit \
   --allow-browser-differences
 ```
 
-A Firefox run requires a build with a browser-aware bridge. Prepare a new
-build if a retained browser bundle does not identify Firefox.
-
 Compare two saved runs offline:
 
 ```bash
@@ -1652,13 +1742,14 @@ pnpm run render-bench merge \
   --output-dir target/performance/render-wasm/runs/<merged>
 ```
 
-The merged record gets a new run id and a new run directory. Both input records
-stay unchanged. Both inputs must be completed and compatible: same cases,
-timeout policy, analysis, build facts, runtime environment, and Git provenance.
-The additional run must use the same warmup count. `merge` appends only the
-additional measured attempts and uses the base run's warmups. The additional
-warmup attempts stay in the additional record. The command starts no build,
-server, or browser.
+The merged record gets a new run id and directory. `merge` requires two
+completed runs with matching case definitions, warmup counts, timeout policy,
+memory sampling setting, analysis settings, build facts, runtime environment,
+Git provenance, and quantity definitions apart from their descriptions.
+It appends the additional run's measured attempts and uses the base run's
+warmups. Each included preparation needs a distinct ID, so adding a run
+that the base already includes fails. The command works entirely from the
+two saved records.
 
 Inspect and clean managed outputs:
 
@@ -1717,7 +1808,7 @@ Exit 0 means the command completed successfully: a ready build for `build`,
 every allocated attempt for `run`, a valid comparison for `compare`, a
 validated merged record for `merge`, every configuration and edge for `ab`, and
 a clean purge for `purge`. Exit 1 means a failed preparation, a failed attempt,
-an incomplete run, an invalid selection, incompatible merge inputs, an
+an incomplete run, an invalid selection, mismatched merge settings, an
 unacknowledged comparison difference, or a harness failure. Exits 130 and 143
 mean interruption by `SIGINT` and `SIGTERM` for `build`, `run` and `ab`.
 Interruption uses those statuses to report aborted work. Errors writing the
@@ -1730,6 +1821,9 @@ experiment use a default `--build-timeout-ms` of 300000; a run with `--build`
 uses the retained build's recorded provenance. The master seed defaults to 42
 and accepts a 32-bit unsigned integer. A filter matches a substring of the case
 id.
+
+Memory sampling is off by default. The [memory example](#wasm-memory-snapshots)
+shows how to enable it with `--memory`.
 
 ## Unit tests
 
@@ -1767,11 +1861,12 @@ pass and 1 when they fail.
 
 ## Scope and limitations
 
-The suite records durations for setup, render calls, and camera movement inside
-the selected browser.
-Rendering durations end when the renderer returns after submitting work.
-Memory, power, frame rate, frame drops, visual correctness, network latency,
-and editor input-to-paint each require measurements for those quantities.
+The suite records elapsed time for browser phases and for individual renderer
+operations. Render-call timings end at renderer return. With `--memory`, the
+suite samples WebAssembly memory after the clock stops for each completed phase
+and at checkpoints the case defines.
+Power, frame rate, frame drops, visual correctness, network latency, and editor
+input-to-paint each require a separate measurement.
 
 A fresh case starts a new page, module, and WebGL2 graphics context. The browser
 process persists across successful cases, and module script import precedes
@@ -1805,7 +1900,7 @@ frontend/performance/benches/render_wasm/
 ├── errors.cljc       failure values and diagnostics
 ├── snapshot.cljs     snapshot validation and upload order
 ├── fingerprint.cljs  digest of the starting snapshot
-├── identity.cljc     build identity and bundle compatibility checks
+├── identity.cljc     build identity and bundle matching checks
 ├── measurement.cljs  projection of phase evidence into attempts
 ├── random.cljs       seeded random generators
 ├── result.cljs       raw run, comparison and feature-comparison records

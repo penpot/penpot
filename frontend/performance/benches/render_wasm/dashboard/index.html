@@ -68,8 +68,17 @@
             <div id="case-chart" class="case-chart"></div>
             <section id="memory-view" aria-label="Memory snapshots" hidden>
               <h2>Memory snapshots</h2>
+              <label for="memory-view-mode">Memory view</label>
+              <select id="memory-view-mode">
+                <option value="trace">Renderer trace</option>
+                <option value="checkpoint">By checkpoint</option>
+              </select>
               <p id="memory-capacity" class="optional-status"></p>
-              <div id="memory-chart" class="case-chart"></div>
+              <p id="memory-trace-note" class="optional-status" hidden>
+                Checkpoints are in recorded order. Each renderer ends at its last reading.
+                Triangles mark warmups, crosses mark failures, and × marks invalid snapshots.
+              </p>
+              <div id="memory-chart" class="case-chart" role="region" aria-label="Memory chart" tabindex="0"></div>
             </section>
           </section>
         </article>
