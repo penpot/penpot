@@ -2806,8 +2806,14 @@
       (th/run-pending-jobs))
     (t/is (= now (get-deletion-date :project {:id (:id project)})))
     (t/is (= now (get-deletion-date :file {:id (:id file)})))
-    (t/is (= now (get-deletion-date :file-change version)))
-    (t/is (= now (get-deletion-date :file-data version)))))
+    (t/testing "the purge leaves the version's own schedule alone"
+      (t/is (= later (get-deletion-date :file-change version)))
+      (t/is (= later (get-deletion-date :file-data version))))
+    (th/run-task! :objects-gc {})
+    (t/testing "the collector takes the version with the expired file"
+      (t/is (nil? (th/db-get :file-change {:id (:id version)} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id version)}
+                             {::db/remove-deleted false}))))))
 
 (t/deftest restore-before-project-cascade-keeps-unrequested-files-in-trash
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -2831,7 +2837,7 @@
       (t/is (nil? (get-deletion-date :file {:id first-id})))
       (t/is (nil? (get-deletion-date :file-data {:file-id first-id :id first-id})))
       (t/is (= deadline (get-deletion-date :file {:id other-id})))
-      (t/is (= deadline (get-deletion-date :file-data {:file-id other-id :id other-id}))))))
+      (t/is (nil? (get-deletion-date :file-data {:file-id other-id :id other-id}))))))
 
 (t/deftest expired-project-prevents-restore-even-with-a-later-file-deadline
   (let [profile  (th/create-profile* 1 {:is-active true})
@@ -2865,7 +2871,7 @@
           (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{first-id later-id})))
           (t/is (= deadline (get-deletion-date :project {:id (:id project)})))
           (t/is (= deadline (get-deletion-date :file {:id later-id})))
-          (t/is (= deadline (get-deletion-date :file-data {:file-id later-id :id later-id}))))))))
+          (t/is (nil? (get-deletion-date :file-data {:file-id later-id :id later-id}))))))))
 
 (t/deftest live-project-deadline-does-not-extend-expired-or-purged-files
   (let [profile   (th/create-profile* 1 {:is-active true})
@@ -2894,7 +2900,7 @@
           (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{expired purged})))
           (t/is (= earlier (get-deletion-date :file {:id expired})))
           (t/is (= now (get-deletion-date :file {:id purged})))
-          (t/is (= now (get-deletion-date :file-data {:file-id purged :id purged})))
+          (t/is (nil? (get-deletion-date :file-data {:file-id purged :id purged})))
           (t/is (= deadline (get-deletion-date :project {:id (:id project)}))))))))
 
 (t/deftest queued-file-deletion-does-not-remark-a-restored-file
@@ -2911,8 +2917,7 @@
     (t/is (= #{file-id} (run-trash-command :permanently-delete-team-files profile #{file-id})))
     (th/run-pending-jobs)
     (t/is (some? (get-deletion-date :file {:id file-id})))
-    (t/is (= (get-deletion-date :file {:id file-id})
-             (get-deletion-date :file-data {:file-id file-id :id file-id})))))
+    (t/is (nil? (get-deletion-date :file-data {:file-id file-id :id file-id})))))
 
 (t/deftest queued-file-deletion-does-not-replace-a-later-deletion
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -2928,7 +2933,7 @@
       (let [deadline (get-deletion-date :file {:id file-id})]
         (th/run-pending-jobs)
         (t/is (= deadline (get-deletion-date :file {:id file-id})))
-        (t/is (= deadline (get-deletion-date :file-data {:file-id file-id :id file-id})))))))
+        (t/is (nil? (get-deletion-date :file-data {:file-id file-id :id file-id})))))))
 
 (t/deftest get-file-stats-empty-file
   (let [profile (th/create-profile* 1 {:is-active true})

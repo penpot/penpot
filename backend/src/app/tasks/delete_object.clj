@@ -13,7 +13,6 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.db.sql :as-alias sql]
-   [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.rpc.commands.files :as files]
@@ -58,32 +57,6 @@
     inherited
     deadline))
 
-(def ^:private sql:date-file-changes
-  "UPDATE file_change
-      SET deleted_at = ?, updated_at = ?
-    WHERE file_id = ?
-      AND ((deleted_at IS NULL
-            AND (kind <> ? OR ?))
-           OR (deleted_at > ?::timestamptz AND ?))")
-
-(def ^:private sql:date-file-data
-  "UPDATE file_data
-      SET deleted_at = ?
-    WHERE file_id = ?
-      AND ((deleted_at IS NULL
-            AND (type <> 'revision' OR ?))
-           OR (deleted_at > ?::timestamptz AND ?))")
-
-(defn- date-file-history
-  [conn id deleted-at purge]
-  ;; A new revision and its payload carry no deletion date: they follow the
-  ;; file and the collector removes them with it. Ordinary trash does not
-  ;; alter snapshot or ephemeral deadlines; an explicit purge dates every
-  ;; child so its foreign key cannot block the file deletion.
-  (db/exec-one! conn [sql:date-file-changes deleted-at (ct/now) id
-                      fchanges/revision-kind purge deleted-at purge])
-  (db/exec-one! conn [sql:date-file-data deleted-at id purge deleted-at purge]))
-
 (defmulti delete-object
   (fn [_ props] (:object props)))
 
@@ -104,7 +77,7 @@
               {::db/return-keys false}))
 
 (defn- delete-file
-  [{:keys [::db/conn] :as cfg} file deleted-at {:keys [file-ids purge]}]
+  [{:keys [::db/conn] :as cfg} file deleted-at {:keys [file-ids]}]
   (let [{:keys [id is-shared]} file
         deleted-at (earliest-deadline deleted-at (:deleted-at file))]
 
@@ -158,8 +131,6 @@
               (finally
                 (db/release! conn sp)))))))
 
-    (date-file-history conn id deleted-at (true? purge))
-
     ;; Mark file media objects to be deleted
     (db/update! conn :file-media-object
                 {:deleted-at deleted-at}
@@ -203,7 +174,7 @@
       FOR UPDATE")
 
 (defmethod delete-object :project
-  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at purge ::queued]}]
+  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at ::queued]}]
   (when-let [project (db/get* conn :project {:id id}
                               {::db/remove-deleted false
                                ::sql/columns [:deleted-at]
@@ -222,7 +193,7 @@
           ;; Avoid absorbing into files that die in the same cascade.
           (binding [*deleting-file-ids* (into #{} d/xf:map-id files)]
             (doseq [file files]
-              (delete-file cfg file deleted-at {:purge purge}))))
+              (delete-file cfg file deleted-at {}))))
 
         (record :projects id)))))
 

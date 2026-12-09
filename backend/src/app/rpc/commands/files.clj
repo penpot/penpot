@@ -1485,23 +1485,6 @@
   "UPDATE file_media_object SET deleted_at = null
     WHERE file_id = ANY(?::uuid[])")
 
-(def ^:private sql:restore-file-changes
-  ;; Only snapshots carry a date a restore clears. A retained revision has no
-  ;; deletion date, and an ephemeral one keeps its original expiry so the
-  ;; collector can take it.
-  ;; Every write moves `updated_at`: the delta passes copy the rows whose
-  ;; `updated_at` changed, so a restore that left it stale could be missed.
-  "UPDATE file_change
-      SET deleted_at = null, updated_at = ?
-    WHERE file_id = ANY(?::uuid[])
-      AND deleted_at IS NOT NULL
-      AND label IS NOT NULL")
-
-(def ^:private sql:restore-file-data
-  "UPDATE file_data SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])
-      AND deleted_at IS NOT NULL")
-
 (def ^:private sql:restore-file-thumbnails
   "UPDATE file_thumbnail SET deleted_at = null
     WHERE file_id = ANY(?::uuid[])")
@@ -1557,8 +1540,6 @@
   (let [file-ids (db/create-array conn "uuid" file-ids)]
     (db/exec-one! conn [sql:restore-files file-ids])
     (db/exec-one! conn [sql:restore-file-media-objects file-ids])
-    (db/exec-one! conn [sql:restore-file-changes (ct/now) file-ids])
-    (db/exec-one! conn [sql:restore-file-data file-ids])
     (db/exec-one! conn [sql:restore-file-thumbnails file-ids])
     (db/exec-one! conn [sql:restore-file-tagged-object-thumbnails file-ids])
 

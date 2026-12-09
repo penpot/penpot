@@ -1028,7 +1028,7 @@ When it runs, the offload job moves one file per run inside a single transaction
 
 ### File revision retention
 
-Penpot keeps new save revisions and their payloads while a file is active or can still be restored from the trash. A retained revision has no deletion date: it follows the file, and permanently deleting the file removes it. Restoring the file within that period brings back its versions. This does not change the policy for versions shown in the History tab, and it does not extend the expiry of older revisions, which keep the deadline they were written with.
+Penpot keeps new save revisions and their payloads while a file is active or can still be restored from the trash. A retained revision carries no deletion date: it follows the file, and the trash or a permanent delete removes it with the file. A manual version also follows the file, while an automatic version keeps its own retention, and restoring the file does not extend it. Restoring the file brings back the revisions and versions that follow it; it does not resurrect an older revision that already expired or a version deleted on purpose. This does not change the policy for versions shown in the History tab.
 
 Retention does not require a flag. The migration runner applies `0160-ensure-file-change-kind-and-revision-uniqueness` at startup; stop incompatible save servers and cleanup workers first. It only fits that window when the `file_change` data and indexes stay below 64 MiB in total across all partitions; above that, install it manually and register it as applied through `operations/2.21.0-unified.md` in the repository. Do not run an older garbage collector against retained data if it can remove images that only revisions reference.
 

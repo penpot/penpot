@@ -626,10 +626,7 @@
     WHERE (fd.file_id, fd.id) IN (SELECT file_id, id FROM unnest(?::uuid[], ?::uuid[]) AS u(file_id, id))
       AND (fd.deleted_at <= ?
            OR fd.file_id IN (SELECT id FROM expired_files))
-      AND ((fd.type <> 'main'
-            AND NOT (fd.type = 'fragment' AND EXISTS (
-              SELECT 1 FROM file AS f
-               WHERE f.id = fd.file_id AND f.deleted_at = fd.deleted_at)))
+      AND (fd.type <> 'main'
            OR fd.file_id IN (SELECT id FROM expired_files))
       FOR UPDATE OF fd SKIP LOCKED")
 
@@ -641,9 +638,9 @@
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [file-ids (db/create-array conn "uuid" (map :file-id rows))
                         ids      (db/create-array conn "uuid" (map :id rows))]
-                    ;; Serialize the file's main data, trash-dated fragments
-                    ;; and undated revisions with a trash restore. Normal
-                    ;; fragment expiry and snapshot expiry are independent.
+                    ;; Serialize the file's main data and the undated
+                    ;; children with a trash restore. Fragment, snapshot and
+                    ;; legacy revision expiry are independent of the file.
                     (->> (db/exec! conn [sql:lock-file-data file-ids threshold
                                          file-ids ids threshold])
                          (reduce (fn [total {:keys [file-id id type deleted-at backend storage-object-id]}]

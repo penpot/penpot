@@ -112,45 +112,52 @@
     (let [deadline (get-deadline :file {:id file-id})]
       (t/is (not= requested deadline))
       (th/run-pending-jobs)
-      (t/is (= deadline (get-deadline :file-data main))))))
+      (t/testing "the trash dates the file, not its main payload"
+        (t/is (= deadline (get-deadline :file {:id file-id})))
+        (t/is (nil? (get-deadline :file-data main)))))))
 
-(t/deftest project-cascade-leaves-new-revisions-undated
+(t/deftest project-cascade-leaves-the-children-schedules-alone
   (let [profile  (th/create-profile* 1 {:is-active true})
         project  (th/create-project* 1 {:profile-id (:id profile)
                                         :team-id (:default-team-id profile)})
         file-id  (:id (th/create-file* 1 {:profile-id (:id profile)
                                           :project-id (:id project)}))
-        retained {:file-id file-id :id (uuid/next)}
-        old      {:file-id file-id :id (uuid/next)}
+        revision {:file-id file-id :id (uuid/next)}
+        legacy   {:file-id file-id :id (uuid/next)}
         snapshot {:file-id file-id :id (uuid/next)}
+        manual   {:file-id file-id :id (uuid/next)}
         now      (ct/inst "2025-10-31T00:00:00Z")
         earlier  (ct/plus now (ct/duration {:days 1}))
         old-date (ct/plus now (ct/duration {:hours 1}))
         snap-date (ct/plus now (ct/duration {:days 2}))]
-    (th/db-insert! :file-change (assoc retained :revn 1 :kind 2 :updated-at now))
-    (th/db-insert! :file-data (assoc retained :type "revision"))
-    (th/db-insert! :file-change (assoc old :revn 2 :kind 2 :deleted-at old-date))
+    (th/db-insert! :file-change (assoc revision :revn 1 :kind 2 :updated-at now))
+    (th/db-insert! :file-data (assoc revision :type "revision"))
+    (th/db-insert! :file-change (assoc legacy :revn 2 :kind 2 :deleted-at old-date))
     (th/db-insert! :file-change (assoc snapshot :kind 1 :label "System" :deleted-at snap-date))
     (th/db-insert! :file-data (assoc snapshot :type "snapshot" :deleted-at snap-date))
+    (th/db-insert! :file-change (assoc manual :kind 1 :label "Manual" :revn 2))
+    (th/db-insert! :file-data (assoc manual :type "snapshot"))
     (th/db-update! :file {:deleted-at earlier} {:id file-id})
     (binding [ct/*clock* (ct/fixed-clock now)]
       (t/is (th/success? (th/command! {::th/type :delete-project
                                        ::rpc/profile-id (:id profile)
                                        :id (:id project)})))
       (t/is (ct/is-after? (get-deadline :project {:id (:id project)}) earlier))
-      (t/is (nil? (get-deadline :file-change retained)))
-      (t/is (nil? (get-deadline :file-data retained))))
+      (t/is (nil? (get-deadline :file-change revision)))
+      (t/is (nil? (get-deadline :file-data revision))))
     (let [job-time (ct/plus now (ct/duration {:minutes 1}))]
       (binding [ct/*clock* (ct/fixed-clock job-time)]
         (th/run-pending-jobs))
       (t/is (= earlier (get-deadline :file {:id file-id})))
-      (t/testing "a new revision and its payload follow the file undated"
-        (t/is (nil? (get-deadline :file-change retained)))
-        (t/is (nil? (get-deadline :file-data retained)))
-        (t/is (= now (:updated-at (th/db-get :file-change retained {::db/remove-deleted false})))))
-      (t/is (= old-date (get-deadline :file-change old)))
-      (t/is (= snap-date (get-deadline :file-change snapshot)))
-      (t/is (= snap-date (get-deadline :file-data snapshot))))
+      (t/testing "the cascade dates the file and leaves every child alone"
+        (t/is (nil? (get-deadline :file-change revision)))
+        (t/is (nil? (get-deadline :file-data revision)))
+        (t/is (= now (:updated-at (th/db-get :file-change revision {::db/remove-deleted false}))))
+        (t/is (= old-date (get-deadline :file-change legacy)))
+        (t/is (= snap-date (get-deadline :file-change snapshot)))
+        (t/is (= snap-date (get-deadline :file-data snapshot)))
+        (t/is (nil? (get-deadline :file-change manual)))
+        (t/is (nil? (get-deadline :file-data manual)))))
     (binding [ct/*clock* (ct/fixed-clock (ct/plus now (ct/duration {:hours 2})))]
       (let [out (th/command! {::th/type :permanently-delete-team-files
                               ::rpc/profile-id (:id profile)
@@ -159,10 +166,18 @@
         (t/is (th/success? out))
         (th/consume-sse (:result out)))
       (th/run-pending-jobs)
-      (t/is (= (ct/now) (get-deadline :file-change retained)))
-      (t/is (= (ct/now) (get-deadline :file-data retained)))
-      (t/is (= (ct/now) (get-deadline :file-change snapshot)))
-      (t/is (= (ct/now) (get-deadline :file-data snapshot))))))
+      (t/testing "the purge dates the file and leaves its children alone too"
+        (t/is (= (ct/now) (get-deadline :file {:id file-id})))
+        (t/is (nil? (get-deadline :file-change revision)))
+        (t/is (nil? (get-deadline :file-data revision)))
+        (t/is (= snap-date (get-deadline :file-change snapshot))))
+      (th/run-task! :objects-gc {})
+      (t/testing "the collector takes the children with the expired file"
+        (t/is (nil? (th/db-get :file-change {:id (:id revision)} {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :file-data {:file-id file-id :id (:id revision)}
+                               {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :file-change {:id (:id manual)} {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false})))))))
 
 (t/deftest delete-object-missing-row-emits-nothing
   ;; A cascade over an unknown id marks nothing, so there is nothing to report.
