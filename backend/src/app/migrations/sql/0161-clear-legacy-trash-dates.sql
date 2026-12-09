@@ -12,15 +12,21 @@
 -- nothing and the planner can use the partial deleted_at indexes. The step
 -- clears every `file_data` row of a trashed file and the `file_change` rows
 -- with a label (versions). Revision rows without a label keep the date they
--- were born with: the previous release gave every revision its own hour, and
--- the collector takes them as before. `updated_at` moves in `file_change` as a
--- write mark, like `delete-object :snapshot` does, so a delta copy sees the
--- change.
+-- carry: the latest releases gave every new revision its own hour, older rows
+-- had no date and the old trash dated them, and the collector takes them as
+-- before. `updated_at` moves in `file_change` as a write mark, like
+-- `delete-object :snapshot` does, so a delta copy sees the change.
 --
--- Accepted consequence: an automatic snapshot, or a version deleted on
--- purpose, of a file that is in the trash loses its own date here, because an
--- old trash date and a deliberate one are indistinguishable. Only data written
--- before the upgrade is affected.
+-- Accepted consequences, all on data written before the upgrade:
+-- - An automatic snapshot, or a version deleted on purpose, of a file that is
+--   in the trash loses its own date, because an old trash date and a
+--   deliberate one are indistinguishable.
+-- - Fragments that the old `file-gc` marked lose that mark, so they stay until
+--   the file expires instead of being collected earlier.
+-- - A revision payload is cleared while its revision row may keep its date.
+--   That leaves an undated payload behind until the file expires if the row is
+--   collected first. No released branch writes this pair yet; it can only
+--   appear during a rolling deploy.
 --
 -- Big instances run this step by hand with operations/2.21.0-unified.md. The
 -- guard below fails fast with SQLSTATE 54000 instead of hitting the pool's
