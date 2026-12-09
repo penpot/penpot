@@ -7,6 +7,39 @@ import type { PenpotMcpServer } from "../../PenpotMcpServer";
 import { NREPL_EVAL_SCRIPT, REPO_ROOT, ScriptRunner, TEST_REPL_SCRIPT } from "./runScript";
 
 /**
+ * A call to `restart` or `restart-all`, bare, var-quoted, or qualified with `user/`, `main/` or
+ * `app.main/`. The match is textual, so a string or comment that spells such a call also matches.
+ */
+const RESTART = /\((?:#')?(?:user\/|main\/|app\.main\/)?restart(-all)?(?=[\s)])/;
+
+/**
+ * Why `code` must not be evaluated in `target`, or null when it may.
+ *
+ * `restart-all` never answers the nREPL client. In the test JVM,
+ * `app.system/system` is empty, so `restart` starts a whole dev backend there.
+ *
+ * @param code - the code to evaluate
+ * @param target - the JVM it would run in
+ * @returns the refusal reason, or null
+ */
+export function restartRefusal(code: string, target: "test" | "backend"): string | null {
+    const match = RESTART.exec(code);
+    if (match === null) {
+        return null;
+    }
+    if (match[1] !== undefined) {
+        return "`restart-all` never sends the client a reply. Restart the backend process instead.";
+    }
+    if (target === "test") {
+        return (
+            "`restart` in the test JVM starts a whole dev backend inside it. clj_test reloads " +
+            "changed namespaces by itself; `backend/scripts/test-repl stop` discards the JVM."
+        );
+    }
+    return null;
+}
+
+/**
  * Arguments for the CljEvalTool.
  */
 export class CljEvalArgs {
@@ -56,14 +89,19 @@ export class CljEvalTool extends Tool<CljEvalArgs> {
         return (
             "Evaluates Clojure code in a warm backend JVM. `test` (default) uses the test JVM " +
             "(test classpath, CI flags, test database); `backend` uses the live dev backend. " +
-            "Never call `(user/restart-all)`: the client gets no reply. Do not rely on defs " +
+            "`restart-all`, and `restart` in the test JVM, are refused. Do not rely on defs " +
             "surviving a reload."
         );
     }
 
     protected async executeCore(args: CljEvalArgs): Promise<ToolResponse> {
+        const target = args.target ?? "test";
+        const refusal = restartRefusal(args.code, target);
+        if (refusal !== null) {
+            throw new Error(`Not evaluated: ${refusal}`);
+        }
         const result =
-            (args.target ?? "test") === "backend"
+            target === "backend"
                 ? await this.runner.run(process.execPath, [NREPL_EVAL_SCRIPT, "--backend"], args.code)
                 : await this.runner.run(TEST_REPL_SCRIPT, ["eval"], args.code);
 
