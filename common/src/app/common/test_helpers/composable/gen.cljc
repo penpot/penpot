@@ -1400,13 +1400,15 @@
 
 (defn- check-requested-variant-properties
   "The properties of every member of the edited set are those the edit
-   requested."
+   requested. After a removal no two members share their values."
   [file {:keys [shape set-edit]}]
   (let [expected (:expected set-edit)
         actual (into {} (map (juxt :id #(vec (:variant-properties %))))
                      (variants/set-components file (:id shape)))]
     (when-not (and (= (set (keys expected)) (set (keys actual)))
-                   (every? (fn [[id props]] (variants/properties-match? props (get actual id))) expected))
+                   (every? (fn [[id props]] (variants/properties-match? props (get actual id))) expected)
+                   (or (not= :remove (:edit set-edit))
+                       (apply distinct? nil (map #(mapv :value %) (vals actual)))))
       (oracle/fail :I9 {:phase :requested-variant-properties :edit (:edit set-edit)
                         :params (:params set-edit) :expected expected :actual actual}))))
 

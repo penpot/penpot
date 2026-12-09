@@ -131,7 +131,9 @@
    `:expected` maps each component id to its properties after the edit. A
    name in `:expected` is a string, `{:base name}` for a requested name that
    may take a ` (n)` suffix to stay unique, or `:generated` for a
-   `Property n` name. Nil when the set has no property the edit needs."
+   `Property n` name. A value is a string, or `{:base value}` for one that
+   may take a ` (n)` suffix so that no two members share their values, as
+   after a removal. Nil when the set has no property the edit needs."
   [components selector choice other]
   (let [props (vec (:variant-properties (first components)))
         n (count props)
@@ -149,7 +151,9 @@
       :remove
       (when (> n 1)
         {:edit :remove :params {:pos pos}
-         :expected (by-component #(remove-at % pos))})
+         :expected (by-component (fn [props]
+                                   (mapv #(update % :value (fn [value] {:base value}))
+                                         (remove-at props pos))))})
 
       :rename
       (when pos
@@ -187,13 +191,30 @@
                      (str/ends-with? actual ")")
                      (some? (re-matches #"\d+" (subs actual (+ 2 (count base)) (dec (count actual))))))))))
 
+(defn- numbered?
+  "Whether `actual` is `base` with a ` (n)` suffix, or `(n)` for a blank base."
+  [base actual]
+  (let [prefix (if (str/blank? base) "(" (str base " ("))]
+    (and (str/starts-with? actual prefix)
+         (str/ends-with? actual ")")
+         (> (count actual) (inc (count prefix)))
+         (some? (re-matches #"\d+" (subs actual (count prefix) (dec (count actual))))))))
+
+(defn- value-matches?
+  [expected actual]
+  (if (string? expected)
+    (= expected actual)
+    (let [requested (:base expected)]
+      (or (= requested actual)
+          (numbered? (str/replace requested #" \(\d+\)$" "") actual)))))
+
 (defn properties-match?
   "Whether the properties `actual` are the `expected` of `property-edit`,
    with distinct names."
   [expected actual]
   (and (= (count expected) (count actual))
        (every? true? (map (fn [e a]
-                            (and (= (:value e) (:value a))
+                            (and (value-matches? (:value e) (:value a))
                                  (name-matches? (:name e) (:name a))))
                           expected actual))
        (or (empty? actual) (apply distinct? (map :name actual)))))
