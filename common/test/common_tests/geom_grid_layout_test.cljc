@@ -463,3 +463,33 @@
     (doseq [{:keys [size start-p]} (:column-tracks result)]
       (t/is (mth/finite? size))
       (t/is (mth/finite? (:x start-p))))))
+
+;; ---------------------------------------------------------------------------
+;; Tests: set-flex-multi-span
+;; ---------------------------------------------------------------------------
+
+(t/deftest set-flex-multi-span-span-past-the-last-track
+  (t/testing "a cell whose span ends past the last track only fills the tracks that exist"
+    ;; 3 tracks; col=2, span=3 → the span would end at track index 4.
+    ;; The cell is out of sync with the tracks, as a stale component
+    ;; copy can leave it.
+    (let [sid    (random-uuid)
+          child  (make-child 200 100)
+          tracks [(flex-track 1) (flex-track 1) (flex-track 1)]
+          cells  {:c1 (make-cell sid 2 1 3 1)}
+          cmap   {sid [(child-bounds 200 100) child]}
+          result (gld/set-flex-multi-span (auto-col-parent) tracks cmap cells frame-bounds {} :column)]
+      (t/is (mth/close? 0.01 (:size (nth result 0)) 0.001))
+      (t/is (mth/close? 100.0 (:size (nth result 1)) 0.001))
+      (t/is (mth/close? 100.0 (:size (nth result 2)) 0.001)))))
+
+(t/deftest set-flex-multi-span-span-ending-at-the-last-track
+  (t/testing "a cell that spans up to the last track allocates every track it covers"
+    (let [sid    (random-uuid)
+          child  (make-child 200 100)
+          tracks [(flex-track 1) (flex-track 1)]
+          cells  {:c1 (make-cell sid 1 1 2 1)}
+          cmap   {sid [(child-bounds 200 100) child]}
+          result (gld/set-flex-multi-span (auto-col-parent) tracks cmap cells frame-bounds {} :column)]
+      (t/is (mth/close? 100.0 (:size (nth result 0)) 0.001))
+      (t/is (mth/close? 100.0 (:size (nth result 1)) 0.001)))))

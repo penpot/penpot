@@ -352,8 +352,12 @@
              (reduce
               (fn [alloc cell]
                 (let [shape-id (first (:shapes cell))
-                      from-idx (dec (get cell prop))
-                      to-idx (+ (dec (get cell prop)) (get cell prop-span))
+                      ;; A cell out of sync with the tracks can span past
+                      ;; the last one: keep the slice inside the tracks.
+                      from-idx (-> (dec (get cell prop))
+                                   (mth/clamp 0 (count track-list)))
+                      to-idx (-> (+ (dec (get cell prop)) (get cell prop-span))
+                                 (mth/clamp from-idx (count track-list)))
                       indexed-tracks (subvec (d/enumerate track-list) from-idx to-idx)
 
                       to-allocate
