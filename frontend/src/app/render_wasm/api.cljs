@@ -638,14 +638,15 @@
     (cancel)))
 
 (defn- stop-progressive-render!
-  "Cancel the pending tile-pass rAF and invalidate any follow-ups it may schedule."
+  "Cancels the pending tile pass and invalidates its follow-up work."
   []
   (swap! render-seq* inc)
-  (when-let [frame-id wasm/internal-frame-id]
-    (timers/cancel-af! frame-id)
-    (set! wasm/internal-frame-id nil))
-  (reset! pending-render false)
-  (set! wasm/internal-frame-type wasm/FRAME_TYPE_NONE))
+  (let [frame-id wasm/internal-frame-id]
+    (set! wasm/internal-frame-id nil)
+    (reset! pending-render false)
+    (set! wasm/internal-frame-type wasm/FRAME_TYPE_NONE)
+    (when frame-id
+      (timers/cancel-af! frame-id))))
 
 (defn- register-deferred-render!
   []
@@ -2453,36 +2454,42 @@
       context-init?)))
 
 (defn clear-canvas
+  "Releases the renderer and attempts to dispose of its browser context.
+  Returns false when renderer cleanup fails."
   ([]
    (clear-canvas {}))
   ([{:keys [lose-browser-context?]
      :or {lose-browser-context? true}}]
-   ;; Stop async loads still writing into the renderer torn down here.
-   (swap! load-generation inc)
-   (try
+   (let [cleared? (volatile! true)
+         attempt  #(try
+                     (%)
+                     (catch :default cause
+                       (vreset! cleared? false)
+                       (log/error :hint "could not tear down the WASM renderer"
+                                  :cause cause)))]
+     ;; Invalidate pending uploads that check the renderer generation.
+     (swap! load-generation inc)
      ;; Release GPU objects while the context is still current.
-     (free-gpu-resources)
-
+     (attempt free-gpu-resources)
      (set! wasm/context-initialized? false)
+     (attempt stop-progressive-render!)
 
-     (stop-progressive-render!)
+     (attempt
+      (fn []
+        (reset! shapes-loading? false)
+        (reset! deferred-render? false)
+        (reset! view-interaction-active? false)
+        (when wasm/canvas
+          (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
+          (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
+        (stop-canvas-snapshot-listener!)))
 
-     ;; Reset remaining render flags so teardown cannot schedule work.
-     (reset! shapes-loading? false)
-     (reset! deferred-render? false)
-     (reset! view-interaction-active? false)
+     (attempt
+      (fn []
+        (when (wasm/module-ready?)
+          (h/call wasm/internal-module "_clean_up"))))
 
-     ;; Remove listener before losing/deleting context.
-     (when wasm/canvas
-       (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
-       (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
-     (stop-canvas-snapshot-listener!)
-
-     (when (wasm/module-ready?)
-       (h/call wasm/internal-module "_clean_up"))
-
-     ;; Ensure the WebGL context is properly disposed so browsers do not keep
-     ;; accumulating active contexts between page switches.
+     ;; Browsers limit the number of active WebGL contexts.
      (when-let [handle wasm/gl-context-handle]
        (try
          ;; For hard teardown we can explicitly lose browser context.
@@ -2492,21 +2499,15 @@
            (when-let [ctx wasm/gl-context]
              (when-let [lose-ext (.getExtension ^js ctx "WEBGL_lose_context")]
                (.loseContext ^js lose-ext))))
-         (webgl/delete-context! wasm/internal-module handle)
-         (catch :default dispose-error
-           (.error js/console dispose-error))))
+         (catch :default cause
+           (log/error :hint "could not release the WebGL context"
+                      :cause cause))
+         (finally
+           (webgl/delete-context! wasm/internal-module handle))))
 
-     (wasm-gesture/reset-after-wasm-reload!)
+     (attempt wasm-gesture/reset-after-wasm-reload!)
      (wasm/reset-context-state!)
-     true
-
-     ;; If this panics we don't want to crash. This happens sometimes with
-     ;; hot-reload in development.
-     (catch :default error
-       (.error js/console error)
-       (wasm-gesture/reset-after-wasm-reload!)
-       (wasm/reset-context-state!)
-       false))))
+     @cleared?)))
 
 (defn reload-renderer!
   [{:keys [canvas

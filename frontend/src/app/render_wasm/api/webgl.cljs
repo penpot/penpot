@@ -88,6 +88,13 @@
       (catch :default _)))
   (release-browser-context module context handle))
 
+(defn renderer-busy?
+  "Returns true when the module owns renderer state."
+  [module]
+  (and (some? module)
+       (fn? (unchecked-get module "_has_renderer_state"))
+       (= 1 (h/call module "_has_renderer_state"))))
+
 (defn init-context
   "Create a WebGL2 context on `canvas` and run the WASM renderer init sequence.
 
@@ -114,9 +121,7 @@
   ownership transfers to the caller."
   [canvas {:keys [module context-id css-width css-height dpr flags browser params]}]
   (let [gl      (unchecked-get module "GL")
-        busy?   (and (fn? (unchecked-get module "_has_renderer_state"))
-                     (= 1 (h/call module "_has_renderer_state")))
-        context (when-not busy?
+        context (when-not (renderer-busy? module)
                   (.getContext ^js canvas context-id default-context-options))]
     (when-not (nil? context)
       (let [handle (volatile! nil)]
