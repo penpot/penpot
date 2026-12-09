@@ -45,7 +45,8 @@
   percentages of a box of `width` x `height`. As in the renderer, one
   radius goes from the center to the end point and the other one, across
   it, is the gradient `:width` times as long, scaled by the proportion of
-  the box. CSS cannot rotate the ellipse, so a rotated one turns to the
+  the box. A negative `:width` reflects the ellipse, so its size is the
+  same. CSS cannot rotate the ellipse, so a rotated one turns to the
   axis closest to its end point. A gradient without points fills the box."
   [{:keys [start-x start-y end-x end-y] ratio :width} width height]
   (if (or (nil? start-x) (nil? start-y) (nil? end-x) (nil? end-y))
@@ -53,7 +54,7 @@
     (let [dx          (* (- end-x start-x) width)
           dy          (* (- end-y start-y) height)
           radius      (mth/hypot dx dy)
-          across      (* radius (or ratio 1) (/ width height))
+          across      (* radius (mth/abs (or ratio 1)) (/ width height))
           horizontal? (> (mth/abs dx) (mth/abs dy))
           [rx ry]     (if horizontal? [radius across] [across radius])]
       {:rx (* (/ rx width) 100)
