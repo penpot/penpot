@@ -53,7 +53,7 @@
                      (throw (ex-info "unable to load app module"
                                      {:type :module-load
                                       :hint "unable to load app module"
-                                      :module module}
+                                      :uri (str "js/" module ".js")}
                                      cause))
 
                      :else
