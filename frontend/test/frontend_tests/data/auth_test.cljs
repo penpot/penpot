@@ -46,7 +46,8 @@
     (await
      (mock/with-mocks*
        {rp/cmd! (mock/stub (fn [command params]
-                             (reset! request [command params])
+                             (when (= command :create-demo-profile)
+                               (reset! request [command params]))
                              (rx/empty)))}
        (await (async/observe (ptk/watch (da/create-demo-profile) {} (rx/empty))))
        (t/is (= [:create-demo-profile {:skip-onboarding true}] @request))))))

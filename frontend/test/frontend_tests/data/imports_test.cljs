@@ -108,6 +108,157 @@
   (json/encode {:type  "penpot/export-files"
                 :files (mapv (fn [[id name]] {:id id :name name}) files)}))
 
+(t/deftest definitive-creation-errors-are-scoped-to-proven-rejections
+  (t/is (dj/definitive-creation-error? :import (ex-info "invalid" {:type :validation :code :params-validation})))
+  (t/is (dj/definitive-creation-error? :export (ex-info "auth" {:type :authentication :code :authentication-required})))
+  (t/is (dj/definitive-creation-error? :import (ex-info "quota" {:type :restriction :code :max-quote-reached
+                                                                 :target "import-jobs-per-profile"})))
+  (t/is (not (dj/definitive-creation-error? :export (ex-info "quota" {:type :restriction :code :max-quote-reached
+                                                                      :target "import-jobs-per-profile"}))))
+  (t/is (not (dj/definitive-creation-error? :import (ex-info "server" {:type :server-error :code :params-validation}))))
+  (t/is (not (dj/definitive-creation-error? :import (ex-info "rate limit" {:type :rate-limit})))))
+
+(t/deftest unknown-family-with-missing-quota-target-is-ambiguous
+  (t/is (false? (dj/definitive-creation-error? :other
+                  (ex-info "quota" {:type :restriction
+                                    :code :max-quote-reached})))))
+
+(t/deftest known-family-with-missing-quota-target-is-ambiguous
+  (t/is (false? (dj/definitive-creation-error? :import
+                  (ex-info "quota" {:type :restriction
+                                    :code :max-quote-reached})))))
+
+(t/deftest unknown-family-validation-is-ambiguous
+  (t/is (false? (dj/definitive-creation-error? :other
+                  (ex-info "invalid" {:type :validation
+                                      :code :params-validation})))))
+
+(t/deftest unknown-family-authentication-is-ambiguous
+  (t/is (false? (dj/definitive-creation-error? :other
+                  (ex-info "auth" {:type :authentication
+                                   :code :authentication-required})))))
+
+(t/deftest ^:async package-creation-reports-pending-and-ambiguous-failure
+  (let [upload (rx/subject)
+        create (rx/subject)
+        phases (atom [])]
+    (await
+     (mock/with-mocks*
+       {uploads/upload-blob-chunked (fn [_ & _] upload)
+        rp/cmd! (mock/stub (fn [_ _] create))}
+       (let [stream (imp/import-files {:project-id project-id
+                                       :entries [(assoc (entry) :blob #js {})]
+                                       :on-package #(swap! phases conj %)})
+             sub (rx/subs! (constantly nil) stream)]
+         (t/is (= [] @phases))
+         (rx/push! upload {:session-id (uuid/next)})
+         (await (hva/settle))
+         (t/is (= [:pending] @phases))
+         (.error ^js create (ex-info "lost response" {}))
+         (await (hva/settle))
+         (t/is (= [:pending :ambiguous] @phases))
+         (rx/dispose! sub))))))
+
+(t/deftest ^:async disposing-an-upload-aborts-the-active-fetch
+  (let [signal (atom nil)
+        calls (atom [])
+        original-fetch (.-fetch js/globalThis)]
+    (try
+      (set! (.-fetch js/globalThis)
+            (fn [_ options]
+              (reset! signal (.-signal options))
+              (js/Promise. (fn [_ _]))))
+      (await
+       (mock/with-mocks*
+         {rp/cmd! (mock/stub
+                   (fn [command _]
+                     (swap! calls conj command)
+                     (case command
+                       :create-upload-session (rx/of {:session-id (uuid/next)})
+                       :upload-chunk (http/send! {:method :post :uri "http://example.test/chunk"}))))}
+         (let [sub (rx/subs! (constantly nil)
+                             (imp/import-files {:project-id project-id
+                                                :entries [(assoc (entry) :blob (js/Blob. #js ["data"]))]}))]
+           (await (hva/wait-for #(some? @signal) "upload fetch starts"))
+           (rx/dispose! sub)
+           (await (hva/settle))
+           (t/is (.-aborted ^js @signal))
+           (t/is (= [:create-upload-session :upload-chunk] @calls)))))
+      (finally
+        (set! (.-fetch js/globalThis) original-fetch)))))
+
+(t/deftest ^:async failed-upload-never-starts-creation-accounting
+  (let [upload (rx/subject)
+        phases (atom [])
+        commands (atom [])]
+    (await
+     (mock/with-mocks*
+       {uploads/upload-blob-chunked (fn [_ & _] (rx/observe-on :async upload))
+        rp/cmd! (mock/stub (fn [command _] (swap! commands conj command) (rx/empty)))}
+       (let [done (hva/observe (imp/import-files {:project-id project-id
+                                                  :entries [(assoc (entry) :blob #js {})]
+                                                  :on-package #(swap! phases conj %)})
+                               {:on-next (constantly nil)})]
+         (rx/error! upload (ex-info "Upload failed" {}))
+         (await done)
+         (t/is (empty? @phases))
+         (t/is (empty? @commands)))))))
+
+(t/deftest ^:async a-stopped-import-does-not-create-a-job-after-upload
+  (let [upload (rx/subject) commands (atom []) phases (atom [])]
+    (await
+     (mock/with-mocks*
+       {uploads/upload-blob-chunked (fn [_ & _] (rx/observe-on :async upload))
+        rp/cmd! (mock/stub (fn [command _] (swap! commands conj command) (rx/empty)))}
+       (let [sub (rx/subs! (constantly nil)
+                           (imp/import-files {:project-id project-id
+                                              :entries [(assoc (entry) :blob #js {})]
+                                              :can-start (constantly false)
+                                              :on-package #(swap! phases conj %)}))]
+         (rx/push! upload {:session-id (uuid/next)})
+         (await (hva/settle))
+         (t/is (empty? @commands))
+         (t/is (empty? @phases))
+         (rx/dispose! sub))))))
+
+(t/deftest ^:async multiple-packages-remain-pending-until-each-creation-settles
+  (let [upload-a (rx/subject)
+        upload-b (rx/subject)
+        create-a (rx/subject)
+        create-b (rx/subject)
+        watch (rx/subject)
+        blob-a (js/Blob. #js ["a"])
+        blob-b (js/Blob. #js ["b"])
+        session-a (uuid/next)
+        session-b (uuid/next)
+        job-id (uuid/next)
+        phases (atom [])
+        jobs (atom [])]
+    (await
+     (mock/with-mocks*
+       {uploads/upload-blob-chunked (fn [blob & _] (if (identical? blob blob-a) upload-a upload-b))
+        rp/cmd! (mock/stub (fn [_ params]
+                             (if (= session-a (:upload-id params)) create-a create-b)))
+        dj/watch-job (mock/stub (fn [_ _] watch))}
+       (let [stream (imp/import-files {:project-id project-id
+                                       :entries [(assoc (entry) :blob blob-a :uri "a")
+                                                 (assoc (entry) :blob blob-b :uri "b")]
+                                       :on-job #(swap! jobs conj %)
+                                       :on-package #(swap! phases conj %)})
+             sub (rx/subs! (constantly nil) stream)]
+         (t/is (= [] @phases))
+         (rx/push! upload-a {:session-id session-a})
+         (rx/push! upload-b {:session-id session-b})
+         (await (hva/settle))
+         (.error ^js create-a (ex-info "lost response" {}))
+         (await (hva/settle))
+         (t/is (= [:pending :pending :ambiguous] @phases))
+         (rx/push! create-b {:id job-id})
+         (await (hva/settle))
+         (t/is (= [job-id] @jobs))
+         (t/is (= [:pending :pending :ambiguous :settled] @phases))
+         (rx/dispose! sub))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; READING A PACKAGE
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -834,6 +985,7 @@
         calls     (atom [])
         rows      (atom {})
         seen-jobs (atom [])
+        ended-jobs (atom [])
         target    (entry :name "Only")]
 
     (await
@@ -846,7 +998,8 @@
 
        (let [done   (hva/observe (imp/import-files {:project-id project-id
                                                     :entries    [target]
-                                                    :on-job     #(swap! seen-jobs conj %)})
+                                                    :on-job     #(swap! seen-jobs conj %)
+                                                    :on-job-end #(swap! ended-jobs conj %)})
                                  {:on-next (constantly nil)})
              job-id (:job-id (first @calls))]
 
@@ -855,7 +1008,8 @@
 
          (swap! rows assoc job-id (job job-id "completed" :result {:resolution {}}))
          (rx/push! ws-stream (message (event job-id :end {:outcome "completed"})))
-         (await done))))))
+         (await done)
+         (t/is (= [job-id] @ended-jobs)))))))
 
 (t/deftest format-file-size-writes-human-sizes
   (t/testing "unknown sizes show nothing"

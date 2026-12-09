@@ -30,6 +30,7 @@
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.jobs.progress :as jp]
+   [app.main.ui.modal :as modal-ui]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -189,21 +190,24 @@
         on-analyze-end)))
 
 (defn- import-files
-  [state library-resolution-data* project-id entries on-job]
+  [state library-resolution-data* operation* project-id entries callbacks]
   (st/emit! (ev/event {::ev/name "import-files"
                        :num-files (count entries)}))
 
-  (->> (imp/import-files {:project-id project-id
-                          :entries    entries
-                          :on-job     on-job})
+  (->> (imp/import-files (merge {:project-id project-id :entries entries} callbacks))
        (rx/filter some?)
        (rx/subs!
         (fn [message]
           ;; the resolution of the libraries of every package arrives once,
           ;; when all of them are over
-          (if-let [resolution (-> (:libraries-resolution message) (not-empty))]
-            (reset! library-resolution-data* resolution)
-            (swap! state update-entry-status message))))))
+          (when-not (:stopped @operation*)
+            (if-let [resolution (-> (:libraries-resolution message) (not-empty))]
+              (reset! library-resolution-data* resolution)
+              (swap! state update-entry-status message)))))))
+
+(defn- cancellation-blocked?
+  [{:keys [ambiguous warning-rendered]}]
+  (and ambiguous (not warning-rendered)))
 
 (mf/defc import-entry*
   {::mf/memo true
@@ -676,7 +680,8 @@
   {::mf/private true}
   [{:keys [entries template status step errors? import-success-total auto-linked-count
            edition on-edit on-change on-delete
-           on-cancel on-cancel-import on-continue on-accept pending-analysis?]}]
+           on-cancel on-cancel-import on-continue on-accept pending-analysis?
+           cancellation-blocked ambiguous-creation]}]
   [:*
    [:> import-steps* {:step step}]
    ;; the header and the notices stay in place: only the files scroll
@@ -685,6 +690,9 @@
                               :step step
                               :entries entries
                               :template template}]
+    (when ambiguous-creation
+      [:> context-notification* {:level :warning}
+       (tr "jobs.creation-ambiguous-warning")])
     (when (and (= :analyze status) errors?)
       [:> context-notification*
        {:level :warning
@@ -787,6 +795,7 @@
        [:*
         [:> button* {:class (stl/css :cancel-button)
                      :variant "secondary"
+                     :disabled cancellation-blocked
                      :on-click on-cancel-import}
          (tr "labels.cancel")]
         [:> button* {:class (stl/css :accept-btn)
@@ -798,6 +807,7 @@
        (:import-success :import-error)
        [:> button* {:class (stl/css :accept-btn)
                     :variant "primary"
+                    :disabled cancellation-blocked
                     :on-click on-accept}
         (tr "labels.accept")])]]])
 
@@ -883,10 +893,10 @@
 
         ;; Jobs created while importing, to cancel them on demand, and
         ;; the subscription to their messages, to stop listening.
-        jobs*       (mf/use-state #{})
-        jobs        (deref jobs*)
-        sub*        (mf/use-state nil)
-        sub         (deref sub*)
+        operation-holder* (mf/use-state #(atom {:pending 0 :jobs #{} :sub nil}))
+        operation*  (deref operation-holder*)
+        operation-view* (mf/use-state {:pending 0 :ambiguous false})
+        operation-view (deref operation-view*)
 
         edition*    (mf/use-state nil)
         edition     (deref edition*)
@@ -933,11 +943,30 @@
         (mf/use-fn
          (mf/deps entries)
          (fn []
-           (let [entries (filterv has-status-ready? entries)]
-             (reset! jobs* #{})
-             (reset! status* :import-progress)
-             (reset! sub* (import-files state* resolution* project-id entries
-                                        #(swap! jobs* conj %))))))
+           (when-not (:started @operation*)
+             (let [entries (filterv has-status-ready? entries)]
+               (reset! operation* {:started true :pending 0 :jobs #{} :sub nil})
+               (reset! status* :import-progress)
+               (let [callbacks
+                     {:on-job #(when-not (:stopped @operation*) (swap! operation* update :jobs conj %))
+                      :on-job-end #(when-not (:stopped @operation*) (swap! operation* update :jobs disj %))
+                      :can-start #(not (:stopped @operation*))
+                      :on-package
+                      (fn [phase]
+                        (when-not (:stopped @operation*)
+                          (let [state (swap! operation*
+                                             (fn [state]
+                                               (case phase
+                                                 :pending (update state :pending inc)
+                                                 :settled (update state :pending dec)
+                                                 :ambiguous (-> state
+                                                                (update :pending dec)
+                                                                (assoc :ambiguous true)))))]
+                            (reset! operation-view* (select-keys state [:pending :ambiguous])))))}
+                     sub (import-files state* resolution* operation* project-id entries callbacks)]
+                 (if (:stopped @operation*)
+                   (rx/dispose! sub)
+                   (swap! operation* assoc :sub sub)))))))
 
         continue-template
         (mf/use-fn
@@ -982,33 +1011,40 @@
          (fn [file-id]
            (swap! state* remove-entry file-id)))
 
+        stop-import
+        (fn []
+          (let [{:keys [sub jobs]} @operation*]
+            (swap! operation* assoc :stopped true :jobs #{} :sub nil)
+            (when (some? sub)
+              (rx/dispose! sub))
+            (run! dj/cancel-job jobs)))
+
         on-cancel-import
         (mf/use-fn
-         (mf/deps jobs sub)
+         (mf/deps operation*)
          (fn [event]
            (dom/prevent-default event)
-           ;; stop listening first, so no late message repaints the
-           ;; entries of a dialog that is going away
-           (when (some? sub)
-             (rx/dispose! sub))
-           ;; a job may have just finished on its own: failures are
-           ;; ignored and an empty run cancels nothing
-           (run! dj/cancel-job jobs)
-           (reset! jobs* #{})
-           (reset! sub* nil)
-           (st/emit! (modal/hide))))
+           (cond
+             (:stopped @operation*) false
+             (cancellation-blocked? @operation*) false
+             (and (pos? (:pending @operation*))
+                  (not (:warning-rendered @operation*)))
+             (do
+               (swap! operation* assoc :ambiguous true)
+               (reset! operation-view* (select-keys @operation* [:pending :ambiguous]))
+               false)
+             :else
+             (do
+               (stop-import)
+               (st/emit! (modal/hide))
+               true))))
 
         on-cancel
         (mf/use-fn
          (mf/deps edition status on-cancel-import)
          (fn [event]
            (when (nil? edition)
-             (if (= :import-progress status)
-               ;; closing mid-import stops the jobs, like Cancel
-               (on-cancel-import event)
-               (do
-                 (dom/prevent-default event)
-                 (st/emit! (modal/hide)))))))
+             (on-cancel-import event))))
 
         on-continue
         (mf/use-fn
@@ -1071,12 +1107,11 @@
 
         on-accept
         (mf/use-fn
-         (mf/deps on-finish-import)
+         (mf/deps on-finish-import on-cancel-import)
          (fn [event]
-           (dom/prevent-default event)
-           (st/emit! (modal/hide))
-           (when (fn? on-finish-import)
-             (on-finish-import))))
+           (when (on-cancel-import event)
+             (when (fn? on-finish-import)
+               (on-finish-import)))))
 
         entries
         (mf/with-memo [entries]
@@ -1111,6 +1146,17 @@
          (fn [file-id old-lib-id]
            (swap! selection* update file-id (fnil dissoc {}) old-lib-id)))]
 
+    (modal-ui/use-escape-handler on-cancel)
+
+    (mf/with-effect []
+      (fn [] (stop-import)))
+
+    (mf/with-layout-effect [(:ambiguous operation-view) status]
+      (when (and (:ambiguous operation-view)
+                 (contains? #{:analyze :import-ready :import-progress :import-success :import-error} status))
+        (swap! operation* assoc :warning-rendered true))
+      nil)
+
     (mf/with-effect [visited unresolved-files]
       (when (and (seq unresolved-files)
                  (every? #(contains? visited (:id %)) unresolved-files))
@@ -1132,7 +1178,7 @@
                             :library-summary)
                           :import-success))
         (and (seq entries)
-             (and (every? #(not= :import-ready (:status %)) entries)
+             (and (every? #(contains? #{:import-error :import-success} (:status %)) entries)
                   (some #(= :import-error (:status %)) entries)))
         (reset! status* :import-error)))
 
@@ -1172,6 +1218,8 @@
           :on-cancel-import on-cancel-import
           :on-continue on-continue
           :on-accept on-accept
+          :cancellation-blocked false
+          :ambiguous-creation (:ambiguous operation-view)
           :pending-analysis? pending-analysis?}]
 
         :library-resolution

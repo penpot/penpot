@@ -20,6 +20,19 @@
 (def ^:private terminal-statuses
   #{"completed" "failed" "cancelled"})
 
+(defn definitive-creation-error?
+  "Whether a create RPC rejection is known to precede job submission."
+  [family cause]
+  (let [{:keys [type code target]} (ex-data cause)]
+    (boolean
+     (and (contains? #{:import :export} family)
+          (or (and (= type :validation) (= code :params-validation))
+              (and (= type :authentication) (= code :authentication-required))
+              (and (= type :restriction) (= code :max-quote-reached)
+                   (= target (case family
+                               :import "import-jobs-per-profile"
+                               :export "export-jobs-per-profile"))))))))
+
 (defn- events-of
   "The events of one job, as they arrive on the websocket, with the
   milestone of the event under `:payload`."
