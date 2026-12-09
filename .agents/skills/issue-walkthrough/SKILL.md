@@ -31,8 +31,9 @@ without applying them.
 
 ## Before the first issue
 
-1. Fix the list of items and keep their IDs (`R1`, `M2`, `L3`, …). The IDs are
-   how we refer to each decision later, in the plan and in the commits.
+1. Fix the list of items and keep any IDs already assigned. Use `Q1`, `Q2`, …
+   for questions that have no ID, without renaming the findings they come from.
+   Use these IDs to refer to decisions later, in the plan and in the commits.
 2. Verify each item against the relevant code, plan, or other available
    evidence. Say when the evidence is insufficient; do not run tests to fill
    that gap.
@@ -51,7 +52,7 @@ without applying them.
 ## Per issue: the fixed shape
 
 Start each decision turn with its progress, ID and title, for example:
-`Decision 2 of 5 · R3 — title · 3 remaining`. Count only decisions requiring
+`Decision 2 of 5 · Q3 — title · 3 remaining`. Count only decisions requiring
 a question; remaining means decisions after the current one. Keep the same
 position when clarifying the current decision.
 
