@@ -8,7 +8,8 @@
 #   test-repl start|stop|status
 #
 # `test` and `eval` start the JVM when nothing listens on the port, and
-# take turns through a lock, because they share one test database.
+# take turns through a lock, because they share one test database. A
+# call waits up to the timeout for the lock and names the call holding it.
 # Exit status: 0 on success, 1 on failing tests, an evaluation error or
 # a timeout, 2 when the JVM cannot start.
 
@@ -22,6 +23,7 @@ PORT=${PENPOT_TEST_NREPL_PORT:-6067}
 TIMEOUT=${PENPOT_TEST_REPL_TIMEOUT:-1800}
 LOG=/tmp/penpot-test-repl-$PORT.log
 LOCK=/tmp/penpot-test-repl-$PORT.lock
+HOLDER=/tmp/penpot-test-repl-$PORT.holder
 
 listening() {
   (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
@@ -69,12 +71,23 @@ start_jvm() {
   fi
 }
 
+holder() {
+  cat "$HOLDER" 2>/dev/null || echo "another call"
+}
+
+# with_lock DESCRIPTION COMMAND...: run COMMAND holding the lock, and
+# record DESCRIPTION so that a waiting call can say what it waits for.
 with_lock() {
+  local description="$1"; shift
   exec 9>"$LOCK"
   if ! flock -n 9; then
-    echo "[test-repl] waiting for another run to finish" >&2
-    flock 9
+    echo "[test-repl] waiting for $(holder)" >&2
+    if ! flock -w "$TIMEOUT" 9; then
+      echo "[test-repl] gave up after ${TIMEOUT} s waiting for $(holder)" >&2
+      exit 1
+    fi
   fi
+  echo "$description, pid $$, since $(date +%T)" >"$HOLDER"
   "$@"
 }
 
@@ -99,14 +112,14 @@ eval_code() {
 case "${1:-}" in
   test)
     shift
-    with_lock run_tests "$@"
+    with_lock "test ${*:-(every backend test)}" run_tests "$@"
     ;;
   eval)
     shift
-    with_lock eval_code "$@"
+    with_lock "eval" eval_code "$@"
     ;;
   start)
-    with_lock start_jvm
+    with_lock "start" start_jvm
     ;;
   stop)
     pids=$(jvm_pids)
@@ -121,7 +134,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac
