@@ -167,7 +167,7 @@
 
 (t/deftest invalid-main-instance-id
   (let [[found file' errors] (repair (thc/update-component (simple) :component1 :main-instance-id (uuid/next)))]
-    (t/is (= #{:invalid-main-instance-id :ref-shape-not-found} found))
+    (t/is (= #{:invalid-main-instance-id :ref-shape-not-found :component-main-not-found} found))
     (t/is (nil? errors))
     (t/is (= (thi/id :main-root) (:main-instance-id (thc/get-component file' :component1))))
     ;; the copy keeps its link
@@ -179,7 +179,7 @@
                  (thf/switch-to-page :page1)
                  (thc/update-component :component1 :main-instance-page (thi/id :page2)))
         [found file' errors] (repair file)]
-    (t/is (= #{:invalid-main-instance-page :ref-shape-not-found} found))
+    (t/is (= #{:invalid-main-instance-page :ref-shape-not-found :component-main-not-found} found))
     (t/is (nil? errors))
     (t/is (= (thi/id :page1) (:main-instance-page (thc/get-component file' :component1))))
     ;; the copy keeps its link
@@ -236,8 +236,9 @@
   (let [[found file' errors] (repair (ths/update-shape (nested) :copy2-nested-head :shape-ref (uuid/next)))]
     (t/is (= #{:ref-shape-not-found :ref-not-in-near-main} found))
     (t/is (nil? errors))
-    ;; no matching shape: the nested copy is detached
-    (t/is (nil? (:shape-ref (ths/get-shape file' :copy2-nested-head))))))
+    ;; the nested copy takes the place of the copy it replaces in the near
+    ;; main, and the missing reference needs nothing more
+    (t/is (= (thi/id :main2-nested-head) (:shape-ref (ths/get-shape file' :copy2-nested-head))))))
 
 (t/deftest ref-shape-not-found-pointing-at-another-copy
   ;; the nested copy points at the same nested copy of another copy of the
