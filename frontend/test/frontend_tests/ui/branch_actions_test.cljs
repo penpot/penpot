@@ -1,0 +1,87 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns frontend-tests.ui.branch-actions-test
+  "The bottom banner of a branch and the menu of a branch row offer only
+  what the user can do. Someone who can only view keeps what reads the
+  branch: its information, the comparison with main and its review. The
+  actions that write, which the server refuses to a viewer, are left out."
+  (:require
+   [app.main.ui.workspace.sidebar.branches :as brs]
+   [cljs.test :as t :include-macros true]))
+
+(def ^:private ahead-branch {:status "open" :ahead 3 :behind 0 :conflicts 0})
+(def ^:private behind-branch {:status "open" :ahead 3 :behind 2 :conflicts 0})
+(def ^:private archived-branch {:status "archived" :ahead 3 :behind 0 :conflicts 0})
+(def ^:private review {:id :review})
+
+(def ^:private writes
+  #{"update" "request-review" "merge" "merge-review" "rename" "archive"
+    "materialize" "delete"})
+
+(defn- writes-in
+  [ids]
+  (filter writes ids))
+
+;; --- Banner: its primary button
+
+(t/deftest an-editor-is-asked-to-request-a-review
+  (t/is (= :request-review
+           (brs/banner-primary ahead-branch nil {:reviews true :can-edit true}))))
+
+(t/deftest a-viewer-gets-no-primary-action-without-a-review
+  (t/is (nil? (brs/banner-primary ahead-branch nil {:reviews true :can-edit false})))
+  (t/is (nil? (brs/banner-primary behind-branch nil {:reviews true :can-edit false}))
+        "no update from main either"))
+
+(t/deftest a-viewer-can-still-open-the-review
+  (t/is (= :open-review
+           (brs/banner-primary ahead-branch review {:reviews true :can-edit false}))))
+
+(t/deftest an-editor-behind-main-is-asked-to-update
+  (t/is (= :update
+           (brs/banner-primary behind-branch nil {:reviews true :can-edit true}))))
+
+;; --- Banner: its options menu
+
+(t/deftest an-editor-gets-every-option-of-the-banner
+  (let [ids (brs/banner-menu behind-branch nil :request-review
+                             {:reviews true :can-edit true})]
+    (t/is (= ["info" "update" "merge" "rename" "archive" "materialize"
+              "separator" "delete"]
+             ids))))
+
+(t/deftest a-viewer-gets-only-the-options-that-read
+  (t/is (= ["info"]
+           (brs/banner-menu behind-branch nil nil {:reviews true :can-edit false})))
+  (t/is (= ["info" "open-review" "review-details"]
+           (brs/banner-menu ahead-branch review nil {:reviews true :can-edit false}))))
+
+;; --- Branch row: its options menu
+
+(t/deftest an-editor-gets-every-option-of-a-row
+  (t/is (= ["info" "open" "update" "request-review" "rename" "archive"
+            "materialize" "separator" "delete"]
+           (brs/entry-menu behind-branch nil {:reviews true :can-edit true}))))
+
+(t/deftest a-viewer-gets-only-the-options-of-a-row-that-read
+  (t/is (empty? (writes-in (brs/entry-menu behind-branch review
+                                           {:reviews true :can-edit false}))))
+  (t/is (= ["info" "open" "open-review" "review-details"]
+           (brs/entry-menu behind-branch review {:reviews true :can-edit false}))))
+
+(t/deftest the-open-branch-is-compared-not-opened
+  (t/is (some #{"compare"}
+              (brs/entry-menu ahead-branch nil {:current true :can-edit false}))))
+
+(t/deftest an-archived-row-offers-restore-only-to-an-editor
+  (t/is (some #{"archive"} (brs/entry-menu archived-branch nil {:can-edit true}))
+        "the archive entry reads Restore on an archived branch")
+  (t/is (empty? (writes-in (brs/entry-menu archived-branch nil {:can-edit false})))))
+
+(t/deftest the-author-of-a-review-may-close-it-even-without-edition
+  (t/is (some #{"close-review"}
+              (brs/entry-menu ahead-branch review {:can-edit false :can-close true}))))

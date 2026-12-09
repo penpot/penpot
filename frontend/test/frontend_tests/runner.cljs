@@ -181,6 +181,7 @@
    [frontend-tests.tokens.tokenscript-test]
    [frontend-tests.tokens.typography-form-test]
    [frontend-tests.tokens.workspace-tokens-remap-test]
+   [frontend-tests.ui.branch-actions-test]
    [frontend-tests.ui.branch-compare-common-test]
    [frontend-tests.ui.branch-compare-sides-test]
    [frontend-tests.ui.branch-review-create-test]
@@ -457,6 +458,7 @@
    'frontend-tests.tokens.logic.tokens-source-test
    'frontend-tests.tokens.logic.tokens-status-test
    'frontend-tests.tokens.workspace-tokens-remap-test
+   'frontend-tests.ui.branch-actions-test
    'frontend-tests.ui.branch-compare-common-test
    'frontend-tests.ui.branch-compare-sides-test
    'frontend-tests.ui.branch-review-create-test

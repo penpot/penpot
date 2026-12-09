@@ -577,6 +577,8 @@
   [{:keys [branch]}]
   (let [profile   (mf/deref refs/profile)
         profiles  (mf/deref refs/profiles)
+        team      (mf/deref refs/team)
+        can-edit? (boolean (get-in team [:permissions :can-edit]))
         file-id   (mf/use-ctx ctx/current-file-id)
         desc-id   (mf/use-id)
         author    (or (get profiles (:created-by branch))
@@ -743,7 +745,7 @@
       ;; an archived branch is read-only: it leaves the branch engine as an
       ;; ordinary file, or comes back to work restored, its primary action.
       ;; The buttons follow the bottom bar of an open archived branch
-      (when archived?
+      (when (and archived? can-edit?)
         [:*
          [:> button* {:variant "secondary" :icon i/git-branch-minus :on-click on-materialize}
           (tr "workspace.branches.materialize.action")]
@@ -751,6 +753,118 @@
           (tr "workspace.branches.menu.restore")]])]]))
 
 ;; --- Branch list entry
+
+;; --- What a branch offers, by permission
+;;
+;; Someone who can only view a branch keeps what reads it: its
+;; information, the comparison with main and its review. The actions that
+;; write are left out, since the server refuses them to a viewer.
+;; `can-edit` is the team permission, `reviews` whether branch reviews are
+;; on, and `can-close` whether the user may close the open review (its
+;; author or a team admin).
+
+(defn banner-primary
+  "The action an open branch offers as the primary button of its bottom
+  banner, most pressing first, for the branch context `ctx` and its open
+  review `review`; nil when there is none."
+  [{:keys [status ahead behind conflicts]} review {:keys [reviews can-edit]}]
+  (when (= "open" status)
+    (cond
+      (and can-edit (pos? (or conflicts 0)))      :resolve
+      (and can-edit (pos? (or behind 0)))         :update
+      (and reviews (some? review))                :open-review
+      (and can-edit reviews (pos? (or ahead 0)))  :request-review
+      (and can-edit (pos? (or ahead 0)))          :merge)))
+
+(defn banner-menu
+  "The ids of the entries of the bottom banner's options menu, in order,
+  without the action the banner already offers as `primary`. A
+  \"separator\" goes before the delete entry."
+  [{:keys [status behind]} review primary {:keys [reviews can-edit can-close]}]
+  (let [open? (= "open" status)]
+    (cond-> ["info"]
+      (and can-edit open? (pos? (or behind 0)) (not= primary :update))
+      (conj "update")
+
+      (and can-edit open? reviews (nil? review) (not= primary :request-review))
+      (conj "request-review")
+
+      (and (some? review) (not= primary :open-review))
+      (conj "open-review")
+
+      (some? review)
+      (conj "review-details")
+
+      (and can-edit open? reviews (not= primary :merge))
+      (conj "merge")
+
+      (and (some? review) can-close)
+      (conj "close-review")
+
+      (and can-edit open?)
+      (into ["rename" "archive" "materialize"])
+
+      can-edit
+      (into ["separator" "delete"]))))
+
+(defn entry-menu
+  "The ids of the entries of the options menu of the branch row `entry`,
+  in order, for its open review `review`. `current` says the row is the
+  open branch, which is compared rather than opened. The \"archive\"
+  entry restores an archived branch. A \"separator\" goes before the
+  delete entry."
+  [{:keys [status behind]} review {:keys [current reviews can-edit can-close]}]
+  (let [merged? (= "merged" status)
+        closed? (or merged? (= "archived" status))]
+    (cond-> ["info"]
+      (not merged?)
+      (conj (if current "compare" "open"))
+
+      (and can-edit (not closed?) (pos? (or behind 0)))
+      (conj "update")
+
+      (and can-edit (not closed?) reviews (nil? review))
+      (conj "request-review")
+
+      (some? review)
+      (into ["open-review" "review-details"])
+
+      (and can-edit (some? review))
+      (conj "merge-review")
+
+      (and (some? review) can-close)
+      (conj "close-review")
+
+      (and can-edit (not closed?))
+      (conj "rename")
+
+      (and can-edit (not merged?))
+      (into ["archive" "materialize"])
+
+      can-edit
+      (into ["separator" "delete"]))))
+
+(defn- menu-label
+  "The label of the menu entry `id`. `archived` turns the archive entry
+  into the restore one."
+  [id archived]
+  (case id
+    "info"           (tr "workspace.branches.menu.info")
+    "compare"        (tr "workspace.branches.compare")
+    "open"           (tr "workspace.branches.open")
+    "update"         (tr "workspace.branches.update")
+    "request-review" (tr "workspace.branch-review.menu.request-review")
+    "open-review"    (tr "workspace.branch-review.actions.open-review")
+    "review-details" (tr "workspace.branch-review.menu.review-details")
+    "merge"          (tr "workspace.branch-review.actions.merge")
+    "merge-review"   (tr "workspace.branch-review.actions.merge")
+    "close-review"   (tr "workspace.branch-review.actions.close")
+    "rename"         (tr "labels.rename")
+    "archive"        (if archived
+                       (tr "workspace.branches.menu.restore")
+                       (tr "workspace.branches.menu.archive"))
+    "materialize"    (tr "workspace.branches.materialize.action")
+    "delete"         (tr "labels.delete")))
 
 (defn entry-key-opens?
   "Whether the key-down `event` on a branch row opens its branch, as a
@@ -782,7 +896,11 @@
         team       (mf/deref refs/team)
         author?    (and pr (= (:created-by pr) (:id profile)))
         admin?     (boolean (get-in team [:permissions :is-admin]))
-        can-merge? (boolean (get-in team [:permissions :can-edit]))
+        can-edit?  (boolean (get-in team [:permissions :can-edit]))
+        menu-ids   (entry-menu entry pr {:current current
+                                         :reviews (dwbr/enabled?)
+                                         :can-edit can-edit?
+                                         :can-close (or author? admin?)})
 
         [approvals total] (if pr (brui/current-approvals pr) [0 0])
 
@@ -921,7 +1039,23 @@
          (fn [event]
            (dom/stop-propagation event)
            (on-set-menu false)
-           (confirm-materialize! entry)))]
+           (confirm-materialize! entry)))
+
+        ;; what each entry of the options menu does (`entry-menu`)
+        on-menu-action
+        {"info"           on-info
+         "compare"        on-compare
+         "open"           on-open
+         "update"         on-update
+         "request-review" on-request-review
+         "open-review"    on-open-review
+         "review-details" on-review-details
+         "merge-review"   on-merge-review
+         "close-review"   on-close-review
+         "rename"         on-start-rename
+         "archive"        on-archive
+         "materialize"    on-materialize
+         "delete"         on-delete}]
 
     [:li {:class (stl/css-case :branch-entry true
                                :is-archived closed?
@@ -996,55 +1130,16 @@
                                        :aria-label (tr "labels.options")
                                        :aria-pressed menu-open?
                                        :on-click on-toggle-menu}])}
-          [:> menu-item* {:id "info" :on-action on-info}
-           (tr "workspace.branches.menu.info")]
           ;; a branch is compared with main from the branch itself: any
-          ;; other one opens first
-          (when-not merged?
-            (if current
-              [:> menu-item* {:id "compare" :on-action on-compare}
-               (tr "workspace.branches.compare")]
-              [:> menu-item* {:id "open" :on-action on-open}
-               (tr "workspace.branches.open")]))
-          (when (and (not closed?) (pos? (or behind 0)))
-            [:> menu-item* {:id "update" :on-action on-update}
-             (tr "workspace.branches.update")])
-          ;; review lifecycle: a branch without an open branch review offers to
-          ;; request one; with it, the review actions take its place (the
-          ;; review either ends merging the branch or is closed, leaving
-          ;; the branch as a normal branch again)
-          (when (and (not closed?) (dwbr/enabled?) (nil? pr))
-            [:> menu-item* {:id "request-review" :on-action on-request-review}
-             (tr "workspace.branch-review.menu.request-review")])
-          (when (some? pr)
-            [:> menu-item* {:id "open-review" :on-action on-open-review}
-             (tr "workspace.branch-review.actions.open-review")])
-          (when (some? pr)
-            [:> menu-item* {:id "review-details" :on-action on-review-details}
-             (tr "workspace.branch-review.menu.review-details")])
-          (when (and (some? pr) can-merge?)
-            [:> menu-item* {:id "merge-review" :on-action on-merge-review}
-             (tr "workspace.branch-review.actions.merge")])
-          (when (and (some? pr) (or author? admin?))
-            [:> menu-item* {:id "close-review" :on-action on-close-review}
-             (tr "workspace.branch-review.actions.close")])
-          (when-not closed?
-            [:> menu-item* {:id "rename" :on-action on-start-rename}
-             (tr "labels.rename")])
-          ;; a merged branch cannot go back to work: its changes are in main
-          (when-not merged?
-            [:> menu-item* {:id "archive" :on-action on-archive}
-             (if archived?
-               (tr "workspace.branches.menu.restore")
-               (tr "workspace.branches.menu.archive"))])
-          ;; a merged branch has its work in main already: only an open or an
-          ;; archived branch can leave the branch engine as an ordinary file
-          (when-not merged?
-            [:> menu-item* {:id "materialize" :on-action on-materialize}
-             (tr "workspace.branches.materialize.action")])
-          [:> menu-separator* {}]
-          [:> menu-item* {:id "delete" :on-action on-delete}
-           (tr "labels.delete")]]])]]))
+          ;; other one opens first. The review either ends merging the
+          ;; branch or is closed, leaving it as a normal branch again
+          (for [id menu-ids]
+            (if (= "separator" id)
+              [:> menu-separator* {:key id}]
+              [:> menu-item* {:key id
+                              :id id
+                              :on-action (get on-menu-action id)}
+               (menu-label id archived?)]))]])]]))
 
 ;; --- All branches dialog (the full list, with each branch's options)
 
@@ -1340,22 +1435,15 @@
         team         (mf/deref refs/team)
         pr-author?   (and (some? open-pr) (= (:created-by open-pr) (:id profile)))
         admin?       (boolean (get-in team [:permissions :is-admin]))
-        can-merge?   (boolean (get-in team [:permissions :can-edit]))
-
-        open?        (not (or merged? archived?))
-        ahead        (or (:ahead ctx) 0)
-        behind       (or (:behind ctx) 0)
+        can-edit?    (boolean (get-in team [:permissions :can-edit]))
+        allowed      {:reviews prs-enabled?
+                      :can-edit can-edit?
+                      :can-close (or pr-author? admin?)}
 
         ;; the one action an open branch offers as its primary button, most
         ;; pressing first; the options menu leaves it out
-        primary
-        (when open?
-          (cond
-            (pos? (or (:conflicts ctx) 0))      :resolve
-            (pos? behind)                       :update
-            (and prs-enabled? (some? open-pr))  :open-review
-            (and prs-enabled? (pos? ahead))     :request-review
-            (pos? ahead)                        :merge))
+        primary      (banner-primary ctx open-pr allowed)
+        menu-ids     (banner-menu ctx open-pr primary allowed)
 
         menu-open*     (mf/use-state false)
         menu-open?     (deref menu-open*)
@@ -1506,14 +1594,16 @@
                            :icon i/git-compare-arrows
                            :on-click on-compare}
                (tr "workspace.branches.compare")]
-              [:> button* {:variant "secondary"
-                           :icon i/git-branch-minus
-                           :on-click on-materialize}
-               (tr "workspace.branches.materialize.action")]
-              [:> button* {:variant "primary"
-                           :icon i/history
-                           :on-click on-restore}
-               (tr "workspace.branches.menu.restore")]]
+              (when can-edit?
+                [:*
+                 [:> button* {:variant "secondary"
+                              :icon i/git-branch-minus
+                              :on-click on-materialize}
+                  (tr "workspace.branches.materialize.action")]
+                 [:> button* {:variant "primary"
+                              :icon i/history
+                              :on-click on-restore}
+                  (tr "workspace.branches.menu.restore")]])]
 
              :else
              [:*
@@ -1572,36 +1662,8 @@
                                           :aria-label (tr "labels.options")
                                           :aria-pressed menu-open?
                                           :on-click on-toggle-menu}])}
-             [:> menu-item* {:id "info"}
-              (tr "workspace.branches.menu.info")]
-             (when (and open? (pos? behind) (not= primary :update))
-               [:> menu-item* {:id "update"}
-                (tr "workspace.branches.update")])
-             (when (and open? prs-enabled? (nil? open-pr) (not= primary :request-review))
-               [:> menu-item* {:id "request-review"}
-                (tr "workspace.branch-review.menu.request-review")])
-             (when (and (some? open-pr) (not= primary :open-review))
-               [:> menu-item* {:id "open-review"}
-                (tr "workspace.branch-review.actions.open-review")])
-             (when (some? open-pr)
-               [:> menu-item* {:id "review-details"}
-                (tr "workspace.branch-review.menu.review-details")])
-             (when (and open? prs-enabled? (not= primary :merge)
-                        (or (nil? open-pr) can-merge?))
-               [:> menu-item* {:id "merge"}
-                (tr "workspace.branch-review.actions.merge")])
-             (when (and (some? open-pr) (or pr-author? admin?))
-               [:> menu-item* {:id "close-review"}
-                (tr "workspace.branch-review.actions.close")])
-             (when open?
-               [:> menu-item* {:id "rename"}
-                (tr "labels.rename")])
-             (when open?
-               [:> menu-item* {:id "archive"}
-                (tr "workspace.branches.menu.archive")])
-             (when open?
-               [:> menu-item* {:id "materialize"}
-                (tr "workspace.branches.materialize.action")])
-             [:> menu-separator* {}]
-             [:> menu-item* {:id "delete"}
-              (tr "labels.delete")]]]]])])))
+             (for [id menu-ids]
+               (if (= "separator" id)
+                 [:> menu-separator* {:key id}]
+                 [:> menu-item* {:key id :id id}
+                  (menu-label id false)]))]]]])])))
