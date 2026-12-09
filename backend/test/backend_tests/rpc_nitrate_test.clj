@@ -1947,6 +1947,13 @@
               :role :viewer}
              (:props (first events))))))
 
+(t/deftest add-team-to-organization-leaves-the-audit-entry-to-nitrate
+  ;; Nitrate writes the complete `add-team-to-organization` entry when Penpot
+  ;; calls its add-team endpoint; an RPC event of the same name would be a
+  ;; second, bare entry in the organization's audit log.
+  (let [[mdata _] (get-in th/*system* [:app.rpc/methods :add-team-to-organization])]
+    (t/is (true? (::audit/skip mdata)))))
+
 (t/deftest add-team-to-organization-gives-a-viewer-owned-team-to-the-organization-owner
   (let [owner     (th/create-profile* 331 {:is-active true})
         org-owner (th/create-profile* 332 {:is-active true})
