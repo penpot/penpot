@@ -12825,14 +12825,14 @@ msgstr "De %s"
 msgid "workspace.compare.action.edit-layer"
 msgstr "Editar capa"
 
-msgid "workspace.compare.action.include-merge"
-msgstr "Incluir en la fusión"
+msgid "workspace.compare.action.include-apply"
+msgstr "Incluir al aplicar"
 
 msgid "workspace.compare.action.include-update"
 msgstr "Incluir en la actualización"
 
-msgid "workspace.compare.action.leave-out-merge"
-msgstr "Dejar fuera de la fusión"
+msgid "workspace.compare.action.leave-out-apply"
+msgstr "Dejar fuera al aplicar"
 
 msgid "workspace.compare.action.leave-out-update"
 msgstr "Dejar fuera de la actualización"

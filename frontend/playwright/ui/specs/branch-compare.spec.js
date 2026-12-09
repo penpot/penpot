@@ -81,7 +81,7 @@ test("a change left out stays out of the apply", async ({ page }) => {
   await expect(detail(page).getByText("#000000")).toBeVisible();
   await expect(detail(page).getByText("#ff0000")).toBeVisible();
   await detail(page)
-    .getByRole("button", { name: "Leave out of merge" })
+    .getByRole("button", { name: "Leave out of apply" })
     .click();
   await expect(
     changes(page).getByText("Left out", { exact: true }),

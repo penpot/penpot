@@ -12674,14 +12674,14 @@ msgstr "From %s"
 msgid "workspace.compare.action.edit-layer"
 msgstr "Edit layer"
 
-msgid "workspace.compare.action.include-merge"
-msgstr "Include in merge"
+msgid "workspace.compare.action.include-apply"
+msgstr "Include in apply"
 
 msgid "workspace.compare.action.include-update"
 msgstr "Include in update"
 
-msgid "workspace.compare.action.leave-out-merge"
-msgstr "Leave out of merge"
+msgid "workspace.compare.action.leave-out-apply"
+msgstr "Leave out of apply"
 
 msgid "workspace.compare.action.leave-out-update"
 msgstr "Leave out of update"

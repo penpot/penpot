@@ -43,6 +43,17 @@
       (str/join " / " (remove nil? [(:name page) (:name board)])))
     (brc/type-label item)))
 
+(defn toggle-label
+  "The label of the button that leaves a change out of the integration,
+  or brings it back in when `excluded`: the apply for the branch's own
+  changes, the update for main's (`incoming`)."
+  [excluded incoming]
+  (cond
+    (and excluded incoming) (tr "workspace.compare.action.include-update")
+    excluded                (tr "workspace.compare.action.include-apply")
+    incoming                (tr "workspace.compare.action.leave-out-update")
+    :else                   (tr "workspace.compare.action.leave-out-apply")))
+
 (mf/defc detail-head*
   "The name of the entry with its tags (`children`) and, under them, where
   it is and what happened to it."
@@ -135,11 +146,7 @@
            (tr "workspace.compare.action.edit-layer")])
         (when on-toggle
           [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-toggle}
-           (cond
-             (and excluded incoming) (tr "workspace.compare.action.include-update")
-             excluded                (tr "workspace.compare.action.include-merge")
-             incoming                (tr "workspace.compare.action.leave-out-update")
-             :else                   (tr "workspace.compare.action.leave-out-merge"))])
+           (toggle-label excluded incoming)])
         (when on-resolve
           [:> button* {:variant "secondary" :class (stl/css :wide-action) :on-click on-resolve}
            (tr "workspace.branches.compare.row.choose")])])]))
