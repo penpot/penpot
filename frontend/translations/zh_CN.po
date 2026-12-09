@@ -5046,6 +5046,10 @@ msgstr "请参阅我们的 "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL 故障排除指南"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr "画布渲染器无法启动。请刷新页面后重试。"
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "WebGL 渲染已禁用"
