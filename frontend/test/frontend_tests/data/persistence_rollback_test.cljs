@@ -640,6 +640,24 @@
         (rx/dispose! store)
         (reset! idx/state old)))))
 
+(t/deftest ^:async a-fetched-file-is-stored-under-the-routed-file-id
+  (let [routed-id (uuid/next)
+        file-id   (uuid/next)
+        page-id   (uuid/next)
+        data      (thp/file-data page-id (uuid/next) "Rectangle")
+        event     (#'dw/bundle-fetched {:file-id routed-id
+                                        :file {:id file-id :data data :vern 0}
+                                        :thumbnails {}})
+        store     (ptk/store {:state {:current-file-id routed-id
+                                      :current-page-id page-id
+                                      :files {routed-id {:id routed-id :revn 0}}}
+                              :on-error #(t/is false (str %))})]
+    (ptk/emit! store event)
+    (await (async/settle))
+    (t/is (= data (get-in @store [:files routed-id :data])))
+    (t/is (nil? (get-in @store [:files file-id])))
+    (rx/dispose! store)))
+
 ;; Scenario: the first save carries two commits; while it is in flight a
 ;; third one is queued, an edit of another file is queued too, and a fourth
 ;; one waits in the buffer. The server keeps the first commit and rejects

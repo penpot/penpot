@@ -328,9 +328,9 @@
 (defn- install-loaded-file
   "Install a fetched file and replay the pending changes for its version.
   If the replay fails, keep the server data and leave the queue intact."
-  [state file]
-  (let [file-id (:id file)
-        pending (dps/pending-file-commits state file)
+  [state file-id file]
+  (let [lookup  (assoc file :id file-id)
+        pending (dps/pending-file-commits state lookup)
         changes (into [] (mapcat :redo-changes) pending)
         state   (-> state
                     (assoc-in [:files file-id] file)
@@ -364,8 +364,8 @@
         (vreset! reload? (some? (dsh/lookup-file-data state file-id)))
         (-> state
             (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-            (install-loaded-file file)
-            (dps/forget-other-versions file)))
+            (install-loaded-file file-id file)
+            (dps/forget-other-versions (assoc file :id file-id))))
 
       ptk/WatchEvent
       (watch [_ state _]
