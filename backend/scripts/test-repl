@@ -129,6 +129,23 @@ with_lock() {
   "$@"
 }
 
+# A test run or build as root leaves files under the test storage that
+# this user cannot write, and storage tests then fail on them. Give them
+# back with sudo where it needs no password, as in the devenv.
+repair_storage() {
+  local dirs=() dir bad
+  for dir in /tmp/penpot "$BACKEND_DIR/assets"; do
+    [ -e "$dir" ] && dirs+=("$dir")
+  done
+  [ "${#dirs[@]}" = 0 ] && return 0
+  bad=$(find "${dirs[@]}" -maxdepth 2 ! -writable -print -quit 2>/dev/null || true)
+  [ -z "$bad" ] && return 0
+  echo "[test-repl] $bad is not writable by $(id -un); handing the test storage back to it" >&2
+  if ! sudo -n chown -R "$(id -u):$(id -g)" "${dirs[@]}" 2>/dev/null; then
+    echo "[test-repl] could not; as root, run: chown -R $(id -un) ${dirs[*]}" >&2
+  fi
+}
+
 run_tests() {
   local targets=""
   for id in "$@"; do
@@ -139,6 +156,7 @@ run_tests() {
     targets+=" '$id"
   done
   start_jvm
+  repair_storage
   rm -f "$STOP_FILE"
   # run-tests! starts no namespace after the deadline; the namespace in
   # flight then gets GRACE seconds before the client interrupts it.
