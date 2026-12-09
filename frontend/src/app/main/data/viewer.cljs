@@ -270,6 +270,21 @@
         ;; Render wasm disabled, we do nothing
         (rx/empty)))))
 
+(def ^:private decoded-page-ref-re
+  ;; A page uuid, optionally followed by `&section=` decoded as the HTML
+  ;; entity `&sect;` (`§`)
+  #"^([0-9a-fA-F-]{36})(?:§ion=(interactions|inspect|comments))?")
+
+(defn- parse-decoded-page-ref
+  "Reads a `page-id` query value that is not a uuid. A shared link
+  whose `&section=` was decoded to `§ion=` keeps the page uuid at the
+  start of the value and the section after it. Returns
+  `{:page-id uuid :section string-or-nil}`, or nil."
+  [value]
+  (when-let [[_ page-id section] (re-find decoded-page-ref-re value)]
+    (when-let [page-id (uuid/parse* page-id)]
+      {:page-id page-id :section section})))
+
 (defn bundle-fetched
   [{:keys [project file team share-links libraries users permissions thumbnails] :as bundle}]
   (let [pages (->> (dm/get-in file [:data :pages])
@@ -301,20 +316,27 @@
 
       ptk/WatchEvent
       (watch [_ state _]
-        (let [route    (:route state)
-              qparams  (:query-params route)
-              index    (some-> (rt/get-query-param qparams :index) parse-long)
-              frame-id (some-> (:frame-id qparams) uuid/parse)
-              page-id (some-> (rt/get-query-param qparams :page-id) uuid/parse)
-              file-id (some-> (rt/get-query-param qparams :file-id) uuid/parse)
-              first-page-id (-> file :data :pages first)]
+        (let [route          (:route state)
+              qparams        (:query-params route)
+              index          (some-> (rt/get-query-param qparams :index) parse-long)
+              frame-id       (some-> (:frame-id qparams) uuid/parse)
+              raw-page-id    (rt/get-query-param qparams :page-id)
+              page-id        (some-> raw-page-id uuid/parse*)
+              file-id        (some-> (rt/get-query-param qparams :file-id) uuid/parse)
+              recovered      (when (nil? page-id)
+                               (some-> raw-page-id parse-decoded-page-ref))
+              target-page-id (or (:page-id recovered)
+                                 (-> file :data :pages first))]
 
-          (if (and (nil? page-id) (some? first-page-id))
+          (if (and (nil? page-id) (some? target-page-id))
             ;; Every viewer event reads the page from the route, so a URL
-            ;; without page-id names the first page; the viewer then
+            ;; without a valid page-id is replaced by one naming the
+            ;; recovered page, or the first page; the viewer then
             ;; initializes again on the completed route.
             (rx/of (rt/nav :viewer
-                           (assoc (rt/get-params state) :page-id first-page-id)
+                           (cond-> (assoc (rt/get-params state) :page-id target-page-id)
+                             (:section recovered)
+                             (assoc :section (:section recovered)))
                            {::rt/replace true}))
             (rx/merge
              (rx/of (case (:zoom qparams)
