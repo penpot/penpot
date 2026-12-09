@@ -545,10 +545,30 @@
                                           (ctn/get-all-instance-roots objects [(:parent-id shape)])
                                           (str "generate-new-shape-for-swap: " (:id shape)))))]))
 
+(defn outer-swapped-ids
+  "The ids of the copy heads below the copy `shape` of `container` that a
+   main between them and `base-id`, the main of `shape`, swapped, with no
+   swap of their own. This happens when `shape` is nested in another copy:
+   their content comes from another component than their place in `base-id`."
+  [container libraries shape base-id]
+  (let [in-base? (fn [ref]
+                   (some #(= base-id (:id %))
+                         (cfh/get-parents-with-self (:objects (:container (meta ref))) (:id ref))))]
+    (into #{}
+          (comp (filter ctk/instance-head?)
+                (remove ctk/swapped?)
+                (filter (fn [head]
+                          (->> (rest (ctf/get-ref-chain-until-target-ref container libraries head nil))
+                               (take-while (complement in-base?))
+                               (some ctk/swapped?))))
+                (map :id))
+          (rest (cfh/get-children-with-self (:objects container) (:id shape))))))
+
 (defn generate-component-swap
   "Replace the copy head `shape` with a copy of `id-new-component`. With
    `ignore-swapped?`, a set of the swapped shapes of its subtree that the
-   caller keeps (or true for all of them), those are not deleted with it."
+   caller keeps (or true for all of them, those an outer main swapped
+   included), those are not deleted with it."
   [changes objects shape file page libraries id-new-component
    index target-cell keep-props-values ignore-swapped?]
   (let [;; When we keep the touched properties, we can't delete the
@@ -556,7 +576,10 @@
         ignore-swapped-fn
         (cond
           (set? ignore-swapped?) #(contains? ignore-swapped? %)
-          ignore-swapped?        #(ctk/swapped? (get objects %))
+          ignore-swapped?        (let [container (ctn/make-container page :page)
+                                       base-id   (:id (ctf/find-remote-shape container libraries shape))
+                                       outer     (outer-swapped-ids container libraries shape base-id)]
+                                   #(or (ctk/swapped? (get objects %)) (contains? outer %)))
           :else                  (constantly false))
 
         ;; In the cases where the swapped shape was the first element of the masked group it would make the group to loose the
