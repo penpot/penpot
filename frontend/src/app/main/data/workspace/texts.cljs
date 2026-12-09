@@ -209,10 +209,9 @@
   root -> paragraph-set -> paragraph -> span tree. Returns the
   content unchanged when it is already well-formed.
 
-  A `nil` content, a root with no :children, or a root with an empty
-  :children vector all fail the backend `validate-shape` schema
-  (children must contain at least one paragraph-set). This helper
-  is the defensive normalizer used by content-commit paths.
+  A `nil` content, a root with no paragraph-set, or a paragraph-set
+  with no paragraphs all fail the backend `validate-shape` schema.
+  This helper is the defensive normalizer used by content-commit paths.
 
   It also scrubs nil-valued non-nilable style attrs (e.g. nil
   :font-family/:font-weight/:font-style left over from an unloaded font),
@@ -220,8 +219,7 @@
   [content]
   (if (and (map? content)
            (= "root" (:type content))
-           (or (nil? (:children content))
-               (empty? (:children content))))
+           (empty? (get-in content [:children 0 :children])))
     (let [base (tc/default-text-content)]
       (d/txt-merge base (select-keys content txt/root-attrs)))
     (remove-nil-style-attrs content)))
