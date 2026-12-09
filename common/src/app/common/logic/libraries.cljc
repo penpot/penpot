@@ -1619,6 +1619,14 @@
       (cond-> shape
         (seq groups) (update :touched (fnil into #{}) groups)))))
 
+(defn- with-touched
+  "`shape` with the touched groups `touched`; a shape with none has no
+   `:touched`."
+  [shape touched]
+  (if (seq touched)
+    (assoc shape :touched (set touched))
+    (dissoc shape :touched)))
+
 (defn- add-shape-to-main
   "Add to the main shape `parent-main`, at `index`, a copy of `child-inst`,
   a child of the copy shape that pairs with it; `child-inst` then refers to
@@ -1677,13 +1685,13 @@
                              (rehead-pushed-swap content-main placement-container)
 
                              (seq (kept-items original-shape))
-                             (update :touched #(not-empty (set/difference % (kept-items original-shape))))))
+                             (as-> $ (with-touched $ (set/difference (set (:touched $)) (kept-items original-shape))))))
 
         ;; the copy now follows the main, swap included
         update-original-shape (fn [original-shape new-shape]
                                 (-> original-shape
                                     (assoc :shape-ref (:id new-shape))
-                                    (assoc :touched (not-empty (kept-items original-shape)))))
+                                    (with-touched (kept-items original-shape))))
 
         [new-head new-shapes updated-shapes]
         (ctst/clone-shape child-inst
