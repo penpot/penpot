@@ -32,6 +32,7 @@ Model, schema, and persistence shape:
 - File/page/shape/component attr changes, import/export surfaces, inspector/codegen, and cross-module checklist: `mem:common/data-model-change-checklist`.
 - Config and team feature flags, activation and persistence, file compatibility, and mixed-version rollout risks: `mem:common/feature-flags`.
 - Token data structures, token import/export, active theme/set semantics, and schema/coercion behavior: `mem:common/tokens-schema-subtleties`.
+- Custom `:decode/json` on schemas consumed at the RPC/plugin boundary: type-safe decoders and the unhandled-500 trap: `mem:common/schema-json-decoding`.
 
 Geometry and layout:
 - Shape geometry invariants, redundant geometry fields, and geometry-sensitive tests: `mem:common/geometry-invariants`.
