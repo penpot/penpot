@@ -2525,10 +2525,12 @@
 ;; A transform that blew up could save a shape far outside the range the
 ;; file schema accepts (e.g. :x 1.0E13), and then the whole file fails to
 ;; load. Rebuild the box of such a shape: keep every valid value, move an
-;; out-of-range x or y to its board origin (0 when the board is out of
-;; range too) and give an out-of-range width or height 100. Reset the
-;; transform and drop the text layout, which the workspace recalculates.
-;; Paths and bools take their box from their content: they are left out.
+;; invalid x or y to its board origin (0 when the board is missing or
+;; invalid too) and give an invalid width or height 100. Reset the
+;; rotation and transform and drop the text layout, which the workspace
+;; recalculates. Paths and bools take their box from their content, so
+;; this reset cannot repair them: a path or bool with out-of-range
+;; geometry still blocks the file.
 (def ^:private default-repaired-size 100)
 
 (defn- out-of-range?
@@ -2541,13 +2543,18 @@
       (out-of-range? (:y shape))
       (out-of-range? (:width shape))
       (out-of-range? (:height shape))
+      (out-of-range? (:rotation shape))
       (some out-of-range? (vals selrect))
-      (some (fn [{:keys [x y]}] (or (out-of-range? x) (out-of-range? y))) points)))
+      (some (fn [{:keys [x y]}] (or (out-of-range? x) (out-of-range? y))) points)
+      (some #(some out-of-range? ((juxt :a :b :c :d :e :f) %))
+            [(:transform shape) (:transform-inverse shape)])
+      (some #(some out-of-range? ((juxt :x :y :width :height) %))
+            (:position-data shape))))
 
 (defn- reset-geometry
   [objects {:keys [x y width height] :as shape}]
   (let [frame   (get objects (:frame-id shape))
-        valid   (fn [v default] (if (out-of-range? v) default v))
+        valid   (fn [v default] (if (sm/valid-safe-number? v) v default))
         x       (valid x (valid (:x frame) 0))
         y       (valid y (valid (:y frame) 0))
         width   (valid width default-repaired-size)

@@ -47,8 +47,8 @@
   (-> (cts/setup-shape {:id id :type :text :name "Text"
                         :x 10 :y 10574.01 :width 50 :height 20
                         :frame-id frame-id :parent-id frame-id})
-      (assoc :position-data [{:x huge-x :y 10574.01 :width 50 :height 20
-                              :text "Text"}])))
+      (assoc :position-data [{:x 10 :y 10574.01 :width 50 :height 20
+                              :fills [] :text "Text"}])))
 
 (defn- blow-up
   "Moves the box of `shape` to the out-of-range values of the report."
@@ -121,6 +121,65 @@
     (t/is (= 0 (:x text'))
           "a text whose board is also out of range moves to 0")
     (t/is (cts/valid-shape? text') "the repaired text passes the schema")))
+
+(defn- make-rect
+  [{:keys [id frame-id]}]
+  (cts/setup-shape {:id id :type :rect :name "Rect"
+                    :x 10 :y 20 :width 30 :height 40
+                    :frame-id frame-id :parent-id frame-id}))
+
+(t/deftest resets-a-text-with-out-of-range-position-data
+  (let [page-id (uuid/next)
+        text-id (uuid/next)
+        text    (-> (make-text {:id text-id :frame-id uuid/zero})
+                    (assoc-in [:position-data 0 :x] huge-x))
+        objects (migrate-objects page-id {uuid/zero (make-root [text-id])
+                                          text-id   text})
+        text'   (get objects text-id)]
+
+    (t/is (= [10 10574.01 50 20] ((juxt :x :y :width :height) text'))
+          "the valid box is kept")
+    (t/is (not (contains? text' :position-data))
+          "the out-of-range position data is dropped")
+    (t/is (cts/valid-shape? text') "the repaired text passes the schema")))
+
+(t/deftest resets-a-shape-with-an-out-of-range-transform
+  (let [page-id (uuid/next)
+        rect-id (uuid/next)
+        rect    (assoc (make-rect {:id rect-id :frame-id uuid/zero})
+                       :transform (gmt/matrix 1 0 0 1 huge-x 0))
+        objects (migrate-objects page-id {uuid/zero (make-root [rect-id])
+                                          rect-id   rect})
+        rect'   (get objects rect-id)]
+
+    (t/is (= [10 20 30 40] ((juxt :x :y :width :height) rect'))
+          "the valid box is kept")
+    (t/is (= (gmt/matrix) (:transform rect')) "the transform is reset")
+    (t/is (cts/valid-shape? rect') "the repaired rect passes the schema")))
+
+(t/deftest resets-a-shape-with-an-out-of-range-rotation
+  (let [page-id (uuid/next)
+        rect-id (uuid/next)
+        rect    (assoc (make-rect {:id rect-id :frame-id uuid/zero})
+                       :rotation huge-x)
+        objects (migrate-objects page-id {uuid/zero (make-root [rect-id])
+                                          rect-id   rect})
+        rect'   (get objects rect-id)]
+
+    (t/is (= 0 (:rotation rect')) "the rotation is reset")
+    (t/is (cts/valid-shape? rect') "the repaired rect passes the schema")))
+
+(t/deftest moves-a-shape-with-a-missing-board-to-the-origin
+  (let [page-id (uuid/next)
+        rect-id (uuid/next)
+        rect    (blow-up (make-rect {:id rect-id :frame-id (uuid/next)}))
+        objects (migrate-objects page-id {uuid/zero (make-root [rect-id])
+                                          rect-id   rect})
+        rect'   (get objects rect-id)]
+
+    (t/is (= 0 (:x rect')) "the out-of-range x moves to 0")
+    (t/is (coherent-box? rect') "selrect and points match the new box")
+    (t/is (cts/valid-shape? rect') "the repaired rect passes the schema")))
 
 (t/deftest leaves-valid-shapes-alone
   (let [page-id  (uuid/next)
