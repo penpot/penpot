@@ -1064,7 +1064,7 @@
 
 (defn- token-endpoint-error-description
   [response]
-  (some-> response :body decode-token-error-response :error-description))
+  (some-> response :body decode-token-error-response :error_description))
 
 (defn- token-endpoint-valid-client-error?
   "Token endpoint rejected the dummy auth code but accepted the client credentials."
@@ -1141,15 +1141,21 @@
   [request]
   (dissoc (errors/request->context request) :request/params))
 
-(defn- failure-log-fields
-  "Build the log fields of an unexpected callback failure. Provider failures
-  keep response bodies and request params in their ex-data, and exception
-  messages can quote them, so only the allow-listed keys are copied."
+(defn- failure-log-props
+  "Build the log props of an unexpected callback failure. Keep the cause when
+  no link of the cause chain carries ex-data; otherwise copy only the
+  allow-listed fields, the exception class and the OAuth error."
   [cause]
-  (let [data (ex-data cause)
-        data (assoc data :response-status (or (:response-status data)
-                                              (:http-status data)))]
-    (d/without-nils (select-keys data [:code :response-status]))))
+  (if (not-any? ex-data (take-while some? (iterate ex-cause cause)))
+    {:cause cause}
+    (let [data (ex-data cause)]
+      (d/without-nils
+       {:code            (:code data)
+        :response-status (or (:response-status data)
+                             (:http-status data))
+        :exception       (.getName (class cause))
+        :oauth-error     (when (= :unable-to-fetch-access-token (:code data))
+                           (token-endpoint-error {:body (:response-body data)}))}))))
 
 (defn- state-rejection
   "Classify a state verification failure as an expected callback rejection.
@@ -1180,11 +1186,15 @@
                (= :unable-to-fetch-access-token code)
                (= 400 response-status)
                (= "invalid_grant" (token-endpoint-error {:body response-body})))
-      {:level :wrn
-       :error "oidc-retry"
-       :code code
-       :reason "invalid-grant"
-       :response-status response-status})))
+      (d/without-nils
+       {:error "oidc-retry"
+        :code code
+        :reason "invalid-grant"
+        :response-status response-status
+        :error-description (some->> (token-endpoint-error-description {:body response-body})
+                                    str
+                                    (take 200)
+                                    (str/join))}))))
 
 (defn- log-rejection
   [hint rejection]
@@ -1193,7 +1203,8 @@
          :reason (:reason rejection)
          :provider (:provider rejection)
          :organization-id (:organization-id rejection)
-         :response-status (:response-status rejection)))
+         :response-status (:response-status rejection)
+         :error-description (:error-description rejection)))
 
 (defn- organization-sso-callback-handler
   "Handle the organization-SSO branch of the OIDC callback: state carries
@@ -1238,11 +1249,14 @@
           (binding [l/*context* (callback-log-context request)]
             (if rejection
               (log-rejection "organization sso callback rejected" rejection)
-              (let [{:keys [code response-status]} (failure-log-fields cause)]
+              (let [props (failure-log-props cause)]
                 (l/err :hint "unexpected error on organization sso callback"
                        :organization-id (:organization-id state)
-                       :code code
-                       :response-status response-status)))))
+                       :cause (:cause props)
+                       :code (:code props)
+                       :response-status (:response-status props)
+                       :exception (:exception props)
+                       :oauth-error (:oauth-error props))))))
         (submit-organization-sso-auth-failed-event
          cfg request (some-> (session/get-session request) :profile-id)
          (:organization-id state) cause)
@@ -1382,16 +1396,22 @@
               (do
                 (log-rejection "oidc callback rejected" rejection)
                 (redirect-with-error (:error rejection)))
-              (let [{:keys [code response-status]} (failure-log-fields cause)]
-                (if (= :unable-to-retrieve-user-info code)
+              (let [props (failure-log-props cause)]
+                (if (= :unable-to-retrieve-user-info (:code props))
                   (l/wrn :hint "error on process oidc callback"
-                         :code code
-                         :response-status response-status
-                         :provider (:provider state))
+                         :cause (:cause props)
+                         :code (:code props)
+                         :response-status (:response-status props)
+                         :provider (:provider state)
+                         :exception (:exception props)
+                         :oauth-error (:oauth-error props))
                   (l/err :hint "error on process oidc callback"
-                         :code code
-                         :response-status response-status
-                         :provider (:provider state)))
+                         :cause (:cause props)
+                         :code (:code props)
+                         :response-status (:response-status props)
+                         :provider (:provider state)
+                         :exception (:exception props)
+                         :oauth-error (:oauth-error props)))
                 (redirect-with-error "unable-to-auth")))))))))
 
 (defn- callback-handler

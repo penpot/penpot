@@ -83,6 +83,9 @@
   (t/is (#'oidc/token-endpoint-invalid-client-error?
          {:status 400
           :body "{\"error\":\"invalid_client\"}"}))
+  (t/is (#'oidc/token-endpoint-invalid-client-error?
+         {:status 400
+          :body "{\"error\":\"access_denied\",\"error_description\":\"Unauthorized client\"}"}))
   (t/is (not (#'oidc/token-endpoint-valid-client-error?
               {:status 400
                :body "{\"error\":\"invalid_client\"}"}))))
@@ -1625,6 +1628,16 @@
                                   :reason :unknown
                                   :cause :unexpected}))))))
 
+(defn- assert-rejected-state-redirect
+  [cfg state]
+  (binding [cf/config {:public-uri "http://localhost:3449/penpot"}]
+    (let [response (#'oidc/callback-handler cfg (default-request cfg :state state))
+          location (redirect-location response)]
+      (t/is (= 302 (::yres/status response)))
+      (t/is (= {:screen "auth-login" :error "oidc-retry"} (get-uri-query location)))
+      (t/is (= "http://localhost:3449/penpot"
+               (str (assoc (u/uri location) :query nil)))))))
+
 (t/deftest callback-malformed-jwe-state-redirects-to-login-retry
   (let [cfg           (-> base-cfg
                           (dissoc :app.email/blacklist :app.email/whitelist)
@@ -1649,6 +1662,8 @@
             (t/is (= 302 (::yres/status response)))
             (t/is (= {:screen "auth-login" :error "oidc-retry"}
                      (get-uri-query (redirect-location response))))
+            (t/is (= "http://localhost:3449"
+                     (str (assoc (u/uri (redirect-location response)) :query nil))))
             (t/is (zero? @resolve-calls))
             (t/is (nil? @token-request))
             (t/is (zero? (:call-count @http-mock)))))))))
@@ -1681,19 +1696,15 @@
             (t/is (nil? @token-request))
             (t/is (zero? (:call-count @http-mock)))))))))
 
-(t/deftest callback-rejected-state-redirects-to-login-retry
+(t/deftest callback-expired-state-redirects-to-login-retry
   (let [cfg (dissoc base-cfg :app.email/blacklist :app.email/whitelist)]
-    (doseq [[label state] [["expired" (make-state-token cfg {:exp (ct/in-past {:minutes 1})})]
-                           ["wrong issuer" (make-state-token cfg {:iss "other"})]
-                           ["corrupt" "not-a-valid-state"]]]
-      (t/testing (str label " state")
-        (binding [cf/config {:public-uri "http://localhost:3449/penpot"}]
-          (let [response (#'oidc/callback-handler cfg (default-request cfg :state state))
-                query    (get-uri-query (redirect-location response))]
-            (t/is (= 302 (::yres/status response)))
-            (t/is (= {:screen "auth-login" :error "oidc-retry"} query))
-            (t/is (= "http://localhost:3449/penpot"
-                     (str (assoc (u/uri (redirect-location response)) :query nil))))))))))
+    (assert-rejected-state-redirect cfg
+                                    (make-state-token cfg {:exp (ct/in-past {:minutes 1})}))))
+
+(t/deftest callback-wrong-issuer-state-redirects-to-login-retry
+  (let [cfg (dissoc base-cfg :app.email/blacklist :app.email/whitelist)]
+    (assert-rejected-state-redirect cfg
+                                    (make-state-token cfg {:iss "other"}))))
 
 (t/deftest callback-log-context-drops-request-params
   (let [request (-> (default-request base-cfg
@@ -1706,7 +1717,7 @@
     (t/is (= "/api/auth/oidc/callback" (:request/path context)))
     (t/is (not (str/includes? (pr-str context) "sentinel")))))
 
-(t/deftest failure-log-fields-keep-only-allow-listed-callback-fields
+(t/deftest failure-log-props-keep-only-allow-listed-callback-fields
   (let [token-failure (ex-info "unable to fetch access token"
                                {:type :internal
                                 :code :unable-to-fetch-access-token
@@ -1719,50 +1730,82 @@
                                 :hint "unable to retrieve user info"
                                 :http-status 401
                                 :http-body "Bad credentials"})
-        token-fields  (#'oidc/failure-log-fields token-failure)
-        info-fields   (#'oidc/failure-log-fields info-failure)]
-    (t/is (= {:code :unable-to-fetch-access-token :response-status 400}
-             token-fields))
-    (t/is (= {:code :unable-to-retrieve-user-info :response-status 401}
-             info-fields))
-    (t/is (not (contains? token-fields :response-body)))
-    (t/is (not (contains? info-fields :http-body)))
-    (t/is (not (contains? info-fields :hint)))
-    (t/is (not (str/includes? (pr-str token-fields) "invalid_client")))
-    (t/is (not (str/includes? (pr-str info-fields) "Bad credentials")))))
+        token-props   (#'oidc/failure-log-props token-failure)
+        info-props    (#'oidc/failure-log-props info-failure)]
+    (t/is (= {:code :unable-to-fetch-access-token
+              :response-status 400
+              :exception "clojure.lang.ExceptionInfo"
+              :oauth-error "invalid_client"}
+             token-props))
+    (t/is (= {:code :unable-to-retrieve-user-info
+              :response-status 401
+              :exception "clojure.lang.ExceptionInfo"}
+             info-props))
+    (t/is (not (contains? token-props :response-body)))
+    (t/is (not (contains? info-props :http-body)))
+    (t/is (not (contains? info-props :hint)))))
+
+(t/deftest failure-log-props-keeps-uncoded-cause
+  (let [cause (NullPointerException. "boom")
+        props (#'oidc/failure-log-props cause)]
+    (t/is (= {:cause cause} props))))
+
+(t/deftest failure-log-props-filters-ex-data-in-cause-chain
+  (let [coded (ex-info "coded"
+                       {:code :unable-to-fetch-access-token
+                        :response-status 400
+                        :response-body "{\"error\":\"invalid_client\"}"})
+        cause (ex-info "outer" {} coded)
+        props (#'oidc/failure-log-props cause)]
+    (t/is (= {:exception "clojure.lang.ExceptionInfo"} props))))
 
 (t/deftest token-rejection-classifies-only-invalid-grant-400
-  (let [invalid (ex-info "unable to fetch access token"
-                         {:type :internal
-                          :code :unable-to-fetch-access-token
-                          :response-status 400
-                          :response-body "{\"error\":\"invalid_grant\"}"})
-        server  (ex-info "unable to fetch access token"
-                         {:type :internal
-                          :code :unable-to-fetch-access-token
-                          :response-status 500
-                          :response-body "{\"error\":\"invalid_grant\"}"})
-        client  (ex-info "unable to fetch access token"
-                         {:type :internal
-                          :code :unable-to-fetch-access-token
-                          :response-status 400
-                          :response-body "{\"error\":\"invalid_client\"}"})
-        garbage (ex-info "unable to fetch access token"
-                         {:type :internal
-                          :code :unable-to-fetch-access-token
-                          :response-status 400
-                          :response-body "not-json"})
-        rejection (#'oidc/token-rejection invalid)]
-    (t/is (= {:level :wrn
-              :error "oidc-retry"
+  (let [description "Authorization code does not match the redirect URI"
+        invalid     (ex-info "unable to fetch access token"
+                             {:type :internal
+                              :code :unable-to-fetch-access-token
+                              :response-status 400
+                              :response-body (format "{\"error\":\"invalid_grant\",\"error_description\":\"%s\"}"
+                                                     description)})
+        longbody    (ex-info "unable to fetch access token"
+                             {:type :internal
+                              :code :unable-to-fetch-access-token
+                              :response-status 400
+                              :response-body (format "{\"error\":\"invalid_grant\",\"error_description\":\"%s\"}"
+                                                     (str/join (repeat 250 "x")))})
+        bare        (ex-info "unable to fetch access token"
+                             {:type :internal
+                              :code :unable-to-fetch-access-token
+                              :response-status 400
+                              :response-body "{\"error\":\"invalid_grant\"}"})
+        server      (ex-info "unable to fetch access token"
+                             {:type :internal
+                              :code :unable-to-fetch-access-token
+                              :response-status 500
+                              :response-body "{\"error\":\"invalid_grant\"}"})
+        client      (ex-info "unable to fetch access token"
+                             {:type :internal
+                              :code :unable-to-fetch-access-token
+                              :response-status 400
+                              :response-body "{\"error\":\"invalid_client\"}"})
+        garbage     (ex-info "unable to fetch access token"
+                             {:type :internal
+                              :code :unable-to-fetch-access-token
+                              :response-status 400
+                              :response-body "not-json"})
+        rejection   (#'oidc/token-rejection invalid)]
+    (t/is (= {:error "oidc-retry"
               :code :unable-to-fetch-access-token
               :reason "invalid-grant"
-              :response-status 400}
+              :response-status 400
+              :error-description description}
              rejection))
+    (t/is (= (str/join (repeat 200 "x"))
+             (:error-description (#'oidc/token-rejection longbody))))
+    (t/is (nil? (:error-description (#'oidc/token-rejection bare))))
     (t/is (nil? (#'oidc/token-rejection server)))
     (t/is (nil? (#'oidc/token-rejection client)))
-    (t/is (nil? (#'oidc/token-rejection garbage)))
-    (t/is (not (str/includes? (pr-str rejection) "invalid_grant")))))
+    (t/is (nil? (#'oidc/token-rejection garbage)))))
 
 (t/deftest callback-invalid-grant-redirects-to-login-retry
   (let [cfg      (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
