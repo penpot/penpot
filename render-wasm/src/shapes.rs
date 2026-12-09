@@ -2188,11 +2188,14 @@ impl Shape {
 
     /// When true, the container's own fill shadow mask is enough and descendant
     /// silhouettes can be skipped (same geometry assumption as the direct path).
+    /// A clipping frame covers its content wherever it goes; any other frame
+    /// needs every descendant inside it.
     /// Image-only fills never cover: PNG alpha can leave holes over children.
     pub fn container_fill_covers_shadow_descendants(&self, tree: ShapesPoolRef) -> bool {
         self.is_filled_frame()
             && !self.has_only_image_fills()
-            && self.descendants_contained_for_frame_shadow(tree, self.selrect())
+            && (self.clip_content
+                || self.descendants_contained_for_frame_shadow(tree, self.selrect()))
     }
 
     fn is_filled_frame(&self) -> bool {
@@ -2909,6 +2912,7 @@ mod tests {
 
         let frame = pool.get(&frame_id).expect("frame");
         assert!(frame.uses_direct_container_drop_shadow(&pool));
+        assert!(frame.container_fill_covers_shadow_descendants(&pool));
     }
 
     #[test]
