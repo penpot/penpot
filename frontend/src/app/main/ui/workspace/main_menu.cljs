@@ -555,11 +555,20 @@
          (tr "workspace.header.menu.redo")]
         [:> shortcuts* {:id :redo}]])]))
 
+(defn offers-add-shared?
+  "Whether the File menu offers to publish the open file as a shared
+  library: to an editor, and never on a branch, whose `branch` context is
+  set. The files that use a library read main, so the server refuses to
+  share a branch. Withdrawing a branch shared before stays offered."
+  [can-edit branch]
+  (boolean (and can-edit (nil? branch))))
+
 (mf/defc file-menu*
   {::mf/private true}
   [{:keys [on-close file]}]
   (let [file-id      (:id file)
         shared?      (:is-shared file)
+        branch       (mf/deref refs/branch-context)
 
         objects      (mf/deref refs/workspace-page-objects)
         selected     (mf/deref refs/selected-shapes)
@@ -572,6 +581,10 @@
 
         perms        (mf/use-ctx ctx/permissions)
         can-edit     (:can-edit perms)
+        ;; the library entry heads the menu, divided from the rest
+        library-entry? (if ^boolean shared?
+                         (boolean can-edit)
+                         (offers-add-shared? can-edit branch))
 
         on-remove-shared
         (mf/use-fn
@@ -682,7 +695,7 @@
           [:span {:class (stl/css :item-name)}
            (tr "dashboard.unpublish-shared")]])
 
-       (when can-edit
+       (when library-entry?
          [:> dropdown-menu-item* {:class (stl/css :base-menu-item :submenu-item)
                                   :on-click    on-add-shared
                                   :on-key-down on-add-shared-key-down
@@ -692,7 +705,8 @@
 
      (when can-edit
        [:*
-        [:div {:class (stl/css :separator)}]
+        (when library-entry?
+          [:div {:class (stl/css :separator)}])
 
         [:> dropdown-menu-item* {:class (stl/css :base-menu-item :submenu-item)
                                  :on-click    on-pin-version
