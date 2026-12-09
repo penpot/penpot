@@ -431,6 +431,19 @@ Use `./scripts/test-postgres list` to inspect instances. If a crash, SIGKILL or 
 
 Devenv also keeps the existing per-workspace test database on the shared PostgreSQL cluster. It injects `PENPOT_TEST_DATABASE_URI` and `PENPOT_TEST_REDIS_URI`, so direct backend test commands continue to work. These databases share cluster-wide state; use the disposable manager when a test needs full PostgreSQL isolation. GitHub Actions supplies its own test DB and Redis configuration. `scripts/psql --test` uses its own `PENPOT_DB_*` configuration, and `scripts/recreate-test-db` uses `PENPOT_TEST_DATABASE_*` with its own defaults; neither automatically selects a managed instance. The latter drops and recreates its selected database, so verify the target before using it. Neither tool is the normal managed cleanup path.
 
+#### Warm test JVM
+
+For the edit-and-rerun loop, `backend/scripts/test-repl` keeps a test JVM running inside the devenv, so a focused run reloads only the namespaces that changed and takes about a second instead of a cold start. It uses the workspace's test database and runs `clojure.test` in a fixed order, so keep `./scripts/ci --test --isolated backend` for a CI-style run before you push.
+
+```bash
+backend/scripts/test-repl test backend-tests.db-test   # a namespace, or ns/var; several ids allowed
+backend/scripts/test-repl test                         # every backend test
+backend/scripts/test-repl eval '(+ 1 2)'               # evaluate in the test JVM
+backend/scripts/test-repl cancel                       # stop the current run before its next namespace
+```
+
+Calls take turns through a lock and wait for it up to `PENPOT_TEST_REPL_TIMEOUT` seconds (default 1800). A run starts no namespace after that timeout. The JVM restarts by itself when `backend/deps.edn` or `common/deps.edn` changes. The exit status says what happened: 0 passed, 1 a test failed, 2 the JVM did not start, 3 the reload failed, 124 timed out, 130 cancelled.
+
 #### Backend development process
 
 The backend related process is located in the tmux **window 4**, and
