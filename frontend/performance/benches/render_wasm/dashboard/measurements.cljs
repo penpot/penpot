@@ -6,6 +6,7 @@
 
 (ns benches.render-wasm.dashboard.measurements
   (:require
+   [benches.render-wasm.memory :as memory]
    [benches.render-wasm.report.evidence :as evidence]))
 
 (defn- get-status
@@ -58,14 +59,11 @@
     (filterv (complement :warmup?) records)))
 
 (defn- get-setup-reading
-  [metric fallback-metric {:keys [preparation-id diagnostics failure warmup?]}]
+  [metric fallback-metric {:keys [diagnostics] :as preparation}]
   (let [key (if (contains? diagnostics metric) metric fallback-metric)]
     (when (contains? diagnostics key)
       (let [value (get diagnostics key)]
-        {:preparation-id preparation-id
-         :warmup? warmup?
-         :value value
-         :status (get-status (evidence/invalid-reason value) (boolean failure) warmup?)}))))
+        (get-execution-reading preparation value (evidence/invalid-reason value))))))
 
 (defn- get-setup-row
   [preparations metric fallback-metric description]
@@ -76,10 +74,9 @@
      :missing (- (count preparations) (count readings))}))
 
 (defn- get-setup-rows
-  [definition preparations show-warmups]
+  [preparations show-warmups]
   (if (seq preparations)
-    (let [preparations (mapv #(assoc % :warmup? (evidence/preparation-warmup? definition %)) preparations)
-          visible      (get-visible show-warmups preparations)]
+    (let [visible (get-visible show-warmups preparations)]
       [(get-setup-row visible :module-init-ms :module-ms "Module initialization")
        (get-setup-row visible :graphics-init-ms :graphics-ms "Graphics initialization")
        (get-setup-row visible :upload-ms :upload-ms "Scene upload")])
@@ -99,18 +96,79 @@
        :readings readings
        :missing (- (count executions) (count readings))})))
 
+(defn- get-owner-snapshots
+  [limit owner]
+  (map-indexed (fn [index {:keys [values invalid-reason] :as snapshot}]
+                 (assoc snapshot
+                        :owner owner
+                        :reading (inc index)
+                        :limit limit
+                        :invalid-reason (or invalid-reason (memory/get-invalid-reason values limit))))
+               (:memory-samples owner)))
+
+(defn- get-memory-row
+  [[phase source tag] snapshots metric label]
+  {:id [phase nil [source tag metric]]
+   :checkpoint [source tag]
+   :name label
+   :definition {:unit :bytes}
+   :readings (mapv (fn [{:keys [owner values reading invalid-reason]}]
+                     (assoc (get-execution-reading owner (get values metric) invalid-reason)
+                            :reading reading
+                            :linear-memory-bytes (:linear-memory-bytes values)))
+                   snapshots)})
+
+(defn- get-memory-rows
+  [snapshots]
+  (let [get-id (juxt :phase :source :tag)
+        groups (group-by get-id snapshots)]
+    (into []
+          (mapcat (fn [id]
+                    (let [samples (get groups id)]
+                      [(get-memory-row id samples :allocator-in-use-bytes "Allocator in use")
+                       (get-memory-row id samples :allocator-free-bytes "Allocator free chunks")])))
+          (distinct (map get-id snapshots)))))
+
+(defn- get-memory-chart
+  [preparations attempts show-warmups]
+  (let [owners (filter (comp seq :memory-samples) (concat preparations attempts))]
+    (when (seq owners)
+      (let [limits     (into {}
+                             (map (juxt :preparation-id #(get-in % [:diagnostics :linear-memory-limit-bytes])))
+                             preparations)
+            snapshots  (into []
+                             (mapcat #(get-owner-snapshots (get limits (:preparation-id %)) %))
+                             (get-visible show-warmups owners))
+            capacities (into []
+                             (comp (remove :invalid-reason)
+                                   (map #(get-in % [:values :linear-memory-bytes])))
+                             snapshots)]
+        {:rows (get-memory-rows snapshots)
+         :capacity-range (when (seq capacities) [(reduce min capacities) (reduce max capacities)])
+         :limits (into []
+                       (comp (map :limit)
+                             (filter #(and (js/Number.isSafeInteger %) (pos? %)))
+                             (distinct))
+                       snapshots)}))))
+
 (defn get-case-rows
-  "Returns setup, command and phase rows for a saved case.
+  "Returns timing rows and any memory chart for a saved case.
   The show-warmups option controls which readings contribute to the rows."
-  [{:keys [definition preparations quantities executions command-ids]}
+  [{:keys [definition preparations attempts quantities executions command-ids]}
    {:keys [show-warmups] :or {show-warmups true}}]
-  (let [visible (update-vals executions #(get-visible show-warmups %))
-        ids     (group-command-ids command-ids)]
-    {:setup-rows (get-setup-rows definition preparations show-warmups)
+  (let [preparations (mapv (fn [preparation]
+                             (assoc preparation
+                                    :warmup? (evidence/preparation-warmup? definition preparation)
+                                    :preparation-outcome (if (:failure preparation) :failed :completed)))
+                           preparations)
+        visible      (update-vals executions #(get-visible show-warmups %))
+        ids          (group-command-ids command-ids)]
+    {:setup-rows (get-setup-rows preparations show-warmups)
      :command-rows (mapv #(get-command-row quantities visible %) ids)
      :phase-rows (into []
                        (keep #(get-phase-row % (get visible %)))
-                       evidence/phase-order)}))
+                       evidence/phase-order)
+     :memory (get-memory-chart preparations attempts show-warmups)}))
 
 (defn- command-elapsed?
   [{[_phase _command metric] :id}]

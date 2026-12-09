@@ -1485,9 +1485,13 @@ with one empty card. **Choose a run** lists saved runs from
 `target/performance/render-wasm/runs/`. Reload to see newly saved runs. Use
 **or choose file** to open a `run.transit` file from another location.
 
-Opening a run fills the card, shows its first planned case, and adds a new
-empty card below it. Each card has its own case controls and chart scales.
-Compare values on the axes.
+Opening a run in the trailing empty card shows its first planned case and
+adds a new empty card below it. Use the picker in a filled card's header to
+replace its run. The card shows the current run while the replacement loads.
+A read error keeps that run open. Invalid run data clears the card and shows
+an error. A successful replacement keeps the card's chart settings and selects
+the same case when available, or the first planned case. Each card has its own
+case controls and chart scales. Compare values on the axes.
 
 Quantity rows sit under their command heading within Preparation, Main, or
 Reset. Each row pools raw readings for one quantity, and setup timings supply
@@ -1507,6 +1511,16 @@ attempt. The logarithmic option keeps zero visible. Triangles mark warmups.
 Crosses mark readings from failed attempts or preparations. Turn off Show
 warmups to filter warmup readings from the plots and row counts. Row labels
 count invalid readings and executions without readings for that row.
+
+For cases with WASM memory snapshots, a separate plot shows allocator bytes
+in use and bytes in free chunks for each phase and tag. Each valid snapshot
+contributes a dot to both rows, including repeated snapshots with the same
+tag. The header shows the observed linear capacity of the plotted snapshots
+and the configured memory limit. The linear axis uses one unit per chart.
+Log ticks and individual readings choose B, KiB (1,024 B), or MiB
+(1,048,576 B) by size. Tooltips and the header include exact byte counts.
+Hover over a dot for its snapshot number, linear capacity, and preparation
+or attempt. Show warmups and Log scale apply to timing and memory charts.
 
 Download run saves the opened run as `run.transit`. Download case saves a
 Transit extract with the selected case, its preparations, attempts, traces,
