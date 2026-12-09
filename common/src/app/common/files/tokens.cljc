@@ -619,10 +619,8 @@
   "Obtain the set-ids that needs to be active for a particular set of theme ids"
   [active-theme-ids tokens-lib]
   (let [active-themes (map #(ctob/get-theme tokens-lib %) active-theme-ids)
-        active-set-names (reduce set/union #{} (map :sets active-themes))
-        active-sets (map #(ctob/get-set-by-name tokens-lib %) active-set-names)
-        active-set-ids (into #{} (map ctob/get-id) active-sets)]
-    active-set-ids))
+        active-set-names (reduce set/union #{} (map :sets active-themes))]
+    (ctob/get-set-ids-by-name tokens-lib active-set-names)))
 
 (defn get-active-themes
   "Return an ordered sequence of active themes"

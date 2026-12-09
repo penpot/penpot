@@ -256,9 +256,8 @@
 
 (defn- make-status-with-theme
   [tokens-lib theme]
-  (let [sets (map #(ctob/get-set-by-name tokens-lib %) (:sets theme))]
-    (ctos/make-tokens-status :active-theme-ids #{(:id theme)}
-                             :active-set-ids (into #{} (map ctob/get-id sets)))))
+  (ctos/make-tokens-status :active-theme-ids #{(:id theme)}
+                           :active-set-ids (ctob/get-set-ids-by-name tokens-lib (:sets theme))))
 
 (mf/defc edit-create-theme*
   [{:keys [change-view theme on-save is-editing has-prev-view]}]

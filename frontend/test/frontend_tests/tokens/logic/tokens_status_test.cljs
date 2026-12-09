@@ -41,6 +41,19 @@
 (defn- get-tokens-status [file]
   (get-in file [:data :tokens-status]))
 
+(defn- setup-file-with-missing-set
+  "Create a file with a theme that references a set the library does not have."
+  []
+  (-> (tho/sample-file-with-tokens
+       :lib-fn #(-> %
+                    (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-active)
+                                                       :name "set-active"))
+                    (ctob/add-theme (ctob/make-token-theme :id (thi/new-id! :theme-missing-set)
+                                                           :name "theme-missing-set"
+                                                           :group "group-1"
+                                                           :sets #{"set-active" "missing-set"})))
+       :status-fn #(ctos/set-tokens-status % #{} #{}))))
+
 (t/deftest test-set-token-theme-active-deactivate
   (t/async
     done
@@ -116,3 +129,23 @@
                  "inactive theme should become active after toggle")
            (t/is (ctos/set-active? status set-id)
                  "set should be active when its theme is toggled on")))))))
+
+(t/deftest test-toggle-token-theme-active-with-missing-set
+  (t/async
+    done
+    (let [file      (setup-file-with-missing-set)
+          store     (ths/setup-store file)
+          theme-id  (thi/id :theme-missing-set)
+          events    [(dwtl/toggle-token-theme-active theme-id)]]
+
+      (tohs/run-store-async
+       store done events
+       (fn [new-state]
+         (let [status (get-tokens-status (ths/get-file-from-state new-state))]
+           (t/is (ctos/theme-active? status theme-id)
+                 "theme should be active after toggle")
+           (t/is (= #{(thi/id :set-active)}
+                    (ctos/get-active-set-ids status))
+                 "only the sets of the library are active")
+           (t/is (not (contains? (ctos/get-active-set-ids status) nil))
+                 "the tokens status does not carry a nil set id")))))))

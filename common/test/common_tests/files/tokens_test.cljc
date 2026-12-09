@@ -6,7 +6,9 @@
 
 (ns common-tests.files.tokens-test
   (:require
+   [app.common.files.changes :as ch]
    [app.common.files.tokens :as cfo]
+   [app.common.schema :as sm]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.tokens :as tht]
@@ -677,8 +679,8 @@
                                                                 :name "theme-1"
                                                                 :group ""
                                                                 :sets #{"set-a" "nonexistent-set"})))]
-      (t/is (contains? (calculate-active-sets #{(thi/id :theme-1)} tokens-lib) (thi/id :set-a)))
-      (t/is (= 2 (count (calculate-active-sets #{(thi/id :theme-1)} tokens-lib))))))
+      (t/is (= #{(thi/id :set-a)}
+               (calculate-active-sets #{(thi/id :theme-1)} tokens-lib)))))
 
   (t/testing "returns empty set when themes have no sets"
     (let [tokens-lib (-> (ctob/make-tokens-lib)
@@ -693,6 +695,33 @@
     (let [tokens-lib (-> (ctob/make-tokens-lib))]
       (t/is (= #{}
                (calculate-active-sets #{} tokens-lib))))))
+
+(t/deftest test-activate-theme-with-missing-set
+  (t/testing "activating a theme that references a missing set only activates the existing sets"
+    (let [tokens-lib    (-> (ctob/make-tokens-lib)
+                            (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-a) :name "set-a"))
+                            (ctob/add-theme (ctob/make-token-theme :id (thi/new-id! :theme-1)
+                                                                   :name "theme-1"
+                                                                   :group ""
+                                                                   :sets #{"set-a" "nonexistent-set"})))
+          tokens-status (ctos/make-tokens-status)
+          tokens-status' (cfo/activate-theme tokens-status tokens-lib (thi/id :theme-1))]
+      (t/is (= #{(thi/id :set-a)}
+               (ctos/get-active-set-ids tokens-status'))))))
+
+(t/deftest test-tokens-status-change-with-missing-set
+  (t/testing "the change that activates a theme with a missing set is a valid change"
+    (let [tokens-lib    (-> (ctob/make-tokens-lib)
+                            (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-a) :name "set-a"))
+                            (ctob/add-theme (ctob/make-token-theme :id (thi/new-id! :theme-1)
+                                                                   :name "theme-1"
+                                                                   :group ""
+                                                                   :sets #{"set-a" "nonexistent-set"})))
+          tokens-status (cfo/activate-theme (ctos/make-tokens-status) tokens-lib (thi/id :theme-1))
+          change        {:type :set-tokens-status
+                         :theme-ids (ctos/get-active-theme-ids tokens-status)
+                         :set-ids (ctos/get-active-set-ids tokens-status)}]
+      (t/is (= change (sm/check ch/schema:change change))))))
 
 (t/deftest test-get-active-themes
   (t/testing "returns only themes that are active in the status"

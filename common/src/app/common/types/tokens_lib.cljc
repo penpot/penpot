@@ -1334,6 +1334,18 @@
   (let [[group name] (split-theme-path path)]
     (get-theme-by-name tokens-lib group name)))
 
+(defn get-set-ids-by-name
+  "Get the ids of the sets of the library named in `set-names`.
+
+   The names that the library does not have are ignored: a theme may
+   reference a set that was deleted or renamed, and that reference does
+   not resolve to any set."
+  [tokens-lib set-names]
+  (into #{}
+        (comp (map get-id)
+              (remove nil?))
+        (map #(get-set-by-name tokens-lib %) set-names)))
+
 (defn- ensure-hidden-theme
   "A helper that is responsible to ensure that the hidden theme always
   exists on the themes data structure"
