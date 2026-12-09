@@ -60,7 +60,7 @@ declare -A TEST_CMD=(
   [exporter]="pnpm run test:quiet"
   [mcp]="pnpm run test"
   [plugins]="pnpm run test"
-  [library]="pnpm run test"
+  [library]="pnpm run build:lib && pnpm run test"
   [media-processor]="pnpm run test"
 )
 
