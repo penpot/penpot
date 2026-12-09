@@ -1428,7 +1428,7 @@ impl RenderState {
     pub fn render_shape(
         &mut self,
         shape: &Shape,
-        clip_bounds: Option<ClipStack>,
+        clip_bounds: Option<&ClipStack>,
         fills_surface_id: SurfaceId,
         strokes_surface_id: SurfaceId,
         innershadows_surface_id: SurfaceId,
@@ -1535,7 +1535,7 @@ impl RenderState {
                 canvas.translate(translation);
             });
 
-            if let Some(clips) = clip_bounds.as_ref() {
+            if let Some(clips) = clip_bounds {
                 self.apply_clip_stack_to_surfaces(clips, target_surface as u32, scale, None);
             }
 
@@ -1626,7 +1626,7 @@ impl RenderState {
         }
 
         // set clipping
-        if let Some(clips) = clip_bounds.as_ref() {
+        if let Some(clips) = clip_bounds {
             let scale = self.get_scale();
             self.apply_clip_stack_to_surfaces(clips, surface_ids, scale, Some(fills_surface_id));
         }
@@ -3154,7 +3154,7 @@ impl RenderState {
             }
             self.render_shape(
                 &element_strokes,
-                clip_bounds,
+                clip_bounds.as_ref(),
                 SurfaceId::Fills,
                 SurfaceId::Strokes,
                 SurfaceId::InnerShadows,
@@ -3312,7 +3312,7 @@ impl RenderState {
                 self.with_nested_blurs_suppressed(|state| {
                     state.render_shape(
                         shadow_shape,
-                        nested_clip_bounds,
+                        nested_clip_bounds.as_ref(),
                         SurfaceId::DropShadows,
                         SurfaceId::DropShadows,
                         SurfaceId::DropShadows,
@@ -3619,7 +3619,7 @@ impl RenderState {
             self.with_nested_blurs_suppressed(|state| {
                 state.render_shape(
                     &plain_shape,
-                    clip_bounds,
+                    clip_bounds.as_ref(),
                     SurfaceId::DropShadows,
                     SurfaceId::DropShadows,
                     SurfaceId::DropShadows,
@@ -3647,7 +3647,7 @@ impl RenderState {
             self.with_nested_blurs_suppressed(|state| {
                 state.render_shape(
                     &plain_shape,
-                    clip_bounds,
+                    clip_bounds.as_ref(),
                     SurfaceId::DropShadows,
                     SurfaceId::DropShadows,
                     SurfaceId::DropShadows,
@@ -3723,7 +3723,7 @@ impl RenderState {
                     // Apply offset and spread geometrically
                     state.render_shape(
                         &plain_shape,
-                        clip_bounds,
+                        clip_bounds.as_ref(),
                         temp_surface,
                         temp_surface,
                         temp_surface,
@@ -4237,7 +4237,7 @@ impl RenderState {
 
                 self.render_shape(
                     &element_for_inline,
-                    clip_bounds.clone(),
+                    clip_bounds.as_ref(),
                     SurfaceId::Fills,
                     SurfaceId::Strokes,
                     SurfaceId::InnerShadows,
