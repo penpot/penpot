@@ -41,6 +41,12 @@
   &:hover {
     background-color: var(--color-background-tertiary);
   }
+
+  // drawn inside the row: the list clips what is drawn outside it
+  &:focus-visible {
+    outline: $b-1 solid var(--color-accent-primary);
+    outline-offset: -$b-1;
+  }
 }
 
 .branch-entry-icon {

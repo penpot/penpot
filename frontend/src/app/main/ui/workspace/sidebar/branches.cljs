@@ -734,6 +734,15 @@
 
 ;; --- Branch list entry
 
+(defn entry-key-opens?
+  "Whether the key-down `event` on a branch row opens its branch, as a
+  click on the row does: Enter or Space pressed on the row itself. A key
+  pressed inside the row, in the rename input or on the options button,
+  keeps its own meaning."
+  [event]
+  (and (or (kbd/enter? event) (kbd/space? event))
+       (identical? (dom/get-target event) (dom/get-current-target event))))
+
 (mf/defc branch-entry*
   {::mf/private true}
   [{:keys [entry profiles current pr menu-open? on-set-menu]}]
@@ -767,6 +776,15 @@
          (fn [_]
            (when-not (deref editing?)
              (st/emit! (dwb/open-branch (:branch-file-id entry))))))
+
+        ;; the row is a button: Space must not scroll the list
+        on-key-down
+        (mf/use-fn
+         (mf/deps on-open)
+         (fn [event]
+           (when (entry-key-opens? event)
+             (dom/prevent-default event)
+             (on-open event))))
 
         on-compare
         (mf/use-fn
@@ -891,7 +909,10 @@
                                :is-archived closed?
                                :is-current current)
           :role "button"
-          :on-click (when-not current on-open)}
+          ;; the open branch is not a button: it takes no focus as a row
+          :tab-index (when-not current 0)
+          :on-click (when-not current on-open)
+          :on-key-down (when-not current on-key-down)}
      [:div {:class (stl/css :branch-entry-icon)}
       [:> i/icon* {:icon-id (if main? i/git-commit-vertical i/git-branch)}]]
 
