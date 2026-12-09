@@ -1225,6 +1225,22 @@ msgstr "チームのプロジェクト"
 msgid "dashboard.template.add-to-project"
 msgstr "プロジェクトに追加"
 
+#: src/app/main/ui/settings/options.cljs
+msgid "dashboard.text-language.description"
+msgstr "新しいファイルはこのプロファイルで始まります。ファイルごとに、メインメニューの「ファイル」で変更できます。デザインサイドバーでは、どのテキストにも任意のプロファイルを適用できます。"
+
+#: src/app/main/ui/settings/options.cljs
+msgid "dashboard.text-language.label"
+msgstr "デフォルトのプロファイル"
+
+#: src/app/main/ui/settings/options.cljs
+msgid "dashboard.text-language.none"
+msgstr "なし"
+
+#: src/app/main/ui/settings/options.cljs
+msgid "dashboard.text-language.title"
+msgstr "言語プロファイル"
+
 #: src/app/main/ui/settings/options.cljs:77
 msgid "dashboard.theme-change"
 msgstr "UIテーマ"
@@ -6188,6 +6204,10 @@ msgstr "定規を非表示"
 msgid "workspace.header.menu.hide-textpalette"
 msgstr "フォントパレットを非表示"
 
+#: src/app/main/ui/workspace/main_menu.cljs
+msgid "workspace.header.menu.language-none"
+msgstr "なし"
+
 #: src/app/main/ui/workspace/main_menu.cljs:416
 msgid "workspace.header.menu.lock-guides"
 msgstr "ガイドをロック"
@@ -6208,6 +6228,10 @@ msgstr "管理（ステータス：無効）"
 msgid "workspace.header.menu.mcp.server.status.enabled"
 msgstr "管理（ステータス：有効）"
 
+#: src/app/main/ui/workspace/main_menu.cljs
+msgid "workspace.header.menu.option.default-language-profile"
+msgstr "デフォルトの言語プロファイル"
+
 #: src/app/main/ui/workspace/main_menu.cljs:1039
 msgid "workspace.header.menu.option.edit"
 msgstr "編集"
@@ -6219,6 +6243,10 @@ msgstr "ファイル"
 #: src/app/main/ui/workspace/main_menu.cljs:1123
 msgid "workspace.header.menu.option.help-info"
 msgstr "ヘルプと情報"
+
+#: src/app/main/ui/workspace/main_menu.cljs
+msgid "workspace.header.menu.option.language"
+msgstr "言語プロファイル"
 
 #: src/app/main/ui/workspace/main_menu.cljs:1105
 msgid "workspace.header.menu.option.mcp"
