@@ -187,4 +187,57 @@ mod tests {
             "only the test should hold the typeface"
         );
     }
+
+    /// Strong ref count of font data. `SkData` is an `SkNVRefCnt`: no vtable, so
+    /// `fRefCnt` is its first field.
+    fn data_ref_count(data: &skia::Data) -> i32 {
+        unsafe {
+            let ptr: *const AtomicI32 = std::mem::transmute_copy(data);
+            (*ptr).load(Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn clear_fonts_releases_font_data_held_by_harfbuzz_cache() {
+        let mut resources = RenderResources::try_new_headless().expect("render resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+
+        let data = skia::Data::new_copy(FONT_BYTES);
+
+        // Guards the raw read above: one more handle must add exactly one ref.
+        assert_eq!(data_ref_count(&data), 1);
+        let extra = data.clone();
+        assert_eq!(data_ref_count(&data), 2);
+        drop(extra);
+
+        let family = FontFamily::new(Uuid::new_v4(), 400, FontStyle::Normal);
+        get_resources()
+            .fonts
+            .add_data(family, data.clone(), false, false)
+            .expect("store font");
+
+        // Laying out a paragraph makes HarfBuzz cache a face over the font data.
+        let mut text_style = skia::textlayout::TextStyle::new();
+        text_style.set_font_families(&[family.alias()]);
+        text_style.set_font_size(24.0);
+        let mut paragraph_style = skia::textlayout::ParagraphStyle::new();
+        paragraph_style.set_text_style(&text_style);
+        let mut builder = skia::textlayout::ParagraphBuilder::new(
+            &paragraph_style,
+            get_resources().fonts.font_collection(),
+        );
+        builder.add_text("Ag");
+        let mut paragraph = builder.build();
+        paragraph.layout(200.0);
+        drop(paragraph);
+        drop(builder);
+
+        clear_fonts();
+
+        assert_eq!(
+            data_ref_count(&data),
+            1,
+            "only the test should hold the font data"
+        );
+    }
 }
