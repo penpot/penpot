@@ -28,14 +28,18 @@
 
 ;; --- Banner: its primary button
 
-(t/deftest an-editor-is-asked-to-request-a-review
-  (t/is (= :request-review
-           (brs/banner-primary ahead-branch nil {:reviews true :can-edit true}))))
+(t/deftest a-branch-with-changes-is-compared-first
+  (t/is (= :compare
+           (brs/banner-primary ahead-branch nil {:reviews true :can-edit true}))
+        "the review is requested from the comparison")
+  (t/is (= :compare
+           (brs/banner-primary ahead-branch nil {:reviews false :can-edit true}))
+        "and so is the apply"))
 
-(t/deftest a-viewer-gets-no-primary-action-without-a-review
-  (t/is (nil? (brs/banner-primary ahead-branch nil {:reviews true :can-edit false})))
-  (t/is (nil? (brs/banner-primary behind-branch nil {:reviews true :can-edit false}))
-        "no update from main either"))
+(t/deftest a-viewer-can-compare-a-branch-with-changes
+  (t/is (= :compare (brs/banner-primary ahead-branch nil {:reviews true :can-edit false})))
+  (t/is (= :compare (brs/banner-primary behind-branch nil {:reviews true :can-edit false}))
+        "no update from main, which writes"))
 
 (t/deftest a-viewer-can-still-open-the-review
   (t/is (= :open-review
@@ -48,9 +52,9 @@
 ;; --- Banner: its options menu
 
 (t/deftest an-editor-gets-every-option-of-the-banner
-  (let [ids (brs/banner-menu behind-branch nil :request-review
+  (let [ids (brs/banner-menu ahead-branch nil :compare
                              {:reviews true :can-edit true})]
-    (t/is (= ["info" "update" "merge" "rename" "archive" "materialize"
+    (t/is (= ["info" "request-review" "merge" "rename" "archive" "materialize"
               "separator" "end"]
              ids))
     (t/is (not-any? #{"delete"} ids) "an open branch ends rather than being deleted")))

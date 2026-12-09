@@ -208,9 +208,7 @@ test("closing the branch review asks for confirmation", async ({ page }) => {
   await expect(page).not.toHaveURL(/pr-id/);
 });
 
-test("on a branch, requesting a review is the primary action", async ({
-  page,
-}) => {
+test("on a branch, comparing is the primary action", async ({ page }) => {
   const workspacePage = new WorkspacePage(page);
   await setupBranchReview(workspacePage);
   // the open file IS a branch without an open branch review
@@ -222,16 +220,19 @@ test("on a branch, requesting a review is the primary action", async ({
   });
   await workspacePage.goToWorkspace();
 
-  // applying moved behind the kebab menu; requesting a review is primary
+  // the changes are compared first: requesting a review and applying
+  // live in the comparison and behind the kebab menu
+  const banner = page.locator("#branch-banner");
+  await expect(banner.getByRole("button", { name: "Compare" })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Request review" }),
-  ).toBeVisible();
+    banner.getByRole("button", { name: "Request review" }),
+  ).toBeHidden();
   await expect(
-    page.getByRole("button", { name: "Apply to main" }),
+    banner.getByRole("button", { name: "Apply to main" }),
   ).toBeHidden();
 
-  const banner = page.locator("#branch-banner");
   await banner.getByRole("button", { name: "Options" }).click();
+  await expect(page.getByText("Request review")).toBeVisible();
   await page.getByText("Apply to main").click();
   await expect(
     page.getByRole("dialog").getByText("Apply to main"),

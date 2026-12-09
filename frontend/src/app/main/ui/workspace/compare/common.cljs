@@ -12,6 +12,8 @@
    [app.common.files.branch-merge :as bm]
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
+   [app.main.data.modal :as modal]
+   [app.main.data.workspace.branch-reviews :as dwbr]
    [app.main.data.workspace.branches :as dwb]
    [app.main.data.workspace.compare :as dwcp]
    [app.main.refs :as refs]
@@ -48,7 +50,9 @@
                    resolution when it is a conflict;
     `:writable`    whether the user can act on the branch (`writable?`).
                    The team permission is read, not `refs/permissions`,
-                   which takes edition away while comparing."
+                   which takes edition away while comparing;
+    `:reviews`     whether branch reviews are on, and `:review` the open
+                   review of the branch, nil without one."
   []
   (let [mode      (mf/deref refs/compare-mode)
         diff-st   (mf/deref refs/branch-diff)
@@ -56,6 +60,8 @@
         data      (mf/deref refs/workspace-data)
         team      (mf/deref refs/team)
         context   (mf/deref refs/branch-context)
+        reviews?  (dwbr/enabled?)
+        reviews   (mf/deref refs/branch-reviews)
 
         {:keys [branch phase selected]} mode
         {:keys [status diff resolutions]} diff-st
@@ -99,7 +105,13 @@
      :item        item
      :res         (get resolutions (:id item))
      :writable    (writable? {:status branch-status}
-                             (get-in team [:permissions :can-edit]))}))
+                             (get-in team [:permissions :can-edit]))
+     :reviews     reviews?
+     :review      (when reviews?
+                    (->> (:data reviews)
+                         (filter #(and (= "open" (:status %))
+                                       (= (:id branch) (:file-branch-id %))))
+                         (first)))}))
 
 ;; --- What the canvas shows
 
@@ -338,8 +350,24 @@
   []
   (st/emit! (dwcp/apply-resolutions)))
 
+(defn- apply-action
+  [branch excluded kept]
+  {:id :apply
+   :label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
+   :icon i/git-branch
+   :merge true
+   :disabled (zero? kept)
+   :on-click #(brc/open-apply-dialog branch excluded)})
+
+(defn- request-review-action
+  [branch]
+  {:id :request-review
+   :label (tr "workspace.branch-review.menu.request-review")
+   :icon i/git-pull-request-create-arrow
+   :on-click #(modal/show! :create-branch-review {:branch branch})})
+
 (defn- compare-bar
-  [{:keys [branch status incoming model viewed excluded writable]}]
+  [{:keys [branch status incoming model viewed excluded writable reviews review]}]
   (let [{:keys [counted decisions kept left-out]} model
         loaded?    (= status :loaded)
         total      (count counted)
@@ -380,12 +408,16 @@
                 :disabled (zero? kept)
                 :on-click #(brc/confirm-update! branch excluded)}
 
+               ;; a branch without a review asks for one first: applying
+               ;; stays one step away, as the secondary action
+               (and reviews (nil? review))
+               (request-review-action branch)
+
                :else
-               {:label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
-                :icon i/git-branch
-                :merge true
-                :disabled (zero? kept)
-                :on-click #(brc/open-apply-dialog branch excluded)})}))
+               (apply-action branch excluded kept))
+     :secondary (when (and loaded? writable (zero? decisions) (not incoming)
+                           reviews (nil? review))
+                  (apply-action branch excluded kept))}))
 
 (defn- resolve-bar
   "The bar while the conflicts are resolved. The choices are always
@@ -416,8 +448,9 @@
   compare mode, for the banner that draws it: its `:icon` (a `:warning`
   one while conflicts wait), `:title` and `:detail`, the `:progress` of
   the review or of the decisions, the way out (`:exit`, drawn as its
-  `:icon` alone, its `:label` in a tooltip) and the main `:action`, each
-  `{:label :on-click}` with `:disabled` and `:icon`. An
+  `:icon` alone, its `:label` in a tooltip), the main `:action` and a
+  `:secondary` one, each `{:label :on-click}` with `:disabled` and
+  `:icon`. An
   action that merges into main says so (`:merge`), as not everybody may
   merge."
   [comparison]

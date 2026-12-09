@@ -41,8 +41,9 @@
       (= :settled status)
       [:> tag* {:variant "pill"} (tr "workspace.branches.compare.copies.settled-tag")]
 
+      ;; left out reads in the neutral tone: the blue one is an edit's
       excluded
-      [:> tag* {:tone "info" :variant "pill"} (tr "workspace.branches.compare.row.left-out")]
+      [:> tag* {:tone "neutral" :variant "pill"} (tr "workspace.branches.compare.row.left-out")]
 
       ;; reviewing is the user's progress, not what happened to the
       ;; entry: a quiet tag in the place of the coloured status

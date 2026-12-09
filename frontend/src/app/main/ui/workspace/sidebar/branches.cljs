@@ -999,8 +999,9 @@
       (and can-edit (pos? (or conflicts 0)))      :resolve
       (and can-edit (pos? (or behind 0)))         :update
       (and reviews (some? review))                :open-review
-      (and can-edit reviews (pos? (or ahead 0)))  :request-review
-      (and can-edit (pos? (or ahead 0)))          :merge)))
+      ;; the changes are looked at first: a review is requested, and the
+      ;; branch applied, from the comparison
+      (pos? (or ahead 0))                         :compare)))
 
 (defn banner-menu
   "The ids of the entries of the bottom banner's options menu, in order,
@@ -1614,7 +1615,7 @@
   {::mf/private true}
   []
   (let [comparison (cc/use-comparison)
-        {:keys [icon warning title detail exit action]} (cc/bar comparison)]
+        {:keys [icon warning title detail exit action secondary]} (cc/bar comparison)]
     [:div {:class (stl/css :branch-banner-content)}
      [:div {:class (stl/css-case :branch-banner-icon true
                                  :branch-banner-icon-warning warning)}
@@ -1624,6 +1625,12 @@
       [:span {:class (stl/css :branch-banner-review)} detail]]
      [:div {:class (stl/css :branch-banner-separator)}]
      [:div {:class (stl/css :branch-banner-actions)}
+      (when (some? secondary)
+        [:> button* {:variant "secondary"
+                     :icon (:icon secondary)
+                     :disabled (boolean (:disabled secondary))
+                     :on-click (:on-click secondary)}
+         (:label secondary)])
       (when (some? action)
         [:> button* {:variant "primary"
                      :icon (:icon action)
@@ -1691,18 +1698,6 @@
         on-restore   (mf/use-fn (mf/deps ctx) #(confirm-archive! ctx false))
         on-materialize (mf/use-fn (mf/deps ctx) #(confirm-materialize! ctx))
         on-resolve   (mf/use-fn (mf/deps ctx) #(st/emit! (dwcp/enter ctx) (dwcp/start-resolve)))
-
-        on-merge
-        (mf/use-fn
-         (mf/deps ctx)
-         (fn [_]
-           (reset! menu-open* false)
-           (brc/open-apply-dialog ctx)))
-
-        on-request-review
-        (mf/use-fn
-         (mf/deps ctx)
-         #(modal/show! :create-branch-review {:branch ctx}))
 
         on-open-review
         (mf/use-fn
@@ -1857,7 +1852,7 @@
 
              :else
              [:*
-              [:> button* {:variant "secondary"
+              [:> button* {:variant (if (= primary :compare) "primary" "secondary")
                            :icon i/git-compare-arrows
                            :on-click on-compare}
                (tr "workspace.branches.compare")]
@@ -1888,17 +1883,6 @@
                              :on-click on-open-review}
                  (tr "workspace.branch-review.actions.open-review")]
 
-                :request-review
-                [:> button* {:variant "primary"
-                             :icon i/git-pull-request-create-arrow
-                             :on-click on-request-review}
-                 (tr "workspace.branch-review.menu.request-review")]
-
-                :merge
-                [:> button* {:variant "primary"
-                             :icon i/git-branch
-                             :on-click on-merge}
-                 (tr "workspace.branches.apply.confirm-title")]
 
                 nil)])
 

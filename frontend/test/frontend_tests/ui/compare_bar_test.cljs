@@ -20,8 +20,10 @@
   "A loaded comparison of the branch with main. `incoming` lists main's
   changes, as an update does; `writable` says whether the user can act
   on the branch."
-  [& {:keys [incoming writable model] :or {model three-changes}}]
+  [& {:keys [incoming writable model reviews review] :or {model three-changes}}]
   {:branch {:id :branch :status "open"}
+   :reviews reviews
+   :review review
    :phase :compare
    :status :loaded
    :incoming incoming
@@ -59,3 +61,23 @@
   (t/is (false? (cc/writable? {:status "open"} false)) "a viewer")
   (t/is (false? (cc/writable? {:status "archived"} true)) "an archived branch")
   (t/is (false? (cc/writable? {:status "merged"} true)) "a merged branch"))
+
+(t/deftest without-a-review-the-comparison-asks-for-one-first
+  (let [bar (cc/bar (comparison :writable true :reviews true))]
+    (t/is (= :request-review (:id (:action bar))))
+    (t/is (= :apply (:id (:secondary bar))) "applying stays one step away")))
+
+(t/deftest with-a-review-open-the-comparison-applies
+  (let [bar (cc/bar (comparison :writable true :reviews true :review {:id :review}))]
+    (t/is (= :apply (:id (:action bar))))
+    (t/is (nil? (:secondary bar)))))
+
+(t/deftest without-reviews-the-comparison-applies
+  (let [bar (cc/bar (comparison :writable true :reviews false))]
+    (t/is (= :apply (:id (:action bar))))
+    (t/is (nil? (:secondary bar)))))
+
+(t/deftest a-viewer-is-not-asked-for-a-review
+  (let [bar (cc/bar (comparison :writable false :reviews true))]
+    (t/is (nil? (:action bar)))
+    (t/is (nil? (:secondary bar)))))

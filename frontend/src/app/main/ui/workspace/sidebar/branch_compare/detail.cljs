@@ -94,7 +94,7 @@
                        :summary (when-not (bm/settled? item) (brc/change-summary item))}
       [:> status-tag* {:status (:status item)}]
       (when excluded
-        [:> tag* {:tone "info"} (tr "workspace.branches.compare.row.left-out")])]
+        [:> tag* {:tone "neutral"} (tr "workspace.branches.compare.row.left-out")])]
 
      (when conflict?
        [:> brl/notice* {:level :warning}
