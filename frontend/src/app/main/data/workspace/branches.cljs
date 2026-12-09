@@ -282,15 +282,25 @@
 
 (defn set-branch-description
   "Update a branch's free-text description (shown in the Branch info modal).
-  Refreshes the panel and the on-branch banner so the new value is visible."
-  [id description]
-  (assert (uuid? id) "expected valid uuid for `id`")
-  (ptk/reify ::set-branch-description
-    ptk/WatchEvent
-    (watch [_ _ _]
-      (->> (rp/cmd! :update-file-branch-info {:branch-id id :description description})
-           (rx/mapcat (fn [_] (rx/of (fetch-branches) (fetch-branch-context))))
-           (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.lifecycle.error")))))))))
+  Refreshes the panel and the on-branch banner so the new value is visible.
+  `on-success` gets the description the server stored, and `on-error` is
+  called after the refusal toast, so the dialog that asked can show the
+  saved text or keep the user's draft."
+  ([id description] (set-branch-description id description nil))
+  ([id description {:keys [on-success on-error]}]
+   (assert (uuid? id) "expected valid uuid for `id`")
+   (ptk/reify ::set-branch-description
+     ptk/WatchEvent
+     (watch [_ _ _]
+       (->> (rp/cmd! :update-file-branch-info {:branch-id id :description description})
+            (rx/mapcat (fn [answer]
+                         (when on-success
+                           (on-success (:description answer)))
+                         (rx/of (fetch-branches) (fetch-branch-context))))
+            (rx/catch (fn [cause]
+                        (when on-error
+                          (on-error cause))
+                        (rx/of (refusal-notification cause (tr "workspace.branches.lifecycle.error"))))))))))
 
 (defn archive-branch
   "Archive a branch, or restore it with `archived?` false. The context

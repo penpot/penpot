@@ -855,3 +855,36 @@
                                             "the marker of the compared branch leaves it"))
                (rx/push! stopper nil)
                (rx/dispose! store))))))
+
+;;; --- Branch info: the description the user saves
+
+(def ^:private described-branch-id (uuid/next))
+
+(t/deftest ^:async a-saved-description-reports-the-saved-text
+  (let [saved (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd params]
+                                   (if (= cmd :update-file-branch-info)
+                                     (rx/of (select-keys params [:description]))
+                                     (rx/empty))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/set-branch-description
+                                 described-branch-id "New copy"
+                                 {:on-success #(reset! saved %)}))
+               (await (async/wait-for #(some? @saved) "the save answers"))
+               (t/is (= "New copy" @saved)
+                     "the dialog gets the text the server stored")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-failed-description-save-reports-the-failure
+  (let [failed (atom false)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [_ _] (rx/throw (ex-info "network" {}))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/set-branch-description
+                                 described-branch-id "New copy"
+                                 {:on-error #(reset! failed true)}))
+               (await (async/wait-for #(true? @failed) "the failure answers"))
+               (t/is (true? @failed)
+                     "the dialog stays in edit mode with the text")
+               (rx/dispose! store))))))

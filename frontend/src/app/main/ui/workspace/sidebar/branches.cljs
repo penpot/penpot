@@ -590,21 +590,37 @@
         ;; only an open branch carries change counts
         open?     (= "open" status)
 
+        ;; the `branch` prop is the row the dialog opened with: once a save
+        ;; answers, the dialog shows the description the server stored
+        saved*      (mf/use-state nil)
+        description (or (deref saved*) (:description branch))
+
         editing?  (mf/use-state false)
+        saving*   (mf/use-state false)
+        saving?   (deref saving*)
         desc*     (mf/use-state (or (:description branch) ""))
         desc      (deref desc*)
 
         on-close       (mf/use-fn #(st/emit! (modal/hide)))
         on-edit        (mf/use-fn #(reset! editing? true))
         on-desc-change (mf/use-fn #(reset! desc* (dom/get-target-val %)))
-        on-cancel      (mf/use-fn (mf/deps branch)
+        on-cancel      (mf/use-fn (mf/deps description)
                                   (fn [_]
-                                    (reset! desc* (or (:description branch) ""))
+                                    (reset! desc* (or description ""))
                                     (reset! editing? false)))
+        ;; the editor closes only when the save answers: a refused save
+        ;; keeps the draft, and the toast says why
         on-save        (mf/use-fn (mf/deps branch desc)
                                   (fn [_]
-                                    (st/emit! (dwb/set-branch-description (:id branch) (str/trim desc)))
-                                    (reset! editing? false)))
+                                    (reset! saving* true)
+                                    (st/emit! (dwb/set-branch-description
+                                               (:id branch) (str/trim desc)
+                                               {:on-success (fn [stored]
+                                                              (reset! saved* (or stored ""))
+                                                              (reset! saving* false)
+                                                              (reset! editing? false))
+                                                :on-error   (fn [_]
+                                                              (reset! saving* false))}))))
         on-compare     (mf/use-fn (mf/deps branch)
                                   #(st/emit! (dwcp/enter branch)))
         on-open        (mf/use-fn (mf/deps branch)
@@ -640,16 +656,18 @@
           [:> textarea* {:id desc-id
                          :class (stl/css :field-textarea :info-desc-input)
                          :value desc
+                         ;; the server's limit for a branch description
+                         :max-length 4000
                          :on-change on-desc-change
                          :rows 3
                          :auto-focus true
                          :placeholder (tr "workspace.branches.info.description-placeholder")}]
           [:div {:class (stl/css :info-desc-actions)}
            [:> button* {:variant "secondary" :on-click on-cancel} (tr "labels.cancel")]
-           [:> button* {:variant "primary" :on-click on-save} (tr "labels.save")]]]
-         (if (str/blank? (:description branch))
+           [:> button* {:variant "primary" :disabled saving? :on-click on-save} (tr "labels.save")]]]
+         (if (str/blank? description)
            [:p {:class (stl/css :info-desc-empty)} (tr "workspace.branches.info.description-empty")]
-           [:p {:class (stl/css :info-desc)} (:description branch)]))]
+           [:p {:class (stl/css :info-desc)} description]))]
 
       ;; metadata
       [:dl {:class (stl/css :info-grid)}
