@@ -7,6 +7,8 @@
 (ns frontend-tests.render-wasm.webgl-test
   "Unit tests for `app.render-wasm.api.webgl` context init and release."
   (:require
+   [app.common.render-wasm.wasm :as wasm]
+   [app.render-wasm.api :as wasm.api]
    [app.render-wasm.api.webgl :as webgl]
    [cljs.test :as t :include-macros true]))
 
@@ -87,6 +89,17 @@
   (let [{:keys [canvas module calls]} (fake-env {:busy? true})]
     (t/is (nil? (webgl/init-context canvas (init-opts module))))
     (t/is (empty? @calls))))
+
+(t/deftest gpu-release-failure-allows-a-new-renderer
+  (let [{:keys [canvas module]} (fake-env {})
+        active                 (volatile! true)]
+    (aset module "_has_renderer_state" #(if @active 1 0))
+    (aset module "_free_gpu_resources" #(throw (js/Error. "GPU release failed")))
+    (aset module "_clean_up" #(vreset! active false))
+    (with-redefs [wasm/internal-module module
+                  wasm/context-initialized? true]
+      (t/is (false? (wasm.api/clear-canvas)))
+      (t/is (some? (webgl/init-context canvas (init-opts module)))))))
 
 (t/deftest native-init-refusal-releases-only-the-candidate-context
   (let [{:keys [canvas module calls]} (fake-env {:init-result 0})]
