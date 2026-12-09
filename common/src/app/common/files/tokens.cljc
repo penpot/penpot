@@ -451,11 +451,7 @@
                                                      (contains? active-theme-paths (ctob/get-theme-path %))))
                                        (mapcat :sets))
                                  (ctob/get-themes tokens-lib))
-        active-set-ids     (into #{}
-                                 (comp (map #(ctob/get-set-by-name tokens-lib %))
-                                       (remove nil?)
-                                       (map ctob/get-id))
-                                 active-set-names)]
+        active-set-ids     (ctob/get-set-ids-by-name tokens-lib active-set-names)]
     (ctos/make-tokens-status :active-theme-ids active-theme-ids
                              :active-set-ids active-set-ids)))
 
@@ -840,10 +836,7 @@
                                  (map ctob/get-id))
           active-theme-ids (into #{} xf-theme-id (get tokens-status-names "activeThemes"))
 
-          xf-set-id        (comp (map #(ctob/get-set-by-name tokens-lib %))
-                                 (remove nil?)
-                                 (map ctob/get-id))
-          active-set-ids   (into #{} xf-set-id (get tokens-status-names "activeSets"))]
+          active-set-ids   (ctob/get-set-ids-by-name tokens-lib (get tokens-status-names "activeSets"))]
 
       {:active-theme-ids active-theme-ids
        :active-set-ids active-set-ids})

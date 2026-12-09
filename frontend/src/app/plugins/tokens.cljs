@@ -786,8 +786,7 @@
                   theme (u/locate-token-theme file-id id)]
               (->> theme
                    :sets
-                   (map #(some-> (ctob/get-set-by-name tokens-lib %) ctob/get-id))
-                   (remove nil?)
+                   (ctob/get-set-ids-by-name tokens-lib)
                    (map #(token-set-proxy plugin-id file-id %))
                    (apply array))))}
 

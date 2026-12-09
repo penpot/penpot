@@ -1342,9 +1342,8 @@
    not resolve to any set."
   [tokens-lib set-names]
   (into #{}
-        (comp (map get-id)
-              (remove nil?))
-        (map #(get-set-by-name tokens-lib %) set-names)))
+        (keep #(some-> (get-set-by-name tokens-lib %) get-id))
+        set-names))
 
 (defn- ensure-hidden-theme
   "A helper that is responsible to ensure that the hidden theme always
