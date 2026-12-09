@@ -608,8 +608,9 @@
 
 (def ^:private sql:get-file-data
   "SELECT file_id, id FROM file_data
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
+    WHERE (deleted_at IS NOT NULL AND deleted_at <= ?)
+       OR file_id IN (SELECT id FROM file
+                       WHERE deleted_at IS NOT NULL AND deleted_at <= ?)
     ORDER BY deleted_at ASC")
 
 (def ^:private sql:lock-file-data
@@ -623,9 +624,9 @@
    SELECT fd.file_id, fd.id, fd.type, fd.deleted_at, fd.backend, fd.storage_object_id
      FROM file_data AS fd
     WHERE (fd.file_id, fd.id) IN (SELECT file_id, id FROM unnest(?::uuid[], ?::uuid[]) AS u(file_id, id))
-      AND fd.deleted_at <= ?
+      AND (fd.deleted_at <= ?
+           OR fd.file_id IN (SELECT id FROM expired_files))
       AND ((fd.type <> 'main'
-            AND (fd.type <> 'revision' OR fd.metadata->'retained' IS DISTINCT FROM 'true'::jsonb)
             AND NOT (fd.type = 'fragment' AND EXISTS (
               SELECT 1 FROM file AS f
                WHERE f.id = fd.file_id AND f.deleted_at = fd.deleted_at)))
@@ -641,7 +642,7 @@
                   (let [file-ids (db/create-array conn "uuid" (map :file-id rows))
                         ids      (db/create-array conn "uuid" (map :id rows))]
                     ;; Serialize the file's main data, trash-dated fragments
-                    ;; and retained revisions with a trash restore. Normal
+                    ;; and undated revisions with a trash restore. Normal
                     ;; fragment expiry and snapshot expiry are independent.
                     (->> (db/exec! conn [sql:lock-file-data file-ids threshold
                                          file-ids ids threshold])
@@ -683,13 +684,14 @@
                   (transduce (comp (map (fn [row] {:file-id (:file-id row) :id (:id row)}))
                                    (partition-all chunk-size))
                              rf 0
-                             (db/plan conn [sql:get-file-data threshold]
+                             (db/plan conn [sql:get-file-data threshold threshold]
                                       {:fetch-size 5}))))))
 
 (def ^:private sql:get-file-change
   "SELECT id, file_id FROM file_change
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
+    WHERE (deleted_at IS NOT NULL AND deleted_at <= ?)
+       OR file_id IN (SELECT id FROM file
+                       WHERE deleted_at IS NOT NULL AND deleted_at <= ?)
     ORDER BY deleted_at ASC")
 
 (def ^:private sql:lock-file-change
@@ -702,8 +704,7 @@
    SELECT file_id, id, deleted_at FROM file_change
     WHERE file_id = ?
       AND id = ANY(?::uuid[])
-      AND deleted_at <= ?
-      AND (NOT retained OR EXISTS (SELECT 1 FROM expired_file))
+      AND (deleted_at <= ? OR file_id IN (SELECT id FROM expired_file))
       FOR UPDATE SKIP LOCKED")
 
 (defn- delete-file-changes-chunk
@@ -751,7 +752,7 @@
                                                    :file-id (:file-id row)}))
                                    (partition-all chunk-size))
                              rf 0
-                             (db/plan conn [sql:get-file-change threshold]
+                             (db/plan conn [sql:get-file-change threshold threshold]
                                       {:fetch-size 5}))))))
 
 (defmethod ig/assert-key ::job-def

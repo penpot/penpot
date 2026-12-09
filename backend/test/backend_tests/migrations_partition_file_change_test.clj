@@ -227,9 +227,9 @@
 
                   (db/exec! conn [(str "DROP SCHEMA " schema " CASCADE")])))))
 
-;; --- Migration 0161
+;; --- Migration 0160
 
-(def ^:private uniqueness-step "0161-ensure-file-change-kind-and-revision-uniqueness")
+(def ^:private uniqueness-step "0160-ensure-file-change-kind-and-revision-uniqueness")
 
 (defn- with-schema
   [schema f]
@@ -245,9 +245,9 @@
   (mg/migrate! conn {:name "main"
                      :steps (filterv #(contains? step-names (:name %)) migrations/migrations)}))
 
-(defn- with-pre-0161-schema
+(defn- with-pre-0160-schema
   [f]
-  (let [schema (str "test_0161_" (subs (str (uuid/next)) 0 8))]
+  (let [schema (str "test_0160_" (subs (str (uuid/next)) 0 8))]
     (db/exec! th/*pool* [(str "CREATE SCHEMA " schema)])
     (try
       (with-schema schema
@@ -255,8 +255,7 @@
           (db/exec! conn [sql:old-schema])
           (mg/setup! conn)
           (migrate conn #{"0141-add-file-data-table.sql"
-                          "0158-partition-file-change"
-                          "0160-add-file-change-retention"})
+                          "0158-partition-file-change"})
           ;; Keep this connection checked out while the migrator uses another
           ;; one. Setup and inspection see only committed state.
           (f conn schema)))
@@ -278,11 +277,10 @@
     (db/insert! conn :file-data {:id id :file-id file-id
                                  :type (if (some? (:label row)) "snapshot" "revision")
                                  :backend "db" :data payload
-                                 :deleted-at expires
-                                 :metadata (db/json {:retained (:retained row)})})
+                                 :deleted-at expires})
     id))
 
-(defn- get-0161-state
+(defn- get-0160-state
   [conn]
   {:rows (db/exec! conn ["SELECT id, kind, (to_jsonb(c) - 'kind')::text AS data
                            FROM file_change AS c WHERE revn = 1 ORDER BY id"])
@@ -311,9 +309,9 @@
                  :backend "db" :data (blob/encode data)})
     snapshot-id))
 
-(defn- check-pre-0161-snapshot-writer
+(defn- check-pre-0160-snapshot-writer
   [kinds check-result]
-  (with-pre-0161-schema
+  (with-pre-0160-schema
     (fn [conn schema]
       ;; The writer reads the storage pointer even for a DB payload.
       (db/exec! conn ["CREATE TABLE storage_object (id uuid PRIMARY KEY)"])
@@ -327,7 +325,7 @@
             _          (db/insert! conn :file {:id file-id})
             _          (db/insert! conn :profile {:id profile-id})
             ids        (mapv #(seed-equivalent-snapshot conn file profile-id %) kinds)
-            before     (get-0161-state conn)]
+            before     (get-0160-state conn)]
         (t/is (seq (:kind-columns before)))
         (t/is (every? (comp false? :attnotnull) (:kind-columns before)))
         (t/is (nil? (:index before)))
@@ -347,10 +345,10 @@
                                                           :label "Try to save the same state"
                                                           :reuse-existing true}))))]
           (check-result ids out))
-        (t/is (= before (get-0161-state conn)))))))
+        (t/is (= before (get-0160-state conn)))))))
 
 (t/deftest the-snapshot-writer-reuses-a-manual-version-with-null-kind
-  (check-pre-0161-snapshot-writer
+  (check-pre-0160-snapshot-writer
    [nil]
    (fn [[snapshot-id] out]
      (t/is (th/success? out))
@@ -361,42 +359,42 @@
   (doseq [[description kinds] [["two equivalent manual snapshots" [1 1]]
                                ["an equivalent labelled row with revision kind" [2]]]]
     (t/testing description
-      (check-pre-0161-snapshot-writer
+      (check-pre-0160-snapshot-writer
        kinds
        (fn [_ out]
          (t/is (= :snapshot-version-conflict (th/ex-code (:error out))))
          (t/is (nil? (:result out))))))))
 
-(defn- run-0161
+(defn- run-0160
   [schema]
   (with-schema schema #(migrate % #{uniqueness-step})))
 
-(defn- assert-0161-rejected
+(defn- assert-0160-rejected
   [conn schema sqlstate]
-  (let [before (get-0161-state conn)
+  (let [before (get-0160-state conn)
         actual (try
-                 (run-0161 schema)
+                 (run-0160 schema)
                  nil
                  (catch java.sql.SQLException cause
                    (.getSQLState cause)))]
     (t/is (= sqlstate actual))
-    (t/is (= before (get-0161-state conn)))))
+    (t/is (= before (get-0160-state conn)))))
 
 (t/deftest makes-kinds-mandatory-without-changing-other-history-data
-  (with-pre-0161-schema
+  (with-pre-0160-schema
     (fn [conn schema]
       (let [file-id (uuid/next)
             other   (uuid/next)]
         (db/insert! conn :file {:id file-id})
         (db/insert! conn :file {:id other})
         (let [snapshot (seed-change conn file-id {:label "Version"})
-              revision (seed-change conn file-id {:retained true})
+              revision (seed-change conn file-id {})
               explicit (seed-change conn other {:kind 2})
-              before   (get-0161-state conn)]
+              before   (get-0160-state conn)]
           (t/is (= {snapshot nil revision nil explicit 2}
                    (into {} (map (juxt :id :kind)) (:rows before))))
-          (run-0161 schema)
-          (let [after (get-0161-state conn)]
+          (run-0160 schema)
+          (let [after (get-0160-state conn)]
             (t/is (= {snapshot 1 revision 2 explicit 2}
                      (into {} (map (juxt :id :kind)) (:rows after))))
             (t/is (= (mapv #(dissoc % :kind) (:rows before))
@@ -412,25 +410,25 @@
 (t/deftest duplicate-revisions-and-snapshots-roll-back-the-backfill-and-registry
   (doseq [[kind label] [[2 nil] [1 "Version"]]]
     (t/testing (if label "duplicate snapshots" "duplicate revisions")
-      (with-pre-0161-schema
+      (with-pre-0160-schema
         (fn [conn schema]
           (let [file-id (uuid/next)]
             (db/insert! conn :file {:id file-id})
             (seed-change conn file-id {:kind kind :label label})
             (seed-change conn file-id {:label label})
-            (assert-0161-rejected conn schema "23505")))))))
+            (assert-0160-rejected conn schema "23505")))))))
 
 (t/deftest inconsistent-kind-rolls-back-without-changing-history-or-the-registry
-  (with-pre-0161-schema
+  (with-pre-0160-schema
     (fn [conn schema]
       (let [file-id (uuid/next)]
         (db/insert! conn :file {:id file-id})
         (seed-change conn file-id {})
         (seed-change conn file-id {:kind 2 :label "Wrong kind"})
-        (assert-0161-rejected conn schema "23514")))))
+        (assert-0160-rejected conn schema "23514")))))
 
 (t/deftest oversized-history-is-rejected-before-checking-or-changing-its-rows
-  (with-pre-0161-schema
+  (with-pre-0160-schema
     (fn [conn schema]
       (let [file-id (uuid/next)]
         (db/insert! conn :file {:id file-id})
@@ -442,12 +440,12 @@
         (db/exec! conn ["INSERT INTO file_change (file_id, revn, kind, data)
                          SELECT ?, revn, 2, decode(repeat('ff', 1024 * 1024), 'hex')
                            FROM generate_series(2, 66) AS revn" file-id])
-        (assert-0161-rejected conn schema "54000")))))
+        (assert-0160-rejected conn schema "54000")))))
 
 (t/deftest a-busy-leaf-aborts-the-migration-and-registration
-  (with-pre-0161-schema
+  (with-pre-0160-schema
     (fn [conn schema]
       (db/transact! conn
                     (fn [conn]
                       (db/exec! conn ["LOCK TABLE file_change_00 IN ACCESS SHARE MODE"])
-                      (assert-0161-rejected conn schema "55P03"))))))
+                      (assert-0160-rejected conn schema "55P03"))))))

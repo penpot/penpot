@@ -13,6 +13,7 @@
    [app.common.time :as ct]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-changes :as fchanges]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.rpc.commands.files :as files]
@@ -61,25 +62,27 @@
   "UPDATE file_change
       SET deleted_at = ?, updated_at = ?
     WHERE file_id = ?
-      AND (deleted_at IS NULL
-           OR (deleted_at > ?::timestamptz AND (? OR retained)))")
+      AND ((deleted_at IS NULL
+            AND (kind <> ? OR ?))
+           OR (deleted_at > ?::timestamptz AND ?))")
 
 (def ^:private sql:date-file-data
   "UPDATE file_data
       SET deleted_at = ?
     WHERE file_id = ?
-      AND (deleted_at IS NULL
-           OR (deleted_at > ?::timestamptz
-               AND (? OR type IN ('main', 'fragment')
-                      OR (type = 'revision' AND metadata -> 'retained' = 'true'::jsonb))))")
+      AND ((deleted_at IS NULL
+            AND (type <> 'revision' OR ?))
+           OR (deleted_at > ?::timestamptz AND ?))")
 
 (defn- date-file-history
   [conn id deleted-at purge]
-  ;; Retained revisions and their payloads follow the file. Ordinary trash
-  ;; does not alter existing snapshot or ephemeral deadlines. An explicit
-  ;; purge takes all children at once so their foreign keys cannot block it.
-  (db/exec-one! conn [sql:date-file-changes deleted-at (ct/now) id deleted-at purge])
-  (db/exec-one! conn [sql:date-file-data deleted-at id deleted-at purge]))
+  ;; A new revision and its payload carry no deletion date: they follow the
+  ;; file and the collector removes them with it. Ordinary trash does not
+  ;; alter snapshot or ephemeral deadlines; an explicit purge dates every
+  ;; child so its foreign key cannot block the file deletion.
+  (db/exec-one! conn [sql:date-file-changes deleted-at (ct/now) id
+                      fchanges/revision-kind purge deleted-at purge])
+  (db/exec-one! conn [sql:date-file-data deleted-at id purge deleted-at purge]))
 
 (defmulti delete-object
   (fn [_ props] (:object props)))

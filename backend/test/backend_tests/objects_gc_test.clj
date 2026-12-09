@@ -8,6 +8,7 @@
   (:require
    [app.common.logging :as l]
    [app.common.time :as ct]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.file-changes :as fchanges]
@@ -91,6 +92,27 @@
     (t/is (pos? (:processed result)))
     (t/is (nil? (th/db-get :file-change {:file-id (:id file)}
                            {::db/remove-deleted false})))))
+
+(t/deftest deletes-the-undated-revision-of-an-expired-file
+  ;; A new revision has no deletion date: it follows the file, so the
+  ;; collector removes it once the file has been in the trash long enough.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        rev-id  (uuid/next)]
+    (th/db-insert! :file-change {:id rev-id
+                                 :file-id (:id file)
+                                 :kind fchanges/revision-kind})
+    (th/db-insert! :file-data {:file-id (:id file)
+                               :id rev-id
+                               :type "revision"
+                               :backend "db"})
+    (th/db-update! :file {:deleted-at (ct/in-past "10m")} {:id (:id file)})
+    (let [result (th/run-task! :objects-gc {})]
+      (t/is (pos? (:processed result)))
+      (t/is (nil? (th/db-get :file-change {:id rev-id} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id rev-id}
+                             {::db/remove-deleted false}))))))
 
 (t/deftest deletes-the-pending-file-changes-of-several-chunks
   ;; More pending rows than the chunk size: the plan walks the cursor and each

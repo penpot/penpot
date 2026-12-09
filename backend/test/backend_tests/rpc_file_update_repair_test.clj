@@ -795,8 +795,7 @@
                                     :type "revision"}
                                    {::db/remove-deleted false})]
             (t/is (some? payload) (str "payload missing for revn " (:revn row)))
-            (t/is (true? (:retained row)))
-            (t/is (true? (:retained (fdata/decode-metadata (:metadata payload)))))
+            (t/is (nil? (fdata/decode-metadata (:metadata payload))))
             (t/is (nil? (:deleted-at row)))
             (t/is (nil? (:deleted-at payload)))
             (t/is (= {:redo-changes (blob/decode (:changes row))
@@ -991,12 +990,10 @@
         (t/is (= 2 (:kind (first new))))
         (t/is (nil? (:features (first new))))
         (t/is (some? (:changes (first new))))
-        (t/is (true? (:retained (first new))))
         (t/is (nil? (:deleted-at (first new))))
         (t/is (= (:created-at (first new)) (:updated-at (first new))))
         (t/is (= (+ n 2) (:revn (second new))))
         (t/is (= session (:session-id (second new))))
-        (t/is (true? (:retained (second new))))
         (t/is (nil? (:deleted-at (second new))))
         (t/is (= (:created-at (second new)) (:updated-at (second new))))
         (t/is (not (pos? (compare (:created-at (first new))

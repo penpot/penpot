@@ -102,10 +102,9 @@
     (t/is (some? revision))
     (t/is (some? payload))
 
-    (t/testing "the payload shares the id and the schedule of the revision"
+    (t/testing "the payload shares the id of the revision and carries no date"
       (t/is (= (:id revision) (:id payload)))
-      (t/is (true? (:retained revision)))
-      (t/is (= (:deleted-at revision) (:deleted-at payload)))
+      (t/is (nil? (:deleted-at revision)))
       (t/is (nil? (:deleted-at payload))))
 
     (t/testing "the payload keeps the forward changes in commit order"

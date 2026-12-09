@@ -503,7 +503,8 @@
   "Writes the revision row of a save and its payload.
 
   The payload lives in `file_data` with `type = \"revision\"`, the same id
-  as the `file_change` row and the same deletion schedule. It is the place
+  as the `file_change` row. Neither row carries a deletion date: both
+  follow the file and the collector removes them with it. It is the place
   where the changes are heading: `file_change.changes` stays written for
   the readers deployed today, and a later step can read the payload with a
   fallback to the column."
@@ -511,9 +512,9 @@
    {:keys [id session-id profile-id created-at file-id revn
            version redo-changes catch-up-vern]}]
   (let [redo     (blob/encode redo-changes)
-        metadata (cond-> {:retained true}
-                   (some? catch-up-vern) (assoc :catch-up-vern catch-up-vern
-                                                :catch-up-redo-sha256 (get-redo-digest redo)))]
+        metadata (when (some? catch-up-vern)
+                   {:catch-up-vern catch-up-vern
+                    :catch-up-redo-sha256 (get-redo-digest redo)})]
     (db/insert! conn :file-change
                 {:id id
                  :kind fchanges/revision-kind
@@ -521,21 +522,21 @@
                  :profile-id profile-id
                  :created-at created-at
                  :updated-at created-at
-                 :retained true
                  :file-id file-id
                  :revn revn
                  :version version
                  :changes redo}
                 {::db/return-keys false})
 
-    (fdata/upsert! cfg {:id id
-                        :file-id file-id
-                        :type "revision"
-                        :created-at created-at
-                        ;; A revision payload is a new row every save.
-                        :storage-object-id nil
-                        :metadata metadata
-                        :data (encode-revision redo-changes)})))
+    (fdata/upsert! cfg (cond-> {:id id
+                                :file-id file-id
+                                :type "revision"
+                                :created-at created-at
+                                ;; A revision payload is a new row every save.
+                                :storage-object-id nil
+                                :data (encode-revision redo-changes)}
+                         (some? metadata)
+                         (assoc :metadata metadata)))))
 
 (defn- save-revisions
   "Builds the rows in logical revision order. The edit owns the audit id

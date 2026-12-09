@@ -5,11 +5,12 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns backend-tests.file-change-retention-test
-  "Retention of `file_change` rows through the file lifecycle.
+  "Lifetime of `file_change` rows through the file lifecycle.
 
-  Retained revisions follow a file into and out of the trash. Expiring
-  revisions keep the one-hour schedule they were born with, independent of
-  the trash. Snapshots keep their separate policy."
+  A new revision and its payload carry no deletion date: they follow the
+  file into and out of the trash, and the collector removes them with the
+  expired file. Legacy revisions keep the one-hour schedule they were born
+  with and have no payload. Snapshots keep their separate policy."
   (:require
    [app.binfile.common :as bfc]
    [app.common.time :as ct]
@@ -69,15 +70,16 @@
     id))
 
 (defn- insert-revision
-  "A revision written under the old one-hour expiry policy."
+  "A revision written under the old one-hour expiry policy. It predates the
+  revision payload, so it has no row in `file_data`."
   [file-id created-at]
   (insert-change file-id {:created-at created-at
                           :changes    (blob/encode {:foo "bar"})
                           :deleted-at (ct/plus created-at revision-lifetime)}))
 
 (defn- insert-file-data
-  "A `file_data` payload. A revision payload shares the id and the deletion
-  schedule of its revision; a snapshot payload carries no date of its own
+  "A `file_data` payload. A revision payload shares the id of its revision
+  and carries no date of its own. A snapshot or main payload carries no date
   until the file is deleted."
   [file-id id {:keys [type created-at deleted-at]}]
   (th/db-insert! :file-data
@@ -151,31 +153,29 @@
     (t/is (nil? (:error result)))
     (-> result :result th/consume-sse peek peek)))
 
-(t/deftest new-revisions-are-retained-without-extending-older-expiry
+(t/deftest new-revisions-are-not-dated-and-legacy-ones-expire
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ old-file]       (create-file 1)
-          [v1-owner v1-file]  (create-file 2)
-          [v2-owner v2-file]  (create-file 3)
+          [v1-owner v1-file] (create-file 2)
+          [v2-owner v2-file] (create-file 3)
           old-file-id        (:id old-file)
           expiring-id        (insert-revision old-file-id test-now)
           v1-id              (save-file :update-file v1-owner v1-file)
           v2-id              (save-file :update-file-v2 v2-owner v2-file)
           expires-at         (ct/plus test-now revision-lifetime)]
-      (insert-file-data old-file-id expiring-id {:created-at test-now :deleted-at expires-at})
-      (t/is (false? (:retained (find-change expiring-id))))
       (t/is (= expires-at (:deleted-at (find-change expiring-id))))
-      (t/is (= expires-at (:deleted-at (find-file-data old-file-id expiring-id))))
+      (t/is (nil? (find-file-data old-file-id expiring-id))
+            "a legacy revision has no payload")
       (binding [ct/*clock* (ct/fixed-clock (ct/plus expires-at revision-lifetime))]
         (th/run-task! :objects-gc {}))
       (t/is (nil? (find-change expiring-id)))
-      (t/is (nil? (find-file-data old-file-id expiring-id)))
       (doseq [[file id] [[v1-file v1-id] [v2-file v2-id]]]
         (let [row     (find-change id)
               payload (find-file-data (:id file) id)]
-          (t/is (true? (:retained row)))
           (t/is (nil? (:deleted-at row)))
-          (t/is (true? (:retained (fdata/decode-metadata (:metadata payload)))))
           (t/is (nil? (:deleted-at payload)))
+          (t/is (nil? (:retained (fdata/decode-metadata (:metadata payload))))
+                "the payload carries no retention marker")
           (t/is (some-> payload :data blob/decode :redo-changes seq)))))))
 
 (t/deftest a-restored-file-keeps-its-offloaded-revision
@@ -187,21 +187,17 @@
       (t/is (pos? (:offloaded (th/run-task! :offload-file-data {:file-id file-id}))))
       (let [offloaded (find-file-data file-id revision-id)]
         (t/is (= "storage" (:backend offloaded)))
-        (t/is (true? (:retained (fdata/decode-metadata (:metadata offloaded)))))
+        (t/is (nil? (:retained (fdata/decode-metadata (:metadata offloaded)))))
         (t/is (= [revision-id] (mapv :id (th/db-query :file-change {:file-id file-id
                                                                     :kind fchanges/revision-kind}))))
         (t/is (= payload (get-revision-data offloaded))))
       (request-delete profile file)
-      (let [deadline (:deleted-at (find-file file-id))]
-        (t/is (= deadline (:deleted-at (find-change revision-id))))
-        (t/is (= deadline (:deleted-at (find-file-data file-id revision-id))))
-        (t/is (= #{file-id} (request-restore profile file)))
-        (binding [ct/*clock* (ct/fixed-clock deadline)]
-          (th/run-task! :objects-gc {})))
-      (let [row      (find-change revision-id)
-            restored (find-file-data file-id revision-id)]
-        (t/is (true? (:retained row)))
-        (t/is (nil? (:deleted-at row)))
+      (t/testing "the trash leaves the revision and its payload undated"
+        (t/is (nil? (:deleted-at (find-change revision-id))))
+        (t/is (nil? (:deleted-at (find-file-data file-id revision-id)))))
+      (t/is (= #{file-id} (request-restore profile file)))
+      (let [restored (find-file-data file-id revision-id)]
+        (t/is (nil? (:deleted-at (find-change revision-id))))
         (t/is (nil? (:deleted-at restored)))
         (t/is (= payload (get-revision-data restored)))))))
 
@@ -310,9 +306,6 @@
 
           revision-id (insert-revision file-id old-at)
           revision-at (:deleted-at (find-change revision-id))
-          _           (insert-file-data file-id revision-id
-                                        {:created-at old-at
-                                         :deleted-at revision-at})
 
           snapshot-id (insert-change file-id {:created-at old-at
                                               :created-by "user"
@@ -328,10 +321,6 @@
 
       (t/testing "the revision keeps the schedule it was born with"
         (t/is (= revision-at (:deleted-at (find-change revision-id)))))
-
-      (t/testing "the revision payload keeps the schedule it was born with"
-        (t/is (= revision-at
-                 (:deleted-at (find-file-data file-id revision-id)))))
 
       (t/testing "the snapshot comes back"
         (t/is (nil? (:deleted-at (find-change snapshot-id)))))
@@ -404,21 +393,14 @@
 (t/deftest a-deleted-then-restored-file-does-not-leak-its-revisions
   ;; The lifecycle that leaked 358,517 rows in production: a file is edited, it
   ;; ends up in the trash, it comes back, and the revisions that were scheduled
-  ;; to die an hour after they were written have to die anyway. The payload of
-  ;; a revision follows the same rule: it is born with the revision's schedule,
-  ;; deleting the file does not push it out and restoring the file does not
-  ;; clear it.
+  ;; to die an hour after they were written have to die anyway.
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ file] (create-file 1)
           file-id   (:id file)
           old-at    (ct/in-past {:hours 2})
 
           revision-id (insert-revision file-id old-at)
-          revision-at (:deleted-at (find-change revision-id))
-
-          _ (insert-file-data file-id revision-id
-                              {:created-at old-at
-                               :deleted-at revision-at})]
+          revision-at (:deleted-at (find-change revision-id))]
 
       (let [trash-at (ct/in-future {:days 7})]
         (th/db-update! :file {:deleted-at trash-at} {:id file-id})
@@ -427,28 +409,22 @@
                                       :id         file-id}))
 
       (t/testing "deleting the file leaves the revision schedule alone"
-        (t/is (= revision-at (:deleted-at (find-change revision-id))))
-        (t/is (= revision-at
-                 (:deleted-at (find-file-data file-id revision-id)))))
+        (t/is (= revision-at (:deleted-at (find-change revision-id)))))
 
       (restore-file file-id)
 
       (t/testing "restoring the file leaves it alone too"
-        (t/is (= revision-at (:deleted-at (find-change revision-id))))
-        (t/is (= revision-at
-                 (:deleted-at (find-file-data file-id revision-id)))))
+        (t/is (= revision-at (:deleted-at (find-change revision-id)))))
 
       (th/run-task! :objects-gc {})
 
       (t/testing "so the collector takes it"
-        (t/is (nil? (find-change revision-id)))
-        (t/is (nil? (find-file-data file-id revision-id)))))))
+        (t/is (nil? (find-change revision-id)))))))
 
-(t/deftest deleting-a-file-keeps-the-schedule-a-payload-was-born-with
-  ;; Only the payloads without a date take the file's deletion date. A revision
-  ;; payload already has one, and a snapshot payload (the other undated row)
-  ;; still gets the trash lifetime, so the restoration of a deleted file keeps
-  ;; finding it.
+(t/deftest deleting-a-file-leaves-a-revision-payload-undated
+  ;; A revision payload is born without a date and follows the file. The
+  ;; trash only dates the payloads that were undated for another reason: the
+  ;; main data and snapshots.
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ file] (create-file 1)
           file-id  (:id file)
@@ -456,18 +432,20 @@
           old-at   (ct/in-past {:hours 2})
           rev-id   (uuid/next)
           snap-id  (uuid/next)
-          rev-at   (ct/plus old-at revision-lifetime)]
+          main-id  (uuid/next)]
 
-      (insert-file-data file-id rev-id {:created-at old-at :deleted-at rev-at})
+      (insert-file-data file-id rev-id {:created-at old-at})
       (insert-file-data file-id snap-id {:type "snapshot" :created-at old-at})
+      (insert-file-data file-id main-id {:type "main" :created-at old-at})
 
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
       (th/run-task! :delete-object {:object     :file
                                     :deleted-at trash-at
                                     :id         file-id})
 
-      (t/testing "the revision payload keeps the date it was born with"
-        (t/is (= rev-at (:deleted-at (find-file-data file-id rev-id)))))
+      (t/testing "the revision payload keeps its empty schedule"
+        (t/is (nil? (:deleted-at (find-file-data file-id rev-id)))))
 
-      (t/testing "the undated payload takes the file's deletion date"
+      (t/testing "the undated main and snapshot payloads take the file's date"
+        (t/is (= trash-at (:deleted-at (find-file-data file-id main-id))))
         (t/is (= trash-at (:deleted-at (find-file-data file-id snap-id))))))))

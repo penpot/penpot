@@ -1486,21 +1486,21 @@
     WHERE file_id = ANY(?::uuid[])")
 
 (def ^:private sql:restore-file-changes
-  ;; Only restore snapshots and explicitly retained revisions. An ephemeral
-  ;; revision must keep its original expiry so the collector can take it.
+  ;; Only snapshots carry a date a restore clears. A retained revision has no
+  ;; deletion date, and an ephemeral one keeps its original expiry so the
+  ;; collector can take it.
   ;; Every write moves `updated_at`: the delta passes copy the rows whose
   ;; `updated_at` changed, so a restore that left it stale could be missed.
   "UPDATE file_change
       SET deleted_at = null, updated_at = ?
     WHERE file_id = ANY(?::uuid[])
       AND deleted_at IS NOT NULL
-      AND (label IS NOT NULL OR retained)")
+      AND label IS NOT NULL")
 
 (def ^:private sql:restore-file-data
   "UPDATE file_data SET deleted_at = null
     WHERE file_id = ANY(?::uuid[])
-      AND deleted_at IS NOT NULL
-      AND (type <> 'revision' OR metadata -> 'retained' = 'true'::jsonb)")
+      AND deleted_at IS NOT NULL")
 
 (def ^:private sql:restore-file-thumbnails
   "UPDATE file_thumbnail SET deleted_at = null

@@ -271,10 +271,10 @@
         exec        db/exec!
         ;; Revision 2 predates revision 1; the rest follow revision order.
         history     (th/db-exec!
-                     ["INSERT INTO file_change (file_id, session_id, revn, created_at, kind, retained, changes)
+                     ["INSERT INTO file_change (file_id, session_id, revn, created_at, kind, changes)
                        SELECT ?, ?, n, now() - interval '48 hours'
                                       + (CASE n WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE n END) * interval '1 millisecond',
-                              ?, true, CASE n WHEN 1 THEN ?::bytea WHEN 2 THEN ?::bytea ELSE ?::bytea END
+                              ?, CASE n WHEN 1 THEN ?::bytea WHEN 2 THEN ?::bytea ELSE ?::bytea END
                          FROM generate_series(1, ?) AS n
                         RETURNING id, revn"
                       file-id (uuid/next) fchanges/revision-kind

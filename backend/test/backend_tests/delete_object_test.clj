@@ -114,7 +114,7 @@
       (th/run-pending-jobs)
       (t/is (= deadline (get-deadline :file-data main))))))
 
-(t/deftest project-cascade-dates-retained-revisions-with-the-earliest-deadline
+(t/deftest project-cascade-leaves-new-revisions-undated
   (let [profile  (th/create-profile* 1 {:is-active true})
         project  (th/create-project* 1 {:profile-id (:id profile)
                                         :team-id (:default-team-id profile)})
@@ -127,10 +127,9 @@
         earlier  (ct/plus now (ct/duration {:days 1}))
         old-date (ct/plus now (ct/duration {:hours 1}))
         snap-date (ct/plus now (ct/duration {:days 2}))]
-    (th/db-insert! :file-change (assoc retained :revn 1 :kind 2 :retained true :updated-at now))
-    (th/db-insert! :file-data (assoc retained :type "revision" :metadata (db/json {:retained true})))
+    (th/db-insert! :file-change (assoc retained :revn 1 :kind 2 :updated-at now))
+    (th/db-insert! :file-data (assoc retained :type "revision"))
     (th/db-insert! :file-change (assoc old :revn 2 :kind 2 :deleted-at old-date))
-    (th/db-insert! :file-data (assoc old :type "revision" :deleted-at old-date))
     (th/db-insert! :file-change (assoc snapshot :kind 1 :label "System" :deleted-at snap-date))
     (th/db-insert! :file-data (assoc snapshot :type "snapshot" :deleted-at snap-date))
     (th/db-update! :file {:deleted-at earlier} {:id file-id})
@@ -145,11 +144,11 @@
       (binding [ct/*clock* (ct/fixed-clock job-time)]
         (th/run-pending-jobs))
       (t/is (= earlier (get-deadline :file {:id file-id})))
-      (t/is (= earlier (get-deadline :file-change retained)))
-      (t/is (= earlier (get-deadline :file-data retained)))
-      (t/is (= job-time (:updated-at (th/db-get :file-change retained {::db/remove-deleted false}))))
+      (t/testing "a new revision and its payload follow the file undated"
+        (t/is (nil? (get-deadline :file-change retained)))
+        (t/is (nil? (get-deadline :file-data retained)))
+        (t/is (= now (:updated-at (th/db-get :file-change retained {::db/remove-deleted false})))))
       (t/is (= old-date (get-deadline :file-change old)))
-      (t/is (= old-date (get-deadline :file-data old)))
       (t/is (= snap-date (get-deadline :file-change snapshot)))
       (t/is (= snap-date (get-deadline :file-data snapshot))))
     (binding [ct/*clock* (ct/fixed-clock (ct/plus now (ct/duration {:hours 2})))]
@@ -160,6 +159,8 @@
         (t/is (th/success? out))
         (th/consume-sse (:result out)))
       (th/run-pending-jobs)
+      (t/is (= (ct/now) (get-deadline :file-change retained)))
+      (t/is (= (ct/now) (get-deadline :file-data retained)))
       (t/is (= (ct/now) (get-deadline :file-change snapshot)))
       (t/is (= (ct/now) (get-deadline :file-data snapshot))))))
 

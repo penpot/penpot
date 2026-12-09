@@ -563,7 +563,7 @@
           revision (first (filter #(= "revision" (:type %)) rows))
           ref-ids  (into #{} (keep :storage-object-id) rows)]
       (t/is (uuid? (:storage-object-id revision)))
-      (t/is (true? (:retained (fdata/decode-metadata (:metadata revision)))))
+      (t/is (nil? (:retained (fdata/decode-metadata (:metadata revision)))))
       (t/is (pos? (count ref-ids)))
       (t/is (every? some? (map #(sto/get-object storage %) ref-ids)))
 
