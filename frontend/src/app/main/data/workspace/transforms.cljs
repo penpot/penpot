@@ -779,7 +779,7 @@
            (->> ms/mouse-position
                 (rx/map #(gpt/to-vec initial %))
                 (rx/map #(gpt/length %))
-                (rx/filter #(> % (/ 10 zoom)))
+                (rx/filter #(> % (/ mconst/drag-threshold zoom)))
                 (rx/take 1)
                 (rx/with-latest-from ms/mouse-position-alt)
                 (rx/mapcat

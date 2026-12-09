@@ -323,6 +323,10 @@
 
 (def max-input-length 255)
 
+(def ^:const drag-threshold
+  "Distance in pixels the pointer has to move for a press to count as a drag"
+  10)
+
 (def ^:const default-slow-progress-threshold
   "A constant value that represents a threshold in milliseconds when a
   normal progress becomes tagged as slow if no event received in the
