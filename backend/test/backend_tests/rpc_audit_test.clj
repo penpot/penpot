@@ -182,9 +182,7 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest push-events-telemetry-mode-stores-anonymized-row
-  ;; When telemetry is enabled and no consumer persists rows, frontend events
-  ;; must be stored with source="telemetry", empty props, zeroed ip,
-  ;; and context filtered to safe keys only.
+  ;; Without an audit consumer, telemetry stores only a reduced shadow row.
   (th/with-audit-config #{:telemetry}
     (let [prof    (th/create-profile* 1 {:is-active true})
           team-id (:default-team-id prof)
@@ -243,8 +241,7 @@
           (t/is (not (contains? ctx :external-session-id))))))))
 
 (t/deftest push-events-both-flags-creates-two-rows
-  ;; When a consumer persists rows and :telemetry is active, two rows
-  ;; should be stored: one full audit entry and one telemetry entry.
+  ;; A consumer and telemetry together produce full and reduced rows.
   ;; The profile is created before enabling :admin-console: team
   ;; bootstrap calls the real nitrate client, which is unconfigured
   ;; in tests.
@@ -484,7 +481,7 @@
         (t/is (= 0 (count (th/db-exec! ["select * from audit_log"]))))))))
 
 (defn- check-frontend-error-reports
-  [flags]
+  [flags persist?]
   (let [profile  (th/create-profile* 1 {:is-active true})
         requests (atom [])
         real-get @#'cf/get]
@@ -537,12 +534,14 @@
             (t/is (true? (sp/put! db-input sentinel 5000 ::timeout)))
             (t/is (true? (sp/put! mm-input sentinel 5000 ::timeout)))
             (t/is (true? (sp/put! mm-input sentinel 5000 ::timeout)))
-            (let [stored  (->> (th/db-exec! ["select * from server_error_report"])
-                               (map #(update % :content db/decode-transit-pgobject))
-                               (remove #(= "sentinel" (get-in % [:content :hint]))))
-                  reports (into {} (map (juxt #(get-in % [:content :hint]) identity)) stored)
-                  bodies  (map :text @requests)
-                  rows    (mapv decode-row (th/db-exec! ["select * from audit_log"]))]
+            (let [stored     (->> (th/db-exec! ["select * from server_error_report"])
+                                  (map #(update % :content db/decode-transit-pgobject))
+                                  (remove #(= "sentinel" (get-in % [:content :hint]))))
+                  reports    (into {} (map (juxt #(get-in % [:content :hint]) identity)) stored)
+                  bodies     (map :text @requests)
+                  rows       (mapv decode-row (th/db-exec! ["select * from audit_log"]))
+                  sources    (group-by :source rows)
+                  telemetry? (contains? flags :telemetry)]
               (t/is (= 2 (count stored)))
               (t/is (= #{"first crash" "second crash"} (set (keys reports))))
               (t/is (every? uuid? (map :id (vals reports))))
@@ -556,21 +555,27 @@
                   (t/is (and body (:id report)
                              (str/includes? body (str "dbg/error/" (:id report)))))))
               (t/is (= 2 (count (remove #(str/includes? % "sentinel") bodies))))
-              (if (contains? flags :nexus)
-                (do
-                  (t/is (= 8 (count rows)))
-                  (doseq [[hint kind] [["first crash" "unhandled-exception"]
-                                       ["second crash" "exception-page"]]]
-                    (let [report (get reports hint)
-                          matching (filter #(and (= kind (:name %)) (= "action" (:type %))) rows)
-                          full     (first (filter #(= "frontend" (:source %)) matching))
-                          shadow   (first (filter #(= "telemetry:frontend" (:source %)) matching))]
-                      (t/is (some? full))
-                      (t/is (= hint (get-in full [:props :hint])))
-                      (t/is (uuid? (:id full)))
-                      (t/is (uuid? (:id shadow)))
-                      (t/is (= 3 (count (set [(:id report) (:id full) (:id shadow)])))))))
-                (t/is (empty? rows)))))
+              (t/is (= (cond-> {}
+                         persist? (assoc "frontend" 4)
+                         telemetry? (assoc "telemetry:frontend" 4))
+                       (frequencies (map :source rows))))
+              (doseq [[hint kind] [["first crash" "unhandled-exception"]
+                                   ["second crash" "exception-page"]]]
+                (let [report              (get reports hint)
+                      matches?            #(and (= kind (:name %)) (= "action" (:type %)))
+                      [full :as full-rows] (filter matches? (get sources "frontend"))
+                      [shadow :as shadows] (filter matches? (get sources "telemetry:frontend"))]
+                  (t/is (= (if persist? 1 0) (count full-rows)))
+                  (when persist?
+                    (t/is (= hint (get-in full [:props :hint])))
+                    (t/is (uuid? (:id full)))
+                    (t/is (not= (:id report) (:id full))))
+                  (when telemetry?
+                    (t/is (= 1 (count shadows)))
+                    (t/is (uuid? (:id shadow)))
+                    (t/is (not= (:id report) (:id shadow)))
+                    (when persist?
+                      (t/is (not= (:id full) (:id shadow)))))))))
           (finally
             (sp/close db-input)
             (sp/close mm-input)
@@ -582,10 +587,16 @@
             (t/is (not (.isAlive mm-thread)))))))))
 
 (t/deftest frontend-error-reports-without-audit-rows
-  (check-frontend-error-reports #{:error-reporting}))
+  (check-frontend-error-reports #{:error-reporting} false))
+
+(t/deftest frontend-error-reports-with-telemetry-only
+  (check-frontend-error-reports #{:error-reporting :telemetry} false))
+
+(t/deftest frontend-error-reports-with-audit-only
+  (check-frontend-error-reports #{:error-reporting :nexus} true))
 
 (t/deftest frontend-error-reports-with-audit-and-telemetry
-  (check-frontend-error-reports #{:error-reporting :nexus :telemetry}))
+  (check-frontend-error-reports #{:error-reporting :nexus :telemetry} true))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; GET-ENVIRONMENT-DATA

@@ -30,7 +30,6 @@
    [app.main.ui.workspace.shapes.path.editor :refer [path-editor*]]
    [app.main.ui.workspace.shapes.text.editor :as editor-v1]
    [app.main.ui.workspace.shapes.text.text-edition-outline :refer [text-edition-outline*]]
-   [app.main.ui.workspace.shapes.text.v2-editor :as editor-v2]
    [app.main.ui.workspace.shapes.text.viewport-texts-html :as stvh]
    [app.main.ui.workspace.top-toolbar :refer [top-toolbar*]]
    [app.main.ui.workspace.viewport-wasm :as viewport.wasm]
@@ -160,10 +159,9 @@
         [viewport-ref on-viewport-ref]
         (create-viewport-ref)
 
-        canvas-ref        (mf/use-ref nil)
-
         ;; STATE REFS
         disable-paste-ref (mf/use-ref false)
+        pointer-down-pos-ref (mf/use-ref nil)
         in-viewport-ref   (mf/use-ref false)
 
         ;; STREAMS
@@ -212,7 +210,7 @@
 
         mode-inspect?     (= options-mode :inspect)
 
-        on-click          (actions/on-click hover selected edition path-drawing? drawing-tool space? selrect z?)
+        on-click          (actions/on-click hover selected edition path-drawing? drawing-tool space? selrect z? pointer-down-pos-ref)
         on-context-menu   (actions/on-context-menu hover hover-ids read-only?)
         on-double-click   (actions/on-double-click hover hover-ids selected hover-top-frame-id path-drawing? base-objects edition drawing-tool z? read-only?)
 
@@ -224,6 +222,7 @@
         on-pointer-down   (actions/on-pointer-down @hover selected edition drawing-tool text-editing? path-editing? grid-editing?
                                                    path-drawing? create-comment? space? panning z? read-only?)
 
+        on-pointer-down-capture (actions/on-pointer-down-capture pointer-down-pos-ref)
         on-pointer-up     (actions/on-pointer-up disable-paste-ref)
 
         on-pointer-enter  (actions/on-pointer-enter in-viewport-ref)
@@ -453,6 +452,7 @@
        :on-drag-end      on-drag-end
        :on-drop          on-drop
        :on-pointer-down  on-pointer-down
+       :on-pointer-down-capture on-pointer-down-capture
        :on-pointer-enter on-pointer-enter
        :on-pointer-leave on-pointer-leave
        :on-pointer-move  on-pointer-move
@@ -468,12 +468,8 @@
 
       [:g {:style {:pointer-events (if disable-events? "none" "auto")}}
        (when show-text-editor?
-         (if (features/active-feature? @st/state "text-editor/v2")
-           [:& editor-v2/text-editor {:shape editing-shape
-                                      :canvas-ref canvas-ref
-                                      :modifiers modifiers}]
-           [:& editor-v1/text-editor-svg {:shape editing-shape
-                                          :modifiers modifiers}]))
+         [:& editor-v1/text-editor-svg {:shape editing-shape
+                                        :modifiers modifiers}])
 
        (when show-frame-outline?
          (let [outlined-frame-id

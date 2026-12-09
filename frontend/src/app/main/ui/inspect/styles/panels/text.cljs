@@ -17,6 +17,7 @@
    [app.main.ui.inspect.styles.rows.color-properties-row :refer [color-properties-row*]]
    [app.main.ui.inspect.styles.rows.properties-row :refer [properties-row*]]
    [app.util.clipboard :as clipboard]
+   [app.util.color :as uc]
    [app.util.timers :as tm]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -71,6 +72,7 @@
         resolved-token (get-resolved-token :fill shape resolved-tokens)]
     [:> color-properties-row* {:term "Font Color"
                                :color color
+                               :gradient-size (uc/get-gradient-size shape)
                                :token resolved-token
                                :format color-space
                                :copiable true}]))

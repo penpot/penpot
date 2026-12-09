@@ -48,6 +48,7 @@
     "accept-team-invitation"
     "accept-team-invitation-from"
     "add-member-to-organization"
+    "add-organization-sso-exception"
     "add-team-to-organization"
     "assign-organization-attribute"
     "auditlog-exported"
@@ -79,9 +80,11 @@
     "organization-sso-auth-failed"
     "organization-sso-auth-started"
     "organization-sso-auth-succeeded"
+    "organization-sso-exception-access"
     "organization-sso-token-issued"
     "organization-sso-token-revoked"
     "permanently-delete-team-files"
+    "remove-organization-sso-exception"
     "remove-organization-team"
     "remove-team-from-organization"
     "rename-organization"
@@ -335,6 +338,7 @@
   {:id      consumers/admin-console
    :flag    :admin-console
    :label   "admin-console"
+   :options {:pause-ms 60000}
    :prepare prepare
    :process process-chunk})
 

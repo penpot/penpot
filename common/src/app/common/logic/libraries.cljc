@@ -18,6 +18,7 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.common :as gco]
+   [app.common.geom.shapes.text :as gst]
    [app.common.logging :as log]
    [app.common.logic.shapes :as cls]
    [app.common.logic.variant-properties :as clvp]
@@ -78,6 +79,24 @@
     (and (= (count a) (count b))
          (every? true? (map mth/close-map? a b)))))
 
+(defn- with-own-text-size
+  "`origin-shape` resized to the size of `dest-shape` on each axis that
+  the copy's content sets (see `gst/grows-width?` and `gst/grows-height?`),
+  when the copy overrides its content. That size comes from the content,
+  so the main's size is not a change to sync, but the copy still follows
+  the main's position, rotation and other axis. `dest-shape` must carry
+  the grow type the copy ends with after the sync.
+  Any touch of :content-group counts, also one that does not change the
+  layout, such as a fill."
+  [origin-shape dest-shape]
+  (let [own? (and (cfh/text-shape? dest-shape)
+                  (ctk/touched-group? dest-shape :content-group))
+        width  (when (and own? (gst/grows-width? dest-shape)) (:width dest-shape))
+        height (when (and own? (gst/grows-height? dest-shape)) (:height dest-shape))]
+    (if (or width height)
+      (gsh/transform-shape origin-shape (ctm/change-size origin-shape width height))
+      origin-shape)))
+
 (defn- attr-equal?
   [attr origin-shape dest-shape]
   (let [origin-val (get origin-shape attr)
@@ -91,6 +110,13 @@
 
           (contains? drifting-geometry-attrs attr)
           (gsh/close-attrs? attr origin-val dest-val)
+
+          ;; A resize rebuilds the matrices from the points, which adds
+          ;; float noise to a rotated shape
+          (contains? #{:transform :transform-inverse} attr)
+          (and (some? origin-val)
+               (some? dest-val)
+               (gmt/close? origin-val dest-val))
 
           (and (= :content attr)
                (or (cfh/path-shape? origin-shape) (cfh/bool-shape? origin-shape)))
@@ -2005,6 +2031,20 @@
     [(conj roperations roperation)
      (conj uoperations uoperation)]))
 
+(defn- reset-stale-position-data
+  "`roperations` and `uoperations`, plus a reset of the text's
+  :position-data when they change its geometry but not its
+  position-data. That happens when the copy overrides its content, which
+  holds the position-data. The reset makes the renderer measure it again
+  at the new place."
+  [roperations uoperations dest-shape]
+  (if (and (cfh/text-shape? dest-shape)
+           (some? (:position-data dest-shape))
+           (some #(= :geometry-group (ctk/resolve-sync-group :text (:attr %))) roperations)
+           (not-any? #(= :position-data (:attr %)) roperations))
+    (add-update-attr-operations :position-data dest-shape roperations uoperations nil)
+    [roperations uoperations]))
+
 (defn- check-detached-main
   [changes dest-shape origin-shape]
   ;; Only for direct updates (from main to copy). Check if the main shape
@@ -2070,7 +2110,18 @@
         type-group   (ctk/resolve-sync-group (:type origin-shape) :type)
         synced-type  (if (and omit-touched? (touched type-group))
                        (:type dest-shape)
-                       (:type origin-shape))]
+                       (:type origin-shape))
+
+        ;; :grow-type syncs in this same pass, so the grow type the copy
+        ;; ends with decides which size axes are its own.
+        grow-group   (ctk/resolve-sync-group (:type origin-shape) :grow-type)
+        synced-grow  (if (touched grow-group)
+                       (:grow-type dest-shape)
+                       (:grow-type origin-shape))
+
+        origin-shape (cond-> origin-shape
+                       omit-touched?
+                       (with-own-text-size (assoc dest-shape :grow-type synced-grow)))]
 
     (loop [attrs updatable-attrs
            roperations []
@@ -2079,15 +2130,17 @@
       (let [attr (first attrs)]
 
         (if (nil? attr)
-          (cond-> changes
-            (seq roperations)
-            (add-update-attr-changes dest-shape container roperations uoperations)
-            :always
-            (check-detached-main dest-shape origin-shape)
-            :always
-            (check-swapped-main dest-shape origin-shape)
-            :always
-            (generate-update-tokens container dest-shape origin-shape touched omit-touched? nil))
+          (let [[roperations uoperations]
+                (reset-stale-position-data roperations uoperations dest-shape)]
+            (cond-> changes
+              (seq roperations)
+              (add-update-attr-changes dest-shape container roperations uoperations)
+              :always
+              (check-detached-main dest-shape origin-shape)
+              :always
+              (check-swapped-main dest-shape origin-shape)
+              :always
+              (generate-update-tokens container dest-shape origin-shape touched omit-touched? nil)))
 
           (let [sync-group
                 (or (ctk/resolve-sync-group (:type origin-shape) attr)

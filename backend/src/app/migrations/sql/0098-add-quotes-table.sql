@@ -1,5 +1,5 @@
 CREATE TABLE usage_quote (
-  id uuid NOT NULL DEFAULT uuid_generate_v4() PRIMARY KEY,
+  id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
   target text NOT NULL,
   quote bigint NOT NULL,
 

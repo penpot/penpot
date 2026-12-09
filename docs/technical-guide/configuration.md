@@ -362,6 +362,8 @@ checks. This feature prevents repeated password guessing, but anyone who knows
 an email address can lock that account by failing the configured number of
 attempts.
 
+Lockout counters are scoped to the configured tenant and profile. When upgrading from a version that used keys without the tenant, active counters and lockouts reset for the new version. The old keys are not migrated or deleted; they expire according to their Redis TTL, which is renewed on each failed attempt. The window defaults to 15 minutes and can be configured as shown above. Mixed versions split attempts across old and new counters, and rollback has the same risk in reverse. Deploy the change to all backend instances in a coordinated way.
+
 ## Penpot URI
 
 You will need to set the <code class="language-bash">PENPOT_PUBLIC_URI</code> environment variable in case you go to serve Penpot to the users;
@@ -585,6 +587,18 @@ PENPOT_FLAGS: [...] enable-log-emails
 ```
 
 Email bodies can contain sensitive information, such as verification and password reset links. Use this flag only where access to the logs is restricted.
+
+### AWS SNS notifications
+
+If you use AWS SNS to deliver email bounce or complaint notifications, configure `PENPOT_AWS_SNS_TOPIC_ARNS` on the backend with the allowed topic ARNs. Separate multiple ARNs with commas or whitespace:
+
+```bash
+PENPOT_AWS_SNS_TOPIC_ARNS: "arn:aws:sns:us-east-1:123456789012:bounces, arn:aws:sns:us-east-1:123456789012:complaints"
+```
+
+Configure the allow list before deploying this version. If the variable is absent or empty, Penpot starts but rejects notifications from all SNS topics.
+
+Penpot uses Redis for best-effort deduplication of verified SNS notifications. After successful processing, it stores a completion marker for the topic and message ID with a TTL of at most 24 hours. Concurrent deliveries can both be processed, and Redis outages, timeouts, eviction, marker expiry, or a crash before the marker is stored can allow duplicate effects. Deduplication does not guarantee exactly-once processing.
 
 ## Valkey
 
@@ -1067,6 +1081,36 @@ PENPOT_IMAGEMAGICK_HEIGHT_LIMIT:
 The Docker image also includes a `policy.xml` that acts as a hard ceiling — these env vars
 cannot exceed the limits set in `policy.xml`. The policy also blocks dangerous coders (PS,
 EPS, PDF, XPS) that invoke Ghostscript.
+
+### Import limits
+
+Penpot checks every `.penpot` file it imports against a set of limits, so that a single import cannot exhaust the server's memory or disk. When a file exceeds one, the import fails and the import dialog names the limit and its value.
+
+The browser uploads each file in 25 MiB chunks. The backend accepts a set number of chunks per upload, which caps the size of a single `.penpot` file:
+
+```bash
+# Backend
+PENPOT_QUOTES_UPLOAD_CHUNKS_PER_SESSION: 20   # 20 x 25 MiB = 500 MiB per file
+```
+
+Once the file is uploaded, the backend checks its content. Sizes are in bytes and count the uncompressed content:
+
+```bash
+# Backend
+PENPOT_BINFILE_IMPORT_MAX_TEXT_ENTRY_SIZE: 20971520     # 20 MiB
+PENPOT_BINFILE_IMPORT_MAX_TEXT_TOTAL_SIZE: 524288000    # 500 MiB
+PENPOT_BINFILE_IMPORT_MAX_BINARY_ENTRY_SIZE: 104857600  # 100 MiB
+PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES: 500000
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PENPOT_BINFILE_IMPORT_MAX_TEXT_ENTRY_SIZE` | `20971520` (20 MiB) | Max size of one design data entry: a shape, page, component, color, typography or the token set |
+| `PENPOT_BINFILE_IMPORT_MAX_TEXT_TOTAL_SIZE` | `524288000` (500 MiB) | Max size of all the design data in one `.penpot` file, including the libraries exported with it |
+| `PENPOT_BINFILE_IMPORT_MAX_BINARY_ENTRY_SIZE` | `104857600` (100 MiB) | Max size of one image or other media object |
+| `PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES` | `500000` | Max number of entries in the `.penpot` archive. Each shape is one entry, so this is close to a limit on layers |
+
+Raise a limit only as far as your server's memory allows: the import reads each design data entry into memory. These limits apply to the current `.penpot` format. Files in the deprecated v1 format keep a fixed 100 MiB limit per media object.
 
 ## Frontend
 

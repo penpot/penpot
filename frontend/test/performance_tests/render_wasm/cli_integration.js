@@ -31,7 +31,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -152,7 +152,7 @@ async function runCli(fixture, args) {
       {
         cwd: os.tmpdir(),
         encoding: "utf8",
-        timeout: 15000,
+        timeout: fixture.timeout ?? 15000,
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 1024,
         env: { ...process.env, ...fixture.env },
@@ -389,6 +389,16 @@ function installCargoMetadata(fixture, definitions) {
   return cargo;
 }
 
+function installClojure(fixture, script) {
+  const bin = path.join(fixture.rendererRoot, "fixture-bin");
+  const basePath = fixture.env.PATH ?? process.env.PATH;
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "clojure"), script, { mode: 0o755 });
+  fixture.env.PATH = `${bin}${path.delimiter}${basePath}`;
+}
+
+const preparedCompilerFont = "WorkSans-Regular.ttf";
+
 function installPreparedCompiler(fixture, breakLog, identityId = null) {
   const k = transit.keyword;
   const m = (pairs) => transit.map(pairs);
@@ -398,6 +408,16 @@ function installPreparedCompiler(fixture, breakLog, identityId = null) {
     .write(
       m([k("build-id"), identityId ?? marker, k("cljs-profile-marks"), false]),
     );
+  const font = m([
+    k("file"),
+    preparedCompilerFont,
+    k("family-id"),
+    transit.uuid("852b51d2-8ea2-4719-8aa1-e75eb687c70b"),
+    k("weight"),
+    400,
+    k("style"),
+    k("normal"),
+  ]);
   const descriptor = m([
     k("id"),
     k("fixture/load"),
@@ -408,7 +428,7 @@ function installPreparedCompiler(fixture, breakLog, identityId = null) {
     k("scene-seed"),
     42,
     k("params"),
-    m([]),
+    m([k("font-fixtures"), [font]]),
     k("view"),
     m([k("scale"), 1, k("x"), 0, k("y"), 0]),
     k("context"),
@@ -420,6 +440,12 @@ function installPreparedCompiler(fixture, breakLog, identityId = null) {
     .writer("json")
     .write(m([k("build-id"), identityId ?? marker, k("cases"), [descriptor]]));
   const frontend = path.resolve(fixture.managed, "../../..");
+  const fonts = path.join(frontend, "resources", "fonts");
+  fs.mkdirSync(fonts, { recursive: true });
+  fs.copyFileSync(
+    path.join(frontendRoot, "resources", "fonts", preparedCompilerFont),
+    path.join(fonts, preparedCompilerFont),
+  );
   const host = path.join(
     frontend,
     "performance",
@@ -427,9 +453,7 @@ function installPreparedCompiler(fixture, breakLog, identityId = null) {
     "render_wasm",
     "browser",
   );
-  const bin = path.join(fixture.rendererRoot, "fixture-bin");
   fs.mkdirSync(host, { recursive: true });
-  fs.mkdirSync(bin);
   fs.writeFileSync(path.join(host, "index.html"), "<html></html>");
   fs.writeFileSync(
     fixture.compiler,
@@ -440,8 +464,8 @@ for (const file of ['render-wasm.js', 'render-wasm.wasm', 'shared.js']) fs.write
 `,
     { mode: 0o755 },
   );
-  fs.writeFileSync(
-    path.join(bin, "clojure"),
+  installClojure(
+    fixture,
     `#!/usr/bin/env node
 const fs = require('node:fs'); const path = require('node:path');
 const id = process.env.RENDER_BENCH_BUILD_ID;
@@ -452,9 +476,7 @@ const log = path.join(process.env.RENDER_BENCH_CASES_DIR, 'build.log');
 const sabotage = ${breakLog ? "'fs.unlinkSync(' + JSON.stringify(log) + '); fs.mkdirSync(' + JSON.stringify(log) + ');'" : "''"};
 fs.writeFileSync(path.join(process.env.RENDER_BENCH_BROWSER_DIR, 'browser.js'), 'import fs from "node:fs"; export default {buildIdentity() {' + sabotage + 'return ' + JSON.stringify(identity) + ';}};');
 `,
-    { mode: 0o755 },
   );
-  fixture.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
 }
 
 
@@ -910,34 +932,48 @@ process.stdout.write('compiler output\\n');
   },
 );
 
-test(
-  "build completion retains a usable ready build or the original log failure",
-  testOptions,
-  async (t) => {
-    for (const breakLog of [false, true]) {
-      const fixture = createFrontend(t);
-      installPreparedCompiler(fixture, breakLog);
-      const result = await runCli(fixture, ["build"]);
-      const [id] = fs.readdirSync(fixture.builds);
-      const manifest = readManifest(
-        path.join(fixture.builds, id, "build.transit"),
-      );
-      assert.equal(result.exitCode, breakLog ? 1 : 0, result.stderr);
-      assert.equal(
-        manifest.get(transit.keyword("status")).toString(),
-        breakLog ? ":failed" : ":ready",
-      );
-      if (breakLog) {
-        assert.match(result.stderr, /cannot append benchmark log/);
-        assert.ok(
-          result.stderr.includes(path.join(fixture.builds, id, "build.log")),
-        );
-      } else {
-        assert.match(result.stderr, /ready/);
-      }
-    }
-  },
-);
+async function runPreparedBuild(t, breakLog) {
+  const fixture = createFrontend(t);
+  installPreparedCompiler(fixture, breakLog);
+  const result = await runCli(fixture, ["build"]);
+  const [id] = fs.readdirSync(fixture.builds);
+  const dir = path.join(fixture.builds, id);
+  return {
+    result,
+    dir,
+    manifest: readManifest(path.join(dir, "build.transit")),
+  };
+}
+
+test("build retains font fixtures in a ready build", testOptions, async (t) => {
+  const { result, dir, manifest } = await runPreparedBuild(t, false);
+  const k = transit.keyword;
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(manifest.get(k("status")).toString(), ":ready");
+  assert.match(result.stderr, /ready/);
+  const font = fs.readFileSync(
+    path.join(frontendRoot, "resources", "fonts", preparedCompilerFont),
+  );
+  assert.deepEqual(
+    fs.readFileSync(path.join(dir, "fonts", preparedCompilerFont)),
+    font,
+  );
+  assert.equal(
+    manifest
+      .get(k("provenance"))
+      .get(k("font-digests"))
+      ?.get(preparedCompilerFont),
+    createHash("sha256").update(font).digest("hex"),
+  );
+});
+
+test("build reports the original log failure", testOptions, async (t) => {
+  const { result, dir, manifest } = await runPreparedBuild(t, true);
+  assert.equal(result.exitCode, 1, result.stderr);
+  assert.equal(manifest.get(transit.keyword("status")).toString(), ":failed");
+  assert.match(result.stderr, /cannot append benchmark log/);
+  assert.ok(result.stderr.includes(path.join(dir, "build.log")));
+});
 
 test(
   "output flags control progress, raw output and console colors",
@@ -1606,6 +1642,49 @@ test("offline guard rejects native ESM imports", testOptions, async (t) => {
     /Offline command imported execution dependency: node:http/,
   );
 });
+
+test(
+  "list shows the checkout's scenes and their described cases in color",
+  { ...testOptions, timeout: 125000 },
+  async () => {
+    const result = await runCli({ runner: bootstrap, timeout: 120000 }, [
+      "list",
+      "--color",
+      "--quiet",
+    ]);
+
+    assert.equal(result.exitCode, 0, result.stderr);
+    const scene = result.stdout
+      .split("\n\n")
+      .find((block) => /^\x1b\[[0-9;]+mrects\x1b\[0m {2}\S/.test(block));
+    assert.ok(
+      scene,
+      "The listing shows the rectangle scene with a description",
+    );
+    assert.match(scene, /^ {2}\x1b\[[0-9;]+mrects\/load\x1b\[0m {2}\S/m);
+  },
+);
+
+test(
+  "list reports the compiler diagnostic when progress fills stdout",
+  testOptions,
+  async (t) => {
+    const fixture = createFrontend(t);
+    installClojure(
+      fixture,
+      `#!/usr/bin/env node
+process.stdout.write("compiling".repeat(256));
+process.stderr.write("scenes/broken.cljs:12: Unmatched delimiter");
+process.exitCode = 1;
+`,
+    );
+
+    const result = await runCli(fixture, ["list", "--no-color"]);
+
+    assert.equal(result.exitCode, 1, result.stderr);
+    assert.match(result.stderr, /scenes\/broken\.cljs:12: Unmatched delimiter/);
+  },
+);
 
 test(
   "help lists run and compare without touching managed storage",

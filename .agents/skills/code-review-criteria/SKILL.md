@@ -33,6 +33,15 @@ description: Code review criteria for correctness, clarity, architecture, securi
 - When a backend endpoint adds a required request parameter or changes any existing request parameter, verify that the new backend still handles requests from older frontend tabs correctly. During a rolling deploy, those tabs can run the old frontend until users refresh.
 - Flag backend changes that break those requests and recommend a compatible transition, such as accepting the old request shape or providing a safe default. If compatibility is not feasible, require an explicit decision to accept the breakage and its impact.
 
+### Breaking changes and mixed-version deployments
+
+- Assess compatibility in proportion to the change. During a rolling release, old and new processes can run against the same database: check whether new backend migrations, writes or background work break the old processes while they are still running. Consider rollback separately where relevant.
+- For feature flags and persisted file changes, read `mem:common/feature-flags`. Check whether an older version can open and use files created or modified by the new version, including when a feature is classified as no-migration.
+- Inspect actual readers, writers, migrations and feature negotiation; a flag's name or category alone does not prove compatibility. Consider activation, existing and new teams and files, and disabling the feature when relevant.
+- Report a demonstrated breaking change even when it is intentional or no good compatible alternative is known, so the decision is explicit. State the versions and conditions, affected data and users, impact, evidence and possible remedies or tradeoffs, including conscious acceptance when relevant.
+- Distinguish confirmed incompatibility from an unverified risk; state evidence limits rather than presenting speculation as a finding. Set severity and verdict from impact and project requirements, not from the presence of a flag alone.
+- Where appropriate, point to `operations/` for manual upgrade procedures and `mem:workflow/updating-changelog` for the existing release-note process; do not assume every mixed-version incompatibility requires either.
+
 ### Security
 
 - Check relevant input boundaries, authorization, secrets, data handling and external integrations.

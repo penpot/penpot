@@ -19,7 +19,11 @@
    {:unit :ms :description "Elapsed time of each synchronous renderer call."}
    :renderer/cache-call-elapsed
    {:unit :ms :description "Elapsed time of each synchronous cached renderer call."}
-   :renderer/prepared-scene-to-full
-   {:unit :ms :description "Prepared scene render request through the renderer return at Full."}
+   :modifier/update-elapsed
+   {:unit :ms :description "Per-pose time from propagation start through renderer return."}
+   :modifier/propagate-elapsed
+   {:unit :ms :description "Per-pose time to resolve modifier transforms."}
+   :modifier/apply-preview-elapsed
+   {:unit :ms :description "Per-pose time to apply preview transforms."}
    :camera/finalization-to-full
    {:unit :ms :description "Camera finalization through the renderer return at Full."}})

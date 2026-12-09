@@ -27,7 +27,8 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (def error-codes
-  #{:invalid-geometry
+  #{:root-not-found
+    :invalid-geometry
     :parent-not-found
     :child-not-in-parent
     :duplicated-children
@@ -1053,6 +1054,26 @@
               (transient [])
               objects)))
 
+(defn- check-page
+  "Validate a page: its root and the shapes not reachable from it. A page
+  without a valid root only reports `:root-not-found`, since the rest of
+  its checks need the root."
+  [file page libraries]
+  (let [root (get (:objects page) uuid/zero)]
+    (if (cfh/root? root)
+      ;; Both performance caches are scoped to a single page: ref-shape
+      ;; lookups and parent→children sets are page-local and must never
+      ;; carry over to the next page.  A fresh volatile is created for
+      ;; each page so stale entries cannot corrupt subsequent pages.
+      (binding [*ref-shape-cache* (volatile! {})
+                *children-sets* (build-children-sets (:objects page))]
+        (check-shape uuid/zero file page libraries)
+        (run! #(check-shape % file page libraries)
+              (get-orphan-shapes page)))
+      (report-error :root-not-found
+                    "The page has no valid root shape"
+                    root file page))))
+
 (defn check-tokens
   "Check tokens in the file. The internal structure should be correct because
    of the schemas and protocol functions. But we need to check for the case that
@@ -1084,15 +1105,7 @@
       (reduce-kv
        (fn [_ _ page]
          (when (some? page)
-           ;; Both performance caches are scoped to a single page: ref-shape
-           ;; lookups and parent→children sets are page-local and must never
-           ;; carry over to the next page.  A fresh volatile is created for
-           ;; each page so stale entries cannot corrupt subsequent pages.
-           (binding [*ref-shape-cache* (volatile! {})
-                     *children-sets* (build-children-sets (:objects page))]
-             (check-shape uuid/zero file page libraries)
-             (run! #(check-shape % file page libraries)
-                   (get-orphan-shapes page)))))
+           (check-page file page libraries)))
        nil
        (:pages-index data))
 
@@ -1196,15 +1209,7 @@
         (reduce-kv
          (fn [_ page-id page]
            (when (and (some? page) (contains? page-ids page-id))
-             ;; Both performance caches are scoped to a single page: ref-shape
-             ;; lookups and parent→children sets are page-local and must never
-             ;; carry over to the next page.  A fresh volatile is created for
-             ;; each page so stale entries cannot corrupt subsequent pages.
-             (binding [*ref-shape-cache* (volatile! {})
-                       *children-sets*   (build-children-sets (:objects page))]
-               (check-shape uuid/zero file page libraries)
-               (run! #(check-shape % file page libraries)
-                     (get-orphan-shapes page)))))
+             (check-page file page libraries)))
          nil
          (:pages-index data))
 

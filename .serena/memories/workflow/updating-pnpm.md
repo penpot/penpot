@@ -1,6 +1,6 @@
 # Updating pnpm across workspaces
 
-Run from the repo root and redirect logs to a file rather than piping tool output through filters. For Node pins see `mem:workflow/updating-node`; for devenv cache ownership see `mem:devenv/core`.
+Run from the repo root; never pipe tool output through filters (let the harness save the output and read that file). For Node pins see `mem:workflow/updating-node`; for devenv cache ownership see `mem:devenv/core`.
 
 ## Layout and pins
 

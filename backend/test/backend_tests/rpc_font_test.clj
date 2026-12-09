@@ -46,7 +46,7 @@
   "Writes `data` (byte array) to a tempfile and returns a map
   compatible with the upload-chunk :content parameter."
   [^bytes data mtype]
-  (let [tmp (fs/create-tempfile :dir "/tmp/penpot" :prefix "test-font-chunk-")]
+  (let [tmp (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "test-font-chunk-")]
     (io/write* tmp data)
     {:filename "chunk"
      :path     tmp

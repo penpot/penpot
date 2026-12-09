@@ -17,6 +17,7 @@
 - A lost-job sweep uses queue depth only after a grace period; an empty queue can also mean that a runner has popped but not yet claimed a job. The age cap catches lost deliveries even behind a backlog. See `app.worker.dispatcher` for these thresholds.
 - Job events are durable; progress is not a Redis value or mutable column. Dispatcher aborts batch-write terminal events without a Pub/Sub notification; inspect logs or `penpot_jobs_total_ms_count{outcome="aborted"}` for either abort cause. Don't assume a client that missed a WebSocket event can replay the event log through the jobs RPC.
 - `complete` is the shared result validation boundary for the runner and external completions. The job-def owns the JSON result schema; declare it when UUIDs (including map keys) or other typed values must round-trip. Read job errors and progress through their job decoders rather than generic JSON decoding.
+- Runner error and interruption contexts carry the original job row with its `params` decoded as plain JSON, independently of the job definition; when decoding fails they keep the raw text instead of a JDBC `PGobject`. The row is the pre-claim snapshot, not the current status, and the unhandled-exception log names the job.
 
 ## User jobs and metrics
 

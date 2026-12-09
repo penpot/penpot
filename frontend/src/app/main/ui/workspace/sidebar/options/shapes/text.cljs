@@ -103,36 +103,22 @@
         ;; stays stable when feature flags change at runtime (e.g. switching
         ;; renderer while editing a text). The selection happens afterwards.
         wasm-editor-styles-map (mf/deref refs/workspace-wasm-editor-styles)
-        v2-editor-state-map    (mf/deref refs/workspace-v2-editor-state)
         v1-editor-state-map    (mf/deref refs/workspace-editor-state)
-        editor                 (mf/deref refs/workspace-editor)
 
         text-editor-wasm? (features/active-feature? @st/state "text-editor-wasm/v1")
-        text-editor-v2?   (features/active-feature? @st/state "text-editor/v2")
-
-        state-map
-        (cond
-          text-editor-wasm? wasm-editor-styles-map
-          text-editor-v2?   v2-editor-state-map
-          :else             v1-editor-state-map)
 
         editor-styles
         (when text-editor-wasm?
-          (get state-map id))
+          (get wasm-editor-styles-map id))
 
         editor-state
-        (when (not text-editor-v2?)
-          (get state-map id))
-
-        editor-instance
-        (when text-editor-v2?
-          editor)
+        (when (not text-editor-wasm?)
+          (get v1-editor-state-map id))
 
         fill-values
         (dwt/current-text-values
          {:editor-styles editor-styles
           :editor-state editor-state
-          :editor-instance editor-instance
           :shape shape
           :attrs (conj txt/text-fill-attrs :fills)})
 
@@ -146,13 +132,11 @@
          (dwt/current-paragraph-values
           {:editor-styles editor-styles
            :editor-state editor-state
-           :editor-instance editor-instance
            :shape shape
            :attrs txt/paragraph-attrs})
          (dwt/current-text-values
           {:editor-styles editor-styles
            :editor-state editor-state
-           :editor-instance editor-instance
            :shape shape
            :attrs txt/text-node-attrs}))]
 

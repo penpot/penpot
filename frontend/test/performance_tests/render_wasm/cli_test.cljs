@@ -73,7 +73,7 @@
       (t/is (= expected (cli/parse-resolve argv))))))
 
 (t/deftest console-flags-compose-with-every-command
-  (doseq [argv [["build"] ["run"] ["ab" "--features" "cache" "--dry-run"]
+  (doseq [argv [["list"] ["build"] ["run"] ["ab" "--features" "cache" "--dry-run"]
                 ["compare" "base" "candidate"] ["merge" "base" "extra"]
                 ["purge" "runs"] ["--help"]]
           [flags console] [[["-q" "--no-color"] {:level :warn :color :never}
@@ -113,13 +113,21 @@
 
 (t/deftest retained-build-conflicts-use-supplied-flags
   (doseq [flags [["--features" "cache"] ["--default-features"]
-                 ["--no-default-features"] ["--build-timeout-ms=300000"]]
+                 ["--no-default-features"] ["--build-timeout-ms=300000"]
+                 ["--font-dir" "./extra fonts"]]
           argv [(into ["run" "--build" "ready"] flags)
                 (into (into ["run"] flags) ["--build=ready"])]]
     (t/is (str/includes? (ex-message (failure argv)) "--build cannot be combined")))
   (t/is (= (resolved "run" (assoc measurement-defaults :remove false :warmups 0
                                   :build {:kind :existing :id "ready"}))
            (cli/parse-resolve ["run" "--build" "ready" "--warmups" "0"]))))
+
+(t/deftest font-directories-keep-cli-order-for-preparation
+  (doseq [[args key-path] [[["build"] [:options :font-dirs]]
+                           [["run"] [:options :build :font-dirs]]
+                           [["ab" "--features" "cache" "--filter" "texts"] [:options :font-dirs]]]]
+    (let [request (cli/parse-resolve (into args ["--font-dir" "./one space" "--font-dir=./two"]))]
+      (t/is (= ["./one space" "./two"] (get-in request key-path))))))
 
 (t/deftest parsers-reject-options-owned-by-other-commands
   (doseq [[argv flags]
@@ -241,7 +249,7 @@
     (t/is (str/includes? (ex-message (ex-cause error)) "--confirm"))))
 
 (t/deftest help-skips-required-command-arguments-and-keeps-syntax-checks
-  (doseq [command ["build" "run" "ab" "compare" "merge" "purge"]]
+  (doseq [command ["list" "build" "run" "ab" "compare" "merge" "purge"]]
     (t/is (= (resolved "help" {:topic command})
              (cli/parse-resolve [command "--help"]))))
   (t/is (= (assoc (resolved "help" {:topic "compare"})
@@ -253,11 +261,11 @@
 
 (t/deftest help-shows-command-options-and-schema-defaults
   (doseq [[topic flags]
-          [["build" #{"--[no-]default-features" "--features" "--build-timeout-ms"}]
-           ["run" #{"--build" "--[no-]default-features" "--features" "--build-timeout-ms"
+          [["build" #{"--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"}]
+           ["run" #{"--build" "--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"
                     "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
                     "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser" "--remove"}]
-           ["ab" #{"--features" "--max-features" "--confirm" "--dry-run" "--build-timeout-ms"
+           ["ab" #{"--features" "--max-features" "--confirm" "--dry-run" "--build-timeout-ms" "--font-dir"
                    "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser"
                    "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"}]
@@ -269,7 +277,7 @@
       (t/is (str/includes? text (str "Usage: runner " topic)))
       (t/is (= (into #{"--help" "--quiet" "--verbose" "--[no-]color"} flags)
                (set (re-seq #"--(?:\[no-\])?[a-z][a-z-]*" text))))))
-  (t/is (= ["build" "run" "ab" "compare" "merge" "purge"]
+  (t/is (= ["list" "build" "run" "ab" "compare" "merge" "purge"]
            (mapv second (re-seq #"(?m)^  runner ([a-z]+)" (cli/get-help nil)))))
   (doseq [[topic pattern] [["build" #"--build-timeout-ms MS\s+300000"]
                            ["run" #"--warmups N\s+3"]

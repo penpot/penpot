@@ -236,3 +236,58 @@ test("BUG 13755 - Fix problem with text change modiifers", async ({ page }) => {
   // WASM auto-width includes the HTML paragraph-set 1px right margin.
   await expect(widthInput).toHaveValue("24");
 });
+
+test("BUG 13231 - Fix selection jumps to another shape after a move drag", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  await workspacePage.mockGetFile("workspace/get-file-13231.json");
+
+  await workspacePage.goToWorkspace({
+    fileId: "828adbc1-6e7e-80e7-8008-f95064858ff7",
+    pageId: "828adbc1-6e7e-80e7-8008-f95064858ff8",
+  });
+
+  await workspacePage.clickToggableLayer("Board");
+
+  const selrect = page.locator("rect.viewport-selrect");
+  const rows = workspacePage.layers.getByTestId("layer-row");
+
+  await expect(rows).toHaveText(["Board", "D", "C", "B", "A"]);
+
+  await workspacePage.layers.getByText("C", { exact: true }).click();
+  await workspacePage.expectSelectedLayer("C");
+  const c = await selrect.boundingBox();
+
+  await workspacePage.layers.getByText("A", { exact: true }).click();
+  await workspacePage.expectSelectedLayer("A");
+  const a = await selrect.boundingBox();
+
+  // deselect so the drag starts on an unselected shape
+  await page.keyboard.press("Escape");
+
+  const from = { x: a.x + a.width / 2, y: a.y + a.height / 2 };
+  const to = { x: c.x + c.width - 20, y: c.y + c.height / 2 };
+
+  // give the hover time to reach A, otherwise the press starts an area select
+  await page.mouse.move(from.x, from.y);
+  await page.waitForTimeout(500);
+  await page.mouse.down();
+  await page.waitForTimeout(100);
+
+  // drag A past B and C and release over the spot where C was before the drag
+  const steps = 20;
+  for (let i = 1; i <= steps; i++) {
+    await page.mouse.move(
+      from.x + ((to.x - from.x) * i) / steps,
+      from.y + ((to.y - from.y) * i) / steps,
+    );
+    await page.waitForTimeout(30);
+  }
+  await page.waitForTimeout(300);
+  await page.mouse.up();
+
+  await expect(rows).toHaveText(["Board", "D", "A", "C", "B"]);
+  await workspacePage.expectSelectedLayer("A");
+});

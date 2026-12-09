@@ -21,7 +21,9 @@
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.main.data.auth :as da]
    [app.main.data.changes :as dch]
+   [app.main.data.common :as dc]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
    [app.main.data.persistence.commits :as pcm]
@@ -33,6 +35,7 @@
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.util.i18n :as i18n]
+   [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -624,6 +627,60 @@
                "the released edit leaves the history")
          (t/is (empty? @requests) "the released edit is not sent"))))))
 
+;; Scenario: the open file belongs to team A and its save failed for lost
+;; permission. The user's permissions then change in team B, another team
+;; open in no file. Proves: a change in team B neither releases the queued
+;; edit nor reverts the canvas; the same change in team A does.
+(t/deftest ^:async a-permissions-change-in-another-team-keeps-the-failed-edit
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id requests failures store]}]
+       (let [page-id    (uuid/next)
+             shape-id   (uuid/next)
+             team-a     (uuid/next)
+             team-b     (uuid/next)
+             commit     (thp/rename-commit file-id page-id shape-id "A" "B")
+             can-edit   {:is-owner true :is-admin true :can-edit true}]
+         (ptk/emit! store
+                    #(assoc % :current-team-id team-a)
+                    (thp/open-file file-id page-id (thp/file-data page-id shape-id "B"))
+                    #(assoc % :workspace-undo {:items [(thp/undo-entry commit)] :index 0})
+                    commit
+                    #(assoc-in % [:permissions :can-edit] false)
+                    ::dps/force-persist)
+         (await (async/wait-for-store store #(= :error (get-in @store [:persistence :status]))
+                                      "lost permission fails the save"))
+
+         (ptk/emit! store
+                    #(assoc-in % [:permissions :can-edit] true)
+                    (dc/change-team-permissions {:team-id team-b :permissions can-edit}))
+         (await (async/settle))
+         (t/is (= :error (get-in @store [:persistence :status]))
+               "a change in team B leaves the failure in place")
+         (t/is (= 1 (count (get-in @store [:persistence :queue])))
+               "the edit stays queued")
+         (t/is (= "B" (thp/shape-name store file-id page-id shape-id))
+               "the canvas keeps the edit")
+         (t/is (= 1 (count @failures)) "no notice for a change in team B")
+
+         (ptk/emit! store (dc/change-team-permissions {:team-id team-a :permissions can-edit}))
+         (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
+                                                  (empty? (get-in @store [:persistence :queue])))
+                                      "the same change in team A releases the edit"))
+         (t/is (= "A" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (empty? @requests) "the released edit is not sent"))))))
+
+(t/deftest open-file-team-change-matches-only-the-open-file-team
+  (let [team-a (uuid/next)
+        team-b (uuid/next)
+        state  {:current-team-id team-a}]
+    (t/is (dps/open-file-team-change? state (dc/change-team-role {:team-id team-a :role :viewer})))
+    (t/is (dps/open-file-team-change? state (dc/change-team-permissions {:team-id team-a :permissions {}})))
+    (t/is (not (dps/open-file-team-change? state (dc/change-team-role {:team-id team-b :role :viewer}))))
+    (t/is (not (dps/open-file-team-change? state (dc/change-team-permissions {:team-id team-b :permissions {}}))))
+    (t/is (not (dps/open-file-team-change? state (ptk/data-event ::dps/resume-persistence {:team-id team-a})))
+          "only team permission changes count")))
+
 ;; Answers every save with an unexpected server error, a terminal failure.
 (defn- server-error
   [_ _]
@@ -742,16 +799,24 @@
 
 (defn- check-save-failure-warning
   "Fails a queued save with `cause-type` and asserts the hint shown to the
-  user; authentication failures have their own UI and must stay silent."
+  user; authentication failures have their own UI and must stay silent.
+
+  The authentication flow logs out and shows a warning 500 ms later, both
+  on the global store. Both are mocked: run for real, they fire after the
+  test ends and reach the `rp/cmd!` stub of a later test."
   [cause-type]
   (with-persistence
     (^:async fn [{:keys [file-id response store]}]
-      (let [notifications (atom [])]
+      (let [notifications (atom [])
+            logouts       (atom 0)]
         (await
          (mock/with-mocks*
            {errors/flash (fn [& params]
                            (swap! notifications conj (apply hash-map params)))
-            i18n/tr      (mock/stub #(str "translated:" %))}
+            i18n/tr      (mock/stub #(str "translated:" %))
+            da/logout    (mock/stub #(do (swap! logouts inc)
+                                         (ptk/data-event ::logout)))
+            ts/schedule  mock/noop}
            (ptk/emit! store (local-commit file-id) ::dps/force-persist)
            (.error response (ex-info "Raw transport details" {:type cause-type}))
            (await (async/wait-for-store store #(= :error (get-in @store [:persistence :status]))
@@ -761,7 +826,8 @@
              (ptk/handle-error (assoc data ::errors/instance (ex-info "Save failed" data))))
            (if (= cause-type :authentication)
              (do (await (async/settle))
-                 (t/is (empty? @notifications)))
+                 (t/is (empty? @notifications))
+                 (t/is (= 1 @logouts)))
              (do (await (async/wait-for #(seq @notifications) "save-failure toast"))
                  (t/is (= ["translated:errors.save-failed"]
                           (mapv :hint @notifications)))))))))))

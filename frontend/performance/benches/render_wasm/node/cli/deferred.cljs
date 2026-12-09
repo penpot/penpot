@@ -5,18 +5,41 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns benches.render-wasm.node.cli.deferred
-  "Deferred execution entry for build, run and feature comparison commands."
+  "Executes commands that compile benchmark catalogues or builds."
   (:require
    [app.common.transit :as transit]
-   [benches.render-wasm.errors :refer [attempt failure?]]
+   [benches.render-wasm.errors :as errors :refer [attempt failure?]]
+   [benches.render-wasm.node.catalog.checkout :as checkout]
    [benches.render-wasm.node.cli.execution :as execution]
+   [benches.render-wasm.node.log :as log]
    [benches.render-wasm.node.outcome :as outcome]
    [benches.render-wasm.node.runner.build :as build]
    [benches.render-wasm.node.runner.feature-comparison :as feature-comparison]
    [benches.render-wasm.node.runner.run :as run]
    [benches.render-wasm.node.storage.artifacts :as artifacts]
    [benches.render-wasm.report.format :as format]
+   [benches.render-wasm.result :as result]
    [clojure.string :as str]))
+
+(defn- format-list-line
+  [kind indent {:keys [id description]}]
+  (str indent
+       (log/result-label kind (errors/terminal-text (result/case-name id) 1024))
+       "  "
+       (errors/terminal-text (str/replace description #"\s+" " ") 1024)))
+
+(defn- format-listing
+  [scenes]
+  (str/join "\n\n"
+            (map (fn [{:keys [cases] :as scene}]
+                   (str/join "\n" (cons (format-list-line :heading "" scene)
+                                        (map #(format-list-line :item "  " %) cases))))
+                 scenes)))
+
+(defn- ^:async list-command
+  [{:keys [get-root signal]} _]
+  (let [scenes (await (checkout/get-listing (get-root) signal))]
+    (outcome/succeeded {:report (format-listing scenes)})))
 
 (defn- ^:async build-command
   [{:keys [get-root signal]} options]
@@ -27,6 +50,7 @@
                                   :selection {:default-features? (:default-features options)
                                               :features (:features options)}
                                   :build-timeout-ms (:build-timeout-ms options)
+                                  :font-dirs (:font-dirs options)
                                   :signal signal :on-created #(reset! created %)})))
         result  (if (failure? result)
                   (outcome/failed result {:build @created})
@@ -82,7 +106,10 @@
         get-ab-report))))
 
 (def ^:private handlers
-  {"build" build-command "run" run-command "ab" ab-command})
+  {"list" list-command
+   "build" build-command
+   "run" run-command
+   "ab" ab-command})
 
 (defn ^:async execute
   "Accepts a Transit string containing a complete request and returns its

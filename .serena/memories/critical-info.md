@@ -12,10 +12,20 @@ You are working on the GitHub project `penpot/penpot`, a monorepo.
 
 # Development workflow
 
+- Never create a branch whose name contains `/`, regardless of its purpose. Use dash-separated names instead; do not rename existing branches automatically.
 - Before a repo-wide pnpm version update → `mem:workflow/updating-pnpm` (workspace layout, `scripts/sync-pnpm-version` flow, the stamp-missing-field and ignored-builds gotchas, verification steps)
 - Before a Node version update → `mem:workflow/updating-node` (the six pin sites in `.nvmrc`, the devenv and image Dockerfiles and the plugins-deploy workflows, the DHI tag and digest rules, what to verify)
 - Before bumping a non-JS dependency pinned in `docker/images/` (JDK, ImageMagick) → `mem:workflow/docker-images`
 - Before adding or editing a `pull_request_target` workflow → `mem:workflow/github-actions` (Actions event policy opt-in, default-branch rule, App secrets and token choice)
+- Before releasing the plugins libs or `@penpot/mcp` to npm → `mem:workflow/releasing-plugins-and-mcp` (release order, the release script flags, pins and release-age exclusions to bump, `build:types` traps, MCP version rule, tarball smoke test, npm dist-tag and unpublish behavior)
+- **Never `git push`, force-push, or modify `git origin`** (or any other remote) unless the user explicitly asks for it. By default, the user pushes from their own shell; if a push is required and the user has not explicitly asked for it, say so and wait. Never amend a commit that the user has already pushed unless explicitly asked.
+- **Never edit `CHANGES.md` by hand.** The changelog is generated from GitHub milestones during the release process; update it only via `mem:workflow/updating-changelog` (the `update-changelog` skill flow) or on explicit user request.
+- You have access to the GitHub CLI `gh` or corresponding MCP tools.
+- Before writing code, analyze the task in depth and describe your plan. If the task is complex, break it down into atomic steps. After making changes, run the applicable lint and format checks for the affected module before considering the work done (per example `mem:backend/core` or `mem:frontend/core`).
+- Align `let` binding values: when a `let` form has multiple bindings spanning several lines, align the value forms to the same column with spaces.
+- If you introduce delimiter errors (mismatched parens/brackets) in Clojure/CLJS files, fix them with `scripts/paren-repair` BEFORE running lint/format checks.
+- Never run anything that destroys data without explicit permission, including `drop-devenv`, `docker compose down -v`, `docker volume rm ...`. The user's real work lives in the volumes of the shared infra.
+- **Never wait for background work with a sleep.** A long command moved to the background reports its own completion: do not poll it with `sleep 150` (or any other wait) inside a foreground command, and do not re-read its output file to check whether it finished. Keep working on something else, or end the response and wait for the notification.
 
 # Project modules
 
@@ -45,12 +55,13 @@ This is a monorepo. Principles that apply to one module do *not* generally apply
 - `scripts/gh.py` — GitHub operations helper: list milestone issues, fetch PR details, compare against CHANGES.md, create issues with their Issue Type, and create PRs with optional issue linking. Requires `gh` CLI. See `mem:scripts/gh`.
 - `scripts/coverage-summary.mjs` and `scripts/coverage-comment.mjs` — Write test coverage summaries and update the coverage PR comment. See `mem:scripts/coverage-reporting`.
 - Before changing coverage summaries or PR comments, read `mem:scripts/coverage-reporting` for metrics, concurrent comment updates, and fork permissions.
-- `scripts/project-anomalies.py` — Main-board anomaly check for a milestone (`check` writes `tmp/<MILESTONE>-ANOMALIES.md`). Bulk resolution via `scripts/gh.py`. See `mem:scripts/project-anomalies`.
+- `scripts/project-anomalies.py` — Main-board anomaly check for a milestone (`check` writes `YYYY-MM-DD-NN-ANOMALIES-<MILESTONE>.md` under `PROJECT_TMP`, the key defined in the personal AGENTS.md). Bulk resolution via `scripts/gh.py`. See `mem:scripts/project-anomalies`.
 - Changelog release and audit workflow: `mem:workflow/updating-changelog`.
 - `scripts/error-reports.mjs` — Query error reports via RPC API with token authentication. Supports list/get operations with filtering and pagination. See `mem:scripts/error-reports`.
 - `scripts/clean-node-modules` — Remove stale `node_modules` from all pnpm workspaces (root, modules, member packages). Keeps the shared pnpm store at `<repo>/.pnpm-store` unless `--store`; ignores `external/` and `.opencode/`. Usage and reinstall steps: `mem:workflow/updating-pnpm`.
 - `scripts/setup-opencode` — Install the opencode CLI in-container as a global pnpm package in `$PNPM_HOME`. Not part of the devenv image; see `mem:devenv/core`.
-- `scripts/ci` — Per-module lint, tests and format checks. See `mem:scripts/ci` for flags, logs and the backend assert flag.
+- `scripts/ci` — Per-module lint, tests and format checks; task logs go to `.ci-logs/`. Local backend tests default to isolated services: pass `--isolated` (`--postgres-version N` selects the major). Run the full task set at plan completion or on explicit request, focused checks during implementation. See `mem:scripts/ci` for flags, logs and the backend assert flag; see `mem:backend/testing` for the isolation rule.
+- `scripts/run-isolated` and `scripts/test-postgres` — Private PostgreSQL and Valkey for backend test runs; prerequisites, concurrency limits and recovery in `mem:backend/testing`.
 - `backend/scripts/test-repl` — Warm backend test JVM for the edit-and-rerun loop; see `mem:backend/testing` for commands and constraints.
 
 # Dependency graph

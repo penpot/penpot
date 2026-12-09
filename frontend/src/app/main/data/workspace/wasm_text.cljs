@@ -17,6 +17,7 @@
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
+   [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.modifiers :as dwm]
@@ -138,17 +139,18 @@
             {:keys [undo-group undo-id skip-component-sync? save-undo?]} (get state ::resize-wasm-text-debounce-opts)
             objects (dsh/lookup-page-objects state)
 
-            modifiers
-            (reduce
-             (fn [modifiers id]
-               (let [shape (get objects id)]
-                 (cond-> modifiers
-                   (and (some? shape)
-                        (cfh/text-shape? shape)
-                        (not= :fixed (:grow-type shape)))
-                   (merge (resize-wasm-text-modifiers objects shape)))))
-             {}
-             ids)
+            resize-modifiers
+            (fn [ids]
+              (reduce
+               (fn [modifiers id]
+                 (let [shape (get objects id)]
+                   (cond-> modifiers
+                     (and (some? shape)
+                          (cfh/text-shape? shape)
+                          (not= :fixed (:grow-type shape)))
+                     (merge (resize-wasm-text-modifiers objects shape)))))
+               {}
+               ids))
 
             ;; When undo-id is present, extend the current undo transaction instead of
             ;; creating a new one, and commit it after the resize (single undo action).
@@ -159,21 +161,42 @@
                          (some? undo-group) (assoc :undo-group undo-group)
                          extend-tx? (assoc :undo-transation? false)
                          skip-component-sync? (assoc :skip-component-sync? true)
-                         (false? save-undo?) (assoc :save-undo? false))]
-        (cond
-          (not (empty? modifiers))
-          (if extend-tx?
-            (rx/concat
-             (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts))
-             (rx/of (dwu/commit-undo-transaction undo-id)))
-            (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts)))
+                         (false? save-undo?) (assoc :save-undo? false))
 
-          extend-tx?
-          ;; No resize needed (e.g. :fixed grow-type) but we must commit the add
-          (rx/of (dwu/commit-undo-transaction undo-id))
+            ;; Texts changed by a pending undo action (a token theme switch)
+            ;; are resized in its history entry, whatever was done since
+            action-ids
+            (-> (group-by #(dch/action-undo-group state #{%}) ids)
+                (dissoc nil))
 
-          :else
-          (rx/empty))))))
+            action-resizes
+            (keep (fn [[action-group ids]]
+                    (let [modifiers (resize-modifiers ids)]
+                      (when (seq modifiers)
+                        (dwm/apply-wasm-modifiers modifiers
+                                                  (assoc apply-opts
+                                                         :undo-group action-group
+                                                         :undo-transation? false)))))
+                  action-ids)
+
+            modifiers
+            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))]
+        (rx/concat
+         (rx/from action-resizes)
+         (cond
+           (not (empty? modifiers))
+           (if extend-tx?
+             (rx/concat
+              (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts))
+              (rx/of (dwu/commit-undo-transaction undo-id)))
+             (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts)))
+
+           extend-tx?
+           ;; No resize needed (e.g. :fixed grow-type) but we must commit the add
+           (rx/of (dwu/commit-undo-transaction undo-id))
+
+           :else
+           (rx/empty)))))))
 
 ;; This event will debounce the resize events so, if there are many, they
 ;; are processed at the same time and not one-by-one. This will improve

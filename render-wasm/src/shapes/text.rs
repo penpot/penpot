@@ -1551,7 +1551,7 @@ impl TextContent {
             }
             GrowType::Fixed => {
                 let result = self.text_layout_fixed();
-                self.layout_width = Some(result.2.width);
+                self.layout_width = Some(selrect.width());
                 self.set_layout_from_result(result, selrect.width(), selrect.height());
             }
         }
@@ -2928,6 +2928,18 @@ pub(crate) mod tests {
         let mut shape = Shape::new(Uuid::nil());
         shape.set_selrect(0.0, 0.0, 300.0, 100.0);
         assert!(!content.has_usable_paint_layout(&shape));
+    }
+
+    #[test]
+    fn a_fixed_text_keeps_its_layout_when_its_width_has_a_fraction() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let content = laid_out_content(GrowType::Fixed, "hello", 203.25);
+        let mut shape = Shape::new(Uuid::nil());
+        shape.set_selrect(0.0, 0.0, 203.25, 100.0);
+        assert!(content.has_usable_paint_layout(&shape));
+        // The size it reports still rounds the width up
+        assert_eq!(content.size.width, 204.0);
     }
 
     fn text_shape_with_cached_layout(content: TextContent) -> Shape {

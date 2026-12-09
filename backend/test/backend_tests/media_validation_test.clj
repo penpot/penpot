@@ -11,7 +11,10 @@
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [datoteka.fs :as fs]
-   [datoteka.io :as io]))
+   [datoteka.io :as io])
+  (:import
+   java.nio.file.attribute.FileAttribute
+   java.nio.file.Files))
 
 (t/deftest check-media-type
   (t/testing "matching png passes through"
@@ -27,7 +30,7 @@
           upload {:filename "sample.svg" :size 1234 :path path :mtype "image/svg+xml"}]
       (t/is (= upload (media.v/check-media-type upload)))))
   (t/testing "svg with comment and doctype passes through"
-    (let [path   (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-svg-")
+    (let [path   (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-svg-")
           _      (spit (str path) (str "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                                        "<!-- a comment -->\n"
                                        "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
@@ -36,24 +39,24 @@
           upload {:filename "sample.svg" :size 1234 :path path :mtype "image/svg+xml"}]
       (t/is (= upload (media.v/check-media-type upload)))))
   (t/testing "svg with utf-8 comment passes through"
-    (let [path   (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-usvg-")
+    (let [path   (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-usvg-")
           _      (spit (str path) (str "<!-- café con ñ y emojis \uD83D\uDE00 -->\n"
                                        (slurp (io/resource "backend_tests/test_files/sample1.svg"))))
           upload {:filename "sample.svg" :size 1234 :path path :mtype "image/svg+xml"}]
       (t/is (= upload (media.v/check-media-type upload)))))
   (t/testing "matching bom svg with prolog passes through"
-    (let [path   (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-bom-svg-")
+    (let [path   (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-bom-svg-")
           _      (spit (str path) (str "\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                                        "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>"))
           upload {:filename "bom.svg" :size 1234 :path path :mtype "image/svg+xml"}]
       (t/is (= upload (media.v/check-media-type upload)))))
   (t/testing "matching bom svg without prolog passes through"
-    (let [path   (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-bom-svg2-")
+    (let [path   (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-bom-svg2-")
           _      (spit (str path) (str "\uFEFF<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>"))
           upload {:filename "bom2.svg" :size 1234 :path path :mtype "image/svg+xml"}]
       (t/is (= upload (media.v/check-media-type upload)))))
   (t/testing "bom plain text declared as svg is rejected"
-    (let [path   (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-bom-txt-")
+    (let [path   (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-bom-txt-")
           _      (spit (str path) "\uFEFFjust some text, no markup at all")
           upload {:filename "evil.svg" :size 1234 :path path :mtype "image/svg+xml"}
           error  (try (media.v/check-media-type upload) nil
@@ -62,7 +65,7 @@
       (t/is (th/ex-of-type? error :validation))
       (t/is (th/ex-of-code? error :media-type-mismatch))))
   (t/testing "plain text declared as svg is rejected"
-    (let [path   (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-txt-")
+    (let [path   (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-txt-")
           _      (spit (str path) "just some text, no markup at all")
           upload {:filename "evil.svg" :size 1234 :path path :mtype "image/svg+xml"}
           error  (try (media.v/check-media-type upload) nil
@@ -71,7 +74,7 @@
       (t/is (th/ex-of-type? error :validation))
       (t/is (th/ex-of-code? error :media-type-mismatch))))
   (t/testing "uppercase svg root is rejected"
-    (let [path   (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-usvg-")
+    (let [path   (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-usvg-")
           _      (spit (str path) "<SVG xmlns=\"http://www.w3.org/2000/svg\"></SVG>")
           upload {:filename "upper.svg" :size 1234 :path path :mtype "image/svg+xml"}
           error  (try (media.v/check-media-type upload) nil
@@ -147,7 +150,7 @@
           upload {:filename "sample.jpg" :size (* 1024 1024 31) :path path :mtype "image/jpeg"}]
       (t/is (= upload (media.v/check-media-size upload)))))
   (t/testing "file over the limit is rejected even when declared size lies downwards"
-    (let [path   (sparse-file! (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-big-")
+    (let [path   (sparse-file! (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-big-")
                                (* 1024 1024 31))
           upload {:filename "big.jpg" :size 1 :path path :mtype "image/jpeg"}
           error  (try (media.v/check-media-size upload) nil
@@ -156,7 +159,7 @@
       (t/is (th/ex-of-type? error :restriction))
       (t/is (th/ex-of-code? error :media-max-file-size-reached))))
   (t/testing "missing file fails closed with the path code"
-    (let [upload {:filename "gone.jpg" :size 1 :path (fs/path "/tmp/penpot/no-such-file-12345.jpg")
+    (let [upload {:filename "gone.jpg" :size 1 :path (fs/path (th/get-test-tmp-dir) "no-such-file-12345.jpg")
                   :mtype "image/jpeg"}
           error  (try (media.v/check-media-size upload) nil
                       (catch clojure.lang.ExceptionInfo e e))]
@@ -170,7 +173,7 @@
           upload {:filename "font.ttf" :size (* 1024 1024 31) :path path :mtype "font/ttf"}]
       (t/is (= upload (media.v/check-font-size upload)))))
   (t/testing "font over the limit is rejected even when declared size lies downwards"
-    (let [path   (sparse-file! (fs/create-tempfile :dir "/tmp/penpot" :prefix "penpot-test-big-font-")
+    (let [path   (sparse-file! (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "penpot-test-big-font-")
                                (* 1024 1024 31))
           upload {:filename "big.ttf" :size 1 :path path :mtype "font/ttf"}
           error  (try (media.v/check-font-size upload) nil
@@ -192,9 +195,32 @@
       (t/is (th/ex-of-type? error :validation))
       (t/is (th/ex-of-code? error :params-validation))))
   (t/testing "missing file is rejected"
-    (let [upload {:filename "x.png" :size 1 :path (fs/path "/tmp/penpot/no-such-file-12345.png") :mtype "image/png"}
+    (let [upload {:filename "x.png" :size 1 :path (fs/path (th/get-test-tmp-dir) "no-such-file-12345.png") :mtype "image/png"}
           error  (try (media.v/check-upload-path upload) nil
                       (catch clojure.lang.ExceptionInfo e e))]
       (t/is (some? error))
       (t/is (th/ex-of-type? error :validation))
       (t/is (th/ex-of-code? error :params-validation)))))
+
+(t/deftest upload-path-rejects-symlink-escape
+  (fs/create-dir (th/get-test-tmp-dir))
+  (let [outside (fs/create-tempfile :prefix "penpot-outside-")
+        link    (fs/path (th/get-test-tmp-dir) (str "escape-" (random-uuid)))]
+    (try
+      (Files/createSymbolicLink link outside (make-array FileAttribute 0))
+      (t/is (thrown? clojure.lang.ExceptionInfo
+                     (media.v/check-upload-path {:path link})))
+      (finally
+        (fs/delete link)
+        (fs/delete outside)))))
+
+(t/deftest upload-path-rejects-real-sibling-and-traversal
+  (fs/create-dir "/tmp/penpot")
+  (let [outside (fs/create-tempfile :dir "/tmp" :prefix "penpot-sibling-")
+        sibling {:path outside}
+        traversal {:path (fs/path "/tmp/penpot" ".." (str (.getFileName outside)))}]
+    (try
+      (t/is (thrown? clojure.lang.ExceptionInfo (media.v/check-upload-path sibling)))
+      (t/is (thrown? clojure.lang.ExceptionInfo (media.v/check-upload-path traversal)))
+      (finally
+        (fs/delete outside)))))

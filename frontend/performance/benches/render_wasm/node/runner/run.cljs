@@ -876,12 +876,13 @@
 
 (defn- ^:async get-selected-build
   [root opts signal]
-  (let [{:keys [kind id default-features features build-timeout-ms]} (:build opts)]
+  (let [{:keys [kind id default-features features build-timeout-ms font-dirs]} (:build opts)]
     (case kind
       :existing (artifacts/load-build root id)
       :prepare (await (build/prepare
                        {:root root
                         :selection {:default-features? default-features :features features}
+                        :font-dirs font-dirs
                         :build-timeout-ms build-timeout-ms :signal signal})))))
 
 (defn- ^:async get-cases

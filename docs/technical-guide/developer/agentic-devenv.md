@@ -19,7 +19,14 @@ Serena, Playwright) and supports a launcher that wires them into your AI client.
    ./manage.sh run-devenv --agentic --ws 1     # ws1 (sibling clone)
    ```
 
-   Add `--ws 2`, `--ws 3`, … for more parallel workspaces.
+    Add `--ws 2`, `--ws 3`, … for more parallel workspaces. To use a workdir instead, start from its existing `penpot` checkout:
+
+    ```bash
+    cd ~/workdir/penpot
+    ./manage.sh run-devenv --agentic --workdir ~/workdir --attach
+    ```
+
+    Workdir mode uses ws0 and cannot be combined with `--ws` (even `--ws 0`) or `--sync`. See [workdir mode](../devenv/#workdir-mode) for the mounts and constraints.
 
 2. **Launch a browser with remote debugging enabled:**
 
@@ -56,7 +63,7 @@ Serena, Playwright) and supports a launcher that wires them into your AI client.
 
 6. **Shut down workspaces** with `./manage.sh stop-devenv`, either one by one or all at once.
    Each workspace is independent and can be stopped in any order.
-   Shared infrastructure will be cleaned up when the last workspace is stopped.
+   Stopping ws1+ leaves shared infrastructure running, even if it was the last workspace. Stopping ws0 also stops the infrastructure if no ws1+ workspaces remain; `./manage.sh stop-devenv --all` stops all workspaces and the infrastructure.
 
 Optional: watch Serena's activity in its dashboard
 (<http://localhost:14182> for ws0, <http://localhost:24182> for ws1, etc.).
@@ -104,12 +111,14 @@ i.e. it can ...
 var penpotFlags = "enable-mcp";
 ```
 
-The file is gitignored and lives in the live repo only. On every
+The file is gitignored and maintained in each checkout. On every
 `run-devenv --agentic` call it is read directly for ws0; for wsN (N ≥ 1) it is
 copied into the workspace clone on the **initial** sync only - subsequent
 `--sync` passes leave the workspace's copy alone so per-workspace
 customisations survive. `run-devenv --agentic` refuses to start if the file is
 missing.
+
+In workdir mode, the active checkout is `DIR/penpot`, so create or edit its `config.js`. Serena starts with that checkout as its project; sibling repositories in the workdir are not automatically registered as Serena projects.
 
 **Browser remote debugging.** The Playwright MCP server drives a real
 browser instance over the Chrome DevTools protocol. To enable it, launch a
@@ -157,6 +166,8 @@ Brings one agentic instance up. Errors out if the target is already running.
 `~/.config/opencode` so personal agents/prompts/skills kept in a separate
 repository are available to the coding agent; see the
 [Dev environment guide](./devenv.md#personal-opencode-config-inside-the-container).
+
+Alternatively, use `--workdir DIR` from `DIR/penpot` without `--ws` or `--sync`. Agentic mode is optional in workdir mode; when enabled, MCP configuration is generated in that checkout and Git identity defaults to its effective host Git configuration. Explicit Git identity flags still take precedence.
 
 `--ws N` (N ≥ 1) brings that workspace up independently — workspaces can be
 started and stopped in any order. Per-instance ports
@@ -222,6 +233,8 @@ wrapper script), with the same MCP wiring:
 ./manage.sh start-coding-agent codex --ws 2        # ws2
 ./manage.sh start-coding-agent claude --bin claude-alt
 ```
+
+For a running workdir-mode ws0, the launcher inspects the container mounts and opens the active `penpot` host checkout, even when invoked from another checkout. It fails rather than choosing a different checkout if the mount information is missing, ambiguous, or inaccessible. Normal ws0 and ws1+ launch behavior is unchanged.
 
 A given AI client session drives **exactly one workspace**, so running N
 parallel workspaces typically means running N AI client sessions, each

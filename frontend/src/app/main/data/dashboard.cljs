@@ -810,6 +810,7 @@
   (case type
     :notification            (dcm/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
+    :team-permissions-change (dcm/change-team-permissions msg)
     :team-membership-change  (dcm/team-membership-change msg)
     :team-organization-change         (dcm/handle-change-team-organization msg)
     :user-organization-change         (handle-user-organization-change msg)
@@ -822,10 +823,13 @@
 ;; --- Delete files immediately
 
 (defn- delete-files
-  [{:keys [team-id ids on-success on-error]}]
+  "Deletes the files `ids` forever, and the trashed projects
+  `project-ids` with them."
+  [{:keys [team-id ids project-ids on-success on-error]}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
+  (assert (every? uuid? project-ids))
   (assert (fn? on-success))
   (assert (fn? on-error))
 
@@ -834,7 +838,9 @@
     (watch [_ _ _]
       (let [progress-hint #(tr "dashboard.progress-notification.deleting-files")
             slow-hint     #(tr "dashboard.progress-notification.slow-delete")
-            stream        (->> (rp/cmd! ::sse/permanently-delete-team-files {:team-id team-id :ids ids})
+            params        (cond-> {:team-id team-id :ids ids}
+                            (seq project-ids) (assoc :project-ids (set project-ids)))
+            stream        (->> (rp/cmd! ::sse/permanently-delete-team-files params)
                                (rx/share))]
         (rx/merge
          (rx/of (dcm/initialize-progress
@@ -872,10 +878,11 @@
                            (on-error error))))))))))
 
 (defn delete-files-immediately
-  [{:keys [team-id ids] :as params}]
+  [{:keys [team-id ids project-ids] :as params}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
+  (assert (every? uuid? project-ids))
 
   (ptk/reify ::delete-files-immediately
     ptk/WatchEvent
@@ -901,6 +908,7 @@
                (delete-files
                 {:team-id team-id
                  :ids ids
+                 :project-ids project-ids
                  :on-success on-success
                  :on-error on-error}))))))
 
@@ -935,6 +943,7 @@
                (delete-files
                 {:team-id team-id
                  :ids ids
+                 :project-ids #{id}
                  :on-success on-success
                  :on-error on-error}))))))
 

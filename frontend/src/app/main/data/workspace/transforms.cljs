@@ -626,83 +626,95 @@
          (map #(vector (:id %) {:modifiers (ctm/rotation-modifiers % center angle)})))
         shapes))
 
+(defn- scale-content-mode?
+  "True while the scale content mode is active. In that mode resizes keep
+   proportions so the sidebar can measure the applied scale factor, and a
+   rotation would corrupt that measurement."
+  [state]
+  (contains? (:workspace-layout state) :scale-text))
+
 (defn start-rotate
-  "Enter mouse rotate mode, until mouse button is released."
+  "Enter mouse rotate mode, until mouse button is released.
+   Disabled while the scale content mode is active."
   [shapes]
   (ptk/reify ::start-rotate
     ptk/UpdateEvent
     (update [_ state]
-      (-> state
-          (assoc-in [:workspace-local :transform] :rotate)))
+      (if (scale-content-mode? state)
+        state
+        (-> state
+            (assoc-in [:workspace-local :transform] :rotate))))
 
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [cancelled?      (volatile! false)
-            stopper         (plk/gesture-stopper stream cancelled?)
-            group           (gsh/shapes->rect shapes)
-            group-center    (grc/rect->center group)
-            initial-angle   (gpt/angle @ms/mouse-position group-center)
+      (if (scale-content-mode? state)
+        (rx/empty)
+        (let [cancelled?      (volatile! false)
+              stopper         (plk/gesture-stopper stream cancelled?)
+              group           (gsh/shapes->rect shapes)
+              group-center    (grc/rect->center group)
+              initial-angle   (gpt/angle @ms/mouse-position group-center)
 
-            calculate-angle
-            (fn [pos mod? shift?]
-              (let [angle (- (gpt/angle pos group-center) initial-angle)
-                    angle (if (neg? angle) (+ 360 angle) angle)
-                    angle (if (= angle 360)
-                            0
-                            angle)
-                    angle (if mod?
-                            (* (mth/floor (/ angle 45)) 45)
-                            angle)
-                    angle (if shift?
-                            (* (mth/floor (/ angle 15)) 15)
-                            angle)]
-                angle))
+              calculate-angle
+              (fn [pos mod? shift?]
+                (let [angle (- (gpt/angle pos group-center) initial-angle)
+                      angle (if (neg? angle) (+ 360 angle) angle)
+                      angle (if (= angle 360)
+                              0
+                              angle)
+                      angle (if mod?
+                              (* (mth/floor (/ angle 45)) 45)
+                              angle)
+                      angle (if shift?
+                              (* (mth/floor (/ angle 15)) 15)
+                              angle)]
+                  angle))
 
-            angle-stream
-            (->> ms/mouse-position
-                 (rx/with-latest-from ms/mouse-position-mod ms/mouse-position-shift)
-                 (rx/map
-                  (fn [[pos mod? shift?]]
-                    (calculate-angle pos mod? shift?)))
-                 (rx/share))]
+              angle-stream
+              (->> ms/mouse-position
+                   (rx/with-latest-from ms/mouse-position-mod ms/mouse-position-shift)
+                   (rx/map
+                    (fn [[pos mod? shift?]]
+                      (calculate-angle pos mod? shift?)))
+                   (rx/share))]
 
-        (if (features/active-feature? state "render-wasm/v1")
-          (rx/concat
-           (rx/merge
-            (->> angle-stream
-                 (rx/sample mconst/rotation-sample-time)
-                 (rx/map #(dwm/set-wasm-modifiers (rotation-modifiers % shapes group-center)
-                                                  :ignore-snap-pixel true))
-                 (rx/take-until stopper))
-            (->> angle-stream
-                 (rx/take-until stopper)
-                 (rx/last)
-                 (rx/filter (fn [_] (not @cancelled?)))
-                 (rx/map #(dwm/apply-wasm-modifiers (rotation-modifiers % shapes group-center)
-                                                    :ignore-snap-pixel true))))
-
-           (rx/defer #(if @cancelled?
-                        (rx/of (cancel-transform))
-                        (rx/of (finish-transform)))))
-
-          (let [emit-modifiers
-                (fn [angle] (dwm/set-rotation-modifiers angle shapes group-center))]
-            ;; Throttle the live preview to limit re-renders; the trailing
-            ;; rx/last applies the exact final frame.
+          (if (features/active-feature? state "render-wasm/v1")
             (rx/concat
              (rx/merge
               (->> angle-stream
                    (rx/sample mconst/rotation-sample-time)
-                   (rx/map emit-modifiers)
+                   (rx/map #(dwm/set-wasm-modifiers (rotation-modifiers % shapes group-center)
+                                                    :ignore-snap-pixel true))
                    (rx/take-until stopper))
               (->> angle-stream
                    (rx/take-until stopper)
                    (rx/last)
-                   (rx/map emit-modifiers)))
+                   (rx/filter (fn [_] (not @cancelled?)))
+                   (rx/map #(dwm/apply-wasm-modifiers (rotation-modifiers % shapes group-center)
+                                                      :ignore-snap-pixel true))))
+
              (rx/defer #(if @cancelled?
                           (rx/of (cancel-transform))
-                          (rx/of (dwm/apply-modifiers)
-                                 (finish-transform)))))))))))
+                          (rx/of (finish-transform)))))
+
+            (let [emit-modifiers
+                  (fn [angle] (dwm/set-rotation-modifiers angle shapes group-center))]
+              ;; Throttle the live preview to limit re-renders; the trailing
+              ;; rx/last applies the exact final frame.
+              (rx/concat
+               (rx/merge
+                (->> angle-stream
+                     (rx/sample mconst/rotation-sample-time)
+                     (rx/map emit-modifiers)
+                     (rx/take-until stopper))
+                (->> angle-stream
+                     (rx/take-until stopper)
+                     (rx/last)
+                     (rx/map emit-modifiers)))
+               (rx/defer #(if @cancelled?
+                            (rx/of (cancel-transform))
+                            (rx/of (dwm/apply-modifiers)
+                                   (finish-transform))))))))))))
 
 (defn increase-rotation
   "Rotate shapes a fixed angle, from a keyboard action."
@@ -767,7 +779,7 @@
            (->> ms/mouse-position
                 (rx/map #(gpt/to-vec initial %))
                 (rx/map #(gpt/length %))
-                (rx/filter #(> % (/ 10 zoom)))
+                (rx/filter #(> % (/ mconst/drag-threshold zoom)))
                 (rx/take 1)
                 (rx/with-latest-from ms/mouse-position-alt)
                 (rx/mapcat

@@ -1,5 +1,5 @@
 CREATE TABLE team_font_variant (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 
   team_id    uuid NOT NULL REFERENCES team(id) ON DELETE CASCADE DEFERRABLE,
   profile_id uuid NULL REFERENCES profile(id) ON DELETE SET NULL DEFERRABLE,
@@ -40,4 +40,3 @@ CREATE INDEX team_font_variant_woff2_file_id_idx
 ALTER TABLE team_font_variant
   ALTER COLUMN font_family SET STORAGE external,
   ALTER COLUMN font_style SET STORAGE external;
-

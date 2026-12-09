@@ -14,6 +14,9 @@
    [app.rpc.doc :as-alias doc]
    [app.util.services :as sv]))
 
+;; Only the projects the profile can edit. A read-only owner team row
+;; denies it even when a project row grants it (see
+;; `app.common.types.team/derive-role-flags`).
 (def ^:private sql:search-files
   "with projects as (
      select p.*
@@ -25,6 +28,9 @@
         and (tpr.is_admin = true or
              tpr.is_owner = true or
              tpr.can_edit = true)
+        and not (tpr.is_owner is true and
+                 tpr.is_admin is false and
+                 tpr.can_edit is false)
       union
      select p.*
        from project as p
@@ -35,7 +41,10 @@
         and exists (select 1
                       from team_profile_rel as tpr
                      where tpr.team_id = p.team_id
-                       and tpr.profile_id = ppr.profile_id)
+                       and tpr.profile_id = ppr.profile_id
+                       and not (tpr.is_owner is true and
+                                tpr.is_admin is false and
+                                tpr.can_edit is false))
         and (ppr.is_admin = true or
              ppr.is_owner = true or
              ppr.can_edit = true)

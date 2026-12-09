@@ -37,6 +37,7 @@
    [common-tests.files.changes-builder-test]
    [common-tests.files.comp-processors-test]
    [common-tests.files.helpers-test]
+   [common-tests.files.indices-test]
    [common-tests.files.page-diff-test]
    [common-tests.files.repair-test]
    [common-tests.files.shapes-builder-test]
@@ -124,6 +125,7 @@
    [common-tests.types.modifiers-test]
    [common-tests.types.objects-map-test]
    [common-tests.types.organization-test]
+   [common-tests.types.page-test]
    [common-tests.types.path-data-test]
    [common-tests.types.plugins-test]
    [common-tests.types.shape-decode-encode-test]
@@ -131,6 +133,7 @@
    [common-tests.types.shape-layout-test]
    [common-tests.types.shape-test]
    [common-tests.types.stroke-test]
+   [common-tests.types.team-test]
    [common-tests.types.text-test]
    [common-tests.types.token-test]
    [common-tests.types.tokens-lib-test]
@@ -169,6 +172,7 @@
    'common-tests.files.changes-builder-test
    'common-tests.files.comp-processors-test
    'common-tests.files.helpers-test
+   'common-tests.files.indices-test
    'common-tests.files.page-diff-test
    'common-tests.files.repair-test
    'common-tests.files.shapes-builder-test
@@ -256,6 +260,7 @@
    'common-tests.types.modifiers-test
    'common-tests.types.objects-map-test
    'common-tests.types.organization-test
+   'common-tests.types.page-test
    'common-tests.types.path-data-test
    'common-tests.types.plugins-test
    'common-tests.types.shape-decode-encode-test
@@ -263,6 +268,7 @@
    'common-tests.types.shape-layout-test
    'common-tests.types.shape-test
    'common-tests.types.stroke-test
+   'common-tests.types.team-test
    'common-tests.types.text-test
    'common-tests.types.token-test
    'common-tests.types.tokens-lib-test

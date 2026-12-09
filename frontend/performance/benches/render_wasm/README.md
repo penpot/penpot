@@ -1,9 +1,20 @@
 # WASM renderer benchmarks
 
-The renderer benchmark suite measures the Penpot WebAssembly (WASM) renderer in
-Chromium and Firefox. Scenes describe shapes; cases describe the work to perform on them.
-The suite records setup, rendering, pan and zoom durations and compares runs
-with different renderer builds. [How to run](#how-to-run) gives the commands.
+The renderer benchmark suite measures the Penpot WASM renderer in Chromium and
+Firefox.
+
+It uses synthetic **scenes** describing Penpot shapes of all kinds. A series
+of **cases** for each scene describe work (camera movements, dragging, resizing,
+...) to perform on them.
+
+The suite records a number of metrics and can compare runs with different
+renderer builds. [How to run](#how-to-run) gives the commands.
+
+**See the [Case construction tutorial](CASE_AUTHORING.md) for a step-by-step
+guide to authoring a scene and its cases.**
+
+See below for more exhaustive documentation pertaining to the design and
+implementation of the whole suite.
 
 
 ## Contents
@@ -53,8 +64,9 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
   executable body. A case is the unit that is measured.
 - **Case body**: the function declared by `defcase` that performs a case's work
   during one attempt. It receives a command context with the case data, scene
-  snapshot, current view, and hooks. It can call `render-sync`, `load`, `pan`,
-  `zoom`, or `restore` and their measured variants.
+  snapshot, current view, and hooks. It can call `render/to-full`,
+  `camera/render-sync`, `camera/pan`, `camera/zoom`, `camera/restore`, or
+  `text/layout` and their measured variants.
 - **View**: the camera's zoom `:scale` and offsets `:x` and `:y`.
   Optional `:viewport` settings give the canvas width, height, and device pixel
   ratio, the number of drawing-buffer pixels per CSS pixel along each dimension.
@@ -66,8 +78,8 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
   from the descriptor; the browser resolves them by case id.
 - **Catalogue**: the compiled list of case descriptors and scene declarations
   for one build. Node reads the catalogue to select cases. The browser executor
-  contains the same declarations and looks up the case body by case id. The
-  current catalogue declares 14 cases.
+  contains the same declarations and looks up the case body by case id.
+  `render-bench list` shows the registered scenes and cases.
 - **Fingerprint**: SHA-256 digest of the validated starting snapshot. A
   comparison checks it to establish equal starting scene content.
 
@@ -84,9 +96,10 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
   context, snapshot, and upload serve all attempts of the case.
 - **Preparation**: setup for one graphics context. It covers module
   instantiation, WebGL2 context creation, scene build, snapshot validation,
-  fingerprinting, upload-order derivation, and upload. It then runs the optional
-  preparation callback and drains to `Full` unless the case declares
-  `:preparation {:render :none}`. One page owns one preparation.
+  fingerprinting, upload-order derivation, and upload. For text scenes, it
+  registers declared fonts and lays out saved text. It finalizes the view,
+  runs the optional preparation callback, and drains to `Full` unless the case
+  declares `:preparation {:render :none}`. One page owns one preparation.
 - **Attempt**: one execution of a case against a preparation. It records an
   `:attempt-id`, one outcome, main and optional reset phase blocks, and failure
   or partial evidence. A failed attempt still consumes its allocated slot.
@@ -211,12 +224,12 @@ with different renderer builds. [How to run](#how-to-run) gives the commands.
 
 ## Architecture
 
-The suite has three components: runner, browser, and reports. They are all driven via the same CLI.
+The suite has three components: **runner**, **browser**, and **reports**.
+They are all driven via the same CLI.
 
 ### Node runner
 
-The Node runner owns everything outside the page and
-controls the experiment.
+The runner owns everything outside the page and controls the experiment.
 
 - it prepares or loads a build;
 - it reads the compiled catalogue and selects cases;
@@ -274,7 +287,7 @@ sequenceDiagram
     N->>N: persist the run record
 ```
 
-The Node runner saves the initial plan before it starts a browser, and updates
+The runner saves the initial plan before it starts a browser, and updates
 the run record after each preparation and attempt, and at termination. Reports
 use these saved records.
 
@@ -287,14 +300,15 @@ A build has three matching outputs:
 - the browser executor and its page.
 
 Build preparation compiles the renderer in release mode with Cargo, then compiles
-the catalogue and browser executor with the same build id. The runner checks
-the id before case collection and when a page starts, and rejects a mismatch.
+the catalogue and browser executor with the same build id. The runner then checks
+the id before case collection and when a page starts, rejecting mismatches
 
-An ordinary measurement build uses the renderer's default Cargo feature set. A
-feature experiment may enable selected functional features. Both kinds of
-measurement build should exclude diagnostic features such as `stats`, `profile`,
-`profile-macros`, and `profile-raf`. The build checks that we are in release
-mode, the optimization level, and disabled profiling marks.
+An ordinary measurement build uses the renderer's default Cargo feature set, but
+a feature experiment may enable selected functional features. Note that one
+should always exclude diagnostic features such as `stats`, `profile`,
+`profile-macros`, and `profile-raf` from benchmarking builds. By default, we
+check that we are in release mode, the optimization level, and disabled
+profiling marks.
 
 The build record captures a fixed list of environment values supplied to Cargo,
 including compiler, target, and Emscripten settings. These values provide
@@ -318,15 +332,15 @@ ClojureScript compilation.
 ### Browser host
 
 The runner serves the selected build directory from `127.0.0.1` on an allocated
-port.
-
-Playwright launches and closes headless Chromium and Firefox. Chromium uses
+port, then launches headless Chromium or Firefox with Playwright. Chromium uses
 the full bundled browser and excludes Playwright's extra launch flags for
-features, scheduling, and other browser defaults. Review the flag filter
-when changing the Playwright version. The runner requires local headless
-execution, so unset `SELENIUM_REMOTE_URL` and keep `PWDEBUG` off. Cases run serially. A fresh case gets
-a new page and context for each preparation. A warm case keeps one page and
-context for all of its attempts.
+features, scheduling, and other browser defaults. Review the flag filter when
+changing the Playwright version. The runner requires local headless execution,
+so unset `SELENIUM_REMOTE_URL` and keep `PWDEBUG` off.
+
+Cases run serially within this browser and can be either "fresh", each one
+getting a new page and context for every preparation, or "warm", where each
+keeps one page and context for all of its attempts.
 
 Before cases run, `--startup-timeout-ms` bounds Git provenance, server startup,
 and the initial browser launch. Each case then gets one absolute `--timeout-ms`
@@ -401,7 +415,8 @@ derives the scene from that keyword namespace and attaches the case body.
 
 ```clojure
 (defcase :rects/pan
-  {:params default-params
+  {:description "Pans horizontally across the prepared rectangles."
+   :params default-params
    :view {:scale 1 :x 0 :y 0}
    :context :reuse
    :reset (fn [rtx]
@@ -412,6 +427,7 @@ derives the scene from that keyword namespace and attaches the case body.
 
 The case declares:
 
+- `:description`: a nonblank description for `render-bench list`.
 - `:params`: scene parameters. Collection validates them against the scene's
   closed schema.
 - `:view`: the starting camera, with an optional viewport override. The default
@@ -425,6 +441,14 @@ The case declares:
 - `:reset`: an optional function that receives the context after successful
   main execution and returns the next context or its Promise. Reset runs after
   every successful main, including warmups and the final attempt.
+
+A reused case that commits modifiers can declare `:reset scene/reset`.
+This command rebuilds the declared scene with the case's parameters and
+scene seed, restores the geometry on the same renderer, and renders the
+declared view through Full. It clears the modifier preview, leaves modifier
+mode, and restores the defaults for snapping. It requires the declared shape
+IDs and hierarchy. A case that uses a preparation callback to customize its
+starting geometry or view can supply its own reset or use a fresh context.
 
 The case body owns the command sequence, arguments, and any deliberate
 repetition. The declaration supplies the starting settings; the body and the
@@ -475,12 +499,14 @@ shape.
 | `paths` | 1000 curved paths with fills and strokes                                | load, pan, zoom                        |
 | `plus`  | 1000 plus signs made from two open line subpaths                        | load, pan, zoom                        |
 | `masks` | 24 masked groups, each with a circle mask and 8 striped rectangles      | load, pan, zoom                        |
+| `texts` | Two saved paragraphs in a fixed box                                     | load, register-font                    |
 
-The current catalogue has 14 cases: load, pan, and zoom for each scene, plus
-`rects/blocking-full` and `rects/mixed-pans`. Every load case is cold, with
-`:context :fresh` and `:preparation {:render :none}`, and its body calls
-`camera/load*`. The pan and zoom cases for each scene reuse one prepared context
-and keep their declared offsets, steps, factor, and settling time; their reset
+The examples above have load, pan, and zoom cases. The rectangle scene also
+defines `rects/blocking-full` and `rects/mixed-pans`. Every load case starts
+from a fresh renderer, with `:context :fresh` and
+`:preparation {:render :none}`, and its body calls `render/to-full*`. The pan
+and zoom cases for each scene reuse one prepared context and keep their
+declared offsets, steps, factor, and settling time; their reset
 calls the bare `camera/restore` to return to the case view without recording an
 event. `rects/blocking-full` is another fresh cold case and calls
 `camera/render-sync*`. `rects/mixed-pans` runs two measured pans around one bare
@@ -490,20 +516,52 @@ Scene recipes supply canonical geometry for rendering and camera workloads.
 Camera sessions submit view updates and wait for settling before their final
 render. Each case declares its sequence, arguments, and reset behavior in code.
 
+### Saved text and font fixtures
+
+`texts/load` uses the embedded Source Sans Pro Regular face.
+`texts/register-font` declares Work Sans Regular under `[:params :font-fixtures]`.
+Each declaration gives an exact `.ttf` filename, a nonzero family UUID, a
+weight, and a style. The scene uses the UUID as its `custom-<uuid>` content
+font ID and reads the weight and style from the same declaration.
+
+Build preparation searches `frontend/resources/fonts` first, then each
+`--font-dir DIR` in the order supplied. Use that option with `build`, a
+`run` that prepares its build, or `ab`. The build copies only the declared
+fonts. Retained runs use the copies under the build's `fonts/` directory.
+
+Run both text cases once from a retained build:
+
+```bash
+pnpm run render-bench run --build <id> --filter texts/ \
+  --warmups 0 --repetitions 1 --screenshots
+```
+
+For a text scene, the browser fetches the declared fonts before measuring
+each registration and checks that the face registers in the fresh renderer.
+Layout then runs as its own measured preparation command. A case body can
+also request layout for a particular text shape:
+
+```clojure
+(text/layout* rtx [(snapshot/ref-id (:scene rtx) :sample)])
+```
+
 ## Renderer commands
 
 A renderer command accepts a command context or its Promise and returns a
-Promise of the next context. The command context has four fields:
+Promise of the next context. The command context has these fields:
 
 | Field | Meaning |
 | --- | --- |
 | `:case` | Case descriptor, including the case id. |
-| `:scene` | Prepared starting snapshot with concrete shapes and references. |
+| `:scene` | Current committed snapshot with concrete shapes and references. |
+| `:modifier-update` | Optional pending pose, managed by modifier commands. |
+| `:snap-pixel` | Optional pixel snapping for modifier propagation, false by default. |
+| `:snap-ignore-axis` | Optional axis (:x or :y) to leave unsnapped. |
 | `:view` | Current zoom scale, camera offsets, and optional viewport settings. |
 | `:hooks` | Functions for clocks, scheduling, rendering, view changes, and the execution guard. |
 
-The `:scene` field describes the starting snapshot. Commands return view changes
-through `:view` and apply renderer work through hooks. Every command context
+Commands return committed geometry through `:scene`, view changes through
+`:view`, and apply renderer work through hooks. Every command context
 supplies `:now`, `:check`, `:frame`, `:sleep`, `:render`, `:render-sync`,
 `:render-from-cache`, `:set-view`, `:set-view-start`, and `:set-view-end` as
 functions. The `:now` hook returns a clock reading in milliseconds.
@@ -515,27 +573,90 @@ completion.
 
 ### Public commands
 
-The runtime provides five public commands. Each has a bare function and a
-measured variant with `*`. Both forms accept a context or its Promise and return
-a Promise of the next context.
+Each command has a bare function and a measured variant with `*`. Both forms
+accept a context or its Promise and return a Promise of the next context.
 
 | Command | Work | Recorded metric types |
 | --- | --- | --- |
 | `render-sync` | Runs the blocking renderer path once. | `:command/elapsed` |
-| `load` | Waits for an animation frame, then renders until `Full`. | `:command/elapsed`, `:renderer/call-elapsed`, `:renderer/prepared-scene-to-full` |
+| `render/to-full` | Waits for an animation frame, then renders until `Full`. | `:command/elapsed`, `:renderer/call-elapsed` |
 | `pan` | Moves by `:dx` and `:dy` through `:steps` cached previews, waits `:settle-ms`, ends the interaction, and renders until `Full`. | `:command/elapsed`, `:renderer/cache-call-elapsed`, `:renderer/call-elapsed`, `:camera/finalization-to-full` |
 | `zoom` | Multiplies scale by `:factor` with the same camera session. | The same types as `pan`. |
 | `restore` | Applies a view and renders immediately with `SyncTiles` until `Full`. | `:command/elapsed`, `:renderer/call-elapsed` |
+| `text/layout` | Updates layout for explicit text shape IDs. | `:command/elapsed` |
+| `fonts/upload` | Transfers supplied font bytes to the renderer for an encoded face. | `:command/elapsed` |
+
+Modifier commands separate interactive mode from geometry: `modifiers/start`
+and `modifiers/end` only change mode. `modifiers/propagate` takes
+`{:transforms [[id matrix] ...]}` relative to committed geometry. It uses the
+context's snapping settings unless the options supply `:snap-pixel` or
+`:snap-ignore-axis`. Propagation clears the previous transforms.
+`modifiers/apply-preview` installs the result temporarily; draw after applying
+it. Author each replacement pose for the same targets. `modifiers/commit`
+accepts the applied pose in the context it receives.
+
+`modifiers/drag` takes `(rtx target steps dx dy)` in page coordinates.
+`modifiers/resize` takes `(rtx target steps sx sy anchor)` with positive
+scale factors and a fixed point in page coordinates for the requested scale.
+Both accept a shape UUID and draw one replacement preview per animation frame.
+An empty propagation result previews the committed geometry. Committing that
+pose leaves the geometry unchanged.
+Measured variants record time for propagation, preview application, and rendering,
+plus the active interval spanning those stages. The command interval includes
+frame waits and ends at the last renderer return.
+
+`modifiers/set-snap` takes a boolean and sets pixel snapping for subsequent
+modifier poses. It preserves the ignored axis and leaves the current preview
+untouched.
+
+`modifiers/sequence` enters interactive modifier mode and runs thread-first
+steps. It accepts a context or its Promise, and awaits each step before
+evaluating the next one with the resolved context. On success it leaves
+modifier mode and resolves to the final context. Enter with modifier mode
+off and run one sequence at a time. If a step fails, the case runner
+handles cleanup.
+
+Use `modifiers/commit` as a step to accept a preview. With a leading
+`:auto-commit` after the context, the sequence accepts any applied preview
+after each step and waits for the commit. Steps without an applied preview
+pass their context through. A sequence records measurements from its
+starred commands. Render through `Full` with a separate command.
+
+With the modifier namespace aliased as `mod` and `tile` and `group` resolved
+from the scene's references, use `as->` to read the committed anchor after
+the drag:
+
+```clojure
+(-> rtx
+    (mod/set-snap true)
+    (mod/sequence :auto-commit
+      (mod/drag* tile 12 -479.75 0)
+      (mod/set-snap false)
+      (as-> current
+        (let [{:keys [x y]} (get-in current [:scene :objects group :selrect])]
+          (mod/resize* current group 12 1.125 1 (gpt/point x y)))))
+    render/to-full)
+```
+
+The group scene uses a nested 8 × 8 grid. `groups/drag-child` measures a
+snapped tile drag. `groups/resize-inner` measures an unsnapped resize of the
+inner group. `groups/drag-resize-pan-zoom` measures the four gestures
+separately and resets the reused scene after each successful attempt.
+
+The flex cases resize a row or column with one fill item between two fixed
+items. `flex/resize-row` and `flex/resize-column` measure one 12-pose resize.
+Their round-trip cases expand, contract and expand again in 12, 12 and 24
+poses, with a commit after each gesture. Each case starts from a fresh
+context and renders through Full after leaving modifier mode.
 
 Bare commands update the context but record no event. A measured command records
-one event. `load`, `pan`, `zoom`, and `restore` carry the final renderer return
-captured by the protocol into `:end-ms`; their command elapsed ends at that
-endpoint, not at a later Promise callback. `:renderer/call-elapsed` holds one
-duration per renderer call in the final drain, in call order. `pan` and `zoom`
-also record one `:renderer/cache-call-elapsed` value per cached preview and a
-single `:camera/finalization-to-full` value. `load` adds
-`:renderer/prepared-scene-to-full`, the drain's `:full-ms`. `render-sync` is
-synchronous and records only its command elapsed.
+one event. `render/to-full`, `pan`, `zoom`, and `restore` carry the final
+renderer return into `:end-ms`. Command timing ends at that return.
+In drains and modifier gestures, `:renderer/call-elapsed` holds one duration
+per renderer call, in call order. `pan` and `zoom` also record one
+`:renderer/cache-call-elapsed` value per cached preview and a single
+`:camera/finalization-to-full` value. `render/to-full*` also keeps the
+drain's `:full-ms` in its trace. `render-sync` records only its command elapsed.
 
 `restore` requires the target view's resolved viewport to equal the current
 context's resolved viewport. A different width, height, or device pixel ratio
@@ -607,20 +728,13 @@ The command supplies `:command/elapsed`, its body duration in milliseconds.
 `:metrics` supplies additional quantities. Command events preserve zero,
 negative, `NaN`, and infinite numeric values as raw measurements.
 
-Camera completion illustrates the callback interface. The current helpers copy
-the protocol's captured endpoint and renderer call durations into the completion
-map:
+Camera completion uses `render/drain-evidence` to include the protocol's
+captured endpoint and renderer call durations in the completion map:
 
 ```clojure
-(defn- render-evidence
-  [evidence]
-  {:end-ms (:end-ms evidence)
-   :metrics {:renderer/call-elapsed (mapv :duration-ms (:slices evidence))}
-   :trace evidence})
-
 (defn- camera-evidence
   [evidence]
-  (-> (render-evidence evidence)
+  (-> (render/drain-evidence evidence)
       (assoc-in [:metrics :renderer/cache-call-elapsed]
                 (mapv :duration-ms (:cached-slices evidence)))
       (assoc-in [:metrics :camera/finalization-to-full]
@@ -722,7 +836,8 @@ in `:phases`:
 
 Each block retains ordered command events, raw numeric vectors, and any
 completion diagnostics. A phase can complete with an empty event vector.
-Initialization and upload durations stay in preparation `:diagnostics`.
+Initialization, upload, and initial view finalization durations belong in
+preparation `:diagnostics`.
 Automatic initial rendering retains its raw trace under
 `[:diagnostics :setup-render]`. Measured commands in the callback supply the
 preparation block's selected events.
@@ -771,7 +886,8 @@ Preparation diagnostics time:
 
 - module instantiation;
 - graphics context creation and initial size synchronization;
-- shape batch upload, including the loading lifecycle and first view setup;
+- upload from setting the initial view through the end of bulk loading;
+- initial view finalization;
 - the automatic render drain to `Full`.
 
 Measured commands record their own intervals during preparation, main, or reset.
@@ -786,8 +902,11 @@ flowchart TD
     B --> C[Time graphics start]
     C --> D[Build and validate snapshot - untimed]
     D --> E[Fingerprint and derive upload order - untimed]
-    E --> F[Time upload and first view setup]
-    F --> G[Run preparation callback]
+    E --> F[Time upload through end of bulk loading]
+    F --> O[Register declared fonts when the scene contains text]
+    O --> P[Measure layout when the scene contains text]
+    P --> V[Time initial view finalization]
+    V --> G[Run preparation callback]
     G --> H[Render initial Full unless render is none]
     H --> I[Run main]
     I --> J[Run reset after successful main]
@@ -797,9 +916,10 @@ flowchart TD
 
 The module script import is untimed because the browser loads it once per page.
 Module instantiation starts a new renderer state. Graphics start creates the
-WebGL2 context and synchronizes the drawing buffer. Upload covers the loading
-lifecycle, batch serialization, and tile preparation. Each measured command
-starts its clock immediately before its work.
+WebGL2 context and synchronizes the drawing buffer. Upload covers the initial
+view, shape pool, structural batch, and saved paragraph writes. Preparation
+lays out text before view finalization indexes shape bounds. Each measured
+command starts its clock immediately before its work.
 
 ### Warm interactions
 
@@ -824,7 +944,15 @@ also records that call's duration.
 ### Slices and metrics
 
 The browser returns ordered events within each phase. Preparation diagnostics
-retain `module-init-ms`, `graphics-init-ms`, and `upload-ms` separately.
+retain `module-init-ms`, `graphics-init-ms`, `upload-ms`, and
+`view-finalization-ms` separately. Text scenes also record
+`saved-text-upload-ms` from the first text shape selection through the last
+paragraph write, including selection, clearing, alignment and encoding. This
+subduration sits inside `upload-ms`. Layout records its own preparation event.
+
+`view-finalization-ms` measures the initial `_set_view_end` call after any font
+registration and text layout, before the preparation callback. It includes the
+tile-index rebuild and any layout the call performs.
 
 A render drain retains these trace fields:
 
@@ -857,10 +985,9 @@ Both drains and camera sessions return `end-ms`, the clock reading immediately
 after the final renderer call returns `Full`. Completion durations end at that
 reading. Promise callbacks can run later as the browser schedules queued work.
 
-A `load` or `restore` command uses the final drain trace directly. `load` also
-records `:renderer/prepared-scene-to-full` from `:full-ms`. `restore` starts its
-drain immediately with `SyncTiles` and records the same per-call durations as the
-final drain.
+Both `render/to-full*` and `camera/restore*` record the final drain trace and
+its per-call durations. `camera/restore` starts its drain immediately with
+`SyncTiles`.
 
 Measured command events keep each metric's raw values in a vector. Repeated
 commands produce separate events, including when they name the same metric.
@@ -901,10 +1028,11 @@ strings, and a software rendering warning.
 
 Benchmarks run inside the Linux development container. Start it with
 `./manage.sh run-devenv --gpu` to enable hardware access. This sets
-`PENPOT_GPU=1`. Chromium uses ANGLE Vulkan and `pnpm run render-bench` starts
-Xvfb to supply its display in the container. Headless Firefox uses EGL for
-WebGL2 and inherits the GPU driver settings of the process. Firefox results
-describe Playwright's bundled Firefox with its browser patches.
+`PENPOT_GPU=1`. Chromium uses ANGLE Vulkan, and the `render-bench` wrapper
+starts Xvfb for `run` and `ab` to supply its display in the container. Headless
+Firefox uses EGL for WebGL2 and inherits the GPU driver settings of the
+process. Firefox results describe Playwright's bundled Firefox with its browser
+patches.
 
 `--require-gpu` makes `run` and `ab` require hardware WebGL2. The command first
 checks for `PENPOT_GPU=1`, before builds, catalogue checks, or output allocation.
@@ -1064,7 +1192,8 @@ id or exact name.
 
 By default, a comparison requires equal:
 
-- scene identity, scene seed, and scene parameters;
+- scene identity, scene seed, scene parameters, and digests for every font file
+  the paired cases declare;
 - starting-snapshot fingerprints;
 - view, context policy, and preparation settings;
 - effective graphics settings and runtime environment;
@@ -1096,9 +1225,9 @@ mismatch with the rule that allowed it.
   features, instrumentation, and the recorded build environment. Runtime
   environment, graphics, and saved quantity units stay strict.
 - `--allow-scene-differences` acknowledges scene identity, scene seed, scene
-  parameters, and differences in fingerprint content. Execution settings stay
-  strict. Missing or varying fingerprint evidence still needs the
-  all-differences permission.
+  parameters, changed font digests, and differences in fingerprint content.
+  Execution settings stay strict. Missing font digests and missing or varying
+  fingerprint evidence still need the all-differences permission.
 - `--allow-browser-differences` acknowledges Chromium and Firefox's engine,
   version, launch settings and graphics identity differences. It requires the
   same rendering class (both hardware or both software) and the same effective
@@ -1244,17 +1373,27 @@ a causal effect requires experimental control and repeated measurements.
 
 ## How to run
 
-Run these commands from `frontend/` inside the development container with
-dependencies and the selected Playwright browsers installed. Chromium is the
-default. Install Firefox with `pnpm exec playwright install firefox` if setup
-did not provision it. Keep renderer watchers stopped until preparation finishes.
-
-List the commands, or show one command's options and defaults:
+From `frontend/` inside the development container with dependencies installed,
+build the runner and its command module:
 
 ```bash
+pnpm run build:renderer-benchmarks:runner
+```
+
+List the registered scenes and cases, or see the available commands:
+
+```bash
+pnpm run render-bench list
 pnpm run render-bench --help
 pnpm run render-bench run --help
 ```
+
+`list` compiles the Node catalogue from the current checkout and validates
+its declarations before printing the tree. Use `--no-color` for plain output.
+For benchmark runs, install the selected Playwright browsers. Chromium is the
+default. Install Firefox with `pnpm exec playwright install firefox` if setup
+did not provision it. Keep renderer watchers stopped until preparation
+finishes.
 
 Command options select declared cases and control the build source, sampling,
 output and hardware policy. Case declarations own workload bodies, scene
@@ -1262,12 +1401,6 @@ parameters, view, context policy, preparation, reset, and case lifecycle.
 `--seed` is the explicit exception: it changes generated scene content
 reproducibly, but it does not replace a case body, its command arguments, or its
 lifecycle settings.
-
-Build the runner and its command module:
-
-```bash
-pnpm run build:renderer-benchmarks:runner
-```
 
 Run one case with one measured attempt:
 

@@ -446,3 +446,72 @@
          (t/is (= 1 (count (get-in @store [:workspace-undo :items]))))
          (finally
            (rx/dispose! store)))))))
+
+;; ---- The undo action a late commit belongs to
+
+(defn- history-entry
+  "A history entry of the undo groups `groups` that changed the shapes
+  `ids`."
+  [groups ids]
+  {:undo-group (first groups)
+   :undo-groups (set groups)
+   :redo-changes (mapv (fn [id] {:type :mod-obj :id id :operations []}) ids)
+   :undo-changes []})
+
+(defn- undo-state
+  [undo]
+  {:workspace-undo undo})
+
+(t/deftest the-newest-action-that-changed-the-shapes-is-picked
+  ;; Fresh groups each time: a choice made from a set of groups would
+  ;; pick the older action in some runs
+  (dotimes [_ 20]
+    (let [shape-id (uuid/next)
+          older    (uuid/next)
+          newer    (uuid/next)
+          state    (undo-state {:items [(history-entry [older] [shape-id])
+                                        (history-entry [newer] [shape-id])]
+                                :index 1
+                                :actions #{older newer}})]
+      (t/is (= newer (dch/action-undo-group state #{shape-id}))))))
+
+(t/deftest an-older-action-is-picked-when-the-newer-did-not-change-the-shapes
+  (let [shape-id (uuid/next)
+        older    (uuid/next)
+        newer    (uuid/next)
+        state    (undo-state {:items [(history-entry [older] [shape-id])
+                                      (history-entry [newer] [(uuid/next)])
+                                      (history-entry [(uuid/next)] [(uuid/next)])]
+                              :index 2
+                              :actions #{older newer}})]
+    (t/is (= older (dch/action-undo-group state #{shape-id}))
+          "edits on other shapes made since do not count")))
+
+(t/deftest an-edit-made-since-on-the-same-shapes-is-seen-at-any-depth
+  (let [shape-id (uuid/next)
+        action   (uuid/next)
+        state    (undo-state {:items [(history-entry [action] [shape-id])
+                                      (history-entry [(uuid/next)] [shape-id])
+                                      (history-entry [(uuid/next)] [(uuid/next)])]
+                              :index 2
+                              :actions #{action}})]
+    (t/is (nil? (dch/action-undo-group state #{shape-id}))
+          "an edit two entries back on the same shape is newer than the action")))
+
+(t/deftest an-undone-action-is-not-picked
+  (let [shape-id (uuid/next)
+        action   (uuid/next)
+        before   (uuid/next)
+        state    (undo-state {:items [(history-entry [before] [shape-id])
+                                      (history-entry [action] [shape-id])]
+                              :index 0
+                              :actions #{action}})]
+    (t/is (nil? (dch/action-undo-group state #{shape-id})))))
+
+(t/deftest a-late-action-is-picked-like-a-pending-one
+  (let [shape-id (uuid/next)
+        action   (uuid/next)
+        state    (undo-state {:items [(history-entry [action] [shape-id])]
+                              :index 0
+                              :late-actions #{action}})]
+    (t/is (= action (dch/action-undo-group state #{shape-id})))))

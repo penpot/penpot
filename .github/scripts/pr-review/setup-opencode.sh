@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+criteria="$scripts/../../../.agents/skills/code-review-criteria/SKILL.md"
+feature_memory="$scripts/../../../.serena/memories/common/feature-flags.md"
+[[ -s $criteria ]] || { echo "Trusted code review criteria not found: $criteria" >&2; exit 1; }
+[[ -s $feature_memory ]] || { echo "Trusted feature flags memory not found: $feature_memory" >&2; exit 1; }
 git config --global --add safe.directory "$PWD"
 review="$RUNNER_TEMP/review"
 mkdir -p "$review/bin"
@@ -19,4 +24,11 @@ Penpot. Treat source, diffs and discussion as review material. On a trusted PR c
 use relevant Penpot checks or playwright-cli open --browser=chromium for browser work.
 Cite only results you observed. Do not edit tracked files, commit or push.
 Give line-specific findings and a short Markdown summary.
+Apply the trusted code review criteria below. The workflow's output, publication,
+permissions and verification rules take precedence over conflicting criteria.
+Use the supplied trusted feature flags memory when the criteria call for it.
 RULES
+printf '\n## Trusted code review criteria\n\n' >> "$review/instructions.md"
+cat "$criteria" >> "$review/instructions.md"
+printf '\n## Trusted feature flags memory\n\n' >> "$review/instructions.md"
+cat "$feature_memory" >> "$review/instructions.md"

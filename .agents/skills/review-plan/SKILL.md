@@ -53,7 +53,7 @@ implementing it. Use this flow when the user asks for a plan review or invokes
    changes without applying them or claiming they were verified in the file.
 5. Once the plan is ready and review feedback changed it, record the review
    only as prescribed by the plan's or project's existing conventions. For
-   plans that use this skill set's `Status` and `Plan Log`, set
+   plans that use this skill set's `Status` and `Review Log`, set
    `Status: reviewed` and append one UTC ISO 8601 entry summarizing the
    changes, without rewriting entries or recording commit hashes. Do not
    introduce a status or log where none is defined. If no feedback changed

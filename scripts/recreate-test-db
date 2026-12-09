@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Recreate the selected backend test database, never the main database."""
+
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+
+def decode(value):
+    if re.search(r"%(?![0-9a-fA-F]{2})", value):
+        raise ValueError("invalid percent encoding")
+    result = unquote(value, errors="strict")
+    if any(ord(c) < 32 or ord(c) == 127 for c in result):
+        raise ValueError("control character")
+    return result
+
+
+def connection():
+    uri = os.environ.get("PENPOT_TEST_DATABASE_URI", "postgresql://postgres/penpot_test")
+    if any(ord(c) <= 32 or ord(c) == 127 for c in uri):
+        raise ValueError("invalid URI")
+    parts = urlsplit(uri)
+    if (
+        parts.scheme not in ("postgresql", "postgres")
+        or not parts.hostname
+        or parts.fragment
+    ):
+        raise ValueError("invalid URI")
+    if not parts.path.startswith("/") or not parts.path[1:]:
+        raise ValueError("missing database name")
+    db = decode(parts.path[1:])
+    if not re.fullmatch(r"penpot_test(?:_[a-zA-Z0-9_]+)?", db) or len(db) > 63:
+        raise ValueError("unsafe database name")
+    query = {}
+    if re.search(r"%(?![0-9a-fA-F]{2})", parts.query):
+        raise ValueError("invalid query encoding")
+    for key, value in parse_qsl(
+        parts.query,
+        keep_blank_values=True,
+        strict_parsing=True,
+        encoding="utf-8",
+        errors="strict",
+    ):
+        if key not in ("user", "password", "sslmode") or key in query:
+            raise ValueError("unsupported or duplicate query parameter")
+        if any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError("control character")
+        query[key] = value
+    host = decode(parts.hostname)
+    port = parts.port
+    if not host or "," in host or "/" in host or not (port is None or 1 <= port <= 65535):
+        raise ValueError("invalid host or port")
+    username = os.environ.get("PENPOT_TEST_DATABASE_USERNAME", "penpot")
+    password = os.environ.get("PENPOT_TEST_DATABASE_PASSWORD", "penpot")
+    if parts.username is not None:
+        username = decode(parts.username)
+    if parts.password is not None:
+        password = decode(parts.password)
+    username = query.get("user", username)
+    password = query.get("password", password)
+    if not username or any(ord(c) < 32 or ord(c) == 127 for c in username + password):
+        raise ValueError("invalid credentials")
+    ssl_modes = ("disable", "allow", "prefer", "require", "verify-ca", "verify-full")
+    if "sslmode" in query and query["sslmode"] not in ssl_modes:
+        raise ValueError("invalid sslmode")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    env.update(
+        PGHOST=host,
+        PGPORT=str(port or 5432),
+        PGDATABASE="postgres",
+        PGUSER=username,
+        PGPASSWORD=password,
+    )
+    if "sslmode" in query:
+        env["PGSSLMODE"] = query["sslmode"]
+    return db, env
+
+
+def main():
+    if sys.argv[1:] != ["--yes"]:
+        print("Usage: scripts/recreate-test-db --yes", file=sys.stderr)
+        return 2
+    try:
+        db, env = connection()
+    except (ValueError, UnicodeError):
+        print("Invalid or unsupported test database configuration; no changes made.", file=sys.stderr)
+        return 2
+    for statement in (f'DROP DATABASE IF EXISTS "{db}";', f'CREATE DATABASE "{db}";'):
+        try:
+            result = subprocess.run(
+                ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1"],
+                input=statement,
+                text=True,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError:
+            print("Could not run psql.", file=sys.stderr)
+            return 1
+        if result.returncode:
+            print("Database operation failed; creation may not have completed.", file=sys.stderr)
+            return 1
+    print(f"Recreated {db}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

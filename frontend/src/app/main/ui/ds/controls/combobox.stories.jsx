@@ -33,6 +33,19 @@ const optionsWithIcons = [
   { id: "Sunday", label: "Sunday" },
 ];
 
+const optionsWithDisabledReason = [
+  { id: "Monday", label: "Monday" },
+  {
+    id: "Tuesday",
+    label: "Tuesday",
+    disabled: true,
+    dimmed: true,
+    hint: "Closed",
+    info: "The office is closed on Tuesdays.",
+  },
+  { id: "Wednesday", label: "Wednesday" },
+];
+
 export default {
   title: "Controls/Combobox",
   component: Combobox,
@@ -69,6 +82,13 @@ export const Default = {};
 export const WithIcons = {
   args: {
     options: optionsWithIcons,
+  },
+};
+
+export const WithDisabledOptionReason = {
+  args: {
+    options: optionsWithDisabledReason,
+    defaultSelected: "Monday",
   },
 };
 

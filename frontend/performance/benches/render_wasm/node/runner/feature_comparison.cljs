@@ -339,6 +339,7 @@
                                                 (await ((:prepare-build (:services state))
                                                         {:root (:root state)
                                                          :selection selection
+                                                         :font-dirs (get-in state [:options :font-dirs])
                                                          :build-timeout-ms (get-in state [:options :build-timeout-ms])
                                                          :signal (:signal state)
                                                          :on-created (partial record-created-build state slug)}))))

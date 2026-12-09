@@ -96,7 +96,8 @@
          gradient?       (some? fill-gradient)
 
          text-color      (if gradient?
-                           (uc/color->background {:gradient fill-gradient})
+                           (uc/color->background {:gradient fill-gradient
+                                                  :size (uc/get-gradient-size shape)})
                            text-color)
 
          fontsdb         (deref fonts/fontsdb)

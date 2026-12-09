@@ -48,7 +48,7 @@
     (audit/submit cfg
                   {:name "hard-delete-objects"
                    :type "command"
-                   :props {ids-key (vec ids)}
+                   :props {:objects {ids-key (vec ids)}}
                    :context {:triggered-by "objects-gc"}})))
 
 (def ^:private sql:get-upload-sessions

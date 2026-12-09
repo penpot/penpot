@@ -12,7 +12,8 @@
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
    [benches.render-wasm.random :refer [rng-int]]
-   [benches.render-wasm.runtime.camera :as camera]))
+   [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.render :as render]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Config
@@ -61,18 +62,21 @@
 
 
 (decl/defcase :paths/load
-  {:params default-params :view base-view :context :fresh :preparation {:render :none}}
+  {:description "Measures the first draw of the filled and stroked paths."
+   :params default-params :view base-view :context :fresh :preparation {:render :none}}
   [rtx]
-  (camera/load* rtx))
+  (render/to-full* rtx))
 
 (decl/defcase :paths/pan
-  {:params default-params :view base-view :context :reuse
+  {:description "Pans diagonally across the paths."
+   :params default-params :view base-view :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
   [rtx]
   (camera/pan* rtx {:steps 20 :dx 160 :dy 40 :settle-ms 100}))
 
 (decl/defcase :paths/zoom
-  {:params default-params :view base-view :context :reuse
+  {:description "Zooms in on the paths."
+   :params default-params :view base-view :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
   [rtx]
   (camera/zoom* rtx {:steps 20 :factor 1.5 :settle-ms 100}))

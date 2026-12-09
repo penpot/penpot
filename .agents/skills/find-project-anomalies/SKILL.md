@@ -1,6 +1,6 @@
 ---
 name: find-project-anomalies
-description: Check a GitHub milestone against the Main project board, report the five anomaly types to tmp/<MILESTONE>-ANOMALIES.md, and fix missing milestone assignments on request.
+description: Check a GitHub milestone against the Main project board, report the five anomaly types to PROJECT_TMP/YYYY-MM-DD-NN-ANOMALIES-<MILESTONE>.md (the project's temporary documents directory), and fix missing milestone assignments on request.
 ---
 
 # Skill: find-project-anomalies
@@ -38,15 +38,20 @@ Do not guess, do not default to the latest release.
 
 ### 1. Resolve the version (see above), then run the check
 
+`PROJECT_TMP` is a key, not an environment variable: resolve its path from your
+AGENTS.md and replace the `<PROJECT_TMP>` placeholder before running. Name the
+report `<YYYY-MM-DD>-<NN>-ANOMALIES-<MILESTONE>.md`, where `NN` is the first free
+two-digit ordinal for that date in the directory and the milestone is uppercase
+with non-alphanumeric characters as hyphens (`2.17.0` → `2-17-0`). Pass an
+explicit `--output`:
+
 ```bash
-python3 scripts/project-anomalies.py check "2.17.0"
-# explicit path:
-python3 scripts/project-anomalies.py check "2.17.0" --output tmp/2.17.0-ANOMALIES.md
+python3 scripts/project-anomalies.py check "2.17.0" --output "<PROJECT_TMP>/<YYYY-MM-DD>-<NN>-ANOMALIES-2-17-0.md"
 ```
 
 This fetches milestone issues and PRs in bulk (one GraphQL call per 50
-items), resolves outsiders the same way, and overwrites
-`tmp/<MILESTONE>-ANOMALIES.md`. Every number renders as a full
+items), resolves outsiders the same way, and overwrites that file under
+`PROJECT_TMP`. Every number renders as a full
 `[#N](https://github.com/penpot/penpot/issues/N)` or
 `[#N](https://github.com/penpot/penpot/pull/N)` link.
 
@@ -102,8 +107,9 @@ Rules:
 ### 4. Re-run until clean
 
 After fixes land, re-run step 1 and confirm the report shows zero
-anomalies. The `tmp/` report is scratch output (gitignored): quote or
-paste entries into chat when reporting back, do not commit it.
+anomalies. The report under `PROJECT_TMP` is scratch output: quote or paste entries
+into chat when reporting back, and follow your AGENTS.md for the directory's
+location and tracking rules.
 
 ## Key Principles
 

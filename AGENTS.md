@@ -20,10 +20,11 @@ project guidance; follow references only when they apply to the task.
 
 ## HARD RULES (always apply — no exceptions)
 
-- **Never `git push`, force-push, or modify `git origin`** (or any other remote).
-  The user pushes from their own shell. If a push is required to surface the
-  agent's work (e.g. force-push after an amend), state this in the response and
-  wait for the user to push. Do not change the remote URL, do not switch SSH↔HTTPS.
+- **Never `git push`, force-push, or modify `git origin`** (or any other remote)
+  unless the user explicitly asks for it. By default, the user pushes from their
+  own shell. If a push is required to surface the agent's work and the user has
+  not explicitly asked for it, state this in the response and wait for the user
+  to push. Do not change the remote URL, do not switch SSH↔HTTPS.
 - **Never amend a commit that has been pushed** unless the user explicitly asks.
   If the user pushes, treat that commit as final from the agent's side.
 - **Never destroy data without explicit permission** (e.g. `drop-devenv`,
@@ -33,8 +34,9 @@ project guidance; follow references only when they apply to the task.
   via `mem:workflow/updating-changelog` (the `update-changelog` skill flow) or
   on explicit user request.
 - **Never pipe test output directly to filters** (`| head`, `| tail`, `| grep`, etc.).
-  Always redirect to a file first: `command > /tmp/output.txt 2>&1`, then read/grep the file.
-  This prevents hiding test failures. See `mem:testing` for details.
+  Let the harness capture the output: it saves large results to a file you can
+  read and grep. Redirect manually only when you need a stable path. This
+  prevents hiding test failures. See `mem:testing` for details.
 - **Never introduce a new function or macro name ending in `!`.** Side
   effects alone do not justify it: only the exceptions documented in
   `mem:clojure/core` (public mutators of `app.db` and helpers over
@@ -92,7 +94,9 @@ Review every prose output against these rules before delivering.
 ## Implementation and verification
 
 - Explore first, describe the plan before writing code, and stay within scope.
-- Every behavior change needs a test. Read `mem:testing` and the applicable
+- Every application code behavior change needs a test. Changes limited to
+  build infrastructure do not require automated tests, but still require
+  applicable verification. Read `mem:testing` and the applicable
   module testing guidance before writing tests.
 - Run the affected modules' tests, lint, and format checks before declaring
   success. See `mem:scripts/ci`. Do not report completion with failing checks.

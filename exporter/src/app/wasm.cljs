@@ -18,6 +18,7 @@
    ["node:path" :as path]
    [app.common.data :as d]
    [app.common.logging :as l]
+   [app.common.render-wasm.api.fonts :as font-api]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.mem :as mem]
    [app.common.render-wasm.serializers :as sr]
@@ -131,21 +132,15 @@
         shape-ids))
 
 (defn store-font!
-  "Uploads one font's TTF bytes into the WASM font store, keyed by the family
-  (uuid quartet + weight + style). `font-bytes` is a Uint8Array/Buffer.
-
-  Does NOT call `mem/free` — `store_font` (and likewise `store_image` below)
-  releases the global buffer itself on the Rust side. Freeing again here would
-  drop a buffer a later writer already owns."
+  "Uploads supplied TTF bytes for the resolved font family synchronously.
+   The renderer consumes the byte slot."
   [{:keys [id weight style emoji? fallback?]} font-bytes]
-  (let [module wasm/internal-module
-        size   (.-byteLength font-bytes)
-        ptr    (h/call module "_alloc_bytes" size)
-        heap   (mem/get-heap-u8)]
-    (.set heap (js/Uint8Array. font-bytes) ptr)
-    (h/call module "_store_font"
-            (aget id 0) (aget id 1) (aget id 2) (aget id 3)
-            weight style (boolean emoji?) (boolean fallback?))))
+  (font-api/store {:family-id id
+                   :weight    weight
+                   :style     style
+                   :emoji     emoji?
+                   :fallback  fallback?}
+                  font-bytes))
 
 (defn store-font-url!
   "Registers the public URL a font family was loaded from. The SVG export emits
