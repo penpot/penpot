@@ -78,8 +78,6 @@ pub struct NodeRenderState {
     visited_mask: bool,
     // This bool indicates that we're drawing the mask shape.
     mask: bool,
-    // True when this container was flattened (enter/exit skipped).
-    flattened: bool,
 }
 
 /// The parts of a drop-shadow silhouette walk that stay the same at every
@@ -90,25 +88,6 @@ struct SilhouettePass<'a> {
     scale: f32,
     extra_layer_blur: Option<Blur>,
     target_surface: SurfaceId,
-}
-
-/// Get simplified children of a container, flattening nested flattened containers
-fn get_simplified_children<'a>(tree: ShapesPoolRef<'a>, shape: &'a Shape) -> Vec<Uuid> {
-    let mut result = Vec::new();
-
-    for child_id in shape.children_ids_iter(false) {
-        if let Some(child) = tree.get(child_id) {
-            if child.can_flatten() {
-                // Child is flattened: recursively get its simplified children
-                result.extend(get_simplified_children(tree, child));
-            } else {
-                // Child is not flattened: add it directly
-                result.push(*child_id);
-            }
-        }
-    }
-
-    result
 }
 
 impl NodeRenderState {
@@ -2812,7 +2791,6 @@ impl RenderState {
                 clip_bounds: None,
                 visited_mask: false,
                 mask: false,
-                flattened: false,
             });
             self.render_shape_tree_partial_uncached(tree, timestamp, false, true)?;
         }
@@ -3098,7 +3076,6 @@ impl RenderState {
                         clip_bounds: None,
                         visited_mask: true,
                         mask: false,
-                        flattened: false,
                     });
                     if let Some(mask_id) = element.mask_id() {
                         self.pending_nodes.push(NodeRenderState {
@@ -3107,7 +3084,6 @@ impl RenderState {
                             clip_bounds: None,
                             visited_mask: false,
                             mask: true,
-                            flattened: false,
                         });
                     }
                 }
@@ -3518,16 +3494,21 @@ impl RenderState {
             return self.render_masked_group_silhouette(shape, clip_bounds, pass);
         }
 
-        self.render_drop_black_shadow(
-            shape,
-            pass.tree,
-            &shape.extrect(pass.tree, pass.scale),
-            &Shadow::silhouette(),
-            clip_bounds.clone(),
-            pass.scale,
-            pass.extra_layer_blur,
-            pass.target_surface,
-        )?;
+        // A frame or group draws only its own fills and visible strokes, so one
+        // with neither adds nothing but an empty layer.
+        let is_container = matches!(shape.shape_type, Type::Frame(_) | Type::Group(_));
+        if !is_container || shape.has_fills() || shape.has_visible_strokes() {
+            self.render_drop_black_shadow(
+                shape,
+                pass.tree,
+                &shape.extrect(pass.tree, pass.scale),
+                &Shadow::silhouette(),
+                clip_bounds.clone(),
+                pass.scale,
+                pass.extra_layer_blur,
+                pass.target_surface,
+            )?;
+        }
 
         if !shape.is_recursive() {
             return Ok(());
@@ -3538,8 +3519,8 @@ impl RenderState {
         let children_clip_bounds =
             NodeRenderState::append_child_clip(shape, clip_bounds, None, None);
 
-        for child_id in get_simplified_children(pass.tree, shape) {
-            let Some(child) = pass.tree.get(&child_id) else {
+        for child_id in shape.children_ids_iter(false) {
+            let Some(child) = pass.tree.get(child_id) else {
                 continue;
             };
             if child.hidden {
@@ -4047,9 +4028,7 @@ impl RenderState {
             }
 
             if visited_children {
-                if !node_render_state.flattened {
-                    self.render_shape_exit(element, visited_mask, clip_bounds, target_surface)?;
-                }
+                self.render_shape_exit(element, visited_mask, clip_bounds, target_surface)?;
                 continue;
             }
 
@@ -4081,7 +4060,6 @@ impl RenderState {
                                 clip_bounds: clip_bounds.clone(),
                                 visited_mask: false,
                                 mask: false,
-                                flattened: false,
                             });
                         }
                     }
@@ -4201,48 +4179,41 @@ impl RenderState {
                 }
             }
 
-            let can_flatten = element.can_flatten() && !self.focus_mode.should_focus(&element.id);
+            // Enter focus early so shadow_before_layer can run (it needs focus_mode.is_active())
+            self.focus_mode.enter(&element.id);
 
-            // Skip render_shape_enter/exit for flattened containers
-            // If a container was flattened, it doesn't affect children visually, so we skip
-            // the expensive enter/exit operations and process children directly
-            if !can_flatten {
-                // Enter focus early so shadow_before_layer can run (it needs focus_mode.is_active())
-                self.focus_mode.enter(&element.id);
+            // For frames with layer blur, render shadow BEFORE the layer so it doesn't get
+            // the layer blur (which would make it more diffused than without clipping)
+            let shadow_before_layer = !node_render_state.is_root()
+                && self.focus_mode.is_active()
+                && !self.should_skip_drop_shadows()
+                && !matches!(element.shape_type, Type::Text(_))
+                && Self::frame_clip_layer_blur(element).is_some()
+                && element
+                    .drop_shadows_visible()
+                    .any(|s| s.is_perceptible_at_scale_for(scale, element.is_recursive()));
 
-                // For frames with layer blur, render shadow BEFORE the layer so it doesn't get
-                // the layer blur (which would make it more diffused than without clipping)
-                let shadow_before_layer = !node_render_state.is_root()
-                    && self.focus_mode.is_active()
-                    && !self.should_skip_drop_shadows()
-                    && !matches!(element.shape_type, Type::Text(_))
-                    && Self::frame_clip_layer_blur(element).is_some()
-                    && element
-                        .drop_shadows_visible()
-                        .any(|s| s.is_perceptible_at_scale_for(scale, element.is_recursive()));
-
-                if shadow_before_layer
-                    && self.render_element_drop_shadows_and_composite(
-                        element,
-                        tree,
-                        &mut extrect,
-                        clip_bounds.clone(),
-                        scale,
-                        &node_render_state,
-                        target_surface,
-                    )?
-                {
-                    self.drop_shadows_ops_warmed = true;
-                }
-
-                // Render background blur BEFORE save_layer so it modifies
-                // the backdrop independently of the shape's opacity.
-                if !node_render_state.is_root() && self.focus_mode.is_active() {
-                    self.render_background_blur(element, clip_bounds.as_ref(), target_surface);
-                }
-
-                self.render_shape_enter(element, mask, clip_bounds.as_ref(), target_surface);
+            if shadow_before_layer
+                && self.render_element_drop_shadows_and_composite(
+                    element,
+                    tree,
+                    &mut extrect,
+                    clip_bounds.clone(),
+                    scale,
+                    &node_render_state,
+                    target_surface,
+                )?
+            {
+                self.drop_shadows_ops_warmed = true;
             }
+
+            // Render background blur BEFORE save_layer so it modifies
+            // the backdrop independently of the shape's opacity.
+            if !node_render_state.is_root() && self.focus_mode.is_active() {
+                self.render_background_blur(element, clip_bounds.as_ref(), target_surface);
+            }
+
+            self.render_shape_enter(element, mask, clip_bounds.as_ref(), target_surface);
 
             if !node_render_state.is_root() && self.focus_mode.is_active() {
                 // Skip expensive drop shadows in fast mode and at overview zooms.
@@ -4326,21 +4297,17 @@ impl RenderState {
                 self.draw_shape_surface_stack_into(Some(element), target_surface);
             }
 
-            // Skip nested state updates for flattened containers
-            // Flattened containers don't affect children, so we don't need to track their state
-            if !can_flatten {
-                match element.shape_type {
-                    Type::Frame(_) if Self::frame_clip_layer_blur(element).is_some() => {
-                        self.nested_blurs.push(None);
-                    }
-                    Type::Group(_) if element.masked_group_layer_blur().is_some() => {
-                        self.nested_blurs.push(None);
-                    }
-                    Type::Frame(_) | Type::Group(_) => {
-                        self.nested_blurs.push(element.blur);
-                    }
-                    _ => {}
+            match element.shape_type {
+                Type::Frame(_) if Self::frame_clip_layer_blur(element).is_some() => {
+                    self.nested_blurs.push(None);
                 }
+                Type::Group(_) if element.masked_group_layer_blur().is_some() => {
+                    self.nested_blurs.push(None);
+                }
+                Type::Frame(_) | Type::Group(_) => {
+                    self.nested_blurs.push(element.blur);
+                }
+                _ => {}
             }
 
             // Set the node as visited_children before processing children
@@ -4350,7 +4317,6 @@ impl RenderState {
                 clip_bounds: clip_bounds.clone(),
                 visited_mask: false,
                 mask,
-                flattened: can_flatten,
             });
 
             if element.is_recursive() {
@@ -4367,14 +4333,7 @@ impl RenderState {
                     clip_inset_for_children,
                 );
 
-                let children_ids: Vec<_> = if can_flatten {
-                    // Container was flattened: get simplified children (which skip this level)
-                    get_simplified_children(tree, element)
-                } else {
-                    // Container not flattened: use original children
-                    element.children_ids_iter(false).copied().collect()
-                };
-
+                let children_ids: Vec<_> = element.children_ids_iter(false).copied().collect();
                 let children_ids = sort_z_index(tree, element, children_ids);
 
                 for child_id in children_ids.iter() {
@@ -4384,7 +4343,6 @@ impl RenderState {
                         clip_bounds: children_clip_bounds.clone(),
                         visited_mask: false,
                         mask: false,
-                        flattened: false,
                     });
                 }
             }
@@ -4578,7 +4536,6 @@ impl RenderState {
                         clip_bounds: None,
                         visited_mask: false,
                         mask: false,
-                        flattened: false,
                     }));
             } else {
                 // Visible tiles finished. Promote deferred interest-ring work
@@ -5256,7 +5213,6 @@ mod tests {
                     clip_bounds: None,
                     visited_mask: false,
                     mask: false,
-                    flattened: false,
                 };
 
                 let walker = node.get_children_clip_bounds(&shape, None, clip_inset);
