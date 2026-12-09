@@ -157,6 +157,7 @@
    [frontend-tests.tokens.export-modal-test]
    [frontend-tests.tokens.import-export-test]
    [frontend-tests.tokens.logic.token-actions-test]
+   [frontend-tests.tokens.logic.token-change-propagation-test]
    [frontend-tests.tokens.logic.token-data-test]
    [frontend-tests.tokens.logic.token-dimension-application-test]
    [frontend-tests.tokens.logic.token-remapping-test]
@@ -425,6 +426,7 @@
    'frontend-tests.tokens.export-modal-test
    'frontend-tests.tokens.import-export-test
    'frontend-tests.tokens.logic.token-actions-test
+   'frontend-tests.tokens.logic.token-change-propagation-test
    'frontend-tests.tokens.logic.token-data-test
    'frontend-tests.tokens.logic.token-dimension-application-test
    'frontend-tests.tokens.logic.token-remapping-test

@@ -277,7 +277,6 @@
                                                     :value (:value valid-token)
                                                     :description description}))
                               (dwtl/open-token-type (:type token))
-                              (dwtp/propagate-workspace-tokens)
                               (when is-create
                                 (scroll-token-type-section-on-create (:id new-token)))
                               (modal/hide!)))))))
