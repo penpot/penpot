@@ -415,22 +415,42 @@
          ^boolean (safe-number? (dm/get-prop selrect :height))
          (every? safe-point? (dm/get-prop shape :points)))))
 
+(defn- normalize-points
+  "The shape with its points as Point instances, or nil when they cannot
+  be converted. Points stored as plain maps would transform to nil."
+  [shape]
+  (let [points (dm/get-prop shape :points)]
+    (cond
+      (every? gpt/point? points)
+      shape
+
+      (every? gpt/point-like? points)
+      (do
+        (l/wrn :hint "converting plain-map points"
+               :id (dm/get-prop shape :id))
+        (assoc shape :points (mapv gpt/point points)))
+
+      :else
+      nil)))
+
 (defn apply-transform
   "Given a new set of points transformed, set up the rectangle so it keeps
   its properties. We adjust de x,y,width,height and create a custom transform.
 
-  The shape is returned unchanged when the transform would leave it with
-  invalid geometry: a non-finite matrix, points that are not Point
-  instances, or a result without selrect or with values outside the range
-  the backend accepts."
+  Points stored as plain maps are converted to Point instances first. The
+  shape is returned unchanged when the transform would leave it with
+  invalid geometry: a non-finite matrix, points that cannot be converted,
+  or a result without selrect or with values outside the range the
+  backend accepts."
   [shape transform-mtx]
   (if (nil? transform-mtx)
     shape
-    (let [result (when (and ^boolean (finite-matrix? transform-mtx)
-                            (every? gpt/point? (dm/get-prop shape :points)))
+    (let [source (when ^boolean (finite-matrix? transform-mtx)
+                   (normalize-points shape))
+          result (when (some? source)
                    (if ^boolean (gmt/move? transform-mtx)
-                     (apply-transform-move shape transform-mtx)
-                     (apply-transform-generic shape transform-mtx)))]
+                     (apply-transform-move source transform-mtx)
+                     (apply-transform-generic source transform-mtx)))]
       (if ^boolean (safe-geometry? result)
         result
         (do

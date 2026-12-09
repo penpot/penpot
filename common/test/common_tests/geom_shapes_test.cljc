@@ -370,12 +370,24 @@
     (let [shape (create-test-shape type {:x 10 :y 10 :width 100 :height 50})]
       (t/is (= shape (gsh/apply-transform shape matrix))))))
 
-(t/deftest plain-map-points-keep-the-shape
-  ;; Points that are plain maps instead of Point records transform to nil,
-  ;; which left the shape with no selrect (#13637).
-  (let [shape  (create-test-shape :rect {:x 10 :y 10 :width 100 :height 50})
-        shape  (update shape :points #(mapv (fn [p] (into {} p)) %))]
-    (t/is (= shape (gsh/apply-transform shape (gmt/scale-matrix (gpt/point 2 2)))))
+(t/deftest plain-map-points-are-converted
+  ;; Points that are plain maps instead of Point records transformed to
+  ;; nil, which left the shape with no selrect (#13637). They are rebuilt
+  ;; as Points, so the shape can still be moved and resized.
+  (let [shape (create-test-shape :rect {:x 10 :y 10 :width 100 :height 50})
+        shape (update shape :points #(mapv (fn [p] (into {} p)) %))]
+    (t/testing "a move"
+      (let [result (gsh/apply-transform shape (gmt/translate-matrix (gpt/point 5 5)))]
+        (t/is (close? 15 (get-in result [:selrect :x])))
+        (t/is (every? gpt/point? (:points result)))))
+    (t/testing "a resize"
+      (let [result (gsh/apply-transform shape (gmt/scale-matrix (gpt/point 2 2)))]
+        (t/is (close? 200 (get-in result [:selrect :width])))
+        (t/is (every? gpt/point? (:points result)))))))
+
+(t/deftest unconvertible-points-keep-the-shape
+  (let [shape (-> (create-test-shape :rect {:x 10 :y 10 :width 100 :height 50})
+                  (assoc :points [nil nil nil nil]))]
     (t/is (= shape (gsh/apply-transform shape (gmt/translate-matrix (gpt/point 5 5)))))))
 
 (t/deftest out-of-range-transform-keeps-the-shape
