@@ -547,7 +547,10 @@
     :fn (mg/resource "app/migrations/sql/0159-consumer-generalization.sql")}
 
    {:name "0160-add-profile-delete-indexes"
-    :fn (mg/resource "app/migrations/sql/0160-add-profile-delete-indexes.sql")}])
+    :fn (mg/resource "app/migrations/sql/0160-add-profile-delete-indexes.sql")}
+
+   {:name "0161-mod-file-table-cleanup"
+    :fn (mg/resource "app/migrations/sql/0161-mod-file-table-cleanup.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

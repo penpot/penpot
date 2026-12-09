@@ -102,7 +102,10 @@
 
 (t/deftest registered-after-previous-migration
   (let [names (mapv :name migrations/migrations)]
-    (t/is (= ["0159-consumer-generalization" migration-name] (subvec names (- (count names) 2))))
+    (t/is (= ["0159-consumer-generalization" migration-name]
+             (->> names
+                  (drop-while #(not= % "0159-consumer-generalization"))
+                  (take 2))))
     (t/is (some? (io/resource resource-path)))))
 
 (t/deftest failed-migration-is-not-recorded
