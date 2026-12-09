@@ -5,14 +5,19 @@
 #   test-repl test [ID ...]   run tests (all backend tests without ID);
 #                             ID is a namespace or a namespace/var
 #   test-repl eval [CODE]     evaluate CODE (or stdin) in the test JVM
+#   test-repl cancel          stop the running test run before its next
+#                             namespace
 #   test-repl start|stop|status
 #
 # `test` and `eval` start the JVM when nothing listens on the port, and
 # take turns through a lock, because they share one test database. A
 # call waits up to the timeout for the lock and names the call holding it.
+# A test run starts no namespace after the timeout, and is interrupted
+# two minutes past it.
 # Exit status: 0 on success, 1 on failing tests or an evaluation error,
 # 2 when the JVM cannot start, 3 when reloading the changed namespaces
-# fails, and 124 on a timeout, waiting for the lock or for the result.
+# fails, 124 on a timeout, waiting for the lock or for the result, and
+# 130 when the run was cancelled.
 
 set -euo pipefail
 
@@ -26,6 +31,9 @@ LOG=/tmp/penpot-test-repl-$PORT.log
 LOCK=/tmp/penpot-test-repl-$PORT.lock
 HOLDER=/tmp/penpot-test-repl-$PORT.holder
 DEPS_STAMP=/tmp/penpot-test-repl-$PORT.deps
+STOP_FILE=/tmp/penpot-test-repl-$PORT.stop
+STARTED=$(date +%s)
+GRACE=120
 
 listening() {
   (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
@@ -39,7 +47,7 @@ nrepl_eval() {
   if [ ! -d "$ROOT_DIR/node_modules/nrepl-client" ]; then
     (cd "$ROOT_DIR" && pnpm install --frozen-lockfile >&2)
   fi
-  node "$ROOT_DIR/scripts/nrepl-eval.mjs" -p "$PORT" -t "$((TIMEOUT * 1000))" "$@"
+  node "$ROOT_DIR/scripts/nrepl-eval.mjs" -p "$PORT" -t "${EVAL_TIMEOUT_MS:-$((TIMEOUT * 1000))}" "$@"
 }
 
 # The classpath is fixed when the JVM starts, so a JVM started before a
@@ -131,15 +139,23 @@ run_tests() {
     targets+=" '$id"
   done
   start_jvm
+  rm -f "$STOP_FILE"
+  # run-tests! starts no namespace after the deadline; the namespace in
+  # flight then gets GRACE seconds before the client interrupts it.
+  local deadline_ms=$(( (STARTED + TIMEOUT) * 1000 ))
+  local EVAL_TIMEOUT_MS=$(( (STARTED + TIMEOUT + GRACE - $(date +%s)) * 1000 ))
+  local opts="{:stop-file \"$STOP_FILE\" :deadline-ms $deadline_ms}"
   # Turn run-tests!'s verdict into the exit status: the catch prints why
   # the run failed and returns the verdict as the form's value.
   local out rc=0
-  out=$(nrepl_eval "(try (user/run-tests!$targets) :passed (catch clojure.lang.ExceptionInfo e (println (ex-message e)) (or (:verdict (ex-data e)) (throw e))))") || rc=$?
+  out=$(nrepl_eval "(try (user/run-tests! $opts$targets) :passed (catch clojure.lang.ExceptionInfo e (println (ex-message e)) (or (:verdict (ex-data e)) (throw e))))") || rc=$?
   printf '%s\n' "$out"
   [ "$rc" = 0 ] || exit "$rc"
   case "$(tail -n 1 <<<"$out")" in
     "=> :passed"*) exit 0 ;;
     "=> :reload-failed"*) exit 3 ;;
+    "=> :deadline"*) exit 124 ;;
+    "=> :cancelled"*) exit 130 ;;
     *) exit 1 ;;
   esac
 }
@@ -157,6 +173,14 @@ case "${1:-}" in
   eval)
     shift
     with_lock "eval" eval_code "$@"
+    ;;
+  cancel)
+    if flock -n "$LOCK" true; then
+      echo "[test-repl] no test run in progress"
+    else
+      touch "$STOP_FILE"
+      echo "[test-repl] asked $(holder) to stop before its next namespace"
+    fi
     ;;
   start)
     with_lock "start" start_jvm

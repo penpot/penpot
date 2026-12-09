@@ -62,7 +62,7 @@ export class CljTestTool extends Tool<CljTestArgs> {
             this.runner.format(result, {
                 success: "PASS",
                 failure: "FAIL",
-                byExitCode: { 2: "JVM DID NOT START", 3: "RELOAD FAILED", 124: "TIMEOUT" },
+                byExitCode: { 2: "JVM DID NOT START", 3: "RELOAD FAILED", 124: "TIMEOUT", 130: "CANCELLED" },
             })
         );
     }
