@@ -24,6 +24,7 @@ TIMEOUT=${PENPOT_TEST_REPL_TIMEOUT:-1800}
 LOG=/tmp/penpot-test-repl-$PORT.log
 LOCK=/tmp/penpot-test-repl-$PORT.lock
 HOLDER=/tmp/penpot-test-repl-$PORT.holder
+DEPS_STAMP=/tmp/penpot-test-repl-$PORT.deps
 
 listening() {
   (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
@@ -40,9 +41,35 @@ nrepl_eval() {
   node "$ROOT_DIR/scripts/nrepl-eval.mjs" -p "$PORT" -t "$((TIMEOUT * 1000))" "$@"
 }
 
+# The classpath is fixed when the JVM starts, so a JVM started before a
+# change to either deps.edn would run against stale dependencies.
+deps_stamp() {
+  cat "$BACKEND_DIR/deps.edn" "$ROOT_DIR/common/deps.edn" | cksum
+}
+
+stop_jvm() {
+  local pids
+  pids=$(jvm_pids)
+  [ -z "$pids" ] && return 0
+  kill $pids
+  for _ in $(seq 60); do
+    listening || return 0
+    sleep 0.5
+  done
+  kill -9 $pids 2>/dev/null || true
+}
+
 start_jvm() {
-  listening && return 0
+  if listening; then
+    if [ -f "$DEPS_STAMP" ] && [ "$(cat "$DEPS_STAMP")" != "$(deps_stamp)" ]; then
+      echo "[test-repl] deps.edn changed since the test JVM started; restarting it" >&2
+      stop_jvm
+    else
+      return 0
+    fi
+  fi
   echo "[test-repl] starting the test JVM on port $PORT (log: $LOG)" >&2
+  deps_stamp >"$DEPS_STAMP"
   # The JVM must not inherit the lock descriptor, or it keeps the lock.
   # Without -Xmx the JVM sizes its heap from the host's memory and keeps
   # what it grows to; the whole suite needs well under 2 GiB.
@@ -122,15 +149,16 @@ case "${1:-}" in
     with_lock "start" start_jvm
     ;;
   stop)
-    pids=$(jvm_pids)
-    if [ -n "$pids" ]; then kill $pids; fi
+    stop_jvm
     ;;
   status)
-    if listening; then
-      echo "running on port $PORT"
-    else
+    if ! listening; then
       echo "not running"
       exit 1
+    elif [ -f "$DEPS_STAMP" ] && [ "$(cat "$DEPS_STAMP")" != "$(deps_stamp)" ]; then
+      echo "running on port $PORT; deps.edn changed since it started, so the next call restarts it"
+    else
+      echo "running on port $PORT"
     fi
     ;;
   *)
