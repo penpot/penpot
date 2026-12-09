@@ -373,6 +373,69 @@
                                     "both files are retried" {:signal requests$})))))
        (fn [_ _] (rx/empty))))))
 
+(defn- library-save-state
+  "State where `library` is the linked, confirmed head of an open file and
+  its post-save read is pending for `entry`."
+  [file-id library entry page]
+  #(-> %
+       (assoc-in [:files file-id :data] (thp/file-data page (uuid/next) "Current"))
+       (assoc-in [:files library] {:id library :revn 0 :vern 0
+                                   :library-of file-id
+                                   :data (thp/file-data page (uuid/next) "Library")})
+       (assoc-in [:persistence :index entry] {:id entry :file-id library
+                                              :file-vern 0 :confirmed true})
+       (update-in [:persistence :queue] conj entry)
+       (assoc-in [:persistence :reconciliations library]
+                 {:loading false :library-consumer file-id
+                  :entry-id entry :vern 0})))
+
+(t/deftest ^:async a-library-read-with-a-typed-error-settles-without-error
+  (let [library (uuid/next)
+        entry   (uuid/next)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (ptk/emit! store
+                    (library-save-state file-id library entry (uuid/next))
+                    (#'dps/reconcile-file library {:minimum 0 :retry true}))
+         (await (async/wait-for #(= [library] (mapv :id (file-reads requests)))
+                                "the library read starts" {:signal requests$}))
+         (await (async/wait-for-store store
+                                      #(nil? (get-in @store [:persistence :reconciliations library]))
+                                      "the typed error settles the reconciliation"))
+         (await (async/settle))
+         ;; The save is acknowledged instead of halting the queue.
+         (t/is (true? (get-in @store [:persistence :index entry ::dps/acknowledged])))
+         (t/is (not= :error (get-in @store [:persistence :status]))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw (ex-info "gone" {:type :not-found}))
+           (rx/empty)))))))
+
+(t/deftest ^:async a-library-read-without-a-type-keeps-the-retry
+  (let [library (uuid/next)
+        entry   (uuid/next)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (ptk/emit! store
+                    (library-save-state file-id library entry (uuid/next))
+                    (#'dps/reconcile-file library {:minimum 0 :retry true}))
+         (await (async/wait-for #(= [library] (mapv :id (file-reads requests)))
+                                "the library read starts" {:signal requests$}))
+         (await (async/wait-for-store store
+                                      #(and (some? (get-in @store [:persistence :reconciliations library]))
+                                            (false? (get-in @store [:persistence :reconciliations library :loading])))
+                                      "the read stops loading"))
+         (await (async/settle))
+         ;; An untyped failure is not terminal: the read stays retryable.
+         (t/is (fn? (-> @store :notification :links first :callback)))
+         (t/is (not= :error (get-in @store [:persistence :status]))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw (ex-info "offline" {}))
+           (rx/empty)))))))
+
 (defn- ^:async check-head-read-and-backoff
   [first]
   (let [first-answer (rx/subject)
