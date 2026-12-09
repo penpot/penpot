@@ -73,6 +73,16 @@
     (meta? event)
     (ctrl? event)))
 
+(defn ^boolean paste-without-formatting?
+  "True for ⌘/Ctrl+Shift+V, which pastes text in the caret style. The physical
+   key also counts, so it works on layouts without a Latin V."
+  [^js event]
+  (and (mod? event)
+       (shift? event)
+       (not (alt? event))
+       (or (= "v" (str/lower (.-key event)))
+           (= "KeyV" (.-code event)))))
+
 (def esc? (is-key? "Escape"))
 (def enter? (is-key? "Enter"))
 (def space? (is-key? " "))

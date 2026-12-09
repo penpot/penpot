@@ -5555,6 +5555,10 @@ msgstr "Paste properties"
 msgid "shortcuts.paste-replace"
 msgstr "Paste and replace"
 
+#: src/app/main/data/workspace/shortcuts.cljs:144
+msgid "shortcuts.paste-without-formatting"
+msgstr "Paste without formatting"
+
 #: src/app/main/ui/settings/shortcuts.cljs:343, src/app/main/ui/settings/shortcuts.cljs:574
 msgid "shortcuts.personalized"
 msgstr "Custom"
@@ -9079,6 +9083,10 @@ msgstr "Paste"
 #: src/app/main/ui/workspace/context_menu.cljs:273
 msgid "workspace.shape.menu.paste-props"
 msgstr "Paste properties"
+
+#: src/app/main/ui/workspace/context_menu.cljs:304, src/app/main/ui/workspace/context_menu.cljs:928, src/app/main/ui/workspace/context_menu.cljs:1162
+msgid "workspace.shape.menu.paste-without-formatting"
+msgstr "Paste without formatting"
 
 #: src/app/main/ui/workspace/context_menu.cljs:532
 msgid "workspace.shape.menu.path"

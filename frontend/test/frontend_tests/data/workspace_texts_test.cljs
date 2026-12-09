@@ -12,6 +12,7 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.transit :as transit]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.shape.text :as ctst]
@@ -768,6 +769,35 @@
                            (assoc data :text-geometry {bottom-id {:origins [[origin]]}}))))))
     (t/testing "a copy without geometry gives a payload without it"
       (t/is (not (contains? (#'dwt/copied-shapes->payload data) :geometry))))))
+
+;; ---------------------------------------------------------------------------
+;; unformatted-text
+;; ---------------------------------------------------------------------------
+
+(defn- copied-shapes-text
+  "Clipboard text of a canvas copy of `shapes`, all selected."
+  [& shapes]
+  (transit/encode-str {:type     :copied-shapes
+                       :file-id  (uuid/next)
+                       :selected (into #{} (map :id) shapes)
+                       :objects  (into {} (map (juxt :id identity)) shapes)}
+                      {:type :json-verbose}))
+
+(t/deftest unformatted-text-keeps-plain-text
+  (t/is (= "Hello\nworld" (dwt/unformatted-text "Hello\nworld"))))
+
+(t/deftest unformatted-text-takes-the-words-of-copied-texts
+  (let [top    (copied-text (uuid/next) 0 "Hel" "lo")
+        bottom (copied-text (uuid/next) 50 "world")]
+    (t/is (= "Hello\nworld" (dwt/unformatted-text (copied-shapes-text bottom top))))))
+
+(t/deftest unformatted-text-keeps-copied-shapes-without-texts
+  (let [rect-id (uuid/next)
+        text    (copied-shapes-text {:id rect-id :type :rect :x 0 :y 0})]
+    (t/is (= text (dwt/unformatted-text text)))))
+
+(t/deftest unformatted-text-keeps-invalid-json
+  (t/is (= "{not json" (dwt/unformatted-text "{not json"))))
 
 ;; ---------------------------------------------------------------------------
 ;; same-styled-text?

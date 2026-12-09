@@ -272,6 +272,12 @@
       "shift+alt+c"
       nil)))
 
+(t/deftest command-index-keeps-paste-replace-on-its-keys
+  (t/testing "the paste without formatting entry only shows its keys, it binds none"
+    (let [command (get-in wsc/shortcuts [:paste-replace :command])]
+      (t/is (= :paste-replace (get (ds/build-command-index wsc/shortcuts) command)))
+      (t/is (= command (get-in wsc/shortcuts [:paste-without-formatting :show-command]))))))
+
 (t/deftest valid-command-accepts-every-default-command
   (t/testing "a profile exported by Penpot always holds valid commands"
     (doseq [shortcuts [psc/shortcuts wsc/shortcuts dsc/shortcuts vsc/shortcuts]
