@@ -387,6 +387,24 @@ test("Renders a clipped frame with a large blur drop shadow", async ({
   await expect(workspace.canvas).toHaveScreenshot();
 });
 
+test("Renders the drop shadow of a board through the containers inside it", async ({
+  page,
+}) => {
+  const workspace = new WasmWorkspacePage(page);
+  await workspace.setupEmptyFile();
+  await workspace.mockGetFile(
+    "render-wasm/get-file-drop-shadow-through-containers.json",
+  );
+
+  await workspace.goToWorkspace({
+    id: "e3a1c0de-5a11-8d0f-8009-0a1b2c3d4e5f",
+    pageId: "e3a1c0de-5a11-8d0f-8009-0a1b2c3d4e60",
+  });
+  await workspace.waitForFirstRenderWithoutUI();
+
+  await expect(workspace.canvas).toHaveScreenshot();
+});
+
 test("Renders a file with solid, dotted, dashed and mixed stroke styles", async ({
   page,
 }) => {
