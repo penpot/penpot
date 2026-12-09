@@ -645,6 +645,7 @@
       (when offers-end
         [:div {:class (stl/css :field)}
          [:> checkbox* {:id "apply-branch-end"
+                        :class (stl/css :end-checkbox)
                         :checked end?
                         :on-change on-end
                         :label (tr "workspace.branches.end.after-apply")}]

@@ -216,6 +216,12 @@
   gap: var(--sp-xs);
 }
 
+// the label of the end checkbox reads as primary text, as the choice it
+// is; the hint under it stays secondary
+.field .end-checkbox {
+  --input-checkbox-text-color: var(--color-foreground-primary);
+}
+
 // a short line under a checkbox that says what it does
 .field-hint {
   @include use-typography("body-small");
