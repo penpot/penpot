@@ -234,6 +234,7 @@
    [frontend-tests.util-dom-test]
    [frontend-tests.util-http-test]
    [frontend-tests.util-i18n-test]
+   [frontend-tests.util-modules-test]
    [frontend-tests.util-object-test]
    [frontend-tests.util-quadtree-test]
    [frontend-tests.util-queue-test]
@@ -505,6 +506,7 @@
    'frontend-tests.util-dom-test
    'frontend-tests.util-http-test
    'frontend-tests.util-i18n-test
+   'frontend-tests.util-modules-test
    'frontend-tests.util-object-test
    'frontend-tests.util-quadtree-test
    'frontend-tests.util-queue-test

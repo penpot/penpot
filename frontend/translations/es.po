@@ -1877,6 +1877,14 @@ msgstr ""
 msgid "errors.migration-in-progress"
 msgstr "Migración en proceso"
 
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr "Revisa tu conexión a internet y cualquier extensión del navegador, proxy o antivirus que pueda bloquear scripts, y recarga la página."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "No se pudo descargar una parte de Penpot"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Solo el creador de la versión puede bloquearla"

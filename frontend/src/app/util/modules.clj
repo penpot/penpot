@@ -9,9 +9,9 @@
 
 (defmacro load
   [thing]
-  `(-> (shadow.esm/load-by-name ~thing)
+  `(-> (app.util.modules/load-by-name ~thing)
        (.then (fn [f#] (cljs.core/js-obj "default" (f#))))))
 
 (defmacro load-fn
   [thing]
-  `(shadow.esm/load-by-name ~thing))
+  `(app.util.modules/load-by-name ~thing))

@@ -1849,6 +1849,14 @@ msgstr "The profile you inviting has emails muted (spam reports or high bounces)
 msgid "errors.migration-in-progress"
 msgstr "Migration in progress"
 
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr "Check your internet connection and any browser extension, proxy or antivirus that may block scripts, then reload the page."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "Part of Penpot could not be downloaded"
+
 #: src/app/main/errors.cljs:884
 msgid "errors.only-creator-can-lock"
 msgstr "Only the version creator can lock it"
