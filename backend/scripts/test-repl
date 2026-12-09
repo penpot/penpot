@@ -42,9 +42,12 @@ start_jvm() {
   listening && return 0
   echo "[test-repl] starting the test JVM on port $PORT (log: $LOG)" >&2
   # The JVM must not inherit the lock descriptor, or it keeps the lock.
+  # Without -Xmx the JVM sizes its heap from the host's memory and keeps
+  # what it grows to; the whole suite needs well under 2 GiB.
   (exec 9>&-
    cd "$BACKEND_DIR"
    PENPOT_FLAGS="enable-backend-asserts" nohup clojure \
+     -J-Xmx2g -J-XX:+ExitOnOutOfMemoryError \
      -J-Dlog4j2.configurationFile=log4j2-devenv-repl.xml \
      -M:dev -m nrepl.cmdline --bind 127.0.0.1 --port "$PORT" \
      >"$LOG" 2>&1 &)
