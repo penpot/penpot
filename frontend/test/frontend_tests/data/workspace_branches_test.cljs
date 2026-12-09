@@ -888,3 +888,36 @@
                (t/is (true? @failed)
                      "the dialog stays in edit mode with the text")
                (rx/dispose! store))))))
+
+;;; --- Create a branch review: the dialog waits for the server
+
+(def ^:private reviewed-branch-id (uuid/next))
+
+(t/deftest ^:async a-created-review-reports-success
+  (let [created (atom false)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [cmd _]
+                                   (if (= cmd :create-branch-review)
+                                     (rx/of {:id (uuid/next)})
+                                     (rx/empty))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwbr/create-branch-review
+                                 reviewed-branch-id {:title "Review me"}
+                                 {:on-success #(reset! created true)}))
+               (await (async/wait-for #(true? @created) "the creation answers"))
+               (t/is (true? @created) "the dialog may close now")
+               (rx/dispose! store))))))
+
+(t/deftest ^:async a-refused-review-reports-what-went-wrong
+  (let [code (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd! (mock/stub (fn [_ _]
+                                   (rx/throw (ex-info "refused" {:code :branch-review-already-exists}))))}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwbr/create-branch-review
+                                 reviewed-branch-id {:title "Review me"}
+                                 {:on-error #(reset! code (:code (ex-data %)))}))
+               (await (async/wait-for #(some? @code) "the refusal answers"))
+               (t/is (= :branch-review-already-exists @code)
+                     "the dialog stays open and names the refusal")
+               (rx/dispose! store))))))

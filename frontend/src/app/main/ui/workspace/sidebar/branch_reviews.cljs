@@ -28,6 +28,7 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.input :refer [input*]]
    [app.main.ui.ds.controls.textarea :refer [textarea*]]
+   [app.main.ui.ds.controls.utilities.hint-message :refer [hint-message*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
@@ -246,6 +247,20 @@
 
 ;; --- Create branch review dialog (modal)
 
+;; The server's limits for the title and the description of a review.
+(def ^:private title-max-length 250)
+(def ^:private description-max-length 4000)
+
+(defn length-hint
+  "The count a field of `limit` characters shows under `text`, as the
+  props of a DS `hint-message*`: nothing until the text reaches 90% of
+  the limit, then `n / limit`, as an error at the limit."
+  [text limit]
+  (let [n (count text)]
+    (when (>= (* 10 n) (* 9 limit))
+      {:message (str n " / " limit)
+       :type (if (>= n limit) "error" "hint")})))
+
 (mf/defc create-branch-review-dialog*
   {::mf/register modal/components
    ::mf/register-as :create-branch-review}
@@ -264,6 +279,16 @@
         selected*   (mf/use-state #{})
         selected    (deref selected*)
         valid?      (not (str/blank? title))
+
+        ;; the dialog waits for the server: it closes on success, and a
+        ;; refusal keeps every field and is said inside the dialog
+        sending*    (mf/use-state false)
+        sending?    (deref sending*)
+        error*      (mf/use-state nil)
+        error       (deref error*)
+
+        title-hint  (length-hint title title-max-length)
+        desc-hint   (length-hint description description-max-length)
 
         on-title-change
         (mf/use-fn #(reset! title* (dom/get-target-val %)))
@@ -284,15 +309,22 @@
 
         on-submit
         (mf/use-fn
-         (mf/deps branch title description selected valid?)
+         (mf/deps branch title description selected valid? sending?)
          (fn [_]
-           (when valid?
+           (when (and valid? (not sending?))
+             (reset! sending* true)
+             (reset! error* nil)
              (st/emit! (dwbr/create-branch-review
                         (:id branch)
                         {:title (str/trim title)
                          :description (str/trim description)
-                         :reviewers (vec selected)})
-                       (modal/hide)))))]
+                         :reviewers (vec selected)}
+                        {:on-success (fn []
+                                       (st/emit! (modal/hide)))
+                         :on-error   (fn [cause]
+                                       (reset! sending* false)
+                                       ;; a network failure carries no code
+                                       (reset! error* (or (:code (ex-data cause)) :unknown)))})))))]
 
     ;; the reviewer picker needs the team members loaded
     (mf/with-effect []
@@ -310,6 +342,9 @@
                   :icon i/git-pull-request-arrow
                   :placeholder (tr "workspace.branch-review.create.name-placeholder")
                   :value title
+                  :max-length title-max-length
+                  :hint-message (:message title-hint)
+                  :hint-type (:type title-hint)
                   :on-change on-title-change}]
 
       [:div {:class (stl/css :field)}
@@ -318,9 +353,16 @@
        [:> textarea* {:id desc-id
                       :class (stl/css :field-textarea)
                       :value description
+                      :max-length description-max-length
+                      :aria-describedby (when desc-hint (str desc-id "-hint"))
                       :placeholder (tr "workspace.branch-review.create.description-placeholder")
                       :on-change on-description-change
-                      :rows 3}]]
+                      :rows 3}]
+       (when desc-hint
+         [:> hint-message* {:id desc-id
+                            :class (stl/css :field-count)
+                            :message (:message desc-hint)
+                            :type (:type desc-hint)}])]
 
       [:div {:class (stl/css :field)}
        [:label {:class (stl/css :field-label)}
@@ -345,7 +387,13 @@
                 [:> i/icon* {:icon-id i/tick :size "s" :class (stl/css :reviewer-tick)}])]])])]
 
       [:> context-notification* {:level :info :type :context}
-       (tr "workspace.branch-review.create.info")]]
+       (tr "workspace.branch-review.create.info")]
+
+      (when (some? error)
+        [:> context-notification* {:level :error :type :context}
+         (if (= :branch-review-already-exists error)
+           (tr "workspace.branch-review.create.already-exists")
+           (tr "workspace.branch-review.create.error"))])]
 
      [:> modal-footer* {:class (stl/css :dialog-footer)}
       [:> button* {:class (stl/css :dialog-action)
@@ -354,9 +402,11 @@
       [:> button* {:class (stl/css :dialog-action)
                    :variant "primary"
                    :icon i/git-pull-request-create-arrow
-                   :disabled (not valid?)
+                   :disabled (or (not valid?) sending?)
                    :on-click on-submit}
-       (tr "workspace.branch-review.create.submit")]]]))
+       (if sending?
+         (tr "workspace.branch-review.create.sending")
+         (tr "workspace.branch-review.create.submit"))]]]))
 
 ;; --- Review dialog (approve / request changes)
 

@@ -9864,6 +9864,10 @@ msgstr "There are no other team members to request a review from"
 msgid "workspace.branch-review.create.reviewers-label"
 msgstr "Reviewers"
 
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.create.sending"
+msgstr "Creating review..."
+
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:202
 msgid "workspace.branch-review.create.submit"
 msgstr "Create review"

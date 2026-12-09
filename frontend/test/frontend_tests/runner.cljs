@@ -183,6 +183,7 @@
    [frontend-tests.tokens.workspace-tokens-remap-test]
    [frontend-tests.ui.branch-compare-common-test]
    [frontend-tests.ui.branch-compare-sides-test]
+   [frontend-tests.ui.branch-review-create-test]
    [frontend-tests.ui.branch-reviews-test]
    [frontend-tests.ui.branches-compare-labels-test]
    [frontend-tests.ui.branches-list-test]
@@ -458,6 +459,7 @@
    'frontend-tests.tokens.workspace-tokens-remap-test
    'frontend-tests.ui.branch-compare-common-test
    'frontend-tests.ui.branch-compare-sides-test
+   'frontend-tests.ui.branch-review-create-test
    'frontend-tests.ui.branch-reviews-test
    'frontend-tests.ui.branches-compare-labels-test
    'frontend-tests.ui.branches-list-test

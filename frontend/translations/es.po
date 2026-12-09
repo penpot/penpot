@@ -12148,6 +12148,10 @@ msgstr "No hay más miembros del equipo a quienes pedir una revisión"
 msgid "workspace.branch-review.create.reviewers-label"
 msgstr "Revisores"
 
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.create.sending"
+msgstr "Creando revisión..."
+
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:202
 msgid "workspace.branch-review.create.submit"
 msgstr "Crear revisión"
