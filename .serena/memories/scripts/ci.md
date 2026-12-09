@@ -79,6 +79,7 @@ Flags:
 - `mcp` has no lint task and `media-processor` has no lint task; both show as skipped. `render-wasm` uses `./lint`, `./test`, and `cargo fmt`.
 - `scripts/test_ci.py` (unittest, `python3 scripts/test_ci.py`) covers the flag wiring, one build command per module and the help text through `--dry-run`; it also checks library's format check and fix commands and executes no real build.
 - Library formatting uses its `check-fmt` and `fmt` package scripts, not the `:clj` suffixed names used by other modules.
+- Library tests need the public bundle at `target/library/penpot.js`. `TEST_CMD[library]` chains `pnpm run build:lib` before `pnpm run test`: the build belongs to the pipeline, and `pnpm run test` itself does not rebuild the bundle. `build:lib` is incremental; `build:bundle` remains the slower release path that substitutes `%version%`.
 - Exports `PENPOT_FLAGS` with `enable-backend-asserts` appended to any existing value, so backend test runs compile in and exercise precondition asserts; see `mem:backend/testing`.
 - Test and build tasks are long-running (backend: `clojure -M:dev:test`; frontend build: ~2 min warm); use a generous timeout when calling it from an agent shell.
 - Skill entry point: `.agents/skills/local-ci/SKILL.md`.
