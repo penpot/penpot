@@ -45,6 +45,10 @@ pub struct ShapesPoolImpl {
     counter: usize,
 
     /// Maps UUID to index in the shapes Vec. Uses owned Uuid, no lifetime needed.
+    ///
+    /// The ids can come from an imported file or an update-file request, and
+    /// Fx does not resist collisions: a crafted file can give many ids the
+    /// same bucket and slow the lookups. We accept that for the speed.
     uuid_to_idx: FxHashMap<Uuid, usize>,
 
     /// Cache for modified shapes, keyed by index
