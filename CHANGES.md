@@ -44,7 +44,7 @@ If you upgrade with `PENPOT_FILE_DATA_BACKEND=legacy-db` still set nothing break
 
 This manual upgrade procedure is only for large instances: databases with hundreds of GB in `file_change`, `file_data` or `audit_log`. If you can afford a prolonged stop while 2.20.0 starts, let the migration system do the work: the boot migrations apply the three changes automatically, with no intervention from you. Do not follow the runbook on a small or medium instance.
 
-One step applies whatever the size: if `:audit-log-archive` or `:audit-log-gc` was on in 2.19, do the consumer handover (steps 1 and 2 of the [consumer generalization runbook](https://github.com/penpot/penpot/blob/staging/operations/2.20.0-consumer-generalization.md)) before upgrading. Skipping it replays rows the old archiver already sent, and the old GC can delete rows the new consumers have not read.
+One step applies whatever the size: if `:audit-log-archive` or `:audit-log-gc` was on in 2.19, do the consumer handover (steps 1 and 2 of section 1.4 of the [unified upgrade runbook](https://github.com/penpot/penpot/blob/staging/operations/2.20.0-unified.md)) before upgrading. Skipping it replays rows the old archiver already sent, and the old GC can delete rows the new consumers have not read.
 
 Release 2.20.0 changes three database areas in the same upgrade: `file_change` is partitioned by `file_id` into 16 partitions aligned with `file_data`, with the primary key changing to `(file_id, id)`; the file data storage pointer moves from `file_data.metadata->>'storage-ref-id'` into a `file_data.storage_object_id` column with a foreign key to `storage_object(id)`; and the audit-log buffer moves to per-consumer cursors with a new jobs substrate. The four snapshot RPC methods (`update-file-snapshot`, `delete-file-snapshot`, `lock-file-snapshot`, `unlock-file-snapshot`) now require `file-id`; API clients must add it.
 
@@ -196,12 +196,18 @@ Scripts or integrations that import `.penpot` files through the API and match `m
 - Fix Selected colors saving an invalid text fill when an image is picked [#13312](https://github.com/penpot/penpot/issues/13312) (PR: [#13313](https://github.com/penpot/penpot/pull/13313))
 - Fix workspace saves failing after a path is squashed almost flat far from the origin [#13324](https://github.com/penpot/penpot/issues/13324) (PR: [#13325](https://github.com/penpot/penpot/pull/13325))
 - Fix pasting a component copied from 2.19 failing with an "expected valid shape" error [#13327](https://github.com/penpot/penpot/issues/13327) (PR: [#13334](https://github.com/penpot/penpot/pull/13334))
-- Fix the workspace no longer saving when a main boolean becomes a group and its copy was moved [#13336](https://github.com/penpot/penpot/issues/13336) (PR: [#13337](https://github.com/penpot/penpot/pull/13337))
 - Fix the workspace rejecting saves when adding an SVG inside a variant board [#13338](https://github.com/penpot/penpot/issues/13338) (PR: [#13351](https://github.com/penpot/penpot/pull/13351))
 - Fix the new render engine wrapping text in component copies whose text box collapsed to 0.01 px width [#13353](https://github.com/penpot/penpot/issues/13353) (PR: [#13358](https://github.com/penpot/penpot/pull/13358))
 - Fix copies of deleted components in an unlinked library failing validation with component-not-found while the backend accepts their saves [#13323](https://github.com/penpot/penpot/issues/13323) (PR: [#13330](https://github.com/penpot/penpot/pull/13330))
 - Fix auto-width text with Fill width ignoring Fill in flex boards with the new render engine [#13366](https://github.com/penpot/penpot/issues/13366) (PR: [#13373](https://github.com/penpot/penpot/pull/13373))
 - Fix the History panel showing a translation key for boolean operations [#13426](https://github.com/penpot/penpot/issues/13426) (PR: [#13444](https://github.com/penpot/penpot/pull/13444))
+- Fix third-party script errors being reported as unhandled exceptions [#12504](https://github.com/penpot/penpot/issues/12504) (PR: [#13549](https://github.com/penpot/penpot/pull/13549), [#13586](https://github.com/penpot/penpot/pull/13586))
+- Fix a 1px move counting as a library change [#12719](https://github.com/penpot/penpot/issues/12719) (PR: [#12976](https://github.com/penpot/penpot/pull/12976), [#13314](https://github.com/penpot/penpot/pull/13314), [#13485](https://github.com/penpot/penpot/pull/13485))
+- Fix saves being rejected with parent-not-found and invalid-geometry when a file holds a shape that has only a children list [#13243](https://github.com/penpot/penpot/issues/13243) (PR: [#13481](https://github.com/penpot/penpot/pull/13481))
+- Fix a shared library update failing with "invalid shape found" and only partially saving the changes [#13341](https://github.com/penpot/penpot/issues/13341) (PR: [#13354](https://github.com/penpot/penpot/pull/13354))
+- Fix the MCP plugin connection dropping and execute_code failing with "No Penpot sessions are connected" [#13458](https://github.com/penpot/penpot/issues/13458) (PR: [#13462](https://github.com/penpot/penpot/pull/13462), [#13464](https://github.com/penpot/penpot/pull/13464), [#13497](https://github.com/penpot/penpot/pull/13497))
+- Fix recently edited files failing to open with a 500 pointer-without-file-id error [#13490](https://github.com/penpot/penpot/issues/13490) (PR: [#13514](https://github.com/penpot/penpot/pull/13514))
+- Fix binfile v3 import failing when a package omits the file version [#13576](https://github.com/penpot/penpot/issues/13576) (PR: [#13578](https://github.com/penpot/penpot/pull/13578))
 
 ## 2.19.5
 
