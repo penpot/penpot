@@ -56,3 +56,13 @@
 
 (t/deftest an-apply-without-a-review-offers-no-new-review
   (t/is (false? (brs/offers-new-review? nil 2))))
+
+(t/deftest a-reviewer-without-a-verdict-has-not-answered
+  (t/is (= :not-answered (brs/reviewer-state {:verdict nil}))))
+
+(t/deftest a-current-verdict-shows-as-given
+  (t/is (= :approved (brs/reviewer-state {:verdict "approved" :stale false})))
+  (t/is (= :changes-requested (brs/reviewer-state {:verdict "changes-requested" :stale false}))))
+
+(t/deftest a-verdict-on-an-earlier-version-is-stale
+  (t/is (= :stale (brs/reviewer-state {:verdict "approved" :stale true}))))

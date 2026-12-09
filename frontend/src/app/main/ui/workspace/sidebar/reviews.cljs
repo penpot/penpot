@@ -118,43 +118,57 @@
                      :is-main true}]])
 
 (mf/defc author*
-  "The profile behind an entry: avatar and name. A profile that left the
+  "The profile behind an entry: its avatar beside its name, as a row of
+  the branches dialog shows who made a branch. A profile that left the
   team is no longer among the team's profiles and shows as unknown."
   {::mf/private true}
   [{:keys [profile]}]
-  (if profile
-    [:> avatar* {:profile profile
-                 :variant "M"
-                 :class (stl/css :entry-avatar)}]
-    [:div {:class (stl/css :entry-avatar :entry-avatar-unknown)}
-     [:> i/icon* {:icon-id i/user :size "s"}]]))
+  [:div {:class (stl/css :entry-author)}
+   (if profile
+     [:> avatar* {:profile profile
+                  :variant "S"
+                  :class (stl/css :entry-avatar)}]
+     [:div {:class (stl/css :entry-avatar :entry-avatar-unknown)}
+      [:> i/icon* {:icon-id i/user :size "s"}]])
+   [:span {:class (stl/css :entry-author-name)}
+    (or (:fullname profile) (tr "workspace.branches.reviews.unknown-author"))]])
+
+(mf/defc entry-icon*
+  "The kind of an entry, in the tile the rows of the branches dialog open
+  with: a review, a merge or an apply."
+  {::mf/private true}
+  [{:keys [icon]}]
+  [:div {:class (stl/css :entry-icon)}
+   [:> i/icon* {:icon-id icon}]])
 
 ;; --- Merges
 
 (mf/defc merge-entry*
   {::mf/private true}
   [{:keys [merge profiles]}]
-  (let [author (get profiles (:merged-by merge))]
+  (let [author (get profiles (:merged-by merge))
+        apply? (= "apply" (:kind merge))]
     [:li {:class (stl/css :entry)}
-     [:> author* {:profile author}]
+     ;; an apply brought the changes in and kept the branch open
+     [:> entry-icon* {:icon (if apply? i/git-branch i/git-merge)}]
      [:div {:class (stl/css :entry-body)}
-      [:div {:class (stl/css :entry-head)}
-       [:span {:class (stl/css :entry-title)}
-        (or (:fullname author) (tr "workspace.branches.reviews.unknown-author"))]
-       [:> entry-date* {:date (:created-at merge)}]]
+      [:span {:class (stl/css :entry-title)}
+       (if apply?
+         (tr "workspace.branches.reviews.applied")
+         (tr "workspace.branches.reviews.merged"))]
+      [:> author* {:profile author}]
       [:div {:class (stl/css :entry-meta)}
-       ;; an apply brought the changes in and kept the branch open
-       [:span {:class (stl/css :entry-meta-text)}
-        (if (= "apply" (:kind merge))
-          (tr "workspace.branches.reviews.applied")
-          (tr "workspace.branches.reviews.merged"))]
        [:> route* {:branch-name (:branch-name merge)}]]
       ;; the merge accepted a branch review: name it, it may be gone by now
       (when-let [title (:review-title merge)]
         [:div {:class (stl/css :entry-review)}
          [:> i/icon* {:icon-id i/git-pull-request-arrow :size "s"}]
          [:span {:class (stl/css :entry-review-title)}
-          (tr "workspace.branches.reviews.from-review" title)]])
+          (tr "workspace.branches.reviews.from-review" title)]])]
+     [:div {:class (stl/css :entry-aside)}
+      [:> entry-date* {:date (:created-at merge)}]]
+     ;; the comment takes the whole width under the title and the date
+     [:div {:class (stl/css :entry-card)}
       (if (str/blank? (:comment merge))
         [:> text* {:as "p" :typography t/body-medium :class (stl/css :entry-no-comment)}
          (tr "workspace.branches.reviews.no-comment")]
@@ -179,7 +193,6 @@
         can-reopen? (and closed?
                          (or (= (:created-by pr) (:id profile))
                              (boolean (get-in team [:permissions :is-admin]))))
-        [approvals total] (brui/current-approvals pr)
 
         ;; each entry keeps its own menu state: the DS menu closes every
         ;; other open menu by itself when one opens
@@ -222,29 +235,24 @@
                    (tr "workspace.branch-review.menu.review-details"))
           :on-click on-open
           :on-key-down on-key-down}
-     [:> author* {:profile author}]
+     [:> entry-icon* {:icon i/git-pull-request-arrow}]
      [:div {:class (stl/css :entry-body)}
-      [:div {:class (stl/css :entry-head)}
-       [:span {:class (stl/css :entry-title)} (:title pr)]
-       [:> review-state-badge* {:pr pr}]
-       [:> entry-date* {:date (:created-at pr)}]]
+      [:span {:class (stl/css :entry-title)} (:title pr)]
+      [:> author* {:profile author}]
       [:div {:class (stl/css :entry-meta)}
-       [:span {:class (stl/css :entry-meta-text)}
-        (or (:fullname author) (tr "workspace.branches.reviews.unknown-author"))]
        [:> route* {:branch-name (:branch-name pr) :is-review open?}]
-       (when (pos? total)
-         [:span {:class (stl/css :entry-approvals)
-                 :title (tr "workspace.branch-review.info.approvals")}
-          [:> i/icon* {:icon-id i/tick :size "s"}]
-          (dm/str approvals "/" total)])]
-      (when-not (str/blank? (:description pr))
-        [:> clamped-text* {:text (:description pr)}])]
+       ;; an open review is marked as in every list of branches; a
+       ;; finished one says how it ended
+       (if open?
+         [:> brui/review-pill* {:pr pr}]
+         [:> review-state-badge* {:pr pr}])]]
      ;; the entry opens the review on click and on Enter: neither the
      ;; menu, its trigger nor its items (portaled, but still in this
      ;; React tree) may reach it
      [:div {:class (stl/css :entry-aside)
             :on-click dom/stop-propagation
             :on-key-down dom/stop-propagation}
+      [:> entry-date* {:date (:created-at pr)}]
       [:> menu* {:is-open menu-open?
                  :on-open-change on-menu-change
                  :on-action on-menu-action
@@ -260,7 +268,11 @@
         (tr "workspace.branch-review.menu.review-details")]
        (when can-reopen?
          [:> menu-item* {:id "reopen"}
-          (tr "workspace.branch-review.actions.reopen")])]]]))
+          (tr "workspace.branch-review.actions.reopen")])]]
+     ;; the description takes the whole width under the title and the date
+     (when-not (str/blank? (:description pr))
+       [:div {:class (stl/css :entry-card)}
+        [:> clamped-text* {:text (:description pr)}]])]))
 
 ;; --- Dialog
 

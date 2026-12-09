@@ -6784,6 +6784,10 @@ msgid "workspace.branches.apply.no-review"
 msgstr "No review is open. The apply is recorded as a review with you as its reviewer."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.not-answered"
+msgstr "Not answered"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.pending-reviewers"
 msgid_plural "workspace.branches.apply.pending-reviewers"
 msgstr[0] "1 reviewer has not answered. The review closes with that answer pending."
@@ -12105,10 +12109,6 @@ msgstr "%s opened the review - %s"
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.show-on-canvas"
 msgstr "Show on canvas"
-
-#: src/app/main/ui/workspace/review/details.cljs
-msgid "workspace.review.activity.summary"
-msgstr "%s changes by %s people since the review opened"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.today"

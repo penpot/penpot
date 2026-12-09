@@ -49,8 +49,10 @@
   }
 }
 
+// the icon sits at the top of the row, beside the branch name
 .branch-entry-icon {
   display: flex;
+  align-self: start;
   align-items: center;
   justify-content: center;
   inline-size: $sz-32;
@@ -90,22 +92,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.branch-entry-badges {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-xs);
-  color: var(--color-foreground-secondary);
-}
-
-.branch-pr-approvals {
-  @include use-typography("body-small");
-
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-xxs);
-  color: var(--color-foreground-secondary);
 }
 
 .branch-entry-aside {
@@ -241,17 +227,96 @@
   color: var(--color-foreground-primary);
 }
 
-// the review an apply closes: its label, then its title
-.apply-review-head {
+// the review an apply closes: a bordered block with its title, then a
+// row per reviewer with the state of their answer
+.review-summary {
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: var(--sp-m);
+  padding: var(--sp-m);
+  border: $b-1 solid var(--color-background-disabled);
+  border-radius: $br-8;
+}
+
+.review-summary-head {
+  display: flex;
+  align-items: center;
   gap: var(--sp-s);
 }
 
-.apply-review-title {
+.review-summary-icon {
+  display: flex;
+  align-items: center;
+  padding: var(--sp-xxs) var(--sp-xs);
+  border-radius: $br-4;
+  background-color: var(--color-background-info);
+  color: var(--color-accent-info);
+}
+
+.review-summary-label {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+}
+
+.review-summary-title {
   @include use-typography("body-small");
 
   color: var(--color-foreground-primary);
+}
+
+.review-summary-reviewers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-m);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-summary-reviewer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-s);
+  min-block-size: $sz-32;
+}
+
+.review-summary-who {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-s);
+}
+
+.review-summary-name {
+  @include use-typography("body-medium");
+
+  color: var(--color-foreground-primary);
+}
+
+// the state of an answer: a neutral chip until the reviewer answers on
+// the branch as it is
+.review-summary-state {
+  --review-state-bg-color: var(--color-background-disabled);
+  --review-state-fg-color: var(--color-foreground-secondary);
+
+  @include use-typography("body-small");
+
+  padding: var(--sp-xxs) var(--sp-s);
+  border-radius: $br-4;
+  background-color: var(--review-state-bg-color);
+  color: var(--review-state-fg-color);
+  white-space: nowrap;
+
+  &.is-approved {
+    --review-state-bg-color: var(--color-background-success);
+    --review-state-fg-color: var(--color-accent-success);
+  }
+
+  &.is-changes {
+    --review-state-bg-color: var(--color-background-warning);
+    --review-state-fg-color: var(--color-accent-warning);
+  }
 }
 
 .field-label {

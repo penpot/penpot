@@ -6885,6 +6885,10 @@ msgid "workspace.branches.apply.no-review"
 msgstr "No hay ninguna revisión abierta. La aplicación queda registrada como una revisión en la que tú eres el revisor."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.not-answered"
+msgstr "Sin respuesta"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.pending-reviewers"
 msgid_plural "workspace.branches.apply.pending-reviewers"
 msgstr[0] "1 revisor no ha respondido. La revisión se cierra con esa respuesta pendiente."
@@ -12256,10 +12260,6 @@ msgstr "%s abrió la revisión - %s"
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.show-on-canvas"
 msgstr "Ver en el lienzo"
-
-#: src/app/main/ui/workspace/review/details.cljs
-msgid "workspace.review.activity.summary"
-msgstr "%s cambios de %s personas desde que se abrió la revisión"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.today"

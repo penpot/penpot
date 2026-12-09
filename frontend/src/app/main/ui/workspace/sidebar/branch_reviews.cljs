@@ -37,6 +37,7 @@
    [app.main.ui.ds.layout.modal :refer [modal* modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.ds.product.avatar :refer [avatar*]]
+   [app.main.ui.ds.product.branch-status :refer [branch-status*]]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.review.common :as rvc]
    [app.util.dom :as dom]
@@ -104,8 +105,9 @@
   for finished ones, the aggregate review verdict for open ones."
   [{:keys [status overall-verdict]}]
   (case status
-    "merged" :merged
-    "closed" :closed
+    "merged"  :merged
+    "applied" :applied
+    "closed"  :closed
     (case overall-verdict
       "changes-requested" :changes-requested
       "approved"          :approved
@@ -120,6 +122,7 @@
     :approved          (tr "workspace.branch-review.state.approved")
     :changes-requested (tr "workspace.branch-review.state.changes-requested")
     :merged            (tr "workspace.branch-review.state.merged")
+    :applied           (tr "workspace.branches.reviews.applied")
     :closed            (tr "workspace.branch-review.state.closed")))
 
 (mf/defc review-state-badge*
@@ -130,7 +133,7 @@
                                  :badge-in-review (= state :in-review)
                                  :badge-approved (= state :approved)
                                  :badge-changes (= state :changes-requested)
-                                 :badge-merged (= state :merged)
+                                 :badge-merged (contains? #{:merged :applied} state)
                                  :badge-closed (= state :closed))}
      (state-label state)]))
 
@@ -140,6 +143,20 @@
   [{:keys [reviews]}]
   [(count (filter #(and (= "approved" (:verdict %)) (not (:stale %))) reviews))
    (count reviews)])
+
+(mf/defc review-pill*
+  "The mark of an open branch review wherever its branch is listed: the
+  review icon and its approvals out of its reviewers, blue while some are
+  missing and green once every reviewer approved. It is the pill of the
+  branch switcher (`branch-status*`), so every list reads the same."
+  [{:keys [pr]}]
+  (let [pr (use-live-verdicts pr)
+        [approvals reviewers] (current-approvals pr)]
+    [:> branch-status* {:review (if (and (pos? reviewers) (= approvals reviewers))
+                                  "approved"
+                                  "pending")
+                        :approvals approvals
+                        :reviewers reviewers}]))
 
 (defn verdict-label
   "What the row of a reviewer says: the verdict, or that it was given on

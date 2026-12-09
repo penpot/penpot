@@ -38,7 +38,7 @@
    [app.main.ui.ds.tooltip :refer [tooltip*]]
    [app.main.ui.workspace.compare.common :as cc]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
-   [app.main.ui.workspace.sidebar.branch-reviews :as brui :refer [review-state-badge*]]
+   [app.main.ui.workspace.sidebar.branch-reviews :as brui]
    [app.util.dom :as dom]
    [app.util.globals :as globals]
    [app.util.i18n :as i18n :refer [tr]]
@@ -479,6 +479,49 @@
                    :on-click on-new-review}
        (tr "workspace.branches.applied.new-review")]]]))
 
+(defn reviewer-state
+  "How the review an apply closes shows a reviewer: `:approved` or
+  `:changes-requested` for a verdict on the branch as it is, `:stale` for
+  one given on an earlier version, and `:not-answered` without one."
+  [{:keys [verdict stale]}]
+  (cond
+    (nil? verdict)                    :not-answered
+    stale                             :stale
+    (= "approved" verdict)            :approved
+    (= "changes-requested" verdict)   :changes-requested
+    :else                             :not-answered))
+
+(mf/defc review-summary*
+  "The open review an apply closes: its title, and each reviewer with the
+  state of their answer. `review` is live against the open file
+  (`brui/use-live-verdicts`)."
+  {::mf/private true}
+  [{:keys [review]}]
+  (let [profiles (mf/deref refs/profiles)]
+    [:div {:class (stl/css :review-summary)}
+     [:div {:class (stl/css :review-summary-head)}
+      [:span {:class (stl/css :review-summary-icon)}
+       [:> i/icon* {:icon-id i/git-pull-request-arrow :size "m"}]]
+      [:span {:class (stl/css :review-summary-label)}
+       (tr "workspace.branches.apply.review-label")]
+      [:span {:class (stl/css :review-summary-title)} (:title review)]]
+     [:ul {:class (stl/css :review-summary-reviewers)}
+      (for [reviewer (:reviews review)]
+        (let [profile (get profiles (:profile-id reviewer))
+              state   (reviewer-state reviewer)]
+          [:li {:key (dm/str (:profile-id reviewer))
+                :class (stl/css :review-summary-reviewer)}
+           [:span {:class (stl/css :review-summary-who)}
+            (when profile [:> avatar* {:profile profile :variant "S"}])
+            [:span {:class (stl/css :review-summary-name)}
+             (get profile :fullname "—")]]
+           [:span {:class (stl/css-case :review-summary-state true
+                                        :is-approved (= :approved state)
+                                        :is-changes (= :changes-requested state))}
+            (if (= :not-answered state)
+              (tr "workspace.branches.apply.not-answered")
+              (brui/verdict-label reviewer))]]))]]))
+
 (mf/defc apply-branch-dialog*
   "Bring the changes of a branch into main, keeping the branch open. A
   branch with conflicts resolves them on the branch first, and a branch
@@ -617,12 +660,7 @@
 
       ;; the review this apply closes, with who has not answered yet
       (when (some? review)
-        [:div {:class (stl/css :field)}
-         [:div {:class (stl/css :apply-review-head)}
-          [:span {:class (stl/css :field-label)}
-           (tr "workspace.branches.apply.review-label")]
-          [:span {:class (stl/css :apply-review-title)} (:title review)]]
-         [:> brui/reviewers-list* {:reviews (:reviews review)}]])
+        [:> review-summary* {:review review}])
 
       (when (and (some? review) (pos? pending))
         [:> context-notification* {:level :warning :type :context}
@@ -1096,7 +1134,6 @@
                                          :can-edit can-edit?
                                          :can-close (or author? admin?)})
 
-        [approvals total] (if pr (brui/current-approvals pr) [0 0])
 
         editing?   (mf/use-state false)
 
@@ -1289,16 +1326,11 @@
        [:span {:class (stl/css :branch-entry-author)}
         (if main?
           (tr "workspace.branches.main-subtitle")
-          (:fullname author))]]
-      (when (some? pr)
-        [:div {:class (stl/css :branch-entry-badges)}
-         [:> i/icon* {:icon-id i/git-pull-request-arrow :size "s"}]
-         [:> review-state-badge* {:pr pr}]
-         (when (pos? total)
-           [:span {:class (stl/css :branch-pr-approvals)
-                   :title (tr "workspace.branch-review.info.approvals")}
-            [:> i/icon* {:icon-id i/tick :size "s"}]
-            (dm/str approvals "/" total)])])]
+          (:fullname author))]
+       ;; the open review, marked as every list of branches marks it, on
+       ;; the line of the author so the row keeps its height
+       (when (some? pr)
+         [:> brui/review-pill* {:pr pr}])]]
 
      [:div {:class (stl/css :branch-entry-aside)}
       (when (and (not closed?) (not main?))
