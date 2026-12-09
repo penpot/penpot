@@ -302,8 +302,10 @@
    copy that was swapped (orig-swapped-child), and its related shape on the new copy
    (related-shape-in-new), move the orig-swapped-child into the parent of
    related-shape-in-new, make it take the place of related-shape-in-new, and
-   then delete related-shape-in-new"
-  [changes related-shape-in-new orig-swapped-child ldata page libraries]
+   then delete related-shape-in-new. With `outer-swap?`, an outer main swapped
+   it, and its subtree first comes to refer to the main of its own component,
+   keeping the overrides of the outer mains."
+  [changes related-shape-in-new orig-swapped-child ldata page libraries outer-swap?]
   (let [;; Before to the swap, temporary move the previous
         ;; shape to the root panel to avoid problems when
         ;; the previous parent is deleted.
@@ -334,14 +336,21 @@
         file           {:id (:id ldata) :data ldata}
         position       (ctf/find-ref-shape file (assoc page :objects objects) libraries related-shape-in-new
                                            :include-deleted? true
-                                           :with-context? true)]
+                                           :with-context? true)
+        ;; the objects with the subtree of the child showing its own component
+        reheaded       (or (when outer-swap?
+                             (cld/content-reheaded file (ctn/make-container (assoc page :objects objects) :page)
+                                                   libraries objects (get objects child-id)
+                                                   (fn [objects _] objects)))
+                           objects)
+        take-position  (ctf/take-position file libraries reheaded (get reheaded child-id)
+                                          (:shape-ref related-shape-in-new) position)]
 
     (-> changes
         ;; Take the place of the related shape
         (pcb/update-shapes
          (cfh/get-children-ids-with-self objects child-id)
-         (ctf/take-position file libraries objects (get objects child-id)
-                            (:shape-ref related-shape-in-new) position)
+         #(take-position (get reheaded (:id %)))
          {:ignore-touched true})
 
         ;; and its placement, as sync would give it
@@ -368,13 +377,13 @@
 
 (defn- child-of-swapped?
   "Check if any head between base-parent-id and the shape, both left out,
-  was swapped"
-  [shape objects base-parent-id]
+  was swapped, in the copy or in an outer main (`outer-swapped`, by id)"
+  [shape objects base-parent-id outer-swapped]
   (->> (ctn/get-parent-heads objects shape)
        (drop-while #(not= base-parent-id (:id %)))
        (rest)
        (remove #(= (:id shape) (:id %)))
-       (some ctk/swapped?)))
+       (some #(or (ctk/swapped? %) (contains? outer-swapped (:id %))))))
 
 (defn- nests-in-switch?
   "Whether the swapped shape `swapped` of `objects` holds a copy of a
@@ -516,18 +525,23 @@
         orig-base-ref-shape (ctf/find-remote-shape container libraries original-shape {:with-context? true})
         orig-ref-objects    (:objects (:container (meta orig-base-ref-shape)))
 
-        ;; Get the touched children of the original-shape
+        ;; Heads swapped in an outer main, kept as the ones swapped in the copy
+        outer-swapped       (clsw/outer-swapped-ids container libraries original-shape (:id orig-base-ref-shape))
+
+        ;; Get the touched children of the original-shape, and the ones
+        ;; swapped in an outer main.
         ;; Ignore children of swapped items, because
         ;; they will be moved without change when
         ;; managing their swapped ancestor
         orig-touched       (->> original-shapes
                                 ;; Add to each shape also the touched of its ref chain
                                 (map #(add-touched-from-ref-chain container libraries %))
-                                (filter (comp seq :touched))
+                                (filter #(or (seq (:touched %)) (contains? outer-swapped (:id %))))
                                 (remove
                                  #(child-of-swapped? %
                                                      page-objects
-                                                     (:id original-shape))))
+                                                     (:id original-shape)
+                                                     outer-swapped)))
 
         ;; Adds a :shape-path attribute to the children of the new-shape,
         ;; that contains the type of its ancestors and its name
@@ -560,22 +574,16 @@
                                  orig-base-ref-shape
                                  (find-shape-ref-child-of container libraries old (:id orig-base-ref-shape)))
                       new      (get new-shapes-map (get o-ref-shapes-p-map (:id old-ref)))
-                      swapped? (and (not root?) (ctk/swapped? old))
+                      swapped? (and (not root?)
+                                    (or (ctk/swapped? old) (contains? outer-swapped (:id old))))
                       ;; a swap is kept only where the new variant holds a copy,
                       ;; and when it does not nest the new variant in itself
                       new      (when (or (not swapped?)
                                          (and (ctk/instance-head? new)
                                               (not (nests-in-switch? page-objects old
                                                                      (cfh/get-parents objects (:id new))))))
-                                 new)
-                      ;; a main between the shape and the variant swapped it, so its
-                      ;; content and overrides belong to another component
-                      swapped-in-chain?
-                      (and (not root?) (not swapped?)
-                           (some #(and (ctk/swapped? %) (not= (:id %) (:id old-ref)))
-                                 (rest (ctf/get-ref-chain-until-target-ref container libraries old
-                                                                           (:id old-ref)))))]
-                  (when (and (not swapped-in-chain?) (or new swapped?))
+                                 new)]
+                  (when (or new swapped?)
                     {:old old :old-ref old-ref :new new :swapped? swapped?})))
               orig-touched)
 
@@ -612,7 +620,8 @@
                     (drop-swapped-item changes old ldata page)
 
                     swapped?
-                    (keep-swapped-item changes new old ldata page libraries)
+                    (keep-swapped-item changes new old ldata page libraries
+                                       (contains? outer-swapped (:id old)))
 
                     :else
                     (clsw/update-attrs-on-switch changes new old new-shape original-shape
@@ -808,10 +817,11 @@
         ;; ancestors of `place` in the new main, and those of the head
         holders      (fn [place]
                        (concat (filter #(contains? main-ids (:id %)) (cfh/get-parents main-objects (:id place)))
-                               (cfh/get-parents objects (:id shape))))]
+                               (cfh/get-parents objects (:id shape))))
+        outer-swapped (clsw/outer-swapped-ids container libraries shape (:id base-ref))]
     (into #{}
-          (comp (filter ctk/swapped?)
-                (remove #(child-of-swapped? % objects (:id shape)))
+          (comp (filter #(or (ctk/swapped? %) (contains? outer-swapped (:id %))))
+                (remove #(child-of-swapped? % objects (:id shape) outer-swapped))
                 (filter (fn [old]
                           (let [old-ref (find-shape-ref-child-of container libraries old (:id base-ref))
                                 place   (when old-ref (get new-copies (get ref-paths (:id old-ref))))]

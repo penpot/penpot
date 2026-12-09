@@ -1689,16 +1689,16 @@
 
         [new-shape _ changes]
         (clsw/generate-component-swap (pcb/empty-changes)
-                                     (:objects page)
-                                     shape
-                                     (:data file)
-                                     page
-                                     libraries
-                                     (:id (thc/get-component file component-tag))
-                                     0
-                                     nil
-                                     (select-keys shape ctk/swap-keep-attrs)
-                                     true)
+                                      (:objects page)
+                                      shape
+                                      (:data file)
+                                      page
+                                      libraries
+                                      (:id (thc/get-component file component-tag))
+                                      0
+                                      nil
+                                      (select-keys shape ctk/swap-keep-attrs)
+                                      true)
 
         [changes _] (clv/generate-keep-touched changes new-shape shape orig-shapes
                                                page libraries (:data file))]
@@ -1823,16 +1823,16 @@
         index           (first (keep-indexed #(when (= %2 (:id shape)) %1) (:shapes parent)))
 
         [_ _ changes]   (clsw/generate-component-swap (pcb/empty-changes)
-                                                     (:objects page)
-                                                     shape
-                                                     (:data file)
-                                                     page
-                                                     {(:id file) file}
-                                                     (:id (thc/get-component file component-tag))
-                                                     index
-                                                     nil
-                                                     (select-keys shape ctk/swap-keep-attrs)
-                                                     false)]
+                                                      (:objects page)
+                                                      shape
+                                                      (:data file)
+                                                      page
+                                                      {(:id file) file}
+                                                      (:id (thc/get-component file component-tag))
+                                                      index
+                                                      nil
+                                                      (select-keys shape ctk/swap-keep-attrs)
+                                                      false)]
     (thf/apply-changes file changes)))
 
 (t/deftest test-switch-variant-undo-keeps-order-of-kept-and-dropped-swapped-children
@@ -1882,7 +1882,7 @@
                             (thc/instantiate-component :c01 :nested01 :parent-label :m03)
                             (thc/make-component :c03 :m03)
                             (thc/instantiate-component :c03 :nested02 :children-labels [:child01])
-                            ;; After this switch the copy has a swap slot
+                            ;; After this switch the copy is swapped
                             (tho/swap-component-in-shape :child01 :c02 {:keep-touched? true}))
         c01             (thc/get-component file :c01)
 
@@ -1890,7 +1890,7 @@
         [file' changes] (switch-with-changes file :child01 :c01)
         child01'        (ths/get-shape file' :child01)]
 
-    (t/is (some? (ctk/get-swap-slot (ths/get-shape file :child01))))
+    (t/is (ctk/swapped? (ths/get-shape file :child01)))
     ;; The second switch keeps the copy, now of :c01
     (t/is (= (:component-id child01') (:id c01)))
     ;; Undo restores the copy of :c02
@@ -2008,11 +2008,12 @@
 
     ;; The child of the nested variant copy was swapped for :external02
     (t/is (= (:component-id swapped) (:id external02)))
-    ;; The new variant copy keeps the swapped child, in the slot of the
+    ;; The new variant copy keeps the swapped child, in the place of the
     ;; :external01 copy in :c02
     (t/is (= (:id new-child') (:id swapped)))
     (t/is (= (:component-id new-child') (:id external02)))
-    (t/is (= (ctk/get-swap-slot new-child') (thi/id :cp02)))
+    (t/is (= (:shape-ref new-child') (thi/id :cp02)))
+    (t/is (ctk/swapped? new-child'))
     ;; Undo restores the old variant copy with the swapped child
     (check-switch-undone file file' changes :c01-in-copy)))
 
@@ -2030,11 +2031,12 @@
     (t/is (some? (thc/get-component file :outer :include-deleted? true)))
     ;; The child of the nested variant copy was swapped for :external02
     (t/is (= (:component-id swapped) (:id external02)))
-    ;; The new variant copy keeps the swapped child, in the slot of the
+    ;; The new variant copy keeps the swapped child, in the place of the
     ;; :external01 copy in :c02
     (t/is (= (:id new-child') (:id swapped)))
     (t/is (= (:component-id new-child') (:id external02)))
-    (t/is (= (ctk/get-swap-slot new-child') (thi/id :cp02)))))
+    (t/is (= (:shape-ref new-child') (thi/id :cp02)))
+    (t/is (ctk/swapped? new-child'))))
 
 (defn- get-rect-child
   "The rect child of `shape`, not a nested copy that :external02 may also hold"
@@ -2050,12 +2052,9 @@
         new-child-child' (get-rect-child file' new-child')]
     ;; The new variant copy shows :external02 instead of its default child
     (t/is (= (:component-id new-child') (:id external02)))
-    ;; It points to the main of :external02, and takes the slot of the
-    ;; :external01 copy in :c02
-    (t/is (= (:shape-ref new-child') (thi/id :external02-root)))
-    (t/is (= (ctk/get-swap-slot new-child') (thi/id :cp02)))
-    ;; The slots of its ref chain are not kept
-    (t/is (= 1 (count (filter ctk/swap-slot? (:touched new-child')))))
+    ;; It is swapped, in the place of the :external01 copy in :c02
+    (t/is (= (:shape-ref new-child') (thi/id :cp02)))
+    (t/is (ctk/swapped? new-child'))
     ;; Its rect child points to the child of the main of :external02
     (t/is (= (:shape-ref new-child-child') (thi/id :external02-child)))))
 
@@ -2152,11 +2151,11 @@
 
     (check-swap-from-outer-main-kept file' new-child')
     ;; The copy of :z02 swapped inside the moved child moves with it, and
-    ;; keeps pointing to :z02, with the same slot
+    ;; stays swapped for :z02, in the place of the :z01 copy of :external02
     (t/is (= (:parent-id z-swapped') (:id new-child')))
     (t/is (= (:component-id z-swapped') (:id z02)))
-    (t/is (= (:shape-ref z-swapped') (thi/id :z02-root)))
-    (t/is (= (ctk/get-swap-slot z-swapped') (ctk/get-swap-slot z-swapped)))))
+    (t/is (= (:shape-ref z-swapped') (thi/id :z01-in-external02)))
+    (t/is (ctk/swapped? z-swapped'))))
 
 (t/deftest test-switch-nested-variant-drops-swap-made-in-outer-main-without-match
   (let [;; ==== Setup
@@ -4203,7 +4202,7 @@
     (t/is (gpt/close? (offset-in-root file :m02 :m02-icon)
                       (offset-in-root file' :copy02 :copy-icon-b)))))
 
-(t/deftest test-switch-carries-no-override-of-a-swap-its-main-makes
+(t/deftest test-switch-keeps-a-swap-its-main-makes-with-its-override
   (let [;; ==== Setup: a main nests a copy of the first variant, swaps its icon
         ;; for icon B and fills it; a copy of that main holds the nested copy
         red   [{:fill-color "#ff0000" :fill-opacity 1}]
@@ -4224,10 +4223,15 @@
                                                                    :keep-touched? true})
         icon' (ths/get-shape-by-id file' (-> (ths/get-shape file' :copy-nested-2) :shapes first))]
 
-    ;; ==== Check: the fill is icon B's override, which icon A does not take
+    ;; ==== Check: the copy keeps icon B in the place of the icon of the
+    ;; second variant, with the fill authored over it
     (t/is (contains? (:touched (ths/get-shape file :nested-icon-b)) :fill-group))
-    (t/is (not (contains? (:touched icon') :fill-group)))
-    (t/is (= (:fills (ths/get-shape file' :m02-icon)) (:fills icon')))))
+    (t/is (= (:component-id icon') (:id (thc/get-component file :icon-b))))
+    (t/is (= (:shape-ref icon') (thi/id :m02-icon)))
+    (t/is (ctk/swapped? icon'))
+    (t/is (= red (:fills icon')))
+    (t/is (contains? (:touched icon') :fill-group))
+    (t/is (not= red (:fills (ths/get-shape file' :m02-icon))))))
 
 (t/deftest test-switch-drops-a-swap-the-new-variant-holds-no-copy-for
   (let [;; ==== Setup: the second variant's icon is detached into a plain board

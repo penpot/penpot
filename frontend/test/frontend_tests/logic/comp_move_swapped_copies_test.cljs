@@ -5,7 +5,6 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 (ns frontend-tests.logic.comp-move-swapped-copies-test
   (:require
-   [app.common.files.swap-slots :as cfss]
    [app.common.files.validate :as cfv]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
@@ -1037,7 +1036,7 @@
           ;;         :plain-in-inner-in-outer [:name frame-plain] @--> :plain-in-inner
           ;; :outer-copy [:name frame-outer]                     #--> frame-outer
           ;;     :inner-copy [:name frame-inner]                 @--> :inner-in-outer
-          ;;         :effects-swapped [:name frame-effects, :swap-slot-label :plain-in-inner] @--> frame-effects
+          ;;         :effects-swapped [:name frame-effects] @--> :plain-in-inner-in-outer (swapped)
           ;;             :base-in-swapped [:name frame-base]     @--> :base-in-effects
           file     (-> (cthf/sample-file :file1)
                        (ctho/add-frame :frame-base :name "frame-base")
@@ -1097,8 +1096,8 @@
            (t/is (some? copied-inner'))
            (t/is (= (:shape-ref copied-inner') (cthi/id :frame-inner)))
            (t/is (some? copied-effects'))
-           (t/is (= (:shape-ref copied-effects') (cthi/id :frame-effects)))
-           (t/is (= (cfss/get-swap-slot copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (= (:shape-ref copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (ctk/swapped? copied-effects'))
            (t/is (some? copied-base'))
            (t/is (= (:shape-ref copied-base') (cthi/id :base-in-effects)))
 
@@ -1119,7 +1118,7 @@
   ;; {:frame-top} [:name frame-top]                      # [Component :top]
   ;;     :mid-in-top [:name frame-mid]                   @--> frame-mid
   ;;         :inner-in-top [:name frame-inner]           @--> :inner-in-mid
-  ;;             :effects-in-top [:name frame-effects, :swap-slot-label :plain-in-inner] @--> frame-effects
+  ;;             :effects-in-top [:name frame-effects] @--> :plain-in-mid (swapped)
   ;;                 [:name frame-base]                  @--> :base-in-effects
   ;; :top-copy [:name frame-top]                         #--> frame-top
   ;;     :mid-copy [:name frame-mid]                     @--> :mid-in-top
@@ -1194,8 +1193,8 @@
            (t/is (some? copied-inner'))
            (t/is (= (:shape-ref copied-inner') (cthi/id :frame-inner)))
            (t/is (some? copied-effects'))
-           (t/is (= (:shape-ref copied-effects') (cthi/id :frame-effects)))
-           (t/is (= (cfss/get-swap-slot copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (= (:shape-ref copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (ctk/swapped? copied-effects'))
            (t/is (some? copied-base'))
            (t/is (= (:shape-ref copied-base') (cthi/id :base-in-effects)))
 
@@ -1240,17 +1239,17 @@
            ;; ==== Check
            ;; the copied effects was swapped in the top main, so it and its
            ;; children advance only up to the effects main. As a root copy it
-           ;; carries no swap slot
+           ;; carries no swap
            (t/is (some? copied-effects'))
            (t/is (= (:shape-ref copied-effects') (cthi/id :frame-effects)))
-           (t/is (nil? (cfss/get-swap-slot copied-effects')))
+           (t/is (not (ctk/swapped? copied-effects')))
            (t/is (some? copied-base'))
            (t/is (= (:shape-ref copied-base') (cthi/id :base-in-effects)))
 
            ;; the file must be valid after the paste
            (t/is (nil? errors))))))))
 
-(t/deftest test-keep-swap-slot-copy-paste-deep-nested-copy-of-deleted-component-to-root
+(t/deftest test-keep-swap-copy-paste-deep-nested-copy-of-deleted-component-to-root
   (t/async
     done
     (let [;; ==== Setup
@@ -1291,11 +1290,11 @@
                                    (ex-data cause)))]
 
            ;; ==== Check
-           ;; the swap slot comes from the deleted top component, so the
+           ;; the swap comes from the deleted top component, so the
            ;; ref chain must follow deleted components to keep it
            (t/is (some? copied-effects'))
-           (t/is (= (:shape-ref copied-effects') (cthi/id :frame-effects)))
-           (t/is (= (cfss/get-swap-slot copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (= (:shape-ref copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (ctk/swapped? copied-effects'))
            (t/is (some? copied-base'))
            (t/is (= (:shape-ref copied-base') (cthi/id :base-in-effects)))
 
@@ -1312,7 +1311,7 @@
   ;;     :plain-in-inner [:name frame-plain]             @--> frame-plain
   ;; {:frame-mid} [:name frame-mid]                      # [Component :mid]
   ;;     :inner-in-mid [:name frame-inner]               @--> frame-inner
-  ;;         :effects-in-mid [:name frame-effects, :swap-slot-label :plain-in-inner] @--> frame-effects
+  ;;         :effects-in-mid [:name frame-effects] @--> :plain-in-inner (swapped)
   ;;             [:name frame-base]                      @--> :base-in-effects
   ;; {:frame-top} [:name frame-top]                      # [Component :top]
   ;;     :mid-in-top [:name frame-mid]                   @--> frame-mid
@@ -1392,8 +1391,8 @@
            (t/is (some? copied-inner'))
            (t/is (= (:shape-ref copied-inner') (cthi/id :frame-inner)))
            (t/is (some? copied-effects'))
-           (t/is (= (:shape-ref copied-effects') (cthi/id :frame-effects)))
-           (t/is (= (cfss/get-swap-slot copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (= (:shape-ref copied-effects') (cthi/id :plain-in-inner)))
+           (t/is (ctk/swapped? copied-effects'))
            (t/is (some? copied-base'))
            (t/is (= (:shape-ref copied-base') (cthi/id :base-in-effects)))
 

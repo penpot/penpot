@@ -462,6 +462,73 @@
                changes
                (map (d/getf objects) (:shapes obj)))))))
 
+(defn content-reheaded
+  "The `objects` with the copy head `shape` and its subtree showing the
+   component of `shape`: each shape refers to its counterpart in the main of
+   the component, the first of its content references there, and keeps the
+   overrides of the references it skips; counting levels would miss when a
+   swapped head, its own or one around it, makes its references skip another
+   number. A swapped head below follows its position, and the shapes below it
+   do not change. A head below that a main among the skipped references
+   swapped takes its counterpart like the others, and the shapes below it
+   show its own component. `fallback` takes the objects and a shape with no
+   counterpart, and gives the objects. With `keep-head?`, `shape` itself
+   does not change. Nil when the component of `shape` cannot be found."
+  [file container libraries objects shape fallback & {:keys [keep-head?]}]
+  (when-let [[file-data component] (ctf/head-component file libraries shape :include-deleted? true)]
+    (let [main-ids      (into #{} (map :id) (ctf/get-component-shapes file-data component))
+          ;; the shapes below a swapped head under `shape`
+          unchanged-ids (into #{}
+                              (comp (filter ctk/swapped?)
+                                    (remove #(= (:id %) (:id shape)))
+                                    (mapcat #(cfh/get-children-ids objects (:id %))))
+                              (cfh/get-children-with-self objects (:id shape)))
+          positional    (fn [child]
+                          (->> (ctf/find-ref-shape file container libraries child
+                                                   :include-deleted? true :with-context? true)
+                               (iterate #(when (:shape-ref %)
+                                           (ctf/find-ref-shape file (:container (meta %)) libraries %
+                                                               :include-deleted? true :with-context? true)))
+                               (take-while some?)
+                               (take 16)))
+          subtree       (->> (cfh/get-children-with-self objects (:id shape))
+                             (remove #(contains? unchanged-ids (:id %))))
+          ;; the heads below that a main among the skipped references swapped
+          outer-swapped (filter (fn [child]
+                                  (and (not= (:id child) (:id shape))
+                                       (ctk/instance-head? child)
+                                       (not (ctk/swapped? child))
+                                       (->> (rest (ctf/get-ref-chain-until-target-ref container libraries child nil))
+                                            (take-while #(not (contains? main-ids (:id %))))
+                                            (some ctk/swapped?))))
+                                subtree)
+          below-outer   (into #{} (mapcat #(cfh/get-children-ids objects (:id %))) outer-swapped)
+          objects
+          (reduce
+           (fn [objects child]
+             (let [chain   (if (and (ctk/swapped? child) (not= (:id child) (:id shape)))
+                             (positional child)
+                             (rest (ctf/get-ref-chain-until-target-ref container libraries child nil)))
+                   [skipped [target]] (split-with #(not (contains? main-ids (:id %))) chain)]
+               (if (some? target)
+                 (let [touched (-> (into (or (:touched child) #{})
+                                         (cli/inherited-touched child (into #{} (mapcat :touched) skipped)))
+                                   (cond-> (= (:id child) (:id shape)) (disj :swap-group)))]
+                   (update objects (:id child)
+                           #(cond-> (assoc % :shape-ref (:id target))
+                              (seq touched) (assoc :touched touched)
+                              (empty? touched) (dissoc :touched))))
+                 (fallback objects child))))
+           objects
+           (cond->> (remove #(contains? below-outer (:id %)) subtree)
+             keep-head? (remove #(= (:id %) (:id shape)))))]
+      (reduce (fn [objects head]
+                (or (content-reheaded file container libraries objects head (fn [objects _] objects)
+                                      :keep-head? true)
+                    objects))
+              objects
+              (remove #(contains? below-outer (:id %)) outer-swapped)))))
+
 (defn advance-copied-objects
   "The clipboard's `objects` (`selected` and their children, copied from
    `page` of `file`) with the copies nested in other copies advanced: each
@@ -489,43 +556,8 @@
                                                          (assoc % :touched touched)
                                                          (dissoc % :touched)))))
                             objects)))
-        ;; a copy out of its copy levels shows its component: each shape refers
-        ;; to its counterpart in the main of the component, the first of its
-        ;; content references there, and keeps the overrides of the references
-        ;; it skips. Counting levels instead would miss when a swapped head, its
-        ;; own or one around it, makes its references skip another number.
-        content-reheaded
-        (fn [objects shape level-delta]
-          (when-let [[file-data component] (ctf/head-component file libraries shape :include-deleted? true)]
-            (let [main-ids      (into #{} (map :id) (ctf/get-component-shapes file-data component))
-                  unchanged-ids (cli/swapped-descendant-ids objects (:id shape))
-                  ;; a swapped head below follows its slot, not its own component
-                  positional    (fn [child]
-                                  (->> (ctf/find-ref-shape file container libraries child
-                                                           :include-deleted? true :with-context? true)
-                                       (iterate #(when (:shape-ref %)
-                                                   (ctf/find-ref-shape file (:container (meta %)) libraries %
-                                                                       :include-deleted? true :with-context? true)))
-                                       (take-while some?)
-                                       (take 16)))]
-              (reduce
-               (fn [objects child]
-                 (let [chain   (if (and (ctk/swapped? child) (not= (:id child) (:id shape)))
-                                 (positional child)
-                                 (rest (ctf/get-ref-chain-until-target-ref container libraries child nil)))
-                       [skipped [target]] (split-with #(not (contains? main-ids (:id %))) chain)]
-                   (if (some? target)
-                     (let [touched (-> (into (or (:touched child) #{})
-                                             (cli/inherited-touched child (into #{} (mapcat :touched) skipped)))
-                                       (cond-> (= (:id child) (:id shape)) (disj :swap-group)))]
-                       (update objects (:id child)
-                               #(cond-> (assoc % :shape-ref (:id target))
-                                  (seq touched) (assoc :touched touched)
-                                  (empty? touched) (dissoc :touched))))
-                     (advance-shape level-delta objects child))))
-               objects
-               (->> (cfh/get-children-with-self objects (:id shape))
-                    (remove #(contains? unchanged-ids (:id %))))))))
+        reheaded      (fn [objects shape level-delta]
+                        (content-reheaded file container libraries objects shape (partial advance-shape level-delta)))
         detach-copy   (fn [objects shape]
                         (reduce #(update %1 %2 ctk/detach-shape)
                                 objects
@@ -544,7 +576,7 @@
                                 (detach-copy objects shape))
 
                               :else
-                              (or (content-reheaded objects shape level-delta)
+                              (or (reheaded objects shape level-delta)
                                   (let [unchanged-ids (cli/swapped-descendant-ids objects (:id shape))]
                                     (reduce (partial advance-shape level-delta)
                                             objects
