@@ -58,6 +58,12 @@ export class CljTestTool extends Tool<CljTestArgs> {
     protected async executeCore(args: CljTestArgs): Promise<ToolResponse> {
         const result = await this.runner.run(TEST_REPL_SCRIPT, ["test", ...(args.ids ?? [])]);
 
-        return new TextResponse(this.runner.format(result, { success: "PASS", failure: "FAIL" }));
+        return new TextResponse(
+            this.runner.format(result, {
+                success: "PASS",
+                failure: "FAIL",
+                byExitCode: { 2: "JVM DID NOT START", 3: "RELOAD FAILED", 124: "TIMEOUT" },
+            })
+        );
     }
 }

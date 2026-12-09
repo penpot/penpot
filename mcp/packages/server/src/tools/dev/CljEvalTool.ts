@@ -67,6 +67,12 @@ export class CljEvalTool extends Tool<CljEvalArgs> {
                 ? await this.runner.run(process.execPath, [NREPL_EVAL_SCRIPT, "--backend"], args.code)
                 : await this.runner.run(TEST_REPL_SCRIPT, ["eval"], args.code);
 
-        return new TextResponse(this.runner.format(result, { success: "OK", failure: "ERROR" }));
+        return new TextResponse(
+            this.runner.format(result, {
+                success: "OK",
+                failure: "ERROR",
+                byExitCode: { 2: "JVM DID NOT START", 3: "RELOAD FAILED", 124: "TIMEOUT" },
+            })
+        );
     }
 }

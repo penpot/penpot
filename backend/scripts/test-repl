@@ -10,8 +10,9 @@
 # `test` and `eval` start the JVM when nothing listens on the port, and
 # take turns through a lock, because they share one test database. A
 # call waits up to the timeout for the lock and names the call holding it.
-# Exit status: 0 on success, 1 on failing tests, an evaluation error or
-# a timeout, 2 when the JVM cannot start.
+# Exit status: 0 on success, 1 on failing tests or an evaluation error,
+# 2 when the JVM cannot start, 3 when reloading the changed namespaces
+# fails, and 124 on a timeout, waiting for the lock or for the result.
 
 set -euo pipefail
 
@@ -91,10 +92,12 @@ start_jvm() {
   fi
   # Load every namespace now, so the first test run pays only for itself.
   # The list of reloaded namespaces is noise unless the load fails.
-  local out
-  if ! out=$(nrepl_eval "(let [r (clojure.tools.namespace.repl/refresh)] (when (instance? Throwable r) (throw r)) r)" 2>&1); then
+  local out rc=0
+  out=$(nrepl_eval "(let [r (clojure.tools.namespace.repl/refresh)] (when (instance? Throwable r) (throw r)) r)" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
     echo "$out" >&2
-    exit 1
+    [ "$rc" = 124 ] && exit 124
+    exit 3
   fi
 }
 
@@ -111,7 +114,7 @@ with_lock() {
     echo "[test-repl] waiting for $(holder)" >&2
     if ! flock -w "$TIMEOUT" 9; then
       echo "[test-repl] gave up after ${TIMEOUT} s waiting for $(holder)" >&2
-      exit 1
+      exit 124
     fi
   fi
   echo "$description, pid $$, since $(date +%T)" >"$HOLDER"
@@ -128,7 +131,17 @@ run_tests() {
     targets+=" '$id"
   done
   start_jvm
-  nrepl_eval "(user/run-tests!$targets)"
+  # Turn run-tests!'s verdict into the exit status: the catch prints why
+  # the run failed and returns the verdict as the form's value.
+  local out rc=0
+  out=$(nrepl_eval "(try (user/run-tests!$targets) :passed (catch clojure.lang.ExceptionInfo e (println (ex-message e)) (or (:verdict (ex-data e)) (throw e))))") || rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" = 0 ] || exit "$rc"
+  case "$(tail -n 1 <<<"$out")" in
+    "=> :passed"*) exit 0 ;;
+    "=> :reload-failed"*) exit 3 ;;
+    *) exit 1 ;;
+  esac
 }
 
 eval_code() {
@@ -162,7 +175,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^$/s/^# \{0,1\}//p' "$0"
     exit 1
     ;;
 esac
