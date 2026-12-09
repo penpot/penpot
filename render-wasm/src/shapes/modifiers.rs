@@ -1240,12 +1240,16 @@ mod tests {
         ));
     }
 
-    /// Size of an auto-size 500x300 frame with one 100x50 child, after reflow.
-    /// Grids get two fixed 100px columns and one fixed 50px row.
-    fn auto_frame_size(layout: TestLayout, child: Child) -> (f32, f32) {
+    /// An auto-size frame with one 100x50 child. Grids get two fixed 100px
+    /// columns and one fixed 50px row.
+    fn add_auto_frame(
+        layout: TestLayout,
+        child: Child,
+        frame_rect: (f32, f32, f32, f32),
+    ) -> (State, Uuid) {
         let mut state = State::new();
         state.shapes.initialize(10);
-        let frame = add_shape(&mut state, None, (0.0, 0.0, 500.0, 300.0), layout);
+        let frame = add_shape(&mut state, None, frame_rect, layout);
         let rect = (10.0, 10.0, 110.0, 60.0);
         let child_id = add_shape(&mut state, Some(frame), rect, TestLayout::None);
         match child {
@@ -1277,6 +1281,12 @@ mod tests {
                 }]);
             }
         }
+        (state, frame)
+    }
+
+    /// Size of an auto-size 500x300 frame with one 100x50 child, after reflow.
+    fn auto_frame_size(layout: TestLayout, child: Child) -> (f32, f32) {
+        let (state, frame) = add_auto_frame(layout, child, (0.0, 0.0, 500.0, 300.0));
         let result = reflow(&state, frame);
         size_after(&state, &result, frame)
     }
@@ -1297,6 +1307,97 @@ mod tests {
         assert_size(auto_frame_size(TestLayout::Grid, Absolute), (500.0, 300.0));
         // Grid takes its size from its tracks; hidden children still count.
         assert_size(auto_frame_size(TestLayout::Grid, Hidden), (200.0, 50.0));
+    }
+
+    /// Reflows an auto-size frame flattened to `frame_rect` and checks that
+    /// its transform is finite and grows it to fit its child. CLJS applies
+    /// that transform to a flat shape's selrect, which keeps a side of at
+    /// least 0.01, so the size is measured on that rect.
+    fn assert_flat_auto_frame_grows(
+        layout: TestLayout,
+        direction: FlexDirection,
+        frame_rect: (f32, f32, f32, f32),
+        expected: (f32, f32),
+    ) {
+        let (mut state, frame) = add_auto_frame(layout, Child::InFlow, frame_rect);
+        if matches!(layout, TestLayout::Flex) {
+            let (align, justify) = (AlignItems::Start, JustifyContent::Start);
+            let (content, items) = (AlignContent::Start, JustifyItems::Start);
+            shape_mut(&mut state, frame).set_flex_layout_data(
+                direction,
+                0.0,
+                0.0,
+                align,
+                content,
+                items,
+                justify,
+                WrapType::NoWrap,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
+        }
+
+        let result = reflow(&state, frame);
+
+        for entry in &result {
+            assert!(entry.transform.is_finite(), "{} not finite", entry.id);
+        }
+        let (left, top, right, bottom) = frame_rect;
+        let selrect = math::Rect::from_xywh(
+            left,
+            top,
+            f32::max(0.01, right - left),
+            f32::max(0.01, bottom - top),
+        );
+        let transform = result.iter().find(|e| e.id == frame).unwrap().transform;
+        let bounds = Bounds::from_rect(&selrect).transform(&transform);
+        assert_size((bounds.width(), bounds.height()), expected);
+    }
+
+    #[test]
+    fn test_flat_auto_flex_frame_keeps_finite_transforms() {
+        let (row, column) = (FlexDirection::Row, FlexDirection::Column);
+        let flat_height = (0.0, 0.0, 500.0, 0.0);
+        let flat_width = (0.0, 0.0, 0.0, 300.0);
+        assert_flat_auto_frame_grows(TestLayout::Flex, row, flat_height, (100.0, 50.0));
+        assert_flat_auto_frame_grows(TestLayout::Flex, column, flat_width, (100.0, 50.0));
+    }
+
+    #[test]
+    fn test_flat_auto_grid_frame_keeps_finite_transforms() {
+        let row = FlexDirection::Row;
+        let flat_height = (0.0, 0.0, 500.0, 0.0);
+        let flat_width = (0.0, 0.0, 0.0, 300.0);
+        assert_flat_auto_frame_grows(TestLayout::Grid, row, flat_height, (200.0, 50.0));
+        assert_flat_auto_frame_grows(TestLayout::Grid, row, flat_width, (200.0, 50.0));
+    }
+
+    /// An absolute child keeps its size when its flat auto-size parent
+    /// grows: its constraints see the parent with the size CLJS gives it.
+    fn assert_absolute_child_of_flat_frame_keeps_size(
+        layout: TestLayout,
+        frame_rect: (f32, f32, f32, f32),
+    ) {
+        let (mut state, frame) = add_auto_frame(layout, Child::InFlow, frame_rect);
+        let rect = (0.0, 0.0, 30.0, 20.0);
+        let absolute = add_shape(&mut state, Some(frame), rect, TestLayout::None);
+        set_absolute(&mut state, absolute);
+
+        let result = reflow(&state, frame);
+
+        assert_size(size_after(&state, &result, absolute), (30.0, 20.0));
+    }
+
+    #[test]
+    fn test_absolute_child_of_flat_auto_frame_keeps_size() {
+        let flat_height = (0.0, 0.0, 500.0, 0.0);
+        let flat_width = (0.0, 0.0, 0.0, 300.0);
+        for layout in [TestLayout::Flex, TestLayout::Grid] {
+            assert_absolute_child_of_flat_frame_keeps_size(layout, flat_height);
+            assert_absolute_child_of_flat_frame_keeps_size(layout, flat_width);
+        }
     }
 
     fn add_text_in_layout(
