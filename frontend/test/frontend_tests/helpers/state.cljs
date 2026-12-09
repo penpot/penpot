@@ -78,6 +78,17 @@
 
      (ptk/emit! store :the/end))))
 
+(defn run-store-promise
+  "Like `run-store`, but resolves with the final state and rejects on stream errors.
+  Intended for `^:async` tests that await instead of using `done`."
+  [store events]
+  (js/Promise.
+   (fn [resolve reject]
+     (run-store store
+                #(reject (js/Error. "Store stream error"))
+                events
+                resolve))))
+
 (defn get-file-from-state
   [state]
   (let [file-id (:current-file-id state)]
