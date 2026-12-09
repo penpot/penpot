@@ -937,3 +937,57 @@
                (t/is (= :applied (:status @answer))
                      "the dialog learns the apply went in")
                (rx/dispose! store))))))
+
+;;; --- End a branch as its state decides
+
+(defn- end-stub
+  "Fake `rp/cmd!` for an end answered with `answer`, and an apply that
+  went in. Every call is recorded into `calls`."
+  [calls answer]
+  (mock/stub (fn [cmd params]
+               (swap! calls conj [cmd params])
+               (case cmd
+                 :end-file-branch      (rx/of answer)
+                 :apply-file-branch    (rx/of {:status :applied
+                                               :source-file-id applied-main-id
+                                               :branch-revn 3})
+                 :get-file-branch-info (rx/of {:id applied-branch-id :ahead 0 :behind 0})
+                 (rx/empty)))))
+
+(t/deftest ^:async ending-a-branch-sends-its-id-and-the-notify-choice
+  (let [calls (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd! (end-stub calls {:status :merged :moved-task-ids []})}
+             (let [store (make-store-with main-without-branches)]
+               (ptk/emit! store (dwb/end-branch applied-branch {:notify-assignees false}))
+               (await (async/wait-for #(some (fn [[cmd]] (= cmd :end-file-branch)) @calls)
+                                      "the end is asked"))
+               (t/is (= [:end-file-branch {:branch-id applied-branch-id :notify-assignees false}]
+                        (first (filter #(= :end-file-branch (first %)) @calls))))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async ending-the-open-branch-lands-on-the-file-it-comes-from
+  (let [calls  (atom [])
+        opened (atom nil)]
+    (await (mock/with-mocks*
+             {rp/cmd!          (end-stub calls {:status :merged :moved-task-ids []})
+              dwb/open-branch  (fn [file-id] (reset! opened file-id) (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/end-branch applied-branch {:land-on applied-main-id}))
+               (await (async/wait-for #(some? @opened) "the user lands on main"))
+               (t/is (= applied-main-id @opened))
+               (rx/dispose! store))))))
+
+(t/deftest ^:async an-apply-that-ends-the-branch-ends-it-after-the-apply
+  (let [calls  (atom [])]
+    (await (mock/with-mocks*
+             {rp/cmd!                   (end-stub calls {:status :merged :moved-task-ids []})
+              dom/reload-current-window (reload-stub (atom 0))
+              dwb/open-branch           (fn [_] (ptk/data-event ::opened))}
+             (let [store (make-store-with (on-the-applied-branch 3))]
+               (ptk/emit! store (dwb/apply-branch-to-main applied-branch {:end true}))
+               (await (async/wait-for #(some (fn [[cmd]] (= cmd :end-file-branch)) @calls)
+                                      "the end follows the apply"))
+               (t/is (= [:apply-file-branch :end-file-branch]
+                        (->> @calls (map first) (filter #{:apply-file-branch :end-file-branch}))))
+               (rx/dispose! store))))))

@@ -20,7 +20,7 @@
 
 (def ^:private writes
   #{"update" "request-review" "merge" "merge-review" "rename" "archive"
-    "materialize" "delete"})
+    "materialize" "end" "delete"})
 
 (defn- writes-in
   [ids]
@@ -51,8 +51,13 @@
   (let [ids (brs/banner-menu behind-branch nil :request-review
                              {:reviews true :can-edit true})]
     (t/is (= ["info" "update" "merge" "rename" "archive" "materialize"
-              "separator" "delete"]
-             ids))))
+              "separator" "end"]
+             ids))
+    (t/is (not-any? #{"delete"} ids) "an open branch ends rather than being deleted")))
+
+(t/deftest an-archived-branch-is-still-deleted-from-the-banner
+  (t/is (= ["info" "separator" "delete"]
+           (brs/banner-menu archived-branch nil nil {:reviews true :can-edit true}))))
 
 (t/deftest a-viewer-gets-only-the-options-that-read
   (t/is (= ["info"]
@@ -64,8 +69,11 @@
 
 (t/deftest an-editor-gets-every-option-of-a-row
   (t/is (= ["info" "open" "update" "request-review" "rename" "archive"
-            "materialize" "separator" "delete"]
+            "materialize" "separator" "end"]
            (brs/entry-menu behind-branch nil {:reviews true :can-edit true}))))
+
+(t/deftest an-archived-row-is-still-deleted
+  (t/is (= "delete" (last (brs/entry-menu archived-branch nil {:can-edit true})))))
 
 (t/deftest a-viewer-gets-only-the-options-of-a-row-that-read
   (t/is (empty? (writes-in (brs/entry-menu behind-branch review

@@ -7270,6 +7270,72 @@ msgstr "¿Eliminar la rama \"%s\"? No se puede deshacer."
 msgid "workspace.branches.delete.title"
 msgstr "Eliminar rama"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.action"
+msgstr "Terminar rama"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply"
+msgstr "Terminar la rama después de aplicar"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply-hint"
+msgstr "No se pierde nada: las tareas abiertas y los hilos escritos fuera de una revisión pasan a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-changes"
+msgstr "Aplicar cambios"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-first"
+msgstr "Aplicar puede llevar antes cualquiera de estos cambios a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.changes-lost"
+msgid_plural "workspace.branches.end.changes-lost"
+msgstr[0] "1 cambio no está en main y se perderá."
+msgstr[1] "%s cambios no están en main y se perderán."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.deleted"
+msgstr "Rama terminada. El trabajo que no estaba en main se fue con ella."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.ended"
+msgstr "Rama terminada. Su trabajo está en main."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.error"
+msgstr "No se pudo terminar la rama"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.file-removed"
+msgstr "La rama y su archivo se eliminan."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-applied"
+msgstr "¿Terminar la rama \"%s\"? Todo lo que tiene está en main, así que no se pierde nada."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unapplied"
+msgstr "¿Terminar la rama \"%s\"? Tiene trabajo que no está en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-go"
+msgid_plural "workspace.branches.end.tasks-go"
+msgstr[0] "1 tarea abierta se va con la rama."
+msgstr[1] "%s tareas abiertas se van con la rama."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-move"
+msgid_plural "workspace.branches.end.tasks-move"
+msgstr[0] "1 tarea abierta pasa a main."
+msgstr[1] "%s tareas abiertas pasan a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.fully-applied"
+msgstr "Aplicada por completo"
+
 #: src/app/main/ui/workspace/left_header.cljs:169
 msgid "workspace.branches.header-badge-tooltip"
 msgstr "En la rama %s, creada desde main"
@@ -12155,10 +12221,6 @@ msgstr "Revisión de rama: %s"
 msgid "workspace.branches.merge.notify-assignees"
 msgstr "Avisar a los responsables de que sus tareas pasan a main"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks-title"
-msgstr "Tareas abiertas"
-
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.all"
 msgstr "Todo"
@@ -12768,18 +12830,6 @@ msgid "workspace.tasks.for-you-count"
 msgid_plural "workspace.tasks.for-you-count"
 msgstr[0] "1 tarea para ti"
 msgstr[1] "%s tareas para ti"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks"
-msgid_plural "workspace.branches.merge.open-tasks"
-msgstr[0] "1 tarea sigue abierta. Pasará a main tal como está."
-msgstr[1] "%s tareas siguen abiertas. Pasarán a main tal como están."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.more-open-tasks"
-msgid_plural "workspace.branches.merge.more-open-tasks"
-msgstr[0] "+ 1 tarea abierta más"
-msgstr[1] "+ %s tareas abiertas más"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.changed"

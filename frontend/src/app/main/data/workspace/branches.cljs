@@ -919,6 +919,40 @@
   [branch-id]
   (ptk/data-event ::branch-applied {:branch-id branch-id}))
 
+(defn end-branch
+  "End `branch` (a branch row or context map with `:id`) as its state
+  decides (`end-file-branch`). With nothing left to apply it ends as a
+  merge does: its open tasks and the threads written outside a review
+  move to main, and `notify-assignees` tells their assignees. Otherwise
+  it is deleted with what main lacks. The server decides under its locks,
+  so an edit saved after the user saw the confirmation turns the end into
+  a delete, and the toast says which way it went.
+
+  Ending the open branch takes its file away: `land-on` is the file to
+  open once it is gone. `then` is an event to run after the end instead,
+  when the user stays where they are."
+  ([branch] (end-branch branch nil))
+  ([branch {:keys [notify-assignees land-on then]}]
+   (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
+   (ptk/reify ::end-branch
+     ptk/WatchEvent
+     (watch [_ _ _]
+       (->> (rp/cmd! :end-file-branch
+                     (cond-> {:branch-id (:id branch)}
+                       (some? notify-assignees) (assoc :notify-assignees (boolean notify-assignees))))
+            (rx/mapcat
+             (fn [{:keys [status]}]
+               (rx/concat
+                (rx/of (if (= :deleted status)
+                         (ntf/warn (tr "workspace.branches.end.deleted"))
+                         (ntf/success (tr "workspace.branches.end.ended")))
+                       (fetch-branches))
+                (cond
+                  (uuid? land-on) (rx/of (open-branch land-on))
+                  (some? then)    (rx/of then)
+                  :else           (rx/empty)))))
+            (rx/catch (fn [cause] (rx/of (refusal-notification cause (tr "workspace.branches.end.error"))))))))))
+
 (defn- show-apply-result
   "After applying a branch to main, show the file the user is on as it
   now stands. Main got the changes, so it reloads when it is the open
@@ -982,9 +1016,11 @@
   stale diff re-fetches it.
 
   `on-success` gets the answer of an apply that went in, so the dialog
-  that asked can offer what comes next."
+  that asked can offer what comes next. With `end`, the branch ends right
+  after the apply (`end-branch`), which takes the user from it to main
+  when it is the open file."
   ([branch] (apply-branch-to-main branch nil))
-  ([branch {:keys [comment excluded on-success]}]
+  ([branch {:keys [comment excluded on-success end]}]
    (assert (uuid? (:id branch)) "expected a branch row with a valid `:id`")
    (ptk/reify ::apply-branch-to-main
      ptk/WatchEvent
@@ -1008,11 +1044,19 @@
                                      (on-success {:status status
                                                   :source-file-id source-file-id
                                                   :branch-revn branch-revn}))
-                                   (rx/of (ntf/success (tr "workspace.branches.apply.success"))
-                                          (show-apply-result {:source-file-id source-file-id
-                                                              :branch-file-id (:branch-file-id branch)
-                                                              :branch-id branch-id
-                                                              :branch-revn branch-revn})))
+                                   (let [result (show-apply-result {:source-file-id source-file-id
+                                                                    :branch-file-id (:branch-file-id branch)
+                                                                    :branch-id branch-id
+                                                                    :branch-revn branch-revn})
+                                         on-branch? (= (:current-file-id state) (:branch-file-id branch))]
+                                     (if end
+                                       ;; the branch goes: who is on it lands on main, and
+                                       ;; anyone else sees main or their branch refreshed
+                                       (rx/of (end-branch branch {:notify-assignees true
+                                                                  :land-on (when on-branch? source-file-id)
+                                                                  :then (when-not on-branch? result)}))
+                                       (rx/of (ntf/success (tr "workspace.branches.apply.success"))
+                                              result))))
                     :unsupported (rx/of (ntf/warn (tr "workspace.branches.merge.unsupported")))
                     (rx/of (ntf/error (tr "workspace.branches.apply.error"))))))
                (rx/catch

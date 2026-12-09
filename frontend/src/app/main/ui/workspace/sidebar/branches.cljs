@@ -19,10 +19,12 @@
    [app.main.data.workspace.review :as dwrv]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
+   [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
    [app.main.ui.ds.controls.input :refer [input*]]
    [app.main.ui.ds.controls.textarea :refer [textarea*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
@@ -41,10 +43,15 @@
    [app.util.globals :as globals]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
+   [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [goog.events :as events]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
+
+(def ^:private branch-merges
+  ;; the merges and applies into main of the open file (`fetch-branch-merges`)
+  (l/derived :workspace-branch-merges st/state))
 
 (def ^:private branches
   (l/derived :workspace-branches st/state))
@@ -260,6 +267,126 @@
       [:> button* {:variant "primary" :on-click on-close}
        (tr "labels.close")]]]))
 
+;; --- Ending a branch
+
+(defn end-dialog
+  "What the confirmation of an end says for the branch counts `counts`
+  and the threads and tasks of the branch `branch-counts`
+  (`get-file-branch-counts`, nil while they load or when they could not
+  be read): `:applied` when nothing is left to apply, so the end loses
+  nothing, `:unapplied` when main lacks `:changes` of it. The server
+  decides again under its locks."
+  [{:keys [ahead]} branch-counts]
+  (let [changes (or ahead 0)]
+    {:kind (if (zero? changes) :applied :unapplied)
+     :changes changes
+     :open-tasks (or (:open-tasks branch-counts) 0)}))
+
+(defn fully-applied?
+  "Whether the open `branch` holds nothing main lacks after an apply took
+  its work: nothing ahead, and at least one apply of it among `merges`
+  (`get-file-branch-merges`). A new branch has nothing ahead either, but
+  none of it reached main."
+  [{:keys [id status ahead]} merges]
+  (boolean (and (= "open" status)
+                (zero? (or ahead 0))
+                (some #(and (= id (:file-branch-id %)) (= "apply" (:kind %))) merges))))
+
+(defn offers-end?
+  "Whether the apply dialog offers to end the branch after the apply: only
+  when every change goes in, so nothing is left behind, and only to an
+  editor, with something to apply. `state` is the `apply-dialog` of the
+  branch."
+  [{:keys [action empty]} left-out can-edit]
+  (boolean (and can-edit (= :apply action) (not empty) (zero? left-out))))
+
+(mf/defc end-branch-dialog*
+  "Confirm the end of a branch, as its state decides. With nothing left to
+  apply, the end loses nothing: open tasks move to main and their
+  assignees can be told. With changes main lacks, the end deletes them
+  with the open tasks, so the confirmation names them and offers Apply
+  first, and its button is the destructive one."
+  {::mf/register modal/components
+   ::mf/register-as :end-branch}
+  [{:keys [branch]}]
+  (let [file-id   (mf/use-ctx ctx/current-file-id)
+        context   (mf/deref branch-context)
+        counts    (if (= (:id branch) (:id context)) context branch)
+
+        branch-counts* (mf/use-state nil)
+        {:keys [kind changes open-tasks]} (end-dialog counts (deref branch-counts*))
+
+        notify*   (mf/use-state true)
+        notify?   (deref notify*)
+        on-notify (mf/use-fn #(swap! notify* not))
+
+        on-close  (mf/use-fn #(st/emit! (modal/hide)))
+
+        on-apply
+        (mf/use-fn
+         (mf/deps branch)
+         (fn [_]
+           (st/emit! (modal/hide))
+           (brc/open-apply-dialog branch)))
+
+        ;; ending the open branch takes its file away: the user lands on
+        ;; the file it comes from
+        on-end
+        (mf/use-fn
+         (mf/deps branch file-id notify? open-tasks)
+         (fn [_]
+           (st/emit! (modal/hide)
+                     (dwb/end-branch branch
+                                     {:notify-assignees (and notify? (pos? open-tasks))
+                                      :land-on (when (= file-id (:branch-file-id branch))
+                                                 (:source-file-id branch))}))))]
+
+    (mf/with-effect [branch]
+      (->> (rp/cmd! :get-file-branch-counts {:branch-id (:id branch)})
+           (rx/subs! #(reset! branch-counts* %)
+                     (fn [_] (reset! branch-counts* nil)))))
+
+    [:> modal* {:is-open true
+                :on-open-change (brui/on-dismiss on-close)}
+     [:> modal-header* {:title (tr "workspace.branches.end.action")}]
+
+     [:> modal-content* {:class (stl/css :dialog-content)}
+      [:p {:class (stl/css :modal-message)}
+       (if (= :applied kind)
+         (tr "workspace.branches.end.message-applied" (:name branch))
+         (tr "workspace.branches.end.message-unapplied" (:name branch)))]
+
+      (if (= :applied kind)
+        [:ul {:class (stl/css :end-list)}
+         (when (pos? open-tasks)
+           [:li (tr "workspace.branches.end.tasks-move" (i18n/c open-tasks))])
+         [:li (tr "workspace.branches.end.file-removed")]]
+        [:*
+         [:> context-notification* {:level :warning :type :context}
+          (tr "workspace.branches.end.changes-lost" (i18n/c changes))
+          (when (pos? open-tasks)
+            (str " " (tr "workspace.branches.end.tasks-go" (i18n/c open-tasks))))]
+         [:> context-notification* {:level :info :type :context}
+          (tr "workspace.branches.end.apply-first")]])
+
+      (when (and (= :applied kind) (pos? open-tasks))
+        [:> checkbox* {:id "end-branch-notify-assignees"
+                       :checked notify?
+                       :on-change on-notify
+                       :label (tr "workspace.branches.merge.notify-assignees")}])]
+
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary" :on-click on-close}
+       (tr "labels.cancel")]
+      (when (= :unapplied kind)
+        [:> button* {:variant "secondary"
+                     :icon i/git-branch
+                     :on-click on-apply}
+         (tr "workspace.branches.end.apply-changes")])
+      [:> button* {:variant (if (= :applied kind) "primary" "destructive")
+                   :on-click on-end}
+       (tr "workspace.branches.end.action")]]]))
+
 ;; --- Apply dialog (modal)
 
 (mf/defc change-counts*
@@ -375,8 +502,14 @@
                          (first)))
         review    (brui/use-live-verdicts review)
 
-        {:keys [action request-review pending empty]}
+        {:keys [action request-review pending empty] :as state}
         (apply-dialog counts review {:reviews reviews?})
+
+        team      (mf/deref refs/team)
+        can-edit? (boolean (get-in team [:permissions :can-edit]))
+        end*      (mf/use-state false)
+        end?      (deref end*)
+        on-end    (mf/use-fn #(swap! end* not))
 
         ;; the comment comes filled with the title of the review it closes
         comment*  (mf/use-state (or (:title review) ""))
@@ -442,13 +575,16 @@
                                            :review review
                                            :remaining left-out}))))
 
+        offers-end (offers-end? state left-out can-edit?)
+
         on-submit
         (mf/use-fn
-         (mf/deps branch comment excluded on-applied)
+         (mf/deps branch comment excluded on-applied offers-end end?)
          (fn [_]
            (st/emit! (modal/hide)
                      (dwb/apply-branch-to-main branch {:comment comment
                                                        :excluded excluded
+                                                       :end (and offers-end end?)
                                                        :on-success on-applied}))))]
 
     [:> modal* {:is-open true
@@ -504,6 +640,16 @@
                         :max-length 4000
                         :on-change on-comment-change
                         :rows 3}]])
+
+      ;; with every change going in, the branch can end in the same step
+      (when offers-end
+        [:div {:class (stl/css :field)}
+         [:> checkbox* {:id "apply-branch-end"
+                        :checked end?
+                        :on-change on-end
+                        :label (tr "workspace.branches.end.after-apply")}]
+         [:span {:class (stl/css :field-hint)}
+          (tr "workspace.branches.end.after-apply-hint")]])
 
       (when (and (pos? left-out) (= :apply action))
         [:> context-notification* {:level :info :type :context}
@@ -843,9 +989,11 @@
       (conj "close-review")
 
       (and can-edit open?)
-      (into ["rename" "archive" "materialize"])
+      (into ["rename" "archive" "materialize" "separator" "end"])
 
-      can-edit
+      ;; only a branch that is no longer open is deleted: an open one
+      ;; ends, as its state decides
+      (and can-edit (not open?))
       (into ["separator" "delete"]))))
 
 (defn entry-menu
@@ -882,7 +1030,10 @@
       (and can-edit (not merged?))
       (into ["archive" "materialize"])
 
-      can-edit
+      (and can-edit (not closed?))
+      (into ["separator" "end"])
+
+      (and can-edit closed?)
       (into ["separator" "delete"]))))
 
 (defn- menu-label
@@ -905,6 +1056,7 @@
                        (tr "workspace.branches.menu.restore")
                        (tr "workspace.branches.menu.archive"))
     "materialize"    (tr "workspace.branches.materialize.action")
+    "end"            (tr "workspace.branches.end.action")
     "delete"         (tr "labels.delete")))
 
 (defn entry-key-opens?
@@ -1071,6 +1223,14 @@
            (on-set-menu false)
            (confirm-delete! entry)))
 
+        on-end
+        (mf/use-fn
+         (mf/deps entry)
+         (fn [event]
+           (dom/stop-propagation event)
+           (on-set-menu false)
+           (modal/show! :end-branch {:branch entry})))
+
         ;; the exit door: the branch stops being a branch but keeps its
         ;; content, and the confirmation says so, because the branch row and
         ;; the link to main do not come back
@@ -1096,6 +1256,7 @@
          "rename"         on-start-rename
          "archive"        on-archive
          "materialize"    on-materialize
+         "end"            on-end
          "delete"         on-delete}]
 
     [:li {:class (stl/css-case :branch-entry true
@@ -1532,10 +1693,16 @@
              "rename"         (modal/show! :rename-branch {:branch ctx})
              "archive"        (confirm-archive! ctx true)
              "materialize"    (confirm-materialize! ctx)
+             "end"            (modal/show! :end-branch {:branch ctx})
              "delete"         (confirm-delete! ctx (:source-file-id ctx))
              nil)))
 
         status     (banner-status ctx open-pr)
+
+        ;; a branch an apply took whole into main says so, and offers to end
+        merges     (:data (mf/deref branch-merges))
+        fully-applied (fully-applied? ctx merges)
+        on-end     (mf/use-fn (mf/deps ctx) #(modal/show! :end-branch {:branch ctx}))
 
         handle-label (if collapsed?
                        (tr "workspace.branches.banner.expand")
@@ -1554,6 +1721,12 @@
            (st/emit! (dwrv/set-panel-tab :tasks)
                      (dwrv/set-task-filter :mine)
                      (dwd/select-for-drawing :comments))))]
+
+    ;; the applies of the branch tell a fully applied branch from a new one,
+    ;; and they only matter once nothing is ahead
+    (mf/with-effect [file-id (:id ctx) (:ahead ctx)]
+      (when (and (= "open" (:status ctx)) (= 0 (:ahead ctx)))
+        (st/emit! (dwb/fetch-branch-merges))))
 
     (mf/with-effect [file-id]
       (when (contains? cf/flags :branching)
@@ -1606,6 +1779,9 @@
            [:> i/icon* {:icon-id (:icon status)}]]
           [:div {:class (stl/css :branch-banner-text)}
            [:span {:class (stl/css :branch-banner-title)} (:label status)]
+           (when fully-applied
+             [:span {:class (stl/css :fully-applied-badge)}
+              (tr "workspace.branches.fully-applied")])
            (when (some? open-pr)
              [:span {:class (stl/css :branch-banner-review)} (:title open-pr)])]
           [:div {:class (stl/css :branch-banner-separator)}]
@@ -1652,6 +1828,11 @@
                            :icon i/git-compare-arrows
                            :on-click on-compare}
                (tr "workspace.branches.compare")]
+
+              (when (and fully-applied can-edit?)
+                [:> button* {:variant "secondary"
+                             :on-click on-end}
+                 (tr "workspace.branches.end.action")])
 
               ;; with branch reviews enabled the primary flow is asking for a
               ;; review (merging moves to the options menu)

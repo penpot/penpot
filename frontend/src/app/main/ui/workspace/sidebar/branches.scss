@@ -216,6 +216,25 @@
   gap: var(--sp-xs);
 }
 
+// a short line under a checkbox that says what it does
+.field-hint {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+}
+
+// what an end does with nothing left to apply, one line each
+.end-list {
+  @include use-typography("body-medium");
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  margin: 0;
+  padding-inline-start: var(--sp-l);
+  color: var(--color-foreground-primary);
+}
+
 // the review an apply closes: its label, then its title
 .apply-review-head {
   display: flex;
@@ -608,4 +627,15 @@
   @include use-typography("body-small");
 
   color: var(--color-foreground-primary);
+}
+
+// a branch an apply took whole into main says so beside its status
+.fully-applied-badge {
+  @include use-typography("body-small");
+
+  padding: var(--sp-xxs) var(--sp-s);
+  border-radius: $br-8;
+  background-color: var(--color-background-success);
+  color: var(--color-accent-success);
+  white-space: nowrap;
 }

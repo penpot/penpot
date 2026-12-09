@@ -7168,6 +7168,72 @@ msgstr "Delete branch \"%s\"? This cannot be undone."
 msgid "workspace.branches.delete.title"
 msgstr "Delete branch"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.action"
+msgstr "End branch"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply"
+msgstr "End the branch after applying"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply-hint"
+msgstr "Nothing is left behind: open tasks and threads written outside a review move to main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-changes"
+msgstr "Apply changes"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-first"
+msgstr "Apply can take any of these changes to main first."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.changes-lost"
+msgid_plural "workspace.branches.end.changes-lost"
+msgstr[0] "1 change is not in main and will be lost."
+msgstr[1] "%s changes are not in main and will be lost."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.deleted"
+msgstr "Branch ended. The work that was not in main went with it."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.ended"
+msgstr "Branch ended. Its work is in main."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.error"
+msgstr "Could not end the branch"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.file-removed"
+msgstr "The branch and its file are removed."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-applied"
+msgstr "End branch \"%s\"? Everything on it is in main, so nothing is lost."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unapplied"
+msgstr "End branch \"%s\"? It holds work that is not in main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-go"
+msgid_plural "workspace.branches.end.tasks-go"
+msgstr[0] "1 open task goes with the branch."
+msgstr[1] "%s open tasks go with the branch."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-move"
+msgid_plural "workspace.branches.end.tasks-move"
+msgstr[0] "1 open task moves to main."
+msgstr[1] "%s open tasks move to main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.fully-applied"
+msgstr "Fully applied"
+
 #: src/app/main/ui/workspace/left_header.cljs:169
 msgid "workspace.branches.header-badge-tooltip"
 msgstr "On branch %s from main"
@@ -12004,10 +12070,6 @@ msgstr "%s follows the change through its copy of %s"
 msgid "workspace.branches.merge.notify-assignees"
 msgstr "Tell the assignees their tasks moved to main"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks-title"
-msgstr "Open tasks"
-
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.all"
 msgstr "All"
@@ -12617,18 +12679,6 @@ msgid "workspace.tasks.for-you-count"
 msgid_plural "workspace.tasks.for-you-count"
 msgstr[0] "1 task for you"
 msgstr[1] "%s tasks for you"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks"
-msgid_plural "workspace.branches.merge.open-tasks"
-msgstr[0] "1 task is still open. It will move to main as it is."
-msgstr[1] "%s tasks are still open. They will move to main as they are."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.more-open-tasks"
-msgid_plural "workspace.branches.merge.more-open-tasks"
-msgstr[0] "+ 1 more open task"
-msgstr[1] "+ %s more open tasks"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.changed"

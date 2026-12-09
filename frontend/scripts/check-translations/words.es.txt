@@ -219,6 +219,7 @@ adicionales
 administradores
 algunos
 alto
+aplicada
 aplicarse
 asignarse
 aun
