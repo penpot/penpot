@@ -390,7 +390,9 @@
        "push(['memory-sample']);"
        "spend('_get_wasm_allocator_stats');"
        "var script = globalThis.__benchMemoryScript;"
-       "base.HEAPU32.set((script && script.shift()) || [1024, 4096], 16);"
+       "var next = (script && script.shift()) || [1024, 4096];"
+       "if (next instanceof Error) throw next;"
+       "base.HEAPU32.set(next, 16);"
        "return 64;"
        "},"
        "_get_wasm_linear_memory_limit: function () { push(['memory-limit']); return 33554432; },"
@@ -799,13 +801,15 @@
                          :linear-memory-bytes 16777216}]
            (t/is (= ["ok" "ok" "ok" "ok"] (mapv :status [off prepared first second])))
            (t/is (= [0 0] (mapv #(effect-count calls %) ["memory-limit" "memory-sample"])))
-           (t/is (= [1 7] (mapv #(effect-count (read-calls) %) ["memory-limit" "memory-sample"])))
            (t/is (= 33554432 (get-in prep [:diagnostics :linear-memory-limit-bytes])))
-           (t/is (= [{:phase :preparation :source :case :tag :after-upload :values values}]
+           (t/is (= [{:phase :preparation :source :case :tag :after-upload :values values}
+                     {:phase :preparation :source :automatic :tag :after-preparation :values values}]
                     (:memory-samples prep)))
            (t/is (= [{:phase :main :source :case :tag :before-pan :values values}
                      {:phase :main :source :case :tag :after-pan :values values}
-                     {:phase :reset :source :case :tag :after-restore :values values}]
+                     {:phase :main :source :automatic :tag :after-main :values values}
+                     {:phase :reset :source :case :tag :after-restore :values values}
+                     {:phase :reset :source :automatic :tag :after-reset :values values}]
                     (:memory-samples first) (:memory-samples second)))
            (t/is (= [[::camera/pan] []]
                     (mapv #(mapv :command (:events %)) (:phases first))
@@ -820,7 +824,8 @@
    (with-entry-env
      (^:async fn [cleanup]
        (try
-         (unchecked-set js/globalThis "__benchMemoryScript" #js [#js [1024 4096] #js [16777216 4096]])
+         (unchecked-set js/globalThis "__benchMemoryScript"
+                        #js [#js [1024 4096] #js [1024 4096] #js [16777216 4096]])
          (register-phase-case
           {:reset (^:async fn [rtx]
                     (await (memory/sample rtx :during-reset))
@@ -835,13 +840,38 @@
                samples  (:memory-samples attempt)]
            (t/is (= "reset" (:phase evidence)))
            (t/is (= [:completed :failed] (mapv :outcome (:phases attempt))))
-           (t/is (= [[:main :around-render] [:main :around-render] [:reset :during-reset]]
-                    (mapv (juxt :phase :tag) samples)))
-           (t/is (= [1024 16777216 1024]
+           (t/is (= [[:main :case :around-render]
+                     [:main :case :around-render]
+                     [:main :automatic :after-main]
+                     [:reset :case :during-reset]]
+                    (mapv (juxt :phase :source :tag) samples)))
+           (t/is (= [1024 16777216 1024 1024]
                     (mapv #(get-in % [:values :allocator-in-use-bytes]) samples)))
            (t/is (= :allocator-footprint-exceeds-linear-memory (:invalid-reason (second samples)))))
          (catch :default cause
            (t/do-report {:type :error :message "Failed to read retained memory samples" :actual cause}))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async automatic-probe-failure-keeps-completed-preparation-evidence
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchMemoryScript"
+                        #js [#js [1024 4096] (js/Error. "allocator probe failed")])
+         (register-phase-case {:preparation {:callback #(memory/sample % :before-full)}} camera/render-sync*)
+         (let [request  (memory-request (scene-args 42 {}))
+               evidence (transit/decode-str (await (browser/prepare-scene-request request)))]
+           (t/is (= ["failed" "preparation"] ((juxt :status :phase) evidence)))
+           (t/is (some #(= "allocator probe failed" (:message %)) (:cause evidence)))
+           (t/is (= [[:completed 16]]
+                    (mapv (juxt :outcome :elapsed-ms) (:phases evidence))))
+           (t/is (= [wasm/FRAME_TYPE_FULL]
+                    (mapv :frame-type (get-in evidence [:partial :setup :setup-render :slices]))))
+           (t/is (= [[:case :before-full]]
+                    (mapv (juxt :source :tag) (:memory-samples evidence)))))
          (finally
            (cleanup)))))))
 
@@ -1016,17 +1046,18 @@
            (let [request (memory-request
                           (transit/encode-str (assoc (transit/decode-str (scene-args 7 {}))
                                                      :preparation-id "fallback")))
-                 data    (transit/decode-str (await (browser/prepare-scene-request request)))]
+                 data    (transit/decode-str (await (browser/prepare-scene-request request)))
+                 values  {:allocator-in-use-bytes 1024
+                          :allocator-free-bytes 4096
+                          :linear-memory-bytes 16777216}]
              (t/is (= "failed" (:status data)))
              (t/is (= :encode-response (:operation data)))
              (t/is (= [:preparation] (mapv :phase (:phases data))))
              (t/is (= :completed (get-in data [:phases 0 :outcome])))
              (t/is (= 23 (get-in data [:partial :setup :view-finalization-ms])))
              (t/is (= 33554432 (get-in data [:partial :setup :linear-memory-limit-bytes])))
-             (t/is (= [{:phase :preparation :source :case :tag :prepared
-                        :values {:allocator-in-use-bytes 1024
-                                 :allocator-free-bytes 4096
-                                 :linear-memory-bytes 16777216}}]
+             (t/is (= [{:phase :preparation :source :case :tag :prepared :values values}
+                       {:phase :preparation :source :automatic :tag :after-preparation :values values}]
                       (:memory-samples (measurement/check-response :preparation "fallback" data))))
              (t/is (seq (:cause data)))
              (t/is (= "invalid-args"

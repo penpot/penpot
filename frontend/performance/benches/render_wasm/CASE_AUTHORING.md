@@ -150,22 +150,25 @@ the context after the drag so the resize can read the grid's current selrect.
 
 ### Sample WASM memory at a checkpoint
 
-In order to sample WASM memory we can sample snapshots between renderer
-commands:
+With `--memory`, the runner takes an automatic snapshot after the clock
+stops for each of the three main phases, `preparation`, `main`, or `reset`.
+When the preparation phase is reused, only one snapshot is taken.
+
+You can use the `memory/sample` command to add "named checkpoints" within a case
+at any point. **Note that the phase clock will include the time to take this
+snapshot.**
 
 ```clojure
 ;; require [benches.render-wasm.runtime.memory :as memory]
 (-> rtx
-    (memory/sample :before-render)
+    (memory/sample :before-render)  ;; arbitrary tag to identify this checkpoint
     (render/to-full*)
     (memory/sample :after-render))
 ```
 
-Besides the usual context, `memory/sample` takes an arbitrary keyword tag to
-identify the moment in which the sample is taken (a "checkpoint"). One must pass
-`--memory` to the runner for the command to record data (allocator bytes in use,
-bytes in free allocator chunks, and the current WASM linear memory size).
-Without `--memory` the command is a noop.
+One must pass `--memory` to the runner for the command to record data (allocator
+bytes in use, bytes in free allocator chunks, and the current WASM linear memory
+size). Without `--memory` the command is a noop.
 
 The run also saves the configured linear memory limit for each preparation.
 

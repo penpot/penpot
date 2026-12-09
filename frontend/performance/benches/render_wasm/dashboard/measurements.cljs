@@ -106,17 +106,20 @@
                         :invalid-reason (or invalid-reason (memory/get-invalid-reason values limit))))
                (:memory-samples owner)))
 
+(defn- get-memory-reading
+  [metric {:keys [owner values reading invalid-reason] :as snapshot}]
+  (merge (get-execution-reading owner (get values metric) invalid-reason)
+         (select-keys snapshot [:phase :source :tag :invalid-reason])
+         {:reading reading
+          :linear-memory-bytes (:linear-memory-bytes values)}))
+
 (defn- get-memory-row
   [[phase source tag] snapshots metric label]
   {:id [phase nil [source tag metric]]
    :checkpoint [source tag]
    :name label
    :definition {:unit :bytes}
-   :readings (mapv (fn [{:keys [owner values reading invalid-reason]}]
-                     (assoc (get-execution-reading owner (get values metric) invalid-reason)
-                            :reading reading
-                            :linear-memory-bytes (:linear-memory-bytes values)))
-                   snapshots)})
+   :readings (mapv (partial get-memory-reading metric) snapshots)})
 
 (defn- get-memory-rows
   [snapshots]
@@ -129,27 +132,51 @@
                        (get-memory-row id samples :allocator-free-bytes "Allocator free chunks")])))
           (distinct (map get-id snapshots)))))
 
+(defn- get-memory-traces
+  [executions show-warmups]
+  (let [groups (group-by :preparation-id executions)]
+    (into []
+          (comp (map-indexed
+                 (fn [renderer id]
+                   (let [samples (mapcat (fn [{:keys [warmup? snapshots]}]
+                                           (if (and warmup? (not show-warmups))
+                                             [nil]
+                                             snapshots))
+                                         (get groups id))]
+                     (into []
+                           (keep-indexed (fn [index sample]
+                                           (when sample
+                                             (assoc (get-memory-reading :allocator-in-use-bytes sample)
+                                                    :renderer (inc renderer)
+                                                    :ordinal index))))
+                           samples))))
+                (filter seq))
+          (distinct (map :preparation-id executions)))))
+
 (defn- get-memory-chart
   [preparations attempts show-warmups]
-  (let [owners (filter (comp seq :memory-samples) (concat preparations attempts))]
-    (when (seq owners)
+  (let [owners (concat preparations attempts)]
+    (when (some (comp seq :memory-samples) owners)
       (let [limits     (into {}
                              (map (juxt :preparation-id #(get-in % [:diagnostics :linear-memory-limit-bytes])))
                              preparations)
-            snapshots  (into []
-                             (mapcat #(get-owner-snapshots (get limits (:preparation-id %)) %))
-                             (get-visible show-warmups owners))
+            executions (mapv (fn [{:keys [preparation-id] :as owner}]
+                               (assoc (select-keys owner [:preparation-id :warmup?])
+                                      :snapshots (get-owner-snapshots (get limits preparation-id) owner)))
+                             owners)
+            visible    (into [] (mapcat :snapshots) (get-visible show-warmups executions))
             capacities (into []
                              (comp (remove :invalid-reason)
                                    (map #(get-in % [:values :linear-memory-bytes])))
-                             snapshots)]
-        {:rows (get-memory-rows snapshots)
+                             visible)]
+        {:rows (get-memory-rows visible)
+         :traces (get-memory-traces executions show-warmups)
          :capacity-range (when (seq capacities) [(reduce min capacities) (reduce max capacities)])
          :limits (into []
                        (comp (map :limit)
                              (filter #(and (js/Number.isSafeInteger %) (pos? %)))
                              (distinct))
-                       snapshots)}))))
+                       visible)}))))
 
 (defn get-case-rows
   "Returns timing rows and any memory chart for a saved case.

@@ -100,7 +100,7 @@
                   "must be a positive integer within Node's timer range")
    output-option
    [nil "--screenshots" "Capture one screenshot per case"]
-   [nil "--memory" "Collect case-authored WASM memory snapshots"]
+   [nil "--memory" "Collect WASM memory snapshots at phase ends and case checkpoints"]
    [nil "--require-gpu" "Fail when GPU rendering is unavailable"]])
 
 (def comparison-options

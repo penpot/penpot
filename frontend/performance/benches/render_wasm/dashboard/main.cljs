@@ -109,12 +109,14 @@
     (set! (.-hidden view) (nil? case-id))))
 
 (defn- render-view-controls
-  [card {:keys [timings show-warmups color-calls log-scale]}]
+  [card {:keys [timings memory-view show-warmups color-calls log-scale]}]
   (let [^js select (get-element card "timing-view")
+        ^js memory (get-element card "memory-view-mode")
         ^js warmup (get-element card "show-warmups")
         ^js color  (get-element card "color-calls")
         ^js scale  (get-element card "log-scale")]
     (set! (.-value select) (name timings))
+    (set! (.-value memory) (name memory-view))
     (set! (.-checked warmup) show-warmups)
     (set! (.-checked color) color-calls)
     (set! (.-checked scale) log-scale)))
@@ -122,7 +124,8 @@
 (defn- chart-changed?
   [before after]
   (or (not= (:case-id before) (:case-id after))
-      (not= (:view before) (:view after))
+      (not= (dissoc (:view before) :memory-view)
+            (dissoc (:view after) :memory-view))
       (not= (:chart-error before) (:chart-error after))
       (not (identical? (:chart-rows before) (:chart-rows after)))))
 
@@ -144,24 +147,29 @@
           (catch :default _ :failed))))))
 
 (defn- render-memory-chart
-  [card {:keys [rows] :as memory} log-scale]
+  [card {:keys [rows traces] :as memory} {:keys [memory-view log-scale]}]
   (let [^js section (get-element card "memory-view")
-        ^js chart   (get-element card "memory-chart")]
+        ^js chart   (get-element card "memory-chart")
+        ^js note    (get-element card "memory-trace-note")
+        trace       (= :trace memory-view)]
     (set! (.-hidden section) (nil? memory))
+    (set! (.-hidden note) (not (and trace (seq traces))))
     (set-text card "memory-capacity" (when (seq rows) (format/format-memory-caption memory)))
     (cond
       (nil? memory) (.replaceChildren chart)
       (empty? rows) (set! (.-textContent chart) "All saved memory snapshots are from warmups.")
       :else (try
-              (plot/render chart rows {:log-scale log-scale :show-empty-phases false})
+              (if trace
+                (plot/render-memory-trace chart traces {:log-scale log-scale})
+                (plot/render chart rows {:log-scale log-scale :show-empty-phases false}))
               (catch :default _
                 (set! (.-textContent chart) "Could not draw memory snapshots. Download the case to inspect them."))))))
 
 (defn- render-loaded-card
   [card before data]
-  (let [new-run?  (not (identical? (:snapshot before) (:snapshot data)))
-        memory    (get-in data [:chart-rows :memory])
-        log-scale (get-in data [:view :log-scale])]
+  (let [new-run?       (not (identical? (:snapshot before) (:snapshot data)))
+        memory         (get-in data [:chart-rows :memory])
+        memory-options (select-keys (:view data) [:memory-view :log-scale])]
     (when (and (not new-run?)
                (or (not= (:case-id before) (:case-id data))
                    (not (identical? (:case-evidence before) (:case-evidence data)))))
@@ -169,8 +177,8 @@
     (when (or new-run? (not= (:view before) (:view data)))
       (render-view-controls card (:view data)))
     (when (or (not (identical? memory (get-in before [:chart-rows :memory])))
-              (and memory (not= log-scale (get-in before [:view :log-scale]))))
-      (render-memory-chart card memory log-scale))
+              (and memory (not= memory-options (select-keys (:view before) [:memory-view :log-scale]))))
+      (render-memory-chart card memory memory-options))
     (when (and (some? (:case-id data)) (chart-changed? before data))
       (render-chart (get-element card "case-chart") data))))
 
@@ -186,7 +194,7 @@
     (render-run card data)
     (when (nil? (:case-id data))
       (.replaceChildren (get-element card "case-chart"))
-      (render-memory-chart card nil false)))
+      (render-memory-chart card nil nil)))
   (when (model/loaded? data)
     (render-loaded-card card before data)))
 
@@ -260,6 +268,7 @@
     (on-value-change (get-element card "run-cases")
                      #(dispatch {:type :case/selected :card-index index :value %}))
     (on-value-change (get-element card "timing-view") #(change-view :timings (keyword %)))
+    (on-value-change (get-element card "memory-view-mode") #(change-view :memory-view (keyword %)))
     (on-check-change (get-element card "show-warmups") #(change-view :show-warmups %))
     (on-check-change (get-element card "color-calls") #(change-view :color-calls %))
     (on-check-change (get-element card "log-scale") #(change-view :log-scale %))))

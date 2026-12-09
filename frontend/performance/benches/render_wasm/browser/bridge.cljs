@@ -111,7 +111,7 @@
   preparation and defaults to the owner epoch. `:timeout-ms` bounds setup and,
   through the stored preparation, later attempts that omit their own timeout.
   `:module-url` and `:wasm-url` override the renderer artifacts. `:memory`
-  enables case-authored memory sampling."
+  enables memory snapshots at phase ends and case-authored checkpoints."
   [:map {:closed true}
    [:case decl/schema:collected-case]
    [:preparation-id {:optional true} some?]
@@ -500,23 +500,22 @@
 
   `run` receives a command context and returns the next context or a Promise
   of it. The raw block keeps `:phase`, `:preparation-id`, `:outcome`,
-  selected command `:events` and optional `:diagnostics`. A completed block
-  also records the elapsed milliseconds from `started-ms`.
+  selected command `:events` and optional `:diagnostics`. The bridge
+  captures automatic memory snapshots after recording the phase elapsed time.
 
   Args:
+    state: preparation ID, phase evidence buffer, optional memory recorder
+      and renderer owner check.
     phase: lifecycle phase name, such as `:preparation`, `:main` or `:reset`.
-    preparation-id: identifier recorded in the raw block.
     started-ms: browser clock reading at the start of the phase.
     rtx: command context supplied to the command executor.
     run: function from a command context to the next context or a Promise.
-    phases: volatile that receives each raw phase block.
-    record-memory: optional function of phase and checkpoint tag.
 
   Returns:
-    A Promise of the next command context. A failed command outcome rejects
-    the Promise with a phase-labeled error after the block is recorded."
-  [phase preparation-id started-ms rtx run phases record-memory]
-  (let [sample-memory (when record-memory (partial record-memory phase))
+    A Promise of the next command context. A command or snapshot failure
+    rejects the Promise with a phase-labeled error after the block is recorded."
+  [{:keys [preparation-id phases record-memory check]} phase started-ms rtx run]
+  (let [sample-memory (when record-memory (partial record-memory phase :case))
         outcome       (await (commands/execute rtx run sample-memory))
         elapsed-ms    (when (= :completed (:outcome outcome))
                         (- (now) started-ms))
@@ -524,8 +523,21 @@
                                      :phase phase :preparation-id preparation-id)
                         (some? elapsed-ms) (assoc :elapsed-ms elapsed-ms))]
     (vswap! phases conj block)
-    (when (= :failed (:outcome outcome))
-      (let [cause (:error outcome)]
+    (try
+      (case (:outcome outcome)
+        :completed
+        (when record-memory
+          (check)
+          (record-memory phase :automatic
+                         (case phase
+                           :preparation :after-preparation
+                           :main :after-main
+                           :reset :after-reset))
+          (check))
+
+        :failed
+        (throw (:error outcome)))
+      (catch :default cause
         (throw (errors/with-context cause (errors/message-of cause "phase failed")
                  {:phase (or (:phase (ex-data cause)) (name phase))}))))
     (:context outcome)))
@@ -558,12 +570,15 @@
         samples        (when memory (volatile! []))
         record-memory  (memory/recorder samples (:linear-memory-limit-bytes graphics))
         preparation    (:preparation graphics)
-        preparation-id (:preparation-id preparation)]
+        phase-state    {:preparation-id (:preparation-id preparation)
+                        :phases phases
+                        :record-memory record-memory
+                        :check (:check hooks)}]
     (try
       (let [rtx (assoc context :hooks hooks)
-            rtx (await (run-phase :main preparation-id (now) rtx (:run! local-case) phases record-memory))
+            rtx (await (run-phase phase-state :main (now) rtx (:run! local-case)))
             rtx (if-some [reset (:reset local-case)]
-                  (await (run-phase :reset preparation-id (now) rtx reset phases record-memory))
+                  (await (run-phase phase-state :reset (now) rtx reset))
                   rtx)]
         (guard-current! epoch "main")
         (when-not (wasm/live?)
@@ -897,7 +912,7 @@
   before the preparation callback.
   Returns a Promise of the callback's context and records the initial Full
   render trace when the case requests that render."
-  [text-ids callback render-mode available setup-render rtx]
+  [text-ids callback render-mode available rtx]
   (let [rtx (if (seq text-ids)
               (let [fixtures (get-in rtx [:case :params :font-fixtures])
                     rtx      (if (seq fixtures) (await (register-initial-fonts rtx fixtures)) rtx)]
@@ -911,11 +926,11 @@
       (vswap! available assoc :view-finalization-ms elapsed))
     (let [rtx (await (callback rtx))]
       (when-not (= :none render-mode)
-        (let [hooks (:hooks rtx)]
-          (vreset! setup-render
-                   (await (protocol/drain hooks {:flags 0
-                                                 :origin ((:now hooks))
-                                                 :immediate false})))))
+        (let [hooks (:hooks rtx)
+              trace (await (protocol/drain hooks {:flags 0
+                                                  :origin ((:now hooks))
+                                                  :immediate false}))]
+          (vswap! available assoc :setup-render trace)))
       rtx)))
 
 (defn- ^:async prepare-context
@@ -930,25 +945,27 @@
     phases: volatile that receives the raw phase block.
     available: volatile that receives the view finalization duration.
     graphics: prepared graphics map with the uploaded snapshot and view.
-    record-memory: optional function of phase and checkpoint tag.
+    record-memory: optional function of phase, source and checkpoint tag.
 
   Returns:
     A Promise of `graphics` with the prepared command context, the initial
     view finalization duration and the optional setup render trace.
     A failed preparation phase rejects the Promise."
   [{:keys [owner case-desc local-case preparation-id started-ms]} phases available graphics record-memory]
-  (let [setup-render (volatile! nil)
-        callback     (get-in local-case [:preparation :callback] identity)
-        render-mode  (get-in case-desc [:preparation :render])
-        context      (command-context case-desc (:hooks owner) graphics)
-        context      (await (run-phase :preparation preparation-id started-ms context
-                                       (partial prepare-initial-view (:text-ids graphics)
-                                                callback render-mode available setup-render)
-                                       phases record-memory))]
-    (assoc graphics
-           :context context
-           :view-finalization-ms (:view-finalization-ms @available)
-           :setup-render @setup-render)))
+  (let [callback    (get-in local-case [:preparation :callback] identity)
+        render-mode (get-in case-desc [:preparation :render])
+        hooks       (:hooks owner)
+        phase-state {:preparation-id preparation-id
+                     :phases phases
+                     :record-memory record-memory
+                     :check (:check hooks)}
+        context     (command-context case-desc hooks graphics)
+        context     (await (run-phase phase-state :preparation started-ms context
+                                      (partial prepare-initial-view (:text-ids graphics)
+                                               callback render-mode available)))]
+    (merge graphics
+           (select-keys @available [:view-finalization-ms :setup-render])
+           {:context context})))
 
 (defn- prepared-state
   "Collects the reusable context, graphics resources and preparation evidence.

@@ -10,18 +10,18 @@
    [benches.render-wasm.memory :as memory]))
 
 (defn- get-sample
-  [phase tag limit]
+  [phase source tag limit]
   (let [values (assoc (mem/get-allocator-stats) :linear-memory-bytes (mem/size (mem/get-heap-u8)))
         reason (memory/get-invalid-reason values limit)]
-    (cond-> {:phase phase :source :case :tag tag :values values}
+    (cond-> {:phase phase :source source :tag tag :values values}
       reason (assoc :invalid-reason reason))))
 
 (defn recorder
   "Returns a recorder for the supplied sample buffer, or nil when disabled."
   [samples limit]
   (when samples
-    (fn [phase tag]
-      (vswap! samples conj (get-sample phase tag limit)))))
+    (fn [phase source tag]
+      (vswap! samples conj (get-sample phase source tag limit)))))
 
 (defn with-samples
   "Adds the captured snapshots to the evidence when the buffer has readings."
