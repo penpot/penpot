@@ -7,7 +7,7 @@
 
 ## File save counters
 
-- `update-file` and `update-file-v2` share the `penpot_rpc_update_file_*` counters with no endpoint label. `lagged_total` counts an incoming `revn` behind the stored head after both revision checks, not acceptance, a SQL commit, or a response containing `:lagged`. It needs no history read.
+- `update-file` and `update-file-v2` share the `penpot_rpc_update_file_*` counters with no endpoint label. `lagged_total` counts an incoming `revn` behind the stored head after both revision checks, not acceptance, a SQL commit, or a response containing `:lagged`. It needs no history read. `lagged_bytes` is a histogram of the retained bytes returned in that list; it is not recorded when the list is empty.
 - For a returned `:rejected` suffix, emit `refused_total` and `rejected_commits_total` only after the save transaction commits. An accepted prefix with no redo is still `partial`; rejecting all commit groups is `refused`. A throw from the save body counts only `refused`, not rejected commits. This includes a failed write of inherited team features after admission (`pre-changes`, `infrastructure` for a database error), not the feature compatibility check. Permission, feature, revision and RPC parameter checks are outside the refusal counter, as are SQL commit and later audit or response failures. The counters cannot tell whether a client timeout rolled the save back.
 - Capture the first hard validation stage before repair or bisection can overwrite the timings. `soft_failure_total` excludes bisection attempts; use the referential validator's closed code set or a declared schema key, never Malli's instance path or the document key it appends to the schema path for `:malli.core/extra-key`.
 

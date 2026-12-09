@@ -125,6 +125,84 @@
       (t/is (= "storage" (:backend payload)))
       (t/is (uuid? (:storage-object-id payload))))))
 
+(t/deftest saving-a-version-promotes-an-operator-backup
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        backup  (db/tx-run! th/*system*
+                            (fn [cfg]
+                              (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                             {:profile-id (:id profile)
+                                              :label "Before maintenance"
+                                              :created-by "system"})))
+        out     (th/command! {::th/type :create-file-snapshot
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id
+                              :reuse-existing true
+                              :label "Named version"})]
+    (t/is (th/success? out))
+    (t/is (= {:id (:id backup) :label "Named version" :snapshot-result :promoted
+              :created-by "user"}
+             (select-keys (:result out) [:id :label :snapshot-result :created-by])))))
+
+(t/deftest saving-a-version-promotes-a-legacy-admin-backup
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        backup  (db/tx-run! th/*system*
+                            (fn [cfg]
+                              (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                             {:profile-id (:id profile)
+                                              :label "Legacy backup"
+                                              :created-by "admin"})))
+        out     (th/command! {::th/type :create-file-snapshot
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id
+                              :reuse-existing true
+                              :label "Named version"})]
+    (t/is (th/success? out))
+    (t/is (= {:id (:id backup) :label "Named version" :snapshot-result :promoted
+              :created-by "user"}
+             (select-keys (:result out) [:id :label :snapshot-result :created-by])))))
+
+(t/deftest an-operator-backup-keeps-a-user-version
+  (let [profile   (th/create-profile* 1)
+        file-id   (:id (th/create-file* 1 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)}))
+        user-snap (:result (th/command! {::th/type :create-file-snapshot
+                                         ::rpc/profile-id (:id profile)
+                                         :file-id file-id
+                                         :label "User version"}))
+        backup    (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                               {:profile-id (:id profile)
+                                                :label "Operator version"
+                                                :created-by "system"})))]
+    (t/is (= :existing (:snapshot-result backup)))
+    (let [row (th/db-get :file-change {:file-id file-id :id (:id user-snap)}
+                         {::db/remove-deleted false})]
+      (t/is (= "user" (:created-by row)))
+      (t/is (= "User version" (:label row))))))
+
+(t/deftest an-operator-backup-conflicts-with-another-label-on-the-same-revision
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        create  (fn [label]
+                  (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (fsnap/create! cfg (bfc/get-file cfg file-id :lock-for-update? true)
+                                               {:profile-id (:id profile)
+                                                :label label
+                                                :created-by "system"}))))]
+    (create "First backup")
+    (t/is (= :snapshot-version-conflict
+             (try
+               (create "Second backup")
+               (catch clojure.lang.ExceptionInfo cause
+                 (:code (ex-data cause))))))))
+
 (t/deftest promoting-an-automatic-snapshot-transfers-the-right-to-lock-it
   (let [owner       (th/create-profile* 1)
         editor      (th/create-profile* 2)
@@ -375,9 +453,12 @@
                                     :project-id (:default-project-id profile)})
         file-id (:id file)
         page-id (first (get-in file [:data :pages]))]
-    (t/is (= 1 (db/tx-run! th/*system* srepl/take-team-snapshot! team-id "Before maintenance")))
-    (t/is (zero? (db/tx-run! th/*system* srepl/take-team-snapshot! team-id "Before maintenance")))
-    (t/is (= ["admin"] (mapv :created-by (th/db-query :file-change {:file-id file-id}))))
+    (let [first  (db/tx-run! th/*system* srepl/take-team-snapshot! team-id "Before maintenance")
+          second (db/tx-run! th/*system* srepl/take-team-snapshot! team-id "Before maintenance")]
+      (t/is (= 1 (count (:created first))))
+      (t/is (zero? (count (:created second))))
+      (t/is (= 1 (count (:existing second)))))
+    (t/is (= ["system"] (mapv :created-by (th/db-query :file-change {:file-id file-id}))))
     (update-file! :profile-id (:id profile)
                   :file-id file-id
                   :changes [{:type :mod-page :id page-id :name "After backup"}])
@@ -987,7 +1068,7 @@
             preview  (th/command! (assoc params ::th/type :get-file-snapshot ::rpc/profile-id profile-id))
             restore  (post-rpc :restore-file-snapshot profile-id row-key)]
         (t/is (some? (:error preview)))
-        (t/is (<= 500 (::yres/status restore)))
+        (t/is (= 500 (::yres/status restore)))
         (t/is (zero? (:revn (th/db-get :file {:id (:file-id row-key)}))))))))
 
 (t/deftest saving-a-version-keeps-nonmissing-storage-errors
@@ -1000,7 +1081,7 @@
                                         (throw (AccessDeniedException. "snapshot test object"))
                                         (apply input-stream input opts)))]
         (let [response (post-rpc :create-file-snapshot profile-id request)]
-          (t/is (<= 500 (::yres/status response)))
+          (t/is (= 500 (::yres/status response)))
           (t/is (not= :snapshot-version-conflict (get-in response [::yres/body :code]))))))
     (t/testing "a timeout is not an absent object"
       (with-redefs [sto/get-object-bytes (fn [storage object]
@@ -1008,7 +1089,7 @@
                                              (throw (TimeoutException. "snapshot read timed out"))
                                              (get-bytes storage object)))]
         (let [response (post-rpc :create-file-snapshot profile-id request)]
-          (t/is (<= 500 (::yres/status response)))
+          (t/is (= 500 (::yres/status response)))
           (t/is (not= :snapshot-version-conflict (get-in response [::yres/body :code]))))))))
 
 (defn- create-version-with-stored-fragment

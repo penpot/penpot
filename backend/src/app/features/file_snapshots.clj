@@ -242,7 +242,8 @@
    [:label {:optional true} ::sm/text]
    [:session-id {:optional true} ::sm/uuid]
    [:modified-at {:optional true} ::ct/inst]
-   [:deleted-at {:optional true} ::ct/inst]])
+   [:deleted-at {:optional true} ::ct/inst]
+   [:keep? {:optional true} ::sm/boolean]])
 
 (def ^:private check-create-params
   (sm/check-fn schema:create-params))
@@ -377,11 +378,11 @@
                 {::db/return-keys false})
     (snapshot-info (merge snapshot version {:modified-at modified-at}) :promoted)))
 
-(defn- automatic-snapshot?
-  [{:keys [created-by label]}]
-  (and (= "system" created-by)
-       (some #(str/starts-with? label %)
-             ["internal/snapshot/" "internal/repair/" "snapshot-"])))
+(defn- operator-snapshot?
+  "A backup an operator can own: automatic (`system`) or a legacy
+  administrative row (`admin`)."
+  [{:keys [created-by]}]
+  (contains? #{"system" "admin"} created-by))
 
 (defn- deadline-covers?
   [actual required]
@@ -404,18 +405,14 @@
         (nil? snapshot)
         (snapshot-conflict file)
 
-        (= "user" created-by)
-        (cond
-          (= "user" (:created-by snapshot))
-          (snapshot-info snapshot :existing)
+        ;; A user version never changes owner or label.
+        (= "user" (:created-by snapshot))
+        (snapshot-info snapshot :existing)
 
-          (automatic-snapshot? snapshot)
-          (do (check-quota)
-              (promote-snapshot cfg snapshot {:label label
-                                              :profile-id profile-id}))
-
-          :else
-          (snapshot-conflict file))
+        (and (= "user" created-by) (operator-snapshot? snapshot))
+        (do (check-quota)
+            (promote-snapshot cfg snapshot {:label label
+                                            :profile-id profile-id}))
 
         (and (= created-by (:created-by snapshot))
              (or (nil? label) (= label (:label snapshot)))
@@ -429,12 +426,12 @@
 (defn create!
   "Save a snapshot of a decoded file, or reuse its existing snapshot.
   Callers read the state under the file row lock in the same transaction."
-  [cfg file & {:keys [created-by skip-existing reuse-existing check-quota]
+  [cfg file & {:keys [created-by skip-existing reuse-existing check-quota keep?]
                :or {created-by "system" check-quota (constantly nil)}
                :as params}]
   (let [params (check-create-params
                 (cond-> (d/without-nils (assoc params :created-by created-by :check-quota check-quota))
-                  (and (= "system" created-by) (nil? (:deleted-at params)))
+                  (and (= "system" created-by) (nil? (:deleted-at params)) (not keep?))
                   (assoc :deleted-at (ct/in-future (cf/get-deletion-delay)))))
         file   (check-decoded-file file)]
     (db/tx-run! cfg
@@ -584,7 +581,12 @@
             (if pointer-enabled?
               file
               (-> (fdata/realize-pointers cfg file)
-                  (update :features disj "fdata/pointer-map" "storage/pointer-map")))]
+                  (update :features disj "fdata/pointer-map" "storage/pointer-map")))
+
+            file
+            (bfc/with-catch-up-boundary file {:kind "restore"
+                                              :vern vern
+                                              :revn (:revn file)})]
 
         (l/dbg :hint "restoring snapshot"
                :file-id (str file-id)

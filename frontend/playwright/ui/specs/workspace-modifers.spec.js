@@ -12,7 +12,7 @@ test("BUG 13305 - Fix resize board to fit content", async ({ page }) => {
   await workspacePage.mockGetFile("workspace/get-file-13305.json");
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-13305.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({

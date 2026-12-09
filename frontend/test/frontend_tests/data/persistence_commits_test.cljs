@@ -42,6 +42,25 @@
     (t/is (= [(:id c1) (:id c2)] (mapv :id (:commits entry))))
     (t/is (not (contains? (first (:commits entry)) :source)))))
 
+(t/deftest a-queue-entry-drops-commits-without-redo-changes
+  (let [file-id (uuid/next)
+        empty-c (assoc (commit file-id nil) :redo-changes [])
+        c2      (commit file-id nil)
+        entry   (pcm/queue-entry [empty-c c2])]
+    (t/is (= (:id c2) (:id entry)))
+    (t/is (= [(:id c2)] (mapv :id (:commits entry))))))
+
+(t/deftest a-compensation-without-forward-changes-has-nothing-to-send
+  (let [file-id (uuid/next)
+        c       {:id (uuid/next)
+                 :file-id file-id
+                 :file-vern 0
+                 :compensation true
+                 :redo-changes []}
+        entry   (pcm/queue-entry [c])]
+    (t/is (= [] (:commits entry)))
+    (t/is (= (:id c) (:id entry)))))
+
 (t/deftest pending-commits-are-the-queued-then-the-buffered-of-one-file
   (let [file-id  (uuid/next)
         other-id (uuid/next)

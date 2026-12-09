@@ -11,7 +11,7 @@ test.beforeEach(async ({ page }) => {
   await WasmWorkspacePage.mockRPC(
     page,
     "update-file-v2?id=*",
-    "text-editor/update-file.json",
+    "workspace/update-file-empty.json",
   );
 });
 

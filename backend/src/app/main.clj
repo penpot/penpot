@@ -108,6 +108,12 @@
     ::mdef/help "update-file and update-file-v2 requests that pass the revision checks with a revn behind the stored head, regardless of whether the save writes a revision."
     ::mdef/type :counter}
 
+   :update-file-lagged-bytes
+   {::mdef/name "penpot_rpc_update_file_lagged_bytes"
+    ::mdef/help "Bytes of retained history returned by the legacy update-file lagged response, when a stale client asks for it."
+    ::mdef/buckets [1024 4096 16384 65536 262144 1048576 4194304 16777216 67108864]
+    ::mdef/type :histogram}
+
    :update-file-repair
    {::mdef/name "penpot_rpc_update_file_repair_total"
     ::mdef/help "update-file auto-repair attempts by outcome (repaired or unrepaired)."

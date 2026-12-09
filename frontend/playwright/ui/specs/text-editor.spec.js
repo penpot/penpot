@@ -34,7 +34,7 @@ test("Create a new text shape from pasting text", async ({ page }) => {
   await workspace.setupEmptyFile();
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "text-editor/update-file.json",
+    "workspace/update-file-empty.json",
   );
   await workspace.goToWorkspace();
   await workspace.moveButton.click();
@@ -240,7 +240,7 @@ test("Update text font size selecting a part of it (starting)", async ({
   await workspace.mockGetFile("text-editor/get-file-lorem-ipsum.json");
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "text-editor/update-file.json",
+    "workspace/update-file-empty.json",
   );
   await workspace.goToWorkspace();
   await workspace.clickLeafLayer("Lorem ipsum");
@@ -263,7 +263,7 @@ test("Update text line height selecting a part of it (starting)", async ({
   await workspace.mockGetFile("text-editor/get-file-lorem-ipsum.json");
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "text-editor/update-file.json",
+    "workspace/update-file-empty.json",
   );
   await workspace.goToWorkspace();
   await workspace.clickLeafLayer("Lorem ipsum");
@@ -286,7 +286,7 @@ test.skip("Update text letter spacing selecting a part of it (starting)", async 
   await workspace.mockGetFile("text-editor/get-file-lorem-ipsum.json");
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "text-editor/update-file.json",
+    "workspace/update-file-empty.json",
   );
   await workspace.goToWorkspace();
   await workspace.clickLeafLayer("Lorem ipsum");
@@ -307,7 +307,7 @@ test("BUG 14098 - Fix text editor having 0 width or height", async ({ page }) =>
   await workspace.setupEmptyFile();
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "text-editor/update-file.json",
+    "workspace/update-file-empty.json",
   );
   await workspace.goToWorkspace();
 
@@ -327,7 +327,7 @@ test("Preserves empty fill after editing text without changes", async ({ page })
   await workspace.setupEmptyFile();
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "text-editor/update-file.json",
+    "workspace/update-file-empty.json",
   );
   await workspace.goToWorkspace();
 

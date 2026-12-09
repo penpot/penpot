@@ -24,10 +24,16 @@
   [:file-id :file-revn :file-vern :features])
 
 (defn queue-entry
-  "Merges `commits` of one file, oldest first, into a queue entry."
+  "Merges `commits` of one file, oldest first, into a queue entry. Commits
+  with an explicitly empty forward change have nothing to send and stay out
+  of the entry."
   [[commit :as commits]]
-  (-> (select-keys commit entry-keys)
-      (assoc :commits (mapv #(select-keys % commit-keys) commits))))
+  (let [commits (filterv #(or (not (contains? % :redo-changes))
+                              (seq (:redo-changes %)))
+                         commits)
+        head    (or (first commits) commit)]
+    (-> (select-keys head entry-keys)
+        (assoc :commits (mapv #(select-keys % commit-keys) commits)))))
 
 (defn- of-version?
   [file-id vern commit]

@@ -22,7 +22,7 @@ async function openRectangleFill(page) {
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
   await workspacePage.goToWorkspace(RECTANGLE_FILE);
   await workspacePage.clickLeafLayer("Rectangle");
@@ -192,7 +192,7 @@ test("Color picker color list", async ({ page }) => {
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({

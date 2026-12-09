@@ -102,6 +102,14 @@
       AND created_by = 'admin'
       AND (deleted_at IS NULL OR deleted_at >= ?::timestamptz)")
 
+(def ^:private sql:available-operator-snapshots
+  ;; Operator backups are automatic (`system`) now; legacy rows are `admin`.
+  "SELECT id, file_id, label, revn, created_at, created_by
+     FROM file_change
+    WHERE label IS NOT NULL
+      AND created_by IN ('system', 'admin')
+      AND (deleted_at IS NULL OR deleted_at >= ?::timestamptz)")
+
 (defn get-admin-file-snapshots
   "List available administrative backup metadata for one file."
   [cfg file-id]
@@ -110,7 +118,7 @@
 
 (defn- get-team-snapshot-selection
   [conn team-id file-ids label]
-  (let [sql        (str sql:available-admin-snapshots " AND file_id = ANY(?) AND label = ?")
+  (let [sql        (str sql:available-operator-snapshots " AND file_id = ANY(?) AND label = ?")
         candidates (db/exec! conn [sql (ct/now) (db/create-array conn "uuid" file-ids) label])
         counts     (frequencies (map :file-id candidates))
         missing    (filterv #(not (contains? counts %)) file-ids)
@@ -134,14 +142,29 @@
 (defn take-team-snapshot!
   [system team-id label]
   (let [conn (db/get-connection system)]
-    (->> (get-and-lock-team-files conn team-id)
-         (reduce (fn [result file-id]
-                   (let [file     (bfc/get-file system file-id :realize? true :lock-for-update? true)
-                         snapshot (fsnap/create! system file {:label label :created-by "admin"})]
-                     (if (= :created (:snapshot-result snapshot))
-                       (inc result)
-                       result)))
-                 0))))
+    (reduce (fn [result file-id]
+              (let [sp (db/savepoint conn "take-team-snapshot")]
+                (try
+                  (let [file     (bfc/get-file system file-id :realize? true :lock-for-update? true)
+                        snapshot (fsnap/create! system file {:label label
+                                                             :created-by "system"
+                                                             :keep? true})
+                        entry    (select-keys snapshot [:file-id :id :revn :label])]
+                    (case (:snapshot-result snapshot)
+                      :created  (update result :created conj entry)
+                      :existing (update result :existing conj entry)
+                      (update result :conflict conj entry)))
+                  (catch Throwable cause
+                    (db/rollback! conn sp)
+                    (update result :error
+                            conj {:file-id file-id
+                                  :revn (:revn (db/get* conn :file {:id file-id}))
+                                  :label label
+                                  :code (or (:code (ex-data cause)) :unexpected)}))
+                  (finally
+                    (db/release! conn sp)))))
+            {:created [] :existing [] :conflict [] :error []}
+            (get-and-lock-team-files conn team-id))))
 
 (defn restore-team-snapshot!
   [system team-id label]
@@ -192,7 +215,7 @@
                        {:label snapshot-label
                         :profile-id profile-id
                         :deleted-at (ct/in-future {:days 30})
-                        :created-by "admin"}))
+                        :created-by "system"}))
 
       (let [file' (update file' :revn inc)]
         (bfc/update-file! system file' ::bfc/reset-migrations? (::bfc/reset-migrations? opts))

@@ -34,23 +34,21 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset with-catch-up)
 
-(defn- set-boundary
-  [file-id boundary]
-  (th/db-update! :file-data
-                 {:metadata (db/json {:catch-up-boundary boundary})}
-                 {:file-id file-id :id file-id}))
+(defn- delete-boundary
+  [file-id]
+  (db/exec! th/*system*
+            ["UPDATE file_data SET metadata = metadata - 'catch-up-boundary' WHERE file_id = ? AND id = ?"
+             file-id file-id]))
 
 (defn- create-file
-  [& {:keys [seed-boundary custom-project] :or {seed-boundary true} :as options}]
+  [& {:keys [custom-project] :as options}]
   (let [profile    (th/create-profile* 1)
         project-id (if custom-project
                      (:id (th/create-project* 1 {:profile-id (:id profile)
                                                  :team-id (:default-team-id profile)}))
                      (:default-project-id profile))
         file       (th/create-file* 1 (merge {:profile-id (:id profile) :project-id project-id}
-                                             (dissoc options :seed-boundary :custom-project)))]
-    (when seed-boundary
-      (set-boundary (:id file) {:kind "genesis" :vern 0 :revn (:revn file)}))
+                                             (dissoc options :custom-project)))]
     {:profile-id (:id profile)
      :project-id project-id
      :file-id (:id file)
@@ -215,6 +213,36 @@
         (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
           (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))))
 
+(t/deftest a-decode-failure-returns-reload-instead-of-a-partial-range
+  (let [ctx (create-file)
+        _   (add-shape ctx)
+        _   (save-rename ctx 1 "First")
+        _   (save-rename ctx 2 "Second")]
+    (with-redefs [blob/decode-bounded
+                  (let [calls (atom 0)
+                        orig  blob/decode-bounded]
+                    (fn [data limit]
+                      (if (= 2 (swap! calls inc))
+                        (throw (ex-info "blob too large" {:type :blob-too-large}))
+                        (orig data limit))))]
+      (t/is (= {:head 3 :vern 0 :reload true}
+               (:result (catch-up ctx 0)))))))
+
+(t/deftest a-confirmed-decode-failure-does-not-return-a-partial-range
+  (let [ctx    (create-file)
+        _      (add-shape ctx)
+        _      (save-rename ctx 1 "First")
+        own-id (save-rename ctx 2 "Second")]
+    (with-redefs [blob/decode-bounded
+                  (let [calls (atom 0)
+                        orig  blob/decode-bounded]
+                    (fn [data limit]
+                      (if (= 2 (swap! calls inc))
+                        (throw (ex-info "blob too large" {:type :blob-too-large}))
+                        (orig data limit))))]
+      (t/is (= {:head 3 :vern 0 :reload true}
+               (:result (catch-up ctx 0 :confirm-revn 3 :confirm-id own-id)))))))
+
 (t/deftest a-valid-empty-range-does-not-depend-on-the-age-of-the-file
   (let [{:keys [file-id] :as ctx} (create-file)
         old (ct/minus (ct/now) (ct/duration "48h"))]
@@ -223,10 +251,10 @@
       (t/is (= {:head 0 :vern 0 :through 0 :rows []} (:result (catch-up ctx 0)))))))
 
 (t/deftest zero-vern-without-proof-cannot-answer-up-to-date
-  (let [ctx (create-file :seed-boundary false)]
-    (t/is (= {:head 0 :vern 0 :reload true} (:result (catch-up ctx 0))))
-    (set-boundary (:file-id ctx) {:kind "genesis" :vern 0 :revn 0})
-    (t/is (= {:head 0 :vern 0 :through 0 :rows []} (:result (catch-up ctx 0))))))
+  (let [ctx (create-file)]
+    (t/is (= {:head 0 :vern 0 :through 0 :rows []} (:result (catch-up ctx 0))))
+    (delete-boundary (:file-id ctx))
+    (t/is (= {:head 0 :vern 0 :reload true} (:result (catch-up ctx 0))))))
 
 (t/deftest genesis-can-start-at-a-nonzero-revision
   (let [ctx (create-file :revn 12)]
@@ -293,23 +321,33 @@
     (t/is (th/ex-of-code? (:error (catch-up ctx -1)) :params-validation))))
 
 (t/deftest a-restored-file-needs-a-durable-boundary-for-that-vern
-  (let [{:keys [file-id] :as ctx} (create-file)
-        _      (add-shape ctx)
-        reload {:head 2 :vern 11 :reload true}]
-    ;; The restore and its persisted proof are separate deliveries. Simulate
-    ;; the new epoch and then seed the proof to exercise the reader.
-    (th/db-update! :file {:vern 11 :revn 2} {:id file-id})
-    (t/is (= reload (:result (catch-up ctx 2 :vern 11))))
+  (let [{:keys [file-id profile-id] :as ctx} (create-file)
+        _        (add-shape ctx)
+        snapshot (th/command! {::th/type :create-file-snapshot
+                               ::rpc/profile-id profile-id
+                               :file-id file-id
+                               :label "before-restore"})
+        snap-id  (get-in snapshot [:result :id])
+        _        (save-rename ctx 1 "After snapshot")
+        _        (t/is (uuid? snap-id))
+        restored (th/command! {::th/type :restore-file-snapshot
+                               ::rpc/profile-id profile-id
+                               :file-id file-id
+                               :id snap-id})
+        _        (t/is (nil? (:error restored)))
+        file     (th/db-get :file {:id file-id})
+        vern     (:vern file)
+        revn     (:revn file)]
+    (t/is (pos? vern))
+    (t/is (= 3 revn))
+    (t/is (= {:head 3 :vern vern :reload true} (:result (catch-up ctx 2 :vern vern))))
+    (t/is (= {:head 3 :vern vern :reload true} (:result (catch-up ctx 3 :vern 0))))
+    (t/is (= {:head 3 :vern vern :reload true} (:result (catch-up ctx 2 :until 2 :vern vern))))
+    (t/is (= {:head 3 :vern vern :through 3 :rows []}
+             (:result (catch-up ctx 3 :vern vern))))
 
-    (set-boundary file-id {:kind "restore" :revn 2 :vern 11})
-    (t/is (= reload (:result (catch-up ctx 0 :until 1 :vern 11))))
-    (t/is (= reload (:result (catch-up ctx 1 :vern 11))))
-    (t/is (= reload (:result (catch-up ctx 1 :until 1 :vern 11))))
-    (t/is (= {:head 2 :vern 11 :through 2 :rows []}
-             (:result (catch-up ctx 2 :vern 11))))
-
-    (save-rename (assoc ctx :vern 11) 2 "New epoch")
-    (t/is (= [3] (mapv :revn (get-in (catch-up ctx 2 :vern 11) [:result :rows]))))))
+    (save-rename (assoc ctx :vern vern) 3 "New epoch")
+    (t/is (= [4] (mapv :revn (get-in (catch-up ctx 3 :vern vern) [:result :rows]))))))
 
 (t/deftest both-reading-and-saving-refuse-to-replay-a-pending-migration
   (let [{:keys [file-id] :as ctx} (create-file)

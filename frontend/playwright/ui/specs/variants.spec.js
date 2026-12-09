@@ -26,7 +26,7 @@ const setupVariantsFile = async (workspacePage) => {
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({

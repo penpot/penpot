@@ -673,25 +673,92 @@
         (update :persistence d/update-in-when [:remote-changes] dissoc id)
         (update-in [:persistence :reconciliations] dissoc id))))
 
+(defn- reconciliation-retry-options
+  [pending]
+  (cond-> {:retry true}
+    (library-save-reconciliation? pending)
+    (merge (select-keys pending [:token :load-id]))))
+
 (defn- refresh-reconciliation-notice
   []
   (ptk/reify ::refresh-reconciliation-notice
     ptk/WatchEvent
     (watch [_ state _]
-      (let [failed (remove (comp :loading val) (get-in state [:persistence :reconciliations]))]
-        (if-let [[file-id pending] (first failed)]
-          (let [options (cond-> {:retry true}
-                          (library-save-reconciliation? pending)
-                          (merge (select-keys pending [:token :load-id])))]
+      (let [failed  (into []
+                          (remove (comp :loading val))
+                          (get-in state [:persistence :reconciliations]))
+            current? (fn [[file-id _]] (= file-id (:current-file-id state)))
+            named    (or (some (fn [[file-id :as entry]]
+                                 (when (and (not (current? entry))
+                                            (some? (dm/get-in state [:files file-id :name])))
+                                   entry))
+                               failed)
+                         (first failed))
+            retry    (fn []
+                       (apply st/emit!
+                              (mapv (fn [[file-id pending]]
+                                      (reconcile-file file-id
+                                                      (reconciliation-retry-options pending)))
+                                    failed)))]
+        (if (seq failed)
+          (let [[file-id _] named
+                file-name   (when (and (not= file-id (:current-file-id state))
+                                       (some? (dm/get-in state [:files file-id :name])))
+                              (dm/get-in state [:files file-id :name]))]
             (rx/of
-             (ntf/show {:content (tr "errors.save-reconciliation-failed")
+             (ntf/show {:content (if file-name
+                                   (tr "errors.save-reconciliation-failed-in-file" file-name)
+                                   (tr "errors.save-reconciliation-failed"))
                         :type :toast
                         :level :warning
                         :timeout nil
                         :tag :persistence-reconciliation-failed
                         :links [{:label (tr "labels.retry")
-                                 :callback #(st/emit! (reconcile-file file-id options))}]})))
+                                 :callback retry}]})))
           (rx/of (ntf/hide :tag :persistence-reconciliation-failed)))))))
+
+(declare drop-file-commits)
+(declare persistence-failed)
+(declare run-persistence-task)
+
+(defn- file-commit-id
+  "The entry that owns a failed reconciliation: its own entry, or the first
+  queued commit of the file."
+  [state file-id]
+  (or (some-> (get-reconciliation state file-id) :entry-id)
+      (some #(when (= file-id (get-in state [:persistence :index % :file-id])) %)
+            (:queue (:persistence state)))))
+
+(defn- drop-reconciliation
+  [file-id]
+  (ptk/reify ::drop-reconciliation
+    ptk/UpdateEvent
+    (update [_ state]
+      (update-in state [:persistence :reconciliations] dissoc file-id))))
+
+(defn- abandon-reconciliation
+  "Ends a reconciliation whose read failed terminally. `release?` drops the
+  file's queued commits when the error handler replaces the workspace; the
+  other group keeps them and records the save failure. Both rethrow the
+  cause so the global handler shows its page, flash or modal."
+  [file-id release? cause]
+  (let [commit-id (volatile! nil)]
+    (ptk/reify ::abandon-reconciliation
+      ptk/UpdateEvent
+      (update [_ state]
+        (vreset! commit-id (file-commit-id state file-id))
+        (cond-> (update-in state [:persistence :reconciliations] dissoc file-id)
+          release? (update :persistence drop-file-commits file-id)))
+
+      ptk/WatchEvent
+      (watch [_ _ _]
+        (rx/concat
+         (if release?
+           (rx/of (run-persistence-task))
+           (if-let [id @commit-id]
+             (rx/of (persistence-failed id cause))
+             (rx/empty)))
+         (rx/throw cause))))))
 
 (defn- settle-detached-library
   [file-id entry-id]
@@ -1121,11 +1188,31 @@
                  (rx/map (fn [file]
                            (cond-> file
                              (catch-up-enabled?) (vary-meta assoc ::fresh-file-read true))))
-                 (rx/timeout unseen-changes-timeout-ms (rx/of nil))
                  (rx/if-empty nil)
                  (rx/take 1)
-                 (rx/catch (fn [_] (rx/of nil)))
                  (rx/map #(reconciliation-result file-id request %))
+                 (rx/catch
+                  (fn [cause]
+                    (let [data (ex-data cause)]
+                      (cond
+                        (transient-error? data)
+                        (rx/of (reconciliation-result file-id request nil))
+
+                        (library-save-reconciliation? request)
+                        (if (some? (:type data))
+                          (let [entry-id (:entry-id request)]
+                            (rx/concat
+                             (rx/of (drop-reconciliation file-id))
+                             (if (some? entry-id)
+                               (settle-detached-library file-id entry-id)
+                               (rx/of (refresh-reconciliation-notice)))))
+                          (rx/of (reconciliation-result file-id request nil)))
+
+                        (contains? #{:not-found :internal} (:type data))
+                        (rx/of (abandon-reconciliation file-id true cause))
+
+                        :else
+                        (rx/of (abandon-reconciliation file-id false cause))))))
                  (rx/take-until (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
                                                 (ptk/type? ::dw/initialize-workspace %))
                                            stream))))
@@ -1314,9 +1401,17 @@
               (->> (rx/defer #(rp/cmd! :get-file-changes params))
                    (rx/timeout unseen-changes-timeout-ms (rx/of nil))
                    (rx/if-empty nil)
-                   (rx/catch (fn [_] (rx/of nil)))
                    (rx/take 1)
                    (rx/map #(apply-catch-up-result request %))
+                   (rx/catch
+                    (fn [cause]
+                      (let [data (ex-data cause)]
+                        (if (transient-error? data)
+                          (rx/of (apply-catch-up-result request nil))
+                          (rx/of (abandon-reconciliation
+                                  file-id
+                                  (contains? #{:not-found :internal} (:type data))
+                                  cause))))))
                    (rx/take-until
                     (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
                                     (ptk/type? ::dw/initialize-workspace %)
@@ -2144,11 +2239,14 @@
       :else                                                :ready)))
 
 (defn- save-commits
-  "Projects the commits of a queue entry onto the save contract. Undo stays local."
+  "Projects the commits of a queue entry onto the save contract. Undo stays
+  local. A commit without forward changes has nothing to save."
   [commits]
-  (mapv (fn [{:keys [id redo-changes]}]
-          {:commit-id id
-           :changes (vec redo-changes)})
+  (into []
+        (comp (filter (comp seq :redo-changes))
+              (map (fn [{:keys [id redo-changes]}]
+                     {:commit-id id
+                      :changes (vec redo-changes)})))
         commits))
 
 (defn- save-attempt-failed
@@ -2196,38 +2294,41 @@
                      :features features
                      :repair-in-response true
                      :commits (save-commits commits)}]
-    ;; UI read-only mode does not invalidate already queued edits.
-    (->> (update-file-request request-id params)
-         ;; Fails an unanswered request as a transient network error, so the
-         ;; retry path resends it instead of blocking the queue.
-         (rx/timeout save-request-timeout-ms
-                     (rx/throw (ex-info "The save request timed out"
-                                        {:type :network
-                                         :code :save-request-timeout
-                                         :file-id file-id})))
-         (rx/take 1)
-         ;; Without a valid confirmation, the outcome of the save is unknown.
-         (rx/if-empty nil)
-         (rx/mapcat (fn [answer]
-                      (if (porder/valid-save-response? params answer)
-                        (let [result {:answer answer
-                                      :request-id request-id
-                                      :sent-revn sent-revn
-                                      :vern file-vern
-                                      :base-id (:base-id order)
-                                      :base-proven base-proven
-                                      :load-id workspace-load-id}]
-                          (rx/concat
-                           (if-let [rejected (:rejected answer)]
-                             (rx/of (rollback-rejected commit rejected result))
-                             (rx/empty))
-                           (rx/of (begin-opt-in-settlement id result))))
-                        (rx/throw (ex-info "The save response does not confirm the requested changes"
-                                           {:type :persistence
-                                            :code :invalid-save-response
-                                            :file-id file-id})))))
-         (rx/catch (fn [cause]
-                     (rx/of (save-attempt-failed id cause (- (inst-ms (ct/now)) sent-at))))))))
+    ;; UI read-only mode does not invalidate already queued edits. An entry
+    ;; left with no forward changes settles without a POST.
+    (if (empty? (:commits params))
+      (rx/of (commit-persisted commit))
+      (->> (update-file-request request-id params)
+           ;; Fails an unanswered request as a transient network error, so the
+           ;; retry path resends it instead of blocking the queue.
+           (rx/timeout save-request-timeout-ms
+                       (rx/throw (ex-info "The save request timed out"
+                                          {:type :network
+                                           :code :save-request-timeout
+                                           :file-id file-id})))
+           (rx/take 1)
+           ;; Without a valid confirmation, the outcome of the save is unknown.
+           (rx/if-empty nil)
+           (rx/mapcat (fn [answer]
+                        (if (porder/valid-save-response? params answer)
+                          (let [result {:answer answer
+                                        :request-id request-id
+                                        :sent-revn sent-revn
+                                        :vern file-vern
+                                        :base-id (:base-id order)
+                                        :base-proven base-proven
+                                        :load-id workspace-load-id}]
+                            (rx/concat
+                             (if-let [rejected (:rejected answer)]
+                               (rx/of (rollback-rejected commit rejected result))
+                               (rx/empty))
+                             (rx/of (begin-opt-in-settlement id result))))
+                          (rx/throw (ex-info "The save response does not confirm the requested changes"
+                                             {:type :persistence
+                                              :code :invalid-save-response
+                                              :file-id file-id})))))
+           (rx/catch (fn [cause]
+                       (rx/of (save-attempt-failed id cause (- (inst-ms (ct/now)) sent-at)))))))))
 
 (defn- persist-commit
   "Sends the queued commit, stamping the attempt first. A commit whose

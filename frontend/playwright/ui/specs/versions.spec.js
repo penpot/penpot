@@ -18,7 +18,7 @@ test("Save and restore version", async ({ page }) => {
 
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.mockRPC(

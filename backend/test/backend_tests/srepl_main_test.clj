@@ -140,30 +140,36 @@
               (t/is (= page-name (:page-name head)))
               (t/is (= (inc previous-revn) (:revn head))))))))))
 
-(t/deftest admin-backups-are-listed-in-srepl-but-not-exposed-by-public-rpcs
+(t/deftest legacy-admin-backups-are-listed-in-srepl-but-not-exposed-by-public-rpcs
   (with-redefs [sys/system th/*system*]
-    (let [profile (th/create-profile* 1)
-          file-id (create-snapshot-test-file profile 1)
-          admin   (srepl/take-file-snapshot! :file-id file-id :label "Administrative backup")
-          _       (save-page-name profile file-id "Manual version")
-          manual  (snapshot-rpc :create-file-snapshot profile file-id :label "User version")
-          _       (save-page-name profile file-id "Automatic version")
-          auto    (create-snapshot file-id {:label "Automatic backup" :created-by "system"})
-          _       (save-page-name profile file-id "Current version")
-          expired (create-snapshot file-id {:label "Expired backup" :created-by "admin"
-                                            :deleted-at (ct/in-past {:hours 1})})
-          output  (with-out-str (srepl/list-file-snapshots! file-id))
-          listed  (snapshot-rpc :get-file-snapshots profile file-id)
-          before  (get-file-head th/*system* file-id)]
+    (let [profile  (th/create-profile* 1)
+          file-id  (create-snapshot-test-file profile 1)
+          legacy   (create-snapshot file-id {:label "Legacy administrative backup"
+                                             :created-by "admin"})
+          _        (save-page-name profile file-id "After legacy")
+          operator (srepl/take-file-snapshot! :file-id file-id :label "Operator backup")
+          _        (save-page-name profile file-id "Manual version")
+          manual   (snapshot-rpc :create-file-snapshot profile file-id :label "User version")
+          _        (save-page-name profile file-id "Automatic version")
+          auto     (create-snapshot file-id {:label "Automatic backup" :created-by "system"})
+          _        (save-page-name profile file-id "Current version")
+          expired  (create-snapshot file-id {:label "Expired backup" :created-by "admin"
+                                             :deleted-at (ct/in-past {:hours 1})})
+          output   (with-out-str (srepl/list-file-snapshots! file-id))
+          listed   (snapshot-rpc :get-file-snapshots profile file-id)
+          before   (get-file-head th/*system* file-id)]
       (t/is (th/success? manual))
       (t/is (th/success? listed))
-      (t/is (= #{(get-in manual [:result :id]) (:id auto)}
+      (t/is (= "system" (:created-by operator)))
+      (t/is (nil? (:deleted-at (th/db-get :file-change {:file-id file-id :id (:id operator)}
+                                          {::db/remove-deleted false}))))
+      (t/is (= #{(get-in manual [:result :id]) (:id auto) (:id operator)}
                (into #{} (map :id) (:result listed))))
-      (doseq [snapshot [admin (:result manual) auto]]
+      (doseq [snapshot [legacy operator (:result manual) auto]]
         (t/is (str/includes? output (str (:id snapshot)))))
       (t/is (not (str/includes? output (str (:id expired)))))
       (doseq [method [:get-file-snapshot :restore-file-snapshot]]
-        (let [out (snapshot-rpc method profile file-id :id (:id admin))]
+        (let [out (snapshot-rpc method profile file-id :id (:id legacy))]
           (t/is (= :snapshot-not-found (th/ex-code (:error out))))))
       (t/is (= :snapshot-not-found
                (:code (get-restore-error #(srepl/restore-file-snapshot! file-id :id (:id expired))))))
@@ -243,7 +249,7 @@
           label     "Before maintenance"
           restore   fsnap/restore!
           restored  (volatile! nil)]
-      (t/is (= 2 (srepl/take-team-snapshot! team-id :label label :rollback? false)))
+      (t/is (= 2 (count (:created (srepl/take-team-snapshot! team-id :label label :rollback? false)))))
       (doseq [file-id files]
         (save-page-name profile file-id "Edited after backup"))
       (let [before (get-heads)

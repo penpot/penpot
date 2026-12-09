@@ -41,6 +41,14 @@
                        (into-array String label-values))
       0.0))
 
+(defn- histogram-sum
+  [metrics id]
+  (or (.getSampleValue ^CollectorRegistry (mtx/get-registry metrics)
+                       ^String (str "penpot_rpc_update_file_" id "_sum")
+                       (into-array String [])
+                       (into-array String []))
+      0.0))
+
 (defn- refused
   [stage code outcome]
   (counter (::mtx/metrics th/*system*) "refused"
@@ -197,7 +205,7 @@
                       ["Accepted" "Rejected" "Later"])
         changes (into [] (mapcat :redo-changes) groups)
         checks  (atom 0)]
-    (binding [cf/flags #{:soft-file-validation :file-schema-validation}
+    (binding [cf/flags #{:soft-file-validation :soft-file-schema-validation :file-schema-validation}
               pmap/*tracked* (pmap/create-tracked)]
       (with-redefs [bfc/get-resolved-file-libraries (fn [_ _] {})
                     val/validate-file-affected!
@@ -213,7 +221,20 @@
           (t/is (= (mapv :commit-id (subvec groups 1))
                    (get-in result [::files-update/rejected :commit-ids]))))))
     (t/is (< 1 @checks))
-    (t/is (= 1.0 (soft-failures metrics "affected" "child-not-found")))))
+    (t/is (= 1.0 (soft-failures metrics "affected" "child-not-found")))
+    (t/is (= 1.0 (soft-failures metrics "schema" "unknown")))))
+
+(t/deftest lagged-response-records-the-bytes-it-returns
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        metrics (::mtx/metrics th/*system*)]
+    (t/is (nil? (:error (save ctx :update-file {:changes [(rename-page page-id "First")]}))))
+    (t/is (nil? (:error (save ctx :update-file {:changes [(rename-page page-id "Second")]}))))
+    (let [before   (histogram-sum metrics "lagged_bytes")
+          out      (save ctx :update-file {:changes [(rename-page page-id "Third")]})
+          after    (histogram-sum metrics "lagged_bytes")
+          expected (transduce (map (comp alength :changes)) + 0 (revisions file-id))]
+      (t/is (nil? (:error out)))
+      (t/is (= (double expected) (- after before))))))
 
 (t/deftest hard-failures-count-the-stage-and-code
   (let [{:keys [page-id] :as ctx} (create-file)
@@ -293,21 +314,6 @@
         (t/is (= (inc partial) (refused "changes" "data-validation" "partial")))
         (t/is (= whole (refused "changes" "data-validation" "refused")))
         (t/is (= (+ 2 n) (rejected-commits "data-validation")))))))
-
-(t/deftest accepting-an-empty-prefix-counts-as-partial-without-a-write
-  (let [{:keys [page-id file-id] :as ctx} (create-file)
-        partial (refused "changes" "data-validation" "partial")
-        whole   (refused "changes" "data-validation" "refused")
-        n       (rejected-commits "data-validation")
-        bad     (commit (invalid-type page-id))
-        result  (:result (save ctx :update-file-v2 {:commits [(commit) bad]}))]
-    (t/is (= [(:commit-id bad)] (get-in result [:rejected :commit-ids])))
-    (t/is (= [] (:written result)))
-    (t/is (not (contains? result :saved-revn)))
-    (t/is (empty? (revisions file-id)))
-    (t/is (= (inc partial) (refused "changes" "data-validation" "partial")))
-    (t/is (= whole (refused "changes" "data-validation" "refused")))
-    (t/is (= (inc n) (rejected-commits "data-validation")))))
 
 (t/deftest an-admitted-stale-revision-counts-even-if-all-commits-are-rejected
   (doseq [command [:update-file :update-file-v2]]

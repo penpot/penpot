@@ -186,7 +186,7 @@ test("BUG 7760 - Layout losing properties when changing parents", async ({
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -223,7 +223,7 @@ test("BUG 9061 - Group blur visibility toggle icon not updating", async ({
   );
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "design/update-file-9061.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspace.goToWorkspace({
@@ -423,7 +423,7 @@ test("BUG 9543 - Layout padding inputs not showing 'mixed' when needed", async (
   );
   await workspace.mockRPC(
     "update-file-v2?id=*",
-    "design/update-file-9543.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspace.goToWorkspace({

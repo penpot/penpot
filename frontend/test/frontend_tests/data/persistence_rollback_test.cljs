@@ -315,7 +315,8 @@
 
 (t/deftest reconciliation-only-drops-unsent-compensations-of-the-matching-file-version
   (let [compensation (fn [id file-id vern]
-                       {:id id :file-id file-id :file-vern vern :compensation true})
+                       {:id id :file-id file-id :file-vern vern :compensation true
+                        :redo-changes [{:type :mod-page :id :compensation}]})
         attempted    (assoc (pcm/queue-entry [(compensation :attempted :file 0)]) :attempted true)
         empty-entry  (pcm/queue-entry [(compensation :only-compensation :file 0)])
         mixed-entry  (pcm/queue-entry [{:id :ordinary :file-id :file :file-vern 0}

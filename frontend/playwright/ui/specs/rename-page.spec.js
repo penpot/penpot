@@ -52,7 +52,7 @@ async function setupWorkspace(workspacePage) {
   // Mock the save so rename commits don't fail.
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({

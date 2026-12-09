@@ -251,6 +251,81 @@
               (rx/take 1)
               (rx/observe-on :async)))))))
 
+(t/deftest ^:async a-slow-recovery-read-is-not-cut-by-the-unseen-changes-timeout
+  (let [read-answer (rx/subject)
+        timeout     rx/timeout]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page (uuid/next)
+               data (thp/file-data page (uuid/next) "Slow")]
+           (mock/with-mocks*
+             {rx/timeout (mock/stub (fn [ms with ob]
+                                      (if (= 10000 ms)
+                                        (rx/of nil)
+                                        (timeout ms with ob))))}
+             (ptk/emit! store
+                        #(assoc-in % [:files file-id :data]
+                                   (thp/file-data page (uuid/next) "Initial"))
+                        (#'dps/reconcile-file file-id {:minimum 0}))
+             (await (async/wait-for #(= [file-id] (mapv :id (file-reads requests)))
+                                    "the recovery read starts" {:signal requests$}))
+             (await (async/settle))
+             (t/is (= 0 (get-in @store [:files file-id :revn]))
+                   "the read stays pending instead of timing out")
+             (rx/push! read-answer {:id file-id :vern 0 :revn 1 :data data})
+             (await (async/wait-for-store store #(= 1 (get-in @store [:files file-id :revn]))
+                                          "the delayed read installs the state")))))
+       (fn [cmd _]
+         (->> (case cmd :get-file read-answer (rx/empty))
+              (rx/take 1)
+              (rx/observe-on :async)))))))
+
+(t/deftest ^:async a-workspace-replacing-read-error-drops-the-file-commits
+  (let [cause    (ex-info "gone" {:type :not-found})
+        captured (atom nil)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page (uuid/next)]
+           (ptk/emit! store
+                      #(assoc-in % [:files file-id :data]
+                                 (thp/file-data page (uuid/next) "Initial"))
+                      (thp/rename-commit file-id page (uuid/next) "A" "B")
+                      (#'dps/reconcile-file file-id {:minimum 0}))
+           (await (async/wait-for #(= 1 (count (file-reads requests)))
+                                  "the recovery read starts" {:signal requests$}))
+           (await (async/wait-for-store store
+                                        #(nil? (get-in @store [:persistence :reconciliations file-id]))
+                                        "the reconciliation is abandoned"))
+           (t/is (= :not-found (:type (ex-data @captured))))
+           (t/is (empty? (get-in @store [:persistence :queue])))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw cause)
+           :update-file-v2 (rx/empty)
+           (rx/empty)))
+       #(reset! captured %)))))
+
+(t/deftest ^:async a-reconciliation-notice-names-an-other-file
+  (let [other (uuid/next)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store]}]
+         (ptk/emit! store
+                    #(-> %
+                         (assoc-in [:files file-id :name] "Current")
+                         (assoc-in [:files other :name] "Other")
+                         (assoc-in [:persistence :reconciliations other]
+                                   {:loading false :minimum 0 :vern 0}))
+                    (#'dps/refresh-reconciliation-notice))
+         (await (async/wait-for-store store #(some? (get-in @store [:notification :links]))
+                                      "the notice is shown"))
+         (t/is (= "errors.save-reconciliation-failed-in-file"
+                  (get-in @store [:notification :content])))
+         (t/is (fn? (-> @store :notification :links first :callback))))
+       (fn [_ _] (rx/empty))))))
+
 (defn- ^:async check-head-read-and-backoff
   [first]
   (let [first-answer (rx/subject)

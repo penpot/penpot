@@ -152,7 +152,7 @@ test("BUG 10638 - Invalid padding input on multi-selection must not persist stri
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "design/update-file-9543.json",
+    "workspace/update-file-empty.json",
   );
 
   // Inspect only redo changes: layout padding and gap values must be

@@ -67,7 +67,7 @@ test("User draws a rect", async ({ page }) => {
   await workspacePage.setupEmptyFile();
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace();
@@ -135,7 +135,7 @@ test("Selection size badge shows unrotated dimensions for rotated single selecti
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -224,7 +224,7 @@ test("User makes a group", async ({ page }) => {
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -260,7 +260,7 @@ test("Bug 7525 - User moves a scrollbar and no selection rectangle appears", asy
   );
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -363,7 +363,7 @@ test("Bug 9066 - Problem with grid layout", async ({ page }) => {
 
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-create-rect.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -596,7 +596,7 @@ test("BUG 13415 - Grid layout overlay is not removed when deleting a board", asy
   await workspacePage.mockGetFile("workspace/get-file-13415.json");
   await workspacePage.mockRPC(
     "update-file-v2?id=*",
-    "workspace/update-file-13415.json",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace();

@@ -76,6 +76,12 @@
        (filter :changes)
        (mapv #(update % :changes blob/decode))))
 
+(defn- delete-boundary
+  [file-id]
+  (db/exec! th/*system*
+            ["UPDATE file_data SET metadata = metadata - 'catch-up-boundary' WHERE file_id = ? AND id = ?"
+             file-id file-id]))
+
 (defn- mdata-of
   [type]
   (first (get-in th/*system* [:app.rpc/methods type])))
@@ -108,6 +114,7 @@
                                    ["missing commit ID" (dissoc group :commit-id)]
                                    ["invalid commit ID" (assoc group :commit-id 1)]
                                    ["missing changes" (dissoc group :changes)]
+                                   ["empty changes" (assoc group :changes [])]
                                    ["changes must be a vector" (assoc group :changes (first changes))]
                                    ["invalid change" (assoc group :changes [{:type :mod-obj}])]]]
       (t/testing label
@@ -186,6 +193,26 @@
                    (get-in out [:result :recovery])))
           (t/is (= 3 (get-in out [:result :saved-revn])))
           (t/is (not (contains? (:result out) :lagged))))))))
+
+(t/deftest save-recovery-requires-the-catch-up-boundary
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        group (fn [name] (commit [{:type :mod-page :id page-id :name name}]))]
+    (save ctx {:commits [(group "First")]})
+    (delete-boundary file-id)
+    (binding [cf/flags (conj cf/flags :file-catch-up)]
+      (let [out (save ctx {:commits [(group "Second")]})]
+        (t/is (= 2 (get-in out [:result :saved-revn])))
+        (t/is (= :reload (get-in out [:result :recovery :mode])))))))
+
+(t/deftest save-recovery-rejects-a-boundary-from-another-vern
+  (let [{:keys [file-id page-id] :as ctx} (create-file)
+        group (fn [name] (commit [{:type :mod-page :id page-id :name name}]))]
+    (save ctx {:commits [(group "First")]})
+    (th/db-update! :file {:vern 11} {:id file-id})
+    (binding [cf/flags (conj cf/flags :file-catch-up)]
+      (let [out (save ctx {:vern 11 :commits [(group "Second")]})]
+        (t/is (= 2 (get-in out [:result :saved-revn])))
+        (t/is (= :reload (get-in out [:result :recovery :mode])))))))
 
 (t/deftest identifies-all-predecessors-even-when-one-is-too-old-for-catch-up
   (let [{:keys [file-id page-id] :as ctx} (create-file)
@@ -323,25 +350,15 @@
         (t/is (= 1 (:revn (first rows))))
         (t/is (= (:changes commit-1) (:changes (first rows))))))))
 
-(t/deftest an-accepted-prefix-without-redo-writes-no-row
+(t/deftest rejects-a-commit-without-changes
   (let [{:keys [file-id page-id] :as ctx} (create-file)
-        shape-id (uuid/next)
-        first-id (-> (save ctx {:commits [(commit [(th/add-rect-change page-id shape-id)])]})
-                     :result :written peek :id)
-        good     (commit [])
-        bad      (commit [(break-parent page-id shape-id)])
-        later    (commit [{:type :add-page :id (uuid/next) :name "Not saved"}])
-        out      (binding [cf/flags (conj cf/flags :file-catch-up)]
-                   (save ctx {:commits [good bad later]}))
-        result   (:result out)]
-    (t/is (nil? (:error out)))
-    (t/is (= {:revn 1 :vern 0 :written []
-              :recovery {:mode :wait :since 0 :until 1 :required [{:revn 1 :id first-id}]}}
-             (dissoc result :rejected)))
-    (t/is (= [(:commit-id bad) (:commit-id later)] (get-in result [:rejected :commit-ids])))
-    (t/is (= (:commit-id bad) (get-in result [:rejected :failed-commit-id])))
-    (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
-    (t/is (= [first-id] (mapv :id (get-file-changes ctx))))))
+        shape-id (uuid/next)]
+    (save ctx {:commits [(commit [(th/add-rect-change page-id shape-id)])]})
+    (let [out (save ctx {:commits [(commit [])]})]
+      (t/is (th/ex-of-type? (:error out) :validation))
+      (t/is (th/ex-of-code? (:error out) :params-validation))
+      (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
+      (t/is (= 1 (count (get-file-changes ctx)))))))
 
 (t/deftest keeps-the-audit-event-name-of-the-command-it-replaces
   (let [{:keys [page-id] :as ctx} (create-file)

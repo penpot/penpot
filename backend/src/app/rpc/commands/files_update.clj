@@ -54,6 +54,8 @@
 (declare ^:private take-snapshot?)
 (declare ^:private invalidate-caches!)
 (declare ^:private infrastructure-error?)
+(declare ^:private sql:catch-up-head)
+(declare ^:private valid-catch-up-boundary?)
 
 ;; PUBLIC API; intended to be used outside of this module
 (declare update-file-data!)
@@ -96,7 +98,7 @@
     [:vector {:min 1}
      [:map {:closed true}
       [:commit-id ::sm/uuid]
-      [:changes [:vector cpc/schema:change]]]]]])
+      [:changes [:vector {:min 1} cpc/schema:change]]]]]])
 
 (def ^:private schema:rejected-commits
   [:map
@@ -599,6 +601,12 @@
                        (not (and edit-matches? (contains? cf/flags :file-catch-up)))
                        :wait
 
+                       ;; The save must prove the same epoch the GET requires.
+                       (not (valid-catch-up-boundary?
+                             (db/exec-one! conn [sql:catch-up-head id])
+                             since))
+                       :reload
+
                        ;; The GET must also prove the one edit just written.
                        (> (inc (count rows)) catch-up-row-limit)
                        :reload
@@ -749,7 +757,7 @@
 
       (with-meta (cond-> (if (= :v2 response-version)
                            (get-update-file-v2-result cfg params revn revisions rejected media-relinked)
-                           {:revn revn :lagged (get-lagged-changes conn params)})
+                           {:revn revn :lagged (get-lagged-changes cfg params)})
                    media-relinked
                    (assoc :media-relinked true)
 
@@ -1527,11 +1535,16 @@
     order by s.created_at asc")
 
 (defn- get-lagged-changes
-  [conn {:keys [id revn] :as params}]
-  (->> (db/exec! conn [sql:lagged-changes id revn])
-       (filter :changes)
-       (mapv (fn [row]
-               (update row :changes blob/decode)))))
+  [cfg {:keys [id revn] :as params}]
+  (let [rows (->> (db/exec! cfg [sql:lagged-changes id revn])
+                  (filter :changes)
+                  (vec))]
+    (when (seq rows)
+      (record-metric cfg {:id :update-file-lagged-bytes
+                          :val (double (transduce (map (comp alength :changes)) + 0 rows))}))
+    (mapv (fn [row]
+            (update row :changes blob/decode))
+          rows)))
 
 (def ^:private catch-up-redo-limit (* 4 1024 1024))
 (def ^:private catch-up-decoded-limit (* 16 1024 1024))

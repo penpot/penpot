@@ -493,7 +493,9 @@
     (db/tx-run! sys/system
                 (fn [cfg]
                   (let [file (bfc/get-file cfg file-id :realize? true :lock-for-update? true)]
-                    (fsnap/create! cfg file {:label label :created-by "admin"}))))))
+                    (fsnap/create! cfg file {:label label
+                                             :created-by "system"
+                                             :keep? true}))))))
 
 (defn restore-file-snapshot!
   "Restore an available snapshot by its UUID (`:id`). Find the ID with
@@ -520,9 +522,14 @@
 
 (defn take-team-snapshot!
   [team-id & {:keys [label rollback?] :or {rollback? true}}]
-  (let [team-id (h/parse-uuid team-id)]
-    (-> (assoc sys/system ::db/rollback rollback?)
-        (db/tx-run! h/take-team-snapshot! team-id label))))
+  (let [team-id (h/parse-uuid team-id)
+        result  (-> (assoc sys/system ::db/rollback rollback?)
+                    (db/tx-run! h/take-team-snapshot! team-id label))]
+    (doseq [[outcome entries] (sort-by (comp name key) result)]
+      (when (seq entries)
+        (println (name outcome))
+        (print-table [:file-id :revn :label :id :code] entries)))
+    result))
 
 (defn restore-team-snapshot!
   "Restore one available administrative backup with this exact label for

@@ -77,7 +77,8 @@
         (t/is (uuid? file-id))
         (t/is (= (:name data) (:name result)))
         (t/is (= proj-id (:project-id result)))
-        (t/is (not (contains? result :storage-object-id)))))
+        (t/is (not (contains? result :storage-object-id)))
+        (t/is (not (contains? (:metadata result) :catch-up-boundary)))))
 
     (t/testing "rename file"
       (let [data {::th/type :rename-file
@@ -947,6 +948,21 @@
         (t/is (not (contains? (:result out) :storage-object-id))))
       (t/testing "a residual metadata pointer does not reach the client"
         (t/is (not (contains? (:metadata (:result out)) :storage-ref-id)))))))
+
+(t/deftest get-file-does-not-expose-the-catch-up-boundary
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        row     (th/db-get :file-data {:file-id (:id file) :id (:id file)})]
+    (t/is (= "genesis"
+             (get-in (db/decode-json-pgobject (:metadata row))
+                     [:catch-up-boundary :kind])))
+    (let [out (th/command! {::th/type :get-file
+                            ::rpc/profile-id (:id profile)
+                            :id (:id file)})]
+      (t/is (nil? (:error out)))
+      (t/is (not (contains? (:metadata (:result out)) :catch-up-boundary)))
+      (t/is (not (contains? (:metadata (:result out)) "catch-up-boundary"))))))
 
 (t/deftest permissions-checks-link-to-library-1
   (let [profile1 (th/create-profile* 1)

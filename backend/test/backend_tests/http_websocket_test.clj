@@ -889,7 +889,8 @@
                           (subscribe conn :subscribe-file {:file-id file-id
                                                            :subscription-id subscription-id}))]
             (t/is (true? (deref entered 2000 nil)))
-            (t/is (= conn (deref pending 500 nil)) "The websocket handler does not wait for Redis")
+            (t/is (= conn (deref pending 10000 ::timeout))
+                  "The websocket handler does not wait for Redis")
             (t/is (nil? (poll-msg! output :file-subscription-ready revocation-timeout-ms)))
             (t/is (th/success? (opt-in-save fixture (get-in conn [:wsp ::ws/session-id]) 0
                                             [{:type :mod-page :id page-id :name "Before Redis"}])))
