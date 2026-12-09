@@ -22,7 +22,7 @@ Model, schema, and persistence shape:
 - URL construction on either runtime: `mem:common/uri` for relative-path resolution and preserving a deployment subpath.
 - For organization and team permission rules shared across runtimes, start at `app.common.types.organization`.
 - Config and team feature flags, activation and persistence, file compatibility, and mixed-version rollout risks: `mem:common/feature-flags`.
-- Token data structures, token import/export, active theme/set semantics, and schema/coercion behavior: `mem:common/tokens-schema-subtleties`.
+- Token data structures, token import/export, active theme/set semantics, and schema/coercion behavior: `mem:common/tokens`.
 
 Geometry and layout:
 - Shape geometry invariants, coordinate drift and approximate comparisons: `mem:common/geometry`.
