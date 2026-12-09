@@ -358,3 +358,31 @@
         result (gsh/transform-shape line (ctm/resize-modifiers (gpt/point 1 2) (gpt/point 0 0)))
         [p0 _ _ p3] (:points result)]
     (t/is (close? 0 (gpt/distance p0 p3)))))
+
+(t/deftest non-finite-transform-keeps-the-shape
+  ;; A hug layout on a flat board divided by zero in the new renderer and
+  ;; sent a NaN or infinite matrix; the shape lost its geometry and the
+  ;; backend rejected the whole save (#13637).
+  (doseq [type   [:rect :frame]
+          matrix [(gmt/matrix ##NaN 0 0 1 0 0)
+                  (gmt/matrix 1 0 0 ##Inf 0 0)
+                  (gmt/matrix 1 0 0 1 ##NaN 0)]]
+    (let [shape (create-test-shape type {:x 10 :y 10 :width 100 :height 50})]
+      (t/is (= shape (gsh/apply-transform shape matrix))))))
+
+(t/deftest plain-map-points-keep-the-shape
+  ;; Points that are plain maps instead of Point records transform to nil,
+  ;; which left the shape with no selrect (#13637).
+  (let [shape  (create-test-shape :rect {:x 10 :y 10 :width 100 :height 50})
+        shape  (update shape :points #(mapv (fn [p] (into {} p)) %))]
+    (t/is (= shape (gsh/apply-transform shape (gmt/scale-matrix (gpt/point 2 2)))))
+    (t/is (= shape (gsh/apply-transform shape (gmt/translate-matrix (gpt/point 5 5)))))))
+
+(t/deftest out-of-range-transform-keeps-the-shape
+  ;; The backend rejects geometry outside the int32 range, so a finite
+  ;; transform that pushes a shape there must not be applied either.
+  (doseq [type   [:rect :frame]
+          matrix [(gmt/scale-matrix (gpt/point 1e8 1))
+                  (gmt/translate-matrix (gpt/point 0 3e9))]]
+    (let [shape (create-test-shape type {:x 10 :y 10 :width 100 :height 50})]
+      (t/is (= shape (gsh/apply-transform shape matrix))))))

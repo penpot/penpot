@@ -744,7 +744,8 @@ pub fn reflow_grid_layout(
     bounds: &mut HashMap<Uuid, Bounds>,
 ) -> Result<VecDeque<Modifier>> {
     let mut result = VecDeque::new();
-    let layout_bounds = bounds.find(shape);
+    // Flat bounds have no axis to lay out on nor a size to scale from.
+    let layout_bounds = bounds.find(shape).with_min_size(MIN_SIZE);
     let children: HashSet<Uuid> = shape.children_ids_iter(true).copied().collect();
 
     let column_tracks = calculate_tracks(

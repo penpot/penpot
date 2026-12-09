@@ -13,7 +13,9 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gco]
+   [app.common.logging :as l]
    [app.common.math :as mth]
+   [app.common.schema :as sm]
    [app.common.types.modifiers :as ctm]
    [app.common.types.path :as path]))
 
@@ -381,19 +383,60 @@
                                                   :transform transform}))
         (assoc :rotation rotation))))
 
+(defn- finite-matrix?
+  [m]
+  (and ^boolean (mth/finite? (dm/get-prop m :a))
+       ^boolean (mth/finite? (dm/get-prop m :b))
+       ^boolean (mth/finite? (dm/get-prop m :c))
+       ^boolean (mth/finite? (dm/get-prop m :d))
+       ^boolean (mth/finite? (dm/get-prop m :e))
+       ^boolean (mth/finite? (dm/get-prop m :f))))
+
+(defn- safe-number?
+  "Whether `v` is in the range the backend accepts for geometry."
+  [v]
+  (and ^boolean (mth/finite? v)
+       (<= sm/min-safe-int v sm/max-safe-int)))
+
+(defn- safe-point?
+  [p]
+  (and ^boolean (safe-number? (dm/get-prop p :x))
+       ^boolean (safe-number? (dm/get-prop p :y))))
+
+(defn- safe-geometry?
+  [shape]
+  (let [selrect (dm/get-prop shape :selrect)]
+    (and (some? selrect)
+         ^boolean (safe-number? (dm/get-prop selrect :x1))
+         ^boolean (safe-number? (dm/get-prop selrect :y1))
+         ^boolean (safe-number? (dm/get-prop selrect :x2))
+         ^boolean (safe-number? (dm/get-prop selrect :y2))
+         ^boolean (safe-number? (dm/get-prop selrect :width))
+         ^boolean (safe-number? (dm/get-prop selrect :height))
+         (every? safe-point? (dm/get-prop shape :points)))))
+
 (defn apply-transform
   "Given a new set of points transformed, set up the rectangle so it keeps
-  its properties. We adjust de x,y,width,height and create a custom transform"
+  its properties. We adjust de x,y,width,height and create a custom transform.
+
+  The shape is returned unchanged when the transform would leave it with
+  invalid geometry: a non-finite matrix, points that are not Point
+  instances, or a result without selrect or with values outside the range
+  the backend accepts."
   [shape transform-mtx]
-  (cond
-    (nil? transform-mtx)
+  (if (nil? transform-mtx)
     shape
-
-    ^boolean (gmt/move? transform-mtx)
-    (apply-transform-move shape transform-mtx)
-
-    :else
-    (apply-transform-generic shape transform-mtx)))
+    (let [result (when (and ^boolean (finite-matrix? transform-mtx)
+                            (every? gpt/point? (dm/get-prop shape :points)))
+                   (if ^boolean (gmt/move? transform-mtx)
+                     (apply-transform-move shape transform-mtx)
+                     (apply-transform-generic shape transform-mtx)))]
+      (if ^boolean (safe-geometry? result)
+        result
+        (do
+          (l/wrn :hint "skipping transform that would invalidate shape geometry"
+                 :id (dm/get-prop shape :id))
+          shape)))))
 
 (defn- update-group-viewbox
   "Updates the viewbox for groups imported from SVG's"
