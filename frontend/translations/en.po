@@ -1950,33 +1950,33 @@ msgstr ""
 "Couldn't get the latest changes from “%s”. Retry or reopen that file. Your "
 "pending edits are still here."
 
-#: src/app/main/data/persistence.cljs:1979
+#: src/app/main/data/persistence.cljs:1980
 msgid "errors.save-rejected-changes-undone"
 msgstr "Some changes couldn't be saved, so your latest changes were undone."
 
-#: src/app/main/data/persistence.cljs:1964
+#: src/app/main/data/persistence.cljs:1965
 msgid "errors.save-rejected-changes-undone-in-file"
 msgstr ""
 "Some changes to “%s” couldn't be saved, so your latest changes to that file "
 "were undone."
 
-#: src/app/main/data/persistence.cljs:1974
+#: src/app/main/data/persistence.cljs:1975
 msgid "errors.save-rejected-damaged-data"
 msgstr ""
 "This page has damaged data that can't be repaired automatically, so changes "
 "to it can't be saved and were undone. Contact support."
 
-#: src/app/main/data/persistence.cljs:408, src/app/main/data/persistence.cljs:1901, src/app/main/data/persistence.cljs:1958, src/app/main/data/persistence.cljs:1959
+#: src/app/main/data/persistence.cljs:408, src/app/main/data/persistence.cljs:1902, src/app/main/data/persistence.cljs:1959, src/app/main/data/persistence.cljs:1960
 msgid "errors.save-rejected-kept-saved-changes"
 msgstr ""
 "Some changes couldn't be saved. Part of your action is still saved because "
 "undoing it could overwrite newer changes."
 
-#: src/app/main/data/persistence.cljs:1813
+#: src/app/main/data/persistence.cljs:1814
 msgid "errors.save-retrying"
 msgstr "Connection lost. Retrying to save your changes."
 
-#: src/app/main/data/persistence.cljs:1812
+#: src/app/main/data/persistence.cljs:1813
 msgid "errors.save-retrying-busy"
 msgstr "The server is busy. Retrying to save your changes."
 
@@ -7460,11 +7460,11 @@ msgstr "Used by %s. To remove it, disconnect %s first."
 msgid "workspace.notification-pill.detail"
 msgstr "Details"
 
-#: src/app/main/data/persistence.cljs:1900, src/app/main/data/persistence.cljs:1909, src/app/main/data/persistence.cljs:1957
+#: src/app/main/data/persistence.cljs:1901, src/app/main/data/persistence.cljs:1910, src/app/main/data/persistence.cljs:1958
 msgid "workspace.notifications.file-repair-complete"
 msgstr "We fixed some issues in this file."
 
-#: src/app/main/data/persistence.cljs:1902, src/app/main/data/persistence.cljs:1969
+#: src/app/main/data/persistence.cljs:1903, src/app/main/data/persistence.cljs:1970
 msgid "workspace.notifications.file-repair-complete-changes-undone"
 msgstr ""
 "We fixed some issues in this file. Some changes couldn't be saved, so your "

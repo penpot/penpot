@@ -30,6 +30,7 @@
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.i18n :refer [tr-stub]]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.persistence :as thp :refer [local-commit with-persistence]]
    [potok.v2.core :as ptk]))
@@ -261,7 +262,7 @@
                data (thp/file-data page (uuid/next) "Slow")]
            (mock/with-mocks*
              {rx/timeout (mock/stub (fn [ms with ob]
-                                      (if (= 10000 ms)
+                                      (if (= @#'dps/unseen-changes-timeout-ms ms)
                                         (rx/of nil)
                                         (timeout ms with ob))))}
              (ptk/emit! store
@@ -292,6 +293,7 @@
                       #(assoc-in % [:files file-id :data]
                                  (thp/file-data page (uuid/next) "Initial"))
                       (thp/rename-commit file-id page (uuid/next) "A" "B")
+                      ::dps/force-persist
                       (#'dps/reconcile-file file-id {:minimum 0}))
            (await (async/wait-for #(= 1 (count (file-reads requests)))
                                   "the recovery read starts" {:signal requests$}))
@@ -307,23 +309,68 @@
            (rx/empty)))
        #(reset! captured %)))))
 
-(t/deftest ^:async a-reconciliation-notice-names-an-other-file
+(t/deftest ^:async a-non-replacing-read-error-keeps-the-file-commits
+  (let [cause    (ex-info "forbidden" {:type :authorization})
+        captured (atom nil)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page (uuid/next)]
+           (ptk/emit! store
+                      #(assoc-in % [:files file-id :data]
+                                 (thp/file-data page (uuid/next) "Initial"))
+                      (thp/rename-commit file-id page (uuid/next) "A" "B")
+                      ::dps/force-persist
+                      (#'dps/reconcile-file file-id {:minimum 0}))
+           (await (async/wait-for #(= 1 (count (file-reads requests)))
+                                  "the recovery read starts" {:signal requests$}))
+           (await (async/wait-for-store store
+                                        #(nil? (get-in @store [:persistence :reconciliations file-id]))
+                                        "the reconciliation is abandoned"))
+           (await (async/settle))
+           (t/is (= :authorization (:type (ex-data @captured))))
+           (t/is (seq (get-in @store [:persistence :queue])))
+           (t/is (= :error (get-in @store [:persistence :status])))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw cause)
+           (rx/empty)))
+       #(reset! captured %)))))
+
+(t/deftest ^:async a-reconciliation-notice-names-and-retries-every-failed-file
   (let [other (uuid/next)]
     (await
      (thp/with-persistence
-       (^:async fn [{:keys [file-id store]}]
-         (ptk/emit! store
-                    #(-> %
-                         (assoc-in [:files file-id :name] "Current")
-                         (assoc-in [:files other :name] "Other")
-                         (assoc-in [:persistence :reconciliations other]
-                                   {:loading false :minimum 0 :vern 0}))
-                    (#'dps/refresh-reconciliation-notice))
-         (await (async/wait-for-store store #(some? (get-in @store [:notification :links]))
-                                      "the notice is shown"))
-         (t/is (= "errors.save-reconciliation-failed-in-file"
-                  (get-in @store [:notification :content])))
-         (t/is (fn? (-> @store :notification :links first :callback))))
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page       (uuid/next)
+               other-page (uuid/next)]
+           ;; The notice runs at emit time, so the stub must wrap the emit.
+           (with-redefs [i18n/tr tr-stub]
+             (ptk/emit! store
+                        #(-> %
+                             (assoc-in [:files file-id :data]
+                                       (thp/file-data page (uuid/next) "Current"))
+                             (assoc-in [:files file-id :name] "Current")
+                             (assoc-in [:files other :data]
+                                       (thp/file-data other-page (uuid/next) "Other"))
+                             (assoc-in [:files other :name] "Other")
+                             (assoc-in [:persistence :reconciliations file-id]
+                                       {:loading false :minimum 0 :vern 0})
+                             (assoc-in [:persistence :reconciliations other]
+                                       {:loading false :minimum 0 :vern 0}))
+                        (#'dps/refresh-reconciliation-notice)))
+           (await (async/wait-for-store store #(some? (get-in @store [:notification :links]))
+                                        "the notice is shown"))
+           (t/is (= "errors.save-reconciliation-failed-in-file(Other)"
+                    (get-in @store [:notification :content])))
+           (let [callback (-> @store :notification :links first :callback)]
+             ;; The link emits through `st/emit!`, which targets the global
+             ;; store; route it to the fixture's store instead.
+             (with-redefs [st/emit! (fn [& events] (apply ptk/emit! store events))]
+               (callback))
+             (await (async/wait-for #(= 2 (count (filter (comp #{:get-file} first)
+                                                         @requests)))
+                                    "both files are retried" {:signal requests$})))))
        (fn [_ _] (rx/empty))))))
 
 (defn- ^:async check-head-read-and-backoff

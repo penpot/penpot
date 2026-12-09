@@ -1984,36 +1984,36 @@ msgstr ""
 "No se han podido leer los últimos cambios de «%s». Prueba de nuevo o abre "
 "otra vez ese archivo. Tus cambios pendientes se conservan."
 
-#: src/app/main/data/persistence.cljs:1979
+#: src/app/main/data/persistence.cljs:1980
 msgid "errors.save-rejected-changes-undone"
 msgstr ""
 "Algunos cambios no se han podido guardar, así que se han deshecho tus "
 "últimos cambios."
 
-#: src/app/main/data/persistence.cljs:1964
+#: src/app/main/data/persistence.cljs:1965
 msgid "errors.save-rejected-changes-undone-in-file"
 msgstr ""
 "Algunos cambios en «%s» no se han podido guardar, así que se han deshecho "
 "tus últimos cambios en ese archivo."
 
-#: src/app/main/data/persistence.cljs:1974
+#: src/app/main/data/persistence.cljs:1975
 msgid "errors.save-rejected-damaged-data"
 msgstr ""
 "Esta página tiene datos dañados que no se pueden reparar automáticamente, "
 "así que sus cambios no se pueden guardar y se han deshecho. Contacta con "
 "soporte."
 
-#: src/app/main/data/persistence.cljs:408, src/app/main/data/persistence.cljs:1901, src/app/main/data/persistence.cljs:1958, src/app/main/data/persistence.cljs:1959
+#: src/app/main/data/persistence.cljs:408, src/app/main/data/persistence.cljs:1902, src/app/main/data/persistence.cljs:1959, src/app/main/data/persistence.cljs:1960
 msgid "errors.save-rejected-kept-saved-changes"
 msgstr ""
 "Algunos cambios no se han podido guardar. Parte de tu acción sigue guardada "
 "para no sobrescribir cambios más recientes."
 
-#: src/app/main/data/persistence.cljs:1813
+#: src/app/main/data/persistence.cljs:1814
 msgid "errors.save-retrying"
 msgstr "Se ha perdido la conexión. Reintentando guardar los cambios."
 
-#: src/app/main/data/persistence.cljs:1812
+#: src/app/main/data/persistence.cljs:1813
 msgid "errors.save-retrying-busy"
 msgstr "El servidor está ocupado. Reintentando guardar tus cambios."
 
@@ -7536,11 +7536,11 @@ msgstr "Usada por %s. Para quitar esta biblioteca, desconecta primero %s."
 msgid "workspace.notification-pill.detail"
 msgstr "Detalles"
 
-#: src/app/main/data/persistence.cljs:1900, src/app/main/data/persistence.cljs:1909, src/app/main/data/persistence.cljs:1957
+#: src/app/main/data/persistence.cljs:1901, src/app/main/data/persistence.cljs:1910, src/app/main/data/persistence.cljs:1958
 msgid "workspace.notifications.file-repair-complete"
 msgstr "Hemos corregido algunos problemas de este archivo."
 
-#: src/app/main/data/persistence.cljs:1902, src/app/main/data/persistence.cljs:1969
+#: src/app/main/data/persistence.cljs:1903, src/app/main/data/persistence.cljs:1970
 msgid "workspace.notifications.file-repair-complete-changes-undone"
 msgstr ""
 "Hemos corregido algunos problemas de este archivo. No se pudieron guardar "

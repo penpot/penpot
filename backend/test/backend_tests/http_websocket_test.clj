@@ -183,6 +183,10 @@
   fast."
   500)
 
+(def ^:private delivery-timeout-ms
+  "How long to wait for a message the save publishes through redis."
+  5000)
+
 (defn- drain-window!
   "Blocks for up to `ms` draining `ch`, and returns the first message
   whose `:type` is `type`, or nil when the window passes without one."
@@ -377,8 +381,8 @@
                            opt-in
                            (assoc :repair-in-response true))
                 out      (th/command! params)
-                file-msg (poll-msg! (:output peer) :file-change 1000)
-                team-msg (poll-msg! (:output library) :library-change 1000)]
+                file-msg (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+                team-msg (poll-msg! (:output library) :library-change delivery-timeout-ms)]
             (t/is (th/success? out))
             (t/is (= (inc revn) (:revn file-msg) (:revn team-msg)))
             (t/is (= session-id (:session-id file-msg) (:session-id team-msg)))
@@ -409,7 +413,7 @@
       (t/testing "A library edit in a private file"
         (let [changes [(th/add-rect-change page-id (uuid/next))]
               out     (opt-in-save fixture session-id 0 changes)
-              msg     (poll-msg! (:output peer) :file-change 1000)]
+              msg     (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
           (t/is (th/success? out))
           (t/is (= changes (:changes msg)))
           (t/is (not (contains? msg :library-change)))
@@ -422,7 +426,7 @@
       (t/testing "A page-only edit in a shared file"
         (let [changes [{:type :mod-page :id page-id :name "Renamed page"}]
               out     (opt-in-save fixture session-id 1 changes)
-              msg     (poll-msg! (:output peer) :file-change 1000)]
+              msg     (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
           (t/is (th/success? out))
           (t/is (= changes (:changes msg)))
           (t/is (not (contains? msg :library-change)))
@@ -479,8 +483,8 @@
               out        (opt-in-save fixture session-id revn
                                       [{:type :mod-page :id page-id :name "Page change"} rename])
               result     (:result out)
-              file-msg   (poll-msg! (:output peer) :file-change 1000)
-              lib-msg    (poll-msg! (:output library) :library-change 1000)]
+              file-msg   (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+              lib-msg    (poll-msg! (:output library) :library-change delivery-timeout-ms)]
           (t/is (th/success? out))
           (t/is (= (+ 2 revn) (:saved-revn result) (:revn file-msg) (:revn lib-msg)))
           (t/is (true? (:library-change file-msg)))
@@ -518,8 +522,8 @@
                                               {:changes changes}
                                               {:commits [{:commit-id (uuid/next)
                                                           :changes changes}]})))
-                msg         (poll-msg! (:output saver) :file-change 1000)
-                library-fix (poll-msg! (:output library) :library-change 1000)]
+                msg         (poll-msg! (:output saver) :file-change delivery-timeout-ms)
+                library-fix (poll-msg! (:output library) :library-change delivery-timeout-ms)]
             (t/is (th/success? out))
             (if (= :update-file type)
               (t/is (= #{:revn :lagged} (set (keys (:result out)))))
@@ -563,11 +567,11 @@
               out        (opt-in-save fixture session-id revn [(set-shape-attr page-id shape :fills fills)])
               result     (:result out)
               [r u]      (:written result)
-              saver-fix  (poll-msg! (:output saver) :file-change 1000)
-              peer-fix   (poll-msg! (:output peer) :file-change 1000)
-              peer-edit  (poll-msg! (:output peer) :file-change 1000)
-              lib-fix    (poll-msg! (:output library) :library-change 1000)
-              lib-edit   (poll-msg! (:output library) :library-change 1000)
+              saver-fix  (poll-msg! (:output saver) :file-change delivery-timeout-ms)
+              peer-fix   (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+              peer-edit  (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+              lib-fix    (poll-msg! (:output library) :library-change delivery-timeout-ms)
+              lib-edit   (poll-msg! (:output library) :library-change delivery-timeout-ms)
               stored     (bfc/get-file th/*system* file-id :realize? true)
               get-redo   (fn [{:keys [id]}]
                            (let [row (th/db-get :file-change {:file-id file-id :id id}
@@ -613,7 +617,7 @@
                             (opt-in-save fixture (uuid/next) revn [(set-shape-attr page-id shape :name "first")]))
               second-save (with-redefs [ct/now (constantly (ct/minus timestamp (ct/duration {:millis 1})))]
                             (opt-in-save fixture (uuid/next) revn [(set-shape-attr page-id shape :name "later")]))
-              ordinary    (poll-msg! (:output peer) :file-change 1000)]
+              ordinary    (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
           (t/is (th/success? first-save))
           (t/is (th/success? second-save))
           ;; The later edit has the earliest timestamp, but its predecessor
@@ -624,7 +628,7 @@
           (t/is (= (+ revn 3) (get-in second-save [:result :saved-revn]) (:revn ordinary)))
           (t/is (= [(get-in second-save [:result :written 0 :id])] (:revision-ids ordinary)))
           (@callback)
-          (let [aggregate (poll-msg! (:output peer) :file-change 1000)]
+          (let [aggregate (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
             (t/is (= (+ revn 2) (:revn aggregate)))
             (t/is (= revn (:repair-base-revn aggregate)))
             (t/is (= (mapv :id (get-in first-save [:result :written])) (:revision-ids aggregate)))

@@ -639,7 +639,7 @@
   Follow the inner implementation to `update-file-data!` function.
 
   Only intended for internal use on this module."
-  [{:keys [::db/conn ::timestamp] :as cfg}
+  [{:keys [::timestamp] :as cfg}
    {:keys [profile-id file team features redo-changes commits session-id
            repair-in-response skip-validate] :as params}
    response-version]

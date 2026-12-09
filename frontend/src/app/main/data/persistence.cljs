@@ -719,7 +719,6 @@
 
 (declare drop-file-commits)
 (declare persistence-failed)
-(declare run-persistence-task)
 
 (defn- file-commit-id
   "The entry that owns a failed reconciliation: its own entry, or the first

@@ -154,7 +154,11 @@
                       :created  (update result :created conj entry)
                       :existing (update result :existing conj entry)
                       (update result :conflict conj entry)))
-                  (catch Throwable cause
+                  (catch InterruptedException cause
+                    (throw cause))
+                  (catch Error cause
+                    (throw cause))
+                  (catch Exception cause
                     (db/rollback! conn sp)
                     (update result :error
                             conj {:file-id file-id
