@@ -6820,6 +6820,10 @@ msgstr "Transformar texto"
 msgid "workspace.assets.ungroup"
 msgstr "Desagrupar"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.apply-now"
+msgstr "Aplicar ahora"
+
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.behind"
 msgstr ""
@@ -6827,20 +6831,12 @@ msgstr ""
 "luego aplica sus cambios."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.behind-hint"
-msgstr "Actualiza esta rama desde main antes de aplicar sus cambios."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.comment-label"
 msgstr "Comentario de la aplicación"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.conflicts-hint"
-msgstr "Resuelve antes los conflictos en la rama."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.confirm-accept"
-msgstr "Aplicar a main"
+msgid "workspace.branches.apply.completes-review"
+msgstr "Esto completa la revisión; el trabajo posterior necesita una nueva."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.confirm-message"
@@ -6863,24 +6859,18 @@ msgstr[0] "El cambio que dejaste fuera se queda en esta rama."
 msgstr[1] "Los %s cambios que dejaste fuera se quedan en esta rama."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply"
-msgstr "Aplicar y mantener la rama"
+msgid "workspace.branches.apply.no-review"
+msgstr "No hay ninguna revisión abierta. La aplicación queda registrada como una revisión en la que tú eres el revisor."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply-hint"
-msgstr "Main recibe los cambios y sigues trabajando en esta rama."
+msgid "workspace.branches.apply.pending-reviewers"
+msgid_plural "workspace.branches.apply.pending-reviewers"
+msgstr[0] "1 revisor no ha respondido. La revisión se cierra con esa respuesta pendiente."
+msgstr[1] "%s revisores no han respondido. La revisión se cierra con sus respuestas pendientes."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-label"
-msgstr "Qué pasa con la rama"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge"
-msgstr "Fusionar y eliminar la rama"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge-hint"
-msgstr "Main recibe los cambios. La rama y su archivo se eliminan."
+msgid "workspace.branches.apply.review-label"
+msgstr "Revisión abierta"
 
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.success"
@@ -6951,6 +6941,12 @@ msgstr "Ver en main"
 #: src/app/main/ui/workspace/sidebar/branches.cljs:529, src/app/main/ui/workspace/sidebar/branches.cljs:685, src/app/main/ui/workspace/sidebar/branches.cljs:1619
 msgid "workspace.branches.compare"
 msgstr "Comparar"
+
+#: src/app/main/ui/workspace/compare/common.cljs
+msgid "workspace.branches.compare.action.apply"
+msgid_plural "workspace.branches.compare.action.apply"
+msgstr[0] "Aplicar 1 cambio"
+msgstr[1] "Aplicar %s cambios"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:99
 msgid "workspace.branches.compare.attr.blend-mode"
@@ -7548,43 +7544,20 @@ msgstr "Información de la rama"
 msgid "workspace.branches.menu.restore"
 msgstr "Restaurar"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs:1148, src/app/main/ui/workspace/sidebar/branches.cljs:1638
-msgid "workspace.branches.merge.action"
-msgstr "Fusionar en main"
-
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.merge.behind"
 msgstr ""
 "Main tiene cambios que faltan en esta rama. Actualiza la rama desde main y "
 "luego fusiónala."
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.behind-hint"
-msgstr "Actualiza esta rama desde main antes de fusionarla."
-
-msgid "workspace.branches.merge.comment-label"
-msgstr "Comentario de la fusión"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:386
-msgid "workspace.branches.merge.confirm-accept"
-msgstr "Fusionar"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:335
-msgid "workspace.branches.merge.confirm-message"
-msgstr ""
-"¿Fusionar %s en %s? Los cambios de la rama se aplican a main y no se puede "
-"deshacer."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:356
-msgid "workspace.branches.merge.confirm-title"
-msgstr "Fusionar en main"
-
+#. The number is drawn apart, before this text, with an arrow icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-in"
 msgid_plural "workspace.branches.merge.count-in"
 msgstr[0] "cambio va a main"
 msgstr[1] "cambios van a main"
 
+#. The number is drawn apart, before this text, with a minus icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-out"
 msgid_plural "workspace.branches.merge.count-out"
@@ -7937,12 +7910,6 @@ msgid_plural "workspace.branches.resolve.tag.independent"
 msgstr[0] "1 edición independiente"
 msgstr[1] "%s ediciones independientes"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:631
-msgid "workspace.branches.compare.action.merge"
-msgid_plural "workspace.branches.compare.action.merge"
-msgstr[0] "Fusionar 1 cambio"
-msgstr[1] "Fusionar %s cambios"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:618
 msgid "workspace.branches.compare.action.resolve"
 msgid_plural "workspace.branches.compare.action.resolve"
@@ -8223,12 +8190,6 @@ msgstr "%s de main:"
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
 msgid "workspace.branches.resolve.drops.branch-short"
 msgstr "%s de la rama:"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.left-out-lost"
-msgid_plural "workspace.branches.merge.left-out-lost"
-msgstr[0] "El cambio que dejaste fuera se pierde al eliminar la rama."
-msgstr[1] "Los %s cambios que dejaste fuera se pierden al eliminar la rama."
 
 #: src/app/main/ui/workspace/branch_switcher.cljs:242
 msgid "workspace.branches.switcher.all"
@@ -10439,10 +10400,6 @@ msgstr "PROBAR PLUGIN"
 msgid "workspace.branch-review.actions.close"
 msgstr "Cerrar revisión"
 
-#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:440, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:561, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:754
-msgid "workspace.branch-review.actions.merge"
-msgstr "Fusionar en main"
-
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:435
 msgid "workspace.branch-review.actions.open-review"
 msgstr "Abrir revisión"
@@ -12171,10 +12128,6 @@ msgstr "Crear revisión de rama"
 #: src/app/main/ui/workspace/left_header.cljs:163
 msgid "workspace.branch-review.header-badge-tooltip"
 msgstr "Revisión de rama: %s"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.confirm-anyway"
-msgstr "Fusionar igualmente"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.notify-assignees"

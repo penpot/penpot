@@ -301,6 +301,7 @@ otras
 pero
 personales
 peso
+posteriores
 primero
 principales
 propiedades
@@ -314,6 +315,7 @@ regenerada
 restaurarla
 restaurarlo
 restaurarlos
+revisores
 sal
 seleccionada
 selector

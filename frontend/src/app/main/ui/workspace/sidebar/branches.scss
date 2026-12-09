@@ -154,7 +154,7 @@
   color: var(--color-accent-warning);
 }
 
-// --- Dialogs: create, limits, merge and info
+// --- Dialogs: create, limits, apply and info
 
 .dialog-content {
   display: flex;
@@ -162,7 +162,7 @@
   gap: var(--sp-l);
 }
 
-// Merge-dialog confirmation prompt: a regular-weight, secondary-color
+// Apply-dialog confirmation prompt: a regular-weight, secondary-color
 // paragraph sitting between the title and the comment field, with a
 // touch more breathing room before it.
 .modal-message {
@@ -176,18 +176,6 @@
 // The branch name and "main" stand out from the secondary-colored prompt.
 .modal-message-emphasis {
   color: var(--color-foreground-primary);
-}
-
-.merge-tasks {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-s);
-}
-
-.merge-tasks-more {
-  @include use-typography("body-small");
-
-  color: var(--color-accent-primary);
 }
 
 // what goes into main and what is left out, one line each, with the
@@ -226,6 +214,19 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-xs);
+}
+
+// the review an apply closes: its label, then its title
+.apply-review-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-s);
+}
+
+.apply-review-title {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-primary);
 }
 
 .field-label {

@@ -1,0 +1,49 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+;;
+;; Copyright (c) KALEIDOS SUBSIDIARY SL
+
+(ns frontend-tests.ui.apply-dialog-test
+  "The apply dialog only applies. A branch with conflicts resolves them on
+  the branch first, and a branch behind main is updated first: the main
+  button takes the user there instead of staying disabled. Without an
+  open review the dialog also offers to request one, and with one it
+  counts the reviewers who have not answered."
+  (:require
+   [app.main.ui.workspace.sidebar.branches :as brs]
+   [cljs.test :as t :include-macros true]))
+
+(def ^:private ready {:ahead 3 :behind 0 :conflicts 0})
+
+(def ^:private review
+  {:id :review
+   :reviews [{:profile-id :penelope :verdict "approved"}
+             {:profile-id :achilles :verdict nil}
+             {:profile-id :cassandra :verdict nil}]})
+
+(t/deftest a-ready-branch-is-applied
+  (t/is (= :apply (:action (brs/apply-dialog ready nil {:reviews true})))))
+
+(t/deftest a-branch-with-conflicts-resolves-them-first
+  (t/is (= :resolve (:action (brs/apply-dialog (assoc ready :conflicts 2 :behind 1)
+                                               nil {:reviews true})))))
+
+(t/deftest a-branch-behind-main-is-updated-first
+  (t/is (= :update (:action (brs/apply-dialog (assoc ready :behind 4) nil {:reviews true})))))
+
+(t/deftest without-a-review-the-dialog-offers-to-request-one
+  (t/is (true? (:request-review (brs/apply-dialog ready nil {:reviews true}))))
+  (t/is (false? (:request-review (brs/apply-dialog ready nil {:reviews false})))
+        "not with reviews off")
+  (t/is (false? (:request-review (brs/apply-dialog (assoc ready :behind 1) nil {:reviews true})))
+        "not before the branch is updated"))
+
+(t/deftest with-a-review-the-dialog-counts-who-has-not-answered
+  (let [state (brs/apply-dialog ready review {:reviews true})]
+    (t/is (= 2 (:pending state)))
+    (t/is (false? (:request-review state)) "the review exists already")))
+
+(t/deftest a-branch-with-nothing-ahead-has-nothing-to-apply
+  (t/is (true? (:empty (brs/apply-dialog (assoc ready :ahead 0) nil {:reviews true}))))
+  (t/is (false? (:empty (brs/apply-dialog ready nil {:reviews true})))))

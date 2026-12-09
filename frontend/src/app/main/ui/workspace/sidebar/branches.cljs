@@ -19,14 +19,11 @@
    [app.main.data.workspace.review :as dwrv]
    [app.main.data.workspace.tasks :as dwtk]
    [app.main.refs :as refs]
-   [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
    [app.main.ui.ds.controls.input :refer [input*]]
-   [app.main.ui.ds.controls.radio-cards :refer [radio-cards*]]
    [app.main.ui.ds.controls.textarea :refer [textarea*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.layout.menu :refer [menu* menu-item* menu-separator*]]
@@ -38,14 +35,12 @@
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
    [app.main.ui.ds.tooltip :refer [tooltip*]]
    [app.main.ui.workspace.compare.common :as cc]
-   [app.main.ui.workspace.review.tasks :as rvt]
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
    [app.main.ui.workspace.sidebar.branch-reviews :as brui :refer [review-state-badge*]]
    [app.util.dom :as dom]
    [app.util.globals :as globals]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
-   [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [goog.events :as events]
    [okulary.core :as l]
@@ -265,7 +260,7 @@
       [:> button* {:variant "primary" :on-click on-close}
        (tr "labels.close")]]]))
 
-;; --- Merge confirmation dialog (modal)
+;; --- Apply dialog (modal)
 
 (mf/defc change-counts*
   "How many changes go into main and how many are left out, with the
@@ -287,80 +282,63 @@
       [:span {:class (stl/css :change-count-text)}
        (tr "workspace.branches.merge.count-out" (i18n/c left-out))]])])
 
-(mf/defc integration-mode*
-  "What the integration does with the branch: a merge deletes it, an
-  apply keeps it open on top of the new main. Each option says in one
-  line what happens, or why it cannot be picked now: neither while the
-  branch has conflicts with main, which are resolved on the branch, or
-  while main has changes the branch lacks, which an update from main
-  brings first."
-  {::mf/private true}
-  [{:keys [mode has-conflicts is-behind on-change]}]
-  [:> radio-cards* {:name "merge-branch-mode"
-                    :aria-labelledby "merge-branch-mode-label"
-                    :selected mode
-                    :on-change on-change
-                    :options [{:id "merge-branch-mode-merge"
-                               :value "merge"
-                               :icon i/git-merge
-                               :label (tr "workspace.branches.apply.mode-merge")
-                               :description (cond
-                                              has-conflicts (tr "workspace.branches.apply.conflicts-hint")
-                                              is-behind     (tr "workspace.branches.merge.behind-hint")
-                                              :else         (tr "workspace.branches.apply.mode-merge-hint"))
-                               :disabled (or has-conflicts is-behind)}
-                              {:id "merge-branch-mode-apply"
-                               :value "apply"
-                               :icon i/git-branch
-                               :label (tr "workspace.branches.apply.mode-apply")
-                               :description (cond
-                                              has-conflicts (tr "workspace.branches.apply.conflicts-hint")
-                                              is-behind     (tr "workspace.branches.apply.behind-hint")
-                                              :else         (tr "workspace.branches.apply.mode-apply-hint"))
-                               :disabled (or has-conflicts is-behind)}]}])
+(defn apply-dialog
+  "What the apply dialog offers for the branch counts `counts` and the
+  open review `review` of the branch:
 
-(mf/defc merge-branch-dialog*
-  "Bring the changes of a branch into main. The user picks what happens
-  to the branch (`integration-mode*`): merge it, which deletes it, or
-  apply it, which keeps it open. A branch with conflicts does neither:
-  the dialog takes the user to resolve them on the branch. Nor does a
-  branch behind main, until an update from main brings what it lacks."
+    `:action`          the main button: `:resolve` the conflicts on the
+                       branch, `:update` it from main when main has
+                       changes it lacks, or `:apply` it;
+    `:request-review`  whether it also offers to request a review: with
+                       reviews on, no open review, and nothing to do
+                       before the apply;
+    `:pending`         how many reviewers of the review have not
+                       answered. Applying closes the review with them as
+                       they are;
+    `:empty`           whether the branch has nothing to apply: the
+                       server refuses an apply that writes nothing."
+  [{:keys [ahead conflicts behind]} review {:keys [reviews]}]
+  (let [action (cond
+                 (pos? (or conflicts 0)) :resolve
+                 (pos? (or behind 0))    :update
+                 :else                   :apply)]
+    {:action action
+     :request-review (boolean (and reviews (nil? review) (= :apply action)))
+     :pending (count (remove :verdict (:reviews review)))
+     :empty (zero? (or ahead 0))}))
+
+(mf/defc apply-branch-dialog*
+  "Bring the changes of a branch into main, keeping the branch open. A
+  branch with conflicts resolves them on the branch first, and a branch
+  behind main is updated from main first: the main button takes the user
+  there. The apply closes the open review of the branch, or, without
+  one, is recorded as a review with the user as its reviewer, so the
+  dialog also offers to request a review instead."
   {::mf/register modal/components
-   ::mf/register-as :merge-branch}
+   ::mf/register-as :apply-branch}
   [{:keys [branch excluded]}]
-  (let [comment*  (mf/use-state "")
-        comment   (deref comment*)
-
-        ;; the counts of the open branch are the freshest the client has:
+  (let [;; the counts of the open branch are the freshest the client has:
         ;; the banner refreshes them on every save and focus
         context   (mf/deref branch-context)
         counts    (if (= (:id branch) (:id context)) context branch)
-        has-conflicts (pos? (or (:conflicts counts) 0))
-        is-behind     (pos? (or (:behind counts) 0))
 
-        ;; the user's choice stays as picked: an option that turns
-        ;; unavailable while the dialog is open (the counts refresh on
-        ;; focus) disables the button, it never becomes the other one
-        mode*     (mf/use-state "merge")
-        mode      (deref mode*)
-        apply?    (= "apply" mode)
-        blocked?  (or has-conflicts is-behind)
-        on-mode   (mf/use-fn (fn [value _] (reset! mode* value)))
+        reviews?  (dwbr/enabled?)
+        review    (when reviews?
+                    (->> (:data (mf/deref refs/branch-reviews))
+                         (filter #(and (= "open" (:status %))
+                                       (= (:id branch) (:file-branch-id %))))
+                         (first)))
+        review    (brui/use-live-verdicts review)
 
-        ;; the open tasks of the branch move to main as they are on a
-        ;; merge; their assignees may be told. An apply leaves them on the
-        ;; branch, which stays open
-        tasks*     (mf/use-state nil)
-        notify*    (mf/use-state true)
-        notify?    (deref notify*)
-        open-tasks (->> (deref tasks*)
-                        (remove dwtk/closed?)
-                        (vec))
-        show-tasks (and (not apply?) (not has-conflicts) (seq open-tasks))
-        on-notify  (mf/use-fn #(swap! notify* not))
+        {:keys [action request-review pending empty]}
+        (apply-dialog counts review {:reviews reviews?})
+
+        ;; the comment comes filled with the title of the review it closes
+        comment*  (mf/use-state (or (:title review) ""))
+        comment   (deref comment*)
 
         ;; what goes in and what stays out, when the comparison of this
-        ;; branch is the one that asked for the merge. Counted as its list
+        ;; branch is the one that asked for the apply. Counted as its list
         ;; shows them: the layers added or deleted with a container go
         ;; with it
         diff-st   (mf/deref refs/branch-diff)
@@ -377,13 +355,10 @@
         ;; whole sentence stays in a single translation and the (user
         ;; controlled) branch name is rendered as escaped text, not HTML.
         message-parts
-        (let [sep  "\uE000"
+        (let [sep  ""
               name (str sep "\"" (:name branch) "\"" sep)
-              main (str sep (tr "workspace.branches.main") sep)
-              msg  (if apply?
-                     (tr "workspace.branches.apply.confirm-message" name main)
-                     (tr "workspace.branches.merge.confirm-message" name main))]
-          (str/split msg sep))
+              main (str sep (tr "workspace.branches.main") sep)]
+          (str/split (tr "workspace.branches.apply.confirm-message" name main) sep))
 
         on-comment-change
         (mf/use-fn #(reset! comment* (dom/get-target-val %)))
@@ -397,30 +372,31 @@
          #(st/emit! (modal/hide)
                     (dwb/resolve-on-branch branch)))
 
+        on-update
+        (mf/use-fn
+         (mf/deps branch)
+         (fn [_]
+           (st/emit! (modal/hide))
+           (brc/confirm-update! branch)))
+
+        on-request-review
+        (mf/use-fn
+         (mf/deps branch)
+         (fn [_]
+           (st/emit! (modal/hide))
+           (modal/show! :create-branch-review {:branch branch})))
+
         on-submit
         (mf/use-fn
-         (mf/deps branch comment excluded notify? open-tasks apply?)
+         (mf/deps branch comment excluded)
          (fn [_]
-           (st/emit! (if apply?
-                       (dwb/apply-branch-to-main branch {:comment comment
-                                                         :excluded excluded})
-                       (dwb/merge-branch branch {:comment comment
-                                                 :excluded excluded
-                                                 :notify-assignees (boolean (and notify? (seq open-tasks)))}))
+           (st/emit! (dwb/apply-branch-to-main branch {:comment comment
+                                                       :excluded excluded})
                      (modal/hide))))]
-
-    (mf/with-effect [branch]
-      (when-let [branch-file-id (:branch-file-id branch)]
-        (when (dwtk/enabled?)
-          (->> (rp/cmd! :get-file-tasks {:file-id branch-file-id})
-               (rx/subs! #(reset! tasks* %)
-                         (fn [_] (reset! tasks* [])))))))
 
     [:> modal* {:is-open true
                 :on-open-change (brui/on-dismiss on-close)}
-     [:> modal-header* {:title (if apply?
-                                 (tr "workspace.branches.apply.confirm-title")
-                                 (tr "workspace.branches.merge.confirm-title"))}]
+     [:> modal-header* {:title (tr "workspace.branches.apply.confirm-title")}]
 
      [:> modal-content* {:class (stl/css :dialog-content)}
       [:p {:class (stl/css :modal-message)}
@@ -429,80 +405,88 @@
            [:span {:key idx :class (stl/css :modal-message-emphasis)} part]
            [:span {:key idx} part]))]
 
-      ;; the conflicts are resolved on the branch, before anything else
-      (when has-conflicts
+      ;; what goes in comes first; nothing else in the dialog is about it
+      (when (pos? (+ going-in left-out))
+        [:> change-counts* {:going-in going-in :left-out left-out}])
+
+      ;; the conflicts are resolved on the branch, and what main gained is
+      ;; brought in, before anything goes into main
+      (case action
+        :resolve
         [:> context-notification* {:level :warning :type :context}
-         (tr "workspace.branches.conflicts.resolve-first")])
+         (tr "workspace.branches.conflicts.resolve-first")]
 
-      ;; what goes in, then what happens to the branch
-      [:div {:class (stl/css :field)}
-       [:span {:id "merge-branch-mode-label"
-               :class (stl/css :field-label)}
-        (tr "workspace.branches.apply.mode-label")]
-       (when (pos? (+ going-in left-out))
-         [:> change-counts* {:going-in going-in :left-out left-out}])
-       [:> integration-mode* {:mode mode
-                              :has-conflicts has-conflicts
-                              :is-behind is-behind
-                              :on-change on-mode}]]
+        :update
+        [:> context-notification* {:level :warning :type :context}
+         (tr "workspace.branches.apply.behind")]
 
-      ;; kept with the record of the merge, in the reviews dialog
-      (when-not has-conflicts
+        nil)
+
+      ;; the review this apply closes, with who has not answered yet
+      (when (some? review)
+        [:div {:class (stl/css :field)}
+         [:div {:class (stl/css :apply-review-head)}
+          [:span {:class (stl/css :field-label)}
+           (tr "workspace.branches.apply.review-label")]
+          [:span {:class (stl/css :apply-review-title)} (:title review)]]
+         [:> brui/reviewers-list* {:reviews (:reviews review)}]])
+
+      (when (and (some? review) (pos? pending))
+        [:> context-notification* {:level :warning :type :context}
+         (tr "workspace.branches.apply.pending-reviewers" (i18n/c pending))])
+
+      ;; kept with the record of the apply, in the reviews dialog
+      (when-not (= :resolve action)
         [:div {:class (stl/css :field)}
          [:label {:class (stl/css :field-label)
-                  :for "merge-branch-comment"}
-          (if apply?
-            (tr "workspace.branches.apply.comment-label")
-            (tr "workspace.branches.merge.comment-label"))]
-         [:> textarea* {:id "merge-branch-comment"
+                  :for "apply-branch-comment"}
+          (tr "workspace.branches.apply.comment-label")]
+         [:> textarea* {:id "apply-branch-comment"
                         :class (stl/css :field-textarea)
                         :value comment
                         :max-length 4000
                         :on-change on-comment-change
                         :rows 3}]])
 
-      (when show-tasks
-        [:div {:class (stl/css :merge-tasks)}
-         [:> context-notification* {:level :warning :type :context}
-          (tr "workspace.branches.merge.open-tasks" (i18n/c (count open-tasks)))]
-         [:span {:class (stl/css :field-label)}
-          (tr "workspace.branches.merge.open-tasks-title")]
-         [:> rvt/task-list* {:tasks (vec (take 3 open-tasks))}]
-         (when (> (count open-tasks) 3)
-           [:span {:class (stl/css :merge-tasks-more)}
-            (tr "workspace.branches.merge.more-open-tasks" (i18n/c (- (count open-tasks) 3)))])
-         [:> checkbox* {:id "merge-notify-assignees"
-                        :checked notify?
-                        :on-change on-notify
-                        :label (tr "workspace.branches.merge.notify-assignees")}]])
+      (when (and (pos? left-out) (= :apply action))
+        [:> context-notification* {:level :info :type :context}
+         (tr "workspace.branches.apply.left-out-kept" (i18n/c left-out))])
 
-      ;; the line of each option says what happens to the branch; only
-      ;; what happens to the changes left out needs a word more
-      (when (and (pos? left-out) (not has-conflicts))
-        (if apply?
-          ;; the branch stays, and so does what was left out of main
-          [:> context-notification* {:level :info :type :context}
-           (tr "workspace.branches.apply.left-out-kept" (i18n/c left-out))]
-          ;; deleting the branch takes the changes left out with it
-          [:> context-notification* {:level :warning :type :context}
-           (tr "workspace.branches.merge.left-out-lost" (i18n/c left-out))]))]
+      (when (= :apply action)
+        [:> context-notification* {:level :info :type :context}
+         (if (some? review)
+           (tr "workspace.branches.apply.completes-review")
+           (tr "workspace.branches.apply.no-review"))])]
 
      [:> modal-footer* {}
       [:> button* {:variant "secondary" :on-click on-close}
        (tr "labels.cancel")]
-      (if has-conflicts
+      (case action
+        :resolve
         [:> button* {:variant "primary"
                      :icon i/git-merge-conflict
                      :on-click on-resolve}
          (tr "workspace.branches.conflicts.resolve")]
+
+        :update
         [:> button* {:variant "primary"
-                     :icon (if apply? i/git-commit i/git-merge)
-                     :disabled blocked?
-                     :on-click on-submit}
-         (cond
-           apply?           (tr "workspace.branches.apply.confirm-accept")
-           (seq open-tasks) (tr "workspace.branches.merge.confirm-anyway")
-           :else            (tr "workspace.branches.merge.confirm-accept"))])]]))
+                     :icon i/status-update
+                     :on-click on-update}
+         (tr "workspace.branches.update")]
+
+        [:*
+         (when request-review
+           [:> button* {:variant "secondary"
+                        :icon i/git-pull-request-create-arrow
+                        :on-click on-request-review}
+            (tr "workspace.branch-review.menu.request-review")])
+         ;; the icon of the "Apply to branch" bar: one icon per action
+         [:> button* {:variant "primary"
+                      :icon i/git-branch
+                      ;; nothing left in the selection, or on the branch
+                      :disabled (or empty (and (some? model) (zero? going-in)))
+                      :on-click on-submit}
+          (tr "workspace.branches.apply.apply-now")]])]]))
 
 ;; --- Confirmation for relevant branch actions (merge / update / materialize)
 
@@ -856,8 +840,8 @@
     "request-review" (tr "workspace.branch-review.menu.request-review")
     "open-review"    (tr "workspace.branch-review.actions.open-review")
     "review-details" (tr "workspace.branch-review.menu.review-details")
-    "merge"          (tr "workspace.branch-review.actions.merge")
-    "merge-review"   (tr "workspace.branch-review.actions.merge")
+    "merge"          (tr "workspace.branches.apply.confirm-title")
+    "merge-review"   (tr "workspace.branches.apply.confirm-title")
     "close-review"   (tr "workspace.branch-review.actions.close")
     "rename"         (tr "labels.rename")
     "archive"        (if archived
@@ -988,7 +972,7 @@
          (fn [event]
            (dom/stop-propagation event)
            (on-set-menu false)
-           (brc/confirm-merge! entry)))
+           (brc/open-apply-dialog entry)))
 
         on-close-review
         (mf/use-fn
@@ -1462,7 +1446,7 @@
          (mf/deps ctx)
          (fn [_]
            (reset! menu-open* false)
-           (brc/confirm-merge! ctx)))
+           (brc/open-apply-dialog ctx)))
 
         on-request-review
         (mf/use-fn
@@ -1486,7 +1470,7 @@
              "request-review" (modal/show! :create-branch-review {:branch ctx})
              "open-review"    (st/emit! (dwbr/open-branch-review open-pr))
              "review-details" (modal/show! :branch-review-info {:pr open-pr})
-             "merge"          (brc/confirm-merge! ctx)
+             "merge"          (brc/open-apply-dialog ctx)
              "close-review"  (brui/confirm-close! open-pr)
              "rename"         (modal/show! :rename-branch {:branch ctx})
              "archive"        (confirm-archive! ctx true)
@@ -1641,9 +1625,9 @@
 
                 :merge
                 [:> button* {:variant "primary"
-                             :icon i/git-merge
+                             :icon i/git-branch
                              :on-click on-merge}
-                 (tr "workspace.branches.merge.action")]
+                 (tr "workspace.branches.apply.confirm-title")]
 
                 nil)])
 

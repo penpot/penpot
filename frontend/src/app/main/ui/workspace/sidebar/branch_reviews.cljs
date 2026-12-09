@@ -178,14 +178,14 @@
   [pr]
   (st/emit! (dwcp/enter (pr->branch pr))))
 
-(defn confirm-merge!
-  "Open the branching merge dialog for the branch review's branch:
-  accepting a branch review goes through the exact same integration flow
-  (confirmation, conflict resolution, safety snapshot) as merging the
-  branch directly. Merging integrates the live branch, the same state
-  the reviewers see."
+(defn open-apply-dialog
+  "Open the apply dialog for the branch review's branch: accepting a
+  branch review goes through the exact same integration flow
+  (confirmation, conflict resolution, safety snapshot) as applying the
+  branch directly. The apply integrates the live branch, the same state
+  the reviewers see, and closes the review."
   [pr]
-  (modal/show! :merge-branch {:branch (pr->branch pr)}))
+  (modal/show! :apply-branch {:branch (pr->branch pr)}))
 
 (defn confirm-close!
   "Ask for confirmation before closing a branch review: the review ends
@@ -514,6 +514,31 @@
 
 ;; --- Details dialog
 
+(mf/defc reviewers-list*
+  "The reviewers of a branch review, each with the verdict it gave (or
+  that it is pending) and its comment. `reviews` are the review rows,
+  live against the open file (`live-verdicts`)."
+  [{:keys [reviews]}]
+  (let [profiles (mf/deref refs/profiles)]
+    [:ul {:class (stl/css :pr-info-reviewers)}
+     (for [review reviews]
+       (let [reviewer (get profiles (:profile-id review))]
+         [:li {:key (dm/str (:profile-id review))
+               :class (stl/css :pr-info-reviewer)}
+          (when reviewer [:> avatar* {:profile reviewer :variant "S"}])
+          [:span {:class (stl/css :reviewer-name)}
+           (get reviewer :fullname "—")]
+          [:span {:class (stl/css-case :reviewer-state true
+                                       :reviewer-approved (and (= "approved" (:verdict review))
+                                                               (not (:stale review)))
+                                       :reviewer-changes (and (= "changes-requested" (:verdict review))
+                                                              (not (:stale review)))
+                                       :reviewer-stale (:stale review))}
+           (verdict-label review)]
+          (when-not (str/blank? (:comment review))
+            [:> text* {:as "p" :typography t/body-small :class (stl/css :reviewer-comment)}
+             (:comment review)])]))]))
+
 (mf/defc branch-review-info-dialog*
   {::mf/register modal/components
    ::mf/register-as :branch-review-info}
@@ -542,7 +567,7 @@
          (mf/deps pr)
          (fn [_]
            (st/emit! (modal/hide))
-           (confirm-merge! pr)))
+           (open-apply-dialog pr)))
 
         on-open-review
         (mf/use-fn
@@ -610,24 +635,7 @@
          [:div {:class (stl/css :field)}
           [:label {:class (stl/css :field-label)}
            (tr "workspace.branch-review.info.reviewers")]
-          [:ul {:class (stl/css :pr-info-reviewers)}
-           (for [review (:reviews pr)]
-             (let [reviewer (get profiles (:profile-id review))]
-               [:li {:key (dm/str (:profile-id review))
-                     :class (stl/css :pr-info-reviewer)}
-                (when reviewer [:> avatar* {:profile reviewer :variant "S"}])
-                [:span {:class (stl/css :reviewer-name)}
-                 (get reviewer :fullname "—")]
-                [:span {:class (stl/css-case :reviewer-state true
-                                             :reviewer-approved (and (= "approved" (:verdict review))
-                                                                     (not (:stale review)))
-                                             :reviewer-changes (and (= "changes-requested" (:verdict review))
-                                                                    (not (:stale review)))
-                                             :reviewer-stale (:stale review))}
-                 (verdict-label review)]
-                (when-not (str/blank? (:comment review))
-                  [:> text* {:as "p" :typography t/body-small :class (stl/css :reviewer-comment)}
-                   (:comment review)])]))]])]
+          [:> reviewers-list* {:reviews (:reviews pr)}]])]
 
       (when-not (str/blank? (:description pr))
         [:div {:class (stl/css :pr-info-description-block)}
@@ -656,9 +664,9 @@
       (when (and open? can-merge?)
         [:> button* {:class (stl/css :dialog-action)
                      :variant "primary"
-                     :icon i/git-merge
+                     :icon i/git-branch
                      :on-click on-merge}
-         (tr "workspace.branch-review.actions.merge")])]]))
+         (tr "workspace.branches.apply.confirm-title")])]]))
 
 ;; --- Review bar (replaces the branch banner inside a branch review)
 
@@ -772,7 +780,7 @@
            (reset! menu-open* false)
            (case action
              "compare" (open-compare! pr)
-             "merge"   (confirm-merge! pr)
+             "merge"   (open-apply-dialog pr)
              "close"   (confirm-close! pr)
              nil)))]
 
@@ -835,7 +843,7 @@
               (tr "workspace.branches.compare")]
              (when can-merge?
                [:> menu-item* {:id "merge"}
-                (tr "workspace.branch-review.actions.merge")])
+                (tr "workspace.branches.apply.confirm-title")])
              (when can-close?
                [:> menu-item* {:id "close"}
                 (tr "workspace.branch-review.actions.close")])]]]])])))

@@ -381,11 +381,11 @@
                 :on-click #(brc/confirm-update! branch excluded)}
 
                :else
-               {:label (tr "workspace.branches.compare.action.merge" (i18n/c kept))
-                :icon i/git-merge
+               {:label (tr "workspace.branches.compare.action.apply" (i18n/c kept))
+                :icon i/git-branch
                 :merge true
                 :disabled (zero? kept)
-                :on-click #(brc/confirm-merge! branch excluded)})}))
+                :on-click #(brc/open-apply-dialog branch excluded)})}))
 
 (defn- resolve-bar
   "The bar while the conflicts are resolved. The choices are always

@@ -15,7 +15,8 @@ const setupBranch = async (workspacePage, diff) => {
   await workspacePage.mockRPCs({
     "get-file-branch-info?file-id=*":
       "branch-reviews/get-file-branch-info-branch.json",
-    "get-file-branches?file-id=*": "branch-reviews/get-file-branches-empty.json",
+    "get-file-branches?file-id=*":
+      "branch-reviews/get-file-branches-empty.json",
     "get-file-branch-reviews?file-id=*":
       "branch-reviews/get-file-branches-empty.json",
     "get-file-tasks?file-id=*": "branch-reviews/get-file-branches-empty.json",
@@ -65,14 +66,14 @@ test("comparing takes the canvas, read-only, and Escape leaves it", async ({
   ).toBeVisible();
 });
 
-test("a change left out stays out of the merge", async ({ page }) => {
+test("a change left out stays out of the apply", async ({ page }) => {
   const workspacePage = new WorkspacePage(page);
   await setupBranch(workspacePage, "get-file-branch-diff-changes.json");
   await workspacePage.goToWorkspace();
   await enterCompare(page);
 
   await expect(
-    banner(page).getByRole("button", { name: "Merge 2 changes" }),
+    banner(page).getByRole("button", { name: "Apply 2 changes" }),
   ).toBeVisible();
 
   // the list opens on its first change: its detail says what it did, and
@@ -87,18 +88,18 @@ test("a change left out stays out of the merge", async ({ page }) => {
   ).toBeVisible();
   await expect(banner(page).getByText("1 left out")).toBeVisible();
 
-  // merging asks first, and sends what was left out
-  const merge = page.waitForRequest(
+  // applying asks first, and sends what was left out
+  const apply = page.waitForRequest(
     (req) =>
-      req.url().includes("merge-file-branch") &&
+      req.url().includes("apply-file-branch") &&
       (req.postData() ?? "").includes(BRAND_KEY),
   );
-  await banner(page).getByRole("button", { name: "Merge 1 change" }).click();
+  await banner(page).getByRole("button", { name: "Apply 1 change" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("change goes into main")).toBeVisible();
   await expect(dialog.getByText("change is left out")).toBeVisible();
-  await dialog.getByRole("button", { name: "Merge", exact: true }).click();
-  await merge;
+  await dialog.getByRole("button", { name: "Apply now" }).click();
+  await apply;
 });
 
 test("main's changes are listed apart and update the branch", async ({
