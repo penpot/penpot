@@ -240,6 +240,30 @@
       f)
     f))
 
+(defn- change-type
+  "Returns the keyword naming the change type when the failing parameter is
+  nested under `:changes` in an explainer path, or nil otherwise."
+  [path]
+  (when-let [idx (first (keep-indexed #(when (= :changes %2) %1) path))]
+    (->> (drop (inc idx) path)
+         (drop-while #(not (keyword? %)))
+         first)))
+
+(defn- validation-hint
+  "Builds the stable hint of a `:params-validation` error. Reports group by
+  this hint, so it names the method and the failing parameter or change type
+  and never carries a value."
+  [mdata explain]
+  (let [method (some-> (::sv/name mdata) name)
+        path   (or (some-> explain :errors first :in)
+                   (some-> explain first :in))
+        tag    (or (some-> (change-type path) name)
+                   (some->> path (filter keyword?) first name))]
+    (cond
+      (nil? method) "invalid request parameters"
+      (nil? tag)    (str "invalid params for " method)
+      :else         (str "invalid params for " method " (" tag ")"))))
+
 (defn- wrap-params-validation
   [_ f mdata]
   (if-let [schema (::sm/params mdata)]
@@ -267,9 +291,11 @@
                 (if (instance? clojure.lang.IObj result)
                   (vary-meta result assoc :encode/json encode)
                   result)))
-            (ex/raise :type :validation
-                      :code :params-validation
-                      ::sm/explain (explain request-params))))))
+            (let [explain (explain request-params)]
+              (ex/raise :type :validation
+                        :code :params-validation
+                        :hint (validation-hint mdata explain)
+                        ::sm/explain explain))))))
     f))
 
 
@@ -280,6 +306,45 @@
   "Invalidates all organization-SSO authorization cache entries for the given organization-id."
   [organization-id]
   (cache/invalidate-if organization-sso-auth-cache #(= (:organization-id %) organization-id)))
+
+(defonce ^:private organization-sso-exception-access-cache
+  (cache/create :expire "15m" :max-size 1024))
+
+(defn invalidate-organization-sso-cache-for-profile
+  "Invalidates the organization-SSO authorization cache entries of one profile
+  in one organization, so its next request is checked against Nitrate again.
+  Used when the profile leaves the organization's SSO exceptions list, or the
+  organization itself."
+  [organization-id profile-id]
+  (cache/invalidate organization-sso-exception-access-cache [profile-id organization-id])
+  (cache/invalidate-if organization-sso-auth-cache
+                       #(and (= (:organization-id %) organization-id)
+                             (= (:profile-id %) profile-id))))
+
+(defn- submit-sso-exception-access-event
+  "Records that a profile on the organization's SSO exceptions list reached the
+  organization's teams and files without SSO. It is recorded once per profile
+  and organization every 15 minutes rather than on every request. A failure
+  to record is logged, does not block the request, and is retried on the
+  next request."
+  [cfg request profile-id organization-id team-id]
+  (cache/get organization-sso-exception-access-cache [profile-id organization-id]
+             (fn [_]
+               (try
+                 (audit/submit cfg {:type "action"
+                                    :name "organization-sso-exception-access"
+                                    :profile-id profile-id
+                                    :ip-addr (inet/parse-request request)
+                                    :props (d/without-nils
+                                            {:organization-id organization-id
+                                             :team-id team-id})
+                                    :context (audit/prepare-context-from-request request)})
+                 true
+                 (catch Throwable cause
+                   (l/error :hint "unable to record organization SSO exception access"
+                            :organization-id (str organization-id)
+                            :cause cause)
+                   nil)))))
 
 (defn- wrap-nitrate-sso
   "Enforce Nitrate organization SSO authentication for RPC handlers.
@@ -340,12 +405,17 @@
                                                                 (when file-id
                                                                   (:id (teams/get-team-for-file cfg file-id))))
                                    request                  (-> (meta params) (get ::http/request))
-                                   {:keys [authorized sso]} (if organization-id
-                                                              (nitrate/sso-session-authorized? cfg organization-id nil request)
-                                                              (nitrate/sso-session-authorized? cfg nil team-id request))
+                                   {:keys [authorized sso exception]}
+                                   (if organization-id
+                                     (nitrate/sso-session-authorized? cfg organization-id nil profile-id request)
+                                     (nitrate/sso-session-authorized? cfg nil team-id profile-id request))
                                    entry                    {:authorized      authorized
                                                              :organization-id (or (:organization-id sso) organization-id)
-                                                             :team-id         team-id}]
+                                                             :team-id         team-id
+                                                             :profile-id      profile-id}]
+                               (when exception
+                                 (submit-sso-exception-access-event cfg request profile-id
+                                                                    (:organization-id entry) team-id))
                                (when authorized
                                  (cache/get organization-sso-auth-cache cache-key (constantly entry)))
                                entry))]

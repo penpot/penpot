@@ -407,7 +407,7 @@
                        (done))))))
 
 (t/deftest handle-response-challenge-still-authorization
-  (t/testing "a Cloudflare challenge keeps its own type"
+  (t/testing "a Cloudflare challenge keeps its own type and a groupable hint"
     (t/async done
       (capture-error {:status 403
                       :body html-error-page
@@ -417,6 +417,22 @@
                      (fn [data]
                        (t/is (= :authorization (:type data)))
                        (t/is (= :challenge-required (:code data)))
+                       (t/is (= "challenge required" (:hint data)))
+                       (t/is (= 403 (:status data)))
+                       (done))))))
+
+(t/deftest handle-response-request-body-too-large
+  (t/testing "a 413 carries a hint the reports can group by"
+    (t/async done
+      (capture-error {:status 413
+                      :body ""
+                      :headers {}
+                      :uri "https://design.penpot.app/api/main/methods/update-file"}
+                     (fn [data]
+                       (t/is (= :validation (:type data)))
+                       (t/is (= :request-body-too-large (:code data)))
+                       (t/is (= "request body too large" (:hint data)))
+                       (t/is (= 413 (:status data)))
                        (done))))))
 
 (t/deftest handle-response-keeps-backend-error
@@ -430,6 +446,33 @@
                        (t/is (= :validation (:type data)))
                        (t/is (= :missing-param (:code data)))
                        (t/is (= 400 (:status data)))
+                       (t/is (= "http error 400 update-file missing-param"
+                                (:hint data)))
+                       (done))))))
+
+(t/deftest handle-response-keeps-backend-hint
+  (t/testing "a hint sent by the backend wins over the generated fallback"
+    (t/async done
+      (capture-error {:status 400
+                      :body {:type :validation
+                             :code :params-validation
+                             :hint "invalid params for update-file (set-flow)"}
+                      :headers {"content-type" "application/transit+json"}
+                      :uri "https://design.penpot.app/api/main/methods/update-file"}
+                     (fn [data]
+                       (t/is (= "invalid params for update-file (set-flow)"
+                                (:hint data)))
+                       (done))))))
+
+(t/deftest handle-response-fallback-hint-omits-non-rpc-path-ids
+  (t/testing "a non-RPC URI does not leak its last path segment into the hint"
+    (t/async done
+      (capture-error {:status 400
+                      :body {:type :validation :code :params-validation}
+                      :headers {"content-type" "application/transit+json"}
+                      :uri "https://design.penpot.app/api/main/media/8f3c8e0e-0000-0000-0000-000000000000"}
+                     (fn [data]
+                       (t/is (= "http error 400 params-validation" (:hint data)))
                        (done))))))
 
 (t/deftest handle-response-undecodable-non-error-is-internal

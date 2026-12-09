@@ -1,7 +1,7 @@
 # Local CI (`scripts/ci`)
 
 - From the repo root, use `./scripts/ci MODULE...` for the selected modules' lint, tests and format check. Build is opt-in. Run `./scripts/ci --help` for flags, modules and commands; `--dry-run` previews them without executing. For test design and output discipline, read `mem:testing`.
-- Run the full task set (no task flags) at plan completion or on an explicit full-CI request; during implementation select only the task and module you need.
+- Run the full task set (no task flags) at plan completion, on an explicit full-CI request, or for a `resolve-git-conflicts` step, which becomes a commit; during implementation select only the task and module you need.
 - Backend test tasks default to isolated services: pass `--isolated` to run them through `scripts/run-isolated` with private PostgreSQL and Valkey, a unique tenant, filesystem storage and temporary directory. `--postgres-version N` selects the major (18 by default, 16 available) and requires `--isolated`. Without it the task uses the existing test environment, which shares the cluster. See `mem:backend/testing` for the rule, prerequisites, concurrency and recovery; isolated runs write to a unique `.ci-logs/isolated-<id>/` directory.
 - Pass every changed module. A `common` change can affect frontend, backend, exporter and library; select affected consumers too. Backend lint includes common sources but its format task does not check common, so include `common` explicitly.
 - The script appends `enable-backend-asserts` to `PENPOT_FLAGS`. Backend assertions are selected when code loads; running tests without the flag can compile them out. See `mem:backend/testing`.
@@ -10,3 +10,4 @@
 - `--build` uses module build commands but does not run by default or package deployable bundles. It avoids some cache-clearing wrappers; consult the command in `scripts/ci` rather than assuming every module's build has identical behavior. Native WASM build scripts serialize through a lock, but manual Cargo commands do not; see `mem:render-wasm/core`.
 - `mcp` and `media-processor` have no lint task and are reported as skipped. The exporter test task supplies a fallback test secret when absent. `scripts/test_ci.py` tests orchestrator wiring and dry runs, not the module builds themselves.
 - Full task logs are in `.ci-logs/<module>-<task>.log`; inspect them after failure and do not pipe test output directly to filters. `--dry-run` executes no tasks. For long full-module runs allow ample time. The `local-ci` skill is the verification entry point.
+- Output is colored only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`. Pipes, redirected logs and agent runs get plain text, so escape sequences never reach a log file.

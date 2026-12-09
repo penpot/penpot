@@ -303,6 +303,45 @@ def local_branch_exists(name: str) -> bool:
         return False
 
 
+INTEGRATION_BRANCHES = ("staging", "develop", "main")
+
+
+def published_branch_names() -> set[str]:
+    """Local names of the branches that have a copy in some remote."""
+    output = run_git("for-each-ref", "--format=%(refname:short)", "refs/remotes/")
+    names = set()
+    for ref in output.splitlines():
+        ref = ref.strip()
+        if "/" in ref:
+            names.add(ref.split("/", 1)[1])
+    return names
+
+
+def rank_base_candidates(
+    branches: list[str], current: str, published: set[str]
+) -> list[str]:
+    """Order branch names by how likely each one is the PR base.
+
+    A branch published to a remote beats a local-only one, because a stale
+    local branch can point at the same commit as the integration branch.
+    Integration names beat the rest, then plain alphabetical order.
+    """
+    names = [
+        name.strip()
+        for name in branches
+        if name.strip() and name.strip() != current
+    ]
+
+    def key(name: str) -> tuple[bool, bool, str]:
+        return (
+            name not in published,
+            name not in INTEGRATION_BRANCHES,
+            name,
+        )
+
+    return sorted(names, key=key)
+
+
 def detect_target_branch() -> str:
     """Return the nearest ancestor branch of HEAD, using only local git.
 
@@ -319,20 +358,14 @@ def detect_target_branch() -> str:
     target = normalize_branch_ref(raw) if raw else ""
     if not target or target == current:
         target = ""
+        published = published_branch_names()
         for commit in run_git("rev-list", "HEAD").splitlines():
             branches = run_git(
                 "branch", "--points-at", commit, "--format=%(refname:short)"
             ).splitlines()
-            found = next(
-                (
-                    branch.strip()
-                    for branch in branches
-                    if branch.strip() and branch.strip() != current
-                ),
-                None,
-            )
-            if found:
-                target = normalize_branch_ref(found)
+            ranked = rank_base_candidates(branches, current, published)
+            if ranked:
+                target = normalize_branch_ref(ranked[0])
                 break
     if not target:
         raise RuntimeError("unable to determine target branch")
@@ -341,6 +374,43 @@ def detect_target_branch() -> str:
             f"detected base {target!r} is not a local branch; pass --base explicitly"
         )
     return target
+
+
+REMOTE_OWNER_RE = re.compile(r"[:/](?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$")
+
+
+def remote_owner(url: str) -> str | None:
+    """Return the GitHub owner of an ssh, ssh:// or https remote URL."""
+    if "github.com" not in url:
+        return None
+    match = REMOTE_OWNER_RE.search(url.strip())
+    return match.group("owner") if match else None
+
+
+def resolve_head(head: str | None) -> str:
+    """Return the ``--head`` value: the branch, with its fork owner if needed.
+
+    ``gh pr create --repo penpot/penpot`` looks for a bare ``--head`` branch
+    in the base repository, so a branch pushed to a fork needs the
+    ``<owner>:<branch>`` form. The owner comes from the branch's push remote.
+    An explicit ``head`` is returned untouched.
+    """
+    if head is not None:
+        return head.strip()
+    branch = run_git("rev-parse", "--abbrev-ref", "HEAD").strip()
+    try:
+        remote = run_git("config", f"branch.{branch}.remote").strip()
+    except GhCommandFailed:
+        remote = ""
+    remote = remote or "origin"
+    try:
+        url = run_git("remote", "get-url", "--push", remote)
+    except GhCommandFailed:
+        return branch
+    owner = remote_owner(url)
+    if owner and owner != OWNER:
+        return f"{owner}:{branch}"
+    return branch
 
 
 def create_pr(
@@ -355,15 +425,16 @@ def create_pr(
     """Create a PR and optionally link its issue in one sequence of calls.
 
     The base defaults to the nearest ancestor branch of HEAD and the head to
-    the current branch, so the caller only needs to supply the title and the
-    body. A failed issue link leaves the PR in place and reports its URL.
+    the current branch, prefixed with its fork owner when the branch lives in
+    a fork, so the caller only needs to supply the title and the body. A
+    failed issue link leaves the PR in place and reports its URL.
     """
     if not title.strip():
         raise ValueError("pull request title must not be empty")
     resolved_base = (base or detect_target_branch()).strip()
     if not resolved_base:
         raise ValueError("pull request base must not be empty")
-    resolved_head = (head or run_git("rev-parse", "--abbrev-ref", "HEAD")).strip()
+    resolved_head = resolve_head(head)
 
     cmd = [
         "gh", "pr", "create",
@@ -1479,7 +1550,11 @@ def main() -> None:
         "--base", help="Base branch (default: nearest ancestor branch of HEAD)"
     )
     p_create_pr.add_argument(
-        "--head", help="Head branch (default: current branch)"
+        "--head",
+        help=(
+            "Head branch (default: current branch, prefixed with its fork "
+            "owner when the branch is pushed to a fork)"
+        ),
     )
     p_create_pr.add_argument(
         "--issue", type=int, help="Issue number to link to the new PR"
