@@ -566,10 +566,14 @@
    [:organization-id ::sm/uuid]])
 
 (sv/defmethod ::add-team-to-organization
+  "Adds a team the profile owns to an organization. Nitrate records the
+  `add-team-to-organization` audit entry, with the organizations' names,
+  when it receives the team, so this method records none of its own."
   {::rpc/auth true
    ::doc/added "2.18"
    ::sm/params schema:add-team-to-organization
-   ::db/transaction true}
+   ::db/transaction true
+   ::audit/skip true}
   [cfg {:keys [::rpc/profile-id team-id organization-id] :as params}]
 
   (assert-is-owner cfg profile-id team-id)
