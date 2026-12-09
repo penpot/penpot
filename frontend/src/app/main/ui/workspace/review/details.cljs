@@ -224,18 +224,13 @@
           (ct/timeago (:created-at pr)))]]]
 
      (when (and (pos? missing) (= "open" (:status pr)))
-       [:> context-notification* {:level :warning :appearance :ghost}
+       [:> context-notification* {:level :warning :type :context}
         (dm/str (tr "workspace.review.details.needs-approvals" (i18n/c missing))
                 (when (pos? open)
                   (dm/str " " (tr "workspace.review.details.open-tasks-dont-block" (i18n/c open)))))])
 
+     ;; the approvals are read in the list of reviewers below
      [:div {:class (stl/css :stats)}
-      [:> stat-card* {:label (tr "workspace.branch-review.info.approvals")}
-       [:span (tr "workspace.review.details.x-of-y" approvals total)]
-       [:span {:class (stl/css :avatars)}
-        (for [review (:reviews pr)]
-          (when-let [reviewer (get profiles (:profile-id review))]
-            [:> avatar* {:key (dm/str (:profile-id review)) :profile reviewer :variant "S"}]))]]
       [:> stat-card* {:label (tr "workspace.review.details.comments")}
        [:span (tr "workspace.review.details.comments-open" (:comments-open counts 0))]
        [:span {:class (stl/css :muted)}
@@ -501,7 +496,6 @@
         local    (mf/deref refs/review-local)
         kind     (get local :change-filter :all)
         entries  (:entries activity)
-        people   (:people activity 0)
         counts   (frequencies (map :kind entries))
         sessions (mf/with-memo [activity kind]
                    (->> (:sessions activity)
@@ -523,8 +517,6 @@
     (case (:status activity)
       :loaded
       [:div {:class (stl/css :tab-body)}
-       [:> text* {:as "p" :typography t/body-small :class (stl/css :muted)}
-        (tr "workspace.review.activity.summary" (count entries) people)]
        [:div {:class (stl/css :activity-bar)}
         [:div {:class (stl/css :filters)}
          (for [[id label n] [[:all (tr "workspace.review.activity.all") (count entries)]
@@ -543,6 +535,7 @@
 
        (if (empty? sessions)
          [:> empty-state* {:icon i/history
+                           :class (stl/css :empty-card)
                            :text (tr "workspace.review.activity.empty")}]
          (for [day by-day]
            [:> day-group* {:key (day-label (:end (first day)))
@@ -559,6 +552,7 @@
 
       :error
       [:> empty-state* {:icon i/triangle-alert
+                        :class (stl/css :empty-card)
                         :text (tr "workspace.review.activity.error")}]
 
       [:div {:class (stl/css :tab-body)}
@@ -616,11 +610,15 @@
 
      (cond
        (empty? tasks)
-       [:> empty-state* {:icon i/view-as-list :text (tr "workspace.tasks.empty")}]
+       [:> empty-state* {:icon i/view-as-list
+                         :class (stl/css :empty-card)
+                         :text (tr "workspace.tasks.empty")}]
 
        (not= :all status)
        (if (empty? shown)
-         [:> empty-state* {:icon i/view-as-list :text (tr "workspace.tasks.empty")}]
+         [:> empty-state* {:icon i/view-as-list
+                           :class (stl/css :empty-card)
+                           :text (tr "workspace.tasks.empty")}]
          [:> rvt/task-list* {:tasks shown}])
 
        :else

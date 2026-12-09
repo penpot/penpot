@@ -6820,6 +6820,32 @@ msgstr "Transformar texto"
 msgid "workspace.assets.ungroup"
 msgstr "Desagrupar"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.left-out"
+msgid_plural "workspace.branches.applied.left-out"
+msgstr[0] "El cambio que quedó fuera se queda en esta rama. Para revisarlo, pide una nueva revisión con los mismos revisores."
+msgstr[1] "Los %s cambios que quedaron fuera se quedan en esta rama. Para revisarlos, pide una nueva revisión con los mismos revisores."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.message"
+msgstr "La revisión \"%s\" está completa y sus cambios están en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.new-review"
+msgstr "Pedir una nueva revisión"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.not-now"
+msgstr "Ahora no"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.applied.title"
+msgstr "Aplicado a main"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.apply.apply-now"
+msgstr "Aplicar ahora"
+
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.behind"
 msgstr ""
@@ -6827,20 +6853,12 @@ msgstr ""
 "luego aplica sus cambios."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.behind-hint"
-msgstr "Actualiza esta rama desde main antes de aplicar sus cambios."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.comment-label"
 msgstr "Comentario de la aplicación"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.conflicts-hint"
-msgstr "Resuelve antes los conflictos en la rama."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.confirm-accept"
-msgstr "Aplicar a main"
+msgid "workspace.branches.apply.completes-review"
+msgstr "Esto completa la revisión; el trabajo posterior necesita una nueva."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.apply.confirm-message"
@@ -6863,24 +6881,22 @@ msgstr[0] "El cambio que dejaste fuera se queda en esta rama."
 msgstr[1] "Los %s cambios que dejaste fuera se quedan en esta rama."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply"
-msgstr "Aplicar y mantener la rama"
+msgid "workspace.branches.apply.no-review"
+msgstr "No hay ninguna revisión abierta. La aplicación queda registrada como una revisión en la que tú eres el revisor."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-apply-hint"
-msgstr "Main recibe los cambios y sigues trabajando en esta rama."
+msgid "workspace.branches.apply.not-answered"
+msgstr "Sin respuesta"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-label"
-msgstr "Qué pasa con la rama"
+msgid "workspace.branches.apply.pending-reviewers"
+msgid_plural "workspace.branches.apply.pending-reviewers"
+msgstr[0] "1 revisor no ha respondido. La revisión se cierra con esa respuesta pendiente."
+msgstr[1] "%s revisores no han respondido. La revisión se cierra con sus respuestas pendientes."
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge"
-msgstr "Fusionar y eliminar la rama"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.apply.mode-merge-hint"
-msgstr "Main recibe los cambios. La rama y su archivo se eliminan."
+msgid "workspace.branches.apply.review-label"
+msgstr "Revisión abierta"
 
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.apply.success"
@@ -6951,6 +6967,12 @@ msgstr "Ver en main"
 #: src/app/main/ui/workspace/sidebar/branches.cljs:529, src/app/main/ui/workspace/sidebar/branches.cljs:685, src/app/main/ui/workspace/sidebar/branches.cljs:1619
 msgid "workspace.branches.compare"
 msgstr "Comparar"
+
+#: src/app/main/ui/workspace/compare/common.cljs
+msgid "workspace.branches.compare.action.apply"
+msgid_plural "workspace.branches.compare.action.apply"
+msgstr[0] "Aplicar 1 cambio"
+msgstr[1] "Aplicar %s cambios"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs:99
 msgid "workspace.branches.compare.attr.blend-mode"
@@ -7252,6 +7274,72 @@ msgstr "¿Eliminar la rama \"%s\"? No se puede deshacer."
 msgid "workspace.branches.delete.title"
 msgstr "Eliminar rama"
 
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.action"
+msgstr "Terminar rama"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply"
+msgstr "Terminar la rama después de aplicar"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.after-apply-hint"
+msgstr "No se pierde nada: las tareas abiertas y los hilos escritos fuera de una revisión pasan a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-changes"
+msgstr "Aplicar cambios"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.apply-first"
+msgstr "Aplicar puede llevar antes cualquiera de estos cambios a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.changes-lost"
+msgid_plural "workspace.branches.end.changes-lost"
+msgstr[0] "1 cambio no está en main y se perderá."
+msgstr[1] "%s cambios no están en main y se perderán."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.deleted"
+msgstr "Rama terminada. El trabajo que no estaba en main se fue con ella."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.ended"
+msgstr "Rama terminada. Su trabajo está en main."
+
+#: src/app/main/data/workspace/branches.cljs
+msgid "workspace.branches.end.error"
+msgstr "No se pudo terminar la rama"
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.file-removed"
+msgstr "La rama y su archivo se eliminan."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-applied"
+msgstr "¿Terminar la rama \"%s\"? Todo lo que tiene está en main, así que no se pierde nada."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.message-unapplied"
+msgstr "¿Terminar la rama \"%s\"? Tiene trabajo que no está en main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-go"
+msgid_plural "workspace.branches.end.tasks-go"
+msgstr[0] "1 tarea abierta se va con la rama."
+msgstr[1] "%s tareas abiertas se van con la rama."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.end.tasks-move"
+msgid_plural "workspace.branches.end.tasks-move"
+msgstr[0] "1 tarea abierta pasa a main."
+msgstr[1] "%s tareas abiertas pasan a main."
+
+#: src/app/main/ui/workspace/sidebar/branches.cljs
+msgid "workspace.branches.fully-applied"
+msgstr "Aplicada por completo"
+
 #: src/app/main/ui/workspace/left_header.cljs:169
 msgid "workspace.branches.header-badge-tooltip"
 msgstr "En la rama %s, creada desde main"
@@ -7548,43 +7636,20 @@ msgstr "Información de la rama"
 msgid "workspace.branches.menu.restore"
 msgstr "Restaurar"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs:1148, src/app/main/ui/workspace/sidebar/branches.cljs:1638
-msgid "workspace.branches.merge.action"
-msgstr "Fusionar en main"
-
 #: src/app/main/data/workspace/branches.cljs
 msgid "workspace.branches.merge.behind"
 msgstr ""
 "Main tiene cambios que faltan en esta rama. Actualiza la rama desde main y "
 "luego fusiónala."
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.behind-hint"
-msgstr "Actualiza esta rama desde main antes de fusionarla."
-
-msgid "workspace.branches.merge.comment-label"
-msgstr "Comentario de la fusión"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:386
-msgid "workspace.branches.merge.confirm-accept"
-msgstr "Fusionar"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:335
-msgid "workspace.branches.merge.confirm-message"
-msgstr ""
-"¿Fusionar %s en %s? Los cambios de la rama se aplican a main y no se puede "
-"deshacer."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs:356
-msgid "workspace.branches.merge.confirm-title"
-msgstr "Fusionar en main"
-
+#. The number is drawn apart, before this text, with an arrow icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-in"
 msgid_plural "workspace.branches.merge.count-in"
 msgstr[0] "cambio va a main"
 msgstr[1] "cambios van a main"
 
+#. The number is drawn apart, before this text, with a minus icon.
 #: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.count-out"
 msgid_plural "workspace.branches.merge.count-out"
@@ -7937,12 +8002,6 @@ msgid_plural "workspace.branches.resolve.tag.independent"
 msgstr[0] "1 edición independiente"
 msgstr[1] "%s ediciones independientes"
 
-#: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:631
-msgid "workspace.branches.compare.action.merge"
-msgid_plural "workspace.branches.compare.action.merge"
-msgstr[0] "Fusionar 1 cambio"
-msgstr[1] "Fusionar %s cambios"
-
 #: src/app/main/ui/workspace/sidebar/branch_compare/compare.cljs:618
 msgid "workspace.branches.compare.action.resolve"
 msgid_plural "workspace.branches.compare.action.resolve"
@@ -8223,12 +8282,6 @@ msgstr "%s de main:"
 #: src/app/main/ui/workspace/sidebar/branch_compare/conflicts.cljs
 msgid "workspace.branches.resolve.drops.branch-short"
 msgstr "%s de la rama:"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.left-out-lost"
-msgid_plural "workspace.branches.merge.left-out-lost"
-msgstr[0] "El cambio que dejaste fuera se pierde al eliminar la rama."
-msgstr[1] "Los %s cambios que dejaste fuera se pierden al eliminar la rama."
 
 #: src/app/main/ui/workspace/branch_switcher.cljs:242
 msgid "workspace.branches.switcher.all"
@@ -10439,10 +10492,6 @@ msgstr "PROBAR PLUGIN"
 msgid "workspace.branch-review.actions.close"
 msgstr "Cerrar revisión"
 
-#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:440, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:561, src/app/main/ui/workspace/sidebar/branch_reviews.cljs:754
-msgid "workspace.branch-review.actions.merge"
-msgstr "Fusionar en main"
-
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:435
 msgid "workspace.branch-review.actions.open-review"
 msgstr "Abrir revisión"
@@ -12148,6 +12197,10 @@ msgstr "No hay más miembros del equipo a quienes pedir una revisión"
 msgid "workspace.branch-review.create.reviewers-label"
 msgstr "Revisores"
 
+#: src/app/main/ui/workspace/sidebar/branch_reviews.cljs
+msgid "workspace.branch-review.create.sending"
+msgstr "Creando revisión..."
+
 #: src/app/main/ui/workspace/sidebar/branch_reviews.cljs:202
 msgid "workspace.branch-review.create.submit"
 msgstr "Crear revisión"
@@ -12169,16 +12222,8 @@ msgid "workspace.branch-review.header-badge-tooltip"
 msgstr "Revisión de rama: %s"
 
 #: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.confirm-anyway"
-msgstr "Fusionar igualmente"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
 msgid "workspace.branches.merge.notify-assignees"
 msgstr "Avisar a los responsables de que sus tareas pasan a main"
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks-title"
-msgstr "Tareas abiertas"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.all"
@@ -12215,10 +12260,6 @@ msgstr "%s abrió la revisión - %s"
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.show-on-canvas"
 msgstr "Ver en el lienzo"
-
-#: src/app/main/ui/workspace/review/details.cljs
-msgid "workspace.review.activity.summary"
-msgstr "%s cambios de %s personas desde que se abrió la revisión"
 
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.today"
@@ -12790,18 +12831,6 @@ msgid_plural "workspace.tasks.for-you-count"
 msgstr[0] "1 tarea para ti"
 msgstr[1] "%s tareas para ti"
 
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.open-tasks"
-msgid_plural "workspace.branches.merge.open-tasks"
-msgstr[0] "1 tarea sigue abierta. Pasará a main tal como está."
-msgstr[1] "%s tareas siguen abiertas. Pasarán a main tal como están."
-
-#: src/app/main/ui/workspace/sidebar/branches.cljs
-msgid "workspace.branches.merge.more-open-tasks"
-msgid_plural "workspace.branches.merge.more-open-tasks"
-msgstr[0] "+ 1 tarea abierta más"
-msgstr[1] "+ %s tareas abiertas más"
-
 #: src/app/main/ui/workspace/review/details.cljs
 msgid "workspace.review.activity.changed"
 msgid_plural "workspace.review.activity.changed"
@@ -12868,14 +12897,14 @@ msgstr "De %s"
 msgid "workspace.compare.action.edit-layer"
 msgstr "Editar capa"
 
-msgid "workspace.compare.action.include-merge"
-msgstr "Incluir en la fusión"
+msgid "workspace.compare.action.include-apply"
+msgstr "Incluir al aplicar"
 
 msgid "workspace.compare.action.include-update"
 msgstr "Incluir en la actualización"
 
-msgid "workspace.compare.action.leave-out-merge"
-msgstr "Dejar fuera de la fusión"
+msgid "workspace.compare.action.leave-out-apply"
+msgstr "Dejar fuera al aplicar"
 
 msgid "workspace.compare.action.leave-out-update"
 msgstr "Dejar fuera de la actualización"

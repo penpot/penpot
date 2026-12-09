@@ -11,6 +11,7 @@
   to differ from the English the dialog used to hardcode."
   (:require
    [app.main.ui.workspace.sidebar.branch-compare.common :as brc]
+   [app.main.ui.workspace.sidebar.branch-compare.detail :as brcd]
    [app.util.i18n :as i18n]
    [cljs.test :as t :include-macros true]))
 
@@ -25,7 +26,11 @@
        "workspace.branches.compare.value-true" "verdadero"
        "workspace.branches.compare.value-false" "falso"
        "workspace.branches.compare.n-items" #js ["1 elemento" "%s elementos"]
-       "workspace.branches.compare.n-props" #js ["1 propiedad" "%s propiedades"]})
+       "workspace.branches.compare.n-props" #js ["1 propiedad" "%s propiedades"]
+       "workspace.compare.action.include-apply" "Incluir al aplicar"
+       "workspace.compare.action.leave-out-apply" "Dejar fuera al aplicar"
+       "workspace.compare.action.include-update" "Incluir en la actualización"
+       "workspace.compare.action.leave-out-update" "Dejar fuera de la actualización"})
 
 (defn- with-catalogue
   "Install the stand-in catalogue for one test and put the previous one
@@ -83,3 +88,11 @@
         (t/is (= "1.5" (display-val 1.5)) "no locale falls back to the default"))
       (finally
         (set! (.-toLocaleString proto) original)))))
+
+(t/deftest a-change-of-the-branch-is-left-out-of-the-apply
+  (t/is (= "Dejar fuera al aplicar" (brcd/toggle-label false false)))
+  (t/is (= "Incluir al aplicar" (brcd/toggle-label true false))))
+
+(t/deftest a-change-of-main-is-left-out-of-the-update
+  (t/is (= "Dejar fuera de la actualización" (brcd/toggle-label false true)))
+  (t/is (= "Incluir en la actualización" (brcd/toggle-label true true))))
