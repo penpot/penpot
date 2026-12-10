@@ -66,9 +66,11 @@
 ;; "$cljs$cst$" and "is undefined" or "is null".
 
 (defn stale-asset-error?
-  "Returns true if the error matches the signature of a cross-build
-  module mismatch. Two distinct patterns can appear depending on which
-  cross-module reference is accessed first:
+  "Returns true if the error matches a cross-build module mismatch or
+  a browser failure to load a dynamic import.
+
+  Two mismatch patterns can appear depending on which cross-module
+  reference is accessed first:
 
   1. Keyword constants  – names contain '$cljs$cst$'; these arise when a
      compiled keyword defined in shared.js is absent in the version of
@@ -81,19 +83,22 @@
      instaparse crash: 'Cannot read properties of undefined (reading
      \\'$cljs$core$IFn$_invoke$arity$1$\\')').
 
-  Both patterns are symptoms of the same split-brain deployment
-  scenario (browser has JS chunks from two different builds) and
-  should trigger a hard page reload."
+  Dynamic imports can also fail when a deployment removes the old
+  build's assets. The same browser messages can have other causes;
+  throttled-reload limits repeated reloads."
   [cause]
   (when (some? cause)
     (let [message (ex-message cause)]
       (and (string? message)
-           (or (str/includes? message "$cljs$cst$")
-               (str/includes? message "$cljs$core$I"))
-           (or (str/includes? message "is undefined")
-               (str/includes? message "is null")
-               (str/includes? message "is not a function")
-               (str/includes? message "Cannot read properties of undefined"))))))
+           (or (str/includes? message "Failed to fetch dynamically imported module")
+               (str/includes? message "error loading dynamically imported module")
+               (str/includes? message "Importing a module script failed")
+               (and (or (str/includes? message "$cljs$cst$")
+                        (str/includes? message "$cljs$core$I"))
+                    (or (str/includes? message "is undefined")
+                        (str/includes? message "is null")
+                        (str/includes? message "is not a function")
+                        (str/includes? message "Cannot read properties of undefined"))))))))
 
 (defn exception->error-data
   [cause]
