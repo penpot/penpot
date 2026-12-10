@@ -322,7 +322,7 @@
           (let [changes (-> (pcb/empty-changes it)
                             (pcb/with-library-data data)
                             (clo/generate-update-token-theme token-theme))]
-            (rx/of (dch/commit-changes changes))))))))
+            (rx/of (dwtp/with-propagation changes nil))))))))
 
 (defn set-token-theme-active
   [id active?]
@@ -610,7 +610,7 @@
                                      hidden-theme)
                 (pcb/set-tokens-status token-status))]
 
-        (rx/of (dch/commit-changes changes)
+        (rx/of (dwtp/with-propagation changes nil)
                (set-selected-token-set-id (ctob/get-id token-set)))))))
 
 (defn create-token
@@ -631,7 +631,7 @@
                                           (:id token)
                                           token))]
 
-           (rx/of (dch/commit-changes changes)
+           (rx/of (dwtp/with-propagation changes nil)
                   (ev/event (-> {::ev/name "create-token" :type token-type}
                                 (merge (meta it))))))
 
@@ -695,7 +695,7 @@
                                               id
                                               token'))]
              (toggle-token-path (str (name token-type) "." (:name token)))
-             (rx/of (dch/commit-changes changes)
+             (rx/of (dwtp/with-propagation changes nil)
                     (ev/event (-> {::ev/name "edit-token" :type token-type}
                                   (merge (meta it))))))))))))
 
@@ -750,7 +750,7 @@
                 changes (-> (pcb/empty-changes it)
                             (pcb/with-library-data data)
                             (pcb/set-token set-id token-id nil))]
-            (rx/of (dch/commit-changes changes)
+            (rx/of (dwtp/with-propagation changes nil)
                    (ev/event (-> {::ev/name "delete-token" :type token-type}
                                  (merge (meta it)))))))))))
 
@@ -768,7 +768,7 @@
                             (-> (pcb/empty-changes it)
                                 (pcb/with-library-data data))
                             token-ids)]
-        (rx/of (dch/commit-changes changes)
+        (rx/of (dwtp/with-propagation changes nil)
                (ev/event {::ev/name "delete-token-node"}))))))
 
 (defn duplicate-token
