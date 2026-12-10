@@ -523,30 +523,41 @@
 
 (def ^:private chrome-hidden-hint-timeout 2500)
 
+(defn- inspect-section?
+  "The inspect section brings its own panels and shows no chrome, so
+  hiding it there would flip the state with nothing to hide."
+  [state]
+  (= "inspect" (get-in state [:route :query-params :section])))
+
 (def toggle-chrome-hidden
   (ptk/reify ::toggle-chrome-hidden
     ptk/UpdateEvent
     (update [_ state]
-      (-> state
-          (update-in [:viewer-local :chrome-hidden?] (fnil not false))
-          ;; The thumbnails panel is part of the chrome, and the only way
-          ;; to open it is the top bar we are hiding.
-          (assoc-in [:viewer-local :show-thumbnails] false)))
+      (if (inspect-section? state)
+        state
+        (-> state
+            (update-in [:viewer-local :chrome-hidden?] (fnil not false))
+            ;; The thumbnails panel is part of the chrome, and the only way
+            ;; to open it is the top bar we are hiding.
+            (assoc-in [:viewer-local :show-thumbnails] false))))
 
     ptk/WatchEvent
     (watch [_ state _]
-      (if (get-in state [:viewer-local :chrome-hidden?])
+      (if (and (not (inspect-section? state))
+               (get-in state [:viewer-local :chrome-hidden?]))
         (rx/of (ntf/info (tr "viewer.interface-hidden-hint")
                          {:timeout chrome-hidden-hint-timeout}))
         (rx/empty)))))
 
 (def show-chrome
-  "Bring the chrome back. A no-op when it is already visible, so binding
-   it to `escape` cannot interfere with the controls that use escape."
+  "Bring the chrome back. A no-op when it is already visible or the
+   section shows no chrome, so binding it to `escape` cannot interfere
+   with the controls that use escape."
   (ptk/reify ::show-chrome
     ptk/UpdateEvent
     (update [_ state]
-      (if (get-in state [:viewer-local :chrome-hidden?])
+      (if (and (not (inspect-section? state))
+               (get-in state [:viewer-local :chrome-hidden?]))
         (assoc-in state [:viewer-local :chrome-hidden?] false)
         state))))
 

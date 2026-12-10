@@ -240,31 +240,28 @@
 */
 [data-chrome-hidden="true"] .viewer-content {
   transform: translateY(-#{$sz-48});
-  height: 100vh;
+  block-size: 100vh;
 }
 
 [data-chrome-hidden="true"] .viewer-section {
-  height: 100vh;
+  block-size: 100vh;
 }
 
 [data-chrome-hidden="true"] .viewer-go-next {
   transform: translateX($sz-40);
-  visibility: hidden;
-  transition:
-    transform 400ms ease 300ms,
-    visibility 0s linear 400ms;
 }
 
 [data-chrome-hidden="true"] .viewer-go-prev {
   transform: translateX(-#{$sz-40});
-  visibility: hidden;
-  transition:
-    transform 400ms ease 300ms,
-    visibility 0s linear 400ms;
 }
 
 [data-chrome-hidden="true"] .viewer-bottom {
   transform: translateY($sz-40);
+}
+
+[data-chrome-hidden="true"] .viewer-go-next,
+[data-chrome-hidden="true"] .viewer-go-prev,
+[data-chrome-hidden="true"] .viewer-bottom {
   visibility: hidden;
   transition:
     transform 400ms ease 300ms,
