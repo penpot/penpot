@@ -8,9 +8,10 @@
 -- See `operations/2.20.1-file-table.md`.
 --
 -- The runner wraps every pending step in one transaction, so a plain
--- `DROP INDEX` takes an `ACCESS EXCLUSIVE` lock on `file`. On large
--- installations, pre-drop the indexes concurrently before deploying; the
--- `IF EXISTS` makes these drops no-ops then.
+-- `DROP INDEX` takes an `ACCESS EXCLUSIVE` lock on `file`. Instances with
+-- steady traffic apply this step by hand and register it before deploying;
+-- the `IF EXISTS` keeps it safe for the ones that do not. See
+-- `operations/2.20.1-file-table.md`.
 DROP INDEX IF EXISTS file__modified_at__with__data__idx;
 DROP INDEX IF EXISTS file__data_ref_id__idx;
 
