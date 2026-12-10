@@ -220,6 +220,50 @@
     (t/is (= (thi/id :old-button) (:component-id (ths/get-shape file' :copy-button))))
     (t/is (= (thi/id :new-icon) (:component-id (ths/get-shape file' :copy-icon))))))
 
+(defn- detach-all
+  "Remove the links of all the shapes of the page, as if detached."
+  [file]
+  (reduce (fn [file id]
+            (update-in file [:data :pages-index (thf/current-page-id file) :objects id]
+                       dissoc :component-id :component-file :component-root :shape-ref :touched))
+          file
+          (keys (:objects (thf/current-page file)))))
+
+(defn- attach-all
+  [file library]
+  (cll/attach-copies file [library] (cll/find-detached-copies file [library])))
+
+(t/deftest detached-copies-are-found
+  (let [library (setup-library "old")
+        file    (detach-all (setup-file library))
+        items   (cll/find-detached-copies file [library])]
+    (t/is (= #{[(thi/id :copy-button) (thi/id :old-button)]
+               [(thi/id :copy-icon) (thi/id :old-icon)]}
+             (into #{} (map (juxt :shape-id (comp :component-id :replacement))) items)))))
+
+(t/deftest copies-are-not-suggested-as-detached
+  (let [library (setup-library "old")]
+    (t/is (= [] (cll/find-detached-copies (setup-file library) [library])))))
+
+(t/deftest detached-copies-are-attached
+  (let [library (setup-library "old")
+        file    (attach-all (detach-all (setup-file library)) library)
+        button  (ths/get-shape file :copy-button)]
+    (t/is (= (thi/id :old-button) (:component-id button)))
+    (t/is (= (thi/id :old-button-main) (:shape-ref button)))
+    (t/is (true? (:component-root button)))
+    (t/is (empty? (:touched button)))
+    (t/is (empty? (cfv/validate-file file (by-id library))))))
+
+(t/deftest differences-of-attached-copies-are-overrides
+  (let [library (setup-library "old")
+        file    (-> (detach-all (setup-file library))
+                    (ths/update-shape :copy-button :opacity 0.5)
+                    (attach-all library))
+        button  (ths/get-shape file :copy-button)]
+    (t/is (= 0.5 (:opacity button)))
+    (t/is (= #{:layer-effects-group} (:touched button)))))
+
 (defn- copy-child
   "The child of the copy `copy-label` that refers to the shape `ref-label`."
   [file copy-label ref-label]
@@ -462,6 +506,53 @@
     (t/is (cll/uses-library? file (thi/id :tokens-library)))
     (t/is (= [{:id (thi/id :tokens-library) :tokens? true}]
              (map #(select-keys % [:id :tokens?]) (cll/get-missing-libraries file {}))))))
+
+;; Colors and typographies that lost their library
+
+(defn- setup-detached-file
+  "A file with a rectangle and a text that have the values of the color and
+  the typography of a library, without coming from it."
+  []
+  (-> (thf/sample-file :file)
+      (ths/add-sample-shape :rect :fills [{:fill-color "#111111" :fill-opacity 1}])
+      (ths/add-sample-shape :text :type :text :content (text-content nil nil))))
+
+(defn- attached-assets
+  [found]
+  (update-vals found #(into {} (map (juxt :key :replacement)) %)))
+
+(t/deftest detached-assets-found-by-value
+  (let [library (setup-styles-library "lib")
+        found   (cll/find-detached-assets (setup-detached-file) [library])]
+    (t/is (= [(thi/id :lib-color)] (map (comp :id :replacement) (:colors found))))
+    (t/is (= [(thi/id :lib-typography)] (map (comp :id :replacement) (:typographies found))))
+    (t/is (= [1] (map :uses (:colors found))))
+    (t/is (= [false] (map :ambiguous? (:colors found))))))
+
+(t/deftest detached-assets-need-the-same-value
+  (let [library (setup-styles-library "lib" :color "#222222" :font-size "32")
+        found   (cll/find-detached-assets (setup-detached-file) [library])]
+    (t/is (= {:colors [] :typographies []} found))))
+
+(t/deftest detached-assets-with-several-matches-are-ambiguous
+  (let [first-library  (setup-styles-library "first")
+        second-library (setup-styles-library "second")
+        found          (cll/find-detached-assets (setup-detached-file) [first-library second-library])]
+    (t/is (= [true] (map :ambiguous? (:colors found))))
+    (t/is (= [(:id first-library)] (map (comp :library-id :replacement) (:colors found))))))
+
+(t/deftest attached-assets-keep-their-look
+  (let [library (setup-styles-library "lib")
+        file    (setup-detached-file)
+        file'   (cll/attach-assets file (attached-assets (cll/find-detached-assets file [library])))
+        fill    (-> (ths/get-shape file' :rect) :fills first)
+        node    (text-node file')]
+    (t/is (= "#111111" (:fill-color fill)))
+    (t/is (= (thi/id :lib-color) (:fill-color-ref-id fill)))
+    (t/is (= (:id library) (:fill-color-ref-file fill)))
+    (t/is (= "24" (:font-size node)))
+    (t/is (= (thi/id :lib-typography) (:typography-ref-id node)))
+    (t/is (cll/uses-library? file' (:id library)))))
 
 ;; Tokens
 

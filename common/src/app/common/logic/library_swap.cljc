@@ -5,12 +5,14 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.common.logic.library-swap
-  "Replace a library with another one, linked or missing.
+  "Replace a library with another one, linked or missing, and attach back the
+  copies that lost their component.
 
   The functions that change a file return the new file. `generate-changes`
   then gives the changes between two files, with their undo."
   (:require
    [app.common.data :as d]
+   [app.common.data.macros :as dm]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.repair :as cfr]
@@ -27,6 +29,8 @@
    [app.common.types.text :as txt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.typography :as cty]
+   [app.common.uuid :as uuid]
+   [clojure.set :as set]
    [cuerdas.core :as str]))
 
 (def ^:private min-similarity
@@ -43,6 +47,14 @@
   [objects shape]
   (mapcat #(tree-seq (comp seq :shapes) (partial children objects) %)
           (children objects shape)))
+
+(defn- structure
+  "The types and names of all the shapes below `shape`. Two trees with equal
+  structures can be matched shape by shape."
+  [objects shape]
+  [(:type shape)
+   (mapv (fn [child] [(:name child) (structure objects child)])
+         (children objects shape))])
 
 (defn- layer-features
   "The type and name of each shape below `shape`, with its depth."
@@ -718,6 +730,217 @@
                    (not= source-id (:component-file shape'))
                    (not (follows-parent? objects' shape')))]
     {:page-id page-id :id (:id shape)}))
+
+(defn find-detached-copies
+  "Boards of `file` that look like copies detached from a component of
+  `candidates`: the shapes below them have the same types and names. With
+  several components like that, as the variants of one, choose the one that
+  looks the most like the board."
+  [file candidates]
+  (let [index      (make-index candidates)
+        structures (->> (vals (:mains index))
+                        (filter #(seq (:shapes (:root %))))
+                        (group-by #(structure (:objects %) (:root %))))
+
+        find-match
+        (fn [objects shape]
+          (when-let [mains (get structures (structure objects shape))]
+            (let [looks        (features objects shape)
+                  [score main] (->> mains
+                                    (map (fn [main] [(similarity looks main) main]))
+                                    (sort-by first >)
+                                    (first))]
+              {:main main :reason :structure :similarity score})))
+
+        find-in-shape
+        (fn find-in-shape [page shape]
+          (when-not (or (ctk/instance-head? shape)
+                        (ctk/in-component-copy? shape)
+                        (ctk/is-variant-container? shape))
+            (let [objects (:objects page)
+                  match   (when (and (= :frame (:type shape)) (seq (:shapes shape)))
+                            (find-match objects shape))]
+              (if (some? match)
+                [{:page-id (:id page)
+                  :shape-id (:id shape)
+                  :name (:name shape)
+                  :replacement (format-match match)}]
+                (mapcat #(find-in-shape page %) (children objects shape))))))]
+
+    (into []
+          (mapcat (fn [page-id]
+                    (let [page (get-in file [:data :pages-index page-id])
+                          root (get-in page [:objects uuid/zero])]
+                      (mapcat #(find-in-shape page %) (children (:objects page) root)))))
+          (get-in file [:data :pages]))))
+
+(defn- close?
+  [a b]
+  (< (abs (- (or a 0) (or b 0))) 0.5))
+
+(defn- geometry-override?
+  [shape root main-shape main-root]
+  (let [offset (fn [shape root attr] (- (or (get shape attr) 0) (or (get root attr) 0)))]
+    (not (and (close? (:width shape) (:width main-shape))
+              (close? (:height shape) (:height main-shape))
+              (close? (:rotation shape) (:rotation main-shape))
+              (close? (offset shape root :x) (offset main-shape main-root :x))
+              (close? (offset shape root :y) (offset main-shape main-root :y))))))
+
+(defn- get-overrides
+  "The touched groups of `shape` as a copy of `main-shape`: everything that
+  differs is an override, so that updating the component does not change it."
+  [shape root main-shape main-root]
+  (let [type   (:type shape)
+        groups (into #{}
+                     (keep (fn [attr]
+                             (let [group (ctk/resolve-sync-group type attr)]
+                               (when (and (some? group)
+                                          (not= group :geometry-group)
+                                          (not= (get shape attr) (get main-shape attr)))
+                                 group))))
+                     (keys ctk/sync-attrs))]
+    (cond-> groups
+      (and (= :text type) (not= (:content shape) (:content main-shape)))
+      (set/union (txt/get-diff-type (:content shape) (:content main-shape)))
+
+      (geometry-override? shape root main-shape main-root)
+      (conj :geometry-group))))
+
+(defn- attach-shape
+  [objects shape root {main-objects :objects main-root :root :as main} main-shape]
+  (let [touched (get-overrides shape root main-shape main-root)]
+    (reduce (fn [objects [child main-child]]
+              (attach-shape objects child root main main-child))
+            (assoc objects (:id shape)
+                   (if (seq touched)
+                     (assoc (link-shape shape main-shape) :touched touched)
+                     (dissoc (link-shape shape main-shape) :touched)))
+            (map vector (children objects shape) (children main-objects main-shape)))))
+
+(defn attach-copies
+  "Make each board in `items`, as `find-detached-copies` returns them, a copy of
+  its component again."
+  [file candidates items]
+  (let [index (make-index candidates)]
+    (reduce (fn [file {:keys [page-id shape-id replacement]}]
+              (let [main (get-in index [:mains (:component-id replacement)])]
+                (update-in file [:data :pages-index page-id :objects]
+                           (fn [objects]
+                             (let [root (get objects shape-id)]
+                               (-> (attach-shape objects root root main (:root main))
+                                   (update shape-id assoc
+                                           :component-id (:component-id main)
+                                           :component-file (:library-id main)
+                                           :component-root true)))))))
+            file
+            items)))
+
+;; --- Colors and typographies that lost their library
+
+(defn- in-copy?
+  "The colors and typographies of a copy come from its component."
+  [shape]
+  (or (ctk/instance-head? shape) (ctk/in-component-copy? shape)))
+
+(defn- detached-values
+  "The plain colors, without gradient or image, and the typographies of the
+  texts of `shape` that do not come from a library, as maps of their `:type`
+  and their `:key`, the value that a library asset must have to match."
+  [shape]
+  (concat
+   (for [color (cts/get-all-colors shape)
+         :when (and (nil? (:ref-id color))
+                    (some? (:color color))
+                    (nil? (:gradient color))
+                    (nil? (:image color)))]
+     {:type :colors
+      :key (color-value color)
+      :value (dissoc color :ref-id :ref-file)})
+   (when (and (= :text (:type shape)) (some? (:content shape)))
+     (for [node (txt/node-seq txt/is-text-node? (:content shape))
+           :when (and (nil? (:typography-ref-id node)) (some? (:font-id node)))]
+       {:type :typographies
+        :key (typography-value node)
+        :value (select-keys node typography-attrs)}))))
+
+(defn- assets-by-value
+  "The colors and the typographies of `candidates`, by type and by value."
+  [candidates]
+  (reduce (fn [result library]
+            (reduce (fn [result [asset-type asset]]
+                      (update-in result [asset-type ((get asset-value asset-type) asset)]
+                                 (fnil conj [])
+                                 {:library-id (:id library)
+                                  :id (:id asset)
+                                  :name (asset-name asset)
+                                  :value asset
+                                  :reason :value}))
+                    result
+                    (concat (map vector (repeat :colors) (vals (get-in library [:data :colors])))
+                            (map vector (repeat :typographies) (vals (get-in library [:data :typographies]))))))
+          {}
+          candidates))
+
+(defn find-detached-assets
+  "The colors and typographies used in `file` without a library that have
+  the same value as one of `candidates`. Gives a map with the `:colors` and
+  the `:typographies`, each one with its `:id`, its `:key`, its `:value`, the
+  number of shapes that use it as `:uses`, the `:replacement` found in the
+  first library that has one and whether it is `:ambiguous?`, because several
+  assets have this value."
+  [file candidates]
+  (let [index (assets-by-value candidates)
+        found (for [page  (vals (get-in file [:data :pages-index]))
+                    shape (vals (:objects page))
+                    :when (not (in-copy? shape))
+                    value (detached-values shape)]
+                (assoc value :shape-id (:id shape)))]
+    (reduce-kv (fn [result [asset-type key] values]
+                 (if-let [matches (seq (get-in index [asset-type key]))]
+                   (update result asset-type conj
+                           ;; The value itself, that two assets cannot share
+                           {:id (dm/str (d/name asset-type) "-" (str/replace (str/join "_" key) #"\s" "-"))
+                            :key key
+                            :value (:value (first values))
+                            :uses (count (into #{} (map :shape-id) values))
+                            :replacement (first matches)
+                            :ambiguous? (> (count matches) 1)})
+                   result))
+               {:colors [] :typographies []}
+               (group-by (juxt :type :key) found))))
+
+(defn attach-assets
+  "Make the colors and typographies used in `file` without a library come
+  from one. `assets` maps the asset types to maps of their keys, as
+  `find-detached-assets` gives them, to the `:library-id` and `:id` of the
+  asset. As they have the same value, the shapes keep their look."
+  [file assets]
+  (let [attach-color
+        (fn [item position color _ attach-fn _]
+          (if-let [{:keys [library-id id]} (when (nil? (:ref-id color))
+                                             (get-in assets [:colors (color-value color)]))]
+            (attach-fn item position id library-id)
+            item))
+
+        attach-typography
+        (fn [node]
+          (if-let [{:keys [library-id id]} (when (and (nil? (:typography-ref-id node))
+                                                      (some? (:font-id node)))
+                                             (get-in assets [:typographies (typography-value node)]))]
+            (assoc node :typography-ref-id id :typography-ref-file library-id)
+            node))
+
+        attach
+        (fn [shape]
+          (if (in-copy? shape)
+            shape
+            (cond-> (cts/process-shape-colors shape attach-color)
+              (and (= :text (:type shape)) (some? (:content shape)))
+              (update :content #(txt/transform-nodes txt/is-text-node? attach-typography %)))))]
+
+    (update-in file [:data :pages-index] d/update-vals
+               (fn [page] (update page :objects d/update-vals attach)))))
 
 ;; --- Tokens
 

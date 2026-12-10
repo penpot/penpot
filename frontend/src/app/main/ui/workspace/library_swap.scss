@@ -190,6 +190,12 @@
   white-space: nowrap;
 }
 
+.arrow {
+  display: flex;
+  cursor: pointer;
+  color: var(--color-foreground-secondary);
+}
+
 .to-review {
   color: var(--color-accent-warning);
 }

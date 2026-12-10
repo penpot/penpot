@@ -6795,6 +6795,44 @@ msgstr "Montrer"
 msgid "workspace.layout-grid.editor.top-bar.locate.tooltip"
 msgstr "Montrer la disposition en grille"
 
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.accept"
+msgstr "Reconnecter"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.component-header"
+msgstr "Composant"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.description"
+msgstr "Ces éléments ont les mêmes calques ou la même valeur qu'un élément de vos bibliothèques. Cochez ceux à reconnecter : leur apparence ne changera pas."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.detached-header"
+msgstr "Élément détaché"
+
+#: src/app/main/data/workspace/libraries.cljs
+msgid "workspace.libraries.attach.done"
+msgid_plural "workspace.libraries.attach.done"
+msgstr[0] "1 élément reconnecté"
+msgstr[1] "%s éléments reconnectés"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.empty"
+msgstr "Aucun élément détaché trouvé."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.find"
+msgstr "Retrouver les éléments détachés"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.library-header"
+msgstr "Bibliothèque"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.title"
+msgstr "Éléments détachés"
+
 #: src/app/main/ui/workspace/libraries.cljs:178, src/app/main/ui/workspace/libraries.cljs:207, src/app/main/ui/workspace/libraries.cljs:251
 msgid "workspace.libraries.colors"
 msgid_plural "workspace.libraries.colors"

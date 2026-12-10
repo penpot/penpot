@@ -27,7 +27,7 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
    [app.main.ui.ds.controls.select :refer [select*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
@@ -940,3 +940,196 @@
                        :data-library-id (dm/str id)
                        :on-click on-reconnect}
            (tr "workspace.libraries.swap.reconnect")])]])))
+
+;; --- Detached copies
+
+(def ^:private attach-similarity
+  "From this similarity, a detached copy looks the same as its component."
+  0.95)
+
+(mf/defc attach-row*
+  {::mf/private true}
+  [{:keys [item file libraries checked on-toggle]}]
+  (let [{:keys [id name page-id detail replacement]} item
+        input-id (dm/str "attach-" id)]
+    [:li {:class (stl/css :table-row) :on-click on-row-click :data-testid "detached"}
+     [:div {:class (stl/css :component)}
+      [:> checkbox* {:id input-id
+                     :data-id (dm/str id)
+                     :checked checked
+                     :disabled (nil? replacement)
+                     :on-change on-toggle}]
+      [:label {:for input-id :class (stl/css :component-label)}
+       [:> component-preview* {:file file :sample {:page-id page-id :id id}}]
+       [:div {:class (stl/css :component-text)}
+        [:> text* {:as "span" :typography t/body-small :class (stl/css :component-name)}
+         name]
+        [:> text* {:as "span" :typography t/body-small :class (stl/css :component-detail)}
+         detail]]]]
+     [:label {:for input-id :class (stl/css :arrow)}
+      [:> icon* {:icon-id i/arrow-right :size "s"}]]
+     (if (some? replacement)
+       (let [library (get libraries (:library-id replacement))]
+         [:label {:for input-id :class (stl/css :component-label)}
+          [:> component-preview* {:library library
+                                  :component-id (:component-id replacement)}]
+          [:div {:class (stl/css :component-text)}
+           [:> text* {:as "span" :typography t/body-small :class (stl/css :component-name)}
+            (:name replacement)]
+           [:> text* {:as "span" :typography t/body-small :class (stl/css :component-detail)}
+            (:name library)]]])
+       [:> text* {:as "span" :typography t/body-small :class (stl/css :not-found)}
+        (tr "workspace.libraries.swap.not-found")])]))
+
+(mf/defc attach-table*
+  "The boards that look like detached copies, each with the component to make
+  it a copy of again, to tick those to attach."
+  {::mf/private true}
+  [{:keys [matches file libraries selected on-toggle on-toggle-all]}]
+  (let [selectable (filter :replacement matches)
+        all?       (and (seq selectable)
+                        (every? #(contains? selected (:id %)) selectable))]
+    [:ul {:class (stl/css :table)}
+     [:li {:class (stl/css :table-header)}
+      [:div {:class (stl/css :component)}
+       [:> checkbox* {:id "attach-all"
+                      :checked (boolean all?)
+                      :disabled (empty? selectable)
+                      :aria-label (tr "workspace.libraries.swap.select-all")
+                      :on-change on-toggle-all}]
+       [:label {:for "attach-all" :class (stl/css :header-label)}
+        (tr "workspace.libraries.attach.detached-header")]]
+      [:span]
+      [:span {:class (stl/css :header-label)}
+       (tr "workspace.libraries.attach.component-header")]]
+     (for [{:keys [id] :as item} matches]
+       [:> attach-row* {:key (dm/str id)
+                        :item item
+                        :file file
+                        :libraries libraries
+                        :checked (contains? selected id)
+                        :on-toggle on-toggle}])]))
+
+(mf/defc attach-copies-dialog
+  {::mf/register modal/components
+   ::mf/register-as :attach-copies}
+  [{:keys [file-id origin]}]
+  (let [libraries      (use-libraries file-id)
+        file           (get libraries file-id)
+        libraries-data (use-libraries-data libraries)
+        file-data      (get libraries-data file-id)
+
+        matches
+        (mf/with-memo [file-data libraries-data]
+          (->> (dwl/get-detached-copies file-data libraries-data)
+               (mapv (fn [{:keys [shape-id page-id] :as item}]
+                       (assoc item
+                              :id shape-id
+                              :detail (get-in file [:data :pages-index page-id :name]))))))
+
+        ;; The most used first
+        assets
+        (mf/with-memo [file-data libraries-data]
+          (-> (dwl/get-detached-assets file-data libraries-data)
+              (update-vals #(->> % (sort-by :uses >) (vec)))))
+
+        ;; Those that look the same as their component are ticked
+        initial
+        (mf/with-memo [matches]
+          (into #{}
+                (comp (filter #(>= (get-in % [:replacement :similarity] 0) attach-similarity))
+                      (map :id))
+                matches))
+
+        ;; A value that several assets have may be there by chance
+        initial-assets
+        (fn [items]
+          (into #{} (comp (remove :ambiguous?) (map :id)) items))
+
+        initial-colors
+        (mf/with-memo [assets] (initial-assets (:colors assets)))
+
+        initial-typographies
+        (mf/with-memo [assets] (initial-assets (:typographies assets)))
+
+        [selected on-toggle selected*]
+        (use-selection initial (row-ids matches))
+
+        [selected-colors on-toggle-color selected-colors*]
+        (use-selection initial-colors (row-ids (:colors assets)))
+
+        [selected-typographies on-toggle-typography selected-typographies*]
+        (use-selection initial-typographies (row-ids (:typographies assets)))
+
+        on-toggle-all
+        (use-toggle-all selected* matches)
+
+        on-toggle-all-colors
+        (use-toggle-all selected-colors* (:colors assets))
+
+        on-toggle-all-typographies
+        (use-toggle-all selected-typographies* (:typographies assets))
+
+        total
+        (+ (count selected) (count selected-colors) (count selected-typographies))
+
+        on-accept
+        (mf/use-fn
+         (mf/deps file-id origin matches assets selected selected-colors selected-typographies)
+         (fn []
+           (let [chosen (fn [items selected]
+                          (into {}
+                                (comp (filter #(contains? selected (:id %)))
+                                      (map (juxt :key #(select-keys (:replacement %) [:library-id :id]))))
+                                items))]
+             (st/emit! (dwl/attach-copies file-id
+                                          (filterv #(contains? selected (:id %)) matches)
+                                          {:colors (chosen (:colors assets) selected-colors)
+                                           :typographies (chosen (:typographies assets) selected-typographies)})))
+           (close! file-id origin)))
+
+        nothing?
+        (and (empty? matches) (empty? (:colors assets)) (empty? (:typographies assets)))]
+
+    [:> dialog* {:title (tr "workspace.libraries.attach.title")
+                 :file-id file-id
+                 :origin origin
+                 :accept-label (tr "workspace.libraries.attach.accept")
+                 :accept-disabled (zero? total)
+                 :on-accept (when-not nothing? on-accept)}
+     (if nothing?
+       [:> text* {:as "p" :typography t/body-medium}
+        (tr "workspace.libraries.attach.empty")]
+       [:*
+        [:> text* {:as "p" :typography t/body-medium}
+         (tr "workspace.libraries.attach.description")]
+        [:div {:class (stl/css :sections)}
+         (when (seq matches)
+           [:section {:class (stl/css :section)}
+            [:> text* {:as "h3" :typography t/headline-small :class (stl/css :section-title)}
+             (tr "workspace.libraries.swap.components-title")]
+            [:> attach-table* {:matches matches
+                               :file file
+                               :libraries libraries
+                               :selected selected
+                               :on-toggle on-toggle
+                               :on-toggle-all on-toggle-all}]])
+
+         (for [[asset-type title selected on-toggle on-toggle-all]
+               [[:colors (tr "workspace.libraries.swap.colors-title")
+                 selected-colors on-toggle-color on-toggle-all-colors]
+                [:typographies (tr "workspace.libraries.swap.typographies-title")
+                 selected-typographies on-toggle-typography on-toggle-all-typographies]]
+               :let [items (get assets asset-type)]
+               :when (seq items)]
+           [:section {:class (stl/css :section) :key (d/name asset-type)}
+            [:> text* {:as "h3" :typography t/headline-small :class (stl/css :section-title)}
+             title]
+            [:> asset-table* {:type asset-type
+                              :items items
+                              :source-label (tr "workspace.libraries.attach.detached-header")
+                              :target-label (tr "workspace.libraries.attach.library-header")
+                              :libraries libraries
+                              :selected selected
+                              :on-toggle on-toggle
+                              :on-toggle-all on-toggle-all}]])]])]))

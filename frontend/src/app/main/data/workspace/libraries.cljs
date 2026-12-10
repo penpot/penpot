@@ -2216,6 +2216,21 @@
                                                  :undo-group undo-group})))
           (rx/from)))))
 
+(defn- commit-file-update
+  "Commit the changes that turn the file into `file'`, repaired first, and lay
+  it out again."
+  [it state file file']
+  (let [libraries  (refs/select-libraries (:files state) (:id file))
+        undo-group (uuid/next)
+        changes    (-> (pcb/empty-changes it)
+                       (clsw/generate-changes file (clsw/repair file file' libraries))
+                       (assoc :file-id (:id file) :undo-group undo-group))]
+    (if (seq (:redo-changes changes))
+      (rx/concat
+       (rx/of (dch/commit-changes changes))
+       (relayout state (:id file) changes undo-group))
+      (rx/empty))))
+
 (defn- notify-replaced
   "Tell that `total` elements were replaced. When nothing uses the library
   `source` anymore, offer to disconnect it: it is not done at once, so that
@@ -2365,3 +2380,42 @@
                 (rx/mapcat (fn [_] select)))
            (rx/of (dcm/go-to-workspace :page-id page-id))))))))
 
+(defn get-detached-copies
+  "The boards of the file that look like copies detached from a component of
+  its libraries."
+  [file libraries]
+  (clsw/find-detached-copies file (get-swap-candidates libraries (:id file) nil)))
+
+(defn get-detached-assets
+  "The colors and typographies of the file without a library that have the
+  same value as one of its libraries."
+  [file libraries]
+  (clsw/find-detached-assets file (get-swap-candidates libraries (:id file) nil)))
+
+(defn attach-copies
+  "Make the boards in `items`, as `get-detached-copies` gives them, copies of
+  their components again, and the colors and typographies of `assets`, as
+  `clsw/attach-assets` takes them, come from their libraries."
+  ([file-id items]
+   (attach-copies file-id items nil))
+  ([file-id items assets]
+   (ptk/reify ::attach-copies
+     ev/Event
+     (-data [_]
+       {::ev/name "attach-copies"
+        :file-id file-id
+        :copies (count items)
+        :colors (count (:colors assets))
+        :typographies (count (:typographies assets))})
+
+     ptk/WatchEvent
+     (watch [it state _]
+       (let [file       (dsh/lookup-file state file-id)
+             libraries  (refs/select-libraries (:files state) file-id)
+             candidates (get-swap-candidates libraries file-id nil)]
+         (rx/concat
+          (commit-file-update it state file
+                              (-> (clsw/attach-copies file candidates items)
+                                  (clsw/attach-assets assets)))
+          (rx/of (ntf/success (tr "workspace.libraries.attach.done"
+                                  (c (+ (count items) (count (:colors assets)) (count (:typographies assets)))))))))))))

@@ -7185,6 +7185,44 @@ msgstr "Add a shared library"
 msgid "workspace.libraries.assets-in-this-file"
 msgstr "ASSETS IN THIS FILE"
 
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.accept"
+msgstr "Reconnect"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.component-header"
+msgstr "Component"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.description"
+msgstr "These elements have the same layers or the same value as an element of your libraries. Check the ones to reconnect: their look will not change."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.detached-header"
+msgstr "Detached element"
+
+#: src/app/main/data/workspace/libraries.cljs
+msgid "workspace.libraries.attach.done"
+msgid_plural "workspace.libraries.attach.done"
+msgstr[0] "1 element reconnected"
+msgstr[1] "%s elements reconnected"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.empty"
+msgstr "No detached element found."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.find"
+msgstr "Find detached elements"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.library-header"
+msgstr "Library"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.attach.title"
+msgstr "Detached elements"
+
 #: src/app/main/data/workspace/libraries.cljs:1963
 msgid "workspace.libraries.broken-library-disconnected"
 msgstr "The library \"%s\" couldn't be loaded and has been disconnected from this file. Components and colors already used in the file aren't affected but will be orphan until the library is fixed and connected again."

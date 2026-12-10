@@ -906,6 +906,11 @@
                                             :library-id library-id
                                             :origin :libraries}))))
 
+        find-detached
+        (mf/use-fn
+         (mf/deps file-id)
+         #(modal/show! :attach-copies {:file-id file-id :origin :libraries}))
+
         go-to-shared
         (mf/use-fn
          (mf/deps on-change-tab)
@@ -1045,7 +1050,13 @@
              (tr "workspace.libraries.empty.no-connected-libraries")]
             [:button {:class (stl/css :go-to-shared-button)
                       :on-click go-to-shared}
-             (tr "workspace.libraries.add-shared-library")]]))]]]))
+             (tr "workspace.libraries.add-shared-library")]]))
+       (when (seq linked-libraries)
+         [:> button* {:variant "secondary"
+                      :type "button"
+                      :class (stl/css :find-detached)
+                      :on-click find-detached}
+          (tr "workspace.libraries.attach.find")])]]]))
 
 
 (defn- extract-assets

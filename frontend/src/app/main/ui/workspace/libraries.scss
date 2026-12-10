@@ -162,6 +162,11 @@
   max-height: px2rem(320);
 }
 
+.find-detached {
+  justify-self: start;
+  margin-block-start: var(--sp-s);
+}
+
 // empty state
 .section-list-empty {
   display: grid;
