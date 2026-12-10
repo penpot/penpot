@@ -6461,6 +6461,10 @@ msgstr "Follow our "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL troubleshooting guide"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr "The canvas renderer couldn't start. Reload the page to try again."
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "WebGL rendering disabled"

@@ -6161,6 +6161,12 @@ msgstr "Suivez notre "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "guide de dépannage WebGL"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"Le moteur de rendu du canevas n'a pas pu démarrer. "
+"Rechargez la page pour réessayer."
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "Rendu WebGL désactivé"

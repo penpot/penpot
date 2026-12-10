@@ -85,8 +85,9 @@
                      :printErr   (fn [s] (l/warn :wasm s))}))))
           (p/fmap
            (fn [module]
+             (when (zero? (h/call module "_init_headless" width height))
+               (throw (js/Error. "The WASM module already has renderer state")))
              (set! wasm/internal-module module)
-             (h/call module "_init_headless" width height)
              (set! wasm/context-initialized? true)
              (l/info :hint "render-wasm headless module ready" :width width :height height)
              module))))))

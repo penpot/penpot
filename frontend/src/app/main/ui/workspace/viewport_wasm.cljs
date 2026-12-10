@@ -12,12 +12,14 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
    [app.common.render-wasm.api.select :as wselect]
+   [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as clr]
    [app.common.types.component :as ctk]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
+   [app.main.data.notifications :as ntf]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.variants :as dwv]
@@ -62,6 +64,7 @@
    [app.render-wasm.api.webgl :as webgl]
    [app.render-wasm.rulers-state :as rs]
    [app.util.debug :as dbg]
+   [app.util.i18n :refer [tr]]
    [app.util.text-editor :as ted]
    [app.util.theme :as theme]
    [app.util.timers :as ts]
@@ -72,8 +75,7 @@
 
 ;; --- Viewport
 
-;; Retries after the first failed WebGL context init before showing the
-;; "WebGL unavailable" modal.
+;; The retry limit counts attempts after the first initialization failure.
 (def ^:private ^:const max-init-retries 3)
 
 (defn- apply-modifiers-to-objects
@@ -467,19 +469,28 @@
       (when-let [canvas (mf/ref-val canvas-ref)]
         (let [timeout-id-ref   (volatile! nil)
               unmounted?       (volatile! false)
-              modal-shown?     (volatile! false)
+              failure-shown?   (volatile! false)
               init-error       (volatile! nil)
 
-              show-unavailable
+              show-init-failure
               (fn []
-                (when-not (or @unmounted? @modal-shown?)
-                  (vreset! modal-shown? true)
+                (when-not (or @unmounted? @failure-shown?)
+                  (vreset! failure-shown? true)
                   (reset! canvas-init? false)
-                  (st/emit! (modal/show {:type :webgl-unavailable})
-                            (ev/event (assoc (webgl/get-environment)
-                                             ::ev/name "webgl-unavailable"
-                                             ::ev/origin "workspace"
-                                             :hint (or @init-error "no webgl2 context"))))))
+                  (let [busy?   (and (nil? @init-error) (webgl/renderer-busy? wasm/internal-module))
+                        notice  (if busy?
+                                  (ntf/error (tr "webgl.renderer-busy.toast"))
+                                  (modal/show {:type :webgl-unavailable}))
+                        context (assoc (webgl/get-environment) ::ev/origin "workspace")
+                        failure (if busy?
+                                  (assoc context
+                                         ::ev/name "wasm-renderer-busy"
+                                         :hint "renderer already owns state"
+                                         :canvas-present (some? wasm/canvas))
+                                  (assoc context
+                                         ::ev/name "webgl-unavailable"
+                                         :hint (or @init-error "no webgl2 context")))]
+                    (st/emit! notice (ev/event failure)))))
 
               try-init
               (fn try-init [retries]
@@ -500,7 +511,7 @@
                                (js/setTimeout #(try-init (dec retries)) 200))
 
                       :else
-                      (show-unavailable)))))]
+                      (show-init-failure)))))]
           (reset! canvas-init? false)
           (->> @wasm.api/module
                (p/fmap (fn [ready?]

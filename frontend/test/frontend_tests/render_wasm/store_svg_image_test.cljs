@@ -43,25 +43,19 @@
   [blob]
   (@#'wasm.api/store-svg-image (random-uuid) (random-uuid) false blob))
 
-(t/deftest ^:async live-renderer-stores-the-svg
-  (let [module      wasm/internal-module
-        initialized wasm/context-initialized?
-        lost        @wasm/context-lost?
-        calls       (atom [])]
-    (install-live-module calls)
-    (await (store-svg-image (make-svg-blob)))
-    (t/is (= [:alloc-bytes :store-image] @calls))
-    (restore-module module initialized lost)))
-
-(t/deftest ^:async teardown-drops-an-svg-still-loading
-  (let [module      wasm/internal-module
-        initialized wasm/context-initialized?
-        lost        @wasm/context-lost?
-        calls       (atom [])]
-    (install-live-module calls)
-    (let [stored (store-svg-image (make-svg-blob))]
-      ;; The renderer goes away while the SVG bytes are still being read.
-      (set! wasm/context-initialized? false)
-      (await stored))
-    (t/is (= [] @calls) "nothing is written into the torn-down renderer")
-    (restore-module module initialized lost)))
+(t/deftest ^:async replacement-renderer-only-receives-its-own-svg
+  (let [module       wasm/internal-module
+        initialized  wasm/context-initialized?
+        lost         @wasm/context-lost?
+        old-uploads  (atom [])
+        next-uploads (atom [])]
+    (try
+      (install-live-module old-uploads)
+      (let [pending (store-svg-image (make-svg-blob))]
+        (wasm.api/clear-canvas)
+        (install-live-module next-uploads)
+        (await pending)
+        (await (store-svg-image (make-svg-blob)))
+        (t/is (= [:alloc-bytes :store-image] @next-uploads)))
+      (finally
+        (restore-module module initialized lost)))))

@@ -7,6 +7,8 @@
 (ns frontend-tests.render-wasm.webgl-test
   "Unit tests for `app.render-wasm.api.webgl` context init and release."
   (:require
+   [app.common.render-wasm.wasm :as wasm]
+   [app.render-wasm.api :as wasm.api]
    [app.render-wasm.api.webgl :as webgl]
    [cljs.test :as t :include-macros true]))
 
@@ -17,7 +19,8 @@
     - `:throw-in` makes that module fn throw (`:_init`, `:_set_browser`, ...),
     - `:register-throws?` fails Emscripten registration (no handle exists),
     - `:nil-context?` makes `getContext` return nil (nothing is acquired)."
-  [{:keys [throw-in register-throws? nil-context?]}]
+  [{:keys [throw-in register-throws? nil-context? busy? init-result]
+    :or {init-result 1}}]
   (let [calls   (atom [])
         lose    (fn [] (swap! calls conj [:lose]) nil)
         context #js {:getExtension (fn [name]
@@ -38,7 +41,10 @@
                       (throw (js/Error. (str "fake " (pr-str name) " failure"))))
                     nil))
         module  #js {:GL gl
-                     :_init (thrower :_init)
+                     :_has_renderer_state (constantly (if busy? 1 0))
+                     :_init (fn [_ _]
+                              ((thrower :_init))
+                              init-result)
                      :_set_render_options (thrower :_set_render_options)
                      :_set_browser (thrower :_set_browser)
                      :_clean_up (fn [& _] (swap! calls conj [:clean]) nil)}
@@ -78,6 +84,27 @@
     (t/is (= 1 (effect-count @calls :clean)) "renderer state is released")
     (t/is (some #{[:delete 7]} @calls) "the registered handle is deleted")
     (t/is (some #{[:lose]} @calls) "the browser context is released")))
+
+(t/deftest busy-renderer-declines-another-canvas
+  (let [{:keys [canvas module calls]} (fake-env {:busy? true})]
+    (t/is (nil? (webgl/init-context canvas (init-opts module))))
+    (t/is (empty? @calls))))
+
+(t/deftest gpu-release-failure-allows-a-new-renderer
+  (let [{:keys [canvas module]} (fake-env {})
+        active                 (volatile! true)]
+    (aset module "_has_renderer_state" #(if @active 1 0))
+    (aset module "_free_gpu_resources" #(throw (js/Error. "GPU release failed")))
+    (aset module "_clean_up" #(vreset! active false))
+    (with-redefs [wasm/internal-module module
+                  wasm/context-initialized? true]
+      (t/is (false? (wasm.api/clear-canvas)))
+      (t/is (some? (webgl/init-context canvas (init-opts module)))))))
+
+(t/deftest native-init-refusal-releases-only-the-candidate-context
+  (let [{:keys [canvas module calls]} (fake-env {:init-result 0})]
+    (t/is (nil? (webgl/init-context canvas (init-opts module))))
+    (t/is (= #{[:register] [:lose] [:delete 7]} (set @calls)))))
 
 (t/deftest init-success-returns-context-and-handle
   (let [{:keys [canvas context module calls]} (fake-env {})

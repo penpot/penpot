@@ -2241,7 +2241,7 @@ msgstr "WebGL ha dejado de funcionar. Por favor, recarga la página para restaur
 
 #: src/app/main/ui/static.cljs:384
 msgid "errors.webgl-context-lost.main-message"
-msgstr "Ups! Se ha perdido el contexto del canvas"
+msgstr "Ups! Se ha perdido el contexto del lienzo"
 
 #: src/app/main/ui/dashboard/team.cljs:1307, src/app/main/ui/dashboard/team.cljs:1313
 msgid "errors.webhooks.connection"
@@ -6530,6 +6530,12 @@ msgstr "Consulta nuestra "
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:70
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "guía de solución de problemas de WebGL"
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"No se pudo iniciar el renderizado WebGL del lienzo. "
+"Recarga la página y prueba de nuevo."
 
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
