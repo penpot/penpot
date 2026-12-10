@@ -579,7 +579,7 @@
               (ts/schedule 1000 #(do-show-component nil true)))))
 
         menu-entries [(when (or (and (not multi) (or variant-container? main-instance?))
-                                (and multi same-variant? (empty? dangling-copies)))
+                                (and multi same-variant?))
                         {:title (tr "workspace.shape.menu.show-in-assets")
                          :action do-show-in-assets})
                       (when (and (not multi) main-instance? local-component? lacks-annotation?)

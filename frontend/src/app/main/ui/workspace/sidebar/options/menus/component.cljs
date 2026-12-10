@@ -910,16 +910,21 @@
          [:div {:class (stl/css :pill-btn-subtext)}
           subtext])]
 
-      ;; The tooltip only shows on hover, so the button carries the same
-      ;; text as its description for keyboard and screen reader users
+      ;; Hidden from assistive technology: the tooltip text would end up
+      ;; in the accessible name of the button
       (when ^boolean is-broken
-        [:*
-         [:span {:id broken-id :hidden true} broken-msg]
-         [:> tooltip* {:content broken-msg
-                       :class (stl/css :pill-btn-broken)}
-          [:> icon* {:icon-id i/orphan
-                     :size "m"
-                     :aria-hidden true}]]])]
+        [:> tooltip* {:content broken-msg
+                      :class (stl/css :pill-btn-broken)
+                      :aria-hidden true
+                      :data-testid "broken-copy-indicator"}
+         [:> icon* {:icon-id i/orphan
+                    :size "m"}]])]
+
+     ;; The tooltip only shows on hover, so the button takes the same text
+     ;; as its description for keyboard and screen reader users. It sits
+     ;; outside the button to stay out of its accessible name.
+     (when ^boolean is-broken
+       [:span {:id broken-id :hidden true} broken-msg])
 
      (when menu-entries?
        [:div {:class (stl/css :pill-actions)}

@@ -8,9 +8,7 @@ const fileId = "0810e161-5477-81e1-8008-d94c91d8ab73";
 const pageId = "0810e161-5477-81e1-8008-d94c91d8ab74";
 
 const brokenIndicator = (workspacePage) =>
-  workspacePage.rightSidebar.getByLabel(
-    "Main component not found. This copy won’t receive updates.",
-  );
+  workspacePage.rightSidebar.getByTestId("broken-copy-indicator");
 
 test.beforeEach(async ({ page }) => {
   await WorkspacePage.init(page);
@@ -135,6 +133,7 @@ test("Offers only detach on a mix of broken and healthy copies", async ({
   await openComponentMenu(workspacePage);
   await expect(page.getByText("Detach instances")).toBeVisible();
   await expect(page.getByText("Restore main component")).toHaveCount(0);
+  await expect(page.getByText("Reset overrides")).toHaveCount(0);
 });
 
 test("Offers only detach on the right-click menu of broken and healthy copies", async ({
@@ -150,6 +149,7 @@ test("Offers only detach on the right-click menu of broken and healthy copies", 
   const contextMenu = workspacePage.contextMenuForShape;
   await expect(contextMenu.getByText("Detach instances")).toBeVisible();
   await expect(contextMenu.getByText("Restore main component")).toHaveCount(0);
+  await expect(contextMenu.getByText("Reset overrides")).toHaveCount(0);
 });
 
 test("Offers no actions on a main selected with a copy", async ({ page }) => {
@@ -256,6 +256,9 @@ test("Describes the broken state on the component button", async ({ page }) => {
   const workspacePage = new WorkspacePage(page);
   await workspacePage.clickLeafLayer("Orphan copy");
 
+  await expect(
+    workspacePage.rightSidebar.getByTestId("component-pill-button"),
+  ).toHaveAccessibleName("Orphan copy");
   await expect(
     workspacePage.rightSidebar.getByTestId("component-pill-button"),
   ).toHaveAccessibleDescription(
