@@ -6,7 +6,7 @@
 
 (ns common-tests.files-migrations-0033-test
   "Regression coverage for the shape tree traversal of the
-  `0033-normalize-main-instance-names-v2` migration.
+  `0033-normalize-main-instance-names-v3` migration.
 
   The migration walks a container from its root down, following the
   `:shapes` vectors. A file can hold a `:shapes` entry pointing to a
@@ -21,7 +21,7 @@
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
-(def ^:private migration "0033-normalize-main-instance-names-v2")
+(def ^:private migration "0033-normalize-main-instance-names-v3")
 
 (defn- make-root
   [children]

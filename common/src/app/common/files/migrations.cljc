@@ -2241,7 +2241,7 @@
                               objects
                               objects))))
 
-(defmethod migrate-data "0033-normalize-main-instance-names-v2"
+(defmethod migrate-data "0033-normalize-main-instance-names-v3"
   [data _]
   ;; In penpot shape names always have "/" characters normalized with one space between and after,
   ;; to form paths. But this is not enforced and may be places that still admit names like
@@ -2254,6 +2254,9 @@
   ;; shape. They fail the shape schema and the uuid assert of get-shape, so the container is
   ;; repaired first (see `repair-container-children`). That repair is the reason for the `-v2`:
   ;; files that already applied the original migration need to run it again to get it.
+  ;; A container that lost its root can keep a stub of it with no `:id`; the walk then starts
+  ;; from the children of the stub. That is the reason for the `-v3`, so every file runs the
+  ;; walk again, including the ones that applied the `-v2`.
   (letfn [(update-shape [container shape-id]
             (let [shape     (ctn/get-shape container shape-id)
                   shape'    (cond
@@ -2619,7 +2622,7 @@
          "0030-remove-stroke-per-side-attr"
          "0031-migrate-stroke-width-token-attr"
          "0032-fix-children-not-in-parent"
-         "0033-normalize-main-instance-names-v2"
+         "0033-normalize-main-instance-names-v3"
          "0034-fix-path-content-offset"
          "0035-fix-dangling-children"
          "0036-clear-nil-keys-in-objects"
