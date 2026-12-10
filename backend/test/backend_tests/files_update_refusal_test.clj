@@ -99,12 +99,12 @@
 (defn- grouped
   [command commits]
   (if (= command :update-file)
-    {:changes-with-metadata commits}
+    {:changes-with-metadata (mapv #(select-keys % [:commit-id :changes]) commits)}
     {:commits commits}))
 
 (defn- commit
   [& changes]
-  {:commit-id (uuid/next) :changes (vec changes)})
+  (th/editor-commit changes))
 
 (defn- set-attr
   [page-id shape-id attr value]

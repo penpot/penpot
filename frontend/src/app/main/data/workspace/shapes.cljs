@@ -109,6 +109,28 @@
             (pcb/lookup-objects))]
     (or changes-objects (dsh/lookup-page-objects state page-id))))
 
+(defn- resolve-revision-props
+  [props resolve-group objects redo from]
+  (if (some? resolve-group)
+    (assoc props :revision-undo-group (resolve-group objects (subvec redo from)))
+    props))
+
+(defn- accumulate-revision
+  "Track the provenance of the redo actually added to a buffered commit."
+  [before after objects props]
+  (let [from (count (:redo-changes before))
+        redo (:redo-changes after)]
+    (if (> (count redo) from)
+      (let [props (resolve-revision-props props (::resolve-revision-group props) objects redo from)
+            group (get props :revision-undo-group (:undo-group props))
+            group (when (or (not (contains? before :revision-undo-group))
+                            (= group (:revision-undo-group before)))
+                    group)]
+        (cond-> (assoc after :revision-undo-group group)
+          (seq (:revision-tags props))
+          (update :revision-tags (fnil into #{}) (:revision-tags props))))
+      after)))
+
 ;; Accumulates the update shapes changes into a single commit-changes
 ;; The accumulation is marked between the events `start` and `stop` in between
 ;; those events all the `update-shapes` will be agregated together with this event.
@@ -145,27 +167,29 @@
                   state
                   [::update-shapes-buffer-changes page-id]
                   (fn [changes]
-                    (-> (or changes
-                            (-> (pcb/empty-changes it page-id)
-                                (pcb/with-objects objects)
-                                (pcb/set-save-undo? save-undo?)
-                                (pcb/set-stack-undo? stack-undo?)
-                                (cond-> undo-group
-                                  (pcb/set-undo-group undo-group))))
-                        (cls/generate-update-shapes
-                         ids
-                         update-fn
-                         nil
-                         {:attrs attrs
-                          :changed-sub-attr changed-sub-attr
-                          :changed-item-index changed-item-index
-                          :ignore-tree ignore-tree
-                          :ignore-touched ignore-touched
-                          :with-objects? with-objects?
-                          :skip-grid-reassignment? skip-grid-reassignment?})
-                        (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids)))
-                        (pcb/set-translation? translation?)
-                        (pcb/set-skip-component-sync? skip-component-sync?))))]
+                    (let [updated
+                          (-> (or changes
+                                  (-> (pcb/empty-changes it page-id)
+                                      (pcb/with-objects objects)
+                                      (pcb/set-save-undo? save-undo?)
+                                      (pcb/set-stack-undo? stack-undo?)
+                                      (cond-> undo-group
+                                        (pcb/set-undo-group undo-group))))
+                              (cls/generate-update-shapes
+                               ids
+                               update-fn
+                               nil
+                               {:attrs attrs
+                                :changed-sub-attr changed-sub-attr
+                                :changed-item-index changed-item-index
+                                :ignore-tree ignore-tree
+                                :ignore-touched ignore-touched
+                                :with-objects? with-objects?
+                                :skip-grid-reassignment? skip-grid-reassignment?})
+                              (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids)))
+                              (pcb/set-translation? translation?)
+                              (pcb/set-skip-component-sync? skip-component-sync?))]
+                      (accumulate-revision changes updated objects props))))]
              ;; Check buffered text candidates when the buffer is committed.
              (if (or (empty? text-ids)
                      (not (wrfs/text-reflow-candidate? state props)))
@@ -274,7 +298,8 @@
                (wrfs/reflow-ids state page-id objects changed-objects ids props)
 
                changes
-               (add-undo-group changes state)]
+               (-> (add-undo-group changes state)
+                   (merge (select-keys props [:revision-tags :revision-undo-group])))]
 
            (rx/concat
             ;; Announces the texts still to be re-measured, so a reflow wait
@@ -285,13 +310,21 @@
               (rx/empty))
 
             (if (seq (:redo-changes changes))
-              (let [changes (cond-> changes reg-objects? (pcb/resize-parents (or resize-ids ids)))]
+              (let [changes (cond-> changes reg-objects? (pcb/resize-parents (or resize-ids ids)))
+                    changes (resolve-revision-props
+                             changes (::resolve-revision-group props)
+                             objects (:redo-changes changes) 0)]
                 (rx/of (dch/commit-changes changes)))
               (rx/empty))
 
             ;; Update layouts for properties marked
             (if layout-ids
-              (rx/of (ptk/data-event :layout/update {:ids layout-ids}))
+              (rx/of (ptk/data-event :layout/update
+                                     (cond-> {:ids layout-ids}
+                                       (or (contains? changes :revision-undo-group)
+                                           (some? (:undo-group changes)))
+                                       (assoc :revision-undo-group (get changes :revision-undo-group
+                                                                        (:undo-group changes))))))
               (rx/empty)))))))))
 
 (defn add-shape

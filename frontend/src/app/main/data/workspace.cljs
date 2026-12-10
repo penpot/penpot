@@ -256,10 +256,33 @@
                     :save-undo? false
                     :origin it
                     :tags #{:position-data}
+                    :revision-tags #{:derived/position-data}
+                    :revision-undo-group nil
                     :skip-component-sync? true
                     ;; Derived from the text, so it follows it while saves fail
                     :ignore-save-lock true}))
            (rx/empty)))))))
+
+(defn- text-position-change?
+  [objects {:keys [type id]}]
+  (and (contains? #{:mod-obj :add-obj} type)
+       (cfh/text-shape? objects id)))
+
+(defn- get-position-data-revision-group
+  [commits objects page-id file-id file-vern]
+  (when (some? file-vern)
+    (let [contributes? (fn [commit]
+                         (and (= file-id (:file-id commit))
+                              (= file-vern (:file-vern commit))
+                              (some #(and (= page-id (:page-id %))
+                                          (text-position-change? objects %))
+                                    (:redo-changes commit))))
+          groups       (into #{}
+                             (comp (filter contributes?)
+                                   (map #(get % :revision-undo-group (:undo-group %))))
+                             commits)]
+      (when (= 1 (count groups))
+        (first groups)))))
 
 (defn get-text-position-data
   "Pairs of `[id position-data]` for the texts added or modified by `commits`.
@@ -269,8 +292,7 @@
   (let [loading? @wasm.api/shapes-loading?]
     (->> commits
          (mapcat :redo-changes)
-         (filter #(contains? #{:mod-obj :add-obj} (:type %)))
-         (filter #(cfh/text-shape? objects (:id %)))
+         (filter #(text-position-change? objects %))
          (map #(vector
                 (:id %)
                 (when-not loading?
@@ -642,15 +664,11 @@
                  (->> local-commits-s
                       (rx/buffer-until notifier-s)
                       (rx/with-latest-from objects-s)
-                      (rx/map
-                       (fn [[commits objects]]
-                         (get-text-position-data commits objects)))
-
                       (rx/with-latest-from current-page-id-s)
                       (rx/map
-                       (fn [[text-position-data page-id]]
+                       (fn [[[commits objects] page-id]]
                          (let [changes
-                               (->> text-position-data
+                               (->> (get-text-position-data commits objects)
                                     (mapv (fn [[id position-data]]
                                             {:type :mod-obj
                                              :id id
@@ -666,6 +684,9 @@
                               {:redo-changes changes :undo-changes []
                                :save-undo? false
                                :tags #{:position-data}
+                               :revision-tags #{:derived/position-data}
+                               ::dch/resolve-revision-undo-group
+                               (partial get-position-data-revision-group commits objects page-id)
                                :skip-component-sync? true
                                ;; Derived from commits already made, rollbacks included
                                :ignore-save-lock true})))))

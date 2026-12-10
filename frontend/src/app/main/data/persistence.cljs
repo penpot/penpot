@@ -11,6 +11,7 @@
    [app.common.exceptions :as ex]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
+   [app.common.files.revision-commits :as rc]
    [app.common.files.tokens :as cfo]
    [app.common.logging :as log]
    [app.common.thumbnails :as thc]
@@ -2047,7 +2048,7 @@
                                  :undo-group (uuid/next)
                                  ;; Rollbacks also run while saves fail
                                  :ignore-save-lock true))
-      (let [{:keys [file-revn file-vern features]} (peek commits)]
+      (let [{:keys [file-revn base-revn file-vern features]} (peek commits)]
         (append-commit
          (pcm/queue-entry
           [(assoc changes
@@ -2056,6 +2057,7 @@
                   :origin (ptk/type origin)
                   :file-id file-id
                   :file-revn file-revn
+                  :base-revn base-revn
                   :file-vern file-vern
                   :features features
                   :compensation true
@@ -2238,13 +2240,16 @@
       :else                                                :ready)))
 
 (defn- save-commits
-  "Projects the commits of a queue entry onto the save contract. Undo stays
-  local. A commit without forward changes has nothing to save."
+  "Projects captured commit metadata and redo onto the save contract. Undo
+   stays local. A commit without forward changes has nothing to save."
   [commits]
   (into []
         (comp (filter (comp seq :redo-changes))
-              (map (fn [{:keys [id redo-changes]}]
+              (map (fn [{:keys [id base-revn undo-group revision-tags redo-changes] :as commit}]
                      {:commit-id id
+                      :base-revn base-revn
+                      :undo-group (get commit :revision-undo-group undo-group)
+                      :tags (into [] (filter #(contains? revision-tags %)) rc/editor-tags)
                       :changes (vec redo-changes)})))
         commits))
 

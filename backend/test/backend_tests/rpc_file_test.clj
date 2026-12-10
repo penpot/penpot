@@ -381,7 +381,10 @@
               rows  (th/db-query :file-data {:file-id (:id file)
                                              :type "revision"
                                              :deleted-at nil})
-              edits (mapcat (comp :redo-changes blob/decode :data) rows)]
+              edits (sequence (comp (map (comp blob/decode :data))
+                                    (mapcat :commits)
+                                    (mapcat :redo-changes))
+                              rows)]
           (t/is (nil? (get-in head [:data :pages-index page-id :objects shid])))
           (t/is (some #(= (:id fmo1) (get-in % [:obj :fills 0 :fill-image :id])) edits)))
 

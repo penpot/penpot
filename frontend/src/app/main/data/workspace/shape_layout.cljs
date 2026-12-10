@@ -100,16 +100,128 @@
           (= type :grid)
           (-> (ctl/assign-cells objects) ctl/reorder-grid-children))))))
 
+(defn- reflow-revision-group
+  [state ids updates save-undo?]
+  (let [groups
+        (into #{}
+              (keep (fn [update]
+                      (let [affected (into #{} (filter ids) (:ids update))]
+                        (when (seq affected)
+                          [;; A missing group still counts as an unidentified cause.
+                           (cond
+                             (contains? update :revision-undo-group)
+                             (:revision-undo-group update)
+
+                             (some? (:undo-group update))
+                             (:undo-group update)
+
+                             save-undo?
+                             (dch/action-undo-group state affected))]))))
+              updates)]
+    (when (= 1 (count groups))
+      (ffirst groups))))
+
+(defn- get-declared-reflow-groups
+  [ids updates]
+  (reduce (fn [groups update]
+            (let [group (get update :revision-undo-group (:undo-group update))]
+              (reduce (fn [groups id]
+                        (cond-> groups
+                          (contains? ids id) (update-in [id] (fnil conj #{}) group)))
+                      groups
+                      (:ids update))))
+          {}
+          updates))
+
+(def ^:private reflow-geometry-attrs
+  #{:x :y :width :height :selrect :points :transform :transform-inverse
+    :rotation :flip-x :flip-y :content :bool-content :position-data})
+
+(defn- local-reflow-change?
+  [page-id change]
+  (and (= :mod-obj (:type change))
+       (= page-id (:page-id change))
+       (seq (:operations change))
+       (every? #(and (= :set (:type %)) (contains? reflow-geometry-attrs (:attr %)))
+               (:operations change))))
+
+(def ^:private max-reflow-proof-shapes 2048)
+
+(defn- reflow-page-root?
+  [boards engine-objects objects]
+  (let [root         (get objects uuid/zero)
+        old-root     (get engine-objects uuid/zero)
+        children     (:shapes root)
+        old-children (:shapes old-root)]
+    (and (= uuid/zero (:id root) (:id old-root))
+         (cfh/frame-shape? root)
+         (cfh/frame-shape? old-root)
+         (nil? (:layout root))
+         (nil? (:layout old-root))
+         (vector? children)
+         (vector? old-children)
+         (<= (count children) max-reflow-proof-shapes)
+         (= children old-children)
+         (let [child-ids (set children)]
+           (and (= (count children) (count child-ids))
+                (every? child-ids boards))))))
+
+(defn- get-reflow-board-owners
+  "Index the requested subtrees only if both hierarchies agree on each link."
+  [boards engine-objects objects]
+  (when (reflow-page-root? boards engine-objects objects)
+    (loop [pending (mapv #(vector % uuid/zero %) boards)
+           owners  {}]
+      (if-let [[id parent-id board] (peek pending)]
+        (let [pending      (pop pending)
+              shape        (get objects id)
+              before       (get engine-objects id)
+              children     (:shapes shape)
+              old-children (:shapes before)]
+          ;; Layout follows the parent's child list, not just the links back
+          ;; from the shapes that produced redo. Check both directions.
+          (when (and (uuid? id)
+                     (= id (:id shape) (:id before))
+                     (= parent-id (:parent-id shape) (:parent-id before))
+                     (not (contains? owners id))
+                     (or (not= id board)
+                         (and (cfh/frame-shape? shape) (cfh/frame-shape? before)))
+                     (or (nil? children) (vector? children))
+                     (or (nil? old-children) (vector? old-children))
+                     (<= (+ (count owners) 1 (count pending) (count children))
+                         max-reflow-proof-shapes)
+                     (= children old-children))
+            (recur (into pending (map #(vector % id board)) children)
+                   (assoc owners id board))))
+        owners))))
+
+(defn- resolve-reflow-revision-group
+  "Narrow a mixed batch only if every change comes from independent boards with
+   the same declared cause. Unknown operations and stale hierarchy are not proof."
+  [page-id boards groups engine-objects objects redo]
+  (when-let [owners (get-reflow-board-owners boards engine-objects objects)]
+    (reduce (fn [group change]
+              (if (local-reflow-change? page-id change)
+                (let [board (get owners (:id change))
+                      known (get groups board)
+                      cause (when (= 1 (count known)) (first known))]
+                  (if (and (uuid? cause) (or (nil? group) (= group cause)))
+                    cause
+                    (reduced nil)))
+                (reduced nil)))
+            nil
+            redo)))
+
 ;; Never call this directly but through the data-event `:layout/update`
 ;; Otherwise a lot of cycle dependencies could be generated
 (defn- update-layout-positions
-  [{:keys [page-id ids undo-group reflow-tasks save-undo? skip-component-sync?]}]
+  [{:keys [page-id ids updates undo-group reflow-tasks save-undo? skip-component-sync?]}]
   (ptk/reify ::update-layout-positions
     ptk/WatchEvent
     (watch [_ state stream]
       (let [page-id    (or page-id (:current-page-id state))
             objects    (dsh/lookup-page-objects state page-id)
-            ids        (->> ids (remove uuid/zero?) (filter #(contains? objects %)))
+            ids        (into [] (comp (remove uuid/zero?) (filter #(contains? objects %))) ids)
             save-undo? (not (false? save-undo?))
             ;; A board laid out again because of a pending undo action (a
             ;; token theme switch changed its padding) moves its children
@@ -120,22 +232,25 @@
 
             update-positions-stream
             (if (d/not-empty? ids)
-              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))]
+              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))
+                    boards     (set ids)
+                    group      (reflow-revision-group state boards updates save-undo?)
+                    declared   (when (and (nil? group) (> (count boards) 1))
+                                 (get-declared-reflow-groups boards updates))
+                    options    (cond-> {:stack-undo? true
+                                        :save-undo? save-undo?
+                                        :skip-component-sync? skip-component-sync?
+                                        :undo-group undo-group
+                                        :ignore-touched true
+                                        :revision-tags #{:derived/reflow}
+                                        :revision-undo-group group}
+                                 (some #(some uuid? %) (vals declared))
+                                 (assoc ::dwm/resolve-reflow-group
+                                        (partial resolve-reflow-revision-group page-id boards declared)))]
                 (if (and (features/active-feature? state "render-wasm/v1")
                          (= page-id (:current-page-id state)))
-                  (rx/of (dwm/apply-wasm-modifiers modif-tree
-                                                   :stack-undo? true
-                                                   :save-undo? save-undo?
-                                                   :skip-component-sync? skip-component-sync?
-                                                   :undo-group undo-group
-                                                   :ignore-touched true))
-                  (rx/of (dwm/apply-modifiers {:page-id page-id
-                                               :modifiers modif-tree
-                                               :stack-undo? true
-                                               :save-undo? save-undo?
-                                               :skip-component-sync? skip-component-sync?
-                                               :ignore-touched true
-                                               :undo-group undo-group}))))
+                  (rx/of (dwm/apply-wasm-modifiers modif-tree options))
+                  (rx/of (dwm/apply-modifiers (assoc options :page-id page-id :modifiers modif-tree)))))
               (rx/empty))
 
             ;; The apply events above are dispatched and applied synchronously,
@@ -194,6 +309,7 @@
                             (let [ids (into #{} (mapcat :ids) updates)]
                               (update-layout-positions {:page-id page-id
                                                         :ids ids
+                                                        :updates updates
                                                         :save-undo? save-undo?
                                                         :skip-component-sync? skip-component-sync?
                                                         :reflow-tasks (mapv ::reflow-task updates)})))))))
@@ -435,7 +551,8 @@
                                     (cond-> options
                                       (seq padding-attrs)
                                       (assoc :changed-sub-attr padding-attrs)))
-                (ptk/data-event :layout/update {:ids ids})
+                (ptk/data-event :layout/update
+                                (merge {:ids ids} (select-keys options [:revision-undo-group])))
                 (dwu/commit-undo-transaction undo-id)
                 (when (or (:layout-align-content changes) (:layout-justify-content changes))
                   (ev/event
@@ -698,7 +815,8 @@
                        (cond-> (ctl/grid-layout? parent)
                          (ctl/assign-cells objects))))
                  (merge options {:with-objects? true}))
-                (ptk/data-event :layout/update {:ids ids})
+                (ptk/data-event :layout/update
+                                (merge {:ids ids} (select-keys options [:revision-undo-group])))
                 (dwu/commit-undo-transaction undo-id)))))))
 
 (defn update-grid-cells

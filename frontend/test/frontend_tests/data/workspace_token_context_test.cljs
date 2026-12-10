@@ -313,6 +313,8 @@
                                     "the save settles"))
        (t/is (= 0.6 (get-opacity fixture)))
        (t/is (= 1 (count (filter dch/commit? @events))))
+       (t/is (not-any? (ptk/type? ::dwu/start-action) @events)
+             "recovery does not start a user undo action")
        (t/is (= 1 (count @posts)))
        (let [[url method body] (first @posts)
              [commit]         (:commits body)
@@ -321,6 +323,8 @@
          (t/is (= "POST" method))
          (t/is (= file-id (:id body)))
          (t/is (= 4 (:vern body)))
+         (t/is (= [:derived/tokens] (:tags commit)))
+         (t/is (nil? (:undo-group commit)))
          (t/is (= shape-id (:id change)))
          (t/is (some #(and (= :opacity (:attr %)) (= 0.6 (:val %)))
                      (:operations change))))))))
@@ -376,7 +380,10 @@
                                "the consumer save settles"))
   (t/is (= 0.6 (get-opacity fixture)))
   (t/is (= 1 (count (filter #(and (dch/commit? %) (= file-id (:file-id @%))) @events))))
-  (t/is (= [file-id] (mapv #(get-in % [2 :id]) @posts)) "only the consumer is saved"))
+  (t/is (= [file-id] (mapv #(get-in % [2 :id]) @posts)) "only the consumer is saved")
+  (let [[commit] (get-in @posts [0 2 :commits])]
+    (t/is (= [:derived/tokens] (:tags commit)))
+    (t/is (nil? (:undo-group commit)))))
 
 (t/deftest ^:async recovery-of-a-private-consumer-propagates-a-new-active-set-from-its-library
   (await (with-delayed-token-resolution :external assert-resolved-opacity-is-saved)))

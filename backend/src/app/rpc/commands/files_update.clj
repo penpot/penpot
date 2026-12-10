@@ -13,6 +13,7 @@
    [app.common.files.changes :as cpc]
    [app.common.files.migrations :as fmg]
    [app.common.files.repair :as cfr]
+   [app.common.files.revision-commits :as rc]
    [app.common.files.validate :as val]
    [app.common.logging :as l]
    [app.common.schema :as sm]
@@ -85,6 +86,19 @@
    [:skip-validate {:optional true} ::sm/boolean]])
 
 (def ^:private
+  schema:editor-tags
+  [:and
+   ;; Keep the wire type: the RPC collection transformer would otherwise
+   ;; coerce a Transit set or list to a vector.
+   {:decode/json (fn [tags] (when (vector? tags) tags))}
+   [:vector {:max (count rc/editor-tags)} (into [:enum] rc/editor-tags)]
+   ;; The explainer can run this predicate even if the vector schema fails.
+   [:fn (fn [tags]
+          (and (vector? tags)
+               (<= (count tags) (count rc/editor-tags))
+               (= (count tags) (count (set tags)))))]])
+
+(def ^:private
   schema:update-file-v2
   [:map {:title "update-file-v2" :closed true}
    [:id ::sm/uuid]
@@ -98,6 +112,9 @@
     [:vector {:min 1}
      [:map {:closed true}
       [:commit-id ::sm/uuid]
+      [:base-revn [::sm/int {:min 0}]]
+      [:undo-group [:maybe ::sm/uuid]]
+      [:tags schema:editor-tags]
       [:changes [:vector {:min 1} cpc/schema:change]]]]]])
 
 (def ^:private schema:rejected-commits
@@ -303,9 +320,9 @@
   [errors]
   (into [] (keep :code) errors))
 
-;; If features are specified from params and the final feature
-;; set is different than the persisted one, update it on the
-;; database.
+(defn- flatten-redo-changes
+  [commits]
+  (into [] (mapcat :redo-changes) commits))
 
 (defn- legacy-params
   "Normalizes the params of `update-file`: the flat list and the groups of
@@ -318,7 +335,7 @@
                           :redo-changes (vec (:changes group))})
                        changes-with-metadata))
         redo-changes (if (some? groups)
-                       (into [] (mapcat :redo-changes) groups)
+                       (flatten-redo-changes groups)
                        (vec changes))]
     (assoc (dissoc params :repair-in-response)
            :redo-changes redo-changes
@@ -329,11 +346,11 @@
 (defn- commit-params
   "Normalizes `update-file-v2` commits and flattens their changes in edit order."
   [{:keys [commits] :as params}]
-  (let [groups (mapv (fn [{:keys [commit-id changes]}]
-                       {:commit-id commit-id :redo-changes changes})
+  (let [groups (mapv (fn [{:keys [changes] :as commit}]
+                       (-> commit (assoc :redo-changes changes) (dissoc :changes)))
                      commits)]
     (assoc params
-           :redo-changes (into [] (mapcat :redo-changes) groups)
+           :redo-changes (flatten-redo-changes groups)
            :commits groups)))
 
 (defn- update-file
@@ -384,6 +401,12 @@
                 :hint "The incoming revision number is greater that stored version."
                 :context {:incoming-revn (:revn params)
                           :stored-revn (:revn file)}))
+
+    (when (and (= :v2 response-version)
+               (some #(> (:base-revn %) (:revn file)) (:commits params)))
+      (ex/raise :type :validation
+                :code :base-revn-conflict
+                :hint "A commit base revision is ahead of the stored revision."))
 
     (when (< (::incoming-revn cfg) (::stored-revn cfg))
       (record-metric cfg {:id :update-file-lagged :inc 1}))
@@ -478,6 +501,7 @@
    ::webhooks/batch-key (webhooks/key-fn ::rpc/profile-id :id)
 
    ::sm/params schema:update-file-v2
+   ::rpc/schema-only-validation-error true
    ::sm/result schema:update-file-v2-result
    ::doc/module :files
    ::doc/added "2.21"
@@ -493,11 +517,8 @@
   (bc/bytes->hex (bh/sha256 data)))
 
 (defn- encode-revision
-  "The payload stored for a revision: the forward changes of the save and
-  an empty undo list, meaning no inverse was stored."
-  [redo-changes]
-  (blob/encode {:redo-changes redo-changes
-                :undo-changes []}))
+  [commits]
+  (blob/encode {:commits commits}))
 
 (defn- insert-revision!
   "Writes the revision row of a save and its payload.
@@ -510,7 +531,7 @@
   fallback to the column."
   [{:keys [::db/conn] :as cfg}
    {:keys [id session-id profile-id created-at file-id revn
-           version redo-changes catch-up-vern]}]
+           version commits redo-changes catch-up-vern]}]
   (let [redo     (blob/encode redo-changes)
         metadata (when (some? catch-up-vern)
                    {:catch-up-vern catch-up-vern
@@ -534,27 +555,50 @@
                                 :created-at created-at
                                 ;; A revision payload is a new row every save.
                                 :storage-object-id nil
-                                :data (encode-revision redo-changes)}
+                                :data (encode-revision commits)}
                          (some? metadata)
                          (assoc :metadata metadata)))))
 
+(defn- revision-commit
+  [{:keys [commit-id base-revn undo-group tags redo-changes] :or {tags []}}]
+  {:id commit-id
+   :base-revn base-revn
+   :undo-group undo-group
+   :tags tags
+   :redo-changes redo-changes})
+
+(defn- generated-commit
+  [base-revn tags redo-changes]
+  (revision-commit {:commit-id (uuid/next) :base-revn base-revn
+                    :tags tags :redo-changes redo-changes}))
+
+(defn- revision-with-commits
+  [row commits]
+  (assoc row :commits commits :redo-changes (flatten-redo-changes commits)))
+
 (defn- save-revisions
   "Builds the rows in logical revision order. The edit owns the audit id
-  and the repair uses the system session."
-  [file-change-id session-id revn redo-changes repair]
-  (let [edit {:id file-change-id
-              :kind :edit
-              :session-id session-id
-              :redo-changes redo-changes}]
+   and the repair uses the system session."
+  [file-change-id session-id revn redo-changes commits repair media-relink-changes]
+  (let [after-edit (:after-edit repair)
+        edit-base  (if (and repair (not after-edit)) (inc revn) revn)
+        commits    (if (some? commits)
+                     (mapv revision-commit commits)
+                     ;; A legacy request without complete IDs is all-or-nothing.
+                     [(generated-commit nil [] (vec redo-changes))])
+        commits    (cond-> commits
+                     (some? media-relink-changes)
+                     (conj (generated-commit edit-base [:derived/media-relink] media-relink-changes)))
+        edit       (revision-with-commits {:id file-change-id :kind :edit
+                                           :session-id session-id :revn (inc edit-base)}
+                                          commits)]
     (if repair
-      (let [fix {:id (uuid/next)
-                 :kind :repair
-                 :session-id repair-session-id
-                 :redo-changes (:changes repair)}]
-        (if (:after-edit repair)
-          [(assoc edit :revn (inc revn)) (assoc fix :revn (+ revn 2))]
-          [(assoc fix :revn (inc revn)) (assoc edit :revn (+ revn 2))]))
-      [(assoc edit :revn (inc revn))])))
+      (let [fix-base (if after-edit (inc revn) revn)
+            fix      (revision-with-commits {:id (uuid/next) :kind :repair
+                                             :session-id repair-session-id :revn (inc fix-base)}
+                                            [(generated-commit fix-base [:derived/repair] (:changes repair))])]
+        (if after-edit [edit fix] [fix edit]))
+      [edit])))
 
 (def ^:private sql:save-predecessors
   "SELECT s.id, s.revn, s.kind, s.label, s.created_at,
@@ -669,11 +713,15 @@
                                redo-changes commits skip-validate))
 
           ;; Only the accepted changes are stored and broadcast
-          redo-changes   (::redo-changes file)
-          rejected       (::rejected file)
-          media-relinked (::media-relinked file)
-          catch-up-vern  (::catch-up-vern file)
-          file           (dissoc file ::redo-changes ::rejected ::media-relinked ::catch-up-vern)
+          redo-changes         (::redo-changes file)
+          accepted-commits     (::accepted-commits file)
+          rejected             (::rejected file)
+          repair               (::repair file)
+          media-relink-changes (::media-relink-changes file)
+          media-relinked       (some? media-relink-changes)
+          catch-up-vern        (::catch-up-vern file)
+          file                 (dissoc file ::redo-changes ::accepted-commits ::rejected
+                                       ::repair ::media-relink-changes ::catch-up-vern)
 
           ;; A request whose first commit is rejected leaves the file as is
           saved?   (or (nil? rejected) (seq redo-changes))
@@ -685,12 +733,10 @@
           file-change-id
           (uuid/next)
 
-          repair
-          (::repair file)
-
           revisions
           (when saved?
-            (save-revisions file-change-id session-id revn redo-changes repair))
+            (save-revisions file-change-id session-id revn redo-changes accepted-commits
+                            repair media-relink-changes))
 
           response-repair
           (when (:after-edit repair)
@@ -728,7 +774,7 @@
                                    :version (:version file)
                                    :catch-up-vern catch-up-vern)))
 
-        (persist-file! cfg (dissoc file ::repair))
+        (persist-file! cfg file)
 
         (when (contains? cf/flags :redis-cache)
           (invalidate-caches! cfg file))
@@ -741,7 +787,7 @@
              (send-notifications cfg params file
                                  {:session-id session-id
                                   :revn (:revn file)
-                                  :changes (into redo-changes (:changes response-repair))
+                                  :changes (into (:redo-changes (first revisions)) (:changes response-repair))
                                   :revision-ids (mapv :id revisions)
                                   :repair-base-revn revn
                                   :repaired true})
@@ -1124,10 +1170,11 @@
   [{:keys [cfg file libs commits skip-validate state tracked]} n]
   (reset! pmap/*tracked* tracked)
   (reset! state {})
-  (let [redo-changes (into [] (comp (take n) (mapcat :redo-changes)) commits)]
+  (let [prefix       (subvec commits 0 n)
+        redo-changes (flatten-redo-changes prefix)]
     (try
       (let [file (apply-changes cfg file libs redo-changes skip-validate)]
-        {:file    (assoc file ::redo-changes redo-changes)
+        {:file    (assoc file ::redo-changes redo-changes ::accepted-commits prefix)
          :tracked @pmap/*tracked*
          :refs    @state})
       (catch Throwable cause
@@ -1141,7 +1188,7 @@
   failure of all of them together. Takes about log2 of the commits
   attempts; a commit that repairs an earlier one can keep both. Leaves the
   pointers and media refs of the kept prefix in place and returns its file,
-  with the accepted changes in `::redo-changes` and the rejection in
+   with `::accepted-commits`, their `::redo-changes` and the rejection in
   `::rejected`, which tells whether the data the first rejected commit
   touches was already invalid. The whole search is timed as the `retry`
   step of `cfg`."
@@ -1174,7 +1221,7 @@
                      :preexisting-damage damaged
                      :elapsed (ct/format-duration (tpoint))
                      :cause cause)
-            (assoc (:file accepted (assoc file ::redo-changes []))
+            (assoc (:file accepted (assoc file ::redo-changes [] ::accepted-commits []))
                    ::rejected (rejection rejected cause damaged))))))))
 
 (defn- run-repair
@@ -1393,7 +1440,7 @@
           (repair-preexisting-damage cfg original edited libs changes tracked cause))]
     (cond
       (some? repaired)
-      repaired
+      (assoc repaired ::accepted-commits commits)
 
       (and (some? commits)
            (change-failure? cause))
@@ -1442,8 +1489,7 @@
         changes  (when (and (::repair-in-response cfg) repair (not (:after-edit repair)))
                    (get-media-relink-changes file relinked media-refs))]
     (cond-> relinked
-      (seq changes) (-> (update ::redo-changes into changes)
-                        (assoc ::media-relinked true)))))
+      (seq changes) (assoc ::media-relink-changes changes))))
 
 (defn- process-changes-and-validate
   "Applies and validates all `changes` at once. If that fails, repairs
@@ -1502,7 +1548,7 @@
                 (if failure
                   (repair-or-reject cfg original file edited libs changes commits
                                     skip-validate tracked failure)
-                  (assoc edited ::redo-changes changes))))))]
+                  (assoc edited ::redo-changes changes ::accepted-commits commits))))))]
 
     (if-let [media-refs (-> @state :media-refs not-empty)]
       (relink-media cfg file media-refs)

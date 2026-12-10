@@ -17,7 +17,8 @@
 (def ^:private commit-keys
   "Keys a queue entry keeps of each of its commits."
   [:id :origin :undo-group :redo-changes :undo-changes :remote-seq :undo-index
-   :undo-uncertain :compensation :replay-base :replay-targets])
+   :undo-uncertain :compensation :replay-base :replay-targets
+   :base-revn :revision-tags :revision-undo-group])
 
 (def ^:private saved-keys
   "Keys a saved commit takes from its queue entry."
@@ -135,7 +136,8 @@
       pstate)))
 
 (defn- saved-commits
-  "The `commits` of `entry` as saved commits, which carry their file."
+  "The `commits` of `entry` as saved commits, with the batch's file context
+  and each commit's own base and revision metadata."
   [entry commits]
   (let [file (select-keys entry saved-keys)]
     (map #(merge % file) commits)))

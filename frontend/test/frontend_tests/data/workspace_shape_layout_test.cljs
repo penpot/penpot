@@ -6,15 +6,29 @@
 
 (ns frontend-tests.data.workspace-shape-layout-test
   (:require
+   [app.common.geom.matrix :as gmt]
+   [app.common.geom.point :as gpt]
    [app.common.schema :as sm]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.types.shape.layout :as ctl]
+   [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
+   [app.main.data.persistence :as dps]
+   [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shape-layout :as dwsl]
+   [app.main.data.workspace.shapes :as dwsh]
+   [app.main.features :as features]
+   [app.render-wasm.api :as wasm.api]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.helpers.state :as ths]))
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.persistence :as thp]
+   [frontend-tests.helpers.state :as ths]
+   [frontend-tests.helpers.wasm :as thw]
+   [potok.v2.core :as ptk]))
 
 (def ^:private valid-layout-padding?
   (sm/lazy-validator ctl/schema:layout-attrs))
@@ -69,7 +83,7 @@
 (defn- setup-nested-fill-file
   "A row board with a fill column board that holds a fill rect."
   []
-  (-> (cthf/sample-file :file1)
+  (-> (cthf/sample-file :file1 :page-label :page1)
       (ctho/add-frame :frame
                       :x 0 :y 0 :width 100 :height 40
                       :layout :flex
@@ -212,3 +226,329 @@
 
 (t/deftest update-layout-child-fill-fixes-a-hug-grid-with-leftover-flex-direction
   (check-grid-child-fill (setup-hug-grid-file {:layout-flex-dir :column})))
+
+(defn- capture-commits
+  [store commits]
+  (->> (ptk/input-stream store)
+       (rx/filter dch/commit?)
+       (rx/subs! #(swap! commits conj @%))))
+
+(defn- ^:async check-layout-revision
+  [renderer first-group second-group expected-group]
+  (let [file     (setup-nested-fill-file)
+        store    (ths/setup-store file {:renderer renderer})
+        board-id (cthi/id :frame)
+        child-id (cthi/id :child)
+        commits  (atom [])
+        sub      (capture-commits store commits)]
+    (ptk/emit! store (dwsl/initialize-shape-layout))
+    (try
+      (ptk/emit! store
+                 (ptk/data-event :layout/update {:ids [board-id] :undo-group first-group})
+                 (ptk/data-event :layout/update {:ids [board-id] :undo-group second-group}))
+      (await (async/wait-for-store store #(seq @commits) "the reflow commit"))
+      (let [[commit :as committed] @commits]
+        (t/is (= 1 (count committed)))
+        (t/is (seq (:redo-changes commit)))
+        (t/is (= #{:derived/reflow} (:revision-tags commit)))
+        (t/is (contains? commit :revision-undo-group))
+        (t/is (= expected-group (:revision-undo-group commit)))
+        (t/is (not= first-group (:undo-group commit)) "provenance does not reassign local undo"))
+      (ptk/emit! store (dwsh/update-shapes [child-id] #(assoc % :name "Direct edit")))
+      (await (async/wait-for-store store #(= 2 (count @commits)) "the direct edit"))
+      (t/is (empty? (:revision-tags (peek @commits))))
+      (finally
+        (ptk/emit! store (dwsl/finalize-shape-layout))
+        (rx/dispose! sub)))))
+
+(t/deftest ^:async cljs-reflow-preserves-a-single-causal-group
+  (let [group (uuid/next)]
+    (await (check-layout-revision :svg group group group))))
+
+(t/deftest ^:async a-layout-batch-does-not-choose-between-two-causal-groups
+  (await (check-layout-revision :svg (uuid/next) (uuid/next) nil)))
+
+(t/deftest ^:async wasm-reflow-tags-the-committed-renderer-delta
+  (thw/setup-wasm-mocks!)
+  (try
+    (set! wasm.api/propagate-modifiers
+          (fn [_entries _snap-pixel? _snap-ignore-axis]
+            [[(cthi/id :child) (gmt/translate-matrix (gpt/point 12 0))]]))
+    (let [group (uuid/next)]
+      (await (check-layout-revision :wasm group group group)))
+    (finally
+      (thw/teardown-wasm-mocks!))))
+
+(defn- ^:async check-layout-child-signal
+  [revision-group]
+  (let [store (ths/setup-store (setup-nested-fill-file))
+        id    (cthi/id :child)
+        local (uuid/next)
+        seen  (atom [])
+        sub   (->> (ptk/input-stream store)
+                   (rx/filter (ptk/type? :layout/update))
+                   (rx/subs! #(swap! seen conj @%)))]
+    (try
+      ;; Token propagation goes through the shape buffer; only the explicit
+      ;; layout signal is emitted here.
+      (ptk/emit! store
+                 (dwsh/update-shapes-buffer-start {:undo-group local})
+                 (dwsl/update-layout-child [id] {:layout-item-margin {:m1 8}}
+                                           {:undo-group local
+                                            :revision-undo-group revision-group}))
+      (await (async/wait-for-store store #(seq @seen) "the layout child signal"))
+      (t/is (= [{:ids [id] :revision-undo-group revision-group}] @seen))
+      (ptk/emit! store (dwsh/update-shapes-buffer-stop))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
+
+(t/deftest ^:async a-layout-child-signal-keeps-the-declared-revision-group
+  (await (check-layout-child-signal (uuid/next))))
+
+(t/deftest ^:async a-layout-child-signal-keeps-explicitly-unknown-provenance
+  (await (check-layout-child-signal nil)))
+
+(defn- setup-two-boards-file
+  [moved grouped]
+  (let [file (cthf/sample-file :file1 :page-label :page1)
+        add-board (fn [file board child x]
+                    (let [group (when (and grouped (= child :child-a)) :group-a)
+                          left  (+ x (if (contains? moved child) 20 8))]
+                      (-> (ctho/add-frame file board
+                                          (assoc dwsl/initial-flex-layout
+                                                 :x x :y 0 :width 100 :height 60
+                                                 :layout-padding {:p1 8 :p2 8 :p3 8 :p4 8}))
+                          (cond-> group
+                            (ctho/add-group group :parent-label board :x left :y 8 :width 24 :height 16))
+                          (cths/add-sample-shape child :type :rect :parent-label (or group board)
+                                                 :x left :y 8 :width 24 :height 16))))]
+    (-> file
+        (add-board :board-a :child-a 0)
+        (add-board :board-b :child-b 200)
+        (cths/add-sample-shape :outside :type :rect :x 400 :y 0 :width 24 :height 16))))
+
+(defn- ^:async check-reflow-batch
+  [{:keys [renderer moved expected requests buffered off-page grouped prepare-file]
+    :or {renderer :svg prepare-file identity}}]
+  (let [file     (prepare-file (setup-two-boards-file moved grouped))
+        page-id  (cthf/current-page-id file)
+        file     (cond-> file off-page (cthf/add-sample-page :other-page))
+        current  (if off-page (cthi/id :other-page) page-id)
+        group-a  (uuid/next)
+        group-b  (uuid/next)
+        local    (uuid/next)
+        groups   {:a group-a :b group-b nil nil}
+        wasm     (and (= renderer :wasm) (not off-page))
+        calls    (atom [])
+        signals  (or requests [[[:board-a] :a] [[:board-b] :b]])
+        layouts  (mapv (fn [[ids group]]
+                         (ptk/data-event :layout/update
+                                         {:ids (mapv cthi/id ids)
+                                          :page-id page-id
+                                          :undo-group local
+                                          :revision-undo-group (get groups group)}))
+                       signals)]
+    (when wasm
+      (thw/setup-wasm-mocks!)
+      (set! wasm.api/propagate-modifiers
+            (fn [entries _ _]
+              (swap! calls conj (into #{} (map first) entries))
+              (mapv (fn [id]
+                      [(cthi/id id) (gmt/translate-matrix (gpt/point -12 0))])
+                    moved))))
+    (try
+      (await
+       (thp/with-persistence
+         (^:async fn [{:keys [file-id store requests requests$]}]
+           (let [commits (atom [])
+                 sub     (capture-commits store commits)
+                 changes-path [::dwsh/update-shapes-buffer-changes page-id :redo-changes]
+                 outside (cthi/id :outside)
+                 buffered-group (get groups buffered)]
+             (try
+               (ptk/emit! store
+                          #(-> %
+                               (assoc :current-page-id current)
+                               (assoc-in [:profile :props :renderer] renderer)
+                               (assoc-in [:files file-id :data] (:data file)))
+                          (features/initialize #{})
+                          (dwsl/initialize-shape-layout))
+               (when buffered
+                 (ptk/emit! store
+                            (dwsh/update-shapes-buffer-start {:undo-group local})
+                            (dwsh/update-shapes [outside] #(assoc % :name "Earlier edit")
+                                                {:page-id page-id :revision-undo-group buffered-group
+                                                 :revision-tags #{:derived/tokens}}))
+                 (await (async/wait-for-store store #(seq (get-in @store changes-path))
+                                              "the earlier buffered edit")))
+               (apply ptk/emit! store layouts)
+               (if buffered
+                 (do
+                   (await (async/wait-for-store store #(some (comp #{(cthi/id :child-a)} :id)
+                                                             (get-in @store changes-path))
+                                                "the reflow redo in the buffer"))
+                   (ptk/emit! store (dwsh/update-shapes-buffer-stop)))
+                 (await (async/->promise (wrf/settled nil))))
+               (await (async/settle))
+               (if (seq moved)
+                 (do
+                   (await (async/wait-for-store store #(seq @commits) "the reflow commit"))
+                   (let [[commit :as all] @commits
+                         redo             (:redo-changes commit)
+                         ids              (into #{} (keep :id) redo)
+                         expected-ids     (cond-> (into #{} (map cthi/id) moved)
+                                            buffered (conj outside)
+                                            grouped (conj (cthi/id :group-a)))
+                         sent-commits     #(into [] (comp (filter (fn [[cmd _]] (= cmd :update-file-v2)))
+                                                          (mapcat (comp :commits second))) @requests)]
+                     (t/is (= 1 (count all)))
+                     (t/is (= expected-ids ids))
+                     (t/is (contains? commit :revision-undo-group))
+                     (t/is (= (get groups expected) (:revision-undo-group commit)))
+                     (t/is (not (contains? commit ::dwsh/resolve-revision-group)))
+                     (t/is (if buffered (= local (:undo-group commit))
+                               (not= local (:undo-group commit))))
+                     (ptk/emit! store ::dps/force-persist)
+                     (await (async/wait-for #(seq (sent-commits)) "the reflow save" {:signal requests$}))
+                     (let [[sent :as all] (sent-commits)]
+                       (t/is (= 1 (count all)))
+                       (t/is (= redo (:changes sent)))
+                       (t/is (= (get groups expected) (:undo-group sent)))
+                       (t/is (= (cond-> #{:derived/reflow} buffered (conj :derived/tokens))
+                                (set (:tags sent))))
+                       (t/is (= #{:commit-id :base-revn :undo-group :tags :changes}
+                                (set (keys sent)))))))
+                 (t/is (empty? @commits)))
+               (when wasm
+                 (t/is (= [(into #{} (map cthi/id) (mapcat first signals))]
+                          @calls)))
+               (finally
+                 (ptk/emit! store (dwsl/finalize-shape-layout))
+                 (rx/dispose! sub)))))
+         (fn [_ params] (rx/of (thp/save-response (:revn params) (:vern params))))))
+      (finally
+        (when wasm (thw/teardown-wasm-mocks!))))))
+
+(t/deftest ^:async cljs-reflow-ignores-the-group-of-an-independent-board-with-no-redo
+  (await (check-reflow-batch {:moved #{:child-a} :expected :a})))
+
+(t/deftest ^:async wasm-reflow-ignores-the-group-of-an-independent-board-with-no-redo
+  (await (check-reflow-batch {:renderer :wasm :moved #{:child-a} :expected :a})))
+
+(t/deftest ^:async wasm-workspace-attributes-an-off-page-cljs-reflow-from-its-page
+  (await (check-reflow-batch {:renderer :wasm :off-page true :moved #{:child-a} :expected :a})))
+
+(t/deftest ^:async cljs-reflow-does-not-choose-between-two-boards-that-both-change
+  (await (check-reflow-batch {:moved #{:child-a :child-b}})))
+
+(t/deftest ^:async wasm-reflow-does-not-choose-between-two-boards-that-both-change
+  (await (check-reflow-batch {:renderer :wasm :moved #{:child-a :child-b}})))
+
+(t/deftest ^:async reflow-keeps-the-shared-group-when-two-boards-change
+  (await (check-reflow-batch {:moved #{:child-a :child-b} :expected :a
+                              :requests [[[:board-a] :a] [[:board-b] :a]]})))
+
+(t/deftest ^:async reflow-does-not-assign-a-group-to-redo-with-explicitly-unknown-provenance
+  (await (check-reflow-batch {:moved #{:child-a}
+                              :requests [[[:board-a] nil] [[:board-b] :b]]})))
+
+(t/deftest ^:async reflow-ignores-an-independently-unchanged-board-with-unknown-provenance
+  (await (check-reflow-batch {:moved #{:child-a} :expected :a
+                              :requests [[[:board-a] :a] [[:board-b] nil]]})))
+
+(t/deftest ^:async reflow-does-not-choose-between-conflicting-signals-for-one-board
+  (await (check-reflow-batch {:moved #{:child-a}
+                              :requests [[[:board-a :board-b] :a] [[:board-a] :b]]})))
+
+(t/deftest ^:async reflow-does-not-narrow-a-batch-with-a-nested-request
+  (await (check-reflow-batch {:moved #{:child-a}
+                              :requests [[[:board-a] :a] [[:child-a] :b]]})))
+
+(t/deftest ^:async reflow-does-not-attribute-redo-outside-the-requested-boards
+  (await (check-reflow-batch {:renderer :wasm :moved #{:child-a :outside}})))
+
+(defn- add-cross-board-child-link
+  [file parent]
+  ;; Leave the child's declared parent unchanged to model a damaged hierarchy.
+  (update-in file [:data :pages-index (cthf/current-page-id file) :objects
+                   (cthi/id parent) :shapes]
+             (fnil conj []) (cthi/id :child-a)))
+
+(t/deftest ^:async reflow-does-not-attribute-a-child-listed-by-both-boards
+  (await (check-reflow-batch {:renderer :wasm :moved #{:child-a}
+                              :prepare-file #(add-cross-board-child-link % :board-b)})))
+
+(t/deftest ^:async reflow-does-not-attribute-a-child-linked-from-a-nested-container
+  (await (check-reflow-batch {:renderer :wasm :moved #{:child-a}
+                              :prepare-file #(-> %
+                                                 (ctho/add-group :group-b :parent-label :board-b)
+                                                 (add-cross-board-child-link :group-b))})))
+
+(defn- add-many-board-children
+  [file]
+  (let [objects-path [:data :pages-index (cthf/current-page-id file) :objects]
+        board-id     (cthi/id :board-b)
+        child        (get-in file (conj objects-path (cthi/id :child-b)))
+        ids          (vec (repeatedly 2048 uuid/next))]
+    ;; Clone the leaf fixture in one change to exercise the proof's work limit.
+    (update-in file objects-path
+               #(-> (into % (map (fn [id] [id (assoc child :id id)])) ids)
+                    (update-in [board-id :shapes] into ids)))))
+
+(t/deftest ^:async reflow-keeps-provenance-unknown-when-the-hierarchy-exceeds-the-proof-budget
+  (await (check-reflow-batch {:renderer :wasm :moved #{:child-a}
+                              :prepare-file add-many-board-children})))
+
+(t/deftest ^:async reflow-without-redo-does-not-save
+  (await (check-reflow-batch {:renderer :wasm :moved #{}})))
+
+(t/deftest ^:async buffered-reflow-uses-its-own-redo-suffix
+  (await (check-reflow-batch {:moved #{:child-a} :buffered :a :expected :a})))
+
+(t/deftest ^:async buffered-reflow-still-combines-its-group-with-earlier-edits
+  (await (check-reflow-batch {:moved #{:child-a} :buffered :b})))
+
+(t/deftest ^:async buffered-reflow-attributes-the-parent-resize-to-the-same-board
+  (await (check-reflow-batch {:renderer :wasm :moved #{:child-a} :grouped true
+                              :buffered :a :expected :a})))
+
+(t/deftest ^:async a-shape-buffer-keeps-tags-only-from-redo-on-each-page
+  (let [file     (-> (setup-nested-fill-file)
+                     (cthf/add-sample-page :other-page)
+                     (cths/add-sample-shape :other :type :rect)
+                     (cthf/switch-to-page :page1))
+        store    (ths/setup-store file {:renderer :svg})
+        page-id  (cthf/current-page-id file)
+        other-id (cthi/id :other-page)
+        child-id (cthi/id :child)
+        commits  (atom [])
+        group    (uuid/next)
+        sub      (capture-commits store commits)]
+    (try
+      (ptk/emit! store
+                 (dwsh/update-shapes-buffer-start {:undo-group group})
+                 (dwsh/update-shapes [child-id] #(assoc % :name "First")
+                                     {:revision-undo-group group})
+                 (dwsh/update-shapes [child-id] #(assoc % :name "Second")
+                                     {:revision-tags #{:derived/tokens} :revision-undo-group group})
+                 (dwsh/update-shapes [child-id] #(assoc % :name "Third")
+                                     {:revision-tags #{:derived/reflow} :revision-undo-group group})
+                 (dwsh/update-shapes [child-id] identity
+                                     {:revision-tags #{:derived/text-resize} :revision-undo-group (uuid/next)})
+                 (dwsh/update-shapes [(cthi/id :other)] #(assoc % :name "Other page") {:page-id other-id})
+                 (dwsh/update-shapes-buffer-stop))
+      (await (async/wait-for-store store #(= 2 (count @commits)) "the two buffered commits"))
+      (let [by-page (into {} (map (juxt #(get-in % [:redo-changes 0 :page-id]) identity)) @commits)]
+        (t/is (= #{:derived/tokens :derived/reflow} (:revision-tags (get by-page page-id))))
+        (t/is (= group (:revision-undo-group (get by-page page-id))))
+        (t/is (= group (:undo-group (get by-page page-id))))
+        (t/is (empty? (:revision-tags (get by-page other-id)))))
+      (ptk/emit! store
+                 (dwsh/update-shapes-buffer-start)
+                 (dwsh/update-shapes [child-id] #(assoc % :name "Next buffer"))
+                 (dwsh/update-shapes-buffer-stop))
+      (await (async/wait-for-store store #(= 3 (count @commits)) "the next buffered commit"))
+      (t/is (empty? (:revision-tags (peek @commits))))
+      (finally
+        (rx/dispose! sub)))))

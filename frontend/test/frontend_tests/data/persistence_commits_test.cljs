@@ -17,6 +17,7 @@
   {:id (uuid/next)
    :file-id file-id
    :file-revn 0
+   :base-revn 0
    :file-vern 0
    :features #{}
    :source :local
@@ -155,16 +156,23 @@
 (t/deftest saved-commits-are-kept-while-a-pending-commit-shares-their-group
   (let [file-id (uuid/next)
         group   (uuid/next)
-        shared  (commit file-id group)
-        alone   (commit file-id (uuid/next))
+        shared  (assoc (commit file-id group)
+                       :base-revn 5 :file-revn 5
+                       :revision-tags #{:derived/reflow} :revision-undo-group nil)
+        alone   (assoc (commit file-id (uuid/next)) :base-revn 4 :file-revn 4)
         pending (commit file-id group)
         old     (commit file-id (uuid/next))
-        entry   (pcm/queue-entry [shared alone])
+        entry   (pcm/queue-entry [alone shared])
         pstate  (pcm/keep-saved-commits {:queue #queue [] :index {} :buffer [pending] :saved [old]}
                                         entry)]
     (t/is (= [(:id shared)] (mapv :id (:saved pstate))))
     (t/is (= file-id (:file-id (first (:saved pstate))))
-          "a saved commit carries the file it was saved to")))
+          "a saved commit carries the file it was saved to")
+    (t/is (= {:file-revn 4 :base-revn 5 :undo-group group
+              :revision-tags #{:derived/reflow} :revision-undo-group nil}
+             (select-keys (first (:saved pstate))
+                          [:file-revn :base-revn :undo-group :revision-tags :revision-undo-group]))
+          "the saved commit keeps its own provenance and the entry's send context")))
 
 (t/deftest remote-changes-older-than-the-oldest-pending-commit-are-forgotten
   (let [file-id (uuid/next)

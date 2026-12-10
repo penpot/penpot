@@ -25,7 +25,9 @@
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.types.shape :as cts]
+   [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.auth :as da]
@@ -564,6 +566,7 @@
                     {:id file-id :session-id session-id :revn 0 :vern 0 :features #{}
                      :repair-in-response true
                      :commits [{:commit-id (:id @commit)
+                                :base-revn 0 :undo-group nil :tags []
                                 :changes (:redo-changes @commit)}]}]]
                   @requests))
          (await (thp/answer! response answers (thp/save-response 0)))
@@ -1508,6 +1511,7 @@
                   {:id (uuid/next)
                    :file-id file-id
                    :file-revn 0
+                   :base-revn 0
                    :file-vern 0
                    :source :local
                    :features #{}
@@ -3272,13 +3276,86 @@
                     {:id file-id :session-id session-id :revn 0 :vern 0 :features #{}
                      :repair-in-response true
                      :commits [{:commit-id (:id @commit1)
+                                :base-revn 0 :undo-group nil :tags []
                                 :changes [(rename "B") (rename "C")]}
                                {:commit-id (:id @commit2)
+                                :base-revn 0 :undo-group nil :tags []
                                 :changes [(rename "D")]}]}]]
                   @requests))
          (await (thp/answer! response answers (thp/save-response 0)))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the save lands")))))))
+
+(t/deftest ^:async a-transit-save-keeps-each-edits-base-and-revision-metadata
+  (let [post       (atom nil)
+        prior-fetch js/fetch
+        send-save  (get-method rp/cmd! :default)]
+    (try
+      (set! js/fetch
+            (fn [url params]
+              (let [{:keys [revn vern] :as body} (transit/decode-str (.-body ^js params))]
+                (reset! post [url (.-method ^js params) body])
+                (js/Promise.resolve
+                 (js/Response. (transit/encode-str (thp/save-response revn vern))
+                               #js {:status 200 :headers #js {"content-type" "application/transit+json"}})))))
+      (await
+       (mock/with-mocks*
+         {cf/public-uri (u/uri "https://penpot.example.com")}
+         (await
+          (with-persistence
+            (^:async fn [{:keys [file-id session-id store]}]
+              (let [page-id (uuid/next)
+                    shape-id (uuid/next)
+                    group-1 (uuid/next)
+                    group-2 (uuid/next)
+                    rename  #(thp/rename page-id shape-id %)
+                    redo-1  [(rename "First edit")]
+                    redo-2  [(rename "Second edit")]]
+                (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "Original"))
+                           (dch/commit-changes {:redo-changes redo-1
+                                                :undo-changes [(rename "Original")]
+                                                :undo-group group-1
+                                                :tags #{:position-data}
+                                                :revision-tags #{:derived/tokens :derived/reflow}}))
+                (await (async/wait-for-store store #(= "First edit" (thp/shape-name store file-id page-id shape-id))
+                                             "the first edit is applied"))
+                (let [peer-change (thp/set-attr page-id shape-id :opacity 0.5)]
+                  (ptk/emit! store
+                             (dwn/handle-file-change
+                              {:type :file-change :file-id file-id :revn 1 :vern 0
+                               :session-id (uuid/next) :profile-id (uuid/next)
+                               :revision-ids [(uuid/next)] :changes [peer-change]}))
+                  (await (async/wait-for-store store #(and (= 1 (get-in @store [:files file-id :revn]))
+                                                           (= 0.5 (thp/shape-attr store file-id page-id shape-id :opacity)))
+                                               "the peer change is applied")))
+                (ptk/emit! store (dch/commit-changes {:redo-changes redo-2
+                                                      :undo-changes [(rename "First edit")]
+                                                      :undo-group group-2
+                                                      :revision-undo-group nil
+                                                      :revision-tags #{:derived/text-resize}}))
+                (await (async/wait-for-store store #(= 2 (count (get-in @store [:persistence :buffer])))
+                                             "both local edits are buffered"))
+                (let [[id-1 id-2] (mapv :id (get-in @store [:persistence :buffer]))]
+                  (ptk/emit! store ::dps/force-persist)
+                  (await (async/wait-for-store store #(and (some? @post)
+                                                           (= :saved (get-in @store [:persistence :status])))
+                                               "the Transit ACK settles the save"))
+                  (let [[url method body] @post]
+                    (t/is (= (str "https://penpot.example.com/api/main/methods/update-file-v2?id=" file-id) url))
+                    (t/is (= "POST" method))
+                    (t/is (= {:id file-id :session-id session-id :revn 1 :vern 0}
+                             (select-keys body [:id :session-id :revn :vern])))
+                    (t/is (= [{:commit-id id-1 :base-revn 0 :undo-group group-1
+                               :tags [:derived/reflow :derived/tokens] :changes redo-1}
+                              {:commit-id id-2 :base-revn 1 :undo-group nil
+                               :tags [:derived/text-resize] :changes redo-2}]
+                             (:commits body)))))))
+            (fn [cmd params]
+              (if (= :update-file-v2 cmd)
+                (send-save cmd params)
+                (rx/empty)))))))
+      (finally
+        (set! js/fetch prior-fetch)))))
 
 ;; Scenario: a save is in flight while a later edit waits in the buffer, and
 ;; something waits for the edits to be saved (as a library sync does before

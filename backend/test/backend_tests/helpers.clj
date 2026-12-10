@@ -485,6 +485,16 @@
                           :parent-id uuid/zero
                           :frame-id uuid/zero})})
 
+(defn editor-commit
+  "Builds an `update-file-v2` request entry."
+  ([changes] (editor-commit changes 0))
+  ([changes base-revn]
+   {:commit-id (uuid/next)
+    :base-revn base-revn
+    :undo-group nil
+    :tags []
+    :changes (vec changes)}))
+
 (declare command!)
 
 (defn update-file! [& {:keys [profile-id file-id changes revn] :or {revn 0}}]

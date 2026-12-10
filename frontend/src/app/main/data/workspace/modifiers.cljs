@@ -834,6 +834,15 @@
           (recur pending modif-tree))
         modif-tree))))
 
+(defn- bind-reflow-group
+  "Bind the resolver to the objects the layout engine used."
+  [options engine-objects proof?]
+  (if-let [resolve-group (::resolve-reflow-group options)]
+    (cond-> (dissoc options ::resolve-reflow-group)
+      proof?
+      (assoc ::dwsh/resolve-revision-group (partial resolve-group engine-objects)))
+    options))
+
 #_:clj-kondo/ignore
 (defn apply-wasm-modifiers
   [modif-tree & {:keys [ignore-constraints ignore-snap-pixel snap-ignore-axis undo-transation?
@@ -865,9 +874,15 @@
                 snap-pixel?
                 (and (not ignore-snap-pixel) (contains? (:workspace-layout state) :snap-pixel-grid))
 
+                local-translation?
+                (and translation? (not snap-pixel?))
+
+                initialized?
+                (and (not local-translation?) (wasm.api/initialized?))
+
                 transforms
                 (cond
-                  (and translation? (not snap-pixel?))
+                  local-translation?
                   ;; Mirror WASM `propagate_modifiers` in CLJS: splat the
                   ;; translation matrix onto every descendant. Without
                   ;; this step the commit would only touch the dragged
@@ -889,7 +904,7 @@
                   ;; Context lost / mid-reload: do not call into WASM. Use
                   ;; root transforms (and splat translation onto descendants
                   ;; when we can) so the commit still lands in file data.
-                  (not (wasm.api/initialized?))
+                  (not initialized?)
                   (if translation?
                     (reduce
                      (fn [acc [id data]]
@@ -915,6 +930,7 @@
 
                 options
                 (-> params
+                    (bind-reflow-group objects (and initialized? (not translation?)))
                     (assoc :reg-objects? true)
                     (assoc :ignore-tree ignore-tree)
                     (assoc :translation? translation?)
@@ -1038,6 +1054,7 @@
 
             options
             (-> options
+                (bind-reflow-group objects (empty? text-modifiers))
                 (assoc :reg-objects? true)
                 (assoc :ignore-tree ignore-tree)
                 ;; Attributes that can change in the transform. This

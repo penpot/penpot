@@ -141,21 +141,21 @@
 
       [tokens frame-ids text-ids])))
 
-(defn- actionize-shapes-update-info [page-id shapes-update-info]
+(defn- actionize-shapes-update-info [shapes-update-info options]
   (mapcat (fn [[attrs update-infos]]
             (let [action (some attribute-actions-map attrs)]
               (assert (fn? action) "missing action function on attributes->shape-update")
               (map
                (fn [[v shape-ids]]
-                 (action v shape-ids attrs page-id))
+                 (action v shape-ids attrs options))
                update-infos)))
           shapes-update-info))
 
 (defn- update-canvas-background
   "Set the background of `page-id` to the resolved value of its linked
   color token, when that value differs from the current background. The
-  commit has `undo-group` when not nil."
-  [page-id resolved-tokens undo-group]
+   commit has the local `undo-group` when not nil."
+  [page-id resolved-tokens undo-group revision-options]
   (ptk/reify ::update-canvas-background
     ptk/WatchEvent
     (watch [it state _]
@@ -169,6 +169,7 @@
                   (-> (pcb/empty-changes it)
                       (pcb/with-page page)
                       (pcb/mod-page {:background color})
+                      (merge revision-options)
                       (cond-> (some? undo-group)
                         (pcb/set-undo-group undo-group))))))))))
 
@@ -190,11 +191,13 @@
   makes outside the update-shapes buffer have `undo-group` when given."
   [state resolved-tokens {scope-page-id :page-id root-ids :root-ids :as scope}
    & {:keys [undo-group]}]
-  (let [file-id         (get state :current-file-id)
-        current-page-id (get state :current-page-id)
-        fdata           (dsh/lookup-file-data state file-id)
-        scoped?         (some? scope)
-        tpoint          (ct/tpoint-ms)]
+  (let [file-id          (get state :current-file-id)
+        current-page-id  (get state :current-page-id)
+        fdata            (dsh/lookup-file-data state file-id)
+        scoped?          (some? scope)
+        tpoint           (ct/tpoint-ms)
+        revision-options {:revision-tags #{:derived/tokens}
+                          :revision-undo-group undo-group}]
 
     (l/inf :status "START" :hint "propagate-tokens" :scoped scoped?)
     (->> (if scoped?
@@ -218,8 +221,11 @@
                                                 (scoped-shapes objects root-ids)
                                                 objects))
 
+                  shape-options
+                  (assoc revision-options :page-id page-id)
+
                   actions
-                  (actionize-shapes-update-info page-id attrs)
+                  (actionize-shapes-update-info attrs shape-options)
 
                   ;; Composed updates return observables and need to be executed differently
                   {:keys [observable normal]} (group-by #(if (rx/observable? %) :observable :normal) actions)]
@@ -235,7 +241,7 @@
                (when (seq normal) (rx/concat-all (rx/of normal)))
 
                (when (and (not scoped?) (:background-token page))
-                 (rx/of (update-canvas-background page-id resolved-tokens undo-group)))
+                 (rx/of (update-canvas-background page-id resolved-tokens undo-group revision-options)))
 
                (->> (rx/from frame-ids)
                     (rx/mapcat (fn [frame-id]
@@ -245,8 +251,7 @@
                  (rx/of (dwsh/update-shapes text-ids  ;; after change. But those on other pages need to be specifically reset.
                                             (fn [shape]
                                               (dissoc shape :position-data))
-                                            {:page-id page-id
-                                             :ignore-touched true})))))))
+                                            (assoc shape-options :ignore-touched true))))))))
          (rx/finalize
           (fn [_]
             (let [elapsed (tpoint)]
