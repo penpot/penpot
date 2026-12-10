@@ -415,7 +415,7 @@
                       (clv/generate-keep-touched changes new-shape shape orig-shapes page libraries (:data file))
                       [changes nil])
 
-        changes (cll/generate-swap-propagation changes (:id file) libraries)
+        changes (cll/generate-main-propagation changes (:id file) libraries)
 
         file' (thf/apply-changes file changes)]
     (when new-shape-label

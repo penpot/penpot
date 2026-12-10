@@ -3128,8 +3128,8 @@
          (maybe-sync sync-typographies? done? #(generate-sync-file % file-id :typographies asset-id library-id libraries current-file-id early-return?))))))
 
 
-(def ^:private max-swap-propagation-depth
-  "Maximum number of nested mains the sync of a swap climbs through."
+(def ^:private max-main-propagation-depth
+  "Maximum number of nested mains the propagation of a main edit climbs through."
   8)
 
 (defn- changed-component-ids
@@ -3138,12 +3138,13 @@
   [data changes]
   (into #{} (mapcat (partial cfc/components-changed data)) changes))
 
-(defn generate-swap-propagation
-  "When the swap in `changes` modifies a component main, adds to `changes`
-  the sync of the copies of that main, and of the copies of the mains that
-  contain them, so the swap and its copies are saved as one valid change
-  set. `libraries` holds the current file, without the swap applied, under
-  `file-id`. Return `changes` untouched for a swap outside a main."
+(defn generate-main-propagation
+  "When `changes` modify a component main (a swap, a move, a group or a new
+  board inside it), adds to `changes` the sync of the copies of that main,
+  and of the copies of the mains that contain them, so the edit and its
+  copies are saved as one valid change set. `libraries` holds the current
+  file, without the changes applied, under `file-id`. Return `changes`
+  untouched when they modify no main."
   [changes file-id libraries]
   (let [file (get libraries file-id)
         redo (:redo-changes changes)
@@ -3158,8 +3159,8 @@
           (empty? ids)
           changes
 
-          (>= depth max-swap-propagation-depth)
-          (do (log/wrn :hint "swap propagation reached the nesting limit"
+          (>= depth max-main-propagation-depth)
+          (do (log/wrn :hint "main propagation reached the nesting limit"
                        :file-id file-id
                        :component-ids (map str ids))
               changes)

@@ -84,7 +84,7 @@
 
 (defn- propagate
   [file changes]
-  (cll/generate-swap-propagation changes (:id file) {(:id file) file}))
+  (cll/generate-main-propagation changes (:id file) {(:id file) file}))
 
 (defn- validation-codes
   [file]
@@ -181,7 +181,7 @@
                                      nil
                                      (select-keys shape ctk/swap-keep-attrs)
                                      false)
-        changes   (cll/generate-swap-propagation changes (:id file) libraries)
+        changes   (cll/generate-main-propagation changes (:id file) libraries)
         file'     (thf/apply-changes file changes :validate? false)
         file''    (thf/apply-undo-changes file' changes)
         libs'     {(:id file') file' (:id library) library}

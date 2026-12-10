@@ -41,6 +41,7 @@
    [app.main.data.persistence :as dps]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.groups :as dwg]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.notifications :as-alias dwn]
    [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.reflow :as wrf]
@@ -1060,43 +1061,6 @@
                  second)
             0)))))
 
-(declare sync-file-pending-ids)
-
-(defn- clear-frame-thumbnails
-  "Clears the thumbnail of each frame in `updated-frames` and of its parent
-  frame."
-  [file-id updated-frames]
-  (->> (rx/from updated-frames)
-       (rx/mapcat
-        (fn [shape]
-          (rx/of
-           (dwt/clear-thumbnail file-id (:page-id shape) (:id shape) "frame")
-           (when-not (= (:frame-id shape) uuid/zero)
-             (dwt/clear-thumbnail file-id (:page-id shape) (:frame-id shape) "frame")))))))
-
-(defn- other-pages-sync-events
-  "Layout of the frames of the pages other than `page-id` that `changes`
-  modify, and thumbnail clears for all the frames it modifies, as a library
-  sync does. Frames are looked up in `file-data`, the data before `changes`.
-  Tracked as pending work so the save waits for that layout."
-  [file-id file-data changes page-id undo-group]
-  (let [frames         (->> (:redo-changes changes)
-                            (mapcat (fn [change]
-                                      (->> (ch/frames-changed file-data change)
-                                           (map #(assoc % :page-id (:page-id change))))))
-                            (distinct))
-        pending-ids    (sync-file-pending-ids file-id changes)
-        layout-events  (->> (group-by :page-id frames)
-                            (remove #(= page-id (key %)))
-                            (map (fn [[other-page-id other-frames]]
-                                   (ptk/data-event :layout/update
-                                                   {:page-id other-page-id
-                                                    :ids (mapv :id other-frames)
-                                                    :undo-group undo-group}))))]
-    (wrf/with-pending :sync-file pending-ids
-      (rx/concat (rx/from layout-events)
-                 (clear-frame-thumbnails file-id frames)))))
-
 (defn component-swap-nesting-loop?
   [objects shape library-data component-id]
   (let [component (ctkl/get-component library-data component-id true)
@@ -1207,24 +1171,15 @@
 
                  ;; A swap inside a main also syncs the copies of that main,
                  ;; so the commit does not leave them with the old component
-                 current-file-id    (:current-file-id state)
-                 swap-changes-count (count (:redo-changes changes))
-                 changes            (cll/generate-swap-propagation changes current-file-id libraries)
-                 synced-changes     (update changes :redo-changes #(into [] (drop swap-changes-count) %))
-                 synced-ids         (->> (:redo-changes synced-changes)
-                                         (filter #(= (:page-id %) (:id page)))
-                                         (keep :id))
+                 {:keys [changes layout-ids events]}
+                 (dwmp/propagate-main-changes state changes (:id page))
 
-                 update-layout-ids (concat all-parents parents-of-swapped new-children-ids synced-ids)]
+                 update-layout-ids (concat all-parents parents-of-swapped new-children-ids layout-ids)]
              (cond-> (rx/concat
                       (rx/of
                        (dwu/start-undo-transaction undo-id)
                        (dch/commit-changes changes))
-                      (other-pages-sync-events current-file-id
-                                               (dsh/lookup-file-data state current-file-id)
-                                               synced-changes
-                                               (:id page)
-                                               undo-group)
+                      events
                       (rx/of
                        ;; Make the new instance get the token values from the current file,
                        ;; not from the component's library
@@ -1274,16 +1229,6 @@
 
 (def valid-asset-types
   #{:colors :components :typographies})
-
-(defn- sync-file-pending-ids
-  [file-id changes]
-  ;; Track the file and every changed page object.
-  (into #{file-id}
-        (comp
-         (filter :page-id)
-         (keep :id)
-         (remove uuid/zero?))
-        (:redo-changes changes)))
 
 (def ^:private text-size-attrs
   "Shape attributes whose change can change the size of an auto-grow text."
@@ -1396,7 +1341,7 @@
                                {:page-id current-page-id
                                 :ids remeasure-ids
                                 :undo-group undo-group})))
-      (clear-frame-thumbnails file-id updated-frames)))))
+      (dwmp/clear-frame-thumbnails file-id updated-frames)))))
 
 (defn- mark-library-synced
   "Tells the backend that `file-id` is synced with `library-id`. Only the
@@ -1496,7 +1441,7 @@
                                       (mapcat find-frames)
                                       distinct)
 
-                 pending-ids     (sync-file-pending-ids file-id changes)
+                 pending-ids     (dwmp/sync-file-pending-ids file-id changes)
 
                  current-page-id (:current-page-id state)
 
