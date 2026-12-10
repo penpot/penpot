@@ -65,13 +65,7 @@
           ;; very small amount of time, so we debounce for 100ms for
           ;; avoid duplicate and redundant reports
           (gfn/debounce (fn [error info]
-                          ;; If the error is a stale-asset error (cross-build
-                          ;; module mismatch), force a hard page reload instead
-                          ;; of showing the error page to the user.
                           (cond
-                            (errors/stale-asset-error? error)
-                            (cf/throttled-reload :reason (ex-message error))
-
                             ;; If the error is known to be harmless (browser
                             ;; extensions, React DOM conflicts, etc.), ignore it
                             ;; silently — the global uncaught-error-handler
@@ -80,6 +74,11 @@
                             ;; pipeline, so we must also filter here.
                             (errors/is-ignorable-exception? error)
                             nil
+
+                            ;; Reload after a stale-asset error rather than
+                            ;; showing the error page.
+                            (errors/stale-asset-error? error)
+                            (cf/throttled-reload :reason (ex-message error))
 
                             :else
                             (do

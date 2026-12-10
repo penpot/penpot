@@ -25,6 +25,7 @@
   (:require
    [app.common.exceptions :as ex]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
    [app.main.data.workspace :as-alias dw]
@@ -34,6 +35,7 @@
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.util.dom :as dom]
+   [app.util.globals :as g]
    [app.util.i18n :as i18n]
    [app.util.timers :as tm]
    [app.util.webapi :as wapi]
@@ -102,6 +104,43 @@
   (t/testing "error with $cljs$cst$ but no undefined/null/not-a-function keyword is not recognised"
     (let [err (js/Error. "foo$cljs$cst$bar exploded")]
       (t/is (not (errors/stale-asset-error? err))))))
+
+(defn- dispatch-uncaught-error
+  [event-type cause]
+  (with-redefs [g/window (js/EventTarget.)]
+    (let [event   (js/Event. event-type #js {:cancelable true})
+          field   (if (= event-type "error") "error" "reason")
+          cleanup (errors/install-uncaught-error-handler)]
+      (try
+        (js/Object.defineProperty event field #js {:value cause})
+        (.dispatchEvent ^js g/window event)
+        (finally
+          (cleanup))))))
+
+(t/deftest plugin-dynamic-import-rejection-does-not-reload
+  (let [cause   (js/TypeError. "Failed to fetch dynamically imported module")
+        reloads (atom [])]
+    (with-redefs [errors/is-plugin-error? (constantly true)
+                  ex/print-throwable     quiet-throwable
+                  cf/throttled-reload    (fn [& args] (swap! reloads conj (vec args)))]
+      (dispatch-uncaught-error "unhandledrejection" cause)
+      (t/is (empty? @reloads)))))
+
+(t/deftest extension-dynamic-import-error-does-not-reload
+  (let [cause   (js/TypeError. "Failed to fetch dynamically imported module")
+        reloads (atom [])]
+    (set! (.-stack cause) "TypeError\n    at load (chrome-extension://abc/script.js:1:1)")
+    (with-redefs [cf/throttled-reload (fn [& args] (swap! reloads conj (vec args)))]
+      (dispatch-uncaught-error "error" cause)
+      (t/is (empty? @reloads)))))
+
+(t/deftest application-dynamic-import-rejection-reloads
+  (let [cause   (js/TypeError. "Failed to fetch dynamically imported module")
+        reloads (atom [])]
+    (set! (.-stack cause) "TypeError\n    at load (https://example.com/js/app.js:1:1)")
+    (with-redefs [cf/throttled-reload (fn [& args] (swap! reloads conj (vec args)))]
+      (dispatch-uncaught-error "unhandledrejection" cause)
+      (t/is (= [[:reason (ex-message cause)]] @reloads)))))
 
 ;; ---------------------------------------------------------------------------
 ;; exception->error-data
