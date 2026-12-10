@@ -548,7 +548,11 @@ mod tests {
 
     fn encoded_png(width: i32, height: i32) -> Vec<u8> {
         raster_image(width, height)
-            .encode_to_data(skia::EncodedImageFormat::PNG)
+            .encode(
+                None::<&mut skia::gpu::DirectContext>,
+                skia::EncodedImageFormat::PNG,
+                None,
+            )
             .unwrap()
             .as_bytes()
             .to_vec()
