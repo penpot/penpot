@@ -46,7 +46,9 @@
             (->> work-queue
                  (rx/mapcat
                   (fn [{:keys [bus work]}]
-                    (->> (work)
+                    ;; Deferred so a throw in `work` errors only this job,
+                    ;; not the queue and every later job.
+                    (->> (rx/defer work)
                          (rx/tap (fn [value]
                                    (rx/push! bus value)))
                          (rx/catch (fn [cause]

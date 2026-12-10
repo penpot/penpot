@@ -1137,22 +1137,27 @@
             :details details)
   (rx/empty))
 
-
 (defn- commit-other-page-layout
   "Commits worker transforms when page objects are still those the worker
   saw; otherwise retries the layout a bounded number of times."
   [page-id objects transforms modif-tree attempt params]
   (ptk/reify ::commit-other-page-layout
     ptk/WatchEvent
-    (watch [_ state _]
+    (watch [_ state stream]
       (if (identical? objects (dsh/lookup-page-objects state page-id))
-        (commit-wasm-transforms
-         objects transforms modif-tree
-         (-> params
-             (dissoc :attempt :ignore-snap-pixel)
-             (assoc :page-id page-id
-                    :translation? false
-                    :clear-local? false)))
+        (let [commit (commit-wasm-transforms
+                      objects transforms modif-tree
+                      (-> params
+                          (dissoc :attempt :ignore-snap-pixel)
+                          (assoc :page-id page-id
+                                 :translation? false
+                                 :clear-local? false)))]
+          (if (::dwsh/update-shapes-buffer state)
+            ;; The commit lands in the open shape-update buffer; keep saves
+            ;; gated until that buffer commits.
+            (wrf/with-pending :layout-worker (keys modif-tree)
+              (rx/concat commit (dwsh/wait-buffer-commit stream)))
+            commit))
         (if (< attempt other-page-layout-max-retries)
           ;; The outer :layout-worker task already finished when this commit
           ;; event ran; keep persistence gated for the retry ask.
@@ -1186,11 +1191,13 @@
       (skip-layout page-id
                    "other-page layout skipped: worker missing"
                    {:code :worker-missing})
-      (->> (mw/ask! {:cmd :layout/propagate-modifiers
-                     :objects objects
-                     :geometry-entries geometry-entries
-                     :structure-modifiers structure-entries
-                     :snap-pixel? snap-pixel?})
+      ;; Deferred so a throw while sending (e.g. encoding the page)
+      ;; reaches `rx/catch` instead of the caller's watch.
+      (->> (rx/defer #(mw/ask! {:cmd :layout/propagate-modifiers
+                                :objects objects
+                                :geometry-entries geometry-entries
+                                :structure-modifiers structure-entries
+                                :snap-pixel? snap-pixel?}))
            (rx/mapcat (fn [result]
                         (let [transforms (or (:transforms result) {})]
                           (cond

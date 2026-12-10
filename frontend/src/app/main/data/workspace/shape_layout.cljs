@@ -25,7 +25,6 @@
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
-   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.colors :as cl]
    [app.main.data.workspace.grid-layout.editor :as dwge]
    [app.main.data.workspace.modifiers :as dwm]
@@ -117,14 +116,14 @@
             undo-group (or undo-group
                            (when save-undo?
                              (dch/action-undo-group state (set ids))))
+            wasm?      (features/active-feature? state "render-wasm/v1")
+            worker?    (and wasm? (not= page-id (:current-page-id state)))
 
             update-positions-stream
             (if (d/not-empty? ids)
-              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))
-                    wasm?      (features/active-feature? state "render-wasm/v1")
-                    current?   (= page-id (:current-page-id state))]
+              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))]
                 (cond
-                  (and wasm? current?)
+                  (and wasm? (not worker?))
                   (rx/of (dwm/apply-wasm-modifiers modif-tree
                                                    :stack-undo? true
                                                    :save-undo? save-undo?
@@ -132,7 +131,7 @@
                                                    :undo-group undo-group
                                                    :ignore-touched true))
 
-                  wasm?
+                  worker?
                   ;; Async worker stream (not `rx/of` + nested event): otherwise
                   ;; `reflow-tasks` finalize would run before transforms commit.
                   (dwm/layout-other-page state page-id modif-tree
@@ -154,16 +153,13 @@
 
             ;; The apply events above are dispatched and applied synchronously,
             ;; except while a shape-update buffer is open (token propagation),
-            ;; where the commit lands on `update-shapes-buffer-commit`.
+            ;; where the commit lands on `update-shapes-buffer-commit`. The
+            ;; worker commit is async, so it checks the buffer when it lands.
             drain-stream
             (if (and (::dwsh/update-shapes-buffer state)
-                     (d/not-empty? ids))
-              (->> stream
-                   (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-commit))
-                   (rx/take 1)
-                   (rx/take-until (rx/filter (ptk/type? ::dw/finalize-workspace) stream))
-                   ;; No events are derived from this
-                   (rx/ignore))
+                     (d/not-empty? ids)
+                     (not worker?))
+              (dwsh/wait-buffer-commit stream)
               (rx/empty))]
 
         (cond->> (rx/concat update-positions-stream drain-stream)

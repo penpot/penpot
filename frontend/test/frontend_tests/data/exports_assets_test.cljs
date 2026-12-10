@@ -472,7 +472,12 @@
         de/collect-export-objects        (mock/stub (fn [_ _] {}))
         mw/ask-many!                     (mock/stub (fn [_]
                                                       (swap! calls conj [:export])
-                                                      (rx/empty)))
+                                                      (rx/of {:type :done
+                                                              :filename "export.png"
+                                                              :mtype "image/png"
+                                                              :blob (js/Blob.)})))
+        wapi/create-uri                  (mock/stub (constantly "blob:png"))
+        dom/trigger-download-uri         (mock/stub (fn [& _] nil))
         i18n/tr                          (mock/stub #(str "translated:" %))
         st/ongoing-tasks                 (atom #{})}
        (ptk/emit! store (de/request-simple-export {:export (assoc export :file-id file-id)}))
@@ -494,9 +499,37 @@
         de/collect-export-objects        (mock/stub (fn [_ _] {}))
         mw/ask-many!                     (mock/stub (fn [_]
                                                       (reset! exported true)
-                                                      (rx/empty)))
+                                                      (rx/of {:type :done
+                                                              :filename "export.png"
+                                                              :mtype "image/png"
+                                                              :blob (js/Blob.)})))
+        wapi/create-uri                  (mock/stub (constantly "blob:png"))
+        dom/trigger-download-uri         (mock/stub (fn [& _] nil))
         st/ongoing-tasks                 (atom #{})}
        (ptk/emit! store (de/request-simple-export {:export (assoc export :file-id (uuid/next))}))
        (await (async/wait-for #(true? @exported) "the export runs"))
        (await (async/settle))
        (t/is (nil? (:notification @store)))))))
+
+;; Scenario: the worker replies with an error to a local WASM export, so the
+;; reply stream ends with no message. Proves: the widget shows the failure
+;; and the leave-page warning is released.
+(t/deftest ^:async wasm-export-fails-when-the-worker-ends-without-a-result
+  (let [flashed (atom [])
+        tasks   (atom #{})
+        store   (export-store (wasm-state) (atom []))]
+    (await
+     (mock/with-mocks*
+       {dwp/force-persist-files-and-wait (mock/stub (fn [_ _] (rx/empty)))
+        wasm.api/export-target           (mock/stub (constantly :client))
+        de/collect-export-objects        (mock/stub (fn [_ _] {}))
+        mw/ask-many!                     (mock/stub (fn [_] (rx/empty)))
+        errors/flash                     (fn [& {:keys [hint]}] (swap! flashed conj hint))
+        i18n/tr                          (mock/stub #(str "translated:" %))
+        st/ongoing-tasks                 tasks}
+       (ptk/emit! store (de/request-simple-export {:export (assoc export :file-id (uuid/next))}))
+       (await (async/wait-for #(seq @flashed) "the failure is shown"))
+       (await (async/wait-for #(not (contains? @tasks :export))
+                              "the leave-page warning is released"))
+       (t/is (= ["translated:errors.export-failed"] @flashed))
+       (t/is (= :worker-error (get-in @store [:export :error-code])))))))
