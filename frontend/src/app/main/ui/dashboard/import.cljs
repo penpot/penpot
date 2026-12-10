@@ -10,9 +10,11 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
+   [app.common.files.fonts :as cff]
    [app.common.logging :as log]
    [app.main.data.dashboard :as dd]
    [app.main.data.event :as ev]
+   [app.main.data.fonts :as df]
    [app.main.data.imports :as imp]
    [app.main.data.jobs :as dj]
    [app.main.data.modal :as modal]
@@ -20,6 +22,7 @@
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.components.file-uploader :refer [file-uploader]]
+   [app.main.ui.components.missing-fonts :as mfs]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
@@ -189,7 +192,7 @@
         on-analyze-end)))
 
 (defn- import-files
-  [state library-resolution-data* project-id entries on-job]
+  [state library-resolution-data* missing-fonts* project-id entries on-job]
   (st/emit! (ev/event {::ev/name "import-files"
                        :num-files (count entries)}))
 
@@ -203,7 +206,12 @@
           ;; when all of them are over
           (if-let [resolution (-> (:libraries-resolution message) (not-empty))]
             (reset! library-resolution-data* resolution)
-            (swap! state update-entry-status message))))))
+            (if-let [fonts (:missing-fonts message)]
+              (swap! missing-fonts* (fn [result]
+                                      (-> result
+                                          (update :fonts into fonts)
+                                          (update :file-ids into (:file-ids message)))))
+              (swap! state update-entry-status message)))))))
 
 (mf/defc import-entry*
   {::mf/memo true
@@ -857,6 +865,63 @@
                    :on-click on-confirm-library-links}
        (tr "dashboard.import.confirm-library-links")]]]]])
 
+(defn- fix-file-fonts
+  "Fix the fonts of `file-ids` in batches, one after the other."
+  [file-ids replacements]
+  (->> (rx/from (partition-all cff/max-files-per-fix file-ids))
+       (rx/mapcat #(rp/cmd! :fix-file-fonts {:file-ids (vec %)
+                                             :font-replacements replacements}))
+       (rx/reduce into [])))
+
+(mf/defc import-missing-fonts-stage*
+  "The fonts that the imported files use and the team does not have.
+  Continue fixes the imported files with the choices of the user."
+  {::mf/private true}
+  [{:keys [missing-fonts file-ids on-done]}]
+  (let [team-id (:current-team-id @st/state)
+        state   (mfs/use-missing-fonts missing-fonts team-id)
+        {:keys [replacements adding? added?]} state
+        saving* (mf/use-state false)
+        saving? (deref saving*)
+
+        on-continue
+        (mf/use-fn
+         (mf/deps state replacements added? file-ids on-done)
+         (fn [event]
+           (dom/prevent-default event)
+           ;; the fonts kept missing here are not asked about again when
+           ;; the files open
+           (df/dismiss-fonts! file-ids (mfs/kept-font-ids state))
+           (if (and (empty? replacements) (not added?))
+             (on-done)
+             (do
+               (reset! saving* true)
+               (->> (fix-file-fonts file-ids replacements)
+                    (rx/subs! (fn [_] (on-done))
+                              (fn [cause]
+                                (reset! saving* false)
+                                (log/error :hint "cannot fix the fonts of the imported files" :cause cause)
+                                (st/emit! (ntf/error (tr "errors.generic"))))))))))]
+
+    [:*
+     ;; the list of fonts opens below its field: the content must not clip it
+     [:div {:class (stl/css :modal-content :missing-fonts-content)}
+      [:div {:class (stl/css :library-resolution)}
+       [:> text* {:class (stl/css :library-resolution-message)
+                  :as "p"
+                  :typography t/body-large}
+        (tr "dashboard.import.missing-fonts.message")]
+       [:> mfs/missing-fonts-table* {:state state}]]]
+
+     [:div {:class (stl/css :modal-footer)}
+      [:div {:class (stl/css :action-buttons)}
+       [:div {:class (stl/css :action-buttons-end)}
+        [:> button* {:class (stl/css :accept-btn)
+                     :variant "primary"
+                     :disabled (or saving? adding?)
+                     :on-click on-continue}
+         (tr "dashboard.import.missing-fonts.continue")]]]]]))
+
 (mf/defc import-dialog
   {::mf/register modal/components
    ::mf/register-as :import
@@ -894,6 +959,13 @@
         ;; Library resolution data from the backend (auto-linked + multi-match)
         resolution* (mf/use-state nil)
         resolution  (not-empty (deref resolution*))
+
+        ;; Fonts that the imported files use and the team does not have,
+        ;; and the files to fix once the user chose what to do with them
+        missing-fonts* (mf/use-state {:fonts #{} :file-ids #{}})
+        missing-fonts  (deref missing-fonts*)
+        fonts-done*    (mf/use-state false)
+        fonts-done?    (deref fonts-done*)
 
         ;; Per-file selection for multi-match candidates: {file-id {old-lib-id candidate-id}}
         selection*  (mf/use-state {})
@@ -936,7 +1008,7 @@
            (let [entries (filterv has-status-ready? entries)]
              (reset! jobs* #{})
              (reset! status* :import-progress)
-             (reset! sub* (import-files state* resolution* project-id entries
+             (reset! sub* (import-files state* resolution* missing-fonts* project-id entries
                                         #(swap! jobs* conj %))))))
 
         continue-template
@@ -1037,6 +1109,9 @@
                             (when (fn? on-finish-import)
                               (on-finish-import)))))))
 
+        on-fonts-done
+        (mf/use-fn #(reset! fonts-done* true))
+
         on-wizard-next
         (mf/use-fn
          (mf/deps current-unresolved-file visited)
@@ -1116,7 +1191,7 @@
                  (every? #(contains? visited (:id %)) unresolved-files))
         (reset! status* :library-summary)))
 
-    (mf/with-effect [entries resolution analysis-ended?]
+    (mf/with-effect [entries resolution analysis-ended? missing-fonts fonts-done?]
       (cond
         (some? template)
         (reset! status* :import-ready)
@@ -1126,10 +1201,16 @@
 
         (and (seq entries)
              (every? #(= :import-success (:status %)) entries))
-        (reset! status* (if (seq resolution)
+        (reset! status* (cond
+                          (and (seq (:fonts missing-fonts)) (not fonts-done?))
+                          :missing-fonts
+
+                          (seq resolution)
                           (if (seq (filter has-unresolved? (vals resolution)))
                             :library-resolution
                             :library-summary)
+
+                          :else
                           :import-success))
         (and (seq entries)
              (and (every? #(not= :import-ready (:status %)) entries)
@@ -1173,6 +1254,14 @@
           :on-continue on-continue
           :on-accept on-accept
           :pending-analysis? pending-analysis?}]
+
+        :missing-fonts
+        [:*
+         [:> import-steps* {:step :import}]
+         [:> import-missing-fonts-stage*
+          {:missing-fonts (:fonts missing-fonts)
+           :file-ids (:file-ids missing-fonts)
+           :on-done on-fonts-done}]]
 
         :library-resolution
         [:*

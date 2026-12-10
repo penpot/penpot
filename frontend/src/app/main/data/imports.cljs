@@ -452,7 +452,12 @@
                                             (do
                                               (when-let [resolution (not-empty (:resolution result))]
                                                 (vswap! resolutions merge resolution))
-                                              (rx/from (entry-messages entries {:status :finish})))
+                                              (rx/concat
+                                               (if-let [fonts (seq (:missing-fonts result))]
+                                                 (rx/of {:missing-fonts fonts
+                                                         :file-ids (:file-ids result)})
+                                                 (rx/empty))
+                                               (rx/from (entry-messages entries {:status :finish}))))
 
                                             (= "failed" status)
                                             (rx/from (entry-messages entries (failure-message error (job-message error))))
@@ -637,8 +642,9 @@
   "Import the entries the wizard analyzed, one job per package.
 
   Answers with the messages the wizard already understands: the step of
-  the job for every entry (progress, finish or error) and, once every
-  package is over, the resolution of the libraries they brought.
+  the job for every entry (progress, finish or error), the fonts that each
+  package uses and the team does not have, if any, and, once every package
+  is over, the resolution of the libraries they brought.
 
   The optional `:on-job` callback is invoked with the id of every
   package job created, so the caller can cancel them while they run."

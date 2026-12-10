@@ -709,3 +709,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+// With few rows, the lists of fonts open over the edge of the content; with
+// more, the rows scroll on their own (see the table).
+.missing-fonts-content {
+  overflow: visible;
+}

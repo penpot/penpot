@@ -1,0 +1,101 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+@use "ds/typography.scss" as *;
+@use "ds/_borders.scss" as *;
+@use "ds/spacing.scss" as *;
+@use "ds/_sizes.scss" as *;
+@use "ds/_utils.scss" as *;
+
+.table {
+  inline-size: 100%;
+}
+
+.header,
+.row {
+  display: grid;
+  grid-template-columns: 1fr $sz-32 1fr;
+  border-block-end: $b-1 solid var(--color-background-quaternary);
+}
+
+.header {
+  @include use-typography("body-small");
+
+  color: var(--color-foreground-secondary);
+  font-weight: 500;
+}
+
+.header-cell {
+  block-size: $sz-32;
+  text-align: start;
+  display: flex;
+  align-items: center;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+}
+
+// Only the rows scroll, so the actions of the dialog stay in view. The lists
+// of fonts open inside the rows then, and are short enough to fit in them.
+.scrollable {
+  max-block-size: min(#{px2rem(320)}, 40vh);
+  overflow-y: auto;
+
+  [role="listbox"] {
+    max-block-size: $sz-192;
+  }
+}
+
+// the rows hold their own spacing, around the line between them
+.row {
+  padding-block: var(--sp-s);
+}
+
+.name {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-inline-start: var(--sp-s);
+  min-inline-size: 0;
+}
+
+.family {
+  color: var(--color-foreground-primary);
+}
+
+.variants {
+  color: var(--color-foreground-secondary);
+}
+
+.arrow {
+  color: var(--color-foreground-secondary);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-block-size: $sz-32;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-s);
+}
+
+.select {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.added {
+  flex: 1;
+  color: var(--color-foreground-secondary);
+}
+
+.input {
+  display: none;
+}

@@ -183,8 +183,12 @@
   (first (filter #(and (string? %) (not (str/blank? %))) candidates)))
 
 (defn font-weight->name
+  "The name of a font weight, or the weight itself as text when it has none."
   [weight]
-  (case (long weight)
+  (case (cond
+          (number? weight) (long weight)
+          (string? weight) (or (parse-long (str/trim weight)) weight)
+          :else weight)
     100 "Hairline"
     200 "Extra Light"
     300 "Light"
@@ -194,7 +198,8 @@
     700 "Bold"
     800 "Extra Bold"
     900 "Black"
-    950 "Extra Black"))
+    950 "Extra Black"
+    (some-> weight str str/trim)))
 
 (defn font-display-variant
   [variant-name weight style]

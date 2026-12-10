@@ -774,6 +774,42 @@ msgstr "Aucune bibliothèque sélectionnée"
 msgid "dashboard.import.summary.original"
 msgstr "Original"
 
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.add-hint"
+msgstr "Ajouter les fichiers de toutes ses variantes : normal, gras, italique…"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.added"
+msgstr "Ajoutée"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.adding"
+msgstr "Ajout…"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.choose"
+msgstr "Choisir une police"
+
+#: src/app/main/ui/dashboard/import.cljs, src/app/main/ui/workspace/missing_fonts_modal.cljs
+msgid "dashboard.import.missing-fonts.continue"
+msgstr "Continuer"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.font"
+msgstr "Police manquante"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.keep"
+msgstr "Ne pas remplacer"
+
+#: src/app/main/ui/dashboard/import.cljs
+msgid "dashboard.import.missing-fonts.message"
+msgstr "Des polices utilisées par les fichiers importés manquent dans cette équipe. Ajoutez-les, ou choisissez une police à utiliser à la place."
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.replace-with"
+msgstr "Utiliser à la place"
+
 #: src/app/main/ui/dashboard/team.cljs:879
 msgid "dashboard.invitation-modal.delete"
 msgstr "Vous allez supprimer les invitations envoyées à :"

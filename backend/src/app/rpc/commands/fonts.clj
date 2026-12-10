@@ -6,8 +6,11 @@
 
 (ns app.rpc.commands.fonts
   (:require
+   [app.binfile.common :as bfc]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
+   [app.common.files.fonts :as cff]
+   [app.common.files.validate :as cfv]
    [app.common.logging :as l]
    [app.common.media :as cm]
    [app.common.schema :as sm]
@@ -16,6 +19,8 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.logical-deletion :as ldel]
    [app.http :as-alias http]
    [app.loggers.audit :as-alias audit]
@@ -434,3 +439,83 @@
         {:id id
          :uri (files/resolve-public-uri id)
          :name (str ffamily ".zip")}))))
+
+;; --- MISSING FONTS
+
+(def ^:private schema:font-replacement
+  [:map {:title "font-replacement"}
+   [:from-font-id [:string {:max 250}]]
+   [:from-font-variant-id {:optional true} [:maybe [:string {:max 250}]]]
+   [:font-id [:string {:max 250}]]
+   [:font-family [:string {:max 250}]]
+   [:font-variant-id [:string {:max 250}]]
+   [:font-weight [:string {:max 50}]]
+   [:font-style [:string {:max 50}]]])
+
+(def ^:private schema:fix-file-fonts
+  [:map {:title "fix-file-fonts"}
+   [:file-ids [:vector {:min 1 :max cff/max-files-per-fix} ::sm/uuid]]
+   [:font-replacements {:optional true} [:vector {:max 1000} schema:font-replacement]]])
+
+(def ^:private sql:file-edited?
+  "SELECT EXISTS (SELECT 1 FROM file_change WHERE file_id = ? AND kind = ?) AS edited")
+
+(defn- file-edited?
+  "Whether the file has been edited since it was created or imported."
+  [conn file-id]
+  (:edited (db/exec-one! conn [sql:file-edited? file-id fchanges/revision-kind])))
+
+(defn- check-replacements!
+  "A custom font to use instead must be one of the team."
+  [fonts replacements]
+  (doseq [{:keys [font-id]} replacements]
+    (when (and (str/starts-with? font-id "custom-")
+               (not (contains? fonts font-id)))
+      (ex/raise :type :validation
+                :code :font-not-found
+                :hint "the font to use instead is not one of the team"
+                :font-id font-id))))
+
+(defn- fix-file-fonts!
+  "Apply the replacements to the missing fonts of a file, then relink the
+  others to the fonts of its team with the same family and variant. It writes
+  the data, as the import does, so the copies of components are not marked as
+  changed by hand. A file edited since its import is left as is: the
+  workspace fixes it when it opens. Answers the fonts that remain missing."
+  [{:keys [::db/conn] :as cfg} profile-id file-id replacements]
+  (files/check-edition-permissions! conn profile-id file-id)
+  (if (file-edited? conn file-id)
+    #{}
+    (let [team  (teams/get-team-for-file conn file-id)
+          fonts (bfc/get-team-fonts conn (:id team))
+          _     (check-replacements! fonts replacements)
+          ;; it also persists the pending migrations of the file
+          file  (bfc/get-file cfg file-id :lock-for-update? true :realize? true)
+          file' (fdata/with-pointers cfg
+                  ;; the choices of the user first: a font of the same family
+                  ;; added meanwhile must not override them
+                  (update file :data #(-> %
+                                          (cff/replace-fonts replacements)
+                                          (cff/relink-fonts fonts))))]
+      (when (not= (:data file) (:data file'))
+        (cfv/validate-file-schema! file')
+        (bfc/update-file! cfg (update file' :revn inc)))
+      (cff/get-missing-fonts (:data file') fonts))))
+
+(sv/defmethod ::fix-file-fonts
+  "Relink the fonts that the files use and their team does not have, by family
+  and variant, and replace the others by the fonts the user chose. Meant for
+  files just imported: those edited since are skipped. It writes the files
+  without notifying anyone, so a file already open does not see the change.
+  Each file is fixed in its own transaction, so a large batch does not hold
+  every file locked at once. Answers the fonts that remain missing."
+  {::doc/added "2.20"
+   ::webhooks/event? true
+   ::sm/params schema:fix-file-fonts}
+  [cfg {:keys [::rpc/profile-id file-ids font-replacements]}]
+  (->> file-ids
+       (reduce (fn [result file-id]
+                 (into result (db/tx-run! cfg fix-file-fonts! profile-id file-id font-replacements)))
+               #{})
+       (sort-by :font-family)
+       (vec)))

@@ -481,3 +481,54 @@
     (effect [_ state _]
       (let [recent-fonts (:recent-fonts state)]
         (swap! storage/user assoc :recent-fonts recent-fonts)))))
+
+(defn group-missing-fonts
+  "Missing fonts, one per family with all the variants the files use,
+  sorted by family."
+  [fonts]
+  (->> fonts
+       (group-by :font-family)
+       (map (fn [[family fonts]]
+              {:font-family family
+               :fonts (set fonts)}))
+       (sort-by (comp str/lower :font-family))
+       (vec)))
+
+(defn font-replacements
+  "The replacements of missing fonts by the fonts the user chose: every
+  variant of a missing font becomes the closest variant of the chosen font.
+  `missing` is grouped as `group-missing-fonts` does, and `choices` maps the
+  family of a missing font to the chosen font, as the font database has it."
+  [missing choices]
+  (vec
+   (for [{:keys [font-family fonts]} missing
+         :let  [font (get choices font-family)]
+         :when (some? font)
+         used  fonts
+         :let  [variant (or (fonts/find-closest-variant font (:font-weight used) (:font-style used))
+                            (fonts/get-default-variant font))]]
+     {:from-font-id (:font-id used)
+      :from-font-variant-id (:font-variant-id used)
+      :font-id (:id font)
+      :font-family (:family font)
+      :font-variant-id (:id variant)
+      :font-weight (str (:weight variant))
+      :font-style (:style variant)})))
+
+(defn dismissed-fonts
+  "The ids of the missing fonts of the file that the user chose to keep.
+  The choice lasts until the user logs out."
+  [file-id]
+  (get-in @storage/user [::dismissed-fonts (str file-id)] #{}))
+
+(defn dismiss-fonts!
+  "Do not ask again about the missing fonts with `font-ids` in the files
+  with `file-ids`."
+  [file-ids font-ids]
+  (when (seq font-ids)
+    (swap! storage/user
+           (fn [storage]
+             (reduce (fn [storage file-id]
+                       (update-in storage [::dismissed-fonts (str file-id)] (fnil into #{}) font-ids))
+                     storage
+                     file-ids)))))

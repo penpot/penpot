@@ -17,6 +17,11 @@
    [app.common.types.text :as txt]
    [cuerdas.core :as str]))
 
+(def max-files-per-fix
+  "The most files whose fonts the backend fixes in one request: the
+  frontend sends more in batches of this size."
+  100)
+
 (def ^:private custom-prefix "custom-")
 
 (defn- custom-font-id?
@@ -172,3 +177,27 @@
                 (filter #(missing-font? known-font? %))
                 (remove #(find-font families %)))
           (concat objects (vals (:typographies data))))))
+
+(defn replace-fonts
+  "Make the texts and typographies of `data` (a file data) use the fonts the
+  user chose in place of missing ones. Each of `replacements` names the
+  missing font in `:from-font-id` and `:from-font-variant-id`, and the font
+  to use in `font-attrs`. The missing font is known by its id only: should
+  two families share it, the last choice applies to both."
+  [data replacements]
+  (let [index       (reduce (fn [index {:keys [from-font-id from-font-variant-id] :as replacement}]
+                              (let [target (select-keys replacement font-attrs)]
+                                (-> index
+                                    (assoc [from-font-id from-font-variant-id] target)
+                                    ;; for a variant nobody chose, any of the same font
+                                    (update [from-font-id nil] #(or % target)))))
+                            {}
+                            replacements)
+        update-font (fn [{:keys [font-id font-variant-id] :as node}]
+                      (if-let [target (or (get index [font-id font-variant-id])
+                                          (get index [font-id nil]))]
+                        (merge node target)
+                        node))]
+    (if (empty? replacements)
+      data
+      (update-fonts data update-font))))

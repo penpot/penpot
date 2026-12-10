@@ -146,3 +146,42 @@
   (t/is (= #{{:font-id "gfont-roboto" :font-family "Roboto"}}
            (cff/get-missing-fonts (file-data "gfont-roboto" "Roboto") team-fonts
                                   :known-font? #{"custom-team"}))))
+
+(def ^:private replacement
+  {:from-font-id "custom-other"
+   :from-font-variant-id nil
+   :font-id "gfont-roboto"
+   :font-family "Roboto"
+   :font-variant-id "regular"
+   :font-weight "400"
+   :font-style "normal"})
+
+(defn- with-variant
+  [data]
+  (let [attrs {:font-variant-id "regular" :font-weight "400" :font-style "normal"}
+        node  #(merge % attrs)]
+    (-> data
+        (update-in [:pages-index :page1 :objects :text1 :content :children 0 :children 0] node)
+        (update-in [:pages-index :page1 :objects :text1 :content :children 0 :children 0 :children 0] node)
+        (update-in [:components :deleted1 :objects :text2 :content :children 0 :children 0] node)
+        (update-in [:components :deleted1 :objects :text2 :content :children 0 :children 0 :children 0] node)
+        (update-in [:typographies :typography1] node))))
+
+(t/deftest replaces-missing-fonts-by-the-chosen-ones
+  (t/is (= (with-variant (file-data "gfont-roboto" "Roboto"))
+           (cff/replace-fonts (file-data "custom-other" "Marianne") [replacement]))))
+
+(t/deftest replaces-each-variant-by-its-own-choice
+  (let [bold (assoc replacement
+                    :from-font-variant-id "normal-700"
+                    :font-variant-id "700"
+                    :font-weight "700")
+        data (-> (file-data "custom-other" "Marianne")
+                 (assoc-in [:typographies :typography1 :font-variant-id] "normal-700"))]
+    (t/is (= "700"
+             (get-in (cff/replace-fonts data [replacement bold])
+                     [:typographies :typography1 :font-variant-id])))))
+
+(t/deftest keeps-the-fonts-not-replaced
+  (let [data (file-data "custom-another" "Spectral")]
+    (t/is (= data (cff/replace-fonts data [replacement])))))

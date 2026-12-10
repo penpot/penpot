@@ -885,6 +885,42 @@ msgstr "Sending your files. Keep this dialog open until the upload ends."
 msgid "dashboard.import.upload.title"
 msgstr "Uploading your files..."
 
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.add-hint"
+msgstr "Add the font files of all its variants: regular, bold, italic…"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.added"
+msgstr "Added"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.adding"
+msgstr "Adding…"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.choose"
+msgstr "Choose a font"
+
+#: src/app/main/ui/dashboard/import.cljs, src/app/main/ui/workspace/missing_fonts_modal.cljs
+msgid "dashboard.import.missing-fonts.continue"
+msgstr "Continue"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.font"
+msgstr "Missing font"
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.keep"
+msgstr "Don't replace"
+
+#: src/app/main/ui/dashboard/import.cljs
+msgid "dashboard.import.missing-fonts.message"
+msgstr "Some fonts used by the imported files are missing in this team. Add them, or choose a font to use instead."
+
+#: src/app/main/ui/components/missing_fonts.cljs
+msgid "dashboard.import.missing-fonts.replace-with"
+msgstr "Use instead"
+
 #: src/app/main/ui/dashboard/team.cljs:879
 msgid "dashboard.invitation-modal.delete"
 msgstr "You're going to delete the invitations to:"
