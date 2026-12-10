@@ -626,3 +626,42 @@
                     (ctpl/update-page data (thi/id :page1) #(update % :objects dissoc uuid/zero)))))
         changes [{:type :mod-obj :page-id (thi/id :page1) :id uuid/zero :operations []}]]
     (t/is (= [:root-not-found] (mapv :code (cfv/validate-file-affected file {} changes))))))
+
+;; ----------------------------------------------------------------
+;; Copies of components of a library
+;; ----------------------------------------------------------------
+
+(defn- setup-library-copy
+  "A library with a component that nests another one, and a file with a copy of it."
+  []
+  (let [library (-> (thf/sample-file :library)
+                    (tho/add-nested-component :component1 :main1-root :main1-child
+                                              :component2 :main2-root :main2-nested-head))
+        file    (-> (thf/sample-file :file :page-label :page1)
+                    (thc/instantiate-component :component2 :copy2-root :library library))]
+    [file library]))
+
+(t/deftest copy-of-a-linked-library-is-valid
+  (let [[file library] (setup-library-copy)]
+    (t/is (nil? (cfv/validate-file file {(:id library) library})))))
+
+(t/deftest copy-of-a-library-not-linked-is-valid
+  (let [[file _] (setup-library-copy)]
+    (t/is (nil? (cfv/validate-file file {})))))
+
+(t/deftest copy-of-a-component-missing-in-its-library-is-valid
+  (let [[file library] (setup-library-copy)
+        library        (ctf/update-file-data library #(update % :components dissoc (thi/id :component2)))]
+    (t/is (nil? (cfv/validate-file file {(:id library) library})))))
+
+(t/deftest copy-with-all-its-components-missing-in-their-library-is-valid
+  (let [[file library] (setup-library-copy)
+        library        (ctf/update-file-data library #(assoc % :components {}))]
+    (t/is (nil? (cfv/validate-file file {(:id library) library})))))
+
+(t/deftest copy-of-a-component-missing-in-the-same-file-is-not-valid
+  (let [file (-> (thf/sample-file :file :page-label :page1)
+                 (tho/add-simple-component-with-copy :component1 :main-root :main-child :copy-root)
+                 (ctf/update-file-data #(update % :components dissoc (thi/id :component1))))]
+    (t/is (contains? (into #{} (map :code) (cfv/validate-file file {}))
+                     :component-not-found))))

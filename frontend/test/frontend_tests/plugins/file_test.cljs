@@ -8,6 +8,7 @@
   (:require
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
@@ -195,11 +196,20 @@
 
 (t/deftest ^:async file-validate-checks-linked-libraries
   (let [library (library-with-component)
+        file    (-> (consumer-with-copy library)
+                    (cths/update-shape :copy :shape-ref (cthi/new-id! :unknown)))
+        linked  (assoc library :library-of (:id file))]
+    (t/is (contains? (set (await (validation-codes file [linked]))) "ref-shape-not-found"))))
+
+(t/deftest ^:async file-validate-ignores-components-missing-from-libraries
+  ;; The linked library may be another one, or another version of it, so its
+  ;; copies keep their reference.
+  (let [library (library-with-component)
         file    (consumer-with-copy library)
         linked  (-> library
                     (assoc :library-of (:id file))
                     (assoc-in [:data :components] {}))]
-    (t/is (contains? (set (await (validation-codes file [linked]))) "component-not-found"))))
+    (t/is (= [] (await (validation-codes file [linked]))))))
 
 (t/deftest ^:async file-export-rejects-when-the-worker-ends-without-a-result
   ;; A worker error reply ends the export stream with no message.

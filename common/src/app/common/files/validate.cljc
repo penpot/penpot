@@ -164,10 +164,15 @@
           result)))
     (ctf/find-ref-shape file page libraries shape :include-deleted? true)))
 
-(defn- library-exists?
+(defn- component-expected?
+  "Whether the component of `shape` must be there: always when it belongs to
+  the file itself. A component of a library may be missing, because the library
+  is not linked, or because another library, or another version of it, is linked
+  in its place. The copies keep their reference, so that they get their main back
+  once the right library is linked."
   [file libraries shape]
   (or (= (:component-file shape) (:id file))
-      (contains? libraries (:component-file shape))))
+      (some? (ctf/resolve-component shape file libraries {:include-deleted? true}))))
 
 (defn- report-error
   [code hint shape file page & {:as args}]
@@ -332,11 +337,11 @@
                   "Shape not expected to be main instance"
                   shape file page))
 
-  (let [library-exists (library-exists? file libraries shape)
-        component (when library-exists
+  (let [component-expected (component-expected? file libraries shape)
+        component (when component-expected
                     (ctf/resolve-component shape file libraries {:include-deleted? true}))]
     (if (nil? component)
-      (when library-exists
+      (when component-expected
         (report-error :component-not-found
                       (str/ffmt "Component % not found in file %" (:component-id shape) (:component-file shape))
                       shape file page))
@@ -378,10 +383,10 @@
 (defn- check-component-ref
   "Validate that the referenced shape exists in the near component."
   [shape file page libraries]
-  (let [library-exists (library-exists? file libraries shape)
-        ref-shape (when library-exists
+  (let [component-expected (component-expected? file libraries shape)
+        ref-shape (when component-expected
                     (find-ref-shape* file page libraries shape))]
-    (when (and library-exists (nil? ref-shape))
+    (when (and component-expected (nil? ref-shape))
       (report-error :ref-shape-not-found
                     (str/ffmt "Referenced shape % not found in near component" (:shape-ref shape))
                     shape file page))))
@@ -527,7 +532,7 @@
    - :shape-ref"
   [shape file page libraries]
   ;; We propagate have to propagate to nested shapes if library is valid or not
-  (let [library-exists (library-exists? file libraries shape)]
+  (let [component-expected (component-expected? file libraries shape)]
     (check-component-not-main-head shape file page libraries)
     (check-component-root shape file page)
     (check-component-ref shape file page libraries)
@@ -535,14 +540,14 @@
     (check-empty-swap-slot shape file page)
     (check-duplicate-swap-slot shape file page)
     (check-valid-touched shape file page)
-    (run! #(check-shape % file page libraries :context :copy-top :library-exists library-exists) (:shapes shape))))
+    (run! #(check-shape % file page libraries :context :copy-top :component-expected component-expected) (:shapes shape))))
 
 (defn- check-shape-copy-root-nested
   "Root shape of a nested copy instance
    - :component-id
    - :component-file
    - :shape-ref"
-  [shape file page libraries library-exists]
+  [shape file page libraries component-expected]
   (check-component-not-main-head shape file page libraries)
   (check-component-not-root shape file page)
   (check-valid-touched shape file page)
@@ -550,7 +555,7 @@
   (check-required-swap-slot shape file page libraries)
   ;; We can have situations where the nested copy and the ancestor copy come from different libraries and some of them have been dettached
   ;; so we only validate the shape-ref if the ancestor is from a valid library
-  (when library-exists
+  (when component-expected
     (check-component-ref shape file page libraries)
     (check-ref-is-head shape file page libraries))
   (run! #(check-shape % file page libraries :context :copy-nested) (:shapes shape)))
@@ -810,7 +815,7 @@
    - :main-any
    - :copy-any
   "
-  [shape-id file page libraries & {:keys [context library-exists] :or {context :not-component library-exists false}}]
+  [shape-id file page libraries & {:keys [context component-expected] :or {context :not-component component-expected false}}]
   (let [shape (ctst/get-shape page shape-id)]
     (when (some? shape)
       (check-geometry shape file page)
@@ -855,7 +860,7 @@
                 (report-error :nested-copy-not-allowed
                               "Nested copy component only allowed inside other component"
                               shape file page)
-                (check-shape-copy-root-nested shape file page libraries library-exists)))))
+                (check-shape-copy-root-nested shape file page libraries component-expected)))))
 
         (if (ctk/in-component-copy? shape)
           (if-not (#{:copy-top :copy-nested :copy-any} context)

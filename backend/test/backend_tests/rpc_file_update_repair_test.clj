@@ -520,3 +520,29 @@
   (check-repairs-damaged-root
    (fn [objects]
      (assoc objects uuid/zero {:shapes [(last (:shapes (get objects uuid/zero)))]}))))
+
+(t/deftest saving-keeps-copy-of-component-missing-from-its-library
+  (with-repair-flags
+    (fn []
+      (let [{:keys [profile file-id page-id revn]} (setup-file)
+            library      (th/create-file* 2 {:profile-id (:id profile)
+                                             :project-id (:default-project-id profile)
+                                             :is-shared true})
+            copy-id      (uuid/next)
+            component-id (uuid/next)
+            copy         (cts/setup-shape {:id copy-id
+                                           :name "copy"
+                                           :type :frame
+                                           :frame-id uuid/zero
+                                           :parent-id uuid/zero
+                                           :component-root true
+                                           :component-id component-id
+                                           :component-file (:id library)
+                                           :shape-ref (uuid/next)})
+            _            (th/link-file-to-library* {:file-id file-id :library-id (:id library)})
+            out          (update-file (:id profile) file-id revn
+                                      [(assoc (add-rect page-id copy-id) :obj copy)])
+            stored       (get-in (stored-file file-id) [:data :pages-index page-id :objects copy-id])]
+        (t/is (th/success? out))
+        (t/is (= component-id (:component-id stored)))
+        (t/is (= (:id library) (:component-file stored)))))))
