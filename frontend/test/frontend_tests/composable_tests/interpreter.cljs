@@ -196,7 +196,8 @@
         [(dwsh/update-shapes #{id} (fn [shape] (n/set-property shape property value)))]))
 
     (instance? n/EditText op)
-    ;; the text editor's commit on blur, SVG renderer path
+    ;; the WASM text editor's session: one undo transaction holding the
+    ;; typing commit and the commit on blur
     (let [{:keys [target edit value]} op
           id                     (tm/target-shape-id situation target)
           shape                  (tm/shape-by-id situation id)
@@ -205,12 +206,10 @@
         [(dwtx/apply-typography #{id}
                                 (get-in (cf/all-files situation) [file-id :data :typographies typography-id])
                                 file-id)]
-        [(dwtx/update-text-shape-content id content
-                                         :update-name? (some? name)
-                                         :name name
-                                         :finalize? true
-                                         :save-undo? true
-                                         :original-content (:content shape))]))
+        [(dwu/start-undo-transaction id :timeout nil)
+         (dwtx/update-text-shape-content id content :update-name? (some? name) :name name)
+         (dwtx/update-text-shape-content id content :update-name? (some? name) :name name :finalize? true)
+         (dwu/commit-undo-transaction id)]))
 
     (instance? n/Rotate op)
     ;; A node turns by its angle, including after an earlier rotation.
