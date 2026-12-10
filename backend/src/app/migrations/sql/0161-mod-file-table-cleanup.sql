@@ -26,5 +26,6 @@ ALTER TABLE file DROP COLUMN IF EXISTS data_backend;
 -- `modified_at` is indexed by the partial index on `modified_at` whose
 -- predicate is `has_media_trimmed IS FALSE`. Every save rewrites an index
 -- entry, so no update is HOT and a reserve only adds pages. Back to the
--- default 100; the value applies on the next table rewrite.
+-- default 100; the value applies to the next page placement, so new rows and
+-- new row versions reuse the space the old values kept closed.
 ALTER TABLE file SET (fillfactor = 100);
