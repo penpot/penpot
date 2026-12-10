@@ -284,6 +284,16 @@
     (mapv quote-font-family value)
     value))
 
+(defn- quote-font-weight
+  "Quotes a font weight name so tokenscript reads it as text: `black` is
+  also a color name, on its own or in `Extra black italic`. Numbers and
+  references are kept."
+  [value]
+  (if (and (string? value)
+           (contains? cto/font-weight-map (:variant (cto/parse-font-weight value))))
+    (str "\"" value "\"")
+    value))
+
 (defn- read-token
   "Token reader for the interpreter: the value and the type of a Penpot
   token. Types are passed by their DTCG names, which the interpreter's
@@ -294,8 +304,10 @@
     (tse/error-map :penpot/empty-value {:data {:token-name token-name}})
     (cond-> {:value (case type
                       :font-family (quote-font-families value)
+                      :font-weight (quote-font-weight value)
                       :typography (cond-> value
-                                    (map? value) (d/update-when :font-family quote-font-families))
+                                    (map? value) (-> (d/update-when :font-family quote-font-families)
+                                                     (d/update-when :font-weight quote-font-weight)))
                       value)}
       (some? type) (assoc :type (get cto/token-type->dtcg-token-type type (name type))))))
 

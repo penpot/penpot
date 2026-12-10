@@ -156,6 +156,29 @@
     (t/is (= "bold" (get-in resolved ["weight.ok" :resolved-value])))
     (t/is (= :error.style-dictionary/invalid-token-value-font-weight (get-in resolved ["weight.bad" :errors 0 :error/code])))))
 
+;; `black` is also a CSS color name, which tokenscript reads as a color
+;; (#13540).
+(t/deftest resolve-tokens-font-weight-names-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "weight.black" :value "black" :type :font-weight}
+                              {:name "weight.black-upper" :value "Black" :type :font-weight}
+                              {:name "weight.black-italic" :value "black italic" :type :font-weight}
+                              {:name "weight.extra-black" :value "Extra black italic" :type :font-weight}
+                              {:name "weight.alias" :value "{weight.black}" :type :font-weight}
+                              {:name "weight.number" :value "700 Italic" :type :font-weight}
+                              {:name "typo" :type :typography
+                               :value {:font-family ["Roboto"] :font-size "16" :font-weight "Black"}}))]
+    (doseq [[name value] [["weight.black" "black"]
+                          ["weight.black-upper" "Black"]
+                          ["weight.black-italic" "black italic"]
+                          ["weight.extra-black" "Extra black italic"]
+                          ["weight.alias" "black"]
+                          ["weight.number" "700 Italic"]]]
+      (t/is (nil? (get-in resolved [name :errors])) name)
+      (t/is (= value (get-in resolved [name :resolved-value])) name))
+    (t/is (nil? (get-in resolved ["typo" :errors])))
+    (t/is (= "Black" (get-in resolved ["typo" :resolved-value :font-weight])))))
+
 ;; The interpreter validates the kind of value of each token type: `1foo`
 ;; and `1 2` are lists, not numbers.
 (t/deftest resolve-tokens-type-validation-test
