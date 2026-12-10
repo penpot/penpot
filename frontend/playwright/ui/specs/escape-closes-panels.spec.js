@@ -119,13 +119,17 @@ test("Escape closes History opened from the main menu", async ({ page }) => {
 test("Escape closes the History filter before the panel", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+Alt+h");
   await openHistoryAssertion(page);
-  await page.getByText("All versions").click();
+  const filter = page.getByRole("combobox").filter({ hasText: "All versions" });
+  await filter.click();
   const option = page.getByText("My versions");
   await expect(option).toBeVisible();
+  await expect(filter).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(option).toHaveCount(0);
   await openHistoryAssertion(page);
+  // The panel takes focus back, so the filter shows no focus ring.
+  await expect(filter).not.toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(saveVersionButton(page)).toHaveCount(0);
@@ -141,13 +145,16 @@ test("Escape closes the version menu before the History panel", async ({
   );
   await page.keyboard.press("ControlOrMeta+Alt+h");
   await openHistoryAssertion(page);
-  await page.getByRole("button", { name: "Open version menu" }).click();
+  const menuButton = page.getByRole("button", { name: "Open version menu" });
+  await menuButton.click();
   const restoreItem = page.getByRole("button", { name: "Restore" });
   await expect(restoreItem).toBeVisible();
+  await expect(menuButton).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(restoreItem).toHaveCount(0);
   await openHistoryAssertion(page);
+  await expect(menuButton).not.toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(saveVersionButton(page)).toHaveCount(0);
@@ -237,13 +244,16 @@ test("Escape closes the autosave menu before the History panel", async ({
   await page.getByRole("button", { name: "Expand snapshots" }).click();
   // The menu button of a snapshot only shows while its row is hovered.
   await page.getByRole("listitem").locator("time").hover();
-  await page.getByRole("button", { name: "Open version menu" }).click();
+  const menuButton = page.getByRole("button", { name: "Open version menu" });
+  await menuButton.click();
   const pinItem = page.getByRole("button", { name: "Pin version" });
   await expect(pinItem).toBeVisible();
+  await expect(menuButton).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(pinItem).toHaveCount(0);
   await openHistoryAssertion(page);
+  await expect(menuButton).not.toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(saveVersionButton(page)).toHaveCount(0);
