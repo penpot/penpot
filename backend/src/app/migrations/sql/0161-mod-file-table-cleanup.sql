@@ -5,12 +5,12 @@
 --
 -- The TOAST that `0157-migrate-legacy-file-data` left unreferenced is not
 -- reclaimed here: only a table rewrite returns it to the operating system.
--- See `operations/2.20.1-file-table-compaction.md`.
+-- See `operations/2.20.1-file-table.md`.
 --
 -- The runner wraps every pending step in one transaction, so a plain
 -- `DROP INDEX` takes an `ACCESS EXCLUSIVE` lock on `file`. On large
--- installations, pre-drop the indexes concurrently and register this step
--- before deploying; the `IF EXISTS` makes this migration a no-op then.
+-- installations, pre-drop the indexes concurrently before deploying; the
+-- `IF EXISTS` makes these drops no-ops then.
 DROP INDEX IF EXISTS file__modified_at__with__data__idx;
 DROP INDEX IF EXISTS file__data_ref_id__idx;
 
