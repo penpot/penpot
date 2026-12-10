@@ -546,7 +546,7 @@
         params          {::th/type :check-nitrate-sso
                          ::rpc/profile-id (:id team-owner)
                          :team-id (:id team)
-                         :url "https:/ruta?screen=workspace"}]
+                         :url "https:/route?screen=workspace"}]
     (with-active-sso team-owner team organization-id
       {:public-uri "https://penpot.example.com"}
       (fn []

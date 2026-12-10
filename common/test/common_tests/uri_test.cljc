@@ -86,7 +86,7 @@
      (t/is (= "screen=workspace&team-id=0e5f"
               (u/raw-query "https://design.penpot.app/?screen=workspace&team-id=0e5f")))
      (t/is (= "screen=workspace"
-              (u/raw-query "https:/ruta?screen=workspace")))
+              (u/raw-query "https:/route?screen=workspace")))
      (t/is (= "name=a%26b"
               (u/raw-query "https://design.penpot.app/?name=a%26b")))))
 
