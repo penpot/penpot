@@ -24,13 +24,15 @@
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.tasks.offload-file-data :as offload]
+   [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [datoteka.io :as io]
    [integrant.core :as ig])
   (:import
    io.prometheus.client.Counter
-   io.prometheus.client.Counter$Child))
+   io.prometheus.client.Counter$Child
+   java.util.Arrays))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -414,6 +416,64 @@
 
       (t/testing "rpc read resolves cold storage transparently"
         (t/is (= before-rpc (get-file-data profile (:id file))))))))
+
+(t/deftest canonical-revision-survives-offload
+  (let [profile   (th/create-profile* 1 {:is-active true})
+        file-id   (:id (create-file 1 profile))
+        page-id   (uuid/next)
+        shape-id  (uuid/next)
+        commit-id (uuid/next)
+        group     (uuid/next)
+        redo      [{:type :mod-obj
+                    :id shape-id
+                    :page-id page-id
+                    :operations [{:type :set :attr :name :val "renamed before offload"}]}]
+        commit    {:commit-id commit-id
+                   :base-revn 1
+                   :undo-group group
+                   :tags []
+                   :changes redo}]
+    (add-page-with-rect profile {:id file-id} page-id shape-id)
+
+    (let [{:keys [error result]}
+          (with-redefs [cf/flags (conj cf/flags :file-catch-up)]
+            (th/command! {::th/type :update-file-v2
+                          ::rpc/profile-id (:id profile)
+                          :id file-id
+                          :session-id (uuid/next)
+                          :features cfeat/supported-features
+                          :revn 1
+                          :vern 0
+                          :commits [commit]}))]
+      (t/is (nil? error))
+      (t/is (= 2 (:saved-revn result)))
+      (let [key     {:file-id file-id :id (get-in result [:written 0 :id])}
+            before  (th/db-get :file-data key)
+            changes (:changes (th/db-get :file-change key))]
+        (t/is (= "db" (:backend before)))
+        (t/is (= "revision" (:type before)))
+        (t/is (nil? (:deleted-at before)))
+        (t/is (some? (:catch-up-redo-sha256 (fdata/decode-metadata (:metadata before)))))
+        (t/is (= {:commits [{:id commit-id
+                             :base-revn 1
+                             :undo-group group
+                             :tags []
+                             :redo-changes redo}]}
+                 (blob/decode (:data before))))
+
+        (th/run-task! :offload-file-data {:file-id file-id})
+
+        (let [after (th/db-get :file-data key)
+              cold  (:data (db/tx-run! th/*system* fdata/resolve-file-data after))
+              cols  [:id :file-id :type :created-at :deleted-at :metadata]]
+          (t/is (= "storage" (:backend after)))
+          (t/is (nil? (:data after)))
+          (t/is (uuid? (:storage-object-id after)))
+          (t/is (= (select-keys before cols) (select-keys after cols)))
+          (t/is (Arrays/equals ^bytes (:data before) ^bytes cold))
+          (t/is (Arrays/equals ^bytes changes ^bytes (:changes (th/db-get :file-change key))))
+          (t/is (= "renamed before offload"
+                   (get-in (get-file-data profile file-id) [:pages-index page-id :objects shape-id :name]))))))))
 
 (t/deftest snapshot-survives-offload
   (let [profile  (th/create-profile* 1 {:is-active true})

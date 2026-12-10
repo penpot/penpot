@@ -89,7 +89,7 @@
                   :modified-at created-at
                   :type        (or type "revision")
                   :backend     "db"
-                  :data        (blob/encode {:redo-changes [] :undo-changes []})
+                  :data        (blob/encode {:fixture true})
                   :deleted-at  deleted-at}
                  {::db/return-keys false}))
 
@@ -131,7 +131,7 @@
                  :features (:features file)}
         params  (if (= :update-file command)
                   (assoc params :changes changes)
-                  (assoc params :commits [{:commit-id (uuid/next) :changes changes}]))
+                  (assoc params :commits [(th/editor-commit changes (:revn file))]))
         result  (th/command! params)]
     (t/is (nil? (:error result)))
     (-> result :result (get (if (= :update-file command) :lagged :written)) peek :id)))
@@ -286,12 +286,14 @@
       (t/is (nil? (find-change expiring-id)))
       (doseq [[file id] [[v1-file v1-id] [v2-file v2-id]]]
         (let [row     (find-change id)
-              payload (find-file-data (:id file) id)]
+              payload (find-file-data (:id file) id)
+              commits (some-> payload :data blob/decode :commits)]
           (t/is (nil? (:deleted-at row)))
           (t/is (nil? (:deleted-at payload)))
           (t/is (nil? (:retained (fdata/decode-metadata (:metadata payload))))
                 "the payload carries no retention marker")
-          (t/is (some-> payload :data blob/decode :redo-changes seq)))))))
+          (t/is (seq commits))
+          (t/is (= (blob/decode (:changes row)) (into [] (mapcat :redo-changes) commits))))))))
 
 (t/deftest a-restored-file-keeps-its-offloaded-revision
   (binding [ct/*clock* (ct/fixed-clock test-now)]

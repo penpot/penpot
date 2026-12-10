@@ -160,8 +160,10 @@
 (defn commit
   "Create a commit event instance"
   [{:keys [commit-id redo-changes undo-changes origin save-undo? features
-           file-id file-revn file-vern undo-group tags stack-undo? source ignore-wasm?
-           selected-before translation? skip-component-sync? undo-index]}]
+           file-id file-revn base-revn file-vern undo-group tags revision-tags
+           stack-undo? source ignore-wasm? selected-before translation? skip-component-sync? undo-index]
+    :or {revision-tags #{}}
+    :as params}]
 
   (assert (cpc/check-changes redo-changes)
           "expect valid vector of changes for redo-changes")
@@ -180,27 +182,31 @@
         ;; redo and undo alike.
         redo-changes (mch/merge-reg-objects redo-changes)
         undo-changes (mch/merge-reg-objects undo-changes)
-        commit    {:id commit-id
-                   :created-at (ct/now)
-                   :source source
-                   :origin (ptk/type origin)
-                   :features features
-                   :file-id file-id
-                   :file-revn file-revn
-                   :file-vern file-vern
-                   :changes redo-changes
-                   :redo-changes redo-changes
-                   :undo-changes undo-changes
-                   :save-undo? save-undo?
-                   :undo-group undo-group
-                   :tags tags
-                   :stack-undo? stack-undo?
-                   :ignore-wasm? ignore-wasm?
-                   :selected-before selected-before
-                   :translation? translation?
-                   :skip-component-sync? skip-component-sync?
-                   ;; Undo history index an undo or redo commit moved away from
-                   :undo-index undo-index}
+        commit    (cond-> {:id commit-id
+                           :created-at (ct/now)
+                           :source source
+                           :origin (ptk/type origin)
+                           :features features
+                           :file-id file-id
+                           :file-revn file-revn
+                           :base-revn base-revn
+                           :file-vern file-vern
+                           :changes redo-changes
+                           :redo-changes redo-changes
+                           :undo-changes undo-changes
+                           :save-undo? save-undo?
+                           :undo-group undo-group
+                           :tags tags
+                           :revision-tags revision-tags
+                           :stack-undo? stack-undo?
+                           :ignore-wasm? ignore-wasm?
+                           :selected-before selected-before
+                           :translation? translation?
+                           :skip-component-sync? skip-component-sync?
+                           ;; Undo history index an undo or redo commit moved away from
+                           :undo-index undo-index}
+                    (contains? params :revision-undo-group)
+                    (assoc :revision-undo-group (:revision-undo-group params)))
         proof     (volatile! nil)]
 
     (ptk/reify ::commit
@@ -353,8 +359,13 @@
                  it, a `stack-undo?` commit that records undo takes the group of
                  the pending undo action it derives from (see
                  `action-undo-group`) or of the history entry it is added to, a
-                 commit made while an undo transaction is open joins the
-                 transaction's group, and any other gets a new one.
+                  commit made while an undo transaction is open joins the
+                  transaction's group, and any other gets a new one.
+   - revision-tags: set of editor tags for the saved revision, not local control tags.
+   - revision-undo-group: override the revision's undo group without changing local undo.
+                          An explicit nil means the causal group is not known.
+   - ::resolve-revision-undo-group: internal alternative to the override. Called
+     with the file ID and vern that the commit will carry.
    - ignore-save-lock: commit even while the save-failure lock holds. Only for
                  commits that are not user edits: the undo of rolled-back
                  commits and data derived from commits already made.
@@ -386,7 +397,10 @@
                  (or ignore-save-lock (not (plk/locked? state))))
           (do
             (log/trace :hint "commit-changes" :redo-changes redo-changes)
-            (let [selected   (dm/get-in state [:workspace-local :selected])
+            (let [file-revn  (resolve-file-revn state file-id)
+                  file-vern  (resolve-file-vern state file-id)
+                  get-group  (::resolve-revision-undo-group params)
+                  selected   (dm/get-in state [:workspace-local :selected])
                   tx         (dm/get-in state [:workspace-undo :transaction])
                   ;; A stacked commit that records undo belongs to the action
                   ;; of the entry it is added to, and so do the commits it
@@ -402,15 +416,17 @@
                                  (:undo-group tx)
                                  (:commit-group tx)
                                  (uuid/next))]
-              (rx/of (-> params
+              (rx/of (-> (dissoc params ::resolve-revision-undo-group)
+                         (cond-> get-group
+                           (assoc :revision-undo-group (get-group file-id file-vern)))
                          (assoc :undo-group undo-group)
                          (assoc :features features)
                          (assoc :tags tags)
                          (assoc :stack-undo? stack-undo?)
                          (assoc :save-undo? save-undo?)
                          (assoc :file-id file-id)
-                         (assoc :file-revn (resolve-file-revn state file-id))
-                         (assoc :file-vern (resolve-file-vern state file-id))
+                         (assoc :file-revn file-revn :base-revn file-revn)
+                         (assoc :file-vern file-vern)
                          (assoc :undo-changes uchg)
                          (assoc :redo-changes rchg)
                          (assoc :selected-before selected)

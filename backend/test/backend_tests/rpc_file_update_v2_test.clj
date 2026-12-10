@@ -6,10 +6,11 @@
 
 (ns backend-tests.rpc-file-update-v2-test
   "The `update-file-v2` request contract: one commit list where every commit
-  carries only its forward changes, and the identity of the command
+  carries forward changes and revision metadata, and the identity of the command
   it replaces (audit event name and limits)."
   (:require
    [app.common.features :as cfeat]
+   [app.common.files.revision-commits :as rc]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -40,6 +41,7 @@
                                     :is-shared false})]
     {:profile-id (:id profile)
      :file-id    (:id file)
+     :team-id    (:default-team-id profile)
      :page-id    (-> file :data :pages first)}))
 
 (defn- params
@@ -57,10 +59,6 @@
   ([ctx values] (save ctx :update-file-v2 values))
   ([ctx type values]
    (th/command! (params ctx type values))))
-
-(defn- commit
-  [changes]
-  {:commit-id (uuid/next) :changes changes})
 
 (defn- break-parent
   "A change that leaves the shape pointing to a parent that does not exist."
@@ -86,6 +84,89 @@
   [type]
   (first (get-in th/*system* [:app.rpc/methods type])))
 
+(defn- assert-no-save
+  [{:keys [file-id] :as ctx}]
+  (t/is (empty? (get-file-changes ctx)))
+  (t/is (empty? (th/db-query :file-data {:file-id file-id :type "revision"})))
+  (t/is (= 0 (:revn (th/db-get :file {:id file-id})))))
+
+(defn- assert-params-error
+  [out]
+  (t/is (= {:type :validation :code :params-validation}
+           (select-keys (ex-data (:error out)) [:type :code]))))
+
+(defn- request-with-invalid-commit
+  [change-commit]
+  (let [{:keys [page-id] :as ctx} (create-file)
+        entry (th/editor-commit [{:type :mod-page :id page-id :name "rename"}])]
+    (assert-params-error (save ctx {:commits [entry (change-commit entry)]}))
+    (assert-no-save ctx)))
+
+(t/deftest rejects-the-intermediate-v2-shape
+  (request-with-invalid-commit #(select-keys % [:commit-id :changes])))
+
+(t/deftest requires-base-revn
+  (request-with-invalid-commit #(dissoc % :base-revn)))
+
+(t/deftest rejects-a-negative-base-revn
+  (request-with-invalid-commit #(assoc % :base-revn -1)))
+
+(t/deftest rejects-a-fractional-base-revn
+  (request-with-invalid-commit #(assoc % :base-revn 0.5)))
+
+(t/deftest requires-undo-group-even-when-nil
+  (request-with-invalid-commit #(dissoc % :undo-group)))
+
+(t/deftest rejects-an-invalid-undo-group
+  (request-with-invalid-commit #(assoc % :undo-group 1)))
+
+(t/deftest requires-tags-even-when-empty
+  (request-with-invalid-commit #(dissoc % :tags)))
+
+(t/deftest rejects-tags-that-are-not-a-vector
+  (request-with-invalid-commit #(assoc % :tags #{:derived/reflow})))
+
+(t/deftest rejects-more-tags-than-the-vocabulary-allows
+  (request-with-invalid-commit #(assoc % :tags (conj rc/editor-tags :derived/reflow))))
+
+(t/deftest rejects-an-unknown-tag
+  (request-with-invalid-commit #(assoc % :tags [:derived/unknown])))
+
+(t/deftest rejects-a-system-tag
+  (request-with-invalid-commit #(assoc % :tags [:derived/repair])))
+
+(t/deftest rejects-a-repeated-tag
+  (request-with-invalid-commit #(assoc % :tags [:derived/reflow :derived/reflow])))
+
+(t/deftest rejects-the-entire-request-before-writing-team-features-if-a-base-is-in-the-future
+  (let [{:keys [page-id team-id] :as ctx} (create-file)
+        where     {:id team-id}
+        feature   "design-tokens/v1"
+        remaining (disj (db/decode-pgarray (:features (th/db-get :team where)) #{}) feature)
+        _         (db/run! th/*system*
+                           (fn [{:keys [::db/conn]}]
+                             (db/update! conn :team {:features (db/create-array conn "text" remaining)} where)))
+        entry     (th/editor-commit [{:type :mod-page :id page-id :name "rename"}])
+        writes    (atom [])
+        update-db db/update!
+        out       (with-redefs [db/update! (fn [conn table changes criteria & opts]
+                                             (when (and (= :team table) (= where criteria))
+                                               (swap! writes conj changes))
+                                             (apply update-db conn table changes criteria opts))]
+                    (save ctx {:commits [entry (assoc entry :base-revn 1)]}))]
+    (t/is (= {:type :validation :code :base-revn-conflict}
+             (dissoc (ex-data (:error out)) :hint)))
+    (t/is (empty? @writes))
+    (t/is (= remaining (db/decode-pgarray (:features (th/db-get :team where)) #{})))
+    (assert-no-save ctx)))
+
+(t/deftest checks-the-vern-and-post-cursor-before-commit-bases
+  (let [{:keys [page-id] :as ctx} (create-file)
+        entry (th/editor-commit [{:type :mod-page :id page-id :name "rename"}] 1)]
+    (t/is (= :vern-conflict (-> (save ctx {:vern 1 :commits [entry]}) :error ex-data :code)))
+    (t/is (= :revn-conflict (-> (save ctx {:revn 1 :commits [entry]}) :error ex-data :code)))
+    (assert-no-save ctx)))
+
 (t/deftest rejects-the-shape-of-the-old-contract
   (let [ctx  (create-file)
         redo [{:type :add-page :id (uuid/next) :name "page"}]]
@@ -94,18 +175,16 @@
                          :undo-changes []
                          :origin :local}]
       (t/testing (str "rejects " key)
-        (let [out (save ctx (assoc {:commits [(commit redo)]} key value))]
+        (let [out (save ctx (assoc {:commits [(th/editor-commit redo)]} key value))]
           (t/is (th/ex-of-type? (:error out) :validation))
           (t/is (th/ex-of-code? (:error out) :params-validation)))))
 
-    (t/testing "nothing was written"
-      (t/is (empty? (get-file-changes ctx)))
-      (t/is (= 0 (:revn (th/db-get :file {:id (:file-id ctx)})))))))
+    (assert-no-save ctx)))
 
 (t/deftest rejects-legacy-mixed-and-invalid-commit-groups
   (let [ctx     (create-file)
         changes [{:type :add-page :id (uuid/next) :name "page"}]
-        group   (commit changes)]
+        group   (th/editor-commit changes)]
     (doseq [[label invalid-group] [["legacy redo and undo"
                                     {:commit-id (:commit-id group) :redo-changes changes :undo-changes []}]
                                    ["extra redo" (assoc group :redo-changes changes)]
@@ -122,9 +201,7 @@
           (t/is (th/ex-of-type? (:error out) :validation))
           (t/is (th/ex-of-code? (:error out) :params-validation)))))
 
-    (t/testing "nothing was written"
-      (t/is (empty? (get-file-changes ctx)))
-      (t/is (= 0 (:revn (th/db-get :file {:id (:file-id ctx)})))))))
+    (assert-no-save ctx)))
 
 (t/deftest rejects-a-save-without-commits
   (let [ctx (create-file)
@@ -135,7 +212,7 @@
 (t/deftest confirms-an-ordinary-save-without-returning-deltas
   (let [{:keys [page-id] :as ctx} (create-file)
         redo   [(th/add-rect-change page-id (uuid/next))]
-        group  (commit redo)
+        group  (th/editor-commit redo)
         exec   db/exec!
         out    (with-redefs [db/exec! (fn [conn [sql :as query] & opts]
                                         (when (= sql @#'files-update/sql:save-predecessors)
@@ -158,12 +235,13 @@
 
 (t/deftest reports-when-the-written-edit-differs-from-the-request
   (let [{:keys [page-id] :as ctx} (create-file)
-        group   (commit [{:type :mod-page :id page-id :name "Requested"}])
+        group   (th/editor-commit [{:type :mod-page :id page-id :name "Requested"}])
         written [{:type :mod-page :id page-id :name "Normalized by the server"}]
         process @#'files-update/process-changes-and-validate
         out     (with-redefs [files-update/process-changes-and-validate
                               (fn [cfg file _ commits skip-validate]
-                                (process cfg file written commits skip-validate))]
+                                (process cfg file written (assoc-in commits [0 :redo-changes] written)
+                                         skip-validate))]
                   (save ctx {:commits [group]}))]
     (t/is (nil? (:error out)))
     (t/is (false? (get-in out [:result :edit-matches-request])))
@@ -172,7 +250,7 @@
 
 (t/deftest v2-proves-recent-predecessors-without-reading-their-redo
   (let [{:keys [file-id page-id] :as ctx} (create-file)
-        group   (fn [name] (commit [{:type :mod-page :id page-id :name name}]))
+        group   (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))
         first   (:result (save ctx {:commits [(group "First")]}))
         row     (-> first :written peek (select-keys [:id :revn]))
         recent  {:since 0 :until 1 :required [row]}]
@@ -196,7 +274,7 @@
 
 (t/deftest save-recovery-requires-the-catch-up-boundary
   (let [{:keys [file-id page-id] :as ctx} (create-file)
-        group (fn [name] (commit [{:type :mod-page :id page-id :name name}]))]
+        group (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))]
     (save ctx {:commits [(group "First")]})
     (delete-boundary file-id)
     (binding [cf/flags (conj cf/flags :file-catch-up)]
@@ -206,7 +284,7 @@
 
 (t/deftest save-recovery-rejects-a-boundary-from-another-vern
   (let [{:keys [file-id page-id] :as ctx} (create-file)
-        group (fn [name] (commit [{:type :mod-page :id page-id :name name}]))]
+        group (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))]
     (save ctx {:commits [(group "First")]})
     (th/db-update! :file {:vern 11} {:id file-id})
     (binding [cf/flags (conj cf/flags :file-catch-up)]
@@ -216,7 +294,7 @@
 
 (t/deftest identifies-all-predecessors-even-when-one-is-too-old-for-catch-up
   (let [{:keys [file-id page-id] :as ctx} (create-file)
-        group  (fn [name] (commit [{:type :mod-page :id page-id :name name}]))
+        group  (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))
         now    (ct/inst (inst-ms (ct/now)))
         cutoff (ct/minus now (ct/duration "24h"))]
     (binding [cf/flags (conj cf/flags :file-catch-up)
@@ -240,7 +318,7 @@
 
 (t/deftest does-not-return-part-of-an-ambiguous-or-incomplete-proof
   (let [{:keys [file-id page-id] :as ctx} (create-file)
-        group (fn [name] (commit [{:type :mod-page :id page-id :name name}]))
+        group (fn [name] (th/editor-commit [{:type :mod-page :id page-id :name name}]))
         first (-> (save ctx {:commits [(group "First")]}) :result :written peek)
         exec  db/exec!]
     (t/testing "an unlabeled legacy duplicate invalidates the range"
@@ -289,7 +367,7 @@
                                               (apply exec conn query opts))
                                    files-update/get-lagged-changes
                                    (fn [& _] (throw (ex-info "Unexpected lagged changes" {})))]
-                       (save ctx {:revn 0 :commits [(commit v2-redo)]})))
+                       (save ctx {:revn 0 :commits [(th/editor-commit v2-redo)]})))
             v2     (:result v2-out)]
         (t/is (nil? (:error v2-out)))
         (t/is (= {:mode :reload} (:recovery v2)))
@@ -316,7 +394,7 @@
                   file-id (uuid/next) fchanges/revision-kind])
     (th/db-update! :file {:revn 128} {:id file-id})
     (let [out (binding [cf/flags (conj cf/flags :file-catch-up)]
-                (save ctx {:commits [(commit [{:type :mod-page :id page-id :name "Saved"}])]}))
+                (save ctx {:commits [(th/editor-commit [{:type :mod-page :id page-id :name "Saved"}])]}))
           recovery (get-in out [:result :recovery])]
       (t/is (= 129 (get-in out [:result :saved-revn])))
       (t/is (= {:mode :reload :since 0 :until 128} (dissoc recovery :required)))
@@ -327,9 +405,9 @@
   (let [{:keys [page-id] :as ctx} (create-file)
         shape-a  (uuid/next)
         shape-c  (uuid/next)
-        commit-1 (commit [(th/add-rect-change page-id shape-a)])
-        commit-2 (commit [(break-parent page-id shape-a)])
-        commit-3 (commit [(th/add-rect-change page-id shape-c)])
+        commit-1 (th/editor-commit [(th/add-rect-change page-id shape-a)])
+        commit-2 (th/editor-commit [(break-parent page-id shape-a)])
+        commit-3 (th/editor-commit [(th/add-rect-change page-id shape-c)])
         out      (save ctx {:commits [commit-1 commit-2 commit-3]})]
 
     (t/is (nil? (:error out)))
@@ -353,8 +431,8 @@
 (t/deftest rejects-a-commit-without-changes
   (let [{:keys [file-id page-id] :as ctx} (create-file)
         shape-id (uuid/next)]
-    (save ctx {:commits [(commit [(th/add-rect-change page-id shape-id)])]})
-    (let [out (save ctx {:commits [(commit [])]})]
+    (save ctx {:commits [(th/editor-commit [(th/add-rect-change page-id shape-id)])]})
+    (let [out (save ctx {:commits [(th/editor-commit [])]})]
       (t/is (th/ex-of-type? (:error out) :validation))
       (t/is (th/ex-of-code? (:error out) :params-validation))
       (t/is (= 1 (:revn (th/db-get :file {:id file-id}))))
@@ -365,7 +443,7 @@
         redo   [(th/add-rect-change page-id (uuid/next))]
         result (th/command-raw!
                 (params ctx :update-file-v2
-                        {:commits [(commit redo)]}))]
+                        {:commits [(th/editor-commit redo)]}))]
 
     (t/testing "the audit log, the webhooks and the telemetry see one event"
       (t/is (= "update-file" (::audit/name (meta result)))))

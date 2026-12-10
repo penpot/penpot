@@ -33,6 +33,7 @@
                    {:id (uuid/next)
                     :file-id file-id
                     :file-revn 0
+                    :base-revn 0
                     :file-vern 0
                     :source :local
                     :features #{}
@@ -131,6 +132,7 @@
                   {:id (uuid/next)
                    :file-id file-id
                    :file-revn 0
+                   :base-revn 0
                    :file-vern 0
                    :source :local
                    :features #{}

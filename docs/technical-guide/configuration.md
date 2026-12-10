@@ -1036,6 +1036,8 @@ Enable `file-catch-up` for production with `enable-file-catch-up` in `PENPOT_FLA
 
 Legacy `update-file` clients can receive a `:lagged` list with the whole retained history after their revision; it has no size cap. The `penpot_rpc_update_file_lagged_bytes` histogram reports how many bytes each such response returns, so operators can alert on large values. The `update-file-v2` path does not return that list.
 
+New save revisions store an ordered list of the accepted commits in `file_data`. Each commit records its redo operations, its ID, the base revision reported by the editor when available, its undo group when known, and any tags that identify derived work such as reflow or repair. Penpot does not store the editor's undo operations. The flat redo list remains available to legacy `update-file` clients and to `file-catch-up`; the new payload does not rewrite existing history.
+
 The legacy `file-gc` job is paused until its work moves to separate jobs that account for retained history. The new cron does not schedule it, and queued `file-gc-scheduler` and `file-gc` jobs handled by new workers finish without changing files. This pauses background repair, marking of unused file fragments, and scheduling of `offload-file-data` by `file-gc`. Compatible `objects-gc` and storage GC jobs still purge eligible data, including files whose time in the trash has expired.
 
 ### Autosave

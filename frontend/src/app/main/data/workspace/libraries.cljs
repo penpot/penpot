@@ -1008,6 +1008,8 @@
   "Launch a sync of the current file and of the library file of the given component."
   ([component-id file-id] (launch-component-sync component-id file-id nil))
   ([component-id file-id undo-group]
+   (launch-component-sync component-id file-id undo-group nil))
+  ([component-id file-id undo-group provenance]
    (ptk/reify ::launch-component-sync
      ptk/WatchEvent
      (watch [_ state _]
@@ -1017,9 +1019,9 @@
              undo-group      (or undo-group (uuid/next))]
          (rx/of
           (dwu/start-undo-transaction undo-id)
-          (sync-file current-file-id file-id :components component-id undo-group)
+          (sync-file current-file-id file-id :components component-id undo-group provenance)
           (when (not= current-file-id file-id)
-            (sync-file file-id file-id :components component-id undo-group))
+            (sync-file file-id file-id :components component-id undo-group provenance))
           (dwu/commit-undo-transaction undo-id)))))))
 
 (defn update-component-thumbnail
@@ -1295,7 +1297,8 @@
   content or size, the re-measure updates the size on the current page,
   and the page-open check on other pages."
   [file-id changes updated-frames undo-group current-page-id objects wasm?]
-  (let [remeasure-ids (when (and wasm? (some? current-page-id))
+  (let [undo-options  (assoc (select-keys changes [:revision-undo-group]) :undo-group undo-group)
+        remeasure-ids (when (and wasm? (some? current-page-id))
                         (sync-auto-grow-text-ids-on-page changes current-page-id objects))
         frames-by-page (group-by :page-id updated-frames)
         ;; Re-measure-only layout when the current page has texts to heal but
@@ -1311,8 +1314,7 @@
      ;; layout buffer ~100ms).
      (when (seq remeasure-ids)
        (rx/of (dwwt/resize-wasm-text-all remeasure-ids
-                                         {:skip-component-sync? true
-                                          :undo-group undo-group})))
+                                         (assoc undo-options :skip-component-sync? true))))
      (rx/merge
       ;; Per-page layout for synced frames; merge re-measure ids into the
       ;; current page so hug sees the post-re-measure box.
@@ -1323,15 +1325,11 @@
                                    (seq remeasure-ids))
                               (into remeasure-ids))]
                     (ptk/data-event :layout/update
-                                    {:page-id page-id
-                                     :ids ids
-                                     :undo-group undo-group}))))
+                                    (assoc undo-options :page-id page-id :ids ids)))))
            (rx/from))
       (when remeasure-only-layout?
         (rx/of (ptk/data-event :layout/update
-                               {:page-id current-page-id
-                                :ids remeasure-ids
-                                :undo-group undo-group})))
+                               (assoc undo-options :page-id current-page-id :ids remeasure-ids))))
       (->> (rx/from updated-frames)
            (rx/mapcat
             (fn [shape]
@@ -1420,6 +1418,8 @@
   ([file-id library-id asset-type asset-id]
    (sync-file file-id library-id asset-type asset-id nil))
   ([file-id library-id asset-type asset-id undo-group]
+   (sync-file file-id library-id asset-type asset-id undo-group nil))
+  ([file-id library-id asset-type asset-id undo-group provenance]
    (dm/assert! (uuid? file-id))
    (dm/assert! (uuid? library-id))
    (dm/assert! (or (nil? asset-type)
@@ -1484,10 +1484,15 @@
 
                  current-page-id (:current-page-id state)
 
+                 commit-changes  (cond-> changes
+                                   (::cll/component-sync (meta changes))
+                                   (merge (select-keys provenance [:revision-undo-group])
+                                          {:revision-tags #{:derived/component-sync}}))
+
                  frontend-sync
                  (sync-file-frontend-events
                   file-id
-                  changes
+                  commit-changes
                   updated-frames
                   undo-group
                   current-page-id
@@ -1618,40 +1623,47 @@
 
 (defn touch-component
   "Update the modified-at attribute of the component to now"
-  [id]
-  (dm/assert!
-   "expected valid uuid for `id`"
-   (uuid? id))
-  (ptk/reify ::touch-component
-    cljs.core/IDeref
-    (-deref [_] [id])
+  ([id] (touch-component id nil))
+  ([id revision-undo-group]
+   (dm/assert!
+    "expected valid uuid for `id`"
+    (uuid? id))
+   (ptk/reify ::touch-component
+     cljs.core/IDeref
+     (-deref [_] [id])
 
-    ptk/WatchEvent
-    (watch [it state _]
-      (let [data    (dsh/lookup-file-data state)
-            changes (-> (pcb/empty-changes it)
-                        (pcb/with-library-data data)
-                        (pcb/update-component id #(assoc % :modified-at (ct/now))))]
-        (rx/of (dch/commit-changes {:origin it
-                                    :redo-changes (:redo-changes changes)
-                                    :undo-changes []
-                                    :save-undo? false
-                                    ;; Follows a change already made, a rollback included
-                                    :ignore-save-lock true}))))))
+     ptk/WatchEvent
+     (watch [it state _]
+       (let [data    (dsh/lookup-file-data state)
+             changes (-> (pcb/empty-changes it)
+                         (pcb/with-library-data data)
+                         (pcb/update-component id #(assoc % :modified-at (ct/now))))]
+         (rx/of (dch/commit-changes (cond-> {:origin it
+                                             :redo-changes (:redo-changes changes)
+                                             :undo-changes []
+                                             :save-undo? false
+                                             ;; Follows a change already made, a rollback included
+                                             :ignore-save-lock true}
+                                      (seq (:redo-changes changes))
+                                      (assoc :revision-tags #{:derived/touch-component}
+                                             :revision-undo-group revision-undo-group)))))))))
 
 (defn component-changed
   "Notify that the component with the given id has changed, so it needs to be updated
    in the current file and in the copies. And also update its thumbnails."
-  [component-id file-id undo-group]
-  (ptk/reify ::component-changed
-    cljs.core/IDeref
-    (-deref [_] [component-id file-id])
+  ([component-id file-id undo-group]
+   (component-changed component-id file-id undo-group undo-group))
+  ([component-id file-id undo-group revision-undo-group]
+   (ptk/reify ::component-changed
+     cljs.core/IDeref
+     (-deref [_] [component-id file-id])
 
-    ptk/WatchEvent
-    (watch [_ _ _]
-      (rx/of
-       (touch-component component-id)
-       (launch-component-sync component-id file-id undo-group)))))
+     ptk/WatchEvent
+     (watch [_ _ _]
+       (rx/of
+        (touch-component component-id revision-undo-group)
+        (launch-component-sync component-id file-id undo-group
+                               {:revision-undo-group revision-undo-group}))))))
 
 (defn watch-component-changes
   "Watch the state for changes that affect to any main instance. If a change is detected will call
@@ -1726,13 +1738,14 @@
             (rx/buffer-until (rx/debounce 0 commits-s) commits-s)
 
             get-component-changes
-            (fn [old-data {:keys [file-id changes save-undo? undo-group]}]
+            (fn [old-data {:keys [file-id changes save-undo? undo-group] :as commit}]
               (let [changed-components
                     (when (and old-data
                                (or (nil? file-id) (= file-id (:id old-data))))
                       (into #{}
                             (mapcat (partial ch/components-changed old-data))
-                            changes))]
+                            changes))
+                    revision-undo-group (get commit :revision-undo-group undo-group)]
                 (cond
                   (empty? changed-components)
                   nil
@@ -1742,12 +1755,12 @@
                     (log/info :hint "detected component changes"
                               :ids (map str changed-components)
                               :undo-group undo-group)
-                    (map #(vector ::component-changed % (:id old-data) undo-group)
+                    (map #(vector [::component-changed % (:id old-data) undo-group] revision-undo-group)
                          changed-components))
 
                   :else
                   ;; Undos only bump :modified-at.
-                  (map #(vector ::touch-component %) changed-components))))
+                  (map #(vector [::touch-component %] revision-undo-group) changed-components))))
 
             ;; One event per distinct component change in the batch, each
             ;; commit checked against the file data right before it
@@ -1756,11 +1769,15 @@
               (->> batch
                    (mapcat (fn [[[event _] old-data]]
                              (get-component-changes old-data event)))
-                   (distinct)
-                   (map (fn [[type component-id file-id undo-group]]
+                   ;; Preserve first-seen order and the existing dedup keys.
+                   ;; Disagreement or a missing group leaves provenance unknown.
+                   (reduce (fn [groups [key group]]
+                             (assoc groups key (when (= group (get groups key group)) group)))
+                           (d/ordered-map))
+                   (map (fn [[[type component-id file-id undo-group] revision-undo-group]]
                           (if (= type ::component-changed)
-                            (component-changed component-id file-id undo-group)
-                            (touch-component component-id))))
+                            (component-changed component-id file-id undo-group revision-undo-group)
+                            (touch-component component-id revision-undo-group))))
                    (rx/from)))
 
             component-events-s

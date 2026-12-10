@@ -55,6 +55,7 @@
                   {:id (uuid/next)
                    :file-id file-id
                    :file-revn 0
+                   :base-revn 0
                    :file-vern 0
                    :source :local
                    :features #{}
@@ -609,26 +610,73 @@
              shape-id  (uuid/next)
              lshape-id (uuid/next)
              group     (uuid/next)
-             linked    (grouped (thp/rename-commit lib-id page-id lshape-id "X" "Y") group)
+             earlier   (ptk/data-event ::dch/commit
+                                       (assoc @(thp/attr-commit lib-id page-id lshape-id :opacity 1 0.5)
+                                              :file-revn 4 :base-revn 4 :file-vern 3))
+             undo      [(thp/rename page-id lshape-id "X")]
              commit    (grouped (thp/rename-commit file-id page-id shape-id "A" "B") group)]
          (ptk/emit! store (thp/open-file-with-library file-id lib-id page-id
                                                       (thp/file-data page-id shape-id "B")
-                                                      (thp/file-data page-id lshape-id "Y")))
-         (ptk/emit! store linked commit ::dps/force-persist)
+                                                      (thp/file-data page-id lshape-id "X" :opacity 0.5))
+                    #(-> %
+                         (assoc-in [:files lib-id :revn] 5)
+                         (assoc-in [:files lib-id :vern] 3)
+                         (assoc-in [:files file-id :revn] 2))
+                    earlier
+                    (dch/commit-changes {:file-id lib-id
+                                         :redo-changes [(thp/rename page-id lshape-id "Y")]
+                                         :undo-changes undo
+                                         :undo-group group
+                                         :revision-undo-group nil
+                                         :revision-tags #{:derived/component-sync}
+                                         :tags #{:position-data}}))
+         (await (async/wait-for-store store #(= 2 (count (get-in @store [:persistence :buffer])))
+                                      "both library edits are buffered"))
+         (ptk/emit! store commit ::dps/force-persist)
          (await (async/wait-for #(= 1 (count @requests)) "the library's save is sent first" {:signal requests$}))
-         (await (thp/answer! response answers (thp/save-response 0)))
+         (t/is (= [4 5] (mapv :base-revn (get-in @requests [0 1 :commits]))))
+         (await (thp/answer! response answers (thp/save-response 5 3)))
          (await (async/wait-for #(= 2 (count @requests)) "this file's save is sent" {:signal requests$}))
+         (t/is (= [4 5] ((juxt :file-revn :base-revn) (first (get-in @store [:persistence :saved])))))
          (ptk/emit! store #(update % :files dissoc lib-id))
-         (await (thp/answer! response answers (thp/rejection (:id @commit))))
+         (await (thp/answer! response answers (assoc (thp/rejection (:id @commit)) :revn 2)))
          (await (async/wait-for #(= 3 (count @requests)) "the undo is queued and sent" {:signal requests$}))
-         (t/is (= lib-id (get-in (nth @requests 2) [1 :id])))
-         (t/is (= [[(thp/rename page-id lshape-id "X")]] (sent-changes requests 2)))
+         (let [{:keys [commits] :as params} (get-in @requests [2 1])
+               [{:keys [commit-id]}] commits]
+           (t/is (= {:id lib-id :vern 3 :revn 4} (select-keys params [:id :vern :revn])))
+           (t/is (uuid? commit-id))
+           (t/is (not (some #{commit-id} (map :commit-id (get-in @requests [0 1 :commits])))))
+           (t/is (= [{:commit-id commit-id :base-revn 5 :undo-group nil :tags [] :changes undo}]
+                    commits)))
          (t/is (empty? (get-in @store [:persistence :buffer])))
          (t/is (nil? (get-in @store [:files lib-id])) "no local data is made up")
          (t/is (= "A" (thp/shape-name store file-id page-id shape-id)))
-         (await (thp/answer! response answers (thp/save-response 1)))
+         (await (thp/answer! response answers (thp/save-response 6 3)))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the queue drains")))))))
+
+(t/deftest ^:async a-compensation-without-redo-changes-does-not-make-a-post
+  (await
+   (thp/with-persistence
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
+       (let [lib-id  (uuid/next)
+             page-id (uuid/next)
+             shape-id (uuid/next)
+             commit  (thp/rename-commit file-id page-id shape-id "A" "B")
+             saved   (assoc @(thp/local-commit lib-id)
+                            :undo-group (:undo-group @commit)
+                            :revision-tags #{:derived/component-sync})]
+         (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "B"))
+                    #(assoc-in % [:persistence :saved] [saved])
+                    commit ::dps/force-persist)
+         (await (async/wait-for #(= 1 (count @requests)) "the edit is sent" {:signal requests$}))
+         (await (thp/answer! response answers (thp/rejection (:id @commit))))
+         (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
+                                                  (empty? (get-in @store [:persistence :queue])))
+                                      "the queue drains without a compensation POST"))
+         (t/is (= 1 (count @requests)))
+         (t/is (empty? (get-in @store [:persistence :saved])))
+         (t/is (= "A" (thp/shape-name store file-id page-id shape-id))))))))
 
 ;; Scenario: one action makes two commits in this file and the save keeps
 ;; the first and rejects the second. Proves: the kept commit of the action
@@ -640,20 +688,33 @@
        (let [page-id  (uuid/next)
              shape-id (uuid/next)
              group    (uuid/next)
-             commit1  (grouped (thp/rename-commit file-id page-id shape-id "A" "B") group)
+             commit1  (ptk/data-event ::dch/commit
+                                      (assoc @(thp/rename-commit file-id page-id shape-id "A" "B")
+                                             :undo-group group
+                                             :tags #{:position-data}
+                                             :revision-tags #{:derived/position-data}))
              commit2  (grouped (thp/attr-commit file-id page-id shape-id :opacity 1 0.5) group)]
-         (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "B" :opacity 0.5)))
+         (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "B" :opacity 0.5))
+                    #(assoc-in % [:files file-id :revn] 2))
          (ptk/emit! store commit1 commit2 ::dps/force-persist)
          (await (async/wait-for #(= 1 (count @requests)) "the action is sent" {:signal requests$}))
-         (await (thp/answer! response answers (thp/partial-rejection 0 (:id @commit2))))
+         (await (thp/answer! response answers (thp/partial-rejection 2 (:id @commit2))))
          (await (async/wait-for-store store #(seq (get-in @store [:persistence :buffer]))
                                       "a new commit undoes the kept one"))
-         (ptk/emit! store ::dps/force-persist)
-         (await (async/wait-for #(= 2 (count @requests)) "the new commit is sent" {:signal requests$}))
-         (t/is (= [[(thp/rename page-id shape-id "A")]] (sent-changes requests 1)))
+         (let [[compensation] (get-in @store [:persistence :buffer])]
+           (ptk/emit! store ::dps/force-persist)
+           (await (async/wait-for #(= 2 (count @requests)) "the new commit is sent" {:signal requests$}))
+           (t/is (not= (:id @commit1) (:id compensation)))
+           (t/is (not= group (:undo-group compensation)))
+           (t/is (<= 2 (:base-revn compensation))
+                 "the loaded file supplies a fresh base, not the original edit's base")
+           (t/is (= [{:commit-id (:id compensation) :base-revn (:base-revn compensation)
+                      :undo-group (:undo-group compensation) :tags []
+                      :changes [(thp/rename page-id shape-id "A")]}]
+                    (get-in @requests [1 1 :commits]))))
          (t/is (= "A" (thp/shape-name store file-id page-id shape-id)))
          (t/is (= 1 (thp/shape-attr store file-id page-id shape-id :opacity)))
-         (await (thp/answer! response answers (thp/save-response 1)))
+         (await (thp/answer! response answers (thp/save-response 3)))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the queue drains")))))))
 
@@ -845,6 +906,9 @@
              (ptk/emit! store ::dps/force-persist)
              (await (async/wait-for #(= 2 (count @requests)) "the new commit is sent" {:signal requests$}))
              (t/is (= [{:commit-id (:id compensation)
+                        :base-revn (:base-revn compensation)
+                        :undo-group (:undo-group compensation)
+                        :tags []
                         :changes (into [] (mapcat clear-token) reversed-ids)}]
                       (get-in @requests [1 1 :commits]))
                    "only the changes that revert the accepted edits are sent to the server")))
@@ -1053,6 +1117,7 @@
              (let [[cmd params] (second @requests)]
                (t/is (= :update-file-v2 cmd))
                (t/is (= [{:commit-id (:id @commit)
+                          :base-revn 0 :undo-group (:undo-group @commit) :tags []
                           :changes (:redo-changes @commit)}]
                         (:commits params))
                      "the local fault does not travel to the server")
@@ -1183,7 +1248,7 @@
                move     (grouped (thp/rename-commit file-id page-id (:id board-y) "Y" "Y moved") group)
                pin      (grouped (ptk/data-event
                                   ::dch/commit
-                                  {:id (uuid/next) :file-id file-id :file-revn 0 :file-vern 0
+                                  {:id (uuid/next) :file-id file-id :file-revn 0 :base-revn 0 :file-vern 0
                                    :source :local :features #{}
                                    :redo-changes [{:type :set-comment-thread-position :page-id page-id
                                                    :comment-thread-id (:id thread-1)

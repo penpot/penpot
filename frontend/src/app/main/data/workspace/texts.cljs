@@ -743,7 +743,8 @@
                             (rx/of (update-text-shape-content
                                     (:shape-id result)
                                     (:content result)
-                                    :update-name? true)
+                                    (assoc (select-keys options [:revision-tags :revision-undo-group])
+                                           :update-name? true))
                                    ;; Refresh the panel now, not only after a reselect.
                                    (dwt-v3/v3-update-text-editor-styles
                                     (:shape-id result)
@@ -765,6 +766,12 @@
 (defn not-changed? [old-dim new-dim]
   (> (mth/abs (- old-dim new-dim)) 0.1))
 
+(defn- get-text-batch-undo-group
+  [groups-by-id ids]
+  (let [groups (into #{} (map #(get groups-by-id %)) ids)]
+    (when (= 1 (count groups))
+      (first groups))))
+
 (defn commit-resize-text
   []
   (ptk/reify ::commit-resize-text
@@ -772,7 +779,8 @@
     (watch [_ state _]
       (let [props (::resize-text-debounce-props state)
             objects (dsh/lookup-page-objects state)
-            undo-id (js/Symbol)]
+            undo-id (js/Symbol)
+            groups  (::resize-text-revision-groups state)]
 
         (letfn [(changed-text? [id]
                   (let [shape (get objects id)
@@ -781,27 +789,32 @@
                         (and (not-changed? (:height shape) new-height)
                              (or (= (:grow-type shape) :auto-height) (= (:grow-type shape) :auto-width))))))
 
-                (update-fn [{:keys [id selrect grow-type] :as shape}]
-                  (let [{shape-width :width shape-height :height} selrect
-                        [new-width new-height] (get props id)
+                (resize-width? [{:keys [selrect grow-type] :as shape} new-width]
+                  (and (or (not (ctl/any-layout-immediate-child? objects shape))
+                           (not (ctl/fill-width? shape)))
+                       (not-changed? (:width selrect) new-width)
+                       (= grow-type :auto-width)))
 
-                        shape
-                        (cond-> shape
-                          (and (or (not (ctl/any-layout-immediate-child? objects shape))
-                                   (not (ctl/fill-width? shape)))
-                               (not-changed? shape-width new-width)
-                               (= grow-type :auto-width))
-                          (gsh/transform-shape (ctm/change-dimensions-modifiers shape :width new-width {:ignore-lock? true})))
+                (resize-height? [{:keys [grow-type] :as shape} old-height new-height]
+                  (and (or (not (ctl/any-layout-immediate-child? objects shape))
+                           (not (ctl/fill-height? shape)))
+                       (not-changed? old-height new-height)
+                       (or (= grow-type :auto-height) (= grow-type :auto-width))))
 
-                        shape
-                        (cond-> shape
-                          (and (or (not (ctl/any-layout-immediate-child? objects shape))
-                                   (not (ctl/fill-height? shape)))
-                               (not-changed? shape-height new-height)
-                               (or (= grow-type :auto-height) (= grow-type :auto-width)))
-                          (gsh/transform-shape (ctm/change-dimensions-modifiers shape :height new-height {:ignore-lock? true})))]
+                (resizes? [id]
+                  (let [shape                  (get objects id)
+                        [new-width new-height] (get props id)]
+                    (or (resize-width? shape new-width)
+                        (resize-height? shape (get-in shape [:selrect :height]) new-height))))
 
-                    shape))]
+                (update-fn [{:keys [id selrect] :as shape}]
+                  (let [[new-width new-height] (get props id)
+                        shape (cond-> shape
+                                (resize-width? shape new-width)
+                                (gsh/transform-shape (ctm/change-dimensions-modifiers shape :width new-width {:ignore-lock? true})))]
+                    (cond-> shape
+                      (resize-height? shape (:height selrect) new-height)
+                      (gsh/transform-shape (ctm/change-dimensions-modifiers shape :height new-height {:ignore-lock? true})))))]
 
           (let [changed-ids (into #{} (filter changed-text?) (keys props))
                 ;; Automatic size heals record no undo step, their parents'
@@ -813,21 +826,26 @@
                 opts        {:with-objects? true
                              :reg-objects? true
                              :stack-undo? true
-                             :ignore-touched true}]
+                             :ignore-touched true
+                             :revision-tags #{:derived/text-resize}}
+                group       (get-text-batch-undo-group groups (filter resizes? ids))
+                heal-group  (get-text-batch-undo-group groups (filter resizes? heal-ids))]
             (rx/concat
              (rx/of (dwu/start-undo-transaction undo-id)
-                    (dwsh/update-shapes ids update-fn opts))
+                    (dwsh/update-shapes ids update-fn (assoc opts :revision-undo-group group)))
              (if (seq heal-ids)
                (rx/of (dwsh/update-shapes heal-ids update-fn
                                           (assoc opts
                                                  :save-undo? false
-                                                 :skip-component-sync? true)))
+                                                 :skip-component-sync? true
+                                                 :revision-undo-group heal-group)))
                (rx/empty))
-             (rx/of (ptk/data-event :layout/update {:ids ids}))
+             (rx/of (ptk/data-event :layout/update {:ids ids :revision-undo-group group}))
              (if (seq heal-ids)
                (rx/of (ptk/data-event :layout/update {:ids heal-ids
                                                       :save-undo? false
-                                                      :skip-component-sync? true}))
+                                                      :skip-component-sync? true
+                                                      :revision-undo-group heal-group}))
                (rx/empty))
              (rx/of (dwu/commit-undo-transaction undo-id)))))))))
 
@@ -853,6 +871,7 @@
        (update [_ state]
          (-> state
              (update ::resize-text-debounce-props (fnil assoc {}) id [new-width new-height])
+             (assoc-in [::resize-text-revision-groups id] (dwwt/get-text-revision-undo-group state id opts))
              (update ::resize-text-reflow-tasks (fnil conj []) reflow-task)
              (track-no-undo-id ::resize-text-no-undo-ids id opts)
              (cond-> (nil? (::resize-text-debounce-event state))
@@ -876,6 +895,7 @@
                        (wrf/finish-tasks! (::resize-text-reflow-tasks state))
                        (dissoc state
                                ::resize-text-debounce-props
+                               ::resize-text-revision-groups
                                ::resize-text-reflow-tasks
                                ::resize-text-no-undo-ids
                                ::resize-text-debounce-event)))))
@@ -1034,22 +1054,31 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [position-data (::update-position-data state)
+            groups        (::update-position-data-revision-groups state)
+            objects       (dsh/lookup-page-objects state)
             ;; Automatic size heals record no undo step and do not sync to
             ;; component copies.
             no-undo-ids   (or (::update-position-data-no-undo-ids state) #{})
             update-fn     (fn [shape]
-                            (-> shape
-                                (assoc :position-data (get position-data (:id shape)))))
-            opts          {:stack-undo? true :reg-objects? false}
+                            (assoc shape :position-data (get position-data (:id shape))))
+            changes?      (fn [id]
+                            (when-let [shape (get objects id)]
+                              (not= (:position-data shape) (get position-data id))))
+            opts          {:stack-undo? true
+                           :reg-objects? false
+                           :revision-tags #{:derived/position-data}}
             ids           (into [] (remove no-undo-ids) (keys position-data))
-            heal-ids      (into [] (filter no-undo-ids) (keys position-data))]
+            heal-ids      (into [] (filter no-undo-ids) (keys position-data))
+            group         (get-text-batch-undo-group groups (filter changes? ids))
+            heal-group    (get-text-batch-undo-group groups (filter changes? heal-ids))]
         (rx/concat
-         (rx/of (dwsh/update-shapes ids update-fn opts))
+         (rx/of (dwsh/update-shapes ids update-fn (assoc opts :revision-undo-group group)))
          (if (seq heal-ids)
            (rx/of (dwsh/update-shapes heal-ids update-fn
                                       (assoc opts
                                              :save-undo? false
-                                             :skip-component-sync? true)))
+                                             :skip-component-sync? true
+                                             :revision-undo-group heal-group)))
            (rx/empty)))))))
 
 (defn update-position-data
@@ -1068,6 +1097,7 @@
            (-> state
                (update ::update-position-data-reflow-tasks (fnil conj []) reflow-task)
                (track-no-undo-id ::update-position-data-no-undo-ids id opts)
+               (assoc-in [::update-position-data-revision-groups id] (dwwt/get-text-revision-undo-group state id opts))
                (cond-> (nil? (::update-position-data-debounce state))
                  (assoc ::update-position-data-debounce cur-event))
                (cond-> (some? (::update-position-data-debounce state))
@@ -1092,6 +1122,7 @@
                        (dissoc state
                                ::update-position-data-debounce
                                ::update-position-data
+                               ::update-position-data-revision-groups
                                ::update-position-data-no-undo-ids
                                ::update-position-data-reflow-tasks)))))
            (rx/empty)))))))
@@ -1285,7 +1316,8 @@
 
 (defn update-text-shape-content
   [id content & {:keys [update-name? name finalize? save-undo? original-content]
-                 :or {update-name? false name nil finalize? false save-undo? true original-content nil}}]
+                 :or {update-name? false name nil finalize? false save-undo? true original-content nil}
+                 :as options}]
   ;; Defensive: ensure the content we are about to commit has the
   ;; canonical root/paragraph-set/paragraph/span tree. Programmatic
   ;; callers can still pass a root with empty :children, which would
@@ -1378,16 +1410,20 @@
 
                      (cond-> (and update-name? (some? name))
                        (assoc :name name))))
-               {:save-undo? finalize-save-undo-first?
-                :stack-undo? effective-stack-undo?
-                :undo-group (when new-shape? id)})
+               (assoc (select-keys options [:revision-tags :revision-undo-group])
+                      :save-undo? finalize-save-undo-first?
+                      :stack-undo? effective-stack-undo?
+                      :undo-group (when new-shape? id)))
 
               ;; Push the auto-grow geometry to WASM/app state; the commit persists it via `resize-geom`.
               ;; Skipped for a no-op finalize: applying it would record an undo transaction.
               (when (and (some? resize-modifiers) (not finalize-no-op?))
                 (dwm/apply-wasm-modifiers resize-modifiers
                                           {:undo-group (when new-shape? id)
-                                           :ignore-touched true})))
+                                           :ignore-touched true
+                                           :revision-tags #{:derived/text-resize}
+                                           :revision-undo-group (get options :revision-undo-group
+                                                                     (when new-shape? id))})))
 
              (when finalize?
                (rx/concat

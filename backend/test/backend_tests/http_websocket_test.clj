@@ -325,7 +325,7 @@
   (th/command! (assoc (save-params profile file session-id revn)
                       ::th/type :update-file-v2
                       :repair-in-response true
-                      :commits [{:commit-id (uuid/next) :changes changes}])))
+                      :commits [(th/editor-commit changes revn)])))
 
 (defn- await-topic
   [conn topic]
@@ -375,8 +375,7 @@
                            (assoc :changes changes)
 
                            (= :update-file-v2 method)
-                           (assoc :commits [{:commit-id (uuid/next)
-                                             :changes changes}])
+                           (assoc :commits [(th/editor-commit changes revn)])
 
                            opt-in
                            (assoc :repair-in-response true))
@@ -520,8 +519,7 @@
                 out     (th/command! (merge params
                                             (if (= :update-file type)
                                               {:changes changes}
-                                              {:commits [{:commit-id (uuid/next)
-                                                          :changes changes}]})))
+                                              {:commits [(th/editor-commit changes revn)]})))
                 msg         (poll-msg! (:output saver) :file-change delivery-timeout-ms)
                 library-fix (poll-msg! (:output library) :library-change delivery-timeout-ms)]
             (t/is (th/success? out))

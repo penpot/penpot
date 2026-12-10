@@ -160,8 +160,14 @@
      :vern 0
      :features #{}
      :commits [{:commit-id (uuid/next)
+                :base-revn 0
+                :undo-group nil
+                :tags []
                 :changes [{:type :mod-page :id page-id :name "First edit"}]}
                {:commit-id (uuid/next)
+                :base-revn 0
+                :undo-group nil
+                :tags []
                 :changes [{:type :mod-page :id page-id :name "Second edit"}]}]}))
 
 (t/deftest ^:async fresh-get-file-bypasses-the-browser-cache-without-changing-the-query
@@ -194,7 +200,7 @@
                     :body params}]
                   @requests)))))))
 
-(t/deftest ^:async a-save-and-its-retry-post-only-forward-changes-with-the-same-ids
+(t/deftest ^:async a-save-and-its-retry-post-the-same-redo-and-metadata
   (await
    (with-captured-requests
      (^:async fn [requests]

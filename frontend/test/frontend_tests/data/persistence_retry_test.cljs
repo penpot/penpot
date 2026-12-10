@@ -123,7 +123,8 @@
             (let [page-id (uuid/next)
                   commit  (local-commit file-id {:redo-changes [{:type :mod-page :id page-id :name "Edited"}]
                                                  :undo-changes [{:type :mod-page :id page-id :name "Original"}]})
-                  batch   [{:commit-id (:id @commit) :changes (:redo-changes @commit)}]]
+                  batch   [{:commit-id (:id @commit) :base-revn 0 :undo-group nil :tags []
+                            :changes (:redo-changes @commit)}]]
               (ptk/emit! store commit ::dps/force-persist)
               (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                        (empty? (get-in @store [:persistence :queue])))
@@ -138,6 +139,67 @@
          (if (= 1 (swap! calls inc))
            (rx/throw (ex-info "offline" {:type :offline}))
            (rx/of (thp/save-response 0))))))))
+
+(t/deftest ^:async a-retry-advances-the-send-cursor-without-changing-the-commits
+  (let [backoff (rx/subject)
+        calls   (atom 0)]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub (fn [ms] (if (= 2000 ms) backoff (rx/subject))))}
+            (let [page-id (uuid/next)
+                  shape-id (uuid/next)
+                  group   (uuid/next)
+                  cause   (uuid/next)
+                  rename  #(thp/rename page-id shape-id %)
+                  redo-1  [(rename "First edit")]
+                  redo-2  [(rename "Second edit")]]
+              (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "Original"))
+                         (dch/commit-changes {:redo-changes redo-1
+                                              :undo-changes [(rename "Original")]
+                                              :undo-group group
+                                              :revision-undo-group cause
+                                              :revision-tags #{:derived/reflow}}))
+              (await (async/wait-for-store store #(= "First edit" (thp/shape-name store file-id page-id shape-id))
+                                           "the first edit is applied"))
+              (ptk/emit! store (dch/commit-changes {:redo-changes redo-2
+                                                    :undo-changes [(rename "First edit")]
+                                                    :undo-group group}))
+              (await (async/wait-for-store store #(= 2 (count (get-in @store [:persistence :buffer])))
+                                           "both edits are buffered"))
+              (let [[id-1 id-2] (mapv :id (get-in @store [:persistence :buffer]))
+                    batch [{:commit-id id-1 :base-revn 0 :undo-group cause
+                            :tags [:derived/reflow] :changes redo-1}
+                           {:commit-id id-2 :base-revn 0 :undo-group group
+                            :tags [] :changes redo-2}]]
+                (ptk/emit! store ::dps/force-persist)
+                (await (async/wait-for-store store #(= :retrying (get-in @store [:persistence :status]))
+                                             "the first attempt arms a retry"))
+                (ptk/emit! store
+                           (dwn/handle-file-change
+                            {:type :file-change :file-id file-id :revn 1 :vern 0
+                             :session-id (uuid/next) :profile-id (uuid/next)
+                             :revision-ids [(uuid/next)]
+                             :changes [(thp/set-attr page-id shape-id :opacity 0.5)]}))
+                (await (async/wait-for-store store #(= 1 (get-in @store [:files file-id :revn]))
+                                             "the peer change rebases the queued edits"))
+                (t/is (= "Second edit" (thp/shape-name store file-id page-id shape-id)))
+                (t/is (= 0.5 (thp/shape-attr store file-id page-id shape-id :opacity)))
+                (rx/push! backoff :tick)
+                (await (async/wait-for #(= 2 (count (sent-commits requests))) "the queue resends the edits"
+                                       {:signal requests$}))
+                (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                             "the ACK for the new cursor settles the queue"))
+                (t/is (= [0 1] (mapv (comp :revn second) @requests)))
+                (t/is (= [batch batch] (sent-commits requests))))))))
+       (fn [cmd {:keys [revn vern]}]
+         (case cmd
+           :update-file-v2 (if (= 1 (swap! calls inc))
+                             (rx/throw (ex-info "rate limited" {:type :rate-limit}))
+                             (rx/of (thp/save-response revn vern)))
+           (rx/empty)))))))
 
 (defn- file-reads
   [requests]
@@ -592,7 +654,8 @@
                                      :recovery recovery))
                  read-revn  (inc (or (:saved-revn answer) (:revn answer)))
                  batch      (mapv (fn [edit]
-                                    {:commit-id (:id @edit) :changes (:redo-changes @edit)})
+                                    {:commit-id (:id @edit) :base-revn 0 :undo-group group :tags []
+                                     :changes (:redo-changes @edit)})
                                   [first-edit last-edit])]
              (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "Second edit"))
                         #(-> %

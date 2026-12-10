@@ -490,10 +490,10 @@
                            :vern 0
                            :session-id (uuid/next)
                            :features cfeat/supported-features
-                           :commits [{:commit-id (uuid/next)
-                                      :changes [{:type :mod-page
-                                                 :id (first (get-in file [:data :pages]))
-                                                 :name name}]}]})]
+                           :commits [(th/editor-commit [{:type :mod-page
+                                                         :id (first (get-in file [:data :pages]))
+                                                         :name name}]
+                                                       revn)]})]
     (t/is (th/success? out))
     (t/is (= (inc revn) (get-in out [:result :saved-revn])))))
 

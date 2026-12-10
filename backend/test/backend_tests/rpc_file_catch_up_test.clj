@@ -66,8 +66,7 @@
                 :revn revn
                 :vern vern
                 :repair-in-response true
-                :commits [{:commit-id (uuid/next)
-                           :changes changes}]}))
+                :commits [(th/editor-commit changes revn)]}))
 
 (defn- rename-shape
   [{:keys [page-id shape-id]} name]

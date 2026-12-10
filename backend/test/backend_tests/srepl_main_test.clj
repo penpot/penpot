@@ -71,10 +71,10 @@
                                                 :revn revn
                                                 :vern vern
                                                 :features cfeat/supported-features
-                                                :commits [{:commit-id (uuid/next)
-                                                           :changes [{:type :mod-page
-                                                                      :id page-id
-                                                                      :name page-name}]}]}))
+                                                :commits [(th/editor-commit [{:type :mod-page
+                                                                              :id page-id
+                                                                              :name page-name}]
+                                                                            revn)]}))
         revision                (last (get-in out [:result :written]))]
     (t/is (th/success? out))
     (t/is (uuid? (:id revision)))

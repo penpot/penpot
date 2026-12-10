@@ -5,18 +5,19 @@
 ;; Copyright (c) KALEIDOS INC Sucursal en España SL
 
 (ns backend-tests.file-revision-test
-  "The payload the `update-file-v2` flow stores for every revision.
+  "The canonical commits stored for each revision written by a save.
 
   A revision keeps its metadata row in `file_change` and its content in a
   `file_data` row of type `revision` that shares the id and the deletion
-  schedule. The payload holds the forward changes of the save and an empty
-  inverse; the column `file_change.changes` is still written for the readers
-  deployed today."
+  schedule. The payload holds the accepted commits without inverses;
+  `file_change.changes` keeps their flat redo for the readers deployed today."
   (:require
    [app.common.features :as cfeat]
+   [app.common.files.revision-commits :as rc]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
@@ -41,13 +42,17 @@
                        :features cfeat/supported-features}
                       params)))
 
-(defn- commit
-  [changes]
-  {:commit-id (uuid/next) :changes changes})
-
 (defn- add-page-commit
   [page-id name]
-  (commit [{:type :add-page :id page-id :name name}]))
+  (th/editor-commit [{:type :add-page :id page-id :name name}]))
+
+(defn- legacy-group
+  [{:keys [commit-id changes]}]
+  {:commit-id commit-id :changes changes :hint-origin :workspace/rename})
+
+(defn- stored-commit
+  [{:keys [commit-id base-revn undo-group tags changes] :or {tags []}}]
+  {:id commit-id :base-revn base-revn :undo-group undo-group :tags tags :redo-changes changes})
 
 (defn- set-parent
   [page-id shape-id parent-id]
@@ -74,6 +79,16 @@
              {:file-id file-id :id revision-id :type "revision"}
              {::db/remove-deleted false}))
 
+(defn- get-payload
+  [row]
+  (blob/decode (:data (payload-row (:file-id row) (:id row)))))
+
+(defn- assert-projection
+  [row expected-redo]
+  (let [projected (into [] (mapcat :redo-changes) (:commits (get-payload row)))]
+    (t/is (= expected-redo projected (blob/decode (:changes row))))
+    (t/is (= (vec (blob/encode expected-redo)) (vec (:changes row))))))
+
 (defn- create-file
   []
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -88,13 +103,17 @@
                              {::db/remove-deleted false})))
   (t/is (= 0 (:revn (th/db-get :file {:id file-id})))))
 
-(t/deftest stores-the-forward-changes-without-an-inverse-in-the-payload
+(t/deftest stores-the-original-bases-and-commit-metadata-without-an-inverse
   (let [[profile file] (create-file)
-        commit-1       (add-page-commit (uuid/next) "one")
-        commit-2       (add-page-commit (uuid/next) "two")
+        _              (update-file :update-file (:id profile) (:id file) {:changes []})
+        commit-1       (assoc (add-page-commit (uuid/next) "one")
+                              :undo-group (uuid/next) :tags rc/editor-tags)
+        ;; The string is coerced as usual for RPC integers; this base is
+        ;; newer than the cursor but not newer than the locked file.
+        commit-2       (assoc (add-page-commit (uuid/next) "two") :base-revn "1")
         out            (update-file :update-file-v2 (:id profile) (:id file)
                                     {:commits [commit-1 commit-2]})
-        revision       (revision-row (:id file) 1)
+        revision       (revision-row (:id file) 2)
         payload        (payload-row (:id file) (:id revision))
         redo           (into (:changes commit-1) (:changes commit-2))]
 
@@ -107,14 +126,9 @@
       (t/is (nil? (:deleted-at revision)))
       (t/is (nil? (:deleted-at payload))))
 
-    (t/testing "the payload keeps the forward changes in commit order"
-      (t/is (= redo (:redo-changes (blob/decode (:data payload))))))
-
-    (t/testing "no inverse was stored"
-      (t/is (= [] (:undo-changes (blob/decode (:data payload))))))
-
-    (t/testing "the column keeps the forward changes for the deployed readers"
-      (t/is (= redo (blob/decode (:changes revision)))))))
+    (t/is (= {:commits (mapv stored-commit [commit-1 (assoc commit-2 :base-revn 1)])}
+             (blob/decode (:data payload))))
+    (assert-projection revision redo)))
 
 (t/deftest stores-only-the-accepted-prefix-in-a-partial-save
   (let [[profile file] (create-file)
@@ -122,10 +136,11 @@
         page-id        (first (get-in file [:data :pages]))
         shape-a        (uuid/next)
         shape-b        (uuid/next)
-        commit-1       (commit [(th/add-rect-change page-id shape-a)
-                                (th/add-rect-change page-id shape-b)])
+        commit-1       (assoc (th/editor-commit [(th/add-rect-change page-id shape-a)
+                                                 (th/add-rect-change page-id shape-b)])
+                              :tags [:derived/reflow] :undo-group (uuid/next))
         commit-2       (add-page-commit (uuid/next) "accepted page")
-        commit-3       (commit [(set-parent page-id shape-a (uuid/next))])
+        commit-3       (th/editor-commit [(set-parent page-id shape-a (uuid/next))])
         ;; The same id on both sides of the cut must not affect the selection.
         commit-4       (assoc (add-page-commit (uuid/next) "rejected page")
                               :commit-id (:commit-id commit-1))
@@ -133,43 +148,121 @@
                                     {:commits [commit-1 commit-2 commit-3 commit-4]})
         rejected       (-> out :result :rejected)
         revision       (revision-row file-id 1)
-        payload        (blob/decode (:data (payload-row file-id (:id revision))))
         redo           (into (:changes commit-1) (:changes commit-2))]
     (t/is (th/success? out))
     (t/is (= [(:commit-id commit-3) (:commit-id commit-4)] (:commit-ids rejected)))
     (t/is (= (:commit-id commit-3) (:failed-commit-id rejected)))
     (t/is (= :referential-integrity (get-in rejected [:error :code])))
-    (t/is (= {:redo-changes redo :undo-changes []} payload))
-    (t/is (= redo (blob/decode (:changes revision))))
+    (t/is (= {:commits (mapv stored-commit [commit-1 commit-2])} (get-payload revision)))
+    (assert-projection revision redo)
     (t/is (every? #(not= (:id revision) (:commit-id %)) [commit-1 commit-2]))))
+
+(t/deftest stores-all-commits-when-a-later-commit-corrects-an-earlier-one
+  (let [[profile file] (create-file)
+        file-id        (:id file)
+        page-id        (first (get-in file [:data :pages]))
+        shape-id       (uuid/next)
+        commit-1       (th/editor-commit [(th/add-rect-change page-id shape-id)
+                                          (set-parent page-id shape-id (uuid/next))])
+        commit-2       (th/editor-commit [(set-parent page-id shape-id uuid/zero)])
+        out            (update-file :update-file-v2 (:id profile) file-id
+                                    {:commits [commit-1 commit-2]})
+        revision       (revision-row file-id 1)]
+    (t/is (th/success? out))
+    (t/is (nil? (get-in out [:result :rejected])))
+    (t/is (= {:commits (mapv stored-commit [commit-1 commit-2])} (get-payload revision)))
+    (assert-projection revision (into (:changes commit-1) (:changes commit-2)))))
 
 (t/deftest writes-no-revision-when-the-first-commit-is-rejected
   (let [[profile file] (create-file)
         file-id        (:id file)
         page-id        (first (get-in file [:data :pages]))
         shape-id       (uuid/next)
-        commit-1       (commit [(th/add-rect-change page-id shape-id)
-                                (set-parent page-id shape-id (uuid/next))])
+        commit-1       (th/editor-commit [(th/add-rect-change page-id shape-id)
+                                          (set-parent page-id shape-id (uuid/next))])
         commit-2       (add-page-commit (uuid/next) "rejected page")
-        out            (update-file :update-file-v2 (:id profile) file-id
-                                    {:commits [commit-1 commit-2]})
+        messages       (atom [])
+        out            (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                                                 (swap! messages conj message))]
+                         (update-file :update-file-v2 (:id profile) file-id
+                                      {:commits [commit-1 commit-2]}))
         rejected       (-> out :result :rejected)]
     (t/is (th/success? out))
     (t/is (= [(:commit-id commit-1) (:commit-id commit-2)] (:commit-ids rejected)))
     (t/is (= (:commit-id commit-1) (:failed-commit-id rejected)))
     (t/is (= :referential-integrity (get-in rejected [:error :code])))
+    (t/is (empty? @messages))
     (assert-no-revision file-id)))
 
-(t/deftest the-old-command-stores-no-inverse
+(defn- assert-legacy-synthetic-commit
+  [row redo]
+  (let [payload (get-payload row)
+        id      (-> payload :commits first :id)]
+    (t/is (uuid? id))
+    (t/is (not= (:id row) id))
+    (t/is (= {:commits [(stored-commit {:commit-id id :changes redo})]} payload))
+    (assert-projection row redo)
+    id))
+
+(t/deftest v1-flat-save-uses-one-synthetic-commit-without-an-inverse
   (let [[profile file] (create-file)
         page-id        (uuid/next)
         redo           [{:type :add-page :id page-id :name "page"}]
         out            (update-file :update-file (:id profile) (:id file)
                                     {:changes redo
-                                     :undo-changes [{:type :del-page :id page-id}]})
-        revision       (revision-row (:id file) 1)
-        payload        (payload-row (:id file) (:id revision))]
+                                     :undo-changes [{:type :del-page :id page-id}]})]
+    (t/is (th/success? out))
+    (assert-legacy-synthetic-commit (revision-row (:id file) 1) redo)))
 
-    (t/is (nil? (:error out)))
-    (t/is (= {:redo-changes redo :undo-changes []}
-             (blob/decode (:data payload))))))
+(t/deftest v1-grouped-save-stores-the-ids-of-its-accepted-prefix
+  (let [[profile file] (create-file)
+        file-id        (:id file)
+        page-id        (first (get-in file [:data :pages]))
+        shape-id       (uuid/next)
+        first-group    (legacy-group (th/editor-commit [(th/add-rect-change page-id shape-id)]))
+        second-group   (legacy-group (add-page-commit (uuid/next) "second"))
+        rejected-group (legacy-group (th/editor-commit [(set-parent page-id shape-id (uuid/next))]))
+        out            (update-file :update-file (:id profile) file-id
+                                    {:changes-with-metadata [first-group second-group rejected-group]})
+        row            (revision-row file-id 1)
+        redo           (into (:changes first-group) (:changes second-group))]
+    (t/is (th/success? out))
+    (t/is (= [(:commit-id rejected-group)] (get-in out [:result :rejected :commit-ids])))
+    (t/is (= {:commits (mapv stored-commit [first-group second-group])} (get-payload row)))
+    (t/is (= [redo] (mapv :changes (get-in out [:result :lagged]))))
+    (assert-projection row redo)))
+
+(t/deftest v1-groups-with-an-absent-id-use-one-synthetic-commit
+  (let [[profile file] (create-file)
+        file-id        (:id file)
+        first-group    (legacy-group (add-page-commit (uuid/next) "first"))
+        second-group   (dissoc (legacy-group (add-page-commit (uuid/next) "second")) :commit-id)
+        out            (update-file :update-file (:id profile) file-id
+                                    {:changes-with-metadata [first-group second-group]})
+        redo           (into (:changes first-group) (:changes second-group))]
+    (t/is (th/success? out))
+    (t/is (not= (:commit-id first-group)
+                (assert-legacy-synthetic-commit (revision-row file-id 1) redo)))))
+
+(t/deftest v1-complete-empty-save-writes-one-synthetic-commit
+  (let [[profile file] (create-file)
+        file-id        (:id file)
+        out            (update-file :update-file (:id profile) file-id {:changes []})]
+    (t/is (th/success? out))
+    (t/is (= [[]] (mapv :changes (get-in out [:result :lagged]))))
+    (assert-legacy-synthetic-commit (revision-row file-id 1) [])))
+
+(t/deftest v1-partial-save-with-no-accepted-redo-does-not-write
+  (let [[profile file] (create-file)
+        file-id        (:id file)
+        page-id        (first (get-in file [:data :pages]))
+        shape-id       (uuid/next)
+        empty-group    (legacy-group (th/editor-commit []))
+        rejected-group (legacy-group (th/editor-commit [(th/add-rect-change page-id shape-id)
+                                                        (set-parent page-id shape-id (uuid/next))]))
+        out            (update-file :update-file (:id profile) file-id
+                                    {:changes-with-metadata [empty-group rejected-group]})]
+    (t/is (th/success? out))
+    (t/is (= [] (get-in out [:result :lagged])))
+    (t/is (= [(:commit-id rejected-group)] (get-in out [:result :rejected :commit-ids])))
+    (assert-no-revision file-id)))
