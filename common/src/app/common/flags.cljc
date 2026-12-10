@@ -151,7 +151,7 @@
     :token-combobox
     :token-color
     :token-shadow
-    :token-tokenscript
+    :tokenscript
     :token-import-from-library
     :token-typography-row
     :token-lib-sync
