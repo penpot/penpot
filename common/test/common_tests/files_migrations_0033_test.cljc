@@ -14,7 +14,8 @@
   repair that runs before the walk drops it instead of storing a nil
   shape into the `:objects` map, and the walk keeps normalizing the
   names of the shapes that do exist. A container whose root is a stub
-  with no `:id` is walked from the children of the stub."
+  with no `:id` is walked from the children of the stub, and a cycle in
+  `:shapes` does not make the walk recurse forever."
   (:require
    [app.common.files.migrations :as cfm]
    [app.common.types.shape :as cts]
@@ -190,3 +191,38 @@
           "the stub root is left untouched")
     (t/is (= "Group / Name" (get-in objects' [main-id :name]))
           "the main instance under the stub takes the path and name of its component")))
+
+;; --- A cycle in the shape tree
+;;
+;; A shape can be listed inside its own subtree. The walk must visit each
+;; shape once instead of recursing forever.
+
+(t/deftest page-with-a-cycle-in-its-shapes-migrates
+  (let [file-id      (uuid/next)
+        page-id      (uuid/next)
+        component-id (uuid/next)
+        main-id      (uuid/next)
+        frame-id     (uuid/next)
+        ;; The main instance lists the frame that contains it as a child.
+        main-shape   (-> (make-main-instance main-id file-id component-id "Group/Name")
+                         (assoc :parent-id frame-id :frame-id frame-id :shapes [frame-id]))
+        frame        (cts/setup-shape {:id frame-id
+                                       :type :frame
+                                       :name "Frame"
+                                       :parent-id uuid/zero
+                                       :frame-id uuid/zero
+                                       :shapes [main-id frame-id]})
+        data         (assoc (page-data page-id {uuid/zero (make-root [frame-id])
+                                                frame-id frame
+                                                main-id main-shape})
+                            :components {component-id {:id component-id
+                                                       :name "Name"
+                                                       :path "Group"
+                                                       :main-instance-id main-id}})
+        migrated     (cfm/migrate-data data migration)
+        objects'     (get-in migrated [:pages-index page-id :objects])]
+
+    (t/is (= "Group / Name" (get-in objects' [main-id :name]))
+          "the main instance in the cycle takes the path and name of its component")
+    (t/is (= [frame-id] (get-in objects' [main-id :shapes]))
+          "the cycle itself is left to the file validation repair")))

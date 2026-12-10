@@ -2255,9 +2255,16 @@
   ;; repaired first (see `repair-container-children`). That repair is the reason for the `-v2`:
   ;; files that already applied the original migration need to run it again to get it.
   ;; A container that lost its root can keep a stub of it with no `:id`; the walk then starts
-  ;; from the children of the stub. That is the reason for the `-v3`, so every file runs the
-  ;; walk again, including the ones that applied the `-v2`.
-  (letfn [(update-shape [container shape-id]
+  ;; from the children of the stub. That, and the cycle guard below, are the reason for the
+  ;; `-v3`, so every file runs the walk again, including the ones that applied the `-v2`.
+  ;; The walk also keeps the ids it has visited: a shape listed inside its own subtree (a cycle
+  ;; in `:shapes`) made it recurse forever and fail with a StackOverflowError.
+  (letfn [(update-shape [[container visited :as state] shape-id]
+            (if (contains? visited shape-id)
+              state
+              (update-new-shape [container (conj visited shape-id)] shape-id)))
+
+          (update-new-shape [[container visited] shape-id]
             (let [shape     (ctn/get-shape container shape-id)
                   shape'    (cond
                               ;; Variant container must have a normalized name
@@ -2296,9 +2303,10 @@
               ;; ObjectsMap is not marked as modified, and the page is not
               ;; rewritten, when there is nothing to normalize.
               (reduce update-shape
-                      (if (identical? shape shape')
-                        container
-                        (ctt/set-shape container shape'))
+                      [(if (identical? shape shape')
+                         container
+                         (ctt/set-shape container shape'))
+                       visited]
                       (:shapes shape'))))
 
           (update-container
@@ -2307,13 +2315,13 @@
                   root      (ctn/get-container-root container)]
               (cond
                 (uuid? (:id root))
-                (update-shape container (:id root))
+                (first (update-shape [container #{}] (:id root)))
 
                 ;; A container that lost its root can keep a stub of it
                 ;; made only of `:shapes`, with no `:id`. The stub is not
                 ;; a shape, but its children are, so walk them instead.
                 (some? root)
-                (reduce update-shape container (:shapes root))
+                (first (reduce update-shape [container #{}] (:shapes root)))
 
                 :else
                 container)))]
