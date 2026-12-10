@@ -109,7 +109,7 @@
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
 (defn- apply-changes-locally
-  [{:keys [file-id redo-changes ignore-wasm?] :as commit} pending]
+  [{:keys [file-id redo-changes ignore-wasm? source] :as commit} pending]
   (ptk/reify ::apply-changes-locally
     ptk/UpdateEvent
     (update [_ state]
@@ -130,6 +130,16 @@
                     (mapcat :redo-changes)
                     pending)
               redo-changes)
+
+            ;; Only a local commit validates: it is the one that can break the
+            ;; references, with the libraries and the changes in state. Remote
+            ;; changes and pending replays run against other libraries or with
+            ;; commits not applied yet, so their `:validate-shapes` changes
+            ;; would reject valid data and drop the remote change.
+            redo-changes
+            (if (= :local source)
+              redo-changes
+              (vec (cpc/skip-validate-changes redo-changes)))
 
             apply-changes
             (fn [fdata]
