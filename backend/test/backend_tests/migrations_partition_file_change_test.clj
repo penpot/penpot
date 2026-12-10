@@ -442,6 +442,26 @@
                            FROM generate_series(2, 66) AS revn" file-id])
         (assert-0160-rejected conn schema "54000")))))
 
+(t/deftest oversized-history-is-rejected-before-taking-the-table-lock
+  ;; The size guard runs before the exclusive lock. A leaf held by another
+  ;; session makes the old order fail with 55P03 at the lock; with the guard
+  ;; first the table is measured, found too large and rejected with 54000.
+  (with-pre-0160-schema
+    (fn [conn schema]
+      (let [file-id (uuid/next)]
+        (db/insert! conn :file {:id file-id})
+        (seed-change conn file-id {})
+        ;; EXTERNAL prevents compression: just over 64 MiB of TOAST data
+        ;; trips the aggregate size guard with only a few rows in one leaf.
+        (db/exec! conn ["ALTER TABLE file_change ALTER COLUMN data SET STORAGE EXTERNAL"])
+        (db/exec! conn ["INSERT INTO file_change (file_id, revn, kind, data)
+                         SELECT ?, revn, 2, decode(repeat('ff', 1024 * 1024), 'hex')
+                           FROM generate_series(2, 66) AS revn" file-id])
+        (db/transact! conn
+                      (fn [conn]
+                        (db/exec! conn ["LOCK TABLE file_change_00 IN ACCESS SHARE MODE"])
+                        (assert-0160-rejected conn schema "54000")))))))
+
 (t/deftest a-busy-leaf-aborts-the-migration-and-registration
   (with-pre-0160-schema
     (fn [conn schema]

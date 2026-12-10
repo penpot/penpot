@@ -153,6 +153,121 @@
     (t/is (nil? (:error result)))
     (-> result :result th/consume-sse peek peek)))
 
+(t/deftest restore-reconciles-legacy-trash-dates-with-version-deadlines
+  (binding [ct/*clock* (ct/fixed-clock test-now)]
+    (let [[_ file]       (create-file 1)
+          file-id        (:id file)
+          trash-date     (ct/plus test-now (ct/duration {:days 30}))
+          version-date   (ct/plus test-now (ct/duration {:days 7}))
+          inherited-id   (insert-change file-id {:label "inherited" :deleted-at trash-date})
+          explicit-id    (insert-change file-id {:label "deleted" :deleted-at version-date :revn 2})]
+      (th/db-update! :file {:deleted-at trash-date} {:id file-id})
+      (insert-file-data file-id inherited-id {:type "snapshot" :created-at test-now :deleted-at trash-date})
+      (insert-file-data file-id explicit-id {:type "snapshot" :created-at test-now :deleted-at trash-date})
+      (restore-file file-id)
+      (t/is (nil? (:deleted-at (find-change inherited-id))))
+      (t/is (nil? (:deleted-at (find-file-data file-id inherited-id))))
+      (t/is (= version-date (:deleted-at (find-change explicit-id))))
+      (t/is (= version-date (:deleted-at (find-file-data file-id explicit-id)))))))
+
+(t/deftest restore-reconciles-only-dates-matching-the-file
+  (binding [ct/*clock* (ct/fixed-clock test-now)]
+    (let [[_ file]     (create-file 1)
+          file-id      (:id file)
+          trash-at     (ct/in-future {:days 30})
+          other-at     (ct/in-future {:days 7})
+          revision-id  (insert-change file-id {:deleted-at trash-at})
+          missing-id   (insert-change file-id {:label "missing" :deleted-at trash-at :revn 2})
+          fragment-id  (uuid/next)
+          separate-id  (uuid/next)]
+      (th/db-update! :file {:deleted-at trash-at} {:id file-id})
+      (th/db-update! :file-data {:deleted-at trash-at} {:file-id file-id :id file-id})
+      (insert-file-data file-id revision-id {:created-at test-now :deleted-at trash-at})
+      (insert-file-data file-id fragment-id {:type "fragment" :created-at test-now :deleted-at trash-at})
+      (insert-file-data file-id separate-id {:type "fragment" :created-at test-now :deleted-at other-at})
+      (restore-file file-id)
+      (restore-file file-id)
+      (t/is (nil? (:deleted-at (find-file-data file-id file-id))))
+      (t/is (nil? (:deleted-at (find-file-data file-id revision-id))))
+      (t/is (nil? (:deleted-at (find-change revision-id))))
+      (t/is (nil? (:deleted-at (find-change missing-id))))
+      (t/is (nil? (:deleted-at (find-file-data file-id fragment-id))))
+      (t/is (= other-at (:deleted-at (find-file-data file-id separate-id)))))))
+
+(t/deftest restore-without-a-file-deadline-preserves-child-dates
+  (binding [ct/*clock* (ct/fixed-clock test-now)]
+    (let [[_ file]    (create-file 1)
+          file-id     (:id file)
+          deadline    (ct/in-future {:days 7})
+          snapshot-id (insert-change file-id {:label "version" :deleted-at deadline})]
+      (insert-file-data file-id snapshot-id {:type "snapshot" :created-at test-now :deleted-at deadline})
+      (restore-file file-id)
+      (t/is (= deadline (:deleted-at (find-change snapshot-id))))
+      (t/is (= deadline (:deleted-at (find-file-data file-id snapshot-id)))))))
+
+(t/deftest restore-reconciles-a-revision-payload-to-its-distinct-deadline
+  (binding [ct/*clock* (ct/fixed-clock test-now)]
+    (let [[_ file]    (create-file 1)
+          file-id     (:id file)
+          trash-at    (ct/in-future {:days 30})
+          revision-at (ct/in-future {:days 7})
+          revision-id (insert-change file-id {:deleted-at revision-at})]
+      (th/db-update! :file {:deleted-at trash-at} {:id file-id})
+      (insert-file-data file-id revision-id {:created-at test-now :deleted-at trash-at})
+      (restore-file file-id)
+      (t/is (= revision-at (:deleted-at (find-change revision-id))))
+      (t/is (= revision-at (:deleted-at (find-file-data file-id revision-id)))))))
+
+(t/deftest restore-handles-unpaired-legacy-payloads
+  (binding [ct/*clock* (ct/fixed-clock test-now)]
+    (let [[_ file]    (create-file 1)
+          file-id     (:id file)
+          trash-at    (ct/in-future {:days 30})
+          revision-id (uuid/next)
+          snapshot-id (uuid/next)]
+      (th/db-update! :file {:deleted-at trash-at} {:id file-id})
+      (insert-file-data file-id revision-id {:created-at test-now :deleted-at trash-at})
+      (insert-file-data file-id snapshot-id {:type "snapshot" :created-at test-now :deleted-at trash-at})
+      (restore-file file-id)
+      (t/is (= trash-at (:deleted-at (find-file-data file-id revision-id))))
+      (t/is (= trash-at (:deleted-at (find-file-data file-id snapshot-id)))))))
+
+(t/deftest restore-and-snapshot-deletion-keep-the-same-deadline
+  (binding [ct/*clock* (ct/fixed-clock test-now)]
+    (let [[_ file]    (create-file 1)
+          file-id     (:id file)
+          trash-at    (ct/in-future {:days 30})
+          version-at  (ct/in-future {:days 7})
+          snapshot-id (insert-change file-id {:label "version" :deleted-at trash-at})
+          locked      (promise)
+          release     (promise)
+          starting    (promise)]
+      (th/db-update! :file {:deleted-at trash-at} {:id file-id})
+      (insert-file-data file-id snapshot-id {:type "snapshot" :created-at test-now :deleted-at trash-at})
+      (let [deleting (future
+                       (db/tx-run! th/*system*
+                                   (fn [{:keys [::db/conn]}]
+                                     (db/update! conn :file-change {:deleted-at version-at}
+                                                 {:file-id file-id :id snapshot-id})
+                                     (deliver locked true)
+                                     (when (= ::timeout (deref release 10000 ::timeout))
+                                       (throw (ex-info "Timed out waiting for restore" {})))
+                                     (db/update! conn :file-data {:deleted-at version-at}
+                                                 {:file-id file-id :id snapshot-id}))))]
+        (try
+          (t/is (= true (deref locked 10000 ::timeout)))
+          (let [restoring (future
+                            (deliver starting true)
+                            (restore-file file-id))]
+            (t/is (= true (deref starting 10000 ::timeout)))
+            (deliver release true)
+            (t/is (not= ::timeout (deref deleting 10000 ::timeout)))
+            (t/is (not= ::timeout (deref restoring 10000 ::timeout))))
+          (finally
+            (deliver release true))))
+      (t/is (= version-at (:deleted-at (find-change snapshot-id))))
+      (t/is (= version-at (:deleted-at (find-file-data file-id snapshot-id)))))))
+
 (t/deftest new-revisions-are-not-dated-and-legacy-ones-expire
   (binding [ct/*clock* (ct/fixed-clock test-now)]
     (let [[_ old-file]       (create-file 1)
@@ -195,7 +310,14 @@
       (t/testing "the trash leaves the revision and its payload undated"
         (t/is (nil? (:deleted-at (find-change revision-id))))
         (t/is (nil? (:deleted-at (find-file-data file-id revision-id)))))
-      (t/is (= #{file-id} (request-restore profile file)))
+      (let [deadline   (:deleted-at (find-file file-id))
+            storage-id (:storage-object-id (find-file-data file-id revision-id))]
+        (th/db-update! :file-change {:deleted-at deadline} {:file-id file-id :id revision-id})
+        (th/db-update! :file-data {:deleted-at deadline} {:file-id file-id :id revision-id})
+        (th/db-update! :storage-object {:deleted-at deadline} {:id storage-id})
+        (t/is (= #{file-id} (request-restore profile file)))
+        (t/is (nil? (:deleted-at (th/db-get :storage-object {:id storage-id}
+                                            {::db/remove-deleted false})))))
       (let [restored (find-file-data file-id revision-id)]
         (t/is (nil? (:deleted-at (find-change revision-id))))
         (t/is (nil? (:deleted-at restored)))
@@ -502,7 +624,7 @@
           version-id  (insert-change file-id {:created-at old-at
                                               :created-by "system"
                                               :label      "automatic"
-                                              :deleted-at old-at})
+                                              :deleted-at trash-at})
           revision-id (insert-revision file-id old-at)
           fragment-id (uuid/next)]
 
@@ -510,16 +632,16 @@
       ;; trash. Without the migration the collector deletes them after the
       ;; file comes back.
       (th/db-update! :file {:deleted-at trash-at} {:id file-id})
-      (th/db-update! :file-data {:deleted-at old-at} {:file-id file-id :id file-id})
+      (th/db-update! :file-data {:deleted-at trash-at} {:file-id file-id :id file-id})
       (insert-file-data file-id version-id {:type "snapshot"
                                             :created-at old-at
-                                            :deleted-at old-at})
+                                            :deleted-at trash-at})
       (insert-file-data file-id revision-id {:type "revision"
                                              :created-at old-at
-                                             :deleted-at old-at})
+                                             :deleted-at trash-at})
       (insert-file-data file-id fragment-id {:type "fragment"
                                              :created-at old-at
-                                             :deleted-at old-at})
+                                             :deleted-at trash-at})
 
       (apply-clear-legacy-trash-dates!)
       (restore-file file-id)
@@ -532,9 +654,9 @@
         (t/is (nil? (:deleted-at (find-change version-id))))
         (t/is (some? (find-file-data file-id version-id))))
 
-      (t/testing "the fragment and the revision payload follow the file"
+      (t/testing "the fragment follows the file and the revision payload keeps its schedule"
         (t/is (some? (find-file-data file-id fragment-id)))
-        (t/is (some? (find-file-data file-id revision-id))))
+        (t/is (nil? (find-file-data file-id revision-id))))
 
       (t/testing "a legacy revision keeps its own hour and the collector takes it"
         (t/is (nil? (find-change revision-id)))))))
