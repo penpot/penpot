@@ -414,8 +414,9 @@
    2. The organization that owns each team, project, or file named by an
       explicit :team-id, :project-id, or :file-id, by the :id param
       dispatched by ::rpc/id-type metadata (:team, :project, or :file), or by
-      the files that the ::rpc/sso-file-ids metadata function, called with
-      cfg and params, returns (each of their teams is checked once)
+      the `[type id]` references that the ::rpc/sso-refs metadata function,
+      called with cfg and params, returns for the other ids the method takes
+      (the teams of all its files are read at once and each checked once)
 
    Ids sent under any other param are not checked here.
 
@@ -443,15 +444,24 @@
       (let [profile-id      (::profile-id params)
             organization-id (uuid/coerce (:organization-id params))
             id-type         (::id-type mdata)
-            file-ids-fn     (::sso-file-ids mdata)
-            file-ids        (when (and profile-id file-ids-fn)
-                              (seq (keep uuid/coerce (file-ids-fn cfg params))))
+            sso-refs-fn     (::sso-refs mdata)
+            method-refs     (when (and profile-id sso-refs-fn)
+                              (keep (fn [[type id]]
+                                      (when-not (contains? #{:team :project :file} type)
+                                        (ex/raise :type :internal
+                                                  :code :invalid-sso-ref
+                                                  :hint (str "unknown SSO reference type: " type)))
+                                      (when-let [id (uuid/coerce id)]
+                                        [type id]))
+                                    (sso-refs-fn cfg params)))
+            file-ids        (seq (keep (fn [[type id]] (when (= type :file) id)) method-refs))
             resource-refs   (->> (concat
                                   [[:team (uuid/coerce (:team-id params))]
                                    [:project (uuid/coerce (:project-id params))]
                                    [:file (uuid/coerce (:file-id params))]
                                    (when (contains? #{:team :project :file} id-type)
                                      [id-type (uuid/coerce (:id params))])]
+                                  (filter (fn [[type]] (contains? #{:team :project} type)) method-refs)
                                   (when file-ids
                                     (map (fn [team-id] [:team team-id])
                                          (get-sso-teams-for-files cfg file-ids))))

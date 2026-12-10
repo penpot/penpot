@@ -207,6 +207,37 @@
   [conn comment-id & {:as opts}]
   (db/get-by-id conn :comment comment-id opts))
 
+(def ^:private sql:get-comment-threads-file-ids
+  "SELECT DISTINCT ct.file_id
+     FROM comment_thread AS ct
+    WHERE ct.id = ANY(?::uuid[])")
+
+(def ^:private sql:get-comments-file-ids
+  "SELECT DISTINCT ct.file_id
+     FROM comment AS c
+     JOIN comment_thread AS ct ON (ct.id = c.thread_id)
+    WHERE c.id = ANY(?::uuid[])")
+
+(defn- get-sso-file-refs
+  "Returns the `[:file id]` references of the files that `sql` finds for
+  `ids`, for the organization SSO gate."
+  [cfg sql ids]
+  (when-let [ids (seq (remove nil? ids))]
+    (db/run! cfg (fn [{:keys [::db/conn]}]
+                   (->> (db/exec! conn [sql (db/create-array conn "uuid" ids)])
+                        (mapv (fn [{:keys [file-id]}] [:file file-id])))))))
+
+(defn- thread-sso-refs
+  "SSO gate references of a method that names its comment thread by `key`."
+  [key]
+  (fn [cfg params]
+    (get-sso-file-refs cfg sql:get-comment-threads-file-ids [(get params key)])))
+
+(defn- comment-sso-refs
+  "SSO gate references of a method that names its comment by :id."
+  [cfg {:keys [id]}]
+  (get-sso-file-refs cfg sql:get-comments-file-ids [id]))
+
 (def ^:private sql:get-next-seqn
   "SELECT (f.comment_thread_seqn + 1) AS next_seqn
      FROM file AS f
@@ -373,7 +404,8 @@
 
 (sv/defmethod ::get-comments
   {::doc/added "1.15"
-   ::sm/params schema:get-comments}
+   ::sm/params schema:get-comments
+   ::rpc/sso-refs (thread-sso-refs :thread-id)}
   [cfg {:keys [::rpc/profile-id thread-id share-id]}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (let [{:keys [file-id page-id]} (get-comment-thread conn thread-id)
@@ -591,6 +623,7 @@
 (sv/defmethod ::update-comment-thread-status
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-status
+   ::rpc/sso-refs (thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -610,6 +643,7 @@
 (sv/defmethod ::update-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread
+   ::rpc/sso-refs (thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id is-resolved share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -634,6 +668,7 @@
   {::doc/added "1.15"
    ::webhooks/event? true
    ::sm/params schema:create-comment
+   ::rpc/sso-refs (thread-sso-refs :thread-id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at thread-id share-id content mentions]}]
   (let [{:keys [file-id page-id] :as thread}
@@ -707,6 +742,7 @@
 (sv/defmethod ::update-comment
   {::doc/added "1.15"
    ::sm/params schema:update-comment
+   ::rpc/sso-refs comment-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id share-id content mentions]}]
   (let [{:keys [thread-id owner-id] :as comment}
@@ -753,6 +789,7 @@
 (sv/defmethod ::delete-comment-thread
   {::doc/added "1.15"
    ::sm/params schema:delete-comment-thread
+   ::rpc/sso-refs (thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
   (let [{:keys [owner-id file-id page-id] :as thread}
@@ -781,6 +818,7 @@
 (sv/defmethod ::delete-comment
   {::doc/added "1.15"
    ::sm/params schema:delete-comment
+   ::rpc/sso-refs comment-sso-refs
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
   (let [{:keys [owner-id thread-id] :as comment}
@@ -813,6 +851,7 @@
 (sv/defmethod ::update-comment-thread-position
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-position
+   ::rpc/sso-refs (thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id position frame-id share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -838,6 +877,7 @@
 (sv/defmethod ::update-comment-thread-frame
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-frame
+   ::rpc/sso-refs (thread-sso-refs :id)
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id frame-id share-id]}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
@@ -905,10 +945,8 @@
   {::doc/added "1.15"
    ::doc/changes [["2.19" "The caller needs access to the file that owns every thread and the number of threads is limited to 500"]]
    ::sm/params schema:mark-all-threads-as-read
-   ::rpc/sso-file-ids (fn [cfg {:keys [threads]}]
-                        (when (seq threads)
-                          (db/run! cfg (fn [{:keys [::db/conn]}]
-                                         (mapv :file-id (get-comment-threads-files conn threads))))))}
+   ::rpc/sso-refs (fn [cfg {:keys [threads]}]
+                    (get-sso-file-refs cfg sql:get-comment-threads-file-ids threads))}
   [cfg {:keys [::rpc/profile-id threads]}]
   (let [thread-ids (distinct threads)]
     ;; Nothing to check and nothing to write: an empty list must not open a

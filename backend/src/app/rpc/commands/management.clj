@@ -396,7 +396,8 @@
   {::doc/added "1.16"
    ::doc/changes [["2.20" "Files from more than one source team are rejected with :cant-move-from-multiple-teams"]]
    ::webhooks/event? true
-   ::rpc/sso-file-ids (fn [_cfg params] (:ids params))
+   ::rpc/sso-refs (fn [_cfg {:keys [ids]}]
+                    (map (fn [id] [:file id]) ids))
    ::sm/params schema:move-files}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg move-files (assoc params :profile-id profile-id)))

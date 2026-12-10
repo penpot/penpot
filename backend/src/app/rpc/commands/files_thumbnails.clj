@@ -368,13 +368,13 @@
    ::climit/id [[:file-thumbnail-ops/by-profile ::rpc/profile-id]
                 [:file-thumbnail-ops/global]]
    ::sm/params schema:delete-file-object-thumbnails
-   ::rpc/sso-file-ids (fn [_cfg {:keys [object-ids]}]
-                        (keep (fn [object-id]
-                                (try
-                                  (thc/get-file-id object-id)
-                                  (catch Throwable _
-                                    nil)))
-                              object-ids))
+   ::rpc/sso-refs (fn [_cfg {:keys [object-ids]}]
+                    (keep (fn [object-id]
+                            (try
+                              [:file (thc/get-file-id object-id)]
+                              (catch Throwable _
+                                nil)))
+                          object-ids))
    ::audit/skip true}
   [cfg {:keys [::rpc/profile-id object-ids]}]
   (when (seq object-ids)

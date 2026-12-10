@@ -25,6 +25,7 @@
    [app.rpc.commands.nitrate]
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
+   [app.storage :as sto]
    [backend-tests.helpers :as th]
    [buddy.core.codecs :as bc]
    [clojure.test :as t]
@@ -1007,17 +1008,21 @@
     (t/is (reaches-the-handler?
            fixture :delete-file-object-thumbnails {:object-ids ["not-an-object-id"]}))))
 
+(defn- create-thread*
+  "Creates a comment thread on `file-id` and returns the command result: the
+  thread id as :id and its first comment as :comment-id."
+  [profile-id file-id page-id]
+  (:result (th/command! {::th/type :create-comment-thread
+                         ::rpc/profile-id profile-id
+                         :file-id file-id
+                         :page-id page-id
+                         :position (gpt/point 0)
+                         :content "hello world"
+                         :frame-id uuid/zero})))
+
 (defn- create-thread
   [profile-id file-id page-id]
-  (-> (th/command! {::th/type :create-comment-thread
-                    ::rpc/profile-id profile-id
-                    :file-id file-id
-                    :page-id page-id
-                    :position (gpt/point 0)
-                    :content "hello world"
-                    :frame-id uuid/zero})
-      :result
-      :id))
+  (:id (create-thread* profile-id file-id page-id)))
 
 (t/deftest sso-gate-mark-all-threads-as-read-checks-the-files-of-the-threads
   (let [{:keys [profile-id file-id page-id] :as fixture} (organization-sso-fixture)
@@ -1037,6 +1042,160 @@
   (let [fixture (organization-sso-fixture)]
     (t/is (reaches-the-handler? fixture :mark-all-threads-as-read {:threads []}))
     (t/is (reaches-the-handler? fixture :mark-all-threads-as-read {:threads [(uuid/random)]}))))
+
+;; Every method that reaches a team through an id of its own is gated by
+;; the organization of that team.
+
+(t/deftest sso-gate-get-comments-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :get-comments {:thread-id thread-id}))))
+
+(t/deftest sso-gate-create-comment-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :create-comment {:thread-id thread-id :content "hi"}))))
+
+(t/deftest sso-gate-update-comment-thread-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread {:id thread-id :is-resolved true}))))
+
+(t/deftest sso-gate-update-comment-thread-status-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread-status {:id thread-id}))))
+
+(t/deftest sso-gate-update-comment-thread-position-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread-position {:id thread-id :position (gpt/point 10) :frame-id uuid/zero}))))
+
+(t/deftest sso-gate-update-comment-thread-frame-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread-frame {:id thread-id :frame-id uuid/zero}))))
+
+(t/deftest sso-gate-delete-comment-thread-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-comment-thread {:id thread-id}))))
+
+(t/deftest sso-gate-update-comment-checks-the-file-of-the-comment
+  (let [fixture    (organization-sso-fixture)
+        comment-id (:comment-id (create-thread* (:profile-id fixture) (:file-id fixture) (:page-id fixture)))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment {:id comment-id :content "edited"}))))
+
+(t/deftest sso-gate-delete-comment-checks-the-file-of-the-comment
+  (let [fixture    (organization-sso-fixture)
+        comment-id (:comment-id (create-thread* (:profile-id fixture) (:file-id fixture) (:page-id fixture)))]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-comment {:id comment-id}))))
+
+(t/deftest sso-gate-get-comments-leaves-an-unknown-thread-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :get-comments {:thread-id (uuid/random)})))
+
+(t/deftest sso-gate-update-comment-leaves-an-unknown-comment-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :update-comment {:id (uuid/random) :content "edited"})))
+
+(t/deftest sso-gate-delete-webhook-leaves-an-unknown-webhook-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :delete-webhook {:id (uuid/random)})))
+
+(t/deftest sso-gate-delete-share-link-leaves-an-unknown-link-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :delete-share-link {:id (uuid/random)})))
+
+(t/deftest sso-gate-create-export-binfile-job-leaves-unknown-files-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :create-export-binfile-job
+                              {:params {:file-ids #{(uuid/random)}
+                                        :export-type :all}})))
+
+(t/deftest sso-gate-refuses-an-unknown-reference-type
+  (let [{:keys [profile-id]} (organization-sso-fixture)
+        gate                 (binding [cf/flags (conj cf/flags :admin-console)]
+                               (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
+                                                       {::rpc/sso-refs (fn [_cfg _params]
+                                                                         [[:thread (uuid/random)]])}))
+        cause                (sso-gate-call gate profile-id {})]
+    (t/is (= :invalid-sso-ref (:code (ex-data cause))))))
+
+(t/deftest sso-gate-get-file-plugin-data-checks-the-file
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team? fixture :get-file-plugin-data {:id file-id}))))
+
+(t/deftest sso-gate-delete-share-link-checks-the-file-of-the-link
+  (let [{:keys [profile-id file-id] :as fixture} (organization-sso-fixture)
+        slink                                    (:result (th/command! {::th/type :create-share-link
+                                                                        ::rpc/profile-id profile-id
+                                                                        :file-id file-id
+                                                                        :pages #{}
+                                                                        :who-comment "team"
+                                                                        :who-inspect "all"}))]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-share-link {:id (:id slink)}))))
+
+(t/deftest sso-gate-update-webhook-checks-the-team-of-the-webhook
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        webhook                       (th/create-webhook* {:team-id team-id})]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-webhook {:id (:id webhook)
+                                                                       :uri "http://example.com/other"
+                                                                       :mtype "application/json"
+                                                                       :is-active true}))))
+
+(t/deftest sso-gate-delete-webhook-checks-the-team-of-the-webhook
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        webhook                       (th/create-webhook* {:team-id team-id})]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-webhook {:id (:id webhook)}))))
+
+(defn- create-font-variant*
+  [team-id font-id]
+  (th/db-insert! :team-font-variant {:id (uuid/random)
+                                     :team-id team-id
+                                     :font-id font-id
+                                     :font-family "Sample"
+                                     :font-weight 400
+                                     :font-style "normal"}))
+
+(t/deftest sso-gate-download-font-checks-the-team-of-the-font
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        variant                       (create-font-variant* team-id (uuid/random))]
+    (t/is (sso-required-for-the-fixture-team? fixture :download-font {:id (:id variant)}))))
+
+(t/deftest sso-gate-download-font-family-checks-the-team-of-the-family
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        font-id                       (uuid/random)]
+    (create-font-variant* team-id font-id)
+    (t/is (sso-required-for-the-fixture-team? fixture :download-font-family {:font-id font-id}))))
+
+(t/deftest sso-gate-download-font-family-leaves-a-deleted-family-to-the-handler
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        font-id                       (uuid/random)
+        variant                       (create-font-variant* team-id font-id)]
+    (th/db-update! :team-font-variant {:deleted-at (ct/now)} {:id (:id variant)})
+    (t/is (reaches-the-handler? fixture :download-font-family {:font-id font-id}))))
+
+(t/deftest sso-gate-clone-file-media-object-checks-the-file-of-the-source
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)
+        other                         (other-team-fixture fixture)
+        storage                       (::sto/storage th/*system*)
+        sobject                       (sto/put-object! storage {::sto/content (sto/content "image data")
+                                                                :bucket "file-media-object"
+                                                                :content-type "text/plain"})
+        mobj                          (th/create-file-media-object* {:file-id file-id
+                                                                     :media-id (:id sobject)})]
+    (t/is (sso-required-for-the-fixture-team? fixture :clone-file-media-object {:id (:id mobj)
+                                                                                :file-id (:file-id other)
+                                                                                :is-local true}))))
+
+(t/deftest sso-gate-create-export-binfile-job-checks-its-files
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team? fixture :create-export-binfile-job
+                                              {:params {:file-ids #{file-id}
+                                                        :export-type :all}}))))
+
+(t/deftest sso-gate-create-import-binfile-job-checks-its-project
+  (let [{:keys [project-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team? fixture :create-import-binfile-job
+                                              {:params {:project-id project-id
+                                                        :name "imported"}
+                                               :upload-id (uuid/random)}))))
 
 (defn- team-sso-switch-mock
   "Wraps `call-mock` so the SSO of the organization of a team is whatever

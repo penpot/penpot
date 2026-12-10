@@ -372,7 +372,10 @@
 (sv/defmethod ::download-font
   "Download the font file. Returns a http redirect to the asset resource uri."
   {::doc/added "2.15"
-   ::sm/params schema:download-font}
+   ::sm/params schema:download-font
+   ::rpc/sso-refs (fn [cfg {:keys [id]}]
+                    (when-let [variant (db/get* cfg :team-font-variant {:id id})]
+                      [[:team (:team-id variant)]]))}
   [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id id]}]
   (let [variant (db/get pool :team-font-variant {:id id})]
     (teams/check-read-permissions! cfg profile-id (:team-id variant))
@@ -397,7 +400,14 @@
   "Download the entire font family as a zip file. Returns the zip
   bytes on the body, without encoding it on transit or json."
   {::doc/added "2.15"
-   ::sm/params schema:download-font-family}
+   ::sm/params schema:download-font-family
+   ::rpc/sso-refs (fn [cfg {:keys [font-id]}]
+                    (when-let [variant (first (db/query cfg :team-font-variant
+                                                        {:font-id font-id
+                                                         :deleted-at nil}
+                                                        {:columns [:team-id]
+                                                         :limit 1}))]
+                      [[:team (:team-id variant)]]))}
   [{:keys [::sto/storage ::db/pool] :as cfg} {:keys [::rpc/profile-id font-id]}]
   (let [variants (db/query pool :team-font-variant
                            {:font-id font-id
