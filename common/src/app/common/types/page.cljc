@@ -33,6 +33,11 @@
 (def schema:flows
   [:map-of {:gen/max 2} ::sm/uuid schema:flow])
 
+(defn get-ordered-flows
+  "Return flow entries in lexicographic name and map-key UUID order."
+  [flows]
+  (sort-by (fn [[id flow]] [(or (:name flow) "") (str id)]) flows))
+
 (def schema:guide
   [:map {:title "Guide"}
    [:id ::sm/uuid]
