@@ -14,7 +14,7 @@ INSERT INTO media_object
     FROM file_image);
 
 CREATE TABLE media_thumbnail (
-  id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   media_object_id uuid NOT NULL REFERENCES media_object(id) ON DELETE CASCADE,
   mtype text NOT NULL,
   path text NOT NULL,
@@ -43,4 +43,3 @@ DROP TABLE icon;
 DROP TABLE icon_library;
 DROP TABLE image_library;
 DROP TABLE file_image;
-

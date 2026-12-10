@@ -15,6 +15,7 @@
    [benches.render-wasm.identity :as identity]
    [benches.render-wasm.node.catalog.loader :as catalog]
    [benches.render-wasm.node.storage.artifacts :as artifacts]
+   [benches.render-wasm.node.storage.font-files :as font-files]
    [cljs.test :as t :include-macros true]))
 
 (def ^:private temporary-root (atom nil))
@@ -35,9 +36,38 @@
   (fs/mkdirSync (path/dirname file) #js {:recursive true})
   (fs/writeFileSync file content "utf8"))
 
+(t/deftest resolves-and-copies-only-the-declared-font-files
+  (let [root    @temporary-root
+        built   (path/join root "resources" "fonts")
+        first   (path/join root "first")
+        second  (path/join root "second")
+        cases   [{:params {:font-fixtures [{:file "WorkSans-Regular.ttf"} {:file "Extra.ttf"}]}}
+                 {:params {:font-fixtures [{:file "Extra.ttf"}]}}]
+        build   (create-build)
+        fontdir (path/join (:dir build) "fonts")]
+    (write-file (path/join built "WorkSans-Regular.ttf") "built-in")
+    (write-file (path/join built "Extra.TTF") "different filename")
+    (write-file (path/join first "WorkSans-Regular.ttf") "shadow")
+    (write-file (path/join first "Extra.ttf") "first directory")
+    (write-file (path/join second "Extra.ttf") "second directory")
+    (let [assets (font-files/get-assets root [first second] cases)]
+      (font-files/write-assets (:dir build) assets (constantly nil))
+      (t/is (= {"WorkSans-Regular.ttf" "5c73a5c73dc13ecfc980360fd350c74b6f118d464b142e6f5fe69d79ea34ae49"
+                "Extra.ttf" "b9840b0b0113526f8d5a8efe5589e429d7924b394215ec83fdd001adf900b5e1"}
+               (:font-digests (font-files/get-provenance assets))))
+      (t/is (= #{"WorkSans-Regular.ttf" "Extra.ttf"} (set (array-seq (fs/readdirSync fontdir)))))
+      (t/is (= "built-in" (fs/readFileSync (path/join fontdir "WorkSans-Regular.ttf") "utf8")))
+      (t/is (= "first directory" (fs/readFileSync (path/join fontdir "Extra.ttf") "utf8"))))
+    (let [cause (try
+                  (font-files/get-assets root [(path/join root "missing")] cases)
+                  (catch :default cause cause))]
+      (t/is (= {:type ::font-files/missing-fixture :path "Extra.ttf"
+                :directories [built (path/join root "missing")]}
+               (ex-data cause))))))
+
 (defn- complete-files
   [build]
-  (write-file (:cases-path build) "module.exports = {};")
+  (write-file (:cases-path build) "export default {};")
   (write-file (path/join (:browser-dir build) "browser.js") "export default {};")
   (write-file (path/join (:renderer-dir build) "render-wasm.js") "export default {};")
   (fs/writeFileSync (path/join (:renderer-dir build) "render-wasm.wasm")
@@ -58,6 +88,13 @@
     nil
     (catch :default error error)))
 
+(defn- ^:async async-failure
+  [f]
+  (try
+    (await (f))
+    nil
+    (catch :default error error)))
+
 (t/deftest frontend-root-is-independent-of-caller-cwd
   (let [expected (artifacts/frontend-root)
         previous (.cwd js/process)]
@@ -69,6 +106,21 @@
                            (path/join expected "performance" "benches" "render_wasm"))))
       (finally
         (.chdir js/process previous)))))
+
+(t/deftest frontend-root-reports-a-missing-checkout
+  (let [original (aget js/process.argv 1)]
+    (try
+      (aset js/process.argv 1 "relative-runner.js")
+      (let [cause (failure artifacts/frontend-root)]
+        (t/is (= ::artifacts/missing-executable-dir (:type (ex-data cause))))
+        (t/is (= "relative-runner.js" (:path (ex-data cause)))))
+      (aset js/process.argv 1 (path/join @temporary-root "missing" "runner.js"))
+      (let [cause (failure artifacts/frontend-root)
+            dir   (path/join @temporary-root "missing")]
+        (t/is (= ::artifacts/missing-frontend-root (:type (ex-data cause))))
+        (t/is (= dir (:path (ex-data cause)))))
+      (finally
+        (aset js/process.argv 1 original)))))
 
 (t/deftest create-build-retains-its-initial-release-evidence
   (let [selected {:default-features? false :features ["feature-one" "feature-two"]}
@@ -92,7 +144,7 @@
     (t/is (= (:created-at manifest) (.toISOString (js/Date. (:created-at manifest)))))
     (t/is (= (:created-at manifest) (:updated-at manifest)))
     (t/is (= "" (fs/readFileSync (:log-path build) "utf8")))
-    (t/is (= (path/join (:dir build) "cases.cjs") (:cases-path build)))
+    (t/is (= (path/join (:dir build) "cases.js") (:cases-path build)))
     (t/is (.isDirectory (fs/statSync (:browser-dir build))))
     (t/is (.isDirectory (fs/statSync (:renderer-dir build))))))
 
@@ -101,6 +153,52 @@
         loaded (artifacts/load-build @temporary-root (:id build))]
     (t/is (= build loaded))
     (t/is (= (path/join (:dir build) "index.html") (:index-path loaded)))))
+
+(t/deftest retained-font-copies-are-validated-and-owned-by-the-build
+  (let [root    @temporary-root
+        source  (path/join root "resources" "fonts" "Sample.ttf")
+        build   (complete-files (create-build))
+        fontdir (path/join (:dir build) "fonts")
+        file    (path/join fontdir "Sample.ttf")
+        extra   (path/join fontdir "Keep.ttf")
+        cases   [{:params {:font-fixtures [{:file "Sample.ttf"}]}}]]
+    (write-file source "retained")
+    (let [assets   (font-files/get-assets root [] cases)
+          manifest (update (:manifest build) :provenance merge (font-files/get-provenance assets))]
+      (font-files/write-assets (:dir build) assets #(artifacts/write-manifest build manifest))
+      (artifacts/write-manifest build (assoc manifest :status :ready)))
+    (fs/unlinkSync source)
+    (let [retained (artifacts/load-build root (:id build))]
+      (t/is (= "retained" (fs/readFileSync (path/join (:dir retained) "fonts" "Sample.ttf") "utf8"))))
+    (write-file file "tampered bytes")
+    (t/is (= ::font-files/digest-mismatch
+             (:type (ex-data (failure #(artifacts/load-build root (:id build)))))))
+    (fs/unlinkSync file)
+    (t/is (= "ENOENT" (.-code (failure #(artifacts/load-build root (:id build))))))
+    (write-file file "retained")
+    (write-file extra "unrelated")
+    (artifacts/remove-builds root [(:id build)])
+    (t/is (= ["Keep.ttf"] (vec (array-seq (fs/readdirSync fontdir)))))))
+
+(t/deftest failed-font-install-preserves-an-existing-font-directory
+  (let [build    (create-build)
+        file     (path/join (:dir build) "fonts" "Sample.ttf")
+        assets   {:fonts {"Sample.ttf" (js/Buffer.from "replacement")}}
+        manifest (update (:manifest build) :provenance merge (font-files/get-provenance assets))
+        publish  #(artifacts/write-manifest build manifest)]
+    (write-file file "unrelated")
+    (t/is (some? (failure #(font-files/write-assets (:dir build) assets publish))))
+    (artifacts/remove-builds @temporary-root [(:id build)])
+    (t/is (= "unrelated" (fs/readFileSync file "utf8")))))
+
+(t/deftest failed-font-install-removes-files-copied-before-the-error
+  (let [build    (create-build)
+        fontdir  (path/join (:dir build) "fonts")
+        too-long (str (apply str (repeat 256 "a")) ".ttf")
+        bytes    (js/Buffer.from "font")
+        assets   {:fonts (array-map "First.ttf" bytes too-long bytes)}]
+    (t/is (some? (failure #(font-files/write-assets (:dir build) assets (constantly nil)))))
+    (t/is (= [] (vec (array-seq (fs/readdirSync fontdir)))))))
 
 (t/deftest complete-building-files-can-be-checked-before-publishing-ready
   (let [build (complete-files (create-build))]
@@ -111,7 +209,7 @@
              (:type (ex-data (failure #(artifacts/load-build @temporary-root (:id build)))))))))
 
 (t/deftest incomplete-building-files-are-rejected-before-publishing-ready
-  (doseq [relative ["cases.cjs" "browser/browser.js" "renderer/render-wasm.js"
+  (doseq [relative ["cases.js" "browser/browser.js" "renderer/render-wasm.js"
                     "renderer/render-wasm.wasm" "renderer/shared.js" "index.html"]]
     (let [build (complete-files (create-build))]
       (fs/unlinkSync (path/join (:dir build) relative))
@@ -224,7 +322,7 @@
                         "utf8")
       (t/is (= ::artifacts/unsupported-manifest
                (:type (ex-data (failure #(artifacts/load-build @temporary-root (:id build)))))))))
-  (doseq [relative ["cases.cjs" "browser/browser.js" "renderer/render-wasm.js"
+  (doseq [relative ["cases.js" "browser/browser.js" "renderer/render-wasm.js"
                     "renderer/render-wasm.wasm" "renderer/shared.js" "index.html"]]
     (let [build (ready-build)]
       (fs/unlinkSync (path/join (:dir build) relative))
@@ -308,12 +406,12 @@
           failed   (artifacts/create-build root selection provenance)
           managed  (artifacts/managed-root root)
           run-dir  (path/join managed "runs" "group" "saved-run")
-          outputs  ["build.transit" "build.log" "cases.cjs" "index.html"
+          outputs  ["build.transit" "build.log" "cases.js" "index.html"
                     "browser/browser.js" "renderer/render-wasm.js"
                     "renderer/render-wasm.wasm" "renderer/render-wasm.wasm.map"
                     "renderer/shared.js" "renderer/cargo-build.json"
                     "renderer/worker/render.js"]
-          boot     (path/join managed "runner.cjs")
+          boot     (path/join managed "runner.js")
           outside  (path/join root "explicit-output" "run.transit")]
       (artifacts/write-manifest failed (assoc (:manifest failed) :status :failed))
       (doseq [file outputs]
@@ -352,12 +450,15 @@
           managed    (artifacts/managed-root root)
           build-file (path/join managed "builds" "saved" "build.transit")
           ab-dir     (path/join managed "feature-comparisons" "ab-1")
+          grouped    (path/join managed "feature-comparisons" "archive" "paired" "firefox")
           config-dir (path/join ab-dir "configs" "00")
           edge-dir   (path/join ab-dir "comparisons")
           run-dir    (path/join managed "runs" "saved")
           outside    (path/join root "unmanaged" "feature-comparison.transit")
           outputs   [["feature-comparison.log" ab-dir]
                      ["feature-comparison.transit" ab-dir]
+                     ["feature-comparison.log" grouped]
+                     ["feature-comparison.transit" grouped]
                      ["run.log" config-dir]
                      ["run.transit" config-dir]
                      ["shot.PNG" config-dir]
@@ -533,10 +634,10 @@
    (:cases-path build)
    (str "const identity = " (js/JSON.stringify (codec/encode-str {:build-id loaded-id})) ";"
         "const response = " (js/JSON.stringify (codec/encode-str response)) ";"
-        "module.exports = {buildIdentity() {return identity;},"
-        "collectCases(encodedSelection) {return response;}};")))
+        "export function buildIdentity() {return identity;}"
+        "export function collectCases(encodedSelection) {return response;}")))
 
-(t/deftest catalogs-use-the-selected-commonjs-module-with-isolated-scope
+(t/deftest ^:async catalogs-use-the-selected-module-with-isolated-scope
   (let [first-build  (ready-build)
         second-build (ready-build)
         first-case   (descriptor :artifact-only/first)
@@ -546,21 +647,23 @@
                    {:build-id (:id first-build) :cases [first-case]})
     (write-catalog second-build (:id second-build)
                    {:build-id (:id second-build) :cases [second-case]})
-    (t/is (= [first-case] (catalog/collect first-build selection)))
-    (t/is (= [second-case] (catalog/collect second-build selection)))
-    (t/is (= [first-case] (catalog/collect first-build selection)))))
+    (t/is (= [first-case] (await (catalog/collect first-build selection))))
+    (t/is (= [second-case] (await (catalog/collect second-build selection))))
+    (t/is (= [first-case] (await (catalog/collect first-build selection))))))
 
-(t/deftest catalog-rejects-both-loaded-and-response-identity-mismatches
+(t/deftest ^:async catalog-rejects-both-loaded-and-response-identity-mismatches
   (doseq [boundary [:loaded :response]]
     (let [build (ready-build)]
       (write-catalog build (if (= boundary :loaded) "wrong-build" (:id build))
                      {:build-id (if (= boundary :response) "wrong-build" (:id build))
                       :cases [(descriptor :artifact-only/load)]})
       (t/is (= ::identity/mismatch
-               (:type (ex-data (failure #(catalog/collect build {:master-seed 42})))))))))
+               (:type (ex-data (await (async-failure
+                                       #(catalog/collect build {:master-seed 42}))))))))))
 
-(t/deftest catalog-rejects-malformed-descriptors-and-empty-responses
+(t/deftest ^:async catalog-rejects-malformed-descriptors-and-empty-responses
   (doseq [cases [[(assoc (descriptor :artifact-only/load) :scene-seed -1)] [] nil]]
     (let [build (ready-build)]
       (write-catalog build (:id build) {:build-id (:id build) :cases cases})
-      (t/is (some? (failure #(catalog/collect build {:master-seed 42})))))))
+      (t/is (some? (await (async-failure
+                           #(catalog/collect build {:master-seed 42}))))))))

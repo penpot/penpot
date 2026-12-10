@@ -20,6 +20,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.token :as cto]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
@@ -32,6 +33,7 @@
    [app.main.data.workspace.selection :as dwse]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
@@ -109,6 +111,12 @@
             objects    (dsh/lookup-page-objects state page-id)
             ids        (->> ids (remove uuid/zero?) (filter #(contains? objects %)))
             save-undo? (not (false? save-undo?))
+            ;; A board laid out again because of a pending undo action (a
+            ;; token theme switch changed its padding) moves its children
+            ;; in that action's history entry, whatever was done since
+            undo-group (or undo-group
+                           (when save-undo?
+                             (dch/action-undo-group state (set ids))))
 
             update-positions-stream
             (if (d/not-empty? ids)
@@ -284,17 +292,45 @@
            (rx/of (ptk/data-event :layout/update {:ids [new-shape-id]})
                   (dwu/commit-undo-transaction undo-id))))))))
 
+(defn- fill-auto-grow-text-ids
+  "Ids of the direct text children of `ids` whose grow type grows an axis
+  sized with Fill, so the layout, not the text, set that size."
+  [objects ids]
+  (into []
+        (comp (mapcat #(dm/get-in objects [% :shapes]))
+              (map (d/getf objects))
+              (filter cfh/text-shape?)
+              (filter (fn [{:keys [grow-type] :as shape}]
+                        (case grow-type
+                          :auto-width  (or (ctl/fill-width? shape)
+                                           (ctl/fill-height? shape))
+                          :auto-height (ctl/fill-height? shape)
+                          false)))
+              (map :id))
+        ids))
+
 (defn remove-layout
   [ids]
   (ptk/reify ::remove-shape-layout
     ptk/WatchEvent
-    (watch [_ _ _]
-      (let [undo-id (js/Symbol)]
-        (rx/of
-         (dwu/start-undo-transaction undo-id)
-         (dwsh/update-shapes ids #(apply dissoc % layout-keys))
-         (ptk/data-event :layout/update {:ids ids})
-         (dwu/commit-undo-transaction undo-id))))))
+    (watch [_ state _]
+      (let [undo-id   (js/Symbol)
+            objects   (dsh/lookup-page-objects state)
+            child-ids (into [] (mapcat #(dm/get-in objects [% :shapes])) ids)
+            ;; WASM measures a text only when the text itself changes
+            text-ids  (when (features/active-feature? state "render-wasm/v1")
+                        (fill-auto-grow-text-ids objects ids))]
+        (rx/concat
+         (rx/of
+          (dwu/start-undo-transaction undo-id)
+          (dwsh/update-shapes ids #(apply dissoc % layout-keys))
+          ;; As when a shape moves out of a layout
+          (dwsh/update-shapes child-ids (comp cto/unapply-layout-item-tokens
+                                              ctl/remove-layout-item-data))
+          (ptk/data-event :layout/update {:ids ids}))
+         (->> (rx/from text-ids)
+              (rx/map #(dwwt/resize-wasm-text % {:undo-transation? false})))
+         (rx/of (dwu/commit-undo-transaction undo-id)))))))
 
 (defn create-layout
   [type]
@@ -587,50 +623,14 @@
                (ptk/data-event :layout/update {:ids ids})
                (dwu/commit-undo-transaction undo-id))))))
 
-(defn fix-child-sizing
-  [objects parent-changes shape]
-
-  (let [parent (-> (cfh/get-parent objects (:id shape))
-                   (d/deep-merge parent-changes))
-
-        auto-width? (ctl/auto-width? parent)
-        auto-height? (ctl/auto-height? parent)
-        col? (ctl/col? parent)
-        row? (ctl/row? parent)
-
-        all-children (->> parent
-                          :shapes
-                          (map (d/getf objects))
-                          (remove ctl/position-absolute?))]
-
-    (cond-> shape
-      ;; If the parent is hug width and the direction column
-      ;; change to fixed when ALL children are fill
-      (and col? auto-width? (every? ctl/fill-width? all-children))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; If the parent is hug height and the direction is column
-      ;; change to fixed when ANY children is fill
-      (and col? auto-height? (ctl/fill-height? shape))
-      (assoc :layout-item-v-sizing :fix)
-
-      ;; If the parent is hug width and the direction row
-      ;; change to fixed when ANY children is fill
-      (and row? auto-width? (ctl/fill-width? shape))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; If the parent is hug height and the direction row
-      ;; change to fixed when ALL children are fill
-      (and row? auto-height? (every? ctl/fill-height? all-children))
-      (assoc :layout-item-v-sizing :fix))))
-
 (defn fix-parent-sizing
   [parent objects ids-set changes]
 
   (let [auto-width? (ctl/auto-width? parent)
         auto-height? (ctl/auto-height? parent)
-        col? (ctl/col? parent)
-        row? (ctl/row? parent)
+        grid? (ctl/grid-layout? parent)
+        col? (and (not grid?) (ctl/col? parent))
+        row? (and (not grid?) (ctl/row? parent))
 
         all-children
         (->> parent :shapes
@@ -638,9 +638,18 @@
              (map (fn [shape]
                     (if (contains? ids-set (:id shape))
                       (d/deep-merge shape changes)
-                      shape))))]
+                      shape)))
+             (remove ctl/position-absolute?))]
 
     (cond-> parent
+      ;; Grid layout and parent is hug if any children is fill on that axis
+      ;; change parent to fixed
+      (and grid? auto-width? (some ctl/fill-width? all-children))
+      (assoc :layout-item-h-sizing :fix)
+
+      (and grid? auto-height? (some ctl/fill-height? all-children))
+      (assoc :layout-item-v-sizing :fix)
+
       ;; Col layout and parent is hug-width if all children are fill-width
       ;; change parent to fixed
       (and col? auto-width? (every? ctl/fill-width? all-children))
@@ -669,7 +678,7 @@
        (let [page-id      (or (get options :page-id)
                               (get state :current-page-id))
              objects      (dsh/lookup-page-objects state page-id)
-             children-ids (->> ids (mapcat #(cfh/get-children-ids objects %)))
+             children-ids (->> ids (mapcat #(get-in objects [% :shapes])))
              parent-ids   (->> ids (map #(cfh/get-parent-id objects %)))
              undo-id      (js/Symbol)
              margin-attrs (-> (get attrs :layout-item-margin)
@@ -680,7 +689,7 @@
                                     (cond-> options
                                       (seq margin-attrs)
                                       (assoc :changed-sub-attr margin-attrs)))
-                (dwsh/update-shapes children-ids (partial fix-child-sizing objects attrs) options)
+                (dwsh/update-shapes children-ids (partial ctl/fix-child-sizing objects attrs) options)
                 (dwsh/update-shapes
                  parent-ids
                  (fn [parent objects]

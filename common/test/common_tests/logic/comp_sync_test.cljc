@@ -13,6 +13,7 @@
    [app.common.geom.shapes :as gsh]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
+   [app.common.math :as mth]
    [app.common.path-names :as cpn]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
@@ -23,6 +24,7 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.modifiers :as ctm]
+   [app.common.types.path :as path]
    [app.common.types.shape-tree :as ctst]
    [clojure.test :as t]))
 
@@ -871,6 +873,110 @@
     (t/is (= #{} (changes-attrs sync-changes)))
     (t/is (empty? (:redo-changes sync-changes)))))
 
+(t/deftest test-sync-bool-to-group-keeps-bool-type-in-a-moved-copy
+  ;; A copy with its geometry touched keeps its :type when the main bool
+  ;; becomes a group. :bool-type must stay with it: syncing its removal
+  ;; left a bool without :bool-type, which the backend rejects.
+  (let [;; ==== Setup
+        file         (-> (file-with-bool-component)
+                         (move-shapes [:copy-bool :copy-p1 :copy-p2] (gpt/point 5 0)))
+        page         (thf/current-page file)
+
+        ;; ==== Action
+        updated-file (thf/apply-changes file
+                                        (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                                    #{(thi/id :main-bool)}
+                                                                    (fn [shape]
+                                                                      (-> shape
+                                                                          (assoc :type :group)
+                                                                          (dissoc :bool-type)
+                                                                          (gsh/update-group-selrect (mapv (d/getf (:objects page)) (:shapes shape)))))
+                                                                    (:objects page)
+                                                                    {}))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+
+        ;; ==== Get
+        copy-bool'   (ths/get-shape file' :copy-bool)]
+
+    ;; ==== Check
+    (t/is (= #{:geometry-group} (:touched copy-bool')))
+    (t/is (= :bool (:type copy-bool')))
+    (t/is (= :union (:bool-type copy-bool')))))
+
+(defn- update-shape-with
+  [file label update-fn]
+  (let [page (thf/current-page file)]
+    (thf/apply-changes file
+                       (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                   #{(thi/id label)}
+                                                   update-fn
+                                                   (:objects page)
+                                                   {}))))
+
+(t/deftest test-sync-bool-type-change-to-a-moved-copy
+  ;; Moving a copy touches its geometry, not its bool operation, so a new
+  ;; operation in the main still reaches it.
+  (let [;; ==== Setup
+        file         (-> (file-with-bool-component)
+                         (move-shapes [:copy-bool :copy-p1 :copy-p2] (gpt/point 5 0)))
+
+        ;; ==== Action
+        updated-file (update-shape-with file :main-bool #(assoc % :bool-type :difference))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+
+        ;; ==== Get
+        copy-bool'   (ths/get-shape file' :copy-bool)]
+
+    ;; ==== Check
+    (t/is (= :bool (:type copy-bool')))
+    (t/is (= :difference (:bool-type copy-bool')))))
+
+(t/deftest test-sync-group-to-bool-adds-no-bool-type-to-a-moved-copy
+  ;; A moved copy of a group stays a group when its main becomes a bool,
+  ;; so it must not get the main's :bool-type.
+  (let [;; ==== Setup
+        content      [{:command :move-to :params {:x 10 :y 10}}
+                      {:command :line-to :params {:x 24 :y 10}}
+                      {:command :line-to :params {:x 17 :y 24}}
+                      {:command :close-path}]
+        file         (-> (thf/sample-file :file1)
+                         (tho/add-frame :main-root)
+                         (tho/add-group :main-group :parent-label :main-root)
+                         (ths/add-sample-shape :main-p1 :type :path :parent-label :main-group :content content)
+                         (ths/add-sample-shape :main-p2 :type :path :parent-label :main-group :content content)
+                         (thc/make-component :component1 :main-root)
+                         (thc/instantiate-component :component1 :copy-root {:children-labels [:copy-group :copy-p1 :copy-p2]})
+                         (move-shapes [:copy-group :copy-p1 :copy-p2] (gpt/point 5 0)))
+
+        ;; ==== Action
+        updated-file (update-shape-with file :main-group #(assoc % :type :bool :bool-type :union :content (path/content content)))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+
+        ;; ==== Get
+        copy-group'  (ths/get-shape file' :copy-group)]
+
+    ;; ==== Check
+    (t/is (= :group (:type copy-group')))
+    (t/is (not (contains? copy-group' :bool-type)))))
+
+(t/deftest test-sync-keeps-a-bool-type-override-on-a-copy
+  ;; An operation chosen on the copy is an override: a new operation in
+  ;; the main must not replace it.
+  (let [;; ==== Setup
+        file         (-> (file-with-bool-component)
+                         (update-shape-with :copy-bool #(assoc % :bool-type :difference)))
+
+        ;; ==== Action
+        updated-file (update-shape-with file :main-bool #(assoc % :bool-type :intersection))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+
+        ;; ==== Get
+        copy-bool'   (ths/get-shape file' :copy-bool)]
+
+    ;; ==== Check
+    (t/is (contains? (:touched copy-bool') :content-group))
+    (t/is (= :difference (:bool-type copy-bool')))))
+
 (t/deftest test-sync-bool-content-change-inside-main
   ;; Moving only the bool inside its main is a real change and must sync.
   (let [;; ==== Action
@@ -1184,3 +1290,319 @@
       (t/is (= "Group / Subgroup" main-root-name))
       (t/is (= "Group / Subgroup" component-name))
       (t/is (nil? (cfv/validate-file file' {}))))))
+
+(defn- relocate-into
+  "Drags the shape `label` into the board `parent-label`, as the UI does."
+  [file label parent-label]
+  (let [page (thf/current-page file)]
+    (thf/apply-changes file
+                       (cls/generate-relocate (-> (pcb/empty-changes nil)
+                                                  (pcb/with-page-id (:id page))
+                                                  (pcb/with-objects (:objects page)))
+                                              (thi/id parent-label)
+                                              0
+                                              #{(thi/id label)}))))
+
+(defn- constraints-attrs
+  [changes]
+  (into #{} (filter #{:constraints-h :constraints-v}) (changes-attrs changes)))
+
+(defn- file-with-relocated-copy
+  "A component with a copy dragged into a board; the relocation writes
+  explicit default constraints on the copy while the main keeps nil."
+  []
+  (-> (thf/sample-file :file1)
+      (tho/add-simple-component :component1 :main-root :main-child
+                                :child-params {:fills (ths/sample-fills-color :fill-color "#abcdef")})
+      (tho/add-frame :board :x 300 :y 300 :width 200 :height 200)
+      (thc/instantiate-component :component1 :copy-root)
+      (relocate-into :copy-root :board)))
+
+(t/deftest test-sync-keeps-default-constraints-of-relocated-copy
+  (let [;; ==== Setup
+        file         (file-with-relocated-copy)
+
+        ;; ==== Action
+        updated-file (update-fill file :main-child "#fabada")
+        sync-changes (sync-file-changes updated-file)]
+
+    ;; ==== Check
+    (t/is (= :left (:constraints-h (ths/get-shape file :copy-root))))
+    (t/is (nil? (:constraints-h (ths/get-shape file :main-root))))
+    (t/is (contains? (changes-attrs sync-changes) :fills))
+    (t/is (= #{} (constraints-attrs sync-changes)))))
+
+(t/deftest test-no-sync-changes-for-nested-copy-with-default-constraints
+  (let [;; ==== Setup
+        file         (-> (file-with-relocated-copy)
+                         (tho/add-frame :main2-root :x 600 :y 0 :width 300 :height 300)
+                         (relocate-into :copy-root :main2-root)
+                         (thc/make-component :component2 :main2-root)
+                         (thc/instantiate-component :component2 :copy2-root))
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-root :main-child] (gpt/point 1 0))
+        changes1     (sync-file-changes updated-file)
+        file'        (thf/apply-changes updated-file changes1)
+        changes2     (cll/generate-sync-file-changes (pcb/empty-changes)
+                                                     nil
+                                                     :components
+                                                     (:id file')
+                                                     (thi/id :component2)
+                                                     (:id file')
+                                                     {(:id file') file'}
+                                                     (:id file'))]
+
+    ;; ==== Check
+    (t/is (= #{} (constraints-attrs changes1)))
+    (t/is (empty? (:redo-changes changes2)))))
+
+(t/deftest test-sync-constraints-changed-inside-main
+  ;; An explicit constraint on the main is a real change and must sync.
+  (let [;; ==== Setup
+        file         (-> (thf/sample-file :file1)
+                         (tho/add-frame :main-root :x 0 :y 0 :width 100 :height 100)
+                         (tho/add-rect :main-child :parent-label :main-root :x 10 :y 10
+                                       :width 10 :height 10)
+                         (thc/make-component :component1 :main-root)
+                         (thc/instantiate-component :component1 :copy-root
+                                                    :children-labels [:copy-child]))
+        page         (thf/current-page file)
+
+        ;; ==== Action
+        updated-file (thf/apply-changes
+                      file
+                      (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                  #{(thi/id :main-child)}
+                                                  #(assoc % :constraints-h :right)
+                                                  (:objects page)
+                                                  {}))
+        sync-changes (sync-file-changes updated-file)
+        file'        (thf/apply-changes updated-file sync-changes)]
+
+    ;; ==== Check
+    (t/is (contains? (constraints-attrs sync-changes) :constraints-h))
+    (t/is (= :right (:constraints-h (ths/get-shape file' :copy-child))))))
+
+(defn- file-with-overridden-text-copy
+  "A text component whose copy overrides the text, so its size differs
+  from the main's. Main and copy have `grow-type`; `main-fn` changes the
+  main text before it becomes a component. The copy is resized like the
+  re-measure does it, without touching its geometry."
+  ([grow-type]
+   (file-with-overridden-text-copy grow-type identity))
+  ([grow-type main-fn]
+   (let [file (-> (thf/sample-file :file1)
+                  (tho/add-frame-with-text :main-root :main-child "Label"
+                                           :frame-params {:width 300 :height 300})
+                  (update-shape-with :main-child
+                                     #(-> (assoc % :grow-type grow-type)
+                                          (as-> shape (gsh/transform-shape shape (ctm/change-size shape 50 20)))
+                                          (gsh/move (gpt/point 20 20))
+                                          (main-fn)))
+                  (thc/make-component :component1 :main-root)
+                  (thc/instantiate-component :component1 :copy-root {:children-labels [:copy-child]}))
+         page (thf/current-page file)]
+     (thf/apply-changes
+      file
+      (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                  #{(thi/id :copy-child)}
+                                  #(-> %
+                                       (assoc :touched #{:content-group :text-content-text})
+                                       (assoc-in [:content :children 0 :children 0 :children 0 :text] "Override")
+                                       (as-> shape (gsh/transform-shape shape (ctm/change-size shape
+                                                                                               (* 2 (:width shape))
+                                                                                               (* 1.5 (:height shape))))))
+                                  (:objects page)
+                                  {:ignore-touched true})))))
+
+(defn- rotate
+  [shape angle]
+  (gsh/transform-shape shape (ctm/rotation-modifiers shape (gsh/shape->center shape) angle)))
+
+(t/deftest test-no-sync-changes-for-size-of-overridden-auto-grow-text
+  ;; The width of an auto-grow text comes from its content, so a copy with
+  ;; an overridden text must not sync the main's width back.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        copy-child   (ths/get-shape file :copy-child)
+        main-child   (ths/get-shape file :main-child)
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-root :main-child] (gpt/point 1 0))
+        sync-changes (sync-file-changes updated-file)]
+
+    ;; ==== Check
+    (t/is (not= (:width main-child) (:width copy-child)))
+    (t/is (= #{} (changes-attrs sync-changes)))
+    (t/is (empty? (:redo-changes sync-changes)))))
+
+(defn- geometry-consistent?
+  "True when x, y, width and height of `shape` match its selrect and its
+  first point."
+  [{:keys [x y width height selrect points]}]
+  (and (mth/close? x (:x selrect))
+       (mth/close? y (:y selrect))
+       (mth/close? width (:width selrect))
+       (mth/close? height (:height selrect))
+       (mth/close? x (:x (first points)))
+       (mth/close? y (:y (first points)))))
+
+(t/deftest test-sync-position-of-overridden-auto-grow-text
+  ;; The copy keeps its own size but follows a move of the main text
+  ;; inside its root, with a selrect and points that match its box.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        copy-child   (ths/get-shape file :copy-child)
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-child] (gpt/point 10 0))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+        copy-child'  (ths/get-shape file' :copy-child)]
+
+    ;; ==== Check
+    (t/is (mth/close? (+ (:x copy-child) 10) (:x copy-child')))
+    (t/is (mth/close? (:width copy-child) (:width copy-child')))
+    (t/is (mth/close? (:height copy-child) (:height copy-child')))
+    (t/is (geometry-consistent? copy-child'))))
+
+(t/deftest test-sync-position-of-overridden-text-resets-position-data
+  ;; The copy's position-data belongs to its overridden content, so the
+  ;; sync cannot move it. It must be reset to be measured again, or the
+  ;; glyphs stay at the old place while the box moves.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        page         (thf/current-page file)
+        copy-child   (ths/get-shape file :copy-child)
+        file         (thf/apply-changes
+                      file
+                      (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                  #{(thi/id :copy-child)}
+                                                  #(assoc % :position-data
+                                                          [{:x (:x copy-child) :y (:y copy-child)
+                                                            :width (:width copy-child) :height (:height copy-child)
+                                                            :text "Override"
+                                                            :fills [{:fill-color "#000000" :fill-opacity 1}]}])
+                                                  (:objects page)
+                                                  {:ignore-touched true}))
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-child] (gpt/point 10 0))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+        copy-child'  (ths/get-shape file' :copy-child)]
+
+    ;; ==== Check
+    (t/is (mth/close? (+ (:x copy-child) 10) (:x copy-child')))
+    (t/is (nil? (:position-data copy-child')))
+    (t/is (empty? (:redo-changes (sync-file-changes file'))))))
+
+(t/deftest test-sync-width-of-overridden-auto-height-text
+  ;; An :auto-height text takes its width from the box, not from the
+  ;; content, so the main's width still syncs; only the height is its own.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-height)
+        copy-child   (ths/get-shape file :copy-child)
+        main-child   (ths/get-shape file :main-child)
+        new-width    (* 3 (:width main-child))
+        updated-file (update-shape-with file :main-child
+                                        #(gsh/transform-shape % (ctm/change-size % new-width (* 2 (:height %)))))
+
+        ;; ==== Action
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+        copy-child'  (ths/get-shape file' :copy-child)]
+
+    ;; ==== Check
+    (t/is (not (mth/close? (:height main-child) (:height copy-child))))
+    (t/is (mth/close? new-width (:width copy-child')))
+    (t/is (mth/close? (:height copy-child) (:height copy-child')))
+    (t/is (geometry-consistent? copy-child'))))
+
+(t/deftest test-sync-grow-type-change-of-overridden-auto-grow-text
+  ;; The grow type syncs in the same pass as the size, so the copy keeps
+  ;; only the axes its new grow type sets: the main's width reaches it.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        copy-child   (ths/get-shape file :copy-child)
+        main-child   (ths/get-shape file :main-child)
+        new-width    (* 3 (:width main-child))
+        updated-file (update-shape-with file :main-child
+                                        #(-> (assoc % :grow-type :auto-height)
+                                             (as-> shape (gsh/transform-shape shape (ctm/change-size shape new-width nil)))))
+
+        ;; ==== Action
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+        copy-child'  (ths/get-shape file' :copy-child)]
+
+    ;; ==== Check
+    (t/is (= :auto-height (:grow-type copy-child')))
+    (t/is (mth/close? new-width (:width copy-child')))
+    (t/is (mth/close? (:height copy-child) (:height copy-child')))
+    (t/is (empty? (:redo-changes (sync-file-changes file'))))))
+
+(t/deftest test-no-sync-changes-for-rotated-overridden-auto-grow-text
+  ;; Keeping the copy's own size must not change the rotation matrices of
+  ;; a rotated text, so a position-only move produces no sync changes.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width #(rotate % 30))
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-root :main-child] (gpt/point 1 0))
+        sync-changes (sync-file-changes updated-file)]
+
+    ;; ==== Check
+    (t/is (= #{} (changes-attrs sync-changes)))))
+
+(t/deftest test-sync-position-of-rotated-overridden-auto-grow-text
+  ;; A rotated copy follows a move of the main text and keeps its own
+  ;; size and its rotation.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width #(rotate % 30))
+        copy-child   (ths/get-shape file :copy-child)
+
+        ;; ==== Action
+        updated-file (move-shapes file [:main-child] (gpt/point 10 0))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+        copy-child'  (ths/get-shape file' :copy-child)]
+
+    ;; ==== Check
+    (t/is (mth/close? (+ (:x (first (:points copy-child))) 10)
+                      (:x (first (:points copy-child')))))
+    (t/is (mth/close? (:width copy-child) (:width copy-child')))
+    (t/is (mth/close? (:height copy-child) (:height copy-child')))
+    (t/is (mth/close? 30 (:rotation copy-child')))
+    (t/is (empty? (:redo-changes (sync-file-changes file'))))))
+
+(t/deftest test-sync-size-of-overridden-fixed-text
+  ;; A fixed text has no derived size, so the main's size still syncs.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :fixed)
+        updated-file (move-shapes file [:main-root :main-child] (gpt/point 1 0))
+        sync-changes (sync-file-changes updated-file)]
+
+    ;; ==== Check
+    (t/is (contains? (changes-attrs sync-changes) :width))))
+
+(t/deftest test-sync-content-of-overridden-auto-grow-text
+  ;; Skipping the derived size must not stop the main's style changes from
+  ;; reaching a copy that overrides the text.
+  (let [;; ==== Setup
+        file         (file-with-overridden-text-copy :auto-width)
+        page         (thf/current-page file)
+        updated-file (thf/apply-changes
+                      file
+                      (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                  #{(thi/id :main-child)}
+                                                  #(assoc-in % [:content :children 0 :children 0 :children 0 :font-size] "32")
+                                                  (:objects page)
+                                                  {}))
+
+        ;; ==== Action
+        sync-changes (sync-file-changes updated-file)
+        file'        (thf/apply-changes updated-file sync-changes)
+        line         (get-in (ths/get-shape file' :copy-child) [:content :children 0 :children 0 :children 0])]
+
+    ;; ==== Check
+    (t/is (contains? (changes-attrs sync-changes) :content))
+    (t/is (not (contains? (changes-attrs sync-changes) :width)))
+    (t/is (= "32" (:font-size line)))
+    (t/is (= "Override" (:text line)))))

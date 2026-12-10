@@ -12,12 +12,14 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.tokens :as cfo]
+   [app.common.files.variant :as cfv]
    [app.common.logging :as log]
    [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.page :as ctp]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.variant :as ctv]
@@ -39,6 +41,16 @@
       (pcb/with-container {:id (:id component) :type :component})
       (pcb/with-objects objects)
       (pcb/update-shapes ids update-fn {:ignore-touched true})))
+
+(defmethod repair-error :root-not-found
+  [_ {:keys [page-id]} file-data _]
+  ;; Add a new root that lists every top-level shape of the page
+  (log/debug :hint "repairing page :root-not-found" :page-id page-id)
+  (let [objects (dm/get-in file-data [:pages-index page-id :objects])
+        root    (ctp/make-root-shape objects)]
+    (-> (pcb/empty-changes nil page-id)
+        (pcb/with-file-data file-data)
+        (pcb/add-object root {:ignore-touched true}))))
 
 (defmethod repair-error :invalid-geometry
   [_ {:keys [shape page-id] :as error} file-data _]
@@ -321,11 +333,11 @@
                                              (ctpl/get-page file-data page-id) libraries current
                                              :include-deleted? true))
 
-        lost-main      (when (some? current)
+        lost-main      (when (and (some? current) (not (ctk/main-instance? current)))
                          (let [page (ctpl/get-page file-data page-id)]
                            (find-lost-main file-data (ctn/get-component-shape (:objects page) shape))))
 
-        matching-shape (when (some? current)
+        matching-shape (when (and (some? current) (not (ctk/main-instance? current)))
                          (let [page              (ctpl/get-page file-data page-id)
                                root-shape        (ctn/get-component-shape (:objects page) shape)
                                component-file    (if (= (:component-file root-shape) (:id file-data))
@@ -340,7 +352,7 @@
                              near-shape-1
                              ;; Check if it points to any random shape in the page. If so, try to find a matchng
                              ;; shape in the near main component.
-                             (when-let [random-shape (ctn/get-shape page (:shape-ref shape))]
+                             (when-let [random-shape (some->> (:shape-ref shape) (ctn/get-shape page))]
                                (if-let [near-shape-2 (d/seek #(= (:id %) (:shape-ref random-shape)) component-shapes)]
                                  near-shape-2
                                  ;; If not, check if it's a fostered copy and find a direct main.
@@ -369,9 +381,9 @@
     ;; and link to it. If not, detach the shape.
     (log/debug :hint "repairing shape :ref-shape-not-found" :id (:id shape) :name (:name shape) :page-id page-id)
     (cond
-      (or (nil? current) (some? ref-shape))
+      (or (nil? current) (some? ref-shape) (ctk/main-instance? current))
       (do
-        (log/debug :hint "  -> shape removed or ref shape found, nothing to repair")
+        (log/debug :hint "  -> shape removed, ref shape found or shape is a main, nothing to repair")
         (pcb/empty-changes nil page-id))
 
       (some? lost-main)
@@ -494,17 +506,27 @@
 
 (defmethod repair-error :nested-main-not-allowed
   [_ {:keys [shape page-id] :as error} file-data _]
-  (let [repair-shape
+  (let [objects      (-> (ctpl/get-page file-data page-id) :objects)
+        current      (get objects (:id shape))
+        inside-main? (some ctk/main-instance? (cfh/get-parents objects (:id shape)))
+
+        repair-shape
         (fn [shape]
-          ;; Convert the shape in a top main head.
+          ;; Convert the shape in a top main head. It moves to the page
+          ;; root only when an ancestor is a main; otherwise it stays in place.
           (log/debug :hint "  -> set :component-root")
           (assoc shape :component-root true))]
 
     (log/debug :hint "repairing shape :nested-main-not-allowed" :id (:id shape) :name (:name shape) :page-id page-id)
-    (-> (pcb/empty-changes nil page-id)
-        (pcb/with-file-data file-data)
-        (pcb/update-shapes [(:id shape)] repair-shape)
-        (pcb/change-parent uuid/zero [shape] nil {:allow-altering-copies true}))))
+    (if (nil? current)
+      (do
+        (log/debug :hint "  -> shape removed, nothing to repair")
+        (pcb/empty-changes nil page-id))
+      (cond-> (-> (pcb/empty-changes nil page-id)
+                  (pcb/with-file-data file-data)
+                  (pcb/update-shapes [(:id shape)] repair-shape))
+        inside-main?
+        (pcb/change-parent uuid/zero [current] nil {:allow-altering-copies true})))))
 
 (defmethod repair-error :root-copy-not-allowed
   [_ {:keys [shape page-id] :as error} file-data _]
@@ -624,6 +646,87 @@
         (pcb/with-library-data file-data)
         (pcb/update-component (:id component) repair-component {:objects? true}))))
 
+(defn- find-claiming-main
+  "Return `[page main]` for a shape, on any page of the file, that is a main
+  of `component`; nil if there is none."
+  [file-data component]
+  (some (fn [page]
+          (when-let [main (d/seek #(and (ctk/main-instance? %)
+                                        (= (:component-id %) (:id component))
+                                        (= (:component-file %) (:id file-data)))
+                                  (ctn/shapes-seq page))]
+            [page main]))
+        (ctpl/pages-seq file-data)))
+
+(defn- detach-copies
+  "Return `changes` with every copy of `component` detached on every page of
+  the file, so none points to the removed component.
+
+  A copy nested in a copy of another component links to the main of that
+  other component, which still exists: it only loses its head, and keeps its
+  `:shape-ref`s. Any other copy links to the missing main, so it becomes plain
+  shapes with all its subtree. The copies of other components nested in it
+  lose their links too: they point to shapes of the missing main, so there is
+  nothing to advance them to."
+  [changes file-data component]
+  (reduce
+   (fn [changes page]
+     (let [objects    (:objects page)
+           heads      (filter #(ctk/instance-of? % (:id file-data) (:id component))
+                              (ctn/shapes-seq page))
+           in-copy?   (fn [head]
+                        (let [parent-head (ctn/get-head-shape objects (get objects (:parent-id head)))]
+                          (and (ctk/subinstance-head? head)
+                               (nil? (ctk/get-swap-slot head))
+                               (some? parent-head)
+                               (not (ctk/main-instance? parent-head)))))
+           nested-ids (into [] (comp (filter in-copy?) (map :id)) heads)
+           flat-ids   (into [] (comp (remove in-copy?)
+                                     (mapcat #(cfh/get-children-ids-with-self objects (:id %))))
+                            heads)]
+       (if (empty? heads)
+         changes
+         (let [detach (-> (pcb/empty-changes nil (:id page))
+                          (pcb/with-file-data file-data)
+                          (pcb/update-shapes nested-ids ctk/unhead-shape)
+                          (pcb/update-shapes flat-ids ctk/detach-shape))]
+           (-> changes
+               (update :redo-changes into (:redo-changes detach))
+               (update :undo-changes #(concat (:undo-changes detach) %)))))))
+   changes
+   (ctpl/pages-seq file-data)))
+
+(defmethod repair-error :component-main-not-found
+  [_ {component :shape} file-data _]   ; in this error the :shape argument is the component
+  ;; An earlier repair of the same pass may have fixed the component, so read
+  ;; it again from the current data.
+  (let [component  (ctkl/get-component file-data (:id component))
+        fixed?     (or (nil? component)
+                       (some? (ctf/get-component-root file-data component)))
+        [page main] (when-not fixed?
+                      (find-claiming-main file-data component))]
+
+    (log/debug :hint "repairing component :component-main-not-found" :id (:id component) :name (:name component))
+    (cond
+      fixed?
+      (pcb/empty-changes nil)
+
+      (some? main)
+      (do
+        (log/debug :hint "  -> relink main" :main-instance-id (:id main) :main-instance-page (:id page))
+        (-> (pcb/empty-changes nil)
+            (pcb/with-library-data file-data)
+            (pcb/update-component (:id component)
+                                  #(assoc % :main-instance-id (:id main) :main-instance-page (:id page)))))
+
+      :else
+      (do
+        (log/debug :hint "  -> remove component without main")
+        (-> (detach-copies (pcb/empty-changes nil) file-data component)
+            (update :redo-changes conj {:type :del-component
+                                        :id (:id component)
+                                        :skip-undelete? true}))))))
+
 (defmethod repair-error :invalid-text-touched
   [_ {:keys [shape page-id] :as error} file-data _]
   (let [repair-shape
@@ -713,17 +816,39 @@
 
 (defmethod repair-error :main-instance-not-a-variant
   [_ {:keys [shape page-id args]} file-data _]
-  (let [repair-shape
+  (let [variant-id (:variant-id args)
+        component  (get-in file-data [:components (:component-id args)])
+        repair-shape
         (fn [shape]
-          (let [variant-id (:variant-id args)]
-            ;; Set the desired variant-id
-            (log/debug :hint (str "  -> set variant-id to " variant-id))
-            (assoc shape :variant-id variant-id)))]
+          ;; Set the desired variant-id
+          (log/debug :hint (str "  -> set variant-id to " variant-id))
+          (assoc shape :variant-id variant-id))]
 
     (log/debug :hint "repairing shape :main-instance-not-a-variant" :id (:id shape) :name (:name shape) :page-id page-id)
+    (if (:deleted component)
+      ;; The main of a deleted component lives in the component's objects
+      (-> (pcb/empty-changes nil)
+          (pcb/with-library-data file-data)
+          (pcb/update-component (:id component)
+                                #(update-in % [:objects (:id shape)] repair-shape)
+                                {:objects? true}))
+      (-> (pcb/empty-changes nil page-id)
+          (pcb/with-file-data file-data)
+          (pcb/update-shapes [(:id shape)] repair-shape)))))
+
+(defmethod repair-error :variant-container-child-not-main
+  [_ {:keys [shape page-id args]} file-data _]
+  (let [objects   (:objects (ctpl/get-page file-data page-id))
+        board-id  (:variant-id args)
+        parent-id (dm/get-in objects [board-id :parent-id])
+        parent-shapes (:shapes (get objects parent-id))
+        index         (or (some-> (cfh/get-position-on-parent objects board-id) inc)
+                          (count parent-shapes))]
+    (log/debug :hint "repairing shape :variant-container-child-not-main" :id (:id shape) :name (:name shape) :page-id page-id)
+    (log/debug :hint "  -> move shape out of the variant container" :parent-id parent-id :index index)
     (-> (pcb/empty-changes nil page-id)
         (pcb/with-file-data file-data)
-        (pcb/update-shapes [(:id shape)] repair-shape))))
+        (pcb/change-parent parent-id [shape] index {:allow-altering-copies true}))))
 
 (defmethod repair-error :main-instance-invalid-variant-id
   [_ {:keys [shape page-id args]} file-data _]
@@ -740,42 +865,132 @@
         (pcb/with-file-data file-data)
         (pcb/update-shapes [(:id shape)] repair-shape))))
 
+(defn- repair-variant-member-changes
+  [file-data member]
+  (let [component      (:component member)
+        props          (:props member)
+        variant-name   (ctv/properties-to-name props)
+        changed?       (cfv/variant-props-changed? component props)
+        main-id        (:main-instance-id component)
+        page-id        (:main-instance-page component)
+        deleted?       (:deleted component)
+        shape          (cfv/get-variant-main-shape file-data component)
+        label-differs? (cfv/variant-main-label-changed? file-data component props)
+        comp-changes
+        (when (or changed?
+                  (and deleted? label-differs?))
+          (log/debug :hint "  -> write variant properties"
+                     :component-id (:id component)
+                     :changed changed?
+                     :label-differs label-differs?)
+          (-> (pcb/empty-changes nil)
+              (pcb/with-library-data file-data)
+              (pcb/update-component
+               (:id component)
+               (fn [component]
+                 (cond-> component
+                   changed?
+                   (assoc :variant-properties props)
+
+                   (and (not deleted?) changed?)
+                   (dissoc :objects)
+
+                   (and deleted? (nil? (:objects component)))
+                   (assoc :objects {})
+
+                   (and deleted?
+                        label-differs?
+                        (map? (get-in component [:objects main-id])))
+                   (assoc-in [:objects main-id :variant-name] variant-name)))
+               ;; The repair rewrites the stored shapes: it drops them from
+               ;; a live component and fixes the label in a deleted one
+               {:objects? true})))
+        shape-changes
+        (when (and (not deleted?) label-differs? (map? shape))
+          (log/debug :hint "  -> set variant-name" :variant-name variant-name :page-id page-id)
+          (-> (pcb/empty-changes nil page-id)
+              (pcb/with-file-data file-data)
+              (pcb/update-shapes [main-id]
+                                 (fn [shape]
+                                   (assoc shape :variant-name variant-name)))))]
+    (cond-> (or comp-changes (pcb/empty-changes nil))
+      shape-changes (pcb/concat-changes shape-changes))))
+
+(defn- repair-variant-property-set
+  [file-data shape page-id owner-id]
+  (let [objects  (if (some? owner-id)
+                   (get-in file-data [:components owner-id :objects])
+                   (get-in file-data [:pages-index page-id :objects]))
+        ;; An earlier repair of this pass may have changed the board
+        board    (get objects (:id shape) shape)
+        members  (cfv/get-variant-members-props file-data objects board ctv/align-properties-set)]
+    (reduce (fn [changes member]
+              (pcb/concat-changes changes
+                                  (repair-variant-member-changes file-data member)))
+            (pcb/empty-changes nil)
+            members)))
+
+(defn- repair-solo-variant-properties
+  [file-data component]
+  (repair-variant-member-changes
+   file-data
+   {:component component
+    :props     (ctv/sanitize-properties (or (:variant-properties component) []))}))
+
 (defmethod repair-error :invalid-variant-properties
   [_ {:keys [shape page-id args]} file-data _]
-  (let [prop-names (:prop-names args)
+  (log/debug :hint "repairing :invalid-variant-properties" :id (:id shape) :page-id page-id)
+  (if (ctk/is-variant-container? shape)
+    (repair-variant-property-set file-data shape page-id (:component-id args))
+    (repair-solo-variant-properties file-data
+                                    (get-in file-data [:components (:id shape)]))))
 
-        component   (get-in file-data [:components (:component-id shape)])
-        prop-values (into {} (map (juxt :name :value)) (:variant-properties component))
-        properties' (mapv (fn [name] {:name name :value (get prop-values name "")}) prop-names)
-        variant-name (ctv/properties-to-name properties')
-
-        repair-component
-        (fn [component]
-          ;; Rebuild component properties, removing any extra ones and adding missing ones with empty value
-          (log/debug :hint "  -> rebuild properties" :component-id (:id component) :prop-names (str prop-names))
-          (assoc component :variant-properties properties'))
-
-        repair-shape
-        (fn [shape]
-          (log/debug :hint "  -> set variant-name" :variant-name variant-name)
-          (assoc shape :variant-name variant-name))]
-
-    (log/debug :hint "repairing shape :invalid-variant-properties" :id (:id shape) :name (:name shape) :page-id page-id)
+(defmethod repair-error :variant-main-outside-board
+  [_ {:keys [args]} file-data _]
+  ;; Detach the variant, as the editor does when a variant leaves its board.
+  ;; The error comes from the main shape or from its component.
+  (let [component     (get-in file-data [:components (:component-id args)])
+        page-id       (:main-instance-page component)
+        main          (cfv/get-variant-main-shape file-data component)
+        props         (ctv/sanitize-properties (or (:variant-properties component) []))
+        new-name      (ctv/variant-name-to-name
+                       (assoc main :variant-name (ctv/properties-to-name props)))]
+    (log/debug :hint "repairing component :variant-main-outside-board" :id (:id component) :page-id page-id)
     (-> (pcb/empty-changes nil page-id)
         (pcb/with-file-data file-data)
         (pcb/with-library-data file-data)
-        (pcb/update-component (:component-id shape) repair-component)
-        (pcb/update-shapes [(:id shape)] repair-shape))))
+        (cfv/generate-detach-variant main new-name))))
 
 (defmethod repair-error :variant-not-main
   [_ {:keys [shape page-id]} file-data _]
   (let [page      (ctpl/get-page file-data page-id)
-        shape-ids (cfh/get-children-ids-with-self (:objects page) (:id shape))]
+        current   (get (:objects page) (:id shape))
+        component (ctkl/get-component file-data (:component-id shape))
+        ;; A stale :main-instance-page is fixed by the
+        ;; :invalid-main-instance-page repair once the shape is a main again.
+        claimed?  (and (some? component)
+                       (= (:component-file shape) (:id file-data))
+                       (= (:main-instance-id component) (:id shape)))]
     (log/debug :hint "repairing shape :variant-not-main" :id (:id shape) :name (:name shape) :page-id page-id)
-    (log/debug :hint "  -> delete shapes" :shape-ids shape-ids)
-    (-> (pcb/empty-changes nil page-id)
-        (pcb/with-file-data file-data)
-        (pcb/remove-objects shape-ids))))
+    (cond
+      (nil? current)
+      (do
+        (log/debug :hint "  -> shape removed, nothing to repair")
+        (pcb/empty-changes nil page-id))
+
+      claimed?
+      (do
+        (log/debug :hint "  -> set :main-instance")
+        (-> (pcb/empty-changes nil page-id)
+            (pcb/with-file-data file-data)
+            (pcb/update-shapes [(:id shape)] #(assoc % :main-instance true))))
+
+      :else
+      (let [shape-ids (cfh/get-children-ids-with-self (:objects page) (:id shape))]
+        (log/debug :hint "  -> delete shapes" :shape-ids shape-ids)
+        (-> (pcb/empty-changes nil page-id)
+            (pcb/with-file-data file-data)
+            (pcb/remove-objects shape-ids))))))
 
 (defmethod repair-error :parent-not-variant
   [_ {:keys [shape page-id]} file-data _]
@@ -836,10 +1051,29 @@
         (pcb/with-file-data file-data)
         (pcb/update-shapes [(:id shape)] repair-fn))))
 
+(defn- get-rewritten-variant-props
+  "Props the property repair would store for this main. On its board,
+   the props of its member in the board's set, or nil when it is not a
+   qualifying member, so the caller keeps the stored vector. Elsewhere,
+   its own cleaned props. Reads the main as earlier repairs of this pass
+   left it."
+  [file-data shape component page-id]
+  (let [objects (get-in file-data [:pages-index page-id :objects])
+        shape   (get objects (:id shape) shape)
+        parent  (get objects (:parent-id shape))]
+    (if (and (ctk/is-variant-container? parent)
+             (= (:variant-id shape) (:id parent)))
+      (some (fn [member]
+              (when (= (:id component) (:component-id member))
+                (:props member)))
+            (cfv/get-variant-members-props file-data objects parent ctv/align-properties-set))
+      (ctv/sanitize-properties (or (:variant-properties component) [])))))
+
 (defmethod repair-error :variant-main-bad-variant-name
   [_ {:keys [shape page-id]} file-data _]
   (let [component    (get-in file-data [:components (:component-id shape)])
-        variant-name (ctv/properties-to-name (:variant-properties component))
+        props        (get-rewritten-variant-props file-data shape component page-id)
+        variant-name (ctv/properties-to-name (or props (:variant-properties component)))
         repair-fn
         (fn [shape]
           (log/debug :hint "  -> set :variant-name" :variant-name variant-name)

@@ -344,7 +344,7 @@ small. To delegate without switching models, delegate to `general`.
    explored with a weaker model but want a stronger one to write the
    plan, switch models first or delegate:
    `@make-a-plan delegate to @engineer-glm`.
-3. **Iterate on the plan.** The plan is saved to `.agents/plans/`, so you
+3. **Iterate on the plan.** The plan is saved under `PLANS_DIR`, so you
    never depend on LLM memory: read the file directly, or invoke `@review-plan`
    for a second opinion (delegation works here too). It applies clear plan
    improvements and discusses consequential decisions one by one before
@@ -383,7 +383,7 @@ on the roadmap as you land each piece.
 
 ### Plan file naming (base + derivatives)
 
-Base plans live in `.agents/plans/` as `YYYY-MM-DD-<slug>.md`.
+Base plans live under `PLANS_DIR` as `YYYY-MM-DD-<slug>.md`.
 Derived plans reuse the parent basename verbatim and append one
 suffix per level with `--`, with no new date — the parent prefix
 keeps everything adjacent in `ls`:
@@ -477,12 +477,12 @@ JSON, REPL access, and so on.
 
 | Skill | What it does | When you would say |
 |---|---|---|
-| [`make-a-plan`](skills/make-a-plan/SKILL.md) | Researches the task, writes an implementation plan, asks you the open questions in plain language, and saves the plan to `.agents/plans/`. | "make a plan for the token refresh bug" |
+| [`make-a-plan`](skills/make-a-plan/SKILL.md) | Researches the task, writes an implementation plan, asks you the open questions in plain language, and saves the plan under `PLANS_DIR`. | "make a plan for the token refresh bug" |
 | [`review-plan`](skills/review-plan/SKILL.md) | Evaluates a plan before anyone writes code: completeness, ordering, risks. Approves it or asks for changes. | "review this plan before we start" |
 | [`implement-plan`](skills/implement-plan/SKILL.md) | Shows you the full flow first — the issue and branch it will create (or the branch it continues on), the execution style, and the task checklist — and, after your go-ahead, executes a ready plan. Default: every task, one commit. On request ("step by step"): one task, one commit, your confirmation between tasks. On request ("direct"): no issue and no branch, commits on the current branch. | "implement the plan" · "step by step, one commit per task" · "direct, no branch" |
 | [`review-code`](skills/review-code/SKILL.md) | Reviews a diff, branch, or PR and returns findings ranked by impact. | "review my changes before I push" |
 | [`create-pr`](skills/create-pr/SKILL.md) | Opens a pull request for the current branch with `scripts/gh.py create-pr` (base autodetection, optional issue link) or updates an existing PR's title and description. | "open a PR for this branch" |
-| [`resolve-git-conflicts`](skills/resolve-git-conflicts/SKILL.md) | Untangles merge or rebase conflicts: explains both sides, proposes a resolution, applies it after you approve. Never runs `git rebase --continue`. | "resolve these conflicts" |
+| [`resolve-git-conflicts`](skills/resolve-git-conflicts/SKILL.md) | Untangles merge or rebase conflicts: explains both sides, proposes a resolution and, when you approve it, asks whether to stop or continue the operation with `GIT_EDITOR=true`. Stages the result, runs the step's checks, and continues only when they pass. | "resolve these conflicts" |
 
 ### References
 
@@ -514,11 +514,11 @@ JSON, REPL access, and so on.
 | [`ste`](skills/ste/SKILL.md) | Rewrites prose in Simplified Technical English. Loads only when you name it. |
 | [`refine-prompt`](skills/refine-prompt/SKILL.md) | Rewrites a rough prompt into a clearer one. Never runs the prompt. |
 | [`update-changelog`](skills/update-changelog/SKILL.md) | Regenerates `CHANGES.md` from a GitHub milestone. |
-| [`find-project-anomalies`](skills/find-project-anomalies/SKILL.md) | Checks a milestone against the Main project board and reports anomalies to `tmp/<MILESTONE>-ANOMALIES.md`. |
+| [`find-project-anomalies`](skills/find-project-anomalies/SKILL.md) | Checks a milestone against the Main project board and reports anomalies under `PROJECT_TMP`. |
 
 ### A typical round
 
-1. `@make-a-plan` — you get a plan and a saved file in `.agents/plans/`.
+1. `@make-a-plan` — you get a plan saved under `PLANS_DIR`.
 2. `@review-plan` — a second opinion; approve or request changes.
 3. `@implement-plan` — the code gets written and committed. Starting from a base branch, it also opens the GitHub issue and the `issue-NNNN` branch; the plans that follow continue on that same branch.
 4. `@review-code` — a reviewer checks the commit.

@@ -254,6 +254,21 @@
                     :ignore-save-lock true}))
            (rx/empty)))))))
 
+(defn get-text-position-data
+  "Pairs of `[id position-data]` for the texts added or modified by `commits`.
+  Nil while shapes load; `update-page-position-data` fills nil data when the
+  page is next loaded."
+  [commits objects]
+  (let [loading? @wasm.api/shapes-loading?]
+    (->> commits
+         (mapcat :redo-changes)
+         (filter #(contains? #{:mod-obj :add-obj} (:type %)))
+         (filter #(cfh/text-shape? objects (:id %)))
+         (map #(vector
+                (:id %)
+                (when-not loading?
+                  (wasm.api/calculate-position-data (get objects (:id %)))))))))
+
 (defn- workspace-initialized
   [file-id]
   (ptk/reify ::workspace-initialized
@@ -564,13 +579,7 @@
                       (rx/with-latest-from objects-s)
                       (rx/map
                        (fn [[commits objects]]
-                         (->> commits
-                              (mapcat :redo-changes)
-                              (filter #(contains? #{:mod-obj :add-obj} (:type %)))
-                              (filter #(cfh/text-shape? objects (:id %)))
-                              (map #(vector
-                                     (:id %)
-                                     (wasm.api/calculate-position-data (get objects (:id %))))))))
+                         (get-text-position-data commits objects)))
 
                       (rx/with-latest-from current-page-id-s)
                       (rx/map
@@ -1530,26 +1539,6 @@
         (rx/of (dwsh/relocate-shapes orphans uuid/zero 0 true))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Sitemap
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-(defn start-rename-page-item
-  [id]
-  (ptk/reify ::start-rename-page-item
-    ptk/UpdateEvent
-    (update [_ state]
-      (assoc-in state [:workspace-local :page-item] id))))
-
-(defn stop-rename-page-item
-  []
-  (ptk/reify ::stop-rename-page-item
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [local (-> (:workspace-local state)
-                      (dissoc :page-item))]
-        (assoc state :workspace-local local)))))
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Components annotations
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -1652,13 +1641,6 @@
                            copies)]
         (js/console.log "Copies no ref" (count copies-no-ref) (clj->js copies-no-ref))
         (js/console.log "Childs no ref" (count childs-no-ref) (clj->js childs-no-ref))))))
-
-(defn set-clipboard-style
-  [style]
-  (ptk/reify ::set-clipboard-style
-    ptk/UpdateEvent
-    (update [_ state]
-      (assoc-in state [:workspace-global :clipboard-style] style))))
 
 (defn- layers-search-config
   [mode]
@@ -1825,6 +1807,9 @@
 (dm/export dwpg/initialize-page)
 (dm/export dwpg/finalize-page)
 (dm/export dwpg/create-page)
+(dm/export dwpg/create-page-and-focus)
+(dm/export dwpg/start-rename-page-item)
+(dm/export dwpg/stop-rename-page-item)
 (dm/export dwpg/duplicate-page)
 (dm/export dwpg/rename-page)
 (dm/export dwpg/delete-page)

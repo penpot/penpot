@@ -230,6 +230,18 @@ fn set_pixel_precision(transform: &mut Matrix, bounds: &mut Bounds, snap: SnapGe
     }
 }
 
+/// Which axes of `shape` (width, height) its parent layout sizes with Fill.
+fn layout_fill_axes(shape: &Shape, shapes: ShapesPoolRef) -> (bool, bool) {
+    let in_layout = shape
+        .parent_id
+        .and_then(|id| shapes.get(&id))
+        .is_some_and(|parent| parent.has_layout());
+    (
+        in_layout && shape.is_layout_horizontal_fill(),
+        in_layout && shape.is_layout_vertical_fill(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn propagate_transform(
     entry: TransformEntry,
@@ -267,17 +279,27 @@ fn propagate_transform(
                 shape_bounds_after.width(),
                 shape_bounds_after.height(),
             );
+            // A Fill axis belongs to the parent layout: keep the size it gave.
+            let (fill_width, fill_height) = layout_fill_axes(shape, shapes);
             match text_content.grow_type() {
                 GrowType::AutoHeight => {
                     let height_before = text_content.size.height;
-                    let new_height = if width_changed {
+                    let measured_height = if width_changed {
                         let mut clone = text_content.clone();
                         clone.update_layout(resized_selrect);
                         clone.size.height
                     } else {
                         height_before
                     };
-                    if !is_close_to(height_before, new_height) && reflowed_shapes.insert(shape.id) {
+                    let new_height = if fill_height {
+                        shape_bounds_after.height()
+                    } else {
+                        measured_height
+                    };
+                    if !fill_height
+                        && !is_close_to(height_before, measured_height)
+                        && reflowed_shapes.insert(shape.id)
+                    {
                         entries.push_back(Modifier::reflow(shape.id, false));
 
                         if let Some(parent_id) = shape.parent_id {
@@ -300,15 +322,25 @@ fn propagate_transform(
                 GrowType::AutoWidth => {
                     let width_before = text_content.width();
                     let height_before = text_content.size.height;
-                    let (new_width, new_height) = if height_changed {
+                    let (measured_width, measured_height) = if height_changed {
                         let mut clone = text_content.clone();
                         clone.update_layout(resized_selrect);
                         (clone.width(), clone.size.height)
                     } else {
                         (width_before, height_before)
                     };
-                    if (!is_close_to(width_before, new_width)
-                        || !is_close_to(height_before, new_height))
+                    let new_width = if fill_width {
+                        shape_bounds_after.width()
+                    } else {
+                        measured_width
+                    };
+                    let new_height = if fill_height {
+                        shape_bounds_after.height()
+                    } else {
+                        measured_height
+                    };
+                    if ((!fill_width && !is_close_to(width_before, measured_width))
+                        || (!fill_height && !is_close_to(height_before, measured_height)))
                         && reflowed_shapes.insert(shape.id)
                     {
                         entries.push_back(Modifier::reflow(shape.id, false));
@@ -611,7 +643,9 @@ pub fn propagate_modifiers(
 mod tests {
     use super::*;
 
+    use crate::globals::TestRenderResourcesGuard;
     use crate::math::{Matrix, Point};
+    use crate::render::RenderResources;
     use crate::shapes::*;
     use crate::state::ShapesPool;
 
@@ -1206,12 +1240,16 @@ mod tests {
         ));
     }
 
-    /// Size of an auto-size 500x300 frame with one 100x50 child, after reflow.
-    /// Grids get two fixed 100px columns and one fixed 50px row.
-    fn auto_frame_size(layout: TestLayout, child: Child) -> (f32, f32) {
+    /// An auto-size frame with one 100x50 child. Grids get two fixed 100px
+    /// columns and one fixed 50px row.
+    fn add_auto_frame(
+        layout: TestLayout,
+        child: Child,
+        frame_rect: (f32, f32, f32, f32),
+    ) -> (State, Uuid) {
         let mut state = State::new();
         state.shapes.initialize(10);
-        let frame = add_shape(&mut state, None, (0.0, 0.0, 500.0, 300.0), layout);
+        let frame = add_shape(&mut state, None, frame_rect, layout);
         let rect = (10.0, 10.0, 110.0, 60.0);
         let child_id = add_shape(&mut state, Some(frame), rect, TestLayout::None);
         match child {
@@ -1243,6 +1281,12 @@ mod tests {
                 }]);
             }
         }
+        (state, frame)
+    }
+
+    /// Size of an auto-size 500x300 frame with one 100x50 child, after reflow.
+    fn auto_frame_size(layout: TestLayout, child: Child) -> (f32, f32) {
+        let (state, frame) = add_auto_frame(layout, child, (0.0, 0.0, 500.0, 300.0));
         let result = reflow(&state, frame);
         size_after(&state, &result, frame)
     }
@@ -1869,5 +1913,218 @@ mod tests {
             (0.0, 0.0, 50.0, 50.0),
             "child in 1fr tracks, no limits",
         );
+    }
+
+    /// Reflows an auto-size frame flattened to `frame_rect` and checks that
+    /// its transform is finite and grows it to fit its child. CLJS applies
+    /// that transform to a flat shape's selrect, which keeps a side of at
+    /// least 0.01, so the size is measured on that rect.
+    fn assert_flat_auto_frame_grows(
+        layout: TestLayout,
+        direction: FlexDirection,
+        frame_rect: (f32, f32, f32, f32),
+        expected: (f32, f32),
+    ) {
+        let (mut state, frame) = add_auto_frame(layout, Child::InFlow, frame_rect);
+        if matches!(layout, TestLayout::Flex) {
+            let (align, justify) = (AlignItems::Start, JustifyContent::Start);
+            let (content, items) = (AlignContent::Start, JustifyItems::Start);
+            shape_mut(&mut state, frame).set_flex_layout_data(
+                direction,
+                0.0,
+                0.0,
+                align,
+                content,
+                items,
+                justify,
+                WrapType::NoWrap,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
+        }
+
+        let result = reflow(&state, frame);
+
+        for entry in &result {
+            assert!(entry.transform.is_finite(), "{} not finite", entry.id);
+        }
+        let (left, top, right, bottom) = frame_rect;
+        let selrect = math::Rect::from_xywh(
+            left,
+            top,
+            f32::max(0.01, right - left),
+            f32::max(0.01, bottom - top),
+        );
+        let transform = result.iter().find(|e| e.id == frame).unwrap().transform;
+        let bounds = Bounds::from_rect(&selrect).transform(&transform);
+        assert_size((bounds.width(), bounds.height()), expected);
+    }
+
+    #[test]
+    fn test_flat_auto_flex_frame_keeps_finite_transforms() {
+        let (row, column) = (FlexDirection::Row, FlexDirection::Column);
+        let flat_height = (0.0, 0.0, 500.0, 0.0);
+        let flat_width = (0.0, 0.0, 0.0, 300.0);
+        assert_flat_auto_frame_grows(TestLayout::Flex, row, flat_height, (100.0, 50.0));
+        assert_flat_auto_frame_grows(TestLayout::Flex, column, flat_width, (100.0, 50.0));
+    }
+
+    #[test]
+    fn test_flat_auto_grid_frame_keeps_finite_transforms() {
+        let row = FlexDirection::Row;
+        let flat_height = (0.0, 0.0, 500.0, 0.0);
+        let flat_width = (0.0, 0.0, 0.0, 300.0);
+        assert_flat_auto_frame_grows(TestLayout::Grid, row, flat_height, (200.0, 50.0));
+        assert_flat_auto_frame_grows(TestLayout::Grid, row, flat_width, (200.0, 50.0));
+    }
+
+    /// An absolute child keeps its size when its flat auto-size parent
+    /// grows: its constraints see the parent with the size CLJS gives it.
+    fn assert_absolute_child_of_flat_frame_keeps_size(
+        layout: TestLayout,
+        frame_rect: (f32, f32, f32, f32),
+    ) {
+        let (mut state, frame) = add_auto_frame(layout, Child::InFlow, frame_rect);
+        let rect = (0.0, 0.0, 30.0, 20.0);
+        let absolute = add_shape(&mut state, Some(frame), rect, TestLayout::None);
+        set_absolute(&mut state, absolute);
+
+        let result = reflow(&state, frame);
+
+        assert_size(size_after(&state, &result, absolute), (30.0, 20.0));
+    }
+
+    #[test]
+    fn test_absolute_child_of_flat_auto_frame_keeps_size() {
+        let flat_height = (0.0, 0.0, 500.0, 0.0);
+        let flat_width = (0.0, 0.0, 0.0, 300.0);
+        for layout in [TestLayout::Flex, TestLayout::Grid] {
+            assert_absolute_child_of_flat_frame_keeps_size(layout, flat_height);
+            assert_absolute_child_of_flat_frame_keeps_size(layout, flat_width);
+        }
+    }
+
+    fn add_text_in_layout(
+        state: &mut State,
+        parent: Uuid,
+        grow_type: GrowType,
+        (h_sizing, v_sizing): (Sizing, Sizing),
+        (left, top, right, bottom): (f32, f32, f32, f32),
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        let mut content =
+            TextContent::new(math::Rect::from_ltrb(left, top, right, bottom), grow_type);
+        content.add_paragraph(crate::shapes::text::tests::test_paragraph(&["hello"]));
+        let shape = state.shapes.add_shape(id);
+        shape.set_shape_type(Type::Text(content));
+        shape.set_selrect(left, top, right, bottom);
+        shape.set_flex_layout_child_data(
+            0.0, 0.0, 0.0, 0.0, h_sizing, v_sizing, None, None, None, None, None, false, None,
+        );
+        shape.set_parent(parent);
+        state.shapes.get_mut(&parent).unwrap().add_child(id);
+        id
+    }
+
+    fn add_flex_frame(
+        state: &mut State,
+        direction: FlexDirection,
+        (left, top, right, bottom): (f32, f32, f32, f32),
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        let shape = state.shapes.add_shape(id);
+        shape.set_shape_type(Type::Frame(Frame::default()));
+        shape.set_flex_layout_data(
+            direction,
+            0.0,
+            0.0,
+            AlignItems::Start,
+            AlignContent::Start,
+            JustifyItems::Start,
+            JustifyContent::Start,
+            WrapType::NoWrap,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        shape.set_selrect(left, top, right, bottom);
+        id
+    }
+
+    fn measured_size(state: &State, id: Uuid) -> (f32, f32) {
+        let text = state.shapes.get_raw(&id).unwrap().get_text_content();
+        (text.width(), text.size.height)
+    }
+
+    #[test]
+    fn test_auto_width_text_keeps_the_fill_width_of_its_layout() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        let row = add_flex_frame(&mut state, FlexDirection::Row, (0.0, 0.0, 300.0, 100.0));
+        let text = add_text_in_layout(
+            &mut state,
+            row,
+            GrowType::AutoWidth,
+            (Sizing::Fill, Sizing::Fix),
+            (0.0, 0.0, 50.0, 20.0),
+        );
+        let (measured_w, measured_h) = measured_size(&state, text);
+        assert!(measured_w < 100.0, "measured width {measured_w}");
+
+        let result = reflow(&state, text);
+
+        // The layout owns the width; the text still owns its height.
+        assert_size(size_after(&state, &result, text), (300.0, measured_h));
+    }
+
+    #[test]
+    fn test_auto_height_text_keeps_the_fill_height_of_its_layout() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        let column = add_flex_frame(&mut state, FlexDirection::Column, (0.0, 0.0, 100.0, 300.0));
+        let text = add_text_in_layout(
+            &mut state,
+            column,
+            GrowType::AutoHeight,
+            (Sizing::Fix, Sizing::Fill),
+            (0.0, 0.0, 100.0, 20.0),
+        );
+        let (_, measured_h) = measured_size(&state, text);
+        assert!(measured_h < 100.0, "measured height {measured_h}");
+
+        let result = reflow(&state, text);
+
+        assert_size(size_after(&state, &result, text), (100.0, 300.0));
+    }
+
+    #[test]
+    fn test_auto_width_text_with_fill_outside_a_layout_keeps_its_measured_width() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let mut state = State::new();
+        state.shapes.initialize(10);
+        // A plain frame: a stale Fill sizing from an old layout does not count.
+        let frame = add_shape(&mut state, None, (0.0, 0.0, 300.0, 100.0), TestLayout::None);
+        shape_mut(&mut state, frame).set_shape_type(Type::Frame(Frame::default()));
+        let text = add_text_in_layout(
+            &mut state,
+            frame,
+            GrowType::AutoWidth,
+            (Sizing::Fill, Sizing::Fill),
+            (0.0, 0.0, 50.0, 20.0),
+        );
+        let measured = measured_size(&state, text);
+
+        let entry = TransformEntry::from_input(text, Matrix::scale((4.0, 1.0)));
+        let result = propagate_modifiers(&state, &[entry], PixelPrecision::Disabled).unwrap();
+
+        assert_size(size_after(&state, &result, text), measured);
     }
 }

@@ -156,7 +156,10 @@
   {:target :esm
    :output-dir "target/tests"
    :runtime :custom
-   :js-options {:js-provider :import}
+   ;; Node ignores the runtime package's "module" entry point.
+   :js-options {:js-provider :import
+                :resolve {"@penpot/plugins-runtime" {:target :file
+                                                     :file "test/frontend_tests/helpers/plugins_runtime.js"}}}
 
 
    :modules
@@ -197,11 +200,17 @@
      :elide-asserts true
      :anon-fn-naming-policy :off}}}
 
+  ;; Release-only Node artifacts. They share target/performance/render-wasm
+  ;; so runner.js can dynamically import the sibling commands.js. The catalog
+  ;; is compiled into the per-build RENDER_BENCH_CASES_DIR directory.
   :bench-render-wasm-runner
-  {:target :node-script
-   :output-to "target/performance/render-wasm/runner.cjs"
-   :output-dir "target/performance/render-wasm/runner/"
-   :main benches.render-wasm.node.cli.main/-main
+  {:target :esm
+   :output-dir "target/performance/render-wasm"
+   :runtime :custom
+   :js-options {:js-provider :import}
+   :modules
+   {:runner
+    {:init-fn benches.render-wasm.node.cli.main/init}}
    :devtools {:autoload false}
 
    :compiler-options
@@ -216,10 +225,13 @@
      :anon-fn-naming-policy :off}}}
 
   :bench-render-wasm-commands
-  {:target :node-library
-   :output-to "target/performance/render-wasm/commands.cjs"
-   :output-dir "target/performance/render-wasm/commands/"
-   :exports {:execute benches.render-wasm.node.cli.deferred/execute}
+  {:target :esm
+   :output-dir "target/performance/render-wasm"
+   :runtime :custom
+   :js-options {:js-provider :import}
+   :modules
+   {:commands
+    {:exports {:execute benches.render-wasm.node.cli.deferred/execute}}}
    :devtools {:autoload false}
 
    :compiler-options
@@ -255,12 +267,25 @@
      :elide-asserts true
      :anon-fn-naming-policy :off}}}
 
+  :bench-render-wasm-dashboard
+  {:target :esm
+   :output-dir "target/performance/render-wasm/dashboard"
+   :js-options {:js-provider :shadow}
+   :modules
+   {:dashboard {:init-fn benches.render-wasm.dashboard.main/init}}
+   :compiler-options
+   {:output-feature-set :es2020}}
+
   :bench-render-wasm-catalog
-  {:target :node-library
-   :output-to #shadow/env ["RENDER_BENCH_CASES_PATH" :default "target/performance/render-wasm/cases.cjs"]
-   :output-dir "target/performance/render-wasm/catalog/"
-   :exports {:collectCases benches.render-wasm.node.catalog.entry/collect-cases
-             :buildIdentity benches.render-wasm.node.catalog.entry/build-identity}
+  {:target :esm
+   :output-dir #shadow/env ["RENDER_BENCH_CASES_DIR" :default "target/performance/render-wasm"]
+   :runtime :custom
+   :js-options {:js-provider :import}
+   :modules
+   {:cases
+    {:exports {:collectCases benches.render-wasm.node.catalog.entry/collect-cases
+               :buildIdentity benches.render-wasm.node.catalog.entry/build-identity
+               :listScenes benches.render-wasm.node.catalog.entry/list-scenes}}}
    :closure-defines {benches.render-wasm.identity/build-id #shadow/env ["RENDER_BENCH_BUILD_ID" :default "unprepared"]}
    :compiler-options {:output-feature-set :es2020
                       :warnings {:fn-deprecated false}}

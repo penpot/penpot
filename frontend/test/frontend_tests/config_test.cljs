@@ -53,6 +53,18 @@
     (t/is (= "http://localhost:9001/"
              (str (resolve-public-uri nil "http://localhost:9001" nil))))))
 
+(t/deftest devenv-enables-demo-users-by-default
+  (t/is (contains? (flags/parse flags/default (apply-devenv-defaults true []))
+                   :demo-users)))
+
+(t/deftest devenv-user-can-disable-demo-users
+  (t/is (not (contains? (flags/parse flags/default (apply-devenv-defaults true [:disable-demo-users]))
+                        :demo-users))))
+
+(t/deftest demo-users-remain-disabled-outside-devenv
+  (t/is (not (contains? (flags/parse flags/default (apply-devenv-defaults false []))
+                        :demo-users))))
+
 (t/deftest devenv-default-disables-admin-console
   (t/testing "in devenv, without user flags, the admin-console is disabled by default"
     (t/is (not (contains? (flags/parse flags/default (apply-devenv-defaults true []))

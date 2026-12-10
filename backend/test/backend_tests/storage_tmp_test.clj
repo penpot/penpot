@@ -7,11 +7,14 @@
 (ns backend-tests.storage-tmp-test
   (:require
    [app.storage.tmp :as tmp]
+   [backend-tests.helpers :as th]
    [clojure.test :as t]
    [datoteka.fs :as fs])
   (:import
    java.nio.file.Files
    java.nio.file.Path))
+
+(t/use-fixtures :once th/with-test-tmp-dir)
 
 (t/deftest temp-path-does-not-create-the-file
   (let [path (tmp/temp-path :prefix "penpot.test." :min-age "6h")]

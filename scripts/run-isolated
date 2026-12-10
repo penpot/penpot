@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Run a backend command with disposable private services.
+
+Runs share a gate that excludes the legacy manager. If cleanup cannot prove
+ownership or that inherited leases were released, it leaves artifacts for
+inspection rather than removing them.
+
+Use list to find retained run directory names, inspect NAME to validate their
+metadata, and recover NAME to stop verified orphan services and remove their
+private directories. Incomplete records require manual inspection.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+from isolated_valkey import IsolatedValkey
+from isolated_valkey import recover as recover_valkey
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+loader = importlib.machinery.SourceFileLoader(
+    "isolated_postgres_manager", str(SCRIPT_DIR / "test-postgres")
+)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+manager = importlib.util.module_from_spec(spec)
+loader.exec_module(manager)
+
+
+def isolated_environment(
+    source, pgport, pgpassword, valkeyport, valkeypassword, run_tmp, storage, tenant
+):
+    env = manager.managed_environment(source, pgport, pgpassword)
+    redis_uri = f"redis://:{quote(valkeypassword, safe='')}@127.0.0.1:{valkeyport}/0"
+    env.update(
+        {
+            "PENPOT_DATABASE_URI": env["PENPOT_TEST_DATABASE_URI"],
+            "PENPOT_DATABASE_USERNAME": env["PENPOT_TEST_DATABASE_USERNAME"],
+            "PENPOT_DATABASE_PASSWORD": env["PENPOT_TEST_DATABASE_PASSWORD"],
+            "PENPOT_REDIS_URI": redis_uri,
+            "PENPOT_TEST_REDIS_URI": redis_uri,
+            "PENPOT_TENANT": tenant,
+            "PENPOT_TEST_TENANT": tenant,
+            "PENPOT_TEST_TMP_DIR": str(run_tmp),
+            "PENPOT_OBJECTS_STORAGE_BACKEND": "fs",
+            "PENPOT_TEST_OBJECTS_STORAGE_BACKEND": "fs",
+            "PENPOT_ASSETS_STORAGE_BACKEND": "assets-fs",
+            "PENPOT_TEST_ASSETS_STORAGE_BACKEND": "assets-fs",
+            "PENPOT_STORAGE_ASSETS_FS_DIRECTORY": str(storage),
+            "PENPOT_TEST_STORAGE_ASSETS_FS_DIRECTORY": str(storage),
+        }
+    )
+    return env
+
+
+def ensure_temporary_root(root):
+    root.mkdir(mode=0o755, exist_ok=True)
+    info = root.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or root.resolve() != root
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) & 0o022
+    ):
+        raise ValueError("unsafe /tmp/penpot directory")
+    return root
+
+
+def temporary_root():
+    return ensure_temporary_root(Path("/tmp/penpot"))
+
+
+def write_run_metadata(directory, metadata):
+    path = directory / "run.json"
+    temp = directory / "run.json.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump(metadata, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, path)
+
+
+def private_json(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError as error:
+        raise ValueError(f"missing metadata {path}; inspect manually") from error
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1
+        ):
+            raise ValueError(f"unsafe metadata: {path}")
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("metadata too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("invalid metadata")  # noqa: TRY004 - untrusted file content
+    return data
+
+
+def checked_directory(path, identity):
+    manager.private_directory(path)
+    info = path.lstat()
+    if (
+        not isinstance(identity, list)
+        or len(identity) != 2
+        or any(type(value) is not int or value < 0 for value in identity)
+        or [info.st_dev, info.st_ino] != identity
+    ):
+        raise ValueError(f"directory identity is uncertain: {path}")
+
+
+def run_path(root, identifier):
+    if not re.fullmatch(r"isolated-[0-9a-f]{32}-[a-z0-9_]{8}", identifier):
+        raise ValueError("invalid run identifier")
+    return root / identifier
+
+
+def inspect_run(root, identifier):
+    directory = run_path(root, identifier)
+    manager.private_directory(directory)
+    data = private_json(directory / "run.json")
+    checked_directory(directory, data.get("run_identity"))
+    name = data.get("postgres")
+    if name != identifier[:41] or not re.fullmatch(r"isolated-[0-9a-f]{32}", name):
+        raise ValueError("invalid PostgreSQL identity")
+    if type(data.get("pid")) is not int or data["pid"] <= 1:
+        raise ValueError("invalid owner identity")
+    if data.get("state") != "ready":
+        raise ValueError("incomplete or missing startup metadata; inspect manually")
+    parent = temporary_root()
+    temporary = data.get("temporary")
+    if not isinstance(temporary, str):
+        raise ValueError("invalid temporary path")  # noqa: TRY004 - untrusted file content
+    temporary = Path(temporary)
+    if temporary.parent != parent or not re.fullmatch(
+        re.escape(name) + r"-[a-z0-9_]{8}", temporary.name
+    ):
+        raise ValueError("invalid temporary path")
+    checked_directory(temporary, data.get("temporary_identity"))
+    valkey_name = data.get("valkey")
+    if not isinstance(valkey_name, str) or not re.fullmatch(
+        r"valkey-[a-z0-9_]{8}", valkey_name
+    ):
+        raise ValueError("missing or invalid Valkey identity")
+    valkey = directory / valkey_name
+    checked_directory(valkey, data.get("valkey_identity"))
+    valkey_metadata = private_json(valkey / "identity.json")
+    if valkey_metadata.get("owner_pid") != data["pid"]:
+        raise ValueError("Valkey owner identity mismatch")
+    return data, directory, temporary, valkey
+
+
+def recover_run(root, runtime, identifier):
+    directory = run_path(root, identifier)
+    # Read only enough to select the lock; validate everything again under it.
+    name = identifier[:41]
+    with manager.name_lock(runtime, "backend", shared=True):  # noqa: SIM117
+        with manager.name_lock(root / "locks", name) as lock_fd:
+            data, directory, temporary, valkey = inspect_run(root, identifier)
+            try:
+                owner_fd = os.pidfd_open(data["pid"])
+            except ProcessLookupError:
+                pass
+            else:
+                os.close(owner_fd)
+                raise ValueError("run owner is live or its PID has been reused")
+            instance = root / "instances" / name
+            pg = manager.read_metadata(instance, name)
+            if manager.instance_state(instance, pg) == "uncertain":
+                raise ValueError("PostgreSQL identity is uncertain")
+            recover_valkey(valkey)
+            manager.operate(root, "stop", name, lock_fd=lock_fd)
+            # Recheck recorded identities before any tree removal.
+            checked_directory(temporary, data["temporary_identity"])
+            checked_directory(directory, data["run_identity"])
+            manager.remove_instance(temporary)
+            manager.remove_instance(directory)
+    return f"{identifier}: recovered"
+
+
+def run(version, child):
+    if child and child[0] == "--":
+        child = child[1:]
+    if not child:
+        raise ValueError("run requires a command after --")
+    if not shutil.which("valkey-server"):
+        raise ValueError("valkey-server not found on PATH")
+    root = manager.state_root()
+    runtime = manager.runtime_root()
+    name = "isolated-" + secrets.token_hex(16)
+    run_dir = None
+    run_tmp = None
+    run_identity = None
+    tmp_identity = None
+    server = None
+    active = [None]
+    interrupted = []
+    result = 1
+    complete = False
+
+    def forward(signum, _frame):
+        if not interrupted:
+            interrupted.append(signum)
+        if active[0] is not None:
+            try:
+                os.killpg(active[0].pid, signum)
+            except ProcessLookupError:
+                pass
+
+    handlers = {
+        sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        with manager.name_lock(runtime, "backend", shared=True) as global_fd:  # noqa: SIM117
+            with manager.name_lock(root / "locks", name) as instance_fd:
+                run_dir = Path(tempfile.mkdtemp(prefix=name + "-", dir=root))
+                run_identity = (run_dir.stat().st_dev, run_dir.stat().st_ino)
+                run_tmp = Path(
+                    tempfile.mkdtemp(prefix=name + "-", dir=temporary_root())
+                )
+                tmp_identity = (run_tmp.stat().st_dev, run_tmp.stat().st_ino)
+                storage = run_dir / "assets"
+                storage.mkdir(mode=0o700)
+                metadata = {
+                    "postgres": name,
+                    "temporary": str(run_tmp),
+                    "pid": os.getpid(),
+                    "temporary_identity": tmp_identity,
+                    "run_identity": run_identity,
+                    "state": "starting",
+                }
+                write_run_metadata(run_dir, metadata)
+                pg = manager.start_instance(root, name, version, lock_fd=instance_fd)
+                if not interrupted:
+                    server = IsolatedValkey.start(run_dir)
+                    info = server.directory.stat()
+                    metadata.update(
+                        state="ready",
+                        valkey=server.directory.name,
+                        valkey_identity=(info.st_dev, info.st_ino),
+                    )
+                    write_run_metadata(run_dir, metadata)
+                if not interrupted:
+                    password = manager.read_private_file(
+                        root / "instances" / name / "password"
+                    ).strip()
+                    env = isolated_environment(
+                        os.environ,
+                        pg["port"],
+                        password,
+                        server.port,
+                        server.password,
+                        run_tmp,
+                        storage,
+                        "test-" + secrets.token_hex(16),
+                    )
+                    process = subprocess.Popen(
+                        child,
+                        cwd=SCRIPT_DIR.parent / "backend",
+                        env=env,
+                        pass_fds=(global_fd, instance_fd),
+                        start_new_session=True,
+                    )
+                    active[0] = process
+                    if interrupted:
+                        forward(interrupted[0], None)
+                    deadline = None
+                    while True:
+                        try:
+                            code = process.wait(timeout=0.2)
+                            break
+                        except subprocess.TimeoutExpired:
+                            if interrupted and deadline is None:
+                                deadline = time.monotonic() + 5
+                            if deadline is not None and time.monotonic() >= deadline:
+                                # The leader is still our child; its process group
+                                # cannot have been reused while it remains alive.
+                                try:
+                                    os.killpg(process.pid, signal.SIGKILL)
+                                except ProcessLookupError:
+                                    pass
+                                code = process.wait()
+                                break
+                    active[0] = None
+                    result = 128 - code if code < 0 else code
+                complete = True
+    finally:
+        try:
+            # Reacquiring both leases proves that descendants retained no leases.
+            # Descendants that deliberately close them remain outside this guarantee.
+            if run_dir is not None:
+                with manager.name_lock(runtime, "backend", shared=True):  # noqa: SIM117
+                    with manager.name_lock(root / "locks", name) as instance_fd:
+                        if server is not None:
+                            server.stop()
+                        instance = root / "instances" / name
+                        if instance.exists() or instance.is_symlink():
+                            manager.operate(root, "stop", name, lock_fd=instance_fd)
+                        # A failed Valkey startup may have left an unverified process.
+                        if not complete and server is None:
+                            raise ValueError(
+                                "startup incomplete; inspect artifacts before removing them"
+                            )
+                        if run_tmp is not None:
+                            manager.private_directory(run_tmp)
+                            info = run_tmp.lstat()
+                            if (info.st_dev, info.st_ino) != tmp_identity:
+                                raise ValueError("temporary directory identity changed")
+                            manager.remove_instance(run_tmp)
+                        manager.private_directory(run_dir)
+                        info = run_dir.lstat()
+                        if (info.st_dev, info.st_ino) != run_identity:
+                            raise ValueError("run directory identity changed")
+                        manager.remove_instance(run_dir)
+        except Exception as error:  # noqa: BLE001 - report any cleanup failure
+            print(
+                f"run-isolated: cleanup failed: {error}; inspect {run_dir}",
+                file=sys.stderr,
+            )
+            result = 1
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+    return 128 + interrupted[0] if interrupted else result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("run")
+    command.add_argument("--version", default="18")
+    command.add_argument("child", nargs=argparse.REMAINDER)
+    commands.add_parser("list", help="list run directories, including incomplete ones")
+    for operation in ("inspect", "recover"):
+        subparser = commands.add_parser(operation)
+        subparser.add_argument("identifier", help="run directory name shown by list")
+    args = parser.parse_args()
+    try:
+        if args.command == "run":
+            return run(args.version, args.child)
+        root = manager.state_root()
+        if args.command == "list":
+            for directory in sorted(root.glob("isolated-*")):
+                print(directory.name)
+        elif args.command == "inspect":
+            data, _, temporary, valkey = inspect_run(root, args.identifier)
+            print(
+                f"{args.identifier}: owner={data['pid']} postgres={data['postgres']} "
+                f"temporary={temporary} valkey={valkey}"
+            )
+        else:
+            print(recover_run(root, manager.runtime_root(), args.identifier))
+    except (ValueError, OSError, RuntimeError, json.JSONDecodeError) as error:
+        print(f"run-isolated: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

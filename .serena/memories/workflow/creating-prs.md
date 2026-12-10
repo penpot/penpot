@@ -13,12 +13,19 @@ PR only on explicit request.
 The `create-pr` shortcut detects the base branch automatically: it ports the
 heuristic of `scripts/detect-target-branch` into `detect_target_branch()` in
 `scripts/gh.py` (local commit graph, no remote/network), usually yielding
-`staging` or `develop`. Do not ask the user for the target branch unless the
-command fails. Pass `--base` only when the detected branch is not the one
-wanted; explicit user context overrides the detection. If detection fails
-with `detected base '<name>' is not a local branch; pass --base explicitly`,
-rerun with `--base <name>` using the name from the error; do not ask the
-user and do not add pre-flight checks for this case.
+`staging` or `develop`. When several branches point at the same commit, it
+prefers one published to a remote and then `staging`/`develop`/`main`, so a
+stale local branch cannot win. Do not ask the user for the target branch
+unless the command fails. Pass `--base` only when the detected branch is not
+the one wanted; explicit user context overrides the detection. If detection
+fails with `detected base '<name>' is not a local branch; pass --base
+explicitly`, rerun with `--base <name>` using the name from the error; do not
+ask the user and do not add pre-flight checks for this case.
+
+The head is the current branch. When it is pushed to a fork, the command
+prefixes it with the fork owner (`<owner>:<branch>`) using the branch's push
+remote, because `gh` looks for a bare head in the base repository. An explicit
+`--head` is passed as-is.
 
 ## Metadata
 
@@ -52,6 +59,7 @@ Policy: `CONTRIBUTING.md` → "Merging", under "Pull Requests".
 Include concise sections covering:
 - what changed and why;
 - related GitHub issues or Taiga stories (`Closes #NNNN` for issues resolved by the PR, `Relates to #NNNN` for context, `Taiga #NNNN`); use the explicit issue assignment process below for each `Closes` issue;
+- security fixes labelled `pr pt`: the advisory as a markdown link, or its GHSA id on its own line after a short label (`Fixes GHSA-…`, `Security advisory: GHSA-…`); the changelog generator ignores ids mentioned only in passing;
 - screenshots or recordings for UI-visible changes;
 - testing performed and residual risk;
 - breaking changes or migration notes, if any.
@@ -102,6 +110,7 @@ worked on the branch, using the canonical model ID rules in
 - For each GitHub issue that a PR resolves, run `python3 scripts/gh.py link-issue <ISSUE_NUMBER> <PR_NUMBER>` after creating or editing the PR. Do not rely on `Closes #NNNN` in the body; it is only human-readable context.
 - The command calls `addCloseIssueReferences` and trusts the successful mutation: GitHub does not reliably report mutation-created links back through `closedByPullRequestsReferences(userLinkedOnly: true)`, so the command exits non-zero only when a link target is missing or the mutation fails. It is safe to rerun and also works for an already merged PR. Do not rely on it to keep the issue open: adding `Closes #N` to the body of an already-merged PR closed the issue immediately when tried (#12896 / PR #12067, 2026-11-09).
 - Skip this process for `Relates to #NNNN` and Taiga references, which do not represent a closing relationship.
+- Merges into `develop` close linked issues through GitHub's closing references. Merges into any other branch are closed by `.github/workflows/issues-close-on-merge.yml` with `stateReason: COMPLETED`, which then triggers `issues-triage.yml` to move the board card. It skips issues already closed and issues linked from other repositories; rerun it with `workflow_dispatch` and `pr_number` to recover a missed close.
 
 ## Before Opening
 

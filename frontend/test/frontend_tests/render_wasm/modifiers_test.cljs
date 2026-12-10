@@ -7,10 +7,13 @@
 (ns frontend-tests.render-wasm.modifiers-test
   (:require
    [app.common.geom.matrix :as gmt]
+   [app.common.geom.rect :as grc]
    [app.common.render-wasm.api.modifiers :as modifiers]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.test-helpers.render-wasm :as thw]
+   [app.main.refs :as refs]
    [app.render-wasm.api :as api]
+   [app.render-wasm.shape :as shape]
    [app.util.timers :as timers]
    [cljs.test :as t :include-macros true]))
 
@@ -128,3 +131,29 @@
         (t/is (= "_set_modifiers" (:fn (ex-data error))))
         (t/is (= :panic (:code (ex-data error))))
         (t/is (empty? @frames))))))
+
+(t/deftest editing-shape-geometry-updates-the-renderer
+  (with-renderer
+    {}
+    (fn [{:keys [^js module]}]
+      (let [geometry (volatile! {})
+            object   {:id id-a
+                      :type :rect
+                      :selrect (grc/make-rect 10 20 30 40)
+                      :transform (gmt/matrix 1 0.25 0.5 2 7 -9)
+                      :rotation 35}
+            objects  {id-a object}
+            setter   (fn [key]
+                       (fn [& values]
+                         (vswap! geometry assoc key (vec values))
+                         js/undefined))]
+        (set! (.-_use_shape module) (fn [_ _ _ _] js/undefined))
+        (set! (.-_set_shape_selrect module) (setter :selrect))
+        (set! (.-_set_shape_transform module) (setter :transform))
+        (set! (.-_set_shape_rotation module) (setter :rotation))
+        (with-redefs [refs/workspace-page-objects (atom objects)]
+          (shape/process-shape-changes! objects {id-a [:selrect :transform :rotation]}))
+        (t/is (= {:selrect [10 20 40 60]
+                  :transform [1 0.25 0.5 2 7 -9]
+                  :rotation [35]}
+                 @geometry))))))

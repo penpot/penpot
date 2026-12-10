@@ -249,6 +249,7 @@ contactarnos
 contener
 contiene
 contexto
+contienen
 danos
 demás
 desactivarlos
@@ -256,6 +257,7 @@ desbloquearla
 deseleccionar
 desuscripción
 durante
+editarlos
 editores
 eje
 eliminarla

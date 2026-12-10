@@ -191,6 +191,7 @@
                          :build (fn [_] (throw (js/Error. "planning must not construct a scene")))})
   (doseq [id [:feature-plan-fixture/second :feature-plan-fixture/first]]
     (decl/register-case! {:id id :scene :feature-plan-fixture :ns "feature-comparison-test"
+                          :description "Defines a case for feature comparison planning."
                           :params {:count 17} :view {:scale 2 :x 10 :y -5} :context :reuse
                           :preparation {:reset :outside-timing :data [1 2]}
                           :run! (fn [_] (throw (js/Error. "planning must not run an operation")))}))
@@ -463,7 +464,7 @@
      :phases [{:phase :preparation :preparation-id id :outcome :completed :events []}]}))
 
 (defn- fake-run-record
-  [selected-build run-home cases options {:keys [kind digest metric-value]
+  [selected-build run-home cases options {:keys [kind digest metric-value preparation-ms main-ms]
                                           :or {kind :completed digest "a" metric-value 10}}]
   (let [run (result/create-run
              {:run-id (:run-id run-home)
@@ -475,7 +476,7 @@
               :metadata {:git {:sha nil :dirty nil}
                          :build {:functional (get-in selected-build [:manifest :functional])
                                  :provenance (get-in selected-build [:manifest :provenance])}
-                         :environment {}
+                         :environment {:browser-engine (:browser-engine options)}
                          :scored? true}})
         failed? (= kind :failed)
         run     (if (= kind :zero-attempts)
@@ -492,7 +493,11 @@
                            :outcome :failed
                            :phases []
                            :failure {:phase "main" :message "fixture failure"}})
-                         (let [prep (preparation case-id digest)]
+                         (let [prep (cond-> (preparation case-id digest)
+                                      (some? preparation-ms) (assoc-in [:phases 0 :elapsed-ms] preparation-ms))
+                               main (cond-> {:phase :main :preparation-id (:preparation-id prep)
+                                             :outcome :completed :events [(metric-entry metric-value)]}
+                                      (some? main-ms) (assoc :elapsed-ms main-ms))]
                            (-> run
                                (result/record-preparation prep)
                                (result/record-attempt
@@ -500,8 +505,7 @@
                                  :preparation-id (:preparation-id prep)
                                  :warmup? false
                                  :outcome :completed
-                                 :phases [{:phase :main :preparation-id (:preparation-id prep)
-                                           :outcome :completed :events [(metric-entry metric-value)]}]}))))))
+                                 :phases [main]}))))))
                    run
                    cases))
         termination (case kind
@@ -603,11 +607,13 @@
     (t/is (some #(= {:message "render failed" :fn "_render" :code 17} %)
                 (:cause failure)))))
 
-(t/deftest ^:async unavailable-or-mismatched-run-evidence-stops-later-configurations
+(t/deftest ^:async unsafe-run-results-stop-later-configurations-and-browsers
   (create-frontend-root)
-  (doseq [[kind message] [[:missing "run record is missing"]
-                          [:mismatch "saved run identity disagrees with execution result"]]]
-    (let [prepared (comparison-prepared ["a"] {:output-dir (path/join @temporary-root (str (random-uuid)))})
+  (doseq [[kind phase message] [[:missing "run-evidence" "run record is missing"]
+                                [:mismatch "run-evidence" "saved run identity disagrees with execution result"]
+                                [:cleanup "run" "could not close the browser"]]]
+    (let [prepared (comparison-prepared ["a"] {:output-dir (path/join @temporary-root (str (random-uuid)))
+                                               :browsers [:firefox :chromium]})
           execute  (execute-service {})
           outcome  (await (feature-comparison/execute
                            (frontend-root) prepared nil
@@ -616,15 +622,24 @@
                                         :execute-run
                                         (^:async fn [root home build cases options signal]
                                           (let [response (await (execute root home build cases options signal))]
-                                            (if (= kind :missing)
-                                              (fs/unlinkSync (:record-path home))
-                                              (files/atomic-write (:record-path home)
-                                                                  (result/encode (assoc (:run response) :run-id (str (random-uuid))))))
-                                            response))})}))
-          record   (saved-comparison outcome)]
+                                            (case kind
+                                              :missing
+                                              (do
+                                                (fs/unlinkSync (:record-path home))
+                                                response)
+                                              :mismatch
+                                              (do
+                                                (files/atomic-write (:record-path home)
+                                                                    (result/encode (assoc (:run response) :run-id (str (random-uuid)))))
+                                                response)
+                                              :cleanup
+                                              (assoc response :exit-code 1 :stop true
+                                                     :errors [(js/Error. message)]))))})}))
+          record   (saved-comparison (first (:browser-results outcome)))]
       (t/is (= 1 (:exit-code outcome)))
+      (t/is (= [:firefox] (mapv :browser-engine (:browser-results outcome))))
       (t/is (= [:failed :unattempted] (mapv :status (:configurations record))))
-      (t/is (= "run-evidence" (get-in record [:configurations 0 :failure :phase])))
+      (t/is (= phase (get-in record [:configurations 0 :failure :phase])))
       (t/is (str/includes? (get-in record [:configurations 0 :failure :message]) message)))))
 
 (t/deftest ^:async returned-storage-failure-wins-over-readable-evidence-and-executor-errors
@@ -1029,6 +1044,53 @@
              (:edge comparison)))
     (t/is (= record (result/decode (fs/readFileSync (get-in result [:home :record-path])
                                                     "utf8"))))))
+
+(t/deftest ^:async saved-edge-compares-phase-samples-present-in-both-runs
+  (create-frontend-root)
+  (let [prepared   (comparison-prepared ["a"])
+        execute    (execute-service
+                    (fn [build]
+                      (if (seq (get-in build [:manifest :functional :features]))
+                        {:main-ms 15}
+                        {:preparation-ms 40 :main-ms 10})))
+        result     (await (feature-comparison/execute
+                           (frontend-root) prepared nil
+                           {:services (comparison-services
+                                       {:prepare-build (build-service {})
+                                        :execute-run execute})}))
+        edge       (first (:edges (saved-comparison result)))
+        comparison (result/decode (fs/readFileSync (:path edge) "utf8"))
+        elapsed    (get-in comparison [:pairs 0 :phase-elapsed])
+        main       (:main elapsed)]
+    (t/is (= 0 (:exit-code result)))
+    (t/is (= #{:main} (set (keys elapsed))))
+    (t/is (= {:baseline-n 1 :candidate-n 1}
+             (select-keys main [:baseline-n :candidate-n])))
+    (t/is (= 5 (get-in main [:change :absolute :value])))
+    (t/is (= 50 (get-in main [:change :percentage :value])))))
+
+(t/deftest ^:async browsers-share-feature-builds-and-save-separate-comparisons
+  (create-frontend-root)
+  (let [out      (comparison-output-dir)
+        prepared (comparison-prepared ["a"] {:output-dir out :browsers [:firefox :chromium]})
+        response (await (feature-comparison/execute
+                         (frontend-root) prepared nil
+                         {:services (comparison-services {:prepare-build (build-service {})
+                                                          :execute-run (execute-service {})})}))
+        records  (mapv (fn [engine]
+                         (result/decode (fs/readFileSync
+                                         (path/join out (name engine) "feature-comparison.transit") "utf8")))
+                       [:firefox :chromium])]
+    (t/is (zero? (:exit-code response)))
+    (t/is (= [:completed :completed] (mapv :status records)))
+    (t/is (= [:firefox :chromium] (mapv #(get-in % [:options :browser-engine]) records)))
+    (t/is (= (mapv #(get-in % [:build :id]) (:configurations (first records)))
+             (mapv #(get-in % [:build :id]) (:configurations (second records)))))
+    (doseq [record records
+            :let [engine (get-in record [:options :browser-engine])
+                  edge   (result/decode (fs/readFileSync (:path (first (:edges record))) "utf8"))]]
+      (t/is (= [engine engine]
+               (mapv #(get-in edge [% :metadata :environment :browser-engine]) [:baseline :candidate]))))))
 
 (t/deftest ^:async attempted-failed-run-continues-and-failed-edge-returns-one
   (create-frontend-root)

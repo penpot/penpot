@@ -1,4 +1,12 @@
-## 1.7.0 (Unreleased)
+## 1.8.0 (Unreleased)
+
+### 🚀 Features
+
+### 🩹 Fixes
+
+- **plugins-runtime:** `Shape.remove()` and `penpot.ungroup()` on the root shape of a page (`page.root`, also returned by `page.findShapes()`) now raise a validation error. It used to delete the root and every shape in the page; the next save then failed, or the page was saved without a root and could no longer be edited. To clear a page, remove the children of its root (`page.root.children.forEach((shape) => shape.remove())`); a loop over `findShapes()` now stops at the root when `throwValidationErrors` is on. Closes #13416.
+
+## 1.7.0 (2026-12-03)
 
 ### 🚀 Features
 
@@ -11,7 +19,10 @@
 
 ### 🩹 Fixes
 
+- **plugins-runtime:** `Shape.remove()` and `penpot.ungroup()` on the root shape of a page (`page.root`, also returned by `page.findShapes()`) now raise a validation error. It used to delete the root and every shape in the page; the next save then failed, or the page was saved without a root and could no longer be edited. To clear a page, remove the children of its root (`page.root.children.forEach((shape) => shape.remove())`); a loop over `findShapes()` now stops at the root when `throwValidationErrors` is on. Closes #13416.
 - **plugin-types:** Clarified that `waitForSave` rejects while a terminal save error remains and recovery may discard unsaved changes.
+- **plugins-runtime:** Manifest URLs must use HTTP or HTTPS; malformed URLs and other schemes are rejected before fetching.
+- **plugins-runtime:** Manifest requests and new plugin UI navigations add a query parameter using the Penpot frontend build tag, or a fresh random value when the runtime is initialized without a tag. Plugin servers must accept extra query parameters; UI scripts and styles still need their own cache policy.
 - **plugins-runtime:** Methods that rejected an invalid value with a plain string (`connectLibrary`, file `restore`, `remove`, `pin`, `export`, `findVersions`, `saveVersion`) now reject with an `Error` carrying the same message.
 - **plugin-runtime:** `LibraryComponent.instance()`, `createShapeFromSvg()` and `createShapeFromSvgWithImages()` now create shapes at the page root instead of inside a board at the page origin. Closes #12086.
 - **plugin-types, plugin-runtime:** Dashboard property setters now update values after backend success and log failures without interrupting the workspace. File moves reject projects in other teams, backend rejections include their type and code, and `project.fileCount` stays at its listing snapshot. Duplicated projects include their file count and pinned state.
@@ -25,6 +36,7 @@
 - **plugins-runtime**: `TokenFontFamilies.resolvedValue` and the `fontFamilies` member of `TokenTypographyValue` now keep a family whose name has several words (`Hanken Grotesk`) as one entry, instead of splitting it into an array of its words, and keep names with words the resolver would otherwise read as colors or numbers (`Red Hat Display`, `Press Start 2P`) unchanged.
 - **plugins-runtime:** A SES `repairIntrinsics` failure at startup (for example, when a browser extension wraps the native `Temporal` global) no longer leaves the whole app blank. Plugins are skipped for that session, the error is logged, and a telemetry event reports the unavailable runtime; the editor, login and sign-up pages load as usual. Plugins work as before in every other environment. When startup fails, SES has already replaced `Function.prototype.toString` in the host realm before throwing, but no intrinsics are hardened and no sandbox is created. Closes #12924.
 - **plugins-runtime:** `Variants.removeProperty()` no longer leaves two variants with the same values. When several variants clash, the top one in the layers panel keeps its values and each lower one gets a numbered value (`Big (1)`, or `(1)` when all its remaining values are empty). Closes #12959.
+- **plugins-runtime:** `Variants.properties` and `Variants.currentValues()` keep the order of the variant properties and values when there are more than eight. They used to come back shuffled, so `removeProperty()` and `renameProperty()` could hit the wrong property when called with an index read from `properties`. Closes #13247.
 
 ## 1.6.0 (2026-11-10)
 

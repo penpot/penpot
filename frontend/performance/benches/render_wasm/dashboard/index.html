@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Renderer benchmarks</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #182332; }
+      body { margin: 0; background: #f6f7fa; }
+      main { max-width: 76rem; margin-inline: auto; padding: 1.5rem; }
+      h1 { margin-top: 0; }
+      #run-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+      .run-card { background: white; border: 1px solid #d8dfe8; border-radius: 0.5rem; padding: 1rem; }
+      .run-picker { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 0.6rem; }
+      .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
+      select, input, button { font: inherit; max-width: 100%; }
+      .optional-status:empty { margin: 0; }
+      .run-summary p { margin: 0; overflow-wrap: anywhere; }
+      .download-case { margin-inline-start: auto; }
+      .case-view { border-top: 1px solid #d8dfe8; margin-top: 1rem; padding-top: 1rem; }
+      .case-chart { overflow-x: auto; }
+      .case-chart > * { min-width: 36rem; }
+      .case-chart > figure { margin: 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Renderer benchmarks</h1>
+      <p>Each chart has its own scale. Compare values on the axes.</p>
+      <p>
+        Each dot is one recorded reading. Triangles mark warmups. Crosses mark
+        readings from failed attempts or preparations. Missing counts executions
+        with no reading for the row.
+      </p>
+      <div id="run-cards"></div>
+      <template id="run-card-template">
+        <article class="run-card">
+          <div id="run-source">
+            <div class="run-picker">
+              <select id="saved-run" aria-label="Choose a run" aria-describedby="run-list-status" disabled></select>
+              <button id="choose-run-file" type="button">or choose file</button>
+              <input id="run-file" type="file" accept=".transit" hidden />
+            </div>
+            <p id="run-list-status" class="optional-status" role="status"></p>
+          </div>
+          <div class="controls run-summary">
+            <p id="run-status" class="optional-status" role="status"></p>
+            <button id="download-run" type="button" aria-label="Download run" hidden>Download</button>
+          </div>
+          <p id="download-status" class="optional-status" role="status"></p>
+          <section id="case-view" class="case-view" aria-label="Case measurements" hidden>
+            <div class="controls">
+              <label for="run-cases">Case</label>
+              <select id="run-cases"></select>
+              <label for="timing-view">Timings</label>
+              <select id="timing-view">
+                <option value="all">All timings</option>
+                <option value="elapsed">Command elapsed</option>
+                <option value="internal">Internal timers</option>
+                <option value="phase">Group by phase</option>
+              </select>
+              <label><input id="show-warmups" type="checkbox" /> Show warmups</label>
+              <label><input id="color-calls" type="checkbox" /> Color by call</label>
+              <label><input id="log-scale" type="checkbox" /> Log scale </label>
+              <button id="download-case" class="download-case" type="button" aria-label="Download case" disabled>Download</button>
+            </div>
+            <p id="case-status" role="status"></p>
+            <div id="case-chart" class="case-chart"></div>
+          </section>
+        </article>
+      </template>
+    </main>
+    <script type="module" src="./dashboard.js"></script>
+  </body>
+</html>

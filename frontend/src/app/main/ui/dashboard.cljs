@@ -80,7 +80,9 @@
         (and (contains? cf/flags :dashboard-templates-section)
              (:can-edit permissions))
 
-        show-deleted? (:can-edit permissions)
+        ;; Also the Personal Projects of a Viewer in an organization,
+        ;; who can delete there but not edit
+        show-deleted? (dtm/can-delete-content? permissions)
 
         section (if (and (not show-deleted?) (= section :dashboard-deleted))
                   :dashboard-recent

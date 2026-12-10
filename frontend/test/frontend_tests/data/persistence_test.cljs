@@ -21,7 +21,9 @@
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.main.data.auth :as da]
    [app.main.data.changes :as dch]
+   [app.main.data.common :as dc]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
    [app.main.data.persistence.commits :as pcm]
@@ -33,6 +35,7 @@
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.util.i18n :as i18n]
+   [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -249,13 +252,16 @@
 
   Evaluates to a promise resolving once `f` settles and teardown completes;
   `await` it from an `^:async` test. The transport answers when the test
-  pushes into `:response` (scenario timing stays in test hands); delivery
-  is asynchronous, so await each effect — via `wait-for` — before asserting
-  it. `f` is awaited (usually an `^:async` fn)."
+  pushes into `:response` (scenario timing stays in test hands); delivery is
+  asynchronous — a promise microtask (`observe-on :asap`), so no timer can
+  race it — and the `:answers` atom lists the answers already delivered to
+  the pipeline, so await each effect — via `wait-for` — before asserting it.
+  `f` is awaited (usually an `^:async` fn)."
   [f]
   (let [clock    (atom 0)
         ticks    (rx/subject)
         response (rx/subject)
+        answers  (atom [])
         requests (atom [])
         reports  (atom [])
         causes   (atom [])
@@ -269,7 +275,10 @@
        rx/interval            (mock/stub (fn [_] ticks))
        rp/cmd!                (mock/stub (fn [cmd params]
                                            (swap! requests conj {:cmd cmd :params params})
-                                           (->> response (rx/take 1) (rx/observe-on :async))))
+                                           (->> response
+                                                (rx/take 1)
+                                                (rx/observe-on :asap)
+                                                (rx/tap #(swap! answers conj %)))))
        st/state               store
        errors/generate-report (fn [cause & _]
                                 (swap! causes conj cause)
@@ -286,8 +295,9 @@
        st/ongoing-tasks       (atom #{})}
       (try
         (ptk/emit! store (dps/initialize-persistence))
-        (await (f {:clock clock :ticks ticks :response response :requests requests
-                   :causes causes :reports reports :store store :file-id file-id}))
+        (await (f {:clock clock :ticks ticks :response response :answers answers
+                   :requests requests :causes causes :reports reports
+                   :store store :file-id file-id}))
         (finally
           (rx/dispose! store)
           (rx/end! ticks)
@@ -354,18 +364,18 @@
 ;; watchdog; a later hang reports again. Proves: progress resets the clock,
 ;; and every new stall earns its own report.
 ;;
-;; Note the awaits: a push only schedules delivery, so each tick must
-;; observe the completed save — awaiting after the push is what separates
-;; "answered" from "completed".
+;; Note the waits: `answer!` resolves once the answer reaches the pipeline,
+;; so each tick must still observe the completed save — the store wait is
+;; what separates "answered" from "completed".
 (t/deftest ^:async successful-saves-reset-the-stall-clock-and-allow-a-new-report
   (await
    (with-watchdog
-     (^:async fn [{:keys [clock ticks reports response store file-id]}]
+     (^:async fn [{:keys [clock ticks reports response answers store file-id]}]
        (ptk/emit! store (local-commit file-id) ::dps/force-persist
                   (local-commit file-id) ::dps/force-persist)
        ;; Phase 1 — two commits share the first request; its landing starts the second.
        (reset! clock 290000)
-       (rx/push! response {:revn 1})
+       (await (thp/answer! response answers {:revn 1}))
        (await (async/wait-for-store store #(= 1 (count (get-in @store [:persistence :queue])))
                                     "first save lands, second request starts"))
        (reset! clock 300001)
@@ -379,7 +389,7 @@
        (await (async/wait-for #(= 1 (count @reports)) "second request stalls"))
        (t/is (= 1 (count @reports)) "The second request has now stalled")
 
-       (rx/push! response {:revn 2})
+       (await (thp/answer! response answers {:revn 2}))
        (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                 (empty? (get-in @store [:persistence :queue])))
                                     "second save lands"))
@@ -617,6 +627,60 @@
                "the released edit leaves the history")
          (t/is (empty? @requests) "the released edit is not sent"))))))
 
+;; Scenario: the open file belongs to team A and its save failed for lost
+;; permission. The user's permissions then change in team B, another team
+;; open in no file. Proves: a change in team B neither releases the queued
+;; edit nor reverts the canvas; the same change in team A does.
+(t/deftest ^:async a-permissions-change-in-another-team-keeps-the-failed-edit
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id requests failures store]}]
+       (let [page-id    (uuid/next)
+             shape-id   (uuid/next)
+             team-a     (uuid/next)
+             team-b     (uuid/next)
+             commit     (thp/rename-commit file-id page-id shape-id "A" "B")
+             can-edit   {:is-owner true :is-admin true :can-edit true}]
+         (ptk/emit! store
+                    #(assoc % :current-team-id team-a)
+                    (thp/open-file file-id page-id (thp/file-data page-id shape-id "B"))
+                    #(assoc % :workspace-undo {:items [(thp/undo-entry commit)] :index 0})
+                    commit
+                    #(assoc-in % [:permissions :can-edit] false)
+                    ::dps/force-persist)
+         (await (async/wait-for-store store #(= :error (get-in @store [:persistence :status]))
+                                      "lost permission fails the save"))
+
+         (ptk/emit! store
+                    #(assoc-in % [:permissions :can-edit] true)
+                    (dc/change-team-permissions {:team-id team-b :permissions can-edit}))
+         (await (async/settle))
+         (t/is (= :error (get-in @store [:persistence :status]))
+               "a change in team B leaves the failure in place")
+         (t/is (= 1 (count (get-in @store [:persistence :queue])))
+               "the edit stays queued")
+         (t/is (= "B" (thp/shape-name store file-id page-id shape-id))
+               "the canvas keeps the edit")
+         (t/is (= 1 (count @failures)) "no notice for a change in team B")
+
+         (ptk/emit! store (dc/change-team-permissions {:team-id team-a :permissions can-edit}))
+         (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
+                                                  (empty? (get-in @store [:persistence :queue])))
+                                      "the same change in team A releases the edit"))
+         (t/is (= "A" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (empty? @requests) "the released edit is not sent"))))))
+
+(t/deftest open-file-team-change-matches-only-the-open-file-team
+  (let [team-a (uuid/next)
+        team-b (uuid/next)
+        state  {:current-team-id team-a}]
+    (t/is (dps/open-file-team-change? state (dc/change-team-role {:team-id team-a :role :viewer})))
+    (t/is (dps/open-file-team-change? state (dc/change-team-permissions {:team-id team-a :permissions {}})))
+    (t/is (not (dps/open-file-team-change? state (dc/change-team-role {:team-id team-b :role :viewer}))))
+    (t/is (not (dps/open-file-team-change? state (dc/change-team-permissions {:team-id team-b :permissions {}}))))
+    (t/is (not (dps/open-file-team-change? state (ptk/data-event ::dps/resume-persistence {:team-id team-a})))
+          "only team permission changes count")))
+
 ;; Answers every save with an unexpected server error, a terminal failure.
 (defn- server-error
   [_ _]
@@ -735,16 +799,24 @@
 
 (defn- check-save-failure-warning
   "Fails a queued save with `cause-type` and asserts the hint shown to the
-  user; authentication failures have their own UI and must stay silent."
+  user; authentication failures have their own UI and must stay silent.
+
+  The authentication flow logs out and shows a warning 500 ms later, both
+  on the global store. Both are mocked: run for real, they fire after the
+  test ends and reach the `rp/cmd!` stub of a later test."
   [cause-type]
   (with-persistence
     (^:async fn [{:keys [file-id response store]}]
-      (let [notifications (atom [])]
+      (let [notifications (atom [])
+            logouts       (atom 0)]
         (await
          (mock/with-mocks*
            {errors/flash (fn [& params]
                            (swap! notifications conj (apply hash-map params)))
-            i18n/tr      (mock/stub #(str "translated:" %))}
+            i18n/tr      (mock/stub #(str "translated:" %))
+            da/logout    (mock/stub #(do (swap! logouts inc)
+                                         (ptk/data-event ::logout)))
+            ts/schedule  mock/noop}
            (ptk/emit! store (local-commit file-id) ::dps/force-persist)
            (.error response (ex-info "Raw transport details" {:type cause-type}))
            (await (async/wait-for-store store #(= :error (get-in @store [:persistence :status]))
@@ -754,7 +826,8 @@
              (ptk/handle-error (assoc data ::errors/instance (ex-info "Save failed" data))))
            (if (= cause-type :authentication)
              (do (await (async/settle))
-                 (t/is (empty? @notifications)))
+                 (t/is (empty? @notifications))
+                 (t/is (= 1 @logouts)))
              (do (await (async/wait-for #(seq @notifications) "save-failure toast"))
                  (t/is (= ["translated:errors.save-failed"]
                           (mapv :hint @notifications)))))))))))
@@ -870,7 +943,7 @@
 (t/deftest ^:async initialization-recovers-an-unsent-commit-with-a-dangling-run-id
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (let [commit (pcm/queue-entry [@(local-commit file-id)])
              id     (:id commit)]
          (ptk/emit! store
@@ -880,7 +953,7 @@
                     (dps/initialize-persistence))
          (await (async/wait-for #(= 1 (count @requests)) "dangling commit is sent" {:signal requests$}))
          (t/is (= 1 (count @requests)))
-         (rx/push! response {:revn 1})
+         (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                   (empty? (get-in @store [:persistence :queue])))
                                       "recovered save lands"))
@@ -892,12 +965,12 @@
   reinitializes persistence: the pending request must not be sent again."
   [interrupt]
   (with-persistence
-    (^:async fn [{:keys [file-id response requests requests$ store]}]
+    (^:async fn [{:keys [file-id response answers requests requests$ store]}]
       (apply ptk/emit! store (local-commit file-id) ::dps/force-persist interrupt)
       (ptk/emit! store (dps/initialize-persistence))
       (await (async/wait-for #(= 1 (count @requests)) "only the active request is sent" {:signal requests$}))
       (t/is (= 1 (count @requests)))
-      (rx/push! response {:revn 1})
+      (await (thp/answer! response answers {:revn 1}))
       (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                (empty? (get-in @store [:persistence :queue])))
                                    "active request completes"))
@@ -967,10 +1040,10 @@
 (t/deftest ^:async recovery-keeps-an-acknowledgment-received-without-a-runner
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests store]}]
+     (^:async fn [{:keys [file-id response answers requests store]}]
        (ptk/emit! store (local-commit file-id) ::dps/force-persist
                   (ptk/data-event ::dps/error))
-       (rx/push! response {:revn 1})
+       (await (thp/answer! response answers {:revn 1}))
        (await (async/wait-for-store store #(= 1 (count (get-in @store [:persistence :queue])))
                                     "acknowledged commit stays queued"))
        (t/is (= 1 (count (get-in @store [:persistence :queue]))))
@@ -989,7 +1062,7 @@
 (t/deftest ^:async recovery-sends-again-a-save-with-an-unknown-outcome
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (let [commit (assoc (pcm/queue-entry [@(local-commit file-id)]) ::dps/request-id (uuid/next))
              id     (:id commit)]
          (ptk/emit! store
@@ -998,7 +1071,7 @@
                     (dps/initialize-persistence))
          (await (async/wait-for #(= 1 (count @requests)) "the commit is sent again" {:signal requests$}))
          (t/is (= id (:commit-id (second (first @requests)))))
-         (rx/push! response {:revn 1})
+         (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                   (empty? (get-in @store [:persistence :queue])))
                                       "the resent commit saves"))
@@ -1011,7 +1084,7 @@
 (t/deftest ^:async initialization-flushes-buffered-edits-without-duplicating-them
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (ptk/emit! store (local-commit file-id)
                   (dps/initialize-persistence)
                   ::dps/force-persist)
@@ -1023,7 +1096,7 @@
                               {:signal (rx/merge requests$ (ptk/input-stream store))}))
        (t/is (= 1 (count @requests)))
        (t/is (= 1 (count (get-in @store [:persistence :queue]))))
-       (rx/push! response {:revn 1})
+       (await (thp/answer! response answers {:revn 1}))
        (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                     "buffered edit saves"))
        (t/is (= :saved (get-in @store [:persistence :status])))))))
@@ -1052,14 +1125,14 @@
 (t/deftest ^:async unsaved-edits-keep-the-leave-page-guard
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store tasks]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store tasks]}]
        (ptk/emit! store (local-commit file-id))
        (await (async/wait-for #(contains? @tasks :persistence)
                               "a buffered edit turns the guard on"))
        (ptk/emit! store ::dps/force-persist)
        (await (async/wait-for #(seq @requests) "the edit is sent" {:signal requests$}))
        (t/is (contains? @tasks :persistence) "the guard stays on while the save is in flight")
-       (rx/push! response {:revn 1})
+       (await (thp/answer! response answers {:revn 1}))
        (await (async/wait-for #(not (contains? @tasks :persistence))
                               "the save turns the guard off"))
        (t/is (= :saved (get-in @store [:persistence :status])))))))
@@ -1071,18 +1144,18 @@
 (t/deftest ^:async edits-buffered-during-a-save-keep-the-leave-page-guard
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store tasks]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store tasks]}]
        (ptk/emit! store (local-commit file-id) ::dps/force-persist)
        (await (async/wait-for #(= 1 (count @requests)) "the first edit is sent" {:signal requests$}))
        (ptk/emit! store (local-commit file-id))
-       (rx/push! response {:revn 1})
+       (await (thp/answer! response answers {:revn 1}))
        (await (async/wait-for-store store #(empty? (get-in @store [:persistence :queue]))
                                     "the first save lands"))
        (await (async/settle))
        (t/is (contains? @tasks :persistence) "the buffered edit keeps the guard on")
        (ptk/emit! store ::dps/force-persist)
        (await (async/wait-for #(= 2 (count @requests)) "the buffered edit is sent" {:signal requests$}))
-       (rx/push! response {:revn 2})
+       (await (thp/answer! response answers {:revn 2}))
        (await (async/wait-for #(not (contains? @tasks :persistence))
                               "the second save turns the guard off"))
        (t/is (empty? (get-in @store [:persistence :queue])))))))
@@ -1166,7 +1239,7 @@
   (let [done (atom false)]
     (await
      (with-persistence
-       (^:async fn [{:keys [file-id response requests requests$ store]}]
+       (^:async fn [{:keys [file-id response answers requests requests$ store]}]
          (await
           (mock/with-mocks*
             {refs/persistence (l/derived :persistence store)}
@@ -1175,7 +1248,7 @@
             (await (async/wait-for #(= 1 (count @requests)) "the edit is sent at once" {:signal requests$}))
             (await (async/settle))
             (t/is (false? @done) "the wait holds while the save is in flight")
-            (rx/push! response {:revn 1})
+            (await (thp/answer! response answers {:revn 1}))
             (await (async/wait-for #(true? @done) "the landed save ends the wait"))
             (t/is (not (dps/unsaved-changes? @store #{file-id}))))))))))
 
@@ -1236,12 +1309,49 @@
          (t/is (= 1 (count @events)))
          (t/is (= {:cause-type :validation
                    :code :referential-integrity
+                   :file-id file-id
+                   :error-codes [:missing-slot :parent-not-found]
                    :retrying false
                    :queued-commits 1}
                   (select-keys (first @events)
-                               [:cause-type :code :retrying :queued-commits])))))
+                               [:cause-type :code :file-id :error-codes
+                                :retrying :queued-commits])))))
      (fn [_ _]
-       (rx/throw (ex-info "invalid" {:type :validation :code :referential-integrity}))))))
+       (rx/throw (ex-info "invalid" {:type :validation
+                                     :code :referential-integrity
+                                     :details [{:code :parent-not-found}
+                                               {:code :missing-slot}
+                                               {:code :parent-not-found}]}))))))
+
+;; Scenario: the server keeps the valid commits of a save and rejects one
+;; as invalid data. Proves: the undone commit is counted as a failed save,
+;; with its file and validation codes, while the queue keeps going.
+(t/deftest ^:async a-rejected-commit-emits-a-save-failed-event
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id response store]}]
+       (let [events   (save-failed-events store)
+             page-id  (uuid/next)
+             shape-id (uuid/next)
+             commit   (thp/rename-commit file-id page-id shape-id "A" "B")]
+         (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "B")))
+         (ptk/emit! store commit ::dps/force-persist)
+         (rx/push! response (assoc-in (thp/rejection (:id @commit))
+                                      [:rejected :error :details]
+                                      [{:code :missing-slot}]))
+         (await (async/wait-for #(seq @events) "the event is emitted"))
+         (await (async/settle))
+         (t/is (= 1 (count @events)))
+         (t/is (= {:cause-type :validation
+                   :code :referential-integrity
+                   :file-id file-id
+                   :error-codes [:missing-slot]
+                   :retrying false
+                   :rejected-commits 1}
+                  (select-keys (first @events)
+                               [:cause-type :code :file-id :error-codes
+                                :retrying :rejected-commits])))
+         (t/is (not= :error (get-in @store [:persistence :status]))))))))
 
 ;; Buffered commits.
 
@@ -1251,7 +1361,7 @@
 (t/deftest ^:async buffered-commits-stay-in-the-store-until-queued
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (let [commit (local-commit file-id)]
          (ptk/emit! store commit)
          (await (async/wait-for-store store #(seq (get-in @store [:persistence :buffer]))
@@ -1265,7 +1375,7 @@
                   (->> (get-in @store [:persistence :queue])
                        (mapcat #(get-in @store [:persistence :index % :commits]))
                        (mapv :id))))
-         (rx/push! response {:revn 1})
+         (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the save lands")))))))
 
@@ -1365,7 +1475,7 @@
 (t/deftest ^:async a-repair-answered-before-its-message-goes-under-the-saved-commit
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (let [session-id (uuid/next)
              page-id    (uuid/next)
              shape-id   (uuid/next)
@@ -1376,9 +1486,10 @@
          (open-with-new-child store file-id session-id page-id shape-id child)
          (ptk/emit! store commit ::dps/force-persist)
          (await (async/wait-for #(= 1 (count @requests)) "the new child is sent" {:signal requests$}))
-         (rx/push! response {:revn 0
-                             :lagged [(lagged-row file-id 1 repair-session-id repair)
-                                      (lagged-row file-id 2 session-id (:redo-changes @commit))]})
+         (await (thp/answer! response answers
+                             {:revn 0
+                              :lagged [(lagged-row file-id 1 repair-session-id repair)
+                                       (lagged-row file-id 2 session-id (:redo-changes @commit))]}))
          (await (async/wait-for-store store #(get-in @store [:persistence :index (:id @commit) ::dps/awaiting])
                                       "the saved commit waits for the repair"))
          (t/is (= [(:id @commit)] (vec (get-in @store [:persistence :queue]))))
@@ -1395,7 +1506,7 @@
 (t/deftest ^:async a-save-answer-does-not-wait-for-changes-already-received
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (let [session-id (uuid/next)
              page-id    (uuid/next)
              shape-id   (uuid/next)
@@ -1407,9 +1518,10 @@
          (ptk/emit! store commit ::dps/force-persist)
          (await (async/wait-for #(= 1 (count @requests)) "the new child is sent" {:signal requests$}))
          (ptk/emit! store (thp/remote-commit file-id 1 repair))
-         (rx/push! response {:revn 0
-                             :lagged [(lagged-row file-id 1 repair-session-id repair)
-                                      (lagged-row file-id 2 session-id (:redo-changes @commit))]})
+         (await (thp/answer! response answers
+                             {:revn 0
+                              :lagged [(lagged-row file-id 1 repair-session-id repair)
+                                       (lagged-row file-id 2 session-id (:redo-changes @commit))]}))
          (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                   (empty? (get-in @store [:persistence :queue])))
                                       "the save lands at once"))
@@ -1429,7 +1541,7 @@
     (try
       (await
        (with-persistence
-         (^:async fn [{:keys [file-id response requests requests$ store]}]
+         (^:async fn [{:keys [file-id response answers requests requests$ store]}]
            (await
             (mock/with-mocks*
               {rx/timer (mock/stub (fn [ms]
@@ -1445,10 +1557,11 @@
                 (open-with-new-child store file-id session-id page-id shape-id child)
                 (ptk/emit! store commit ::dps/force-persist)
                 (await (async/wait-for #(= 1 (count @requests)) "the new child is sent" {:signal requests$}))
-                (rx/push! response {:revn 0
-                                    :lagged [(lagged-row file-id 1 repair-session-id
-                                                         [(set-root-children page-id [shape-id])])
-                                             (lagged-row file-id 2 session-id (:redo-changes @commit))]})
+                (await (thp/answer! response answers
+                                    {:revn 0
+                                     :lagged [(lagged-row file-id 1 repair-session-id
+                                                          [(set-root-children page-id [shape-id])])
+                                              (lagged-row file-id 2 session-id (:redo-changes @commit))]}))
                 (await (async/wait-for-store store #(get-in @store [:persistence :index (:id @commit) ::dps/awaiting])
                                              "the saved commit waits for the repair"))
                 (t/is (zero? @reloads))
@@ -1468,7 +1581,7 @@
 (t/deftest ^:async a-save-sends-each-commit-as-its-own-group
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (let [commit1 (local-commit file-id)
              commit2 (local-commit file-id)]
          (ptk/emit! store commit1 commit2 ::dps/force-persist)
@@ -1478,7 +1591,7 @@
            (t/is (= [{:commit-id (:id @commit1) :changes (:redo-changes @commit1)}
                      {:commit-id (:id @commit2) :changes (:redo-changes @commit2)}]
                     (:changes-with-metadata params))))
-         (rx/push! response {:revn 1})
+         (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the save lands")))))))
 
@@ -1490,14 +1603,14 @@
 (t/deftest ^:async waiting-for-the-save-covers-the-buffered-edits
   (await
    (with-persistence
-     (^:async fn [{:keys [file-id response requests requests$ store]}]
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
        (let [released? #(dps/terminal-status? (:persistence @store))]
          (ptk/emit! store (local-commit file-id) ::dps/force-persist)
          (await (async/wait-for #(= 1 (count @requests)) "the first edit is sent" {:signal requests$}))
          (ptk/emit! store (local-commit file-id))
          (await (async/wait-for-store store #(seq (get-in @store [:persistence :buffer]))
                                       "the second edit waits in the buffer"))
-         (rx/push! response {:revn 1})
+         (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                   (empty? (get-in @store [:persistence :queue])))
                                       "the first save lands"))
@@ -1505,5 +1618,5 @@
          (t/is (not (released?)) "the buffered edit is not saved yet")
          (ptk/emit! store ::dps/force-persist)
          (await (async/wait-for #(= 2 (count @requests)) "the buffered edit is sent" {:signal requests$}))
-         (rx/push! response {:revn 2})
+         (await (thp/answer! response answers {:revn 2}))
          (await (async/wait-for released? "the waiters are released")))))))

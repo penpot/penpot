@@ -40,7 +40,7 @@
    [app.main.ui.workspace.sidebar.scale :refer [scale-sidebar*]]
    [app.main.ui.workspace.sidebar.shortcuts :refer [shortcuts-container*]]
    [app.main.ui.workspace.sidebar.sitemap :refer [sitemap*]]
-   [app.main.ui.workspace.sidebar.versions :refer [versions-toolbox*]]
+   [app.main.ui.workspace.sidebar.versions :refer [menu-open-ref versions-toolbox*]]
    [app.main.ui.workspace.tokens.sidebar :refer [tokens-sidebar-tab*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
@@ -248,6 +248,38 @@
         selected
         (deref selected*)
 
+        menu-open
+        (mf/deref menu-open-ref)
+
+        panel-ref
+        (mf/use-ref nil)
+
+        ;; Focus the panel when it opens, so Escape reaches it whether it
+        ;; was opened from the header, the shortcut or the main menu.
+        on-panel-ref
+        (mf/use-fn
+         (fn [node]
+           (mf/set-ref-val! panel-ref node)
+           (when (some? node)
+             (dom/focus! node))))
+
+        ;; The open menu closes itself on the keyup of this same Escape,
+        ;; so the panel only has to stay open. Focus would stay on the
+        ;; menu's trigger, where the browser draws its focus ring after a
+        ;; key press; the panel takes it back instead, since it has no
+        ;; ring and the next Escape closes it. The rename box stops its
+        ;; own Escape, so it never reaches the panel.
+        dismiss-nested
+        (mf/use-fn
+         (mf/deps menu-open)
+         (fn []
+           (when menu-open
+             (some-> (mf/ref-val panel-ref) (dom/focus!))
+             true)))
+
+        on-key-down
+        (hooks/use-escape-to-close on-close-document-history dismiss-nested)
+
         on-change-tab
         (mf/use-fn
          #(reset! selected* %))
@@ -267,21 +299,25 @@
                              :on-click on-close-document-history
                              :icon i/close}]))]
 
-    [:> tab-switcher* {:tabs tabs
-                       :selected selected
-                       :on-change on-change-tab
-                       :class (stl/css :left-sidebar-tabs)
-                       :action-button-position "end"
-                       :action-button button}
+    [:div {:class (stl/css :history-content)
+           :ref on-panel-ref
+           :tab-index -1
+           :on-key-down on-key-down}
+     [:> tab-switcher* {:tabs tabs
+                        :selected selected
+                        :on-change on-change-tab
+                        :class (stl/css :left-sidebar-tabs)
+                        :action-button-position "end"
+                        :action-button button}
 
-     (case selected
-       "history"
-       [:article {:class (stl/css :history-tab)}
-        [:> versions-toolbox* {}]]
+      (case selected
+        "history"
+        [:article {:class (stl/css :history-tab)}
+         [:> versions-toolbox* {}]]
 
-       "actions"
-       [:article {:class (stl/css :versions-tab)}
-        [:> history-toolbox*]])]))
+        "actions"
+        [:article {:class (stl/css :versions-tab)}
+         [:> history-toolbox*]])]]))
 
 (mf/defc right-sidebar*
   [{:keys [layout section file-id page-id drawing-tool active-tokens] :as props}]

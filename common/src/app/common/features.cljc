@@ -38,9 +38,6 @@
 (def ^:dynamic *current* #{})
 (def ^:dynamic *new* nil)
 
-(def ^:dynamic *wrap-with-objects-map-fn* identity)
-(def ^:dynamic *wrap-with-pointer-map-fn* identity)
-
 ;; A set of supported features
 (def supported-features
   #{"fdata/objects-map"
@@ -53,8 +50,8 @@
     "plugins/runtime"
     "tokens/numeric-input"
     "design-tokens/v1"
-    "text-editor/v2-html-paste"
-    "text-editor/v2"
+    "text-editor/v2-html-paste" ; legacy
+    "text-editor/v2" ; legacy
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
@@ -79,8 +76,8 @@
 (def frontend-only-features
   #{"styles/v2"
     "plugins/runtime"
-    "text-editor/v2-html-paste"
-    "text-editor/v2"
+    "text-editor/v2-html-paste" ; legacy
+    "text-editor/v2" ; legacy
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "tokens/numeric-input"
@@ -130,8 +127,6 @@
     :feature-fdata-pointer-map "fdata/pointer-map"
     :feature-plugins "plugins/runtime"
     :feature-design-tokens "design-tokens/v1"
-    :feature-text-editor-v2 "text-editor/v2"
-    :feature-text-editor-v2-html-paste "text-editor/v2-html-paste"
     :feature-text-editor-wasm "text-editor-wasm/v1"
     :feature-text-editor-wasm-html-paste "text-editor-wasm/v1-html-paste"
     :feature-render-wasm "render-wasm/v1"

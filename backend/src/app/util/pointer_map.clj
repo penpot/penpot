@@ -22,20 +22,32 @@
   be regenerated, and is resposability of the hashmap user to properly
   garbage collect the unused/unreferenced objects.
 
+  The pointers created by `app.features.fdata/enable-pointer-map` carry
+  the `:file-id` of the file they belong to in their metadata: fragment
+  rows are keyed by `(file_id, id)`, so a pointer without it cannot be
+  resolved, and the loader takes both from the pointer instead of
+  relying on a per-file binding. Change pointer metadata with
+  `vary-meta`, which merges over the current map and keeps the file id;
+  `with-meta` replaces the whole metadata and drops it.
+
   For properly work it requires some dynamic vars binded to
   appropriate values:
 
   - *load-fn*: when you instantatiate an object by ID, on first access
     to the contents of the hash-map will try to load the real data by
-    calling the function binded to that dynamic var.
+    calling the function binded to that dynamic var with the pointer's
+    `:file-id` and its id.
 
   - *tracked*: when you instantiate an object or modify it, it is updated
     on the atom (holding a hashmap) binded to this var; if no binding is
     available, no tracking is performed. Tracking is needed for finally
     persist to external storage all modified objects.
-  "
+
+  - *metadata*: extra metadata attached to every pointer created while
+    it is binded; it is how the current file id reaches `wrap`."
 
   (:require
+   [app.common.exceptions :as ex]
    [app.common.fressian :as fres]
    [app.common.time :as ct]
    [app.common.transit :as t]
@@ -57,6 +69,8 @@
 (def ^:dynamic *load-fn* nil)
 (def ^:dynamic *tracked* nil)
 (def ^:dynamic *metadata* {})
+;; 2.20 only: pre-2.20 pointers can lack their owning file id.
+(def ^:dynamic *legacy-file-id* nil)
 
 (declare create)
 
@@ -91,7 +105,13 @@
     (when-not *load-fn*
       (throw (UnsupportedOperationException. "load is not supported when *load-fn* is not bind")))
 
-    (when-let [data (*load-fn* id)]
+    (when-not (:file-id mdata)
+      (ex/raise :type :internal
+                :code :pointer-without-file-id
+                :hint "pointer metadata has no :file-id"
+                :id id))
+
+    (when-let [data (*load-fn* (:file-id mdata) id)]
       (set! odata data))
 
     (set! loaded? true)
@@ -133,6 +153,9 @@
     (or mdata {}))
 
   (withMeta [_ mdata']
+    ;; The metadata replaces the previous one, so `with-meta` drops the
+    ;; `:file-id` and the pointer becomes unresolvable; use `vary-meta` to
+    ;; change pointer metadata (it merges over the current map).
     (let [changed? (not= mdata mdata')
           ;; A fragment row never changes after it is written, so a
           ;; metadata change is a new pointer (fresh id + tracked), like
@@ -230,7 +253,10 @@
      (some-> *tracked* (swap! assoc id pmap))
      pmap))
   ([id mdata]
-   (let [pmap (PointerMap. id mdata {} false false)]
+   (let [mdata (if (and *legacy-file-id* (not (:file-id mdata)))
+                 (assoc mdata :file-id *legacy-file-id*)
+                 mdata)
+         pmap (PointerMap. id mdata {} false false)]
      (some-> *tracked* (swap! assoc id pmap))
      pmap)))
 
@@ -244,7 +270,9 @@
     (do
       (some-> *tracked* (swap! assoc (get-id data) data))
       data)
-    (let [mdata (assoc (meta data) :created-at (ct/now))
+    ;; The bound metadata wins: the file that wraps the pointer is the one
+    ;; that writes its fragment row, so its `:file-id` is authoritative.
+    (let [mdata (assoc (merge (meta data) *metadata*) :created-at (ct/now))
           id    (uuid/next)
           pmap  (PointerMap. id
                              mdata
@@ -283,5 +311,4 @@
   :class PointerMap
   :wfn (fn [val]
          [(get-id val) (meta val)])})
-
 

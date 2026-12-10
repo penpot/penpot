@@ -92,8 +92,14 @@
 (def has-comment-permissions?
   (perms/make-comment-predicate-fn perms/get-file-read-permissions))
 
+(def has-delete-permissions?
+  (perms/make-deletion-predicate-fn bfc/get-file-permissions))
+
 (def check-edition-permissions!
   (perms/make-check-fn has-edit-permissions?))
+
+(def check-delete-permissions
+  (perms/make-check-fn has-delete-permissions?))
 
 (def check-read-permissions!
   (perms/make-check-fn has-read-permissions?))
@@ -216,13 +222,12 @@
           (feat.fdata/realize-pointers cfg file)
           file)
 
-        ;; This operation is needed for backward comapatibility with
-        ;; frontends that does not support objects-map mechanism; this
-        ;; just converts all objects map instaces to plain maps
-        (if (and (contains? (:features file) "fdata/objects-map")
-                 (not (contains? (:features params) "fdata/objects-map")))
-          (feat.fdata/realize-objects cfg file)
-          file)
+        ;; `fdata/objects-map` is not negotiated: the feature is
+        ;; consolidated and every client decodes `ObjectsMap` through its
+        ;; transit handler. Converting it here rewrites the page map, and
+        ;; doing that on a page that is still a pointer produces a fresh
+        ;; fragment id with no row behind it (a read never persists), so
+        ;; the client would get a 404 for every page.
 
         ;; The storage pointer is internal bookkeeping: it never leaves the
         ;; backend in a response.
@@ -244,6 +249,17 @@
    [:share-id {:optional true} ::sm/uuid]])
 
 (defn- get-file-fragment
+  "Read one fragment of a file for the client that holds its pointer.
+
+  This is the public contract for fragments and it serves unmarked rows
+  only: a row that `file-gc` marked as deleted is rejected with
+  `:not-found`, even though the internal loader (`fdata/load-pointer`)
+  still reads it until `objects-gc` purges it. The asymmetry is
+  deliberate. Marking is computed from the current main data and every
+  unpurged snapshot, so a client that read the current revision never
+  holds a pointer to a marked row; the internal loader tolerates them
+  because maintenance operations (delete, absorb, restore) need pointers
+  that are marked but not purged yet."
   [cfg file-id fragment-id]
   ;; Resolve through the file data backend: a fragment can live on cold
   ;; storage, and reading its row directly would hand `nil` to `blob/decode`.
@@ -447,7 +463,7 @@
                   (cfeat/check-client-features! (:features params))
                   (cfeat/check-file-features! (:features file)))
 
-        page  (feat.fdata/with-pointers cfg file-id
+        page  (feat.fdata/with-pointers cfg
                 (let [page (dm/get-in file [:data :pages-index resolved-page-id])]
                   (if (pmap/pointer-map? page)
                     (deref page)
@@ -578,7 +594,7 @@
         calculate-from-db
         (fn []
           (let [file   (bfc/get-file cfg id)
-                result (feat.fdata/with-pointers cfg id
+                result (feat.fdata/with-pointers cfg
                          (calculate-library-summary file))]
             ;; The storage pointer is internal bookkeeping: this summary is an
             ;; RPC response and must not expose it. The applied migrations go
@@ -710,7 +726,7 @@
 (defn- get-file-stats
   [{:keys [::db/conn] :as cfg} file-id]
   (let [file    (bfc/get-file cfg file-id)
-        base    (feat.fdata/with-pointers cfg file-id
+        base    (feat.fdata/with-pointers cfg
                   (cfs/calc-file-stats (:data file)))
         lib-cnt (get-file-stats-library-counts conn file-id)]
     (-> base
@@ -799,7 +815,7 @@
   (bfc/check-file-exists cfg file-id)
   (check-read-permissions! cfg profile-id file-id)
   (let [{:keys [data]} (bfc/get-file cfg file-id)]
-    (feat.fdata/with-pointers cfg file-id
+    (feat.fdata/with-pointers cfg
       (when-let [tokens-lib (cfo/get-tokens-lib data)]
         (ctob/export-dtcg-json tokens-lib (cfo/get-tokens-status data))))))
 
@@ -1018,7 +1034,7 @@
   (assert (db/connection-map? cfg)
           "expected cfg with valid connection")
 
-  (feat.fdata/with-tracked-pointers cfg file-id
+  (feat.fdata/with-tracked-pointers cfg
     (let [file (-> (bfc/get-file cfg file-id
                                  :include-deleted? true
                                  :lock-for-update? true)
@@ -1174,7 +1190,7 @@
 
 (defn- delete-file
   [{:keys [::db/conn] :as cfg} {:keys [profile-id id] :as params}]
-  (check-edition-permissions! conn profile-id id)
+  (check-delete-permissions conn profile-id id)
   (let [team (teams/get-team conn
                              :profile-id profile-id
                              :file-id id)
@@ -1359,17 +1375,50 @@
      AND t.id = ?
      AND f.id = ANY(?::uuid[])")
 
+(def ^:private sql:get-delete-team-projects-candidates
+  "SELECT p.id
+    FROM project AS p
+    JOIN team AS t ON (t.id = p.team_id)
+   WHERE t.deleted_at IS NULL
+     AND t.id = ?
+     AND p.deleted_at IS NOT NULL
+     AND p.id = ANY(?::uuid[])")
+
 (def ^:private schema:permanently-delete-team-files
   [:map {:title "permanently-delete-team-files"}
    [:team-id ::sm/uuid]
-   [:ids [::sm/set ::sm/uuid]]])
+   [:ids [::sm/set ::sm/uuid]]
+   [:project-ids {:optional true} [::sm/set ::sm/uuid]]])
+
+(defn- permanently-delete-team-projects
+  "Brings the deletion of the given projects of the trash forward to
+  `request-at`. Projects of another team or not in the trash are left
+  alone."
+  [{:keys [::db/conn] :as cfg} request-at team-id project-ids]
+  (let [ids (into #{}
+                  d/xf:map-id
+                  (db/exec! conn [sql:get-delete-team-projects-candidates team-id
+                                  (db/create-array conn "uuid" project-ids)]))]
+    (doseq [id ids]
+      (db/update! conn :project
+                  {:deleted-at request-at}
+                  {:id id}
+                  {::db/return-keys false})
+      (jobs/submit cfg
+                   {::jobs/name :delete-object
+                    ::jobs/params {:object :project
+                                   :deleted-at request-at
+                                   :id id}}))))
 
 (defn- permanently-delete-team-files
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids project-ids]}]
   (let [ids (into #{}
                   d/xf:map-id
                   (db/exec! conn [sql:get-delete-team-files-candidates team-id
                                   (db/create-array conn "uuid" ids)]))]
+
+    (when (seq project-ids)
+      (permanently-delete-team-projects cfg request-at team-id project-ids))
 
     (reduce (fn [acc id]
               (events/tap :progress {:file-id id :index (inc (count acc)) :total (count ids)})
@@ -1387,15 +1436,18 @@
             ids)))
 
 (sv/defmethod ::permanently-delete-team-files
-  "Mark the specified files to be deleted immediatelly on the
-  specified team. The team-id on params will be used to filter and
-  check writable permissons on team."
+  "Mark the specified files, and the given trashed projects
+  (`project-ids`), to be deleted immediatelly on the specified team.
+  The team-id on params will be used to filter and check delete
+  permissions on team: edition, or a read-only owner (see
+  `app.rpc.permissions/make-deletion-predicate-fn`)."
 
   {::doc/added "2.13"
+   ::doc/changes [["3.0" "Add optional :project-ids param"]]
    ::sm/params schema:permanently-delete-team-files}
 
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id] :as params}]
-  (teams/check-edition-permissions! pool profile-id team-id)
+  (teams/check-delete-permissions pool profile-id team-id)
   (sse/response #(db/tx-run! cfg permanently-delete-team-files params)))
 
 ;; --- MUTATION COMMAND: restore-files-immediatelly

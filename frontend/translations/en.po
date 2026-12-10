@@ -384,6 +384,12 @@ msgstr "Create new team"
 msgid "dashboard.create-team-in-organization"
 msgstr "Create new team in %s"
 
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't create "
+"teams in it."
+
 #: src/app/main/ui/workspace/main_menu.cljs:712
 msgid "dashboard.create-version-menu"
 msgstr "Pin this version"
@@ -757,6 +763,34 @@ msgid_plural "dashboard.import.importing.title"
 msgstr[0] "Importing 1 file"
 msgstr[1] "Importing %s files"
 
+#: src/app/main/data/imports.cljs:78
+msgid "dashboard.import.limit-admin"
+msgstr "Your Penpot administrator can raise this limit."
+
+#: src/app/main/data/imports.cljs:57
+msgid "dashboard.import.limit-binary-entry"
+msgstr "An image in this file is larger than the import limit of %s. Replace it with a smaller version in the original file, then export and import the file again."
+
+#: src/app/main/data/imports.cljs:62
+msgid "dashboard.import.limit-entries"
+msgstr "This file has more layers and assets than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr "This file is larger than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
+#: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
+msgid "dashboard.import.limit-size"
+msgstr "This file is larger than an import limit."
+
+#: src/app/main/data/imports.cljs:47
+msgid "dashboard.import.limit-text-entry"
+msgstr "Part of this file (a layer, a component or the design tokens) is larger than the import limit of %s. Simplify it in the original file, then export and import the file again."
+
+#: src/app/main/data/imports.cljs:52
+msgid "dashboard.import.limit-text-total"
+msgstr "This file and the libraries exported with it hold more design data than the import limit of %s. Split it into several files in the original Penpot, export them and import them one by one."
+
 #: src/app/main/ui/dashboard/import.cljs:815
 msgid "dashboard.import.next-file"
 msgstr "Next file"
@@ -1035,6 +1069,10 @@ msgstr "Order by status"
 msgid "dashboard.organization-deleted"
 msgstr "The %s organization has been deleted."
 
+#: src/app/main/data/team.cljs:387, src/app/main/ui/dashboard/team.cljs:400
+msgid "dashboard.organization-viewer-role"
+msgstr "People with the Viewer role in the organization can only be viewers in teams."
+
 #: src/app/main/ui/dashboard/organization_team_switch.cljs:236, src/app/main/ui/dashboard/organization_team_switch.cljs:237
 msgid "dashboard.other-teams"
 msgstr "Other teams"
@@ -1062,6 +1100,12 @@ msgstr "You are now a viewer on this team."
 #: src/app/main/ui/dashboard/file_menu.cljs:38, src/app/main/ui/dashboard/fonts.cljs:51, src/app/main/ui/dashboard/libraries.cljs:60, src/app/main/ui/dashboard/organization_team_switch.cljs:57, src/app/main/ui/dashboard/projects.cljs:57, src/app/main/ui/dashboard/projects.cljs:373, src/app/main/ui/dashboard/search.cljs:49, src/app/main/ui/dashboard/team.cljs:638, src/app/main/ui/dashboard/team.cljs:1258, src/app/main/ui/dashboard/team.cljs:1548, src/app/main/ui/dashboard/team.cljs:1655
 msgid "dashboard.personal-projects"
 msgstr "Personal Projects"
+
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"You are a Viewer in %s. You can view and comment on these files, but you "
+"can't edit them."
 
 #: src/app/main/ui/dashboard/project_menu.cljs:108
 msgid "dashboard.pin"
@@ -1200,6 +1244,12 @@ msgstr "Select an organization"
 #: src/app/main/data/nitrate.cljs:526, src/app/main/data/nitrate.cljs:546, src/app/main/ui/dashboard/team_form.cljs:161
 msgid "dashboard.select-organization-modal.title"
 msgstr "Add team to an organization"
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"You are a Viewer in %s. Viewers can view and comment, but can't bring teams "
+"into it."
 
 #: src/app/main/ui/settings/options.cljs:69
 msgid "dashboard.select-ui-language"
@@ -1713,7 +1763,7 @@ msgstr ""
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "The font family name can only contain letters, numbers, spaces, hyphens, "
-"underscores, and dots."
+"underscores, dots, and apostrophes."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:565, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -4302,6 +4352,10 @@ msgid "modals.leave-and-reassign.hint1"
 msgstr ""
 "You are the owner of this team. Please select another member to promote to "
 "owner before you leave."
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "Organization owner"
 
 #: src/app/main/ui/dashboard/change_owner.cljs:79, src/app/main/ui/dashboard/change_owner.cljs:186
 msgid "modals.leave-and-reassign.promote-and-leave"
@@ -9953,6 +10007,10 @@ msgid "workspace.undo.entry.show-details"
 msgstr "Show details"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:132
+msgid "workspace.undo.entry.single.bool"
+msgstr "boolean"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:132
 msgid "workspace.undo.entry.single.circle"
 msgstr "circle"
 
@@ -10003,6 +10061,10 @@ msgstr "rectangle"
 #: src/app/main/ui/workspace/sidebar/history.cljs:144
 msgid "workspace.undo.entry.single.shape"
 msgstr "shape"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:146
+msgid "workspace.undo.entry.single.svg-raw"
+msgstr "SVG"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:145
 msgid "workspace.undo.entry.single.text"

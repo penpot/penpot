@@ -317,8 +317,8 @@
 (t/deftest updating-the-content-of-a-removed-text-commits-nothing
   (let [state  (-> @(ths/setup-store (cthf/sample-file :file1))
                    (assoc :features #{}))
-        event  (dwt/v2-update-text-shape-content (uuid/next) (txt/change-text nil "hello")
-                                                 :finalize? true)
+        event  (dwt/update-text-shape-content (uuid/next) (txt/change-text nil "hello")
+                                              :finalize? true)
         events (atom [])]
     (rx/subs! #(swap! events conj %) (ptk/watch event state (rx/subject)))
     (t/is (not-any? #(and (ptk/event? %)
@@ -344,8 +344,8 @@
           final  (txt/change-text (:content copy) "changed")
           ;; Non-finalize first so session geom is stored; otherwise finalize
           ;; is treated as a no-op and skips the geometry commit path.
-          events [(dwt/v2-update-text-shape-content copy-id mid :finalize? false)
-                  (dwt/v2-update-text-shape-content copy-id final :finalize? true)]]
+          events [(dwt/update-text-shape-content copy-id mid :finalize? false)
+                  (dwt/update-text-shape-content copy-id final :finalize? true)]]
 
       (ths/run-store
        store done events
@@ -514,7 +514,7 @@
 ;; Root cause of #10925: typography assets are file-specific references, but
 ;; save-default-font used to write :typography-ref-id / :typography-ref-file into the
 ;; session-global [:workspace-global :default-font]. That state survives a file
-;; switch, and v2-default-text-content bakes it into brand-new text shapes in
+;; switch, and default-text-content bakes it into brand-new text shapes in
 ;; the other file, so they got a non-existent typography asset instead of the
 ;; default Penpot font. save-default-font now strips those two keys.
 ;; ---------------------------------------------------------------------------
@@ -625,6 +625,14 @@
       (t/is (pos? (count (:children fixed))))
       (t/is (= "center" (:vertical-align fixed))))))
 
+(t/deftest ensure-valid-text-content-empty-paragraph-set-repaired
+  (t/testing "paragraph-set with no paragraphs is repaired to canonical tree"
+    (let [broken {:type     "root"
+                  :children [{:type "paragraph-set" :children []}]}
+          fixed  (dwt/ensure-valid-text-content broken)]
+      (t/is (= "paragraph" (get-in fixed [:children 0 :children 0 :type])))
+      (t/is (= "" (get-in fixed [:children 0 :children 0 :children 0 :text]))))))
+
 (t/deftest ensure-valid-text-content-healthy-tree-unchanged
   (t/testing "a well-formed content is returned unchanged"
     (let [healthy {:type "root"
@@ -674,7 +682,7 @@
   (t/testing "auto-width takes live width and height"
     (let [selrect {:width 0.01 :height 0.01}
           live    {:width 70 :height 17}
-          result  (dwt/merge-live-text-dimensions :auto-width selrect live)]
+          result  (dwt/merge-live-text-dimensions {:grow-type :auto-width} selrect live)]
       (t/is (= 70 (:width result)))
       (t/is (= 17 (:height result))))))
 
@@ -682,7 +690,7 @@
   (t/testing "auto-height keeps selrect width and takes live height"
     (let [selrect {:width 300 :height 40}
           live    {:width 120 :height 80}
-          result  (dwt/merge-live-text-dimensions :auto-height selrect live)]
+          result  (dwt/merge-live-text-dimensions {:grow-type :auto-height} selrect live)]
       (t/is (= 300 (:width result)))
       (t/is (= 80 (:height result))))))
 
@@ -690,24 +698,44 @@
   (t/testing "fixed keeps both selrect axes"
     (let [selrect {:width 300 :height 60}
           live    {:width 90 :height 20}
-          result  (dwt/merge-live-text-dimensions :fixed selrect live)]
+          result  (dwt/merge-live-text-dimensions {:grow-type :fixed} selrect live)]
       (t/is (= 300 (:width result)))
       (t/is (= 60 (:height result))))))
+
+(t/deftest merge-live-text-dimensions-keeps-fill-axes
+  (t/testing "auto-width keeps the selrect size on the axes its layout fills"
+    (let [selrect {:width 268 :height 300}
+          live    {:width 70 :height 17}]
+      (t/is (= {:width 268 :height 17}
+               (dwt/merge-live-text-dimensions
+                {:grow-type :auto-width :layout-item-h-sizing :fill}
+                selrect live)))
+      (t/is (= {:width 70 :height 300}
+               (dwt/merge-live-text-dimensions
+                {:grow-type :auto-width :layout-item-v-sizing :fill}
+                selrect live)))))
+  (t/testing "auto-height keeps the selrect height its layout fills"
+    (let [selrect {:width 268 :height 300}
+          live    {:width 120 :height 80}]
+      (t/is (= {:width 268 :height 300}
+               (dwt/merge-live-text-dimensions
+                {:grow-type :auto-height :layout-item-v-sizing :fill}
+                selrect live))))))
 
 (t/deftest merge-live-text-dimensions-nil-live-falls-back
   (t/testing "nil live map falls back to selrect"
     (let [selrect {:width 50 :height 25}
-          result  (dwt/merge-live-text-dimensions :auto-width selrect nil)]
+          result  (dwt/merge-live-text-dimensions {:grow-type :auto-width} selrect nil)]
       (t/is (= 50 (:width result)))
       (t/is (= 25 (:height result)))))
   (t/testing "nil live axes fall back per axis"
     (let [selrect {:width 50 :height 25}
-          result  (dwt/merge-live-text-dimensions :auto-width selrect {:width nil :height nil})]
+          result  (dwt/merge-live-text-dimensions {:grow-type :auto-width} selrect {:width nil :height nil})]
       (t/is (= 50 (:width result)))
       (t/is (= 25 (:height result)))))
   (t/testing "non-positive live axes do not wipe selrect"
     (let [selrect {:width 50 :height 25}
-          result  (dwt/merge-live-text-dimensions :auto-width selrect {:width 0 :height 0})]
+          result  (dwt/merge-live-text-dimensions {:grow-type :auto-width} selrect {:width 0 :height 0})]
       (t/is (= 50 (:width result)))
       (t/is (= 25 (:height result))))))
 
@@ -740,33 +768,6 @@
                            (assoc data :text-geometry {bottom-id {:origins [[origin]]}}))))))
     (t/testing "a copy without geometry gives a payload without it"
       (t/is (not (contains? (#'dwt/copied-shapes->payload data) :geometry))))))
-
-;; ---------------------------------------------------------------------------
-;; Tests: values read from a disposed v2 editor
-;; ---------------------------------------------------------------------------
-
-(defn- disposed-v2-editor
-  "A v2 editor after `dispose!`: reading its style throws."
-  []
-  (let [editor #js {}]
-    (js/Object.defineProperty editor "currentStyle"
-                              #js {:get (fn [] (throw (js/TypeError. "Cannot read properties of null (reading 'currentStyle')")))})
-    editor))
-
-;; Scenario: the sidebar renders once more with the editor it saw last,
-;; after closing the text editor disposed it. Proves: the values come from
-;; the shape instead of crashing the workspace.
-(t/deftest current-values-of-a-disposed-v2-editor-come-from-the-shape
-  (let [shape  (make-text-shape)
-        editor (disposed-v2-editor)]
-    (t/is (= (dwt/current-text-values {:shape shape :attrs txt/text-node-attrs})
-             (dwt/current-text-values {:editor-instance editor
-                                       :shape shape
-                                       :attrs txt/text-node-attrs})))
-    (t/is (= (dwt/current-paragraph-values {:shape shape :attrs txt/paragraph-attrs})
-             (dwt/current-paragraph-values {:editor-instance editor
-                                            :shape shape
-                                            :attrs txt/paragraph-attrs})))))
 
 ;; ---------------------------------------------------------------------------
 ;; same-styled-text?

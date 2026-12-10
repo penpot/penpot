@@ -28,9 +28,7 @@
    [app.main.ui.workspace.text-palette-ctx-menu :refer [text-palette-ctx-menu*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
-   [app.util.object :as obj]
    [app.util.timers :as ts]
-   [goog.events :as events]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
 
@@ -60,7 +58,6 @@
         get-tt           #(sc/get-effective-tooltip % custom-shortcuts)
 
         read-only?     (mf/use-ctx ctx/workspace-read-only?)
-        container      (mf/use-ref nil)
 
         state*         (mf/use-state #(-> {:show-menu false}))
         state          (deref state*)
@@ -83,13 +80,6 @@
                 parent-ref
                 size]}
         (r/use-resize-hook :palette 72 54 80 :y true :bottom on-change-size)
-
-        on-resize
-        (mf/use-fn
-         (fn [_]
-           (let [dom   (mf/ref-val container)
-                 width (obj/get dom "clientWidth")]
-             (swap! state* assoc :width width))))
 
         on-close-menu
         (mf/use-fn
@@ -160,15 +150,6 @@
           (<= size 72) (stl/css :mid-palette)
           (<= size 80) (stl/css :big-palette))]
 
-    (mf/with-effect []
-      (let [key1 (events/listen js/window "resize" on-resize)]
-        #(events/unlistenByKey key1)))
-
-    (mf/with-layout-effect []
-      (let [dom     (mf/ref-val parent-ref)
-            width (obj/get dom "clientWidth")]
-        (swap! state* assoc :width width)))
-
     [:section {:class (stl/css :palette-wrapper)
                :id "palette-wrapper"
                :style  (calculate-palette-style rulers?)
@@ -213,8 +194,7 @@
                              :aria-haspopup "menu"
                              :icon i/menu
                              :on-click on-toggle-menu}]
-           [:div {:class (stl/css :palette)
-                  :ref container}
+           [:div {:class (stl/css :palette)}
             (when text-palette?
               [:*
                [:> text-palette-ctx-menu* {:show-menu  show-menu?

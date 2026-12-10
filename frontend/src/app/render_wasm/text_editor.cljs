@@ -589,7 +589,8 @@
   exported  vector of paragraphs, each a vector of `{:p 0 :s 0 :t \"text\"}`
   content   existing Penpot content map (root -> paragraph-set -> …)"
   [content exported]
-  (let [para-set       (first (get content :children))
+  (let [exported       (if (seq exported) exported [[]])
+        para-set       (first (get content :children))
         orig-paras     (get para-set :children)
         last-orig-para (when (seq orig-paras) (last orig-paras))
         template-span  (when last-orig-para
@@ -648,7 +649,7 @@
   Exports the current span texts from WASM, merges them into the shape's
   cached content tree (preserving per-span styling), and returns the
   shape-id and the fully merged content map ready for
-  v2-update-text-shape-content."
+  update-text-shape-content."
   []
   (when (and (wasm/ready?) (text-editor-has-focus?))
     (let [shape-id  (text-editor-get-active-shape-id)

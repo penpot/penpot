@@ -38,7 +38,8 @@
   [shape color-space]
   (reduce
    (fn [acc fill]
-     (let [color (types.fills/fill->color fill)
+     (let [color (-> (types.fills/fill->color fill)
+                     (assoc :size (uc/get-gradient-size shape)))
            prefix (if (:color color) "background-color: " "background-image: ")
            value (cond
                    (or (:color color) (:gradient color)) (uc/color->format->background color (keyword color-space))
@@ -74,10 +75,12 @@
               [:> color-properties-row* {:key idx
                                          :term property-name
                                          :color color-type
+                                         :gradient-size (uc/get-gradient-size shape)
                                          :token (when has-token resolved-token)
                                          :format color-space
                                          :copiable true}]
               [:> color-properties-row* {:key idx
                                          :term property-name
                                          :color color-type
+                                         :gradient-size (uc/get-gradient-size shape)
                                          :copiable true}])))])]))

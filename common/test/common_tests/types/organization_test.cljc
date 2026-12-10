@@ -7,7 +7,9 @@
 (ns common-tests.types.organization-test
   (:require
    [app.common.flags :as flags]
+   [app.common.schema :as sm]
    [app.common.types.organization :as cto]
+   [app.common.uri :as u]
    [clojure.test :as t]))
 
 (def organization-perms
@@ -351,3 +353,55 @@
       (t/is (true? (cto/can-send-invitations? {:organization organization
                                                :profile-id :member
                                                :team-permissions {:is-owner false :is-admin true}}))))))
+
+;; --- Organization role and read-only owners ---
+
+(def ^:private read-only-owner-perms
+  {:is-owner true :is-admin false :can-edit false})
+
+(t/deftest viewer-reads-the-organization-role
+  (t/is (true? (cto/viewer? {:org-role "viewer"})))
+  (t/is (false? (cto/viewer? {:org-role "editor"})))
+  (t/is (false? (cto/viewer? {:org-role "owner"})))
+  ;; An older Nitrate sends no role.
+  (t/is (false? (cto/viewer? {}))))
+
+(t/deftest organization-schema-accepts-the-organization-role
+  (let [organization {:id #uuid "00000000-0000-0000-0000-000000000001"
+                      :name "Acme"
+                      :slug "acme"
+                      :owner-id #uuid "00000000-0000-0000-0000-000000000002"
+                      :avatar-bg-url (u/uri "https://example.com/bg.png")}
+        validate     (sm/validator cto/schema:organization)]
+    (t/is (validate organization))
+    (t/is (validate (assoc organization :org-role "viewer")))
+    (t/is (validate (assoc organization :org-role nil)))
+    (t/is (not (validate (assoc organization :org-role 1))))))
+
+(t/deftest apply-organization-carries-the-organization-role
+  (let [team (cto/apply-organization {:id :team}
+                                     {:id :organization :name "Acme" :org-role "viewer"})]
+    (t/is (= "viewer" (get-in team [:organization :org-role])))
+    ;; A later answer without the role drops it.
+    (t/is (not (contains? (:organization (cto/apply-organization team {:id :organization :name "Acme"}))
+                          :org-role)))))
+
+(t/deftest read-only-owner-cannot-send-invitations
+  (let [owners-and-admins (assoc organization-perms :permissions {:send-invitations "ownersAndAdmins"})
+        owners            (assoc organization-perms :permissions {:send-invitations "owners"})]
+    (t/is (false? (cto/allowed? :send-invitations
+                                {:organization-perms owners-and-admins
+                                 :profile-id :member
+                                 :team-perms read-only-owner-perms})))
+    (t/is (false? (cto/allowed? :send-invitations
+                                {:organization-perms owners
+                                 :profile-id :member
+                                 :team-perms read-only-owner-perms})))
+    (binding [flags/*current* #{:admin-console}]
+      (t/is (false? (cto/can-send-invitations? {:organization owners-and-admins
+                                                :profile-id :member
+                                                :team-permissions read-only-owner-perms}))))
+    (binding [flags/*current* #{}]
+      (t/is (false? (cto/can-send-invitations? {:organization owners-and-admins
+                                                :profile-id :member
+                                                :team-permissions read-only-owner-perms}))))))

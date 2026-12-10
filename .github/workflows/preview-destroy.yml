@@ -1,0 +1,130 @@
+name: "Preview: Destroy"
+
+run-name: >-
+  Preview: Destroy (${{ inputs.environment }})
+
+# Removes an environment's directory from the state repository. Argo CD
+# prunes the namespace from there; nothing here talks to the cluster.
+#
+# Takes either the environment name or the branch it was created from.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment name, or the branch it was deployed from'
+        type: string
+        required: true
+      requested_by:
+        description: 'Who asked, when something else dispatched this'
+        type: string
+        required: false
+
+concurrency:
+  group: preview-destroy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  destroy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.remove.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: remove
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          ACTOR: ${{ inputs.requested_by || github.actor }}
+          STATE_REPO: ${{ secrets.PREVIEW_STATE_REPO }}
+          STATE_USERNAME: ${{ secrets.PREVIEW_STATE_USERNAME }}
+          STATE_TOKEN: ${{ secrets.PREVIEW_STATE_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          for v in ENVIRONMENT STATE_REPO STATE_USERNAME STATE_TOKEN; do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v is empty"
+              exit 1
+            fi
+          done
+
+          git clone --quiet \
+            "https://${STATE_USERNAME}:${STATE_TOKEN}@${STATE_REPO#https://}" state
+
+          # Accepts whichever of its names people have in front of them: the
+          # one in the URL, the namespace they read off the cluster, or the
+          # branch they deployed. The exact match comes first, so a branch
+          # genuinely called preview-something still finds its own directory.
+          name="$ENVIRONMENT"
+          if [ ! -d "state/cluster/previews/${name}" ]; then
+            if [ -d "state/cluster/previews/${name#preview-}" ]; then
+              name="${name#preview-}"
+            else
+              name=$(.github/scripts/preview-env-name.sh "$ENVIRONMENT")
+            fi
+          fi
+
+          # Published before the checks below, so a failure can say what the
+          # request resolved to rather than only what was typed.
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+          cd state
+          target="cluster/previews/${name}"
+
+          if [ ! -d "$target" ]; then
+            echo "::error::no environment named '${name}'; these exist:"
+            find cluster/previews -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+            exit 1
+          fi
+
+          branch=$(git rev-parse --abbrev-ref HEAD)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git rm --quiet -r "$target"
+          git commit --quiet -m "chore(previews): remove ${name}" \
+                              -m "Requested by ${ACTOR}"
+
+          for attempt in 1 2 3; do
+            if git push --quiet origin "$branch"; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+            git pull --quiet --rebase origin "$branch"
+          done
+
+          echo "::error::could not push to the state repository"
+          exit 1
+
+  notify:
+    needs: destroy
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - if: needs.destroy.result == 'success'
+        uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0
+        with:
+          MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK }}
+          MATTERMOST_CHANNEL: bot-deploy-temp
+          TEXT: |
+            🧹 👀 *[PENPOT] Preview environment destroyed: `${{ needs.destroy.outputs.name }}`*
+            🔗 https://${{ needs.destroy.outputs.name }}.${{ vars.PREVIEW_BASE_DOMAIN }} no longer answers
+            📄 Requested by: `${{ inputs.requested_by || github.actor }}`
+
+      - if: needs.destroy.result != 'success'
+        uses: mattermost/action-mattermost-notify@ae31bb6f9e26a54336e79696f108a2c91cf55b4e # v2.1.0
+        with:
+          MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK }}
+          MATTERMOST_CHANNEL: bot-deploy-temp
+          TEXT: |
+            ❌ 👀 *[PENPOT] Error destroying preview environment.*
+            📄 Requested: `${{ inputs.environment }}`
+               Environment: `${{ needs.destroy.outputs.name || 'not resolved' }}`
+            🔗 Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            @infra

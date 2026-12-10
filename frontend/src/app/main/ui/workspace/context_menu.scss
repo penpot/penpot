@@ -27,12 +27,13 @@
   border-radius: $br-8;
   border: $b-2 solid var(--color-background-quaternary);
   background-color: var(--color-background-tertiary);
-  max-block-size: 100vh;
+  max-block-size: calc(100vh - px2rem(16));
   overflow-y: auto;
 }
 
 .submenu {
-  position: absolute;
+  // Placed from its entry when it opens, not clipped by a parent submenu
+  position: fixed;
 }
 
 .menu-item {

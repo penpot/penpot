@@ -15,10 +15,12 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.types.organization :as cto]
+   [app.common.types.team :as ctt]
    [app.config :as cf]
    [app.db :as db]
+   [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
-   [app.rpc :as-alias rpc]
+   [app.rpc :as rpc]
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
@@ -29,9 +31,13 @@
    [buddy.core.codecs :as bc]))
 
 
-(defn assert-is-owner [cfg profile-id team-id]
+(defn assert-is-owner
+  "Raises unless `profile-id` fully owns the team: a read-only owner works
+  in it as a viewer and cannot move it between organizations."
+  [cfg profile-id team-id]
   (let [perms (teams/get-permissions cfg profile-id team-id)]
-    (when-not (:is-owner perms)
+    (when-not (and (:is-owner perms)
+                   (not (ctt/read-only-owner? perms)))
       (ex/raise :type :validation
                 :code :insufficient-permissions))))
 
@@ -227,7 +233,8 @@
          [:id ::sm/uuid]
          [:name :string]
          [:email ::sm/text]
-         [:is-admin ::sm/boolean]]]]]]]
+         [:is-admin ::sm/boolean]
+         [:is-organization-viewer {:optional true} ::sm/boolean]]]]]]]
    [:member-added-at [:maybe ct/schema:inst]]
    [:organization-member-count-before ::sm/int]])
 
@@ -272,10 +279,14 @@
       :valid-teams-to-exit valid-teams-to-exit
       :valid-default-team valid-default-team})))
 
-(defn get-valid-teams [cfg organization-id profile-id default-team-id]
+(defn get-valid-teams
+  "The teams `profile-id` deletes, transfers and exits when leaving the
+  organization, with the id of its owner as `:organization-owner-id`."
+  [cfg organization-id profile-id default-team-id]
   (let [organization-summary                (nitrate/call cfg :get-organization-summary {:organization-id organization-id})
         organization-teams                  (get-organization-teams-for-user cfg organization-summary profile-id)]
-    (calculate-valid-teams organization-teams default-team-id)))
+    (-> (calculate-valid-teams organization-teams default-team-id)
+        (assoc :organization-owner-id (:owner-id organization-summary)))))
 
 (defn- assert-valid-teams [cfg profile-id organization-id default-team-id teams-to-delete teams-to-leave]
   (let [organization-summary                (nitrate/call cfg :get-organization-summary {:organization-id organization-id})
@@ -299,7 +310,8 @@
 
         ;; for every team in teams-to-leave, check that:
         ;; - if it has a reassign-to, it belongs to valid-teams-to-transfer and
-        ;;   the reassign-to is a member of the team and not the current user;
+        ;;   the reassign-to is not the current user and is a member of the
+        ;;   team or the organization owner;
         ;; - if it hasn't a reassign-to, check that it belongs to valid-teams-to-exit
         teams-by-id                 (d/index-by :id organization-teams)
         valid-teams-to-leave?       (and
@@ -309,7 +321,8 @@
                                                  (let [members (db/pgarray->set (:member-ids (get teams-by-id id)))]
                                                    (and (contains? valid-teams-to-transfer-ids id)
                                                         (not= reassign-to profile-id)
-                                                        (contains? members reassign-to)))
+                                                        (or (contains? members reassign-to)
+                                                            (= reassign-to (:owner-id organization-summary)))))
                                                  (contains? valid-teams-to-exit-ids id)))
                                              teams-to-leave))]
     ;; the organization owner cannot leave
@@ -333,7 +346,14 @@
   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
         {:keys [deletable-team-ids
                 keep-default-team?
-                detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)]
+                detach-from-organization-team-ids]} (build-leave-organization-plan cfg default-team-id teams-to-delete keep-default-team-requested?)
+
+        ;; A Viewer keeps a read-only Personal Projects; leaving gives it
+        ;; back to them, but only once Nitrate accepts the removal.
+        restore-default-team?
+        (and (some? default-team-id)
+             keep-default-team?
+             (ctt/read-only-owner? (teams/get-permissions conn profile-id default-team-id)))]
 
     ;; assert that the received teams are valid, checking the different constraints
     (when-not skip-validation
@@ -363,12 +383,22 @@
       (nitrate/call cfg :remove-team-from-organization {:team-id team-id
                                                         :organization-id id}))
 
-    ;; Api call to nitrate
+    ;; Api call to nitrate. When there is editing to give back, a rejection
+    ;; raises and the whole leave rolls back, so the member stays a Viewer
+    ;; on both sides.
     (nitrate/call cfg :remove-profile-from-organization
                   {:profile-id profile-id
                    :organization-id id
                    :user-who-delete-member user-who-delete-member
-                   :deleted-by-role deleted-by-role})
+                   :deleted-by-role deleted-by-role
+                   :throw-on-error? restore-default-team?})
+
+    (when restore-default-team?
+      (teams/restore-read-only-owners conn [default-team-id]))
+
+    ;; Leaving takes the profile off the organization's SSO exceptions list,
+    ;; so a cached pass must not outlive it if the profile is invited back.
+    (rpc/invalidate-organization-sso-cache-for-profile id profile-id)
 
     nil))
 
@@ -387,14 +417,17 @@
 
 
 (defn- get-transferable-teams
-  "`teams-to-transfer` with their members, except `profile-id`."
-  [{:keys [::db/conn]} teams-to-transfer profile-id]
+  "`teams-to-transfer` with their members, except `profile-id`. Members
+  who are Viewers of the organization are flagged: they cannot take a
+  team over."
+  [{:keys [::db/conn] :as cfg} teams-to-transfer profile-id]
   (mapv (fn [{:keys [id name]}]
           {:id      id
            :name    name
            :members (->> (teams/get-team-members conn id)
                          (remove #(= profile-id (:id %)))
-                         (mapv #(select-keys % [:id :name :email :is-admin])))})
+                         (mapv #(select-keys % [:id :name :email :is-admin]))
+                         (teams/mark-organization-viewers cfg id :id))})
         teams-to-transfer))
 
 ;; Not SSO gated, so members can leave without SSO credentials.
@@ -402,6 +435,7 @@
   {::rpc/auth true
    ::nitrate/sso false
    ::doc/added "2.18"
+   ::doc/changes [["3.0" "Members of transferable teams flag `:is-organization-viewer` when they cannot take the team over"]]
    ::sm/params schema:get-leave-organization-summary
    ::sm/result schema:get-leave-organization-summary-result
    ::db/transaction true}
@@ -501,17 +535,46 @@
                 external-emails          (into [] (remove member-emails emails))]
             {:allows-anybody false :external-emails external-emails}))))))
 
+(defn- limit-organization-viewers-in-team
+  "Limits the members of a team that just joined an organization who are
+  Viewers there to viewer, as the organization owner does by making them
+  Viewers. Records each ownership that passes to the organization owner."
+  [cfg {:keys [team-id organization-id] :as params} organization-owner-id]
+  (let [viewer-ids (nitrate/get-team-organization-viewer-ids-strict cfg team-id)
+        member-ids (->> (db/query cfg :team-profile-rel {:team-id team-id})
+                        (map :profile-id))]
+    (doseq [viewer-id member-ids
+            :when (contains? viewer-ids viewer-id)]
+      (let [transferred (teams/limit-member-to-viewer
+                         cfg (assoc params
+                                    :profile-id viewer-id
+                                    :organization-owner-id organization-owner-id
+                                    :team-ids [team-id]))]
+        (when cf/audit-persist?
+          (doseq [{:keys [id name]} transferred]
+            (audit/submit cfg (-> (audit/event-from-rpc-params params)
+                                  (assoc :name "transfer-team-ownership"
+                                         :props {:organization-id organization-id
+                                                 :team-id id
+                                                 :team-name name
+                                                 :previous-owner-id viewer-id
+                                                 :new-owner-id organization-owner-id})))))))))
+
 (def ^:private schema:add-team-to-organization
   [:map
    [:team-id ::sm/uuid]
    [:organization-id ::sm/uuid]])
 
 (sv/defmethod ::add-team-to-organization
+  "Adds a team the profile owns to an organization. Nitrate records the
+  `add-team-to-organization` audit entry, with the organizations' names,
+  when it receives the team, so this method records none of its own."
   {::rpc/auth true
    ::doc/added "2.18"
    ::sm/params schema:add-team-to-organization
-   ::db/transaction true}
-  [cfg {:keys [::rpc/profile-id team-id organization-id]}]
+   ::db/transaction true
+   ::audit/skip true}
+  [cfg {:keys [::rpc/profile-id team-id organization-id] :as params}]
 
   (assert-is-owner cfg profile-id team-id)
   (assert-not-default-team cfg team-id)
@@ -576,6 +639,10 @@
         ;; Notify connected users
         (notifications/notify-team-change cfg team "dashboard.team-belong-organization"))
 
+      ;; Members who are Viewers in the organization become viewers in
+      ;; the team; the ones who own it hand it to the organization owner.
+      (limit-organization-viewers-in-team cfg params (:owner-id target-organization-perms))
+
       ;; Delete pending invitations for users who are not members of the target organization
       (let [{:keys [allows-anybody external-emails]} (get-external-invitation-info cfg team-id organization-id profile-id)]
         (when (and (not allows-anybody) (seq external-emails))
@@ -627,7 +694,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-id]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
       (nitrate/assert-membership cfg profile-id organization-id)
@@ -651,7 +719,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-ids]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
 
@@ -688,7 +757,8 @@
   [cfg {:keys [::rpc/profile-id team-id organization-id]}]
   (if (contains? cf/flags :admin-console)
     (let [perms (teams/get-permissions cfg profile-id team-id)]
-      (when-not (or (:is-admin perms) (:is-owner perms))
+      ;; An owner is always an admin too, except a read-only owner.
+      (when-not (:is-admin perms)
         (ex/raise :type :validation
                   :code :insufficient-permissions))
       (nitrate/assert-membership cfg profile-id organization-id)
@@ -747,7 +817,7 @@
         ;; not belong to.
         {:authorized true :reason :no-organization-access}
         (let [request                  (rph/get-request params)
-              {:keys [authorized sso]} (nitrate/sso-session-authorized? cfg organization-id team-id request)]
+              {:keys [authorized sso]} (nitrate/sso-session-authorized? cfg organization-id team-id profile-id request)]
           (if authorized
             {:authorized true :reason :sso-satisfied}
             (if (oidc/organization-sso-discovery-uri sso)

@@ -307,6 +307,7 @@
                    (modal/show
                     {:type :leave-and-reassign-organization
                      :profile profile
+                     :organization-owner-id (:owner-id organization)
                      :teams-to-transfer (:transferable-teams summary)
                      :num-teams-to-delete num-teams-to-delete
                      :accept leave-fn}))
@@ -495,6 +496,14 @@
                      (merge (into {} (map (fn [organization] [(:id organization) true])) add-anybody-organizations)
                             checked-organizations)))))))
 
+(defn listed-organizations
+  "The organizations a team-move modal lists, in the order of
+  `all-organizations`: the ones the team can move to, and the ones where
+  the profile is a Viewer, which the modal shows disabled."
+  [all-organizations organizations viewer-organizations]
+  (let [listed-ids (into #{} (map :id) (concat organizations viewer-organizations))]
+    (filterv #(contains? listed-ids (:id %)) all-organizations)))
+
 (defn show-add-team-to-organization-modal
   "Fetches fresh team/organization data, then shows the add-to-organization modal
   restricted to organizations where the user has permission, or the no-permission
@@ -512,6 +521,8 @@
                       organizations     (filter #(cto/allowed? :create-team
                                                                {:organization-perms %
                                                                 :profile-id profile-id}) all-organizations)
+                      ;; Listed, but disabled with the reason
+                      viewer-organizations (filterv cto/viewer? all-organizations)
                       team     (first (filter #(= (:id %) team-id) teams))
                       current-organization (:organization team)
                       on-confirm (fn [organization-id]
@@ -519,11 +530,12 @@
                                                                         :organization-id organization-id})))
                       show-select-modal
                       (fn [organizations-allowed]
-                        (let [has-filtered? (< (count organizations) (count all-organizations))
+                        (let [has-filtered? (< (+ (count organizations) (count viewer-organizations))
+                                               (count all-organizations))
                               extra-props   (when has-filtered?
                                               {:info-message (tr "dashboard.select-organization-modal.permission-info-add")})]
                           (modal/show :select-organization-modal
-                                      (merge {:organizations organizations
+                                      (merge {:organizations (listed-organizations all-organizations organizations viewer-organizations)
                                               :organizations-allowed organizations-allowed
                                               :current-organization current-organization
                                               :on-confirm on-confirm
@@ -534,7 +546,7 @@
                                               :accept (tr "dashboard.select-organization-modal.accept")
                                               :cancel (tr "labels.cancel")}
                                              extra-props))))]
-                  (if (empty? organizations)
+                  (if (and (empty? organizations) (empty? viewer-organizations))
                     (rx/of (dt/teams-fetched teams)
                            (modal/show :no-permission-modal {:type :no-organizations-create}))
                     (->> (fetch-organizations-allowed team-id organizations)
@@ -543,7 +555,7 @@
                             (let [valid-organizations (filterv #(true? (get organizations-allowed (:id %))) organizations)]
                               (rx/of
                                (dt/teams-fetched teams)
-                               (if (empty? valid-organizations)
+                               (if (and (empty? valid-organizations) (empty? viewer-organizations))
                                  (modal/show
                                   {:type :alert
                                    :hide-actions? true
@@ -580,29 +592,37 @@
                                                     :profile-id profile-id}))
                       organizations         (filter #(and (can-move? %) (can-create? %)) all-organizations)
                       selectable-organizations (remove #(= current-organization-id (:id %)) organizations)
+                      ;; Listed, but disabled with the reason
+                      viewer-organizations  (filterv #(and (can-move? %)
+                                                           (cto/viewer? %)
+                                                           (not= current-organization-id (:id %)))
+                                                     all-organizations)
                       on-confirm (fn [organization-id]
                                    (st/emit! (add-team-to-organization {:team-id team-id
                                                                         :organization-id organization-id})))]
-                  (if (empty? selectable-organizations)
+                  (if (and (empty? selectable-organizations) (empty? viewer-organizations))
                     (rx/of (dt/teams-fetched teams)
                            (modal/show :no-permission-modal {:type :no-organizations-change}))
                     (->> (fetch-organizations-allowed team-id selectable-organizations)
                          (rx/mapcat
                           (fn [organizations-allowed]
                             (let [valid-organizations    (filterv #(true? (get organizations-allowed (:id %))) selectable-organizations)
-                                  has-filtered? (< (count organizations) (count all-organizations))
+                                  has-filtered? (< (+ (count organizations) (count viewer-organizations))
+                                                   (count all-organizations))
                                   extra-props   (when has-filtered?
                                                   {:info-message (tr "dashboard.select-organization-modal.permission-info")})]
                               (rx/of
                                (dt/teams-fetched teams)
-                               (if (empty? valid-organizations)
+                               (if (and (empty? valid-organizations) (empty? viewer-organizations))
                                  (modal/show
                                   {:type :alert
                                    :hide-actions? true
                                    :message (tr "dashboard.team-organization.add.no-valid-organizations")
                                    :title (tr "dashboard.change-organization-modal.title")})
                                  (modal/show :select-organization-modal
-                                             (merge {:organizations           selectable-organizations
+                                             (merge {:organizations           (listed-organizations all-organizations
+                                                                                                    selectable-organizations
+                                                                                                    viewer-organizations)
                                                      :organizations-allowed   organizations-allowed
                                                      :current-organization    source-organization
                                                      :on-confirm              on-confirm

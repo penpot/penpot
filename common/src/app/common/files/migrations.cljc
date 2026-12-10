@@ -21,6 +21,7 @@
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.text :as gsht]
    [app.common.logging :as l]
+   [app.common.logic.collapsed-layout :as clc]
    [app.common.math :as mth]
    [app.common.path-names :as cpn]
    [app.common.schema :as sm]
@@ -2377,7 +2378,7 @@
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
 
-(defmethod migrate-data "0037-fix-shape-svg-attrs-and-defs"
+(defmethod migrate-data "0037-fix-shape-svg-attrs-and-defs-v2"
   ;; Stored svg attribute keys are kebab-case (issue #11947): the v3 reader
   ;; already outputs kebab and birth normalizes any outside spelling, so
   ;; export/import converges to the same state. Old birth and the cleaner
@@ -2399,28 +2400,16 @@
   ;; becomes a matrix, because the svg defs renderer multiplies it as one.
   ;; Non-lowercase XML ids stay lossy: the reader lowercases them before
   ;; anything runs.
+  ;; v2 replaces "0037-fix-shape-svg-attrs-and-defs" (withdrawn): that
+  ;; version kept svg nodes the closed schema rejects, such as an uploaded
+  ;; svg root stored as a def with its upload keys, and those files failed
+  ;; to open in 2.20.0. `normalize-shape` now repairs or drops them; files
+  ;; that recorded the old id run this one again, which is safe since
+  ;; normalized shapes pass through unchanged.
   [data _]
   (some-> cfeat/*new* (swap! conj "fdata/shape-data-type"))
-  (letfn [(migrate-defs [defs]
-            (if (map? defs)
-              (d/mapm (fn [_ node] (csvg/normalize-def-node node)) defs)
-              defs))
-
-          (migrate-shape [shape]
-            (-> shape
-                (d/update-when :svg-attrs
-                               (fn [attrs]
-                                 (if (map? attrs)
-                                   (csvg/attrs->kebab-props attrs)
-                                   attrs)))
-                (d/update-when :svg-defs migrate-defs)
-                (d/update-when :svg-viewbox grc/make-rect)
-                (d/update-when :svg-transform gmt/coerce)
-                (cond-> (= :svg-raw (:type shape))
-                  (d/update-when :content csvg/kebabize-content-node))))
-
-          (migrate-container [container]
-            (d/update-when container :objects d/update-vals migrate-shape))]
+  (letfn [(migrate-container [container]
+            (d/update-when container :objects d/update-vals csvg/normalize-shape))]
 
     (-> data
         (update :pages-index d/update-vals migrate-container)
@@ -2518,6 +2507,21 @@
             (concat (map :objects (vals (:pages-index data)))
                     (map :objects (vals (:components data)))))))
 
+;; Layout children saved at the 0.01 px minimum (issue 13353) get back an
+;; exact size: the sizing of their main, the stored layout of a text, or a
+;; hug board whose content got one of those. The layout then sizes them.
+;; Every other shape stays as it is.
+(defmethod migrate-data "0040-repair-collapsed-layout-children"
+  [data _]
+  (let [file {:id (:id data) :data data}
+        libs (some-> (:libs data) deref)]
+    (update data :pages-index
+            d/update-vals
+            (fn [page]
+              (let [{:keys [objects ids]} (clc/repair-page file page libs)]
+                (cond-> page
+                  (seq ids) (assoc :objects objects)))))))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2610,6 +2614,7 @@
          "0034-fix-path-content-offset"
          "0035-fix-dangling-children"
          "0036-clear-nil-keys-in-objects"
-         "0037-fix-shape-svg-attrs-and-defs"
+         "0037-fix-shape-svg-attrs-and-defs-v2"
          "0038-sanitize-variant-property-text"
-         "0039-align-variant-component-names"]))
+         "0039-align-variant-component-names"
+         "0040-repair-collapsed-layout-children"]))

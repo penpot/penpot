@@ -20,6 +20,7 @@
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
+   [app.common.svg :as csvg]
    [app.common.transit :as t]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
@@ -48,10 +49,8 @@
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.errors]
    [app.main.features :as features]
-   [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
-   [app.main.store :as st]
    [app.main.streams :as ms]
    [app.render-wasm.text-paste :as text-paste]
    [app.util.clipboard :as clipboard]
@@ -62,7 +61,6 @@
    [app.util.http :as http]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.text.clipboard :as text-clipboard]
-   [app.util.text.content :as tc]
    [app.util.webapi :as wapi]
    [beicon.v2.core :as rx]
    [clojure.set :as set]
@@ -912,7 +910,11 @@
     (ptk/reify ::paste-shapes
       ptk/WatchEvent
       (watch [it state _]
-        (let [file-id      (:current-file-id state)
+        (let [;; Clipboard data skips the file migrations: shapes copied
+              ;; from an older version can hold camelCase svg attrs that
+              ;; the closed schema rejects, which would cancel the paste.
+              pdata        (update pdata :objects d/update-vals csvg/normalize-shape)
+              file-id      (:current-file-id state)
               page-id      (:current-page-id state)
               page         (dsh/lookup-page state file-id page-id)
               page-objects (:objects page)]
@@ -1008,6 +1010,11 @@
                                  (pcb/update-shapes [parent-id]
                                                     #(ctl/add-children-to-cell % selected all-objects drop-cell)))
 
+                  ;; A hug parent cannot give room to a pasted fill shape
+                  changes      (pcb/update-shapes changes selected
+                                                  #(ctl/fix-child-sizing %2 {} %1)
+                                                  {:with-objects? true})
+
                   add-component-to-variant? (and
                                              ;; Any of the shapes is a head
                                              (some ctk/instance-head? orig-shapes)
@@ -1085,17 +1092,13 @@
       (let [payload (when (v3-html-paste? state)
                       (text-clipboard/html->payload html))
             [text content]
-            (if (v3-html-paste? state)
-              (if (some? payload)
-                (let [content (dwtxt/payload-content state payload)]
-                  [(txt/content->text content) content])
-                (when-let [fragment (some-> (text-clipboard/html->fragment html)
-                                            (text-clipboard/without-overrides))]
-                  [(text-paste/fragment->text fragment)
-                   (text-paste/fragment->content fragment (txt/get-default-text-attrs))]))
-              (let [style (deref refs/workspace-clipboard-style)
-                    root  (dwtxt/create-root-from-html html style (features/active-feature? @st/state "text-editor/v2-html-paste"))]
-                [(.-textContent root) (tc/dom->cljs root)]))]
+            (if (some? payload)
+              (let [content (dwtxt/payload-content state payload)]
+                [(txt/content->text content) content])
+              (when-let [fragment (some-> (text-clipboard/html->fragment html)
+                                          (text-clipboard/without-overrides))]
+                [(text-paste/fragment->text fragment)
+                 (text-paste/fragment->content fragment (txt/get-default-text-attrs))]))]
         (when (and (some? content) (types.text/valid-content? content))
           (let [id            (uuid/next)
                 width         (max 8 (min (* 7 (count text)) 700))

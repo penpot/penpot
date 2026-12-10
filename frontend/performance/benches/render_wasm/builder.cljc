@@ -95,6 +95,18 @@
        ([label attrs]
         (emit-shape 'benches.render-wasm.builder/path! label attrs)))
 
+     (defmacro text
+       "Adds a text shape with canonical content and returns its uuid.
+
+       Forms: (text), (text attrs), (text label), (text label attrs).
+       A single map supplies attributes. Keywords and vectors label the shape."
+       ([]
+        (emit-shape 'benches.render-wasm.builder/add-text nil {}))
+       ([label-or-attrs]
+        (emit-shape 'benches.render-wasm.builder/add-text label-or-attrs {}))
+       ([label attrs]
+        (emit-shape 'benches.render-wasm.builder/add-text label attrs)))
+
      (defmacro circle
        "Adds an ellipse and returns its uuid.
 
@@ -317,6 +329,11 @@
        "Adds a path with the selected defaults and attributes, returning its uuid."
        [state defaults label attrs]
        (construct-shape state defaults :path label attrs))
+
+     (defn add-text
+       "Adds a text shape with the selected defaults and attributes."
+       [state defaults label attrs]
+       (construct-shape state defaults :text label attrs))
 
      (defn circle!
        "Adds an ellipse with the selected defaults and attributes, returning its uuid."

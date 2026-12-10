@@ -16,7 +16,8 @@
    [app.common.schema :as sm]
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
-   [benches.render-wasm.runtime.camera :as camera]))
+   [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.render :as render]))
 
 ;; This namespace is also loaded by Node discovery. Keep operation helpers
 ;; portable: browser API/helper imports belong in browser adapters supplied
@@ -75,15 +76,17 @@
   {:scale 1 :x 0 :y 0})
 
 (decl/defcase :rects/load
-  {:params default-params
+  {:description "Measures the first draw after upload."
+   :params default-params
    :view base-view
    :context :fresh
    :preparation {:render :none}}
   [rtx]
-  (camera/load* rtx))
+  (render/to-full* rtx))
 
 (decl/defcase :rects/pan
-  {:params default-params
+  {:description "Pans horizontally across the prepared rectangles."
+   :params default-params
    :view base-view
    :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
@@ -91,7 +94,8 @@
   (camera/pan* rtx {:steps 20 :dx 200 :dy 0 :settle-ms 100}))
 
 (decl/defcase :rects/zoom
-  {:params default-params
+  {:description "Zooms in on the prepared rectangles."
+   :params default-params
    :view base-view
    :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
@@ -99,7 +103,8 @@
   (camera/zoom* rtx {:steps 20 :factor 1.5 :settle-ms 100}))
 
 (decl/defcase :rects/blocking-full
-  {:params default-params
+  {:description "Draws the scene with one blocking renderer call after upload."
+   :params default-params
    :view base-view
    :context :fresh
    :preparation {:render :none}}
@@ -107,7 +112,8 @@
   (camera/render-sync* rtx))
 
 (decl/defcase :rects/mixed-pans
-  {:params default-params
+  {:description "Measures two horizontal pans around an unmeasured vertical pan."
+   :params default-params
    :view base-view
    :context :reuse
    :reset #(camera/restore* % (get-in % [:case :view]))}

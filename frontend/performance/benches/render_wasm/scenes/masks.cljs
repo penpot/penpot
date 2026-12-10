@@ -9,7 +9,8 @@
   (:require
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
-   [benches.render-wasm.runtime.camera :as camera]))
+   [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.render :as render]))
 
 (def ^:const ^:private default-params
   {:width 1920 :height 1080})
@@ -42,18 +43,21 @@
 (def ^:const ^:private base-view {:scale 1 :x 0 :y 0})
 
 (decl/defcase :masks/load
-  {:params default-params :view base-view :context :fresh :preparation {:render :none}}
+  {:description "Measures the first draw of the masked groups."
+   :params default-params :view base-view :context :fresh :preparation {:render :none}}
   [rtx]
-  (camera/load* rtx))
+  (render/to-full* rtx))
 
 (decl/defcase :masks/pan
-  {:params default-params :view base-view :context :reuse
+  {:description "Pans diagonally across the masked groups."
+   :params default-params :view base-view :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
   [rtx]
   (camera/pan* rtx {:steps 20 :dx 120 :dy 40 :settle-ms 100}))
 
 (decl/defcase :masks/zoom
-  {:params default-params :view base-view :context :reuse
+  {:description "Zooms in on the masked groups."
+   :params default-params :view base-view :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
   [rtx]
   (camera/zoom* rtx {:steps 20 :factor 1.6 :settle-ms 100}))

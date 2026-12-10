@@ -11,7 +11,8 @@
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
    [benches.render-wasm.random :refer [rng-int]]
-   [benches.render-wasm.runtime.camera :as camera]))
+   [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.render :as render]))
 
 (def ^:private default-params
   {:count 1000 :width 1920 :height 1080})
@@ -51,18 +52,21 @@
 (def ^:private base-view {:scale 1 :x 0 :y 0})
 
 (decl/defcase :plus/load
-  {:params default-params :view base-view :context :fresh :preparation {:render :none}}
+  {:description "Measures the first draw of the stroked plus signs."
+   :params default-params :view base-view :context :fresh :preparation {:render :none}}
   [rtx]
-  (camera/load* rtx))
+  (render/to-full* rtx))
 
 (decl/defcase :plus/pan
-  {:params default-params :view base-view :context :reuse
+  {:description "Pans diagonally across the plus signs."
+   :params default-params :view base-view :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
   [rtx]
   (camera/pan* rtx {:steps 20 :dx 140 :dy 60 :settle-ms 100}))
 
 (decl/defcase :plus/zoom
-  {:params default-params :view base-view :context :reuse
+  {:description "Zooms in on the plus signs."
+   :params default-params :view base-view :context :reuse
    :reset #(camera/restore % (get-in % [:case :view]))}
   [rtx]
   (camera/zoom* rtx {:steps 20 :factor 1.4 :settle-ms 100}))

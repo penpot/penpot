@@ -16,6 +16,7 @@
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
    [app.features.file-snapshots :as fsnap]
@@ -23,6 +24,7 @@
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
+   [clojure.set :as set]
    [clojure.test :as t]))
 
 (t/use-fixtures :once th/state-init)
@@ -88,6 +90,37 @@
   (th/db-exec! ["select id, label, revn from file_change
                   where file_id = ? and label is not null and revn = ?"
                 file-id revn]))
+
+(t/deftest legacy-pointers-load-and-save-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)
+                                 :is-shared false})
+        file-id (:id file)
+        current (bfc/get-file th/*system* file-id)
+        page-id (first (get-in current [:data :pages]))
+        pointer-ids (fdata/get-used-pointer-ids (:data current))
+        legacy (fdata/process-pointers (:data current)
+                                       #(pmap/create (pmap/get-id %) {}))
+        snapshot (fsnap/create! th/*system* current {:profile-id (:id profile)})]
+    ;; Store the old representation without changing its fragment rows.
+    (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'main'"
+                  (blob/encode legacy) file-id file-id])
+    (th/db-exec! ["UPDATE file_data SET data = ? WHERE file_id = ? AND id = ? AND type = 'snapshot'"
+                  (blob/encode legacy) file-id (:id snapshot)])
+    (let [loaded (bfc/get-file th/*system* file-id)
+          page (get-in loaded [:data :pages-index page-id])]
+      (t/is (= pointer-ids (fdata/get-used-pointer-ids (:data loaded))))
+      (t/is (= file-id (:file-id (meta page))))
+      (t/is (map? (fdata/with-pointers th/*system* @page))))
+    (let [loaded (fsnap/get-snapshot th/*system* file-id (:id snapshot))
+          page (get-in loaded [:data :pages-index page-id])]
+      (t/is (= file-id (:file-id (meta page))))
+      (t/is (map? (fdata/with-pointers th/*system* @page))))
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :changes (add-rect-change page-id (uuid/random)))
+    (t/is (= 1 (:revn (bfc/get-file th/*system* file-id))))))
 
 (t/deftest snapshot-shares-fragments-without-duplicates
   (let [profile (th/create-profile* 1)
@@ -253,16 +286,25 @@
 
 (t/deftest pointer-context-contract
   ;; The invariant the whole backend relies on: a pointer can only be
-  ;; derefed while a loader is bound; with-pointers binds the loader
-  ;; for the given file.
-  (let [pointer (pmap/create (uuid/next) {})]
+  ;; derefed while a loader is bound; `with-pointers` binds it, and the
+  ;; loader takes the file from the pointer's own metadata.
+  (let [file-id (uuid/next)
+        pointer (pmap/create (uuid/next) {:file-id file-id})]
     (t/is (thrown? UnsupportedOperationException (deref pointer)))
-    (fdata/with-pointers th/*system* (uuid/random)
+    (fdata/with-pointers th/*system*
       (try
         (deref pointer)
         (t/is false "expected a fragment-not-found error")
         (catch clojure.lang.ExceptionInfo cause
-          (t/is (= :fragment-not-found (:code (ex-data cause)))))))))
+          (t/is (= :fragment-not-found (:code (ex-data cause)))))))
+    (t/testing "a pointer without :file-id fails before asking the loader"
+      (let [pointer (pmap/create (uuid/next) {})]
+        (fdata/with-pointers th/*system*
+          (try
+            (deref pointer)
+            (t/is false "expected a pointer-without-file-id error")
+            (catch clojure.lang.ExceptionInfo cause
+              (t/is (= :pointer-without-file-id (:code (ex-data cause)))))))))))
 
 (t/deftest restore-returns-snapshot-content
   ;; Snapshot, modify the page so the old fragment is snapshot-only,
@@ -291,6 +333,78 @@
           live-content (:data (bfc/get-file th/*system* file-id
                                             :realize? true))]
       (t/is (= snap-content live-content)))))
+
+(t/deftest restore-materializes-pointers-when-feature-disabled-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        expected (:data (fdata/realize-pointers th/*system* original))]
+    (t/is (seq (fdata/get-used-pointer-ids (:data original))))
+    (th/db-exec! ["UPDATE team SET features = array_remove(array_remove(features, 'fdata/pointer-map'), 'storage/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
+    (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{})]
+        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+    (let [restored (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (empty? (fdata/get-used-pointer-ids (:data restored))))
+      (t/is (not (contains? (:features restored) "fdata/pointer-map")))
+      (t/is (= expected (:data restored))))
+    (t/is (seq (fdata/get-used-pointer-ids
+                (:data (fsnap/get-snapshot th/*system* file-id (:id snapshot))))))))
+
+(t/deftest restore-keeps-pointers-when-feature-enabled-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        pointer-ids (fdata/get-used-pointer-ids (:data original))]
+    (t/is (seq pointer-ids))
+    (binding [cf/flags (conj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{"fdata/pointer-map"})]
+        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+    (let [restored (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (= pointer-ids (fdata/get-used-pointer-ids (:data restored))))
+      (t/is (contains? (:features restored) "fdata/pointer-map")))))
+
+(t/deftest restore-keeps-pointers-when-team-feature-enabled-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        pointer-ids (fdata/get-used-pointer-ids (:data original))]
+    (t/is (seq pointer-ids))
+    (th/db-exec! ["UPDATE team SET features = array_append(array_remove(features, 'fdata/pointer-map'), 'fdata/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
+    (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{})]
+        (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))
+    (t/is (= pointer-ids
+             (fdata/get-used-pointer-ids (:data (bfc/get-file th/*system* file-id :migrate? false)))))))
+
+(t/deftest restore-with-missing-fragment-rolls-back-220
+  (let [profile (th/create-profile* 1)
+        file (th/create-file* 1 {:profile-id (:id profile)
+                                 :project-id (:default-project-id profile)})
+        file-id (:id file)
+        original (bfc/get-file th/*system* file-id)
+        snapshot (fsnap/create! th/*system* original {:profile-id (:id profile)})
+        fragment-id (first (fdata/get-used-pointer-ids (:data original)))]
+    (t/is (some? fragment-id))
+    (th/db-exec! ["UPDATE team SET features = array_remove(array_remove(features, 'fdata/pointer-map'), 'storage/pointer-map') WHERE id = (SELECT p.team_id FROM project p JOIN file f ON f.project_id = p.id WHERE f.id = ?)" file-id])
+    (th/db-delete! :file-data {:file-id file-id :id fragment-id :type "fragment"})
+    (binding [cf/flags (disj cf/flags :feature-fdata-pointer-map)]
+      (with-redefs [cfeat/get-enabled-features (constantly #{})]
+        (t/is (thrown? clojure.lang.ExceptionInfo
+                       (db/tx-run! th/*system* #(fsnap/restore! % file-id (:id snapshot)))))))
+    (let [current (bfc/get-file th/*system* file-id :migrate? false)]
+      (t/is (= (:revn original) (:revn current)))
+      (t/is (= (fdata/get-used-pointer-ids (:data original))
+               (fdata/get-used-pointer-ids (:data current)))))))
 
 (t/deftest migrating-save-keeps-snapshot-on-pre-save-content
   ;; A save that triggers a file migration must attach the automatic
@@ -666,7 +780,7 @@
                                  (add-rect-changes page-a 45)))
 
     (let [ids-before (page-pointer-ids file-id)
-          page       (fdata/with-pointers th/*system* file-id
+          page       (fdata/with-pointers th/*system*
                        (deref (get-in (:data (bfc/get-file th/*system* file-id))
                                       [:pages-index page-a])))]
 
@@ -716,7 +830,7 @@
     ;; maps, drop the feature and persist through the same encode path.
     (db/tx-run! th/*system*
                 (fn [cfg]
-                  (fdata/with-tracked-pointers cfg file-id
+                  (fdata/with-tracked-pointers cfg
                     (let [file (bfc/get-file cfg file-id)
                           file (fdata/disable-objects-map file)]
                       (bfc/update-file! cfg file)))))
@@ -888,6 +1002,85 @@
         (t/is (= ids-after (page-pointer-ids file-id)))
         (t/is (not (fmg/need-migration? returned)))))))
 
+(t/deftest save-migration-keeps-unchanged-page-fragments
+  ;; A save that triggers a pending migration keeps the fragment ids of pages
+  ;; the migration does not change, persists pages changed by the migration,
+  ;; and does not write fragments for discarded intermediate pointers.
+  ;; `update-file` reads with `:decode? false`, so the migration runs on save.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        file-id (:id file)
+        page-a  (uuid/random)
+        page-b  (uuid/random)
+        page-c  (uuid/random)
+        shape-b (uuid/random)]
+
+    (update-file! :profile-id (:id profile)
+                  :file-id file-id
+                  :revn 0
+                  :changes [{:type :add-page :name "a" :id page-a}
+                            {:type :add-page :name "b" :id page-b}
+                            {:type :add-page :name "c" :id page-c}
+                            (first (add-rect-change page-a (uuid/random)))
+                            (-> (first (add-rect-change page-b shape-b))
+                                (update :obj assoc :applied-tokens
+                                        {:stroke-width "token"}))
+                            (first (add-rect-change page-c (uuid/random)))])
+
+    (let [ids-before (page-pointer-ids file-id)]
+      (t/is (contains? ids-before page-a))
+      (t/is (contains? ids-before page-b))
+      (t/is (contains? ids-before page-c))
+
+      ;; Force the 0031 migration on the next save.
+      (th/db-delete! :file-migration
+                     {:file-id file-id
+                      :name "0031-migrate-stroke-width-token-attr"})
+
+      (let [fragments-before (live-fragment-ids file-id)]
+        (update-file! :profile-id (:id profile)
+                      :file-id file-id
+                      :revn 1
+                      :changes (add-rect-change page-c (uuid/random)))
+
+        (let [main             (bfc/get-file th/*system* file-id :migrate? false)
+              snapshot         (first (snapshots-by-revn file-id 1))
+              snapshot-data    (when snapshot
+                                 (:data (fsnap/get-snapshot th/*system*
+                                                            file-id
+                                                            (:id snapshot))))
+              refs             (into (fdata/get-used-pointer-ids (:data main))
+                                     (when snapshot-data
+                                       (fdata/get-used-pointer-ids snapshot-data)))
+              fragments-after  (live-fragment-ids file-id)
+              ids-after        (into {} (map (fn [[pid pointer]]
+                                               [pid (pmap/get-id pointer)]))
+                                     (:pages-index (:data main)))
+              migrated-page-id (get ids-after page-b)]
+
+          ;; Use the same non-migrating read for both assertions. A normal
+          ;; read here could apply a migration that the save failed to record.
+          (t/is (not (fmg/need-migration? main)))
+          (t/is (= (get ids-before page-a) (get ids-after page-a)))
+          (t/is (not= (get ids-before page-b) (get ids-after page-b)))
+          (t/is (not= (get ids-before page-c) (get ids-after page-c)))
+          (t/is (some? snapshot) "the save should keep its pre-migration snapshot")
+
+          ;; Every newly written fragment must be referenced by the saved
+          ;; main file or this save's snapshot. An unreferenced migration
+          ;; pointer would add an id to fragments-after but not refs.
+          (t/is (= (set/difference fragments-after fragments-before)
+                   (set/difference refs fragments-before)))
+
+          ;; The migration-only change must still be persisted even though
+          ;; tracking is disabled while the migration runs.
+          (let [tokens (get-in (fragment-objects file-id migrated-page-id)
+                               [shape-b :applied-tokens])]
+            (t/is (contains? tokens :stroke-width-top))
+            (t/is (not (contains? tokens :stroke-width)))))))))
+
 (t/deftest migration-read-only-keeps-fragments-untouched
   ;; A read-only migration returns realized data but does not persist:
   ;; the stored pointers and the pending migration stay as they were.
@@ -925,11 +1118,10 @@
                               {:file-id file-id
                                :name "0031-migrate-stroke-width-token-attr"}))))))
 
-(t/deftest libraries-load-their-pages-with-their-own-loader
-  ;; Fragment rows are keyed by (file_id, id), and every caller binds the
-  ;; loader of the file it works on. A library's pages must therefore come
-  ;; back from the library loader already readable, or the first deref
-  ;; under the consumer's loader asks the wrong file for the fragment.
+(t/deftest libraries-stay-lazy-and-resolve-their-own-fragments
+  ;; A library is read lazily: its pages stay as pointers until something
+  ;; walks them, and each pointer resolves itself with the file id in its
+  ;; metadata (fragment rows are keyed by (file_id, id)).
   (let [profile  (th/create-profile* 1)
         library  (th/create-file* 1 {:profile-id (:id profile)
                                      :project-id (:default-project-id profile)
@@ -950,16 +1142,27 @@
     ;; Precondition: the library stores the page as a fragment pointer.
     (t/is (contains? (page-pointer-ids (:id library)) lib-page))
 
-    (let [page (db/tx-run! th/*system*
-                           (fn [cfg]
-                             (fdata/with-pointers cfg (:id file)
-                               (let [consumer (bfc/get-file cfg (:id file))
-                                     libs     (bfc/get-resolved-file-libraries cfg consumer)]
-                                 (-> (get libs (:id library))
-                                     (get-in [:data :pages-index lib-page])
-                                     (fdata/realize-entry))))))]
-      (t/is (= lib-page (:id page)))
-      (t/is (contains? (:objects page) uuid/zero)))))
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [loads (atom 0)
+                        load  fdata/load-pointer]
+                    (with-redefs [fdata/load-pointer
+                                  (fn [cfg file-id id]
+                                    (swap! loads inc)
+                                    (load cfg file-id id))]
+                      (fdata/with-pointers cfg
+                        (let [consumer (bfc/get-file cfg (:id file))
+                              libs     (bfc/get-resolved-file-libraries cfg consumer)
+                              page     (get-in (get libs (:id library))
+                                               [:data :pages-index lib-page])]
+                          ;; Resolving the library does not materialize it.
+                          (t/is (pmap/pointer-map? page))
+                          (t/is (not (pmap/loaded? page)))
+                          ;; The page resolves with the library's own file id:
+                          ;; exactly one fragment is loaded, not the whole
+                          ;; library.
+                          (t/is (= lib-page (:id @page)))
+                          (t/is (= 1 @loads))))))))))
 
 (t/deftest feature-off-keeps-plain-snapshots-and-gc
   ;; The feature is disabled by default (`fdata/pointer-map` is not in

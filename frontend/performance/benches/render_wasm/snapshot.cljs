@@ -198,6 +198,8 @@
   (vec (gts/get-children-seq uuid/zero (:objects instance))))
 
 (defn ref-id
-  "Resolves an author label to the referenced object uuid, or nil."
+  "Resolves a required scene label to its shape ID. Throws with the missing label."
   [instance label]
-  (get-in instance [:refs label]))
+  (or (get-in instance [:refs label])
+      (throw (ex-info (str "Unknown scene label " (pr-str label))
+                      {:type ::missing-ref :label label}))))

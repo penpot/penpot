@@ -223,11 +223,11 @@ importers:
   packages/plugin:
     dependencies:
       '@penpot/plugin-styles':
-        specifier: 1.6.0
-        version: 1.6.0
+        specifier: 1.7.0
+        version: 1.7.0
       '@penpot/plugin-types':
-        specifier: link:../../../plugins/libs/plugin-types
-        version: link:../../../plugins/libs/plugin-types
+        specifier: 1.7.0
+        version: 1.7.0
     devDependencies:
       cross-env:
         specifier: ^10.1.0
@@ -710,8 +710,11 @@ packages:
   '@oxc-project/types@0.156.0':
     resolution: {integrity: sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw==}
 
-  '@penpot/plugin-styles@1.6.0':
-    resolution: {integrity: sha512-vmIDYbQqIcTPxYer7/C1nmo5QJyErTI4ZcFNELuENMnLcs+UeAFWtqsMENGoY6jfldEujbUwoglS9hBKI11x5Q==}
+  '@penpot/plugin-styles@1.7.0':
+    resolution: {integrity: sha512-ipZ+z2Rg48YF7c04Z4c7a7vta7ozlDW0iKIVngAcW2VpHjQnWyT8MbpPiM/uFTAKfESwaUeM2/FNIT+jAw0+fQ==}
+
+  '@penpot/plugin-types@1.7.0':
+    resolution: {integrity: sha512-2NLqTzsKlNkNfdwGP4Dp40G8zBUbOhj/uk2ba2xtQitNZrp+SehR1+2YnHYwgqjl9JY/1QQL1oY+kC2gbHa1Pw==}
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
@@ -1940,7 +1943,9 @@ snapshots:
 
   '@oxc-project/types@0.156.0': {}
 
-  '@penpot/plugin-styles@1.6.0': {}
+  '@penpot/plugin-styles@1.7.0': {}
+
+  '@penpot/plugin-types@1.7.0': {}
 
   '@pinojs/redact@0.4.0': {}
 

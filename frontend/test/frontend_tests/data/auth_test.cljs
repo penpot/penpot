@@ -10,9 +10,11 @@
    [app.main.data.auth :as da]
    [app.main.data.event :as ev]
    [app.main.data.team :as dtm]
+   [app.main.repo :as rp]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 ;; --- Event runtime helpers
@@ -38,6 +40,19 @@
 (defn- navigate-events
   [events]
   (filter #(= :app.main.router/navigate (ptk/type %)) events))
+
+(t/deftest ^:async demo-profile-skips-onboarding
+  (let [request (atom nil)]
+    (await
+     (mock/with-mocks*
+       ;; Other tests can leave async RPC calls (e.g. thumbnail deletion)
+       ;; that reach this stub while it is active: record only ours.
+       {rp/cmd! (mock/stub (fn [command params]
+                             (when (= :create-demo-profile command)
+                               (reset! request [command params]))
+                             (rx/empty)))}
+       (await (async/observe (ptk/watch (da/create-demo-profile) {} (rx/empty))))
+       (t/is (= [:create-demo-profile {:skip-onboarding true}] @request))))))
 
 
 (t/deftest auth-origin-keeps-only-the-fields-that-apply

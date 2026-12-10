@@ -308,7 +308,7 @@ Ensure your development environment docker image is up to date.
 Playwright serves the release bundle from <code class="language-bash">frontend/resources/public</code>, not the live sources. Before running the tests, build the frontend from the frontend window in the tmux session (<code class="language-bash">Ctrl + b 1</code>). Interrupt the watch process with <code class="language-bash">Ctrl + C</code> and run:
 
 ```bash
-./scripts/build
+./scripts/e2e-lock ./scripts/build
 ```
 
 Rebuild after product code or asset changes, or after switching to a branch with different sources or assets. Changes only to integration specs do not require a rebuild. Watch mode does not replace the release build for these tests.
@@ -333,6 +333,8 @@ cd penpot/frontend
 ```bash
 pnpm run test:e2e
 ```
+
+The command uses `flock` to run one frontend E2E invocation at a time per user across checkouts that share `/tmp`. It starts its own server on port 3000 and fails if another server already occupies that port. Run bundle builds with `./scripts/e2e-lock ./scripts/build` separately before the tests; do not nest locked commands. Direct Playwright commands, watch processes, other users, separate `/tmp` filesystems and builds that bypass the lock are not coordinated. Do not delete the lock file.
 
 > 💡 **TIP:** By default, the tests will _not_ run in parallel. You can set the amount of workers to run the tests with <code class="language-bash">--workers</code>. Note that, depending on your machine, this might make some tests flaky.
 
@@ -635,6 +637,19 @@ page.getByText("Penpot is the free open-");
 ```
 
 To locate the rest of the elements we continue exploring the list of queries according to the order of priority. If none of the above options match the item, we resort to <code class="language-js">getByTestId</code> as a last resort.
+
+#### Keyboard shortcuts and modifier keys
+
+Penpot maps its shortcuts to the user's OS: <code class="language-js">Ctrl</code> on Linux and Windows, <code class="language-js">Command</code> on macOS. Playwright's Chromium reports the real host OS, so a test that presses a literal <code class="language-js">Control</code> passes on Linux and fails on macOS.
+
+Use <code class="language-js">ControlOrMeta</code> for the primary modifier, both in key presses and in clicks:
+
+```js
+await page.keyboard.press("ControlOrMeta+d");
+await layer.click({ modifiers: ["ControlOrMeta"] });
+```
+
+Keep <code class="language-js">Control</code> only when the app reads the Ctrl key itself on every OS, or when the test records a raw key combination, such as a custom shortcut.
 
 #### Assertions
 

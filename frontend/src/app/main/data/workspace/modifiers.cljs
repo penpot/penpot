@@ -429,7 +429,17 @@
         target-flex-layout? (ctl/flex-layout? target-frame)
         target-grid-layout? (ctl/grid-layout? target-frame)
 
-        children-ids (concat (:shapes target-frame) selected)
+        ;; Shapes that change frame, as seen from the target frame
+        arriving-ids (->> selected
+                          (remove #(= target-frame-id (get-in objects [% :frame-id])))
+                          (filterv #(contains? objects %)))
+
+        arriving-objects
+        (-> objects
+            (update-in [target-frame-id :shapes] into arriving-ids)
+            (into (map (fn [id]
+                         [id (assoc (get objects id) :parent-id target-frame-id)]))
+                  arriving-ids))
 
         set-parent-ids
         (fn [modif-tree shapes target-frame-id]
@@ -454,10 +464,8 @@
                          (filterv #(contains? child-set %)))
                 children-ids (->> (dm/get-in objects [original-frame :shapes])
                                   (remove (set selected)))
-                h-sizing? (and (ctl/flex-layout? objects original-frame)
-                               (ctl/change-h-sizing? original-frame objects children-ids))
-                v-sizing? (and (ctl/flex-layout? objects original-frame)
-                               (ctl/change-v-sizing? original-frame objects children-ids))]
+                h-sizing? (ctl/change-h-sizing? original-frame objects children-ids)
+                v-sizing? (ctl/change-v-sizing? original-frame objects children-ids)]
             (cond-> modif-tree
               (not= original-frame target-frame-id)
               (-> (modifier-remove-from-parent objects shapes)
@@ -473,20 +481,24 @@
 
               ;; Add the object to the cell
               target-grid-layout?
-              (update-in [target-frame-id :modifiers] add-grid-children-modifiers target-frame-id shapes objects cell-data))))]
+              (update-in [target-frame-id :modifiers] add-grid-children-modifiers target-frame-id shapes objects cell-data))))
 
-    (as-> modif-tree $
-      (reduce update-frame-modifiers $ origin-frame-ids)
-      (cond-> $
-        ;; Set fix position to target frame (horizontal)
-        (and (ctl/flex-layout? objects target-frame-id)
-             (ctl/change-h-sizing? target-frame-id objects children-ids))
-        (update-in [target-frame-id :modifiers] ctm/change-property :layout-item-h-sizing :fix)
+        fix-arriving-sizing
+        (fn [modif-tree id]
+          (let [shape (get arriving-objects id)
+                fixed (ctl/fix-child-sizing arriving-objects {} shape)]
+            (reduce (fn [modif-tree attr]
+                      (cond-> modif-tree
+                        (not= (get shape attr) (get fixed attr))
+                        (update-in [id :modifiers] ctm/change-property attr (get fixed attr))))
+                    modif-tree
+                    [:layout-item-h-sizing :layout-item-v-sizing])))]
 
-        ;; Set fix position to target frame (vertical)
-        (and (ctl/flex-layout? objects target-frame-id)
-             (ctl/change-v-sizing? target-frame-id objects children-ids))
-        (update-in [target-frame-id :modifiers] ctm/change-property :layout-item-v-sizing :fix)))))
+    (cond-> (reduce update-frame-modifiers modif-tree origin-frame-ids)
+      ;; A hug target cannot give room to the fill shapes that arrive, so
+      ;; they are fixed and the target keeps hugging
+      (ctl/any-layout? target-frame)
+      (as-> $ (reduce fix-arriving-sizing $ arriving-ids)))))
 
 (defn modif->js
   [modif-tree objects]
@@ -726,22 +738,6 @@
         (vreset! cache (translate-selrect computed (- tx) (- ty)))
         computed))))
 
-(defn- without-inherited-transforms
-  "Drops the pure-move entries that repeat their parent's transform. Only for WASM, which
-  applies a parent's move to the subtree; the UI looks transforms up per shape. WASM does not
-  expand into bool operands nor masks, so those are kept."
-  [objects modifiers]
-  (let [transforms (into {} modifiers)]
-    (into []
-          (remove (fn [[id transform]]
-                    (let [parent (get objects (dm/get-in objects [id :parent-id]))]
-                      (and (= transform (get transforms (:id parent)))
-                           (gmt/move? transform)
-                           (not (cfh/bool-shape? parent))
-                           (not (and (cfh/mask-shape? parent)
-                                     (= id (first (:shapes parent)))))))))
-          modifiers)))
-
 #_:clj-kondo/ignore
 (defn set-wasm-modifiers
   [modif-tree & {:keys [ignore-constraints ignore-snap-pixel snap-ignore-axis
@@ -800,12 +796,13 @@
                   root-modifiers
 
                   :else
-                  (let [propagated (wasm.api/propagate-modifiers geometry-entries snap-pixel? snap-ignore-axis)]
+                  (let [entries    (cond->> geometry-entries
+                                     translation?
+                                     (mapv (fn [[id data]] [id (assoc data :kind :parent)])))
+                        propagated (wasm.api/propagate-modifiers entries snap-pixel? snap-ignore-axis)]
                     (if (seq propagated) propagated root-modifiers)))]
             (when wasm-ready?
-              (wasm.api/set-modifiers
-               (cond->> modifiers
-                 translation? (without-inherited-transforms (dsh/lookup-page-objects state)))))
+              (wasm.api/set-modifiers modifiers))
             (let [ids     (into [] xf:map-key geometry-entries)
                   selrect (when wasm-ready?
                             (if (and translation? (not snap-pixel?) selection-rect-cache (seq modifiers))

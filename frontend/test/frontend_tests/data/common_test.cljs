@@ -207,3 +207,68 @@
     (t/is (false? (get-in state [:team :permissions :can-edit])))
     (t/is (false? (get-in state [:teams current-team-id :permissions :can-edit])))
     (t/is (true? (get-in state [:teams other-team-id :permissions :can-edit])))))
+
+(def ^:private read-only-owner
+  {:is-owner true :is-admin false :can-edit false})
+
+(t/deftest change-team-permissions-of-the-current-team-sets-the-exact-flags
+  (let [current-team-id (uuid/next)
+        other-team-id   (uuid/next)
+        editor          (get ctt/permissions-for-role :editor)
+        state           (ptk/update (dcm/change-team-permissions {:team-id current-team-id
+                                                                  :permissions read-only-owner})
+                                    (role-state current-team-id other-team-id))]
+    ;; Unlike a viewer role change, the owner flag stays
+    (t/is (= read-only-owner (select-keys (:permissions state) (keys read-only-owner))))
+    (t/is (= read-only-owner (select-keys (get-in state [:team :permissions]) (keys read-only-owner))))
+    (t/is (= read-only-owner (select-keys (get-in state [:teams current-team-id :permissions])
+                                          (keys read-only-owner))))
+    (t/is (= editor (get-in state [:teams other-team-id :permissions])))))
+
+(t/deftest change-team-permissions-of-another-team-keeps-the-session-permissions
+  (let [current-team-id (uuid/next)
+        other-team-id   (uuid/next)
+        editor          (get ctt/permissions-for-role :editor)
+        owner           (get ctt/permissions-for-role :owner)
+        state           (-> (role-state current-team-id other-team-id)
+                            (assoc-in [:teams other-team-id :permissions] read-only-owner)
+                            (as-> state
+                                  (ptk/update (dcm/change-team-permissions {:team-id other-team-id
+                                                                            :permissions owner})
+                                              state)))]
+    (t/is (= editor (:permissions state)))
+    (t/is (= editor (get-in state [:team :permissions])))
+    (t/is (true? (get-in state [:teams other-team-id :permissions :can-edit])))
+    (t/is (true? (get-in state [:teams other-team-id :permissions :is-owner])))))
+
+;; --- Progress notification
+
+(def ^:private progress-hints
+  {:normal (constantly "Restoring files…")
+   :slow   (constantly "Restore unexpectedly slow")})
+
+(defn- progress-state
+  [threshold]
+  (ptk/update (dcm/initialize-progress {:total 3
+                                        :slow-progress-threshold threshold
+                                        :hints progress-hints})
+              {}))
+
+(t/deftest initialize-progress-shows-the-normal-hint
+  (let [progress (:progress (progress-state 60000))]
+    (t/is (= "Restoring files…" (:hint progress)))
+    (t/is (true? (:healthy progress)))
+    (t/is (= 0 (:progress progress)))))
+
+(t/deftest update-progress-within-the-threshold-stays-healthy
+  (let [state    (progress-state 60000)
+        progress (:progress (ptk/update (dcm/update-progress {:index 1 :total 3}) state))]
+    (t/is (= 1 (:progress progress)))
+    (t/is (true? (:healthy progress)))
+    (t/is (= "Restoring files…" (:hint progress)))))
+
+(t/deftest update-progress-past-the-threshold-shows-the-slow-hint
+  (let [state    (progress-state 0)
+        progress (:progress (ptk/update (dcm/update-progress {:index 1 :total 3}) state))]
+    (t/is (false? (:healthy progress)))
+    (t/is (= "Restore unexpectedly slow" (:hint progress)))))

@@ -5,45 +5,86 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns benches.render-wasm.node.runner.browser
-  "Owns Chromium through process/run from spawn, then attaches Playwright by CDP.
-  Shutdown stops the owned process group before disconnecting the client."
+  "Manages headless browsers and benchmark pages through Playwright."
   (:require-macros
    [app.common.exceptions :as ex])
   (:require
-   ["fs" :as fs]
-   ["os" :as os]
-   ["path" :as path]
    ["playwright" :as playwright]
    [app.common.transit :as transit]
    [benches.render-wasm.errors :as errors :refer [attempt]]
    [benches.render-wasm.identity :as identity]
    [benches.render-wasm.node.process :as process]
-   [benches.render-wasm.node.settings :as settings]))
+   [benches.render-wasm.node.settings :as settings]
+   [clojure.string :as str]))
 
 (defn gpu-active?
   "Returns whether the development container enables GPU access."
   []
   (= "1" (.-PENPOT_GPU (.-env js/process))))
 
+(def ^:private chromium-ignored-args
+  ["--allow-pre-commit-input"
+   "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"
+   "--disable-back-forward-cache"
+   "--disable-backgrounding-occluded-windows"
+   "--disable-breakpad"
+   "--disable-client-side-phishing-detection"
+   "--disable-component-extensions-with-background-pages"
+   "--disable-component-update"
+   "--disable-default-apps"
+   "--disable-edgeupdater"
+   "--disable-extensions"
+   (str "--disable-features="
+        (str/join "," ["AvoidUnnecessaryBeforeUnloadCheckSync"
+                       "BoundaryEventDispatchTracksNodeRemoval"
+                       "DestroyProfileOnBrowserClose"
+                       "DialMediaRouteProvider"
+                       "GlobalMediaControls"
+                       "HttpsUpgrades"
+                       "LensOverlay"
+                       "MediaRouter"
+                       "PaintHolding"
+                       "ThirdPartyStoragePartitioning"
+                       "BlockOriginHeaderModificationOnRedirect"
+                       "Translate"
+                       "AutoDeElevate"
+                       "OptimizationHints"
+                       "msForceBrowserSignIn"
+                       "msEdgeUpdateLaunchServicesPreferredVersion"]))
+   "--disable-field-trial-config"
+   "--disable-hang-monitor"
+   "--disable-infobars"
+   "--disable-ipc-flooding-protection"
+   "--disable-popup-blocking"
+   "--disable-prompt-on-repost"
+   "--disable-search-engine-choice-screen"
+   "--disable-sync"
+   "--disable-updater-scheduler"
+   "--edge-skip-compat-layer-relaunch"
+   "--enable-features=CDPScreenshotNewSurface"
+   "--export-tagged-pdf"
+   "--force-color-profile=srgb"
+   "--metrics-recording-only"
+   "--no-service-autorun"
+   "--password-store=basic"
+   "--unsafely-disable-devtools-self-xss-warnings"
+   "--use-mock-keychain"])
+
 (defn launch-settings
-  "Returns the resolved Chromium settings for this environment."
-  []
-  {:headless true
-   :transport :cdp
-   :args (cond-> ["--headless"
-                  "--no-sandbox"
-                  "--disable-dev-shm-usage"
-                  "--enable-unsafe-swiftshader"
-                  "--no-first-run"
-                  "--no-default-browser-check"
-                  "--disable-background-networking"
-                  "--disable-background-timer-throttling"
-                  "--disable-renderer-backgrounding"
-                  "--hide-scrollbars"
-                  "--mute-audio"]
-           (gpu-active?) (into ["--enable-gpu"
-                                "--use-gl=angle"
-                                "--use-angle=vulkan"]))})
+  "Returns the requested settings for a headless browser."
+  [engine]
+  (case engine
+    :chromium {:headless true
+               :transport :playwright
+               :channel "chromium"
+               :args (if (gpu-active?)
+                       ["--enable-gpu" "--use-gl=angle" "--use-angle=vulkan"]
+                       [])
+               :ignore-default-args chromium-ignored-args}
+    :firefox {:headless true
+              :transport :playwright
+              :env {"MOZ_WEBGL_FORCE_EGL" "1"}
+              :firefox-user-prefs {"webgl.force-enabled" true}}))
 
 (defn within
   "Calls work while its absolute deadline and optional AbortSignal allow it.
@@ -104,67 +145,6 @@
   ([^js page method text]
    (.evaluate page (str "window.__benchBridge." method "(" (.stringify js/JSON text) ")"))))
 
-(defn- endpoint-waiter
-  "Keeps the last 64 KiB of startup stderr until a complete endpoint line arrives."
-  []
-  (let [callbacks (atom nil)
-        settled   (atom false)
-        output    (atom "")
-        address   (atom nil)
-        promise   (js/Promise. (fn [resolve reject]
-                                 (reset! callbacks {:resolve resolve :reject reject})))]
-    ;; Cancellation may precede the first within call. Keep the endpoint's
-    ;; rejection handled even when that call never subscribes to it.
-    (.catch promise (fn [_] nil))
-    {:promise promise
-     :address address
-     :on-output (fn [text stream]
-                  (when (and (= :stderr stream) (not @settled))
-                    (let [buffer (str @output text)]
-                      (if-let [[_ endpoint] (re-find #"DevTools listening on (ws://[^\s]+)\r?\n" buffer)]
-                        (do
-                          (reset! settled true)
-                          (reset! address endpoint)
-                          (reset! output "")
-                          ((:resolve @callbacks) endpoint))
-                        (reset! output (subs buffer (max 0 (- (count buffer) 65536))))))))
-     :failed (fn [cause]
-               (when (compare-and-set! settled false true)
-                 ((:reject @callbacks)
-                  (ex-info "Chromium exited before its CDP endpoint became ready"
-                           (merge (errors/project-context (ex-data cause))
-                                  {:type ::endpoint-exit :stderr @output})
-                           cause))))}))
-
-(defn- ^:async stop-process
-  [{:keys [controller process]}]
-  (.abort controller)
-  (try
-    (await process)
-    nil
-    (catch :default cause
-      (let [entries (remove (fn [{:keys [error]}]
-                              (and (= :process-cancelled (:type (ex-data error)))
-                                   (not (errors/fatal? error))))
-                            (errors/get-errors cause))]
-        (when-let [failure (errors/combine entries)]
-          (throw (errors/with-data failure (errors/project-context (ex-data cause)))))))))
-
-(defn- disconnect
-  "Disconnects only after the group has stopped. A late CDP attachment is also
-  closed by this continuation; the caller waits at most one termination grace."
-  [{:keys [connection]}]
-  (within (fn []
-            (if-let [pending @connection]
-              (.then pending
-                     (fn [^js browser]
-                       (when (.isConnected browser)
-                         (.close browser)))
-                     (fn [_] nil))
-              nil))
-          {:deadline (process/deadline process/default-termination-grace-ms)
-           :phase :browser-disconnect}))
-
 (defn ^:async close-page
   "Closes an owned page and its context within one termination grace.
   Repeated or already-closed pages resolve without work."
@@ -188,131 +168,102 @@
                          {:phase "cleanup" :operation :close-context :error context-failure}])]
         (throw cause)))))
 
-(defn- ^:async shutdown-owner
-  "Disposes the owned process group, CDP connection and profile.
-  Successful process shutdown releases page/context resources. Other shutdown
-  failures retain the available page/context failure evidence."
-  [{:keys [user-data-dir] :as owner}]
-  (let [page-failure       (attempt :catch-fatal (await (close-page owner)) nil)
-        process-failure    (attempt :catch-fatal (await (stop-process owner)) nil)
-        disconnect-failure (attempt :catch-fatal (await (disconnect owner)) nil)
-        profile-failure    (when-not (process/unresolved? process-failure)
-                             (attempt :catch-fatal
-                                      (fs/rmSync user-data-dir #js {:recursive true :force true})
-                                      nil))]
-    (when (or process-failure disconnect-failure profile-failure)
-      (throw (errors/with-data
-               (errors/combine
-                [{:phase "cleanup" :operation :close-page :error page-failure}
-                 {:phase "cleanup" :operation :stop-process :profile-path user-data-dir :error process-failure}
-                 {:phase "cleanup" :operation :disconnect-browser :error disconnect-failure}
-                 {:phase "cleanup" :operation :remove-profile :path user-data-dir :error profile-failure}])
-               {:profile-path user-data-dir})))))
+(defn- ^:async close-browser
+  [^js browser]
+  (try
+    (when-not (.isConnected browser)
+      (throw (js/Error. "browser disconnected before shutdown")))
+    (await (.close browser))
+    (catch :default cause
+      (throw (errors/fatal-error "could not confirm browser shutdown"
+                                 {:type ::shutdown-failed :unresolved-process true} cause)))))
 
 (defn close
-  "Returns one shutdown Promise for this owner. Aborting the internal process
-  lifecycle invokes process/run's SIGTERM/5s/SIGKILL group cleanup, even during
-  startup or blocked page JS. A settled process exit or cancellation releases
-  the owned process resources."
-  [{:keys [shutdown signal abort-listener] :as owner}]
+  "Closes the browser and returns its shutdown promise."
+  [{:keys [browser shutdown signal abort-listener]}]
   (or @shutdown
       (do
         (when signal
-          (.removeEventListener ^js signal "abort" @abort-listener))
-        (let [closing (shutdown-owner owner)]
+          (.removeEventListener ^js signal "abort" abort-listener))
+        (let [closing (close-browser browser)]
           (reset! shutdown closing)
           closing))))
 
-(defn ^:async launch
-  "Spawns a Chromium instance and attaches via Chrome DevTools Protocol (CDP).
-
-  Options include an optional signal, startup-timeout-ms (30000 by default)
-  and an optional absolute deadline shared with server startup. The result
-  owns the process group, user-data directory and CDP connection. It holds no
-  page or context; use new-page for those.
-
-  Startup failures include available process details, endpoint and profile."
-  [{:keys [signal startup-timeout-ms deadline]
-    :or {startup-timeout-ms settings/default-startup-timeout-ms}}]
-  (let [deadline (or deadline (process/deadline startup-timeout-ms))
-        budget   (process/remaining deadline)]
-    (when (and signal (.-aborted ^js signal))
-      (throw (or (.-reason ^js signal) (ex-info "browser startup aborted" {:type ::aborted}))))
-    (when (zero? budget)
+(defn- get-launch-budget
+  [^js signal deadline]
+  (when (and signal (.-aborted signal))
+    (throw (or (.-reason signal) (ex-info "browser startup aborted" {:type ::aborted}))))
+  (let [remaining (process/remaining deadline)]
+    (when (zero? remaining)
       (throw (ex-info "browser startup timed out" {:type ::timeout :phase :browser-startup})))
-    (let [^js chromium  (.-chromium playwright)
-          command       (.executablePath chromium)
-          user-data-dir (fs/mkdtempSync (path/join (os/tmpdir) "penpot-render-browser-"))
-          controller    (js/AbortController.)
-          endpoint      (endpoint-waiter)
-          running       (process/run {:command command
-                                      :args (into (:args (launch-settings))
-                                                  ["--remote-debugging-port=0"
-                                                   "--remote-debugging-address=127.0.0.1"
-                                                   (str "--user-data-dir=" user-data-dir)
-                                                   "about:blank"])
-                                      :deadline js/Number.MAX_SAFE_INTEGER
-                                      :signal (.-signal controller)
-                                      :capture-output? false
-                                      :on-output (:on-output endpoint)})
-          owner         {:controller controller :process running :shutdown (atom nil)
-                         :connection (atom nil) :user-data-dir user-data-dir
-                         :signal signal :abort-listener (atom nil)}
-          bounds        {:deadline deadline :signal signal :phase :browser-startup}
-          abort         (fn []
-                          ;; Startup/caller cleanup also awaits this same promise.
-                          (.catch (close owner) (fn [_] nil)))]
-      (.then running
-             (fn [result]
-               ((:failed endpoint) (ex-info "Chromium exited during startup"
-                                            {:type ::process-exit :command command
-                                             :exit-code (:exit-code result)})))
-             (:failed endpoint))
-      (reset! (:abort-listener owner) abort)
+    remaining))
+
+(defn- check-launch-environment
+  []
+  (let [env     (.-env js/process)
+        setting (some #(when (some? (aget env %)) %)
+                      ["PWDEBUG" "npm_config_pwdebug" "npm_package_config_pwdebug"])
+        debug   (when setting (aget env setting))]
+    (when (seq (.-SELENIUM_REMOTE_URL env))
+      (throw (ex-info "unset SELENIUM_REMOTE_URL to run a local benchmark browser"
+                      {:type ::invalid-environment :phase :browser-startup})))
+    (when (and (seq debug) (not (contains? #{"0" "false"} debug)))
+      (throw (ex-info (str "unset " setting " to run a headless benchmark browser")
+                      {:type ::invalid-environment :phase :browser-startup})))))
+
+(defn- get-launch-options
+  [{:keys [headless channel args ignore-default-args env firefox-user-prefs]} budget]
+  (clj->js (cond-> {:headless headless :timeout budget
+                    :handleSIGINT false :handleSIGTERM false :handleSIGHUP false}
+             channel (assoc :channel channel)
+             args (assoc :args args)
+             ignore-default-args (assoc :ignoreDefaultArgs ignore-default-args)
+             env (assoc :env (js/Object.assign #js {} (.-env js/process) (clj->js env)))
+             firefox-user-prefs (assoc :firefoxUserPrefs firefox-user-prefs))))
+
+(defn ^:async launch
+  "Launches a headless browser within the remaining startup budget.
+  Waits for launch to settle and closes any browser delivered after cancellation."
+  [{:keys [engine signal startup-timeout-ms deadline]
+    :or {engine settings/default-browser startup-timeout-ms settings/default-startup-timeout-ms}}]
+  (check-launch-environment)
+  (let [deadline (or deadline (process/deadline startup-timeout-ms))
+        budget   (get-launch-budget signal deadline)
+        ^js type (case engine
+                   :chromium (.-chromium playwright)
+                   :firefox (.-firefox playwright))
+        launched (try
+                   (await (.launch type (get-launch-options (launch-settings engine) budget)))
+                   (catch :default cause
+                     (let [failure (deadline-failure cause deadline)]
+                       (throw
+                        (if (or (= "TimeoutError" (.-name ^js cause))
+                                (::deadline-exceeded (ex-data failure)))
+                          (errors/fatal-error "browser launch timed out before shutdown could be confirmed"
+                                              {:type ::startup-cleanup :phase :browser-startup
+                                               :unresolved-process true ::deadline-exceeded true}
+                                              failure)
+                          failure)))))
+        owner    {:browser launched :engine engine :version (.version ^js launched)
+                  :shutdown (atom nil) :signal signal}
+        abort    (fn [] (.catch (close owner) (fn [_] nil)))
+        owner    (assoc owner :abort-listener abort)]
+    (try
+      (get-launch-budget signal deadline)
       (when signal
         (.addEventListener ^js signal "abort" abort #js {:once true}))
-      (try
-        (let [address     (await (within (fn [] (:promise endpoint)) bounds))
-              ^js browser (await (within (fn []
-                                           (let [connecting (.connectOverCDP chromium address
-                                                                             #js {:timeout (max 1 (process/remaining deadline))})]
-                                             (reset! (:connection owner) connecting)
-                                             connecting))
-                                         bounds))]
-          (assoc owner :browser browser :version (.version browser) :endpoint address))
-        (catch :default cause
-          (let [observed      cause
-                cause         (deadline-failure cause deadline)
-                cleanup-cause (attempt :catch-fatal (await (close owner)) nil)
-                cleanup       (when (errors/failure? cleanup-cause)
-                                (let [reported (loop [current observed seen #{}]
-                                                 (if (or (nil? current) (contains? seen current))
-                                                   (into seen (map :error (errors/get-errors observed)))
-                                                   (recur (ex-cause current) (conj seen current))))]
-                                  (errors/combine
-                                   (remove #(contains? reported (:error %))
-                                           (errors/get-errors cleanup-cause)))))]
-            (if cleanup
-              (throw (errors/with-context
-                       (errors/combine [{:phase "browser-startup" :operation :start-browser :error cause}
-                                        {:phase "cleanup" :operation :close-browser :error cleanup}])
-                       "browser shutdown failed after startup error"
-                       (merge (errors/project-context (ex-data cause))
-                              (errors/project-context (ex-data cleanup-cause))
-                              {:type ::startup-cleanup
-                               :endpoint @(:address endpoint) :user-data-dir user-data-dir
-                               :startup-failure (errors/describe-cause cause)})))
-              (throw (ex-info (errors/message-of cause)
-                              (assoc (ex-data cause) :endpoint @(:address endpoint) :user-data-dir user-data-dir)
-                              cause)))))))))
+      owner
+      (catch :default cause
+        (let [cleanup (attempt :catch-fatal (await (close owner)) nil)]
+          (if (errors/failure? cleanup)
+            (throw (errors/combine [{:phase "browser-startup" :error cause}
+                                    {:phase "cleanup" :operation :close-browser :error cleanup}]))
+            (throw (deadline-failure cause deadline))))))))
 
 (defn ^:async new-page
-  "Creates a context and page in a browser process we own, navigates to host,
-  waits for the bridge and checks its compiled build identity.
-
-  Returns {:page :context}.
-
-  Failures close the started page/context before rejecting."
+  "Creates a context and page, navigates to the host, waits for the bridge
+  and checks its compiled build identity. Releases the page and context on
+  startup failure."
   [owner host {:keys [viewport signal startup-timeout-ms deadline]
                :or {startup-timeout-ms settings/default-startup-timeout-ms}}]
   (let [deadline (or deadline (process/deadline startup-timeout-ms))
@@ -322,31 +273,31 @@
                                                  #js {:viewport #js {:width (:width viewport)
                                                                      :height (:height viewport)}
                                                       :deviceScaleFactor (:dpr viewport)})
-                                   bounds))]
+                                   bounds))
+        page-ref (volatile! nil)]
     (try
-      (let [page     (await (within #(.newPage context) bounds))
-            page-own {:page page :context context}]
-        (try
-          (await (within #(.goto ^js page (str (:base-url host) "/")
-                                 #js {:timeout (max 1 (process/remaining deadline))})
-                         bounds))
-          (await (within #(.waitForFunction ^js page "window.__benchReady === true" nil
-                                            #js {:timeout (max 1 (process/remaining deadline))})
-                         bounds))
-          (identity/check (get-in host [:build :id])
-                          (transit/decode-str (await (within #(evaluate page "buildIdentity") bounds))))
-          page-own
-          (catch :default cause
-            (let [cause (deadline-failure cause deadline)]
-              (ex/ignoring (await (close-page page-own)))
-              (throw cause)))))
+      (let [^js page (await (within #(.newPage context) bounds))]
+        (vreset! page-ref page)
+        (await (within #(.goto page (str (:base-url host) "/")
+                               #js {:timeout (max 1 (process/remaining deadline))})
+                       bounds))
+        (await (within #(.waitForFunction page "window.__benchReady === true" nil
+                                          #js {:timeout (max 1 (process/remaining deadline))})
+                       bounds))
+        (let [facts  (transit/decode-str (await (within #(evaluate page "buildIdentity") bounds)))
+              engine (:engine owner)]
+          (identity/check (get-in host [:build :id]) facts)
+          (when (and (= :firefox engine) (not= engine (:browser-engine facts)))
+            (throw (ex-info "the browser bundle does not support Firefox; prepare a new renderer build"
+                            {:type ::incompatible-build :phase :browser-page-startup}))))
+        {:page page :context context})
       (catch :default cause
         (let [cause (deadline-failure cause deadline)]
-          (ex/ignoring (await (close-page {:context context})))
+          (ex/ignoring (await (close-page {:page @page-ref :context context})))
           (throw cause))))))
 
 (defn connected?
-  "True while the owned CDP connection is live."
+  "Returns true while the browser is connected."
   [{:keys [browser]}]
   (boolean (and browser (.isConnected ^js browser))))
 

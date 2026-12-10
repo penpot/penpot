@@ -9,7 +9,7 @@
    [app.binfile.common :as bfc]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
-   [app.common.features :as-alias cfeat]
+   [app.common.features :as cfeat]
    [app.common.files.migrations :as fmg]
    [app.common.logging :as l]
    [app.common.schema :as sm]
@@ -394,6 +394,21 @@
             (or (:migrations snapshot)
                 (fmg/generate-migrations-from-version 67))
 
+            ;; 2.20 only: old snapshots can contain pointers even after
+            ;; the team has stopped using the feature.
+            team
+            (-> (db/get-with-sql cfg ["SELECT t.features
+                                         FROM team t
+                                         JOIN project p ON p.team_id = t.id
+                                         JOIN file f ON f.project_id = p.id
+                                        WHERE f.id = ?" file-id])
+                (update :features db/decode-pgarray #{})
+                (update :features cfeat/migrate-legacy-features))
+
+            pointer-enabled?
+            (contains? (cfeat/get-team-enabled-features cf/flags team)
+                       "fdata/pointer-map")
+
             file
             (-> file
                 (update :revn inc)
@@ -403,7 +418,13 @@
                 (assoc :version (:version snapshot))
                 (assoc :has-media-trimmed false)
                 (assoc :modified-at (:modified-at snapshot))
-                (assoc :features (:features snapshot)))]
+                (assoc :features (:features snapshot)))
+
+            file
+            (if pointer-enabled?
+              file
+              (-> (fdata/realize-pointers cfg file)
+                  (update :features disj "fdata/pointer-map" "storage/pointer-map")))]
 
         (l/dbg :hint "restoring snapshot"
                :file-id (str file-id)
@@ -416,7 +437,7 @@
         ;; loader stays bound while persisting so any page the encode
         ;; path does load keeps working (`enable-objects-map` skips the
         ;; unloaded ones).
-        (fdata/with-pointers cfg file-id
+        (fdata/with-pointers cfg
           (bfc/update-file! cfg file ::bfc/reset-migrations? true))
 
         ;; FIXME: this should be separated functions, we should not have
@@ -501,6 +522,6 @@
                (map (partial fdata/decode-file-data cfg))
                xform)]
 
-    (fdata/with-pointers cfg file-id
+    (fdata/with-pointers cfg
       (->> (db/plan conn [sql:get-snapshots file-id] {:fetch-size 1})
            (transduce xform f init)))))

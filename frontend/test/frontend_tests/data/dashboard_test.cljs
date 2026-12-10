@@ -228,6 +228,47 @@
                                    :on-next #(swap! processed conj (ptk/type %))))))
     (t/is (= 1 (count (filter #{::dcm/handle-organization-change-sso} @processed))))))
 
+(defn- organization-member-role-change-events
+  "Delivers an `:organization-member-role-change` message to the dashboard
+  of a team of the organization and resolves to the events its handler
+  emits, for a profile that is team admin or not."
+  [admin?]
+  (let [team-id (uuid/next)
+        org-id  (uuid/next)
+        state   {:profile-id (uuid/next)
+                 :current-team-id team-id
+                 :teams {team-id {:id team-id
+                                  :organization {:id org-id}
+                                  :permissions {:is-admin admin?}}}}
+        stream  (rx/of (ptk/data-event ::dws/message
+                                       {:type :organization-member-role-change
+                                        :topic org-id
+                                        :organization-id org-id
+                                        :profile-id (uuid/next)
+                                        :role :editor}))
+        handled (atom [])
+        emitted (atom [])]
+    (-> (mock/with-mocks*
+          {dws/send (mock/stub identity)}
+          (await (async/observe (ptk/watch (dd/initialize team-id) state stream)
+                                :on-next #(swap! handled conj %))))
+        (.then (fn [_]
+                 (let [handler (first (filter #(= ::dd/handle-organization-member-role-change
+                                                  (ptk/type %))
+                                              @handled))]
+                   (async/observe (ptk/watch handler state nil)
+                                  :on-next #(swap! emitted conj (ptk/type %))))))
+        (.then (fn [_] @emitted)))))
+
+(t/deftest ^:async organization-member-role-change-reads-members-and-invitations-again
+  (t/is (= [::dtm/fetch-members ::dtm/fetch-invitations]
+           (await (organization-member-role-change-events true)))))
+
+(t/deftest ^:async organization-member-role-change-reads-only-members-for-non-admins
+  ;; The pending invitations are an admin only list
+  (t/is (= [::dtm/fetch-members]
+           (await (organization-member-role-change-events false)))))
+
 ;; Scenario: the user duplicates a file whose workspace still has a change
 ;; waiting to be saved. Proves: the copy is requested once the save is done,
 ;; and only then is the user told, with a warning that the copy misses what

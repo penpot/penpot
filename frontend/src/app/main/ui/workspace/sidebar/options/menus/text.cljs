@@ -21,7 +21,6 @@
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
-   [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.context :as ctx]
@@ -36,7 +35,6 @@
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.object :as obj]
-   [app.util.text.content :as content]
    [app.util.text.ui :as txu]
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
@@ -153,8 +151,7 @@
 
 (mf/defc grow-options*
   [{:keys [ids values on-blur]}]
-  (let [grow-type       (:grow-type values)
-        editor-instance (mf/deref refs/workspace-editor)
+  (let [grow-type (:grow-type values)
         options
         (mf/with-memo []
           [{:value "fixed"
@@ -172,18 +169,12 @@
 
         handle-change
         (mf/use-fn
-         (mf/deps ids on-blur editor-instance)
+         (mf/deps ids on-blur)
          (fn [value]
            (on-blur)
            (let [uid (js/Symbol)
                  grow-type (keyword value)]
              (st/emit! (dwu/start-undo-transaction uid))
-             (when (features/active-feature? @st/state "text-editor/v2")
-               (let [content (when editor-instance
-                               (content/dom->cljs (dwt/get-editor-root editor-instance)))]
-                 (when (some? content)
-                   (st/emit! (dwt/v2-update-text-shape-content (first ids) content :finalize? true)))))
-
              (st/emit! (dwsh/update-shapes ids #(assoc % :grow-type grow-type)))
 
              (when (features/active-feature? @st/state "render-wasm/v1")

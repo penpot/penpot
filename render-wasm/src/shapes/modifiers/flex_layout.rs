@@ -652,7 +652,8 @@ pub fn reflow_flex_layout(
     bounds: &mut HashMap<Uuid, Bounds>,
 ) -> Result<VecDeque<Modifier>> {
     let mut result = VecDeque::new();
-    let layout_bounds = &bounds.find(shape);
+    // Flat bounds have no axis to lay out on nor a size to scale from.
+    let layout_bounds = &bounds.find(shape).with_min_size(MIN_SIZE);
     let mut layout_axis = LayoutAxis::new(shape, layout_bounds, layout_data, flex_data);
     let mut tracks = calculate_track_data(
         shape,

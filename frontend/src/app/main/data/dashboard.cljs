@@ -734,6 +734,24 @@
        (when (= team-id (:current-team-id state))
          (rx/of (dtm/fetch-members team-id)))))))
 
+(defn- handle-organization-member-role-change
+  "Handle :organization-member-role-change websocket messages: the
+  organization owner changed a member between Editor and Viewer, so the
+  role selectors of the current team lock or unlock. The message comes on
+  the organization topic, which the dashboard only follows for a team of
+  that organization."
+  []
+  (ptk/reify ::handle-organization-member-role-change
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [team-id (:current-team-id state)
+            admin?  (dm/get-in state [:teams team-id :permissions :is-admin])]
+        (rx/concat
+         (rx/of (dtm/fetch-members team-id))
+         ;; The pending invitations are an admin only list
+         (when admin?
+           (rx/of (dtm/fetch-invitations))))))))
+
 (defn- handle-user-organization-change
   "Handle :user-organization-change websocket messages.
   `organization-id`, `organization-name` and `notification` come from the
@@ -792,21 +810,26 @@
   (case type
     :notification            (dcm/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
+    :team-permissions-change (dcm/change-team-permissions msg)
     :team-membership-change  (dcm/team-membership-change msg)
     :team-organization-change         (dcm/handle-change-team-organization msg)
     :user-organization-change         (handle-user-organization-change msg)
     :organization-deleted    (handle-organization-deleted msg)
     :organization-change-sso (dcm/handle-organization-change-sso msg)
+    :organization-member-role-change (handle-organization-member-role-change)
     nil))
 
 
 ;; --- Delete files immediately
 
 (defn- delete-files
-  [{:keys [team-id ids on-success on-error]}]
+  "Deletes the files `ids` forever, and the trashed projects
+  `project-ids` with them."
+  [{:keys [team-id ids project-ids on-success on-error]}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
+  (assert (every? uuid? project-ids))
   (assert (fn? on-success))
   (assert (fn? on-error))
 
@@ -815,14 +838,16 @@
     (watch [_ _ _]
       (let [progress-hint #(tr "dashboard.progress-notification.deleting-files")
             slow-hint     #(tr "dashboard.progress-notification.slow-delete")
-            stream        (->> (rp/cmd! ::sse/permanently-delete-team-files {:team-id team-id :ids ids})
+            params        (cond-> {:team-id team-id :ids ids}
+                            (seq project-ids) (assoc :project-ids (set project-ids)))
+            stream        (->> (rp/cmd! ::sse/permanently-delete-team-files params)
                                (rx/share))]
         (rx/merge
          (rx/of (dcm/initialize-progress
                  {:slow-progress-threshold
                   mconst/default-slow-progress-threshold
                   :total (count ids)
-                  :hints {:progress progress-hint
+                  :hints {:normal progress-hint
                           :slow slow-hint}}))
 
          (->> stream
@@ -853,10 +878,11 @@
                            (on-error error))))))))))
 
 (defn delete-files-immediately
-  [{:keys [team-id ids] :as params}]
+  [{:keys [team-id ids project-ids] :as params}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
+  (assert (every? uuid? project-ids))
 
   (ptk/reify ::delete-files-immediately
     ptk/WatchEvent
@@ -882,6 +908,7 @@
                (delete-files
                 {:team-id team-id
                  :ids ids
+                 :project-ids project-ids
                  :on-success on-success
                  :on-error on-error}))))))
 
@@ -916,6 +943,7 @@
                (delete-files
                 {:team-id team-id
                  :ids ids
+                 :project-ids #{id}
                  :on-success on-success
                  :on-error on-error}))))))
 
@@ -942,7 +970,7 @@
                  {:slow-progress-threshold
                   mconst/default-slow-progress-threshold
                   :total (count ids)
-                  :hints {:progress progress-hint
+                  :hints {:normal progress-hint
                           :slow slow-hint}}))
 
          (let [stream (->> (rp/cmd! ::sse/restore-deleted-team-files {:team-id team-id :ids ids})

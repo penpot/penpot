@@ -262,13 +262,10 @@
         shape         (when-not many-texts? (first text-shapes))
         shape-id      (:id shape)
 
-        ;; The v2 editor instance is mutable, so its per-shape state is
-        ;; included only to re-render when the editor styles change.
         editor-ref    (mf/with-memo [shape-id]
                         (l/derived (fn [state]
                                      (when shape-id
-                                       [(dwte/editor-text-options state shape-id)
-                                        (dm/get-in state [:workspace-v2-editor-state shape-id])]))
+                                       (dwte/editor-text-options state shape-id)))
                                    st/state =))
         editor-data   (mf/deref editor-ref)
         loaded-fonts  (mf/deref fonts/fontsdb)
@@ -276,7 +273,7 @@
         values        (mf/with-memo [shape editor-data]
                         (when shape
                           (dwt/current-text-values
-                           (assoc (first editor-data)
+                           (assoc editor-data
                                   :shape shape
                                   :attrs txt/text-node-attrs))))
         font-id       (:font-id values)

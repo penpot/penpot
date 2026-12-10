@@ -20,6 +20,7 @@
    [app.common.render-wasm.api.modifiers :as modifiers]
    [app.common.render-wasm.api.props :as props]
    [app.common.render-wasm.api.select :as wselect]
+   [app.common.render-wasm.api.text :as text-api]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.mem :as mem]
    [app.common.render-wasm.mem.heap32 :as mem.h32]
@@ -327,7 +328,7 @@
 
 ;; forward declare helpers so render can call them
 (declare request-render)
-(declare set-shape-vertical-align fonts-from-text-content)
+(declare fonts-from-text-content)
 (declare reload-renderer!)
 (declare request-render-preserving-target)
 (declare render-pending?)
@@ -545,6 +546,11 @@
 
 (defonce pending-render (atom false))
 (defonce shapes-loading? (atom false))
+
+;; Bumped by `clear-canvas`. An async load started under an older value
+;; belongs to a torn-down renderer and stops at its next chunk.
+(defonce ^:private load-generation (atom 0))
+
 (defonce deferred-render? (atom false))
 
 ;; Each `request-render` captures this number. `stop-progressive-render!`
@@ -719,17 +725,6 @@
                   (aget buffer 3))]
       (= result 1))))
 
-(defn- write-text-content!
-  "Push every paragraph of `content` to the current WASM text shape."
-  [content]
-  (let [paragraph-set (first (get content :children))
-        paragraphs    (get paragraph-set :children)]
-    (doseq [paragraph paragraphs
-            :let [spans (get paragraph :children)]
-            :when (seq spans)]
-      (let [text (apply str (map :text spans))]
-        (t/write-shape-text spans paragraph text)))))
-
 (defn- text-content-fonts
   "Content fonts and fallback faces (emoji, Noto, ...) of a text content."
   [content]
@@ -747,12 +742,12 @@
   ;; `reloading?` still blocks external app callers. Geometry shapes already
   ;; use `live?` via `set-shape-base-props`; text must match that path.
   (when (wasm/live?)
-    (h/call wasm/internal-module "_clear_shape_text")
+    (text-api/clear)
 
-    (set-shape-vertical-align (get content :vertical-align))
+    (text-api/set-vertical-align (get content :vertical-align))
 
     (let [result (f/store-fonts (concat fonts fallback-fonts))]
-      (write-text-content! content)
+      (t/write-content content)
       (f/load-fallback-fonts-for-editor! fallback-fonts)
       (h/call wasm/internal-module "_update_shape_text_layout")
       result)))
@@ -827,25 +822,15 @@
 
 (defn set-shape-selrect
   [selrect]
-  (h/call wasm/internal-module "_set_shape_selrect"
-          (dm/get-prop selrect :x1)
-          (dm/get-prop selrect :y1)
-          (dm/get-prop selrect :x2)
-          (dm/get-prop selrect :y2)))
+  (props/set-shape-selrect selrect))
 
 (defn set-shape-transform
   [transform]
-  (h/call wasm/internal-module "_set_shape_transform"
-          (dm/get-prop transform :a)
-          (dm/get-prop transform :b)
-          (dm/get-prop transform :c)
-          (dm/get-prop transform :d)
-          (dm/get-prop transform :e)
-          (dm/get-prop transform :f)))
+  (props/set-shape-transform transform))
 
 (defn set-shape-rotation
   [rotation]
-  (h/call wasm/internal-module "_set_shape_rotation" rotation))
+  (props/set-shape-rotation rotation))
 
 (defn set-shape-children
   [children]
@@ -882,24 +867,27 @@
 (defn- store-svg-image
   "Sends raw SVG bytes to WASM so Skia parses and rasterizes them there.
    Browsers reject SVG blobs in `createImageBitmap`, so SVGs skip the
-   shared-texture path."
+   shared-texture path. Bytes that arrive after the renderer is torn down
+   are dropped, as in `store-image-texture`."
   [shape-id image-id thumbnail? ^js blob]
   (-> (.arrayBuffer blob)
       (p/then
        (fn [buffer]
-         (let [image-bytes (js/Uint8Array. buffer)
-               ;; Header: 16 bytes shape uuid + 16 bytes image uuid
-               ;; + 4 bytes thumbnail flag, then the raw SVG payload.
-               offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
-               heap   (mem/get-heap-u8)
-               dview  (mem/get-data-view)]
-           (-> offset
-               (mem/write-uuid dview shape-id)
-               (mem/write-uuid dview image-id)
-               (mem/write-u32 dview (if thumbnail? 1 0))
-               (mem/write-buffer heap image-bytes))
-           (h/call wasm/internal-module "_store_image")
-           true)))))
+         ;; The renderer may have been torn down while the bytes loaded.
+         (when (wasm/live?)
+           (let [image-bytes (js/Uint8Array. buffer)
+                 ;; Header: 16 bytes shape uuid + 16 bytes image uuid
+                 ;; + 4 bytes thumbnail flag, then the raw SVG payload.
+                 offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
+                 heap   (mem/get-heap-u8)
+                 dview  (mem/get-data-view)]
+             (-> offset
+                 (mem/write-uuid dview shape-id)
+                 (mem/write-uuid dview image-id)
+                 (mem/write-u32 dview (if thumbnail? 1 0))
+                 (mem/write-buffer heap image-bytes))
+             (h/call wasm/internal-module "_store_image")
+             true))))))
 
 (defn- store-image-url!
   "Registers the public URL an image was loaded from so SVG export can emit a
@@ -1088,10 +1076,6 @@
   ;; These values correspond to skia::BlendMode representation
   ;; https://rust-skia.github.io/doc/skia_safe/enum.BlendMode.html
   (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode)))
-
-(defn set-shape-vertical-align
-  [vertical-align]
-  (h/call wasm/internal-module "_set_shape_vertical_align" (sr/translate-vertical-align vertical-align)))
 
 (defn set-shape-opacity
   [opacity]
@@ -1517,7 +1501,7 @@
   content is nil (freshly created text) we fall back to
   tc/default-text-content so the renderer receives typography information."
   [content]
-  (or content (tc/v2-default-text-content)))
+  (or content (tc/default-text-content)))
 
 (def ^:private empty-text-font-state
   {:font-index {} :pending-faces #{}})
@@ -1639,7 +1623,7 @@
   "Synchronously update text layouts for all shapes and send rect updates
    to the worker index."
   [text-ids]
-  (run! f/update-text-layout text-ids))
+  (run! text-api/update-layout-for text-ids))
 
 (defn- force-update-text-layouts
   "Like update-text-layouts but forces a relayout. Use after pending fonts
@@ -1846,11 +1830,18 @@
    browser between chunks so the UI stays responsive.
    Returns a promise that resolves when all shapes are processed."
   [shapes render-callback on-shapes-ready]
-  (let [total-shapes (count shapes)]
+  (let [total-shapes (count shapes)
+        generation   @load-generation
+        stale?       #(not= generation @load-generation)]
     (p/create
      (fn [resolve _reject]
        (letfn [(process-next-chunk [index thumbnails-acc full-acc text-font-state-acc]
-                 (if (< index total-shapes)
+                 (cond
+                   ;; The renderer was torn down; the next one has its own load.
+                   (stale?)
+                   (resolve nil)
+
+                   (< index total-shapes)
                    ;; Process one time-budgeted chunk
                    (let [{:keys [thumbnails full text-font-state next-index]}
                          (process-shapes-chunk shapes index
@@ -1860,6 +1851,7 @@
                          (p/then (fn [_]
                                    (process-next-chunk next-index thumbnails full text-font-state)))))
                    ;; All chunks done - finalize
+                   :else
                    (do
                      (perf/end-measure "set-objects")
 
@@ -1913,8 +1905,9 @@
                                    noop-fn
                                    noop-fn
                                    (fn []
-                                     (relayout-after-fonts! shapes text-font-state-acc)
-                                     (request-render "images-loaded")))))))))))]
+                                     (when-not (stale?)
+                                       (relayout-after-fonts! shapes text-font-state-acc)
+                                       (request-render "images-loaded"))))))))))))]
          (process-next-chunk 0 [] [] empty-text-font-state))))))
 
 
@@ -2454,6 +2447,8 @@
    (clear-canvas {}))
   ([{:keys [lose-browser-context?]
      :or {lose-browser-context? true}}]
+   ;; Stop async loads still writing into the renderer torn down here.
+   (swap! load-generation inc)
    (try
      ;; Release GPU objects while the context is still current.
      (free-gpu-resources)

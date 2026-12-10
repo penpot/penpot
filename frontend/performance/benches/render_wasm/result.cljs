@@ -23,13 +23,16 @@
    [:trace {:optional true} :any]])
 
 (def schema:phase
-  "Raw command history for one phase execution, including partial failures."
-  [:map {:closed true}
-   [:phase [:enum :preparation :main :reset]]
-   [:preparation-id some?]
-   [:outcome [:enum :completed :failed]]
-   [:events [:vector schema:event]]
-   [:diagnostics {:optional true} [:vector :any]]])
+  "Raw command history and, for completed phases, elapsed milliseconds."
+  [:and
+   [:map {:closed true}
+    [:phase [:enum :preparation :main :reset]]
+    [:preparation-id some?]
+    [:outcome [:enum :completed :failed]]
+    [:elapsed-ms {:optional true} [:fn #(and (js/Number.isFinite %) (<= 0 %))]]
+    [:events [:vector schema:event]]
+    [:diagnostics {:optional true} [:vector :any]]]
+   [:fn #(or (= :completed (:outcome %)) (not (contains? % :elapsed-ms)))]])
 
 (def schema:fingerprint
   "The content digest of the actual validated starting snapshot."
@@ -170,7 +173,8 @@
   [:map {:closed true}
    [:allow-build-differences boolean?]
    [:allow-scene-differences boolean?]
-   [:allow-all-differences boolean?]])
+   [:allow-all-differences boolean?]
+   [:allow-browser-differences {:optional true} boolean?]])
 
 (def schema:feature-comparison
   "Saved feature comparison progress. Case data and options remain ordinary
@@ -212,6 +216,11 @@
       [:reason {:optional true} string?]]]]
    [:warnings [:vector string?]]])
 
+(def ^:private schema:median-change
+  [:map {:closed true}
+   [:absolute schema:estimate] [:percentage schema:estimate]
+   [:absolute-ci schema:interval] [:percentage-ci schema:interval]])
+
 (def schema:comparison
   "Resolved analysis, selected permissions, every mismatch and per-side reports.
   Every acknowledged difference has a rule; unacknowledged differences have none.
@@ -237,12 +246,16 @@
                            [:and
                             [:map {:closed true}
                              [:field :any] [:baseline :any] [:candidate :any] [:waived? boolean?]
-                             [:rule {:optional true} [:enum :feature-toggle :build :scene :all]]]
+                             [:rule {:optional true} [:enum :feature-toggle :build :scene :browser :all]]]
                             [:fn #(= (:waived? %) (contains? % :rule))]]]]
              [:baseline schema:comparison-side] [:candidate schema:comparison-side]
-             [:metrics [:map-of :any [:map {:closed true}
-                                      [:absolute schema:estimate] [:percentage schema:estimate]
-                                      [:absolute-ci schema:interval] [:percentage-ci schema:interval]]]]]]]])
+             [:metrics [:map-of :any schema:median-change]]
+             [:phase-elapsed {:optional true}
+              [:map-of [:enum :preparation :main :reset]
+               [:map {:closed true}
+                [:baseline-n [:int {:min 1}]]
+                [:candidate-n [:int {:min 1}]]
+                [:change schema:median-change]]]]]]]])
 
 (defn case-name
   "Returns the saved case identifier as shown in commands and reports."

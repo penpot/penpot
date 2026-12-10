@@ -11,6 +11,8 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.logging :as log]
    [app.common.time :as ct]
+   [app.common.uri :as u]
+   [app.config :as cf]
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
@@ -33,15 +35,28 @@
     (update [_ state]
       (assoc-in state [:plugins-permissions-peek :data id] permissions))))
 
+(defn- resolve-http-manifest-url
+  [url]
+  (when (string? url)
+    (try
+      (let [parsed (js/URL. url (str cf/public-uri))]
+        (when (contains? #{"http:" "https:"} (.-protocol parsed))
+          (.-href parsed)))
+      (catch :default _ nil))))
+
 (defn fetch-manifest
   [plugin-url]
-  (->> (http/send! {:method :get
-                    :uri plugin-url
-                    :omit-default-headers true
-                    :response-type :json})
-       (rx/timeout 15000)
-       (rx/map :body)
-       (rx/map #(preg/parse-manifest plugin-url %))))
+  (if-let [resolved-url (resolve-http-manifest-url plugin-url)]
+    (->> (http/send! {:method :get
+                      :uri (str (u/add-query-param resolved-url :version cf/compiled-version-tag))
+                      :omit-default-headers true
+                      :response-type :json})
+         (rx/timeout 15000)
+         (rx/map :body)
+         (rx/map #(preg/parse-manifest plugin-url resolved-url %)))
+    (rx/throw (ex/error :type :validation
+                        :code :invalid-manifest-url
+                        :hint "Plugin manifest URL must use HTTP or HTTPS"))))
 
 (defn save-current-plugin
   [id]

@@ -89,6 +89,8 @@ PENPOT_EMAIL_DOMAIN_WHITELIST: path/to/whitelist.txt
 PENPOT_EMAIL_DOMAIN_BLACKLIST: path/to/blacklist.txt
 ```
 
+Blank lines in these files are ignored. A whitelist file with no domains does not restrict registration unless domains are also set in `PENPOT_REGISTRATION_DOMAIN_WHITELIST`.
+
 __Since version 2.1__
 
 Email whitelisting should be explicitly
@@ -360,6 +362,8 @@ checks. This feature prevents repeated password guessing, but anyone who knows
 an email address can lock that account by failing the configured number of
 attempts.
 
+Lockout counters are scoped to the configured tenant and profile. When upgrading from a version that used keys without the tenant, active counters and lockouts reset for the new version. The old keys are not migrated or deleted; they expire according to their Redis TTL, which is renewed on each failed attempt. The window defaults to 15 minutes and can be configured as shown above. Mixed versions split attempts across old and new counters, and rollback has the same risk in reverse. Deploy the change to all backend instances in a coordinated way.
+
 ## Penpot URI
 
 You will need to set the <code class="language-bash">PENPOT_PUBLIC_URI</code> environment variable in case you go to serve Penpot to the users;
@@ -582,6 +586,20 @@ If you are not using SMTP configuration and want to log the emails in the consol
 PENPOT_FLAGS: [...] enable-log-emails
 ```
 
+Email bodies can contain sensitive information, such as verification and password reset links. Use this flag only where access to the logs is restricted.
+
+### AWS SNS notifications
+
+If you use AWS SNS to deliver email bounce or complaint notifications, configure `PENPOT_AWS_SNS_TOPIC_ARNS` on the backend with the allowed topic ARNs. Separate multiple ARNs with commas or whitespace:
+
+```bash
+PENPOT_AWS_SNS_TOPIC_ARNS: "arn:aws:sns:us-east-1:123456789012:bounces, arn:aws:sns:us-east-1:123456789012:complaints"
+```
+
+Configure the allow list before deploying this version. If the variable is absent or empty, Penpot starts but rejects notifications from all SNS topics.
+
+Penpot uses Redis for best-effort deduplication of verified SNS notifications. After successful processing, it stores a completion marker for the topic and message ID with a TTL of at most 24 hours. Concurrent deliveries can both be processed, and Redis outages, timeouts, eviction, marker expiry, or a crash before the marker is stored can allow duplicate effects. Deduplication does not guarantee exactly-once processing.
+
 ## Valkey
 
 The Valkey configuration is very simple, just provide a valid redis URI. Valkey is used
@@ -791,28 +809,40 @@ run `(app.srepl.main/set-online)`. Drain one instance at a time.
 
 ## Backend
 
-This section enumerates the backend only configuration variables.
+This section covers backend configuration variables. Some secret key settings also apply to other services, as noted below.
 
 ### Secret key
 
-The <code class="language-bash">PENPOT_SECRET_KEY</code> envvar serves a master key from which other keys
-for subsystems (eg http sessions, or invitations) are derived.
+The backend requires a stable master key in `PENPOT_SECRET_KEY` or `PENPOT_SECRET_KEY_FILE`. It fails to start if the key is missing or blank; it does not generate or persist one. The backend derives keys for subsystems such as sessions and invitations from this master key. Keep the existing key across upgrades and restarts: changing it can invalidate existing sessions, invitations, and other tokens.
 
-If you don't use it, all created sessions and invitations will become invalid on container restart
-or service restart.
-
-To use it, we recommend using a truly randomly generated 512 bits base64 encoded string here.
-You can generate one with:
+For a new installation, generate a random 512-bit key with:
 
 ```bash
 python3 -c "import secrets; print(secrets.token_urlsafe(64))"
 ```
 
-And configure it:
-```bash
-# Backend
-PENPOT_SECRET_KEY: my-super-secure-key
-```
+Store the result securely and provide it to the backend through `PENPOT_SECRET_KEY`, or set `PENPOT_SECRET_KEY_FILE` to a path readable by the backend process. If the direct variable is present, it takes priority over the file even when it is empty; an empty master key makes the backend fail to start.
+
+**Security warning:** The included Docker Compose file sets `PENPOT_SECRET_KEY` to `change-this-insecure-key`. This is a public, insecure value. Replace it with a random secret in every service that must share the master key. For an existing installation, changing this value can invalidate existing tokens.
+
+#### Service shared keys
+
+The backend accepts independent shared keys for these services. Each direct variable also has the corresponding `_FILE` variant:
+
+| Service | Backend direct variable | Backend file variable |
+| --- | --- | --- |
+| Exporter | `PENPOT_EXPORTER_SHARED_KEY` | `PENPOT_EXPORTER_SHARED_KEY_FILE` |
+| Media processor | `PENPOT_MEDIA_PROCESSOR_SHARED_KEY` | `PENPOT_MEDIA_PROCESSOR_SHARED_KEY_FILE` |
+| Admin Console | `PENPOT_ADMIN_CONSOLE_SHARED_KEY` | `PENPOT_ADMIN_CONSOLE_SHARED_KEY_FILE` |
+| Nexus | `PENPOT_NEXUS_SHARED_KEY` | `PENPOT_NEXUS_SHARED_KEY_FILE` |
+
+If a service key is not set, the backend derives it from the master key. An explicit service key must match between the backend and its consumer. Prefer an independent service key over giving a consumer the master key: access to the master exposes all keys derived from it. Check each other service's own configuration for its supported variables; the backend's support does not imply that every consumer supports the same file variables.
+
+Exporter and media processor accept their respective direct and `_FILE` service variables shown above. When neither is present, they can derive their service key from `PENPOT_SECRET_KEY` or `PENPOT_SECRET_KEY_FILE`. They need access to the master key only when derivation is required. A present direct service variable takes priority over its file and the master, even if empty or whitespace-only. A blank explicit service key disables it on the backend; exporter fails to start with a blank explicit key, while media processor starts without a shared key and rejects protected requests. Media processor also rejects protected requests if no key source is configured.
+
+For each key, a present direct variable takes priority over its `_FILE` variable, even when blank. When used, key files must be readable regular files of at most 4096 bytes. An empty master file path, a missing or invalid file, or a file whose content becomes empty causes a startup error when that source is selected. Exporter and media processor treat an empty service key file path as unset; the backend rejects it if selected. A consumer ignores the master file when it has a higher-priority service key or direct master key. File paths must exist and be readable inside each process or container that uses them; configure the backend and consumer separately.
+
+The backend, exporter, and media processor remove Unicode whitespace and the byte order mark `U+FEFF` from key file contents. This covers `U+0009–U+000D`, `U+0020`, `U+0085`, `U+00A0`, `U+1680`, `U+2000–U+200A`, `U+2028`, `U+2029`, `U+202F`, `U+205F`, and `U+3000`. They apply this rule to file contents, not direct environment variables. For Admin Console and Nexus, configure the same key without whitespace on both sides; do not assume the consumer normalizes files in the same way.
 
 ### Session expiration
 
@@ -1051,6 +1081,36 @@ PENPOT_IMAGEMAGICK_HEIGHT_LIMIT:
 The Docker image also includes a `policy.xml` that acts as a hard ceiling — these env vars
 cannot exceed the limits set in `policy.xml`. The policy also blocks dangerous coders (PS,
 EPS, PDF, XPS) that invoke Ghostscript.
+
+### Import limits
+
+Penpot checks every `.penpot` file it imports against a set of limits, so that a single import cannot exhaust the server's memory or disk. When a file exceeds one, the import fails and the import dialog names the limit and its value.
+
+The browser uploads each file in 25 MiB chunks. The backend accepts a set number of chunks per upload, which caps the size of a single `.penpot` file:
+
+```bash
+# Backend
+PENPOT_QUOTES_UPLOAD_CHUNKS_PER_SESSION: 20   # 20 x 25 MiB = 500 MiB per file
+```
+
+Once the file is uploaded, the backend checks its content. Sizes are in bytes and count the uncompressed content:
+
+```bash
+# Backend
+PENPOT_BINFILE_IMPORT_MAX_TEXT_ENTRY_SIZE: 20971520     # 20 MiB
+PENPOT_BINFILE_IMPORT_MAX_TEXT_TOTAL_SIZE: 524288000    # 500 MiB
+PENPOT_BINFILE_IMPORT_MAX_BINARY_ENTRY_SIZE: 104857600  # 100 MiB
+PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES: 500000
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PENPOT_BINFILE_IMPORT_MAX_TEXT_ENTRY_SIZE` | `20971520` (20 MiB) | Max size of one design data entry: a shape, page, component, color, typography or the token set |
+| `PENPOT_BINFILE_IMPORT_MAX_TEXT_TOTAL_SIZE` | `524288000` (500 MiB) | Max size of all the design data in one `.penpot` file, including the libraries exported with it |
+| `PENPOT_BINFILE_IMPORT_MAX_BINARY_ENTRY_SIZE` | `104857600` (100 MiB) | Max size of one image or other media object |
+| `PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES` | `500000` | Max number of entries in the `.penpot` archive. Each shape is one entry, so this is close to a limit on layers |
+
+Raise a limit only as far as your server's memory allows: the import reads each design data entry into memory. These limits apply to the current `.penpot` format. Files in the deprecated v1 format keep a fixed 100 MiB limit per media object.
 
 ## Frontend
 

@@ -236,19 +236,45 @@
          (str "\n  failed attempts "
               (pr-str (mapv #(select-keys % [:attempt-id :preparation-id :warmup? :outcome]) failed-attempts))))))
 
+(defn- browser-text
+  [metadata]
+  (let [{:keys [browser-engine browser]} (:environment metadata)]
+    (when (keyword? browser-engine)
+      (str "\nBrowser " (name browser-engine)
+           (when browser (str " " (quoted-detail browser)))))))
+
+(defn- phase-elapsed->text
+  "Formats counts, medians and intervals for whole-phase durations."
+  [phase-elapsed]
+  (when (seq phase-elapsed)
+    (let [row (fn [^string phase ^string n ^string median ci]
+                (str "\n    " (.padEnd phase 13) (.padStart n 5)
+                     "  " (.padStart median 12) "  " ci))]
+      (str "\n  Phase elapsed (ms)"
+           (row "Phase" "n" "Median" "Median CI")
+           (apply str
+                  (map (fn [[phase {:keys [count median median-ci]}]]
+                         (row (str/capitalize (name phase))
+                              (str count)
+                              (estimate->text median)
+                              (estimate->text median-ci)))
+                       phase-elapsed))))))
+
 (defn format-run
   "Formats run statistics, recorded failures and screenshot diagnostics."
   [{:keys [run-id metadata analysis termination source-coverage interpretation cases]}]
   (let [failures (run-failures cases metadata termination)]
     (str "Run " (pr-str run-id) " " (pr-str (dissoc termination :failure))
+         (browser-text metadata)
          "\nGit " (pr-str (:git metadata))
          "\nAnalysis " (pr-str analysis)
          "\n" source-coverage "\n" interpretation
          (when (some #(get-in % [:effective-graphics :software])
                      (mapcat :preparations cases)) "\nSOFTWARE RENDERER recorded")
-         (apply str (map (fn [{:keys [case-id metrics] :as case-report}]
+         (apply str (map (fn [{:keys [case-id metrics phase-elapsed] :as case-report}]
                            (str "\n\nCase " (result/case-name case-id)
                                 (case-status->text case-report)
+                                (phase-elapsed->text phase-elapsed)
                                 (apply str (map (fn [[id metric]] (str "\n" (metric->text id metric))) metrics))))
                          cases))
          (failures->text "Failures" failures)
@@ -329,8 +355,10 @@
                                                 (get-in pair [:candidate :preparations]))) pairs))
            "SOFTWARE RENDERER recorded\n")
          "Baseline " (pr-str (:run-id baseline)) " Git " (pr-str (get-in baseline [:metadata :git]))
+         (browser-text (:metadata baseline))
          "\nBaseline termination " (pr-str (dissoc (:termination baseline) :failure))
          "\nCandidate " (pr-str (:run-id candidate)) " Git " (pr-str (get-in candidate [:metadata :git]))
+         (browser-text (:metadata candidate))
          "\nCandidate termination " (pr-str (dissoc (:termination candidate) :failure))
          "\nAnalysis " (pr-str analysis) "\n" source-coverage "\n" interpretation
          (failures->text "Baseline failures" baseline-failures)

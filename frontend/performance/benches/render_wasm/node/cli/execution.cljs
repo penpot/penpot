@@ -108,7 +108,7 @@
                               (errors/project-context data))
           path          (when-let [path (:path data)]
                           (errors/format-value path 1024))
-          validation    (some-> (::sm/explain data) sm/simplify)
+          validation    (or (:validation data) (some-> (::sm/explain data) sm/simplify))
           entries       (:errors (errors/evidence (or (:phase data) :execution) cause))
           alias?        (and (seq entries)
                              (= (errors/bounded-text (errors/message-of cause) 1024) (:message (first entries))))
@@ -136,6 +136,7 @@
                                                 [:count (:count data)] [:max-features (:max-features data)]
                                                 [:validation validation]]))
                                 (concat context
+                                        (map #(vector :declaration (errors/terminal-text % 1024)) (:locations data))
                                         (map #(vector :difference (errors/format-value (:field %) 1024)) (:mismatches data))
                                         (when entry-context [[:error-context entry-context]])
                                         (map #(vector :error (format/format-error-entry %)) (take 8 entries))

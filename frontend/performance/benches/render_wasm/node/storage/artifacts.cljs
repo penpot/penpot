@@ -16,7 +16,9 @@
    [app.common.transit :as transit]
    [benches.render-wasm.codec :as codec]
    [benches.render-wasm.errors :as errors]
+   [benches.render-wasm.font-fixtures :as fixtures]
    [benches.render-wasm.node.files :as files]
+   [benches.render-wasm.node.storage.font-files :as font-files]
    [benches.render-wasm.node.time :as time]
    [clojure.string :as str]))
 
@@ -31,42 +33,53 @@
    [:environment {:optional true} [:map-of :string :string]]
    [:failure {:optional true} errors/schema:diagnostic]
    [:functional :map]
-   [:provenance :map]])
+   [:provenance [:map
+                 [:font-digests {:optional true} [:map-of [:fn fixtures/filename?] [:fn fixtures/digest?]]]]]])
 
-(def ^:private executable-dir
-  ;; CJS boots use __dirname. Node's ESM test boots have an absolute argv[1]
-  ;; instead; capture it before a caller changes cwd. Neither uses a cwd root.
+(defn executable-dir
+  "Returns the directory of the Node entry point.
+
+  ESM boots expose the absolute script path in process.argv[1]; CommonJS
+  boots can use __dirname. Neither uses the caller's cwd."
+  []
   (if (exists? js/__dirname)
     js/__dirname
     (let [script (aget js/process.argv 1)]
       (when (and (string? script) (path/isAbsolute script))
-        (path/dirname script)))))
+        (try
+          (path/dirname (fs/realpathSync script))
+          (catch :default _
+            (path/dirname script)))))))
 
 (defn frontend-root
-  "Finds the frontend checkout by walking up from the Node executable.
+  "Finds the frontend checkout by walking up from the Node entry point.
 
-  Supports target/performance/render-wasm/runner.cjs and the ESM
+  Supports target/performance/render-wasm/runner.js and the ESM
   target/{performance-tests,tests}/test.js boots, independent of caller cwd."
   []
-  (when-not executable-dir
-    (throw (ex-info "cannot locate the Node executable directory"
-                    {:type ::missing-executable-dir})))
-  (loop [dir (path/resolve executable-dir)]
-    (let [deps   (path/join dir "deps.edn")
-          scenes (path/join dir "performance" "benches" "render_wasm")
-          parent (path/dirname dir)]
-      (cond
-        (and (fs/existsSync deps) (.isFile ^js (fs/statSync deps))
-             (fs/existsSync scenes) (.isDirectory ^js (fs/statSync scenes)))
-        dir
+  (let [directory (executable-dir)]
+    (when-not directory
+      (throw (ex-info "cannot locate the Node executable directory"
+                      {:type ::missing-executable-dir
+                       :argv (aget js/process.argv 1)
+                       :path (aget js/process.argv 1)})))
+    (loop [dir (path/resolve directory)]
+      (let [deps   (path/join dir "deps.edn")
+            scenes (path/join dir "performance" "benches" "render_wasm")
+            parent (path/dirname dir)]
+        (cond
+          (and (fs/existsSync deps) (.isFile ^js (fs/statSync deps))
+               (fs/existsSync scenes) (.isDirectory ^js (fs/statSync scenes)))
+          dir
 
-        (= parent dir)
-        (throw (ex-info "cannot locate the frontend checkout"
-                        {:type ::missing-frontend-root
-                         :executable-dir executable-dir}))
+          (= parent dir)
+          (throw (ex-info "cannot locate the frontend checkout"
+                          {:type ::missing-frontend-root
+                           :executable-dir directory
+                           :path directory}))
 
-        :else
-        (recur parent)))))
+          :else
+          (recur parent))))))
 
 (defn valid-id?
   "True for IDs of up to 128 letters, digits, underscores or hyphens,
@@ -179,7 +192,7 @@
      :dir dir
      :manifest-path (path/join dir "build.transit")
      :log-path (path/join dir "build.log")
-     :cases-path (path/join dir "cases.cjs")
+     :cases-path (path/join dir "cases.js")
      :browser-dir (path/join dir "browser")
      :renderer-dir (path/join dir "renderer")
      :index-path (path/join dir "index.html")
@@ -250,22 +263,27 @@
     resolved))
 
 (defn check-files
-  "Checks required files and selected directory containment; returns build.
+  "Checks required files, font digests and directory containment; returns build.
 
   build is a reference from create-build or load-build. This check neither
   reads nor changes manifest status. The build helper must also check catalog
   and browser identities before writing its terminal :ready manifest."
   [build]
   ;; Build directories use <frontend>/target/performance/render-wasm/builds/<id>.
-  (let [root    (path/resolve (:dir build) ".." ".." ".." ".." "..")
-        managed (fs/realpathSync (managed-root root))
-        dir     (checked-path managed (:dir build))]
+  (let [root       (path/resolve (:dir build) ".." ".." ".." ".." "..")
+        managed    (fs/realpathSync (managed-root root))
+        dir        (checked-path managed (:dir build))
+        provenance (get-in build [:manifest :provenance])]
     (require-file dir (:cases-path build))
     (require-file dir (path/join (:browser-dir build) "browser.js"))
     (require-file dir (path/join (:renderer-dir build) "render-wasm.js"))
     (require-file dir (path/join (:renderer-dir build) "render-wasm.wasm"))
     (require-file dir (path/join (:renderer-dir build) "shared.js"))
     (require-file dir (:index-path build))
+    (doseq [file (font-files/get-output-paths dir provenance)]
+      (let [resolved (require-file dir file)]
+        (when-some [expected (get (:font-digests provenance) (path/basename file))]
+          (font-files/check-digest resolved expected))))
     build))
 
 (defn load-build
@@ -291,7 +309,7 @@
     (check-files (assoc build :manifest manifest))))
 
 (def ^:private build-outputs
-  ["build.transit" "build.log" "cases.cjs" "index.html"
+  ["build.transit" "build.log" "cases.js" "index.html"
    "browser/browser.js" "renderer/render-wasm.js" "renderer/render-wasm.wasm"
    "renderer/render-wasm.wasm.map" "renderer/shared.js" "renderer/cargo-build.json"
    "renderer/worker/render.js"])
@@ -309,9 +327,24 @@
         (when-not (contains? #{"ENOENT" "ENOTDIR"} (.-code error))
           (throw error))))))
 
+(defn- get-owned-font-paths
+  [dir]
+  (let [fonts (path/join dir "fonts")
+        saved (path/join dir "build.transit")
+        stat  #(fs/lstatSync % #js {:throwIfNoEntry false})]
+    (when (and (some-> ^js (stat fonts) .isDirectory)
+               (some-> ^js (stat saved) .isFile))
+      (let [encoded  (fs/readFileSync saved "utf8")
+            manifest (try (transit/decode-str encoded) (catch :default _ nil))]
+        (when (and (= (:id manifest) (path/basename dir))
+                   (sm/validate schema:build manifest))
+          (font-files/get-output-paths dir (:provenance manifest)))))))
+
 (defn- clean-build
   [dir]
   (when (directory? dir)
+    (doseq [file (get-owned-font-paths dir)]
+      (unlink-if-present file))
     (doseq [file build-outputs]
       (unlink-if-present (path/join dir file)))))
 
@@ -356,7 +389,7 @@
           (let [parent (path/basename (path/dirname dir))
                 base   (path/basename dir)
                 names  (array-seq (fs/readdirSync dir))]
-            (when (= "feature-comparisons" parent)
+            (when (or (= "feature-comparisons" parent) (contains? #{"chromium" "firefox"} base))
               (unlink-if-present (path/join dir "feature-comparison.log"))
               (unlink-if-present (path/join dir "feature-comparison.transit")))
             (when (= "configs" parent)

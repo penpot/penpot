@@ -20,6 +20,7 @@
    [performance-tests.render-wasm.compare-test]
    [performance-tests.render-wasm.containers-test]
    [performance-tests.render-wasm.contracts-test]
+   [performance-tests.render-wasm.dashboard-test]
    [performance-tests.render-wasm.errors-test]
    [performance-tests.render-wasm.execution-test]
    [performance-tests.render-wasm.feature-comparison-test]
@@ -60,6 +61,7 @@
    'performance-tests.render-wasm.compare-test
    'performance-tests.render-wasm.containers-test
    'performance-tests.render-wasm.contracts-test
+   'performance-tests.render-wasm.dashboard-test
    'performance-tests.render-wasm.errors-test
    'performance-tests.render-wasm.execution-test
    'performance-tests.render-wasm.feature-comparison-test

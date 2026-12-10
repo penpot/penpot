@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
+   [app.common.logging :as log]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
@@ -25,6 +26,7 @@
    [app.main.data.workspace.layout :as dwly]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.texts :as dwt]
+   [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.util.globals :refer [global]]
    [app.util.mouse :as mse]
@@ -45,6 +47,7 @@
 (declare handle-library-change)
 (declare handle-pointer-send)
 (declare handle-export-update)
+(declare refresh-team-permissions)
 
 (defn- resubscribed?
   "True when `event` is a new subscription to `file-id`, which a reload of
@@ -105,6 +108,12 @@
                                   (rx/mapcat #(->> (rx/from initmsg)
                                                    (rx/map dws/send))))
 
+                             ;; A permissions message sent while the socket
+                             ;; was down is lost: read them again
+                             (->> stream
+                                  (rx/filter (ptk/type? ::dws/opened))
+                                  (rx/map #(refresh-team-permissions team-id)))
+
                              ;; Emit presence event for current user;
                              ;; this is because websocket server don't
                              ;; emits this for the same user.
@@ -130,28 +139,88 @@
                       (rx/empty)
                       (rx/of (dws/send endmsg)))))))))
 
+(defn- switch-team-edition
+  "Applies `change-event`, a change of the session permissions in
+  `team-id`. When the open file belongs to that team, the workspace
+  switches to view and comment, or back to edition when `can-edit`."
+  [state team-id change-event can-edit]
+  ;; A change to another team must not touch the open file: only
+  ;; the team that owns it changes what can be done here
+  (if (not= team-id (:current-team-id state))
+    (rx/of change-event)
+    (rx/concat
+     (rx/of :interrupt
+            (dwe/clear-edition-mode)
+            (dwc/set-workspace-read-only false))
+     (->> (rx/of change-event
+                 ::dwt/update-editor-state)
+          ;; Delay so anything that launched :interrupt can finish
+          (rx/delay 100))
+     (if can-edit
+       (rx/of (dwly/set-options-mode :design))
+       (rx/of (modal/hide)
+              (dwly/set-options-mode :inspect)
+              (dpl/close-current-plugin {:close-only-edition-plugins? true}))))))
+
 (defn- handle-change-team-role
   [{:keys [team-id role] :as msg}]
   (ptk/reify ::handle-change-team-role
     ptk/WatchEvent
     (watch [_ state _]
-      ;; A change to another team must not touch the open file: only
-      ;; the team that owns it changes what can be done here
-      (if (not= team-id (:current-team-id state))
-        (rx/of (dc/change-team-role msg))
-        (rx/concat
-         (rx/of :interrupt
-                (dwe/clear-edition-mode)
-                (dwc/set-workspace-read-only false))
-         (->> (rx/of (dc/change-team-role msg)
-                     ::dwt/update-editor-state)
-              ;; Delay so anything that launched :interrupt can finish
-              (rx/delay 100))
-         (if (= :viewer role)
-           (rx/of (modal/hide)
-                  (dwly/set-options-mode :inspect)
-                  (dpl/close-current-plugin {:close-only-edition-plugins? true}))
-           (rx/of (dwly/set-options-mode :design))))))))
+      (switch-team-edition state team-id (dc/change-team-role msg) (not= :viewer role)))))
+
+(defn- handle-change-team-permissions
+  [{:keys [team-id permissions] :as msg}]
+  (ptk/reify ::handle-change-team-permissions
+    ptk/WatchEvent
+    (watch [_ state _]
+      (switch-team-edition state team-id
+                           (dc/change-team-permissions msg)
+                           (true? (:can-edit permissions))))))
+
+(def ^:private permission-flags
+  [:is-owner :is-admin :can-edit])
+
+(defn apply-fetched-team-permissions
+  "Applies `permissions`, the current ones of `team-id` read from the
+  backend, when they differ from the session's. The open file switches
+  between view and edition as if the change had been pushed."
+  [team-id permissions]
+  (ptk/reify ::apply-fetched-team-permissions
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [permissions (select-keys permissions permission-flags)
+            current     (select-keys (if (= team-id (:current-team-id state))
+                                       (:permissions state)
+                                       (dm/get-in state [:teams team-id :permissions]))
+                                     permission-flags)
+            change      (dc/change-team-permissions {:team-id team-id
+                                                     :permissions permissions})]
+        (cond
+          (= permissions current)
+          (rx/empty)
+
+          (not= (true? (:can-edit permissions)) (true? (:can-edit current)))
+          (switch-team-edition state team-id change (true? (:can-edit permissions)))
+
+          :else
+          (rx/of change))))))
+
+(defn refresh-team-permissions
+  "Reads the session's permissions in `team-id` again, after a reconnect
+  that may have lost a permissions message, and applies them."
+  [team-id]
+  (ptk/reify ::refresh-team-permissions
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (->> (rp/cmd! :get-team {:id team-id})
+           (rx/map #(apply-fetched-team-permissions team-id (:permissions %)))
+           ;; The membership messages handle a team the session lost
+           (rx/catch (fn [cause]
+                       (log/warn :hint "unable to refresh the team permissions"
+                                 :team-id (str team-id)
+                                 :cause cause)
+                       (rx/empty)))))))
 
 (defn- process-message
   [{:keys [type] :as msg}]
@@ -167,6 +236,7 @@
     :library-change          (handle-library-change msg)
     :notification            (dc/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
+    :team-permissions-change (handle-change-team-permissions msg)
     :team-membership-change  (dc/team-membership-change msg)
     :team-organization-change         (dc/handle-change-team-organization msg)
     :organization-change-sso (dc/handle-organization-change-sso msg)

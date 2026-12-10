@@ -9,10 +9,10 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
-   [app.common.json :as json]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -61,19 +61,23 @@
 (defn- error-report
   "Build the error stored in `job.error` out of an exception, conforming to
   `app.jobs/schema:job-error`. The exception type and its own type/code are
-  kept as extra details for triage, on top of the three contract keys."
+  kept as extra details for triage, on top of the three contract keys. A
+  numeric `:max` (the limit a validation error exceeded) is kept too, so
+  the client can tell the user which limit applies."
   [error]
-  (let [data  (ex-data error)
+  (let [data       (ex-data error)
         as-keyword (fn [v]
                      (cond (keyword? v) v
                            (string? v) (keyword v)))]
     (jobs/check-job-error
-     {:type    (or (as-keyword (:type data)) :internal)
-      :code    (or (as-keyword (:code data)) :failed)
-      :hint    (or (:hint data)
-                   (when (ex/exception? error) (ex-message error))
-                   (str error))
-      :ex-type (get-exception-type error)})))
+     (cond-> {:type    (or (as-keyword (:type data)) :internal)
+              :code    (or (as-keyword (:code data)) :failed)
+              :hint    (or (:hint data)
+                           (when (ex/exception? error) (ex-message error))
+                           (str error))
+              :ex-type (get-exception-type error)}
+       (number? (:max data))
+       (assoc :max (:max data))))))
 
 ;; A handler result may be the reserved completion envelope, which carries
 ;; the storage object the job produced. The key is reserved: a handler that
@@ -88,6 +92,18 @@
   [cfg job-id]
   (ex/try!
    (some-> (db/get* cfg :job {:id job-id}))))
+
+(defn- job-report
+  "Make the stored params readable without depending on the job definition."
+  [job]
+  (update job :params
+          (fn [params]
+            (if (db/pgobject? params)
+              (try
+                (db/decode-json-pgobject params)
+                (catch Exception _
+                  (.getValue ^org.postgresql.util.PGobject params)))
+              params))))
 
 (defn- execute-job
   [{:keys [::jobs/defs ::id ::queue ::wrk/tenant] :as cfg} job]
@@ -166,7 +182,7 @@
           ;; never fails or retries a row that is already terminal
           (= :interrupt (:type edata))
           (binding [l/*context* (-> (cf/logging-context)
-                                    (assoc :params job))]
+                                    (assoc :params (job-report job)))]
             (l/inf :hint "interrupted"
                    :tenant tenant
                    :job-id (str (:job-id edata))
@@ -187,8 +203,9 @@
 
           :else
           (do
-            (l/err :hint "unhandled exception on job"
-                   ::l/context (assoc (cf/logging-context) :params job)
+            (l/err :hint (str "unhandled exception on job " (:name job))
+                   ::l/context (assoc (cf/logging-context) :params (job-report job))
+                   :name (:name job)
                    :tenant tenant
                    :cause cause)
             ;; Unknown job names and invalid params never heal by retrying
@@ -278,8 +295,9 @@
 
           (decode-payload [payload]
             (try
-              (let [payload  (json/decode payload)
-                    job-id   (uuid/parse (first payload))
+              (let [payload  (transit/decode-str payload)
+                    id       (first payload)
+                    job-id   (if (uuid? id) id (uuid/parse id))
                     sched-at (ct/inst (second payload))]
                 (if (and (uuid? job-id)
                          (ct/inst? sched-at))

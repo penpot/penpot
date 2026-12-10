@@ -27,7 +27,7 @@
 ;; ======================================================================
 
 (def ^:private migration-id
-  "0037-fix-shape-svg-attrs-and-defs")
+  "0037-fix-shape-svg-attrs-and-defs-v2")
 
 (defn- make-shape
   [shape-id shape]
@@ -368,4 +368,113 @@
           "the withdrawn 0035 id stays out of available-migrations")
     (t/is (= "evenodd"
              (get-in file' [:data :pages-index page-id :objects shape-id :svg-attrs :fill-rule]))
+          "migration repaired file data before schema validation")))
+
+;; Files written before 2.20 can hold svg nodes that the closed node
+;; schemas reject: nodes without a tag, `nil` or numbers among the
+;; children, extra keys in a def node or a def without `:attrs`. Before
+;; 2.20 `:svg-defs` and svg-raw `:content` were open maps, so those files
+;; loaded; the migration must drop what no renderer can draw, or the
+;; file cannot be opened.
+
+(defn- malformed-defs
+  []
+  {"no-attrs"   {:tag :linearGradient
+                 :content [{:tag :stop}]}
+   "extra-key"  {:tag :clipPath :attrs {} :id "extra-key" :content nil}
+   "bad-kids"   {:tag :g
+                 :attrs {}
+                 :content [nil 1 {:attrs {}} "text" {:tag :rect}]}
+   "no-tag"     {:attrs {:id "no-tag"}}
+   "nil-node"   nil
+   ;; An uploaded svg whose root has an id stored the whole upload data
+   ;; as a def, as seen in production files after 2.20.0.
+   "Ebene_1"    {:tag :svg
+                 :attrs {:id "Ebene_1" :viewBox "0 0 512 512"}
+                 :content [{:tag :path :attrs {:d "M0 0"}}]
+                 :name "Jahresabschluss"
+                 :x 1076 :y 3032 :width 512 :height 512
+                 :offset-x 0 :offset-y 0 :image-data {}}})
+
+(defn- malformed-content
+  []
+  {:tag :g
+   :attrs {:strokeWidth "2"}
+   :content [nil 2 {:attrs {}} {:tag :rect :data "kept"} "text"]})
+
+(t/deftest migration-0037-drops-malformed-svg-nodes
+  (let [rect-id  (uuid/next)
+        raw-id   (uuid/next)
+        bare-id  (uuid/next)
+        page-id  (uuid/next)
+        data     {:pages-index
+                  {page-id
+                   {:objects
+                    {rect-id (make-shape rect-id {:type :rect :svg-defs (malformed-defs)})
+                     raw-id  (make-shape raw-id {:type :svg-raw :content (malformed-content)})
+                     bare-id (make-shape bare-id {:type :svg-raw :content {:attrs {}}})}}}}
+        data'    (cfm/migrate-data data migration-id)
+        objects  (get-in data' [:pages-index page-id :objects])
+        defs     (get-in objects [rect-id :svg-defs])
+        content  (get-in objects [raw-id :content])]
+    (t/is (= #{"no-attrs" "extra-key" "bad-kids" "Ebene_1"} (set (keys defs)))
+          "defs without a node or a tag are dropped")
+    (t/is (= {:tag :svg
+              :attrs {:id "Ebene_1" :view-box "0 0 512 512"}
+              :content [{:tag :path :attrs {:d "M0 0"}}]}
+             (get defs "Ebene_1"))
+          "an svg root stored as a def keeps only its node keys")
+    (t/is (= {} (get-in defs ["no-attrs" :attrs])) "a missing :attrs becomes an empty map")
+    (t/is (= {} (get-in defs ["no-attrs" :content 0 :attrs]))
+          "nested nodes get an empty :attrs too")
+    (t/is (= {:tag :clipPath :attrs {} :content []} (get defs "extra-key"))
+          "def nodes keep only :tag, :attrs and :content")
+    (t/is (= ["text" {:tag :rect :attrs {}}] (get-in defs ["bad-kids" :content]))
+          "children that are not text or tagged nodes are dropped")
+    (t/is (= "2" (get-in content [:attrs :stroke-width])))
+    (t/is (= [{:tag :rect :data "kept"} "text"] (:content content))
+          "content nodes drop bad children and keep unknown keys")
+    (t/is (not (contains? (get objects bare-id) :content))
+          "an svg-raw left without a node loses its :content")
+    (t/is (= data' (cfm/migrate-data data' migration-id)) "re-running is stable")))
+
+(t/deftest migration-0037-malformed-svg-file-passes-file-validation
+  ;; `migrate-file` validates the whole file data after migrating; these
+  ;; files failed to open in 2.20.0.
+  (let [rect-id (uuid/next)
+        raw-id  (uuid/next)
+        file    (ctf/make-file {:name "Malformed svg nodes"})
+        page-id (first (get-in file [:data :pages]))
+        rect    (-> (cts/setup-shape {:id rect-id :type :rect :name "rect"})
+                    (assoc :svg-defs (malformed-defs)))
+        raw     (-> (cts/setup-shape {:id raw-id :type :svg-raw :name "raw"})
+                    (assoc :content (malformed-content)))
+        file    (-> file
+                    (assoc :migrations (disj cfm/available-migrations migration-id))
+                    (update-in [:data :pages-index page-id :objects] assoc rect-id rect raw-id raw)
+                    (update-in [:data :pages-index page-id :objects uuid/zero :shapes] conj rect-id raw-id))
+        file'   (cfm/migrate-file file {})]
+    (t/is (contains? (:migrations file') migration-id))
+    (t/is (= :g (get-in file' [:data :pages-index page-id :objects raw-id :content :tag])))))
+
+(t/deftest migration-0037-v2-reruns-for-files-that-recorded-withdrawn-0037
+  ;; Files that recorded the first 0037 can still hold svg nodes the
+  ;; closed schema rejects; v2 replaces it, so it must run on them again.
+  (let [shape-id (uuid/next)
+        file     (ctf/make-file {:name "Svg root stored as a def"})
+        page-id  (first (get-in file [:data :pages]))
+        shape    (-> (cts/setup-shape {:id shape-id :type :rect})
+                     (assoc :svg-defs (select-keys (malformed-defs) ["Ebene_1"])))
+        file     (-> file
+                     (assoc :migrations (-> cfm/available-migrations
+                                            (disj migration-id)
+                                            (conj "0037-fix-shape-svg-attrs-and-defs")))
+                     (assoc-in [:data :pages-index page-id :objects shape-id] shape))
+        file'    (cfm/migrate-file file {})]
+    (t/is (cfm/need-migration? file) "new migration detected")
+    (t/is (not (cfm/need-migration? file')) "new migration recorded")
+    (t/is (not (contains? cfm/available-migrations "0037-fix-shape-svg-attrs-and-defs"))
+          "the withdrawn 0037 id stays out of available-migrations")
+    (t/is (= #{:tag :attrs :content}
+             (set (keys (get-in file' [:data :pages-index page-id :objects shape-id :svg-defs "Ebene_1"]))))
           "migration repaired file data before schema validation")))

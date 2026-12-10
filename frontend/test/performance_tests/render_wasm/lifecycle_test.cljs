@@ -11,8 +11,11 @@
   canvases and a fake Emscripten factory. Progressive frames use an optional
   clock at the browser boundary."
   (:require
+   [app.common.geom.matrix :as gmt]
+   [app.common.math :as mth]
    [app.common.render-wasm.wasm :as wasm]
    [app.common.transit :as transit]
+   [app.common.uuid :as uuid]
    [benches.render-wasm.browser.bridge :as browser]
    [benches.render-wasm.cases :as cases]
    [benches.render-wasm.declarations :as decl]
@@ -22,6 +25,8 @@
    [benches.render-wasm.report.summarize :as summary]
    [benches.render-wasm.result :as result]
    [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.modifiers :as mod]
+   [benches.render-wasm.runtime.scene :as scene]
    [cljs.test :as t :include-macros true]))
 
 ;; Forward declaration: entry-test helpers below build args against the
@@ -34,9 +39,11 @@
 
 (defn- register-phase-case
   [options run]
+  (decl/unregister-case! :rects/lifecycle)
   (let [params (:params (decl/registered-case :rects/load))]
     (decl/defcase :rects/lifecycle
-      (-> (merge {:params params
+      (-> (merge {:description "Exercises renderer context lifecycle."
+                  :params params
                   :view {:scale 1 :x 0 :y 0}
                   :context :fresh}
                  options)
@@ -118,6 +125,7 @@
   (let [id :rects/wrong-scene
         descriptor (load-case)]
     (decl/register-case! {:id id :scene :other :ns "lifecycle-test"
+                          :description "Declares a case for the wrong scene."
                           :run! (fn [_] nil)})
     (try
       (let [request (transit/encode-str {:case (assoc descriptor :id id)})
@@ -280,6 +288,7 @@
         prev-now-fn      (unchecked-get prev-performance "now")
         prev-now-desc    (js/Object.getOwnPropertyDescriptor prev-performance "now")
         prev-now         (unchecked-get js/globalThis "__benchNow")
+        prev-durations   (unchecked-get js/globalThis "__benchCallDurations")
         prev-script      (unchecked-get js/globalThis "__benchRenderScript")
         prev-calls       (unchecked-get js/globalThis "__benchCalls")
         prev-factory     (unchecked-get js/globalThis "__benchFactoryCalls")
@@ -329,6 +338,7 @@
         (js-delete prev-performance "now")
         (js/Object.defineProperty prev-performance "now" prev-now-desc))
       (unchecked-set js/globalThis "__benchNow" prev-now)
+      (unchecked-set js/globalThis "__benchCallDurations" prev-durations)
       (unchecked-set js/globalThis "__benchRenderScript" prev-script)
       (unchecked-set js/globalThis "__benchCalls" prev-calls)
       (unchecked-set js/globalThis "__benchFactoryCalls" prev-factory)
@@ -358,14 +368,15 @@
        "deleteContext: function (h) { push(['delete', h]); }"
        "};"
        "var heapBuf = new ArrayBuffer(16777216);"
-       "var heapNext = 1024;"
+       "var heapNext = 1024, payloadStart = 0;"
+       "var fonts = new Set();"
        "var base = {"
        "GL: GL,"
        "HEAPU8: new Uint8Array(heapBuf),"
        "HEAPU32: new Uint32Array(heapBuf),"
        "HEAP32: new Int32Array(heapBuf),"
        "HEAPF32: new Float32Array(heapBuf),"
-       "_alloc_bytes: function (size) { var p = heapNext; heapNext += ((size + 3) & ~3); return p; },"
+       "_alloc_bytes: function (size) { payloadStart = heapNext; heapNext += ((size + 3) & ~3); return payloadStart; },"
        "_free_bytes: function () {},"
        "_read_error_code: function () { return 0; },"
        "_render: function (timestamp, flags) {"
@@ -384,9 +395,15 @@
        "if (p === 'then') return undefined;"
        "if (p in t) return t[p];"
        "return function () {"
-       "push(['call', p]);"
+       "push(p === '_use_shape' || p === '_update_shape_text_layout_for'"
+       " ? ['call', p, ...arguments] : ['call', p]);"
+       "var durations = globalThis.__benchCallDurations;"
+       "if (durations && durations[p]) globalThis.__benchNow += durations[p];"
        "var faults = globalThis.__benchThrowIn;"
        "if (Array.isArray(faults) ? faults.includes(p) : faults === p) throw new Error('fake ' + p + ' failure');"
+       "if (p === '_store_font' && base.HEAPU8[payloadStart] === 1) fonts.add(JSON.stringify([...arguments].slice(0, 7)));"
+       "if (p === '_is_font_uploaded')"
+       " return Number(globalThis.window.__benchExistingFont || fonts.has(JSON.stringify([...arguments])));"
        "return 0;"
        "};"
        "}"
@@ -409,6 +426,7 @@
   (unchecked-set js/globalThis "__benchGateRaf" false)
   (unchecked-set js/globalThis "__benchRafCb" nil)
   (unchecked-set js/globalThis "__benchNow" nil)
+  (unchecked-set js/globalThis "__benchCallDurations" nil)
   (unchecked-set js/globalThis "__benchRenderScript" nil))
 
 (defn- read-calls
@@ -455,7 +473,9 @@
   (doseq [[identity software] [[{:vendor "NVIDIA" :renderer "ANGLE (NVIDIA, Vulkan)"} false]
                                [{:vendor "Google" :renderer "ANGLE (SwiftShader)"} true]
                                [{:vendor "Mesa" :renderer "llvmpipe (LLVM)"} true]
-                               [nil false]]]
+                               [{:vendor "Mesa" :renderer "softpipe"} true]
+                               [{:vendor "Mozilla" :renderer "WebGL renderer"} nil]
+                               [nil nil]]]
     (await
      (with-entry-env
        (^:async fn [cleanup]
@@ -543,7 +563,7 @@
                        (t/is (< viewport-ready-ms full-ms))
                        (t/is (= [{:phase :preparation
                                   :preparation-id (:preparation-id preparation)
-                                  :outcome :completed :events []}]
+                                  :outcome :completed :elapsed-ms 58 :events []}]
                                 (:phases preparation))))
                      (cleanup)
                      (done)))
@@ -593,6 +613,48 @@
                        (cleanup)
                        (done)))))))
 
+(t/deftest ^:async times-full-preparation-and-each-attempt
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 100)
+         (let [import-glue (unchecked-get js/globalThis "dynamicImport")
+               advance     (fn [ms]
+                             (let [now (unchecked-get js/globalThis "__benchNow")]
+                               (unchecked-set js/globalThis "__benchNow" (+ now ms))))
+               finish      (fn [ms rtx]
+                             (-> (js/Promise.resolve rtx)
+                                 (.then (fn [context]
+                                          (advance ms)
+                                          context))))
+               next-ms     (atom 4)
+               work        (fn [rtx] (finish (swap! next-ms inc) rtx))]
+           (unchecked-set js/globalThis "dynamicImport"
+                          (fn [url]
+                            (advance 11)
+                            (import-glue url)))
+           (register-phase-case
+            {:params {:count 2}
+             :context :reuse
+             :preparation {:render :none
+                           :callback #(camera/render-sync* (finish 3 %))}
+             :reset work}
+            work)
+           (let [prepared  (transit/decode-str (await (browser/prepare-scene-request (scene-args 7 {}))))
+                 prep      (:preparation prepared)
+                 request   (transit/encode-str {:preparation-id (:preparation-id prep)})
+                 first     (transit/decode-str (await (browser/run-prepared request)))
+                 second    (transit/decode-str (await (browser/run-prepared request)))
+                 durations (juxt :phase :elapsed-ms)]
+             (t/is (= ["ok" "ok" "ok"] (mapv :status [prepared first second])))
+             (t/is (= [[:preparation 14]] (mapv durations (:phases prep))))
+             (t/is (= [[[:main 5] [:reset 6]]
+                       [[:main 7] [:reset 8]]]
+                      (mapv #(mapv durations (:phases %)) [first second])))))
+         (finally
+           (cleanup)))))))
+
 (t/deftest ^:async reused-context-prepares-once-and-resets-each-main
   (await
    (with-entry-env
@@ -626,6 +688,46 @@
              (t/is (= 6 (effect-count (read-calls) "render"))
                    "the callback, initial Full, and four main/reset gestures render")
              (t/is (= 1 (count (filter #(= ["call" "_init_shapes_pool"] %) (read-calls)))))))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async scene-reset-restores-geometry-and-view-between-attempts
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (let [starts   (volatile! [])
+               moved-xs (volatile! [])
+               view     {:scale 1 :x 12 :y 8}]
+           (register-phase-case
+            {:context :reuse
+             :params {:count 3}
+             :view view
+             :reset scene/reset}
+            (^:async fn [{:keys [scene] :as rtx}]
+              (let [tile (first (get-in scene [:objects uuid/zero :shapes]))
+                    pose {:transforms [[tile (gmt/translate-matrix 40 0)]]}
+                    rtx  (assoc-in rtx [:hooks :propagate-modifiers]
+                                   (fn [_ _ _] (:transforms pose)))]
+                (vswap! starts conj (select-keys rtx [:scene :view]))
+                (let [moved (await (mod/sequence rtx
+                                     (mod/propagate pose)
+                                     mod/apply-preview
+                                     mod/commit))]
+                  (vswap! moved-xs conj (get-in moved [:scene :objects tile :x]))
+                  (await (camera/pan* moved {:dx 64 :dy 0 :steps 1 :settle-ms 0}))))))
+           (let [prepared   (transit/decode-str (await (browser/prepare-scene-request (scene-args 7 {}))))
+                 request    (transit/encode-str {:preparation-id (get-in prepared [:preparation :preparation-id])})
+                 attempt-1  (transit/decode-str (await (browser/run-prepared request)))
+                 attempt-2  (transit/decode-str (await (browser/run-prepared request)))
+                 [start-1 start-2] @starts
+                 objects    (get-in start-1 [:scene :objects])
+                 tile       (first (get-in objects [uuid/zero :shapes]))
+                 expected-x (+ (get-in objects [tile :x]) 40)]
+             (t/is (= ["ok" "ok" "ok"] (mapv :status [prepared attempt-1 attempt-2])))
+             (t/is (= [view view] (mapv :view @starts)))
+             (t/is (= (:scene start-1) (:scene start-2)))
+             (t/is (= [true true] (mapv #(mth/close? expected-x %) @moved-xs)))))
          (finally
            (cleanup)))))))
 
@@ -703,7 +805,7 @@
                        {:command ::camera/render-sync :metrics {:command/elapsed [0]}}]
                       (:events block)))
              (t/is (= [{:phase :main :preparation-id (:preparation-id prep)
-                        :outcome :completed :events []}]
+                        :outcome :completed :elapsed-ms 0 :events []}]
                       (:phases evidence)))
              (t/is (= (if (= render :none) 0 1) (effect-count (read-calls) "render"))))
            (finally
@@ -783,6 +885,8 @@
    (with-entry-env
      (^:async fn [cleanup]
        (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchCallDurations" #js {"_set_view_end" 23})
          (register-phase-case
           {:params {:count 2}
            :preparation {:callback (fn [rtx]
@@ -796,6 +900,7 @@
            (t/is (= "preparation" (:phase data)))
            (t/is (= [:preparation] (mapv :phase (:phases data))))
            (t/is (number? (get-in data [:partial :setup :upload-ms])))
+           (t/is (= 23 (get-in data [:partial :setup :view-finalization-ms])))
            (t/is (some #(= :encode-diagnostic (:operation %)) (:errors data)))
            (t/is (= "invalid-args"
                     (:phase (transit/decode-str
@@ -808,6 +913,8 @@
      (^:async fn [cleanup]
        (let [create-element (.-createElement js/document)]
          (try
+           (unchecked-set js/globalThis "__benchNow" 0)
+           (unchecked-set js/globalThis "__benchCallDurations" #js {"_set_view_end" 23})
            (set! (.-createElement js/document)
                  (fn [_]
                    (let [canvas (fake-canvas 1 nil)
@@ -821,6 +928,7 @@
              (t/is (= :encode-response (:operation data)))
              (t/is (= [:preparation] (mapv :phase (:phases data))))
              (t/is (= :completed (get-in data [:phases 0 :outcome])))
+             (t/is (= 23 (get-in data [:partial :setup :view-finalization-ms])))
              (t/is (seq (:cause data)))
              (t/is (= "invalid-args"
                       (:phase (transit/decode-str
@@ -903,6 +1011,8 @@
                (t/is (= (if (= failed-phase :reset) [:main :reset] [failed-phase])
                         (mapv :phase blocks)))
                (t/is (= :failed (:outcome (last blocks))))
+               (t/is (= (if (= failed-phase :reset) [0 nil] [nil])
+                        (mapv :elapsed-ms (:phases stored))))
                (t/is (= (repeat (count blocks)
                                 [{:command ::camera/render-sync :metrics {:command/elapsed [0]}}])
                         (map :events blocks)))
@@ -1083,6 +1193,170 @@
                         (t/is (= functions (mapv #(get-in % [:cause 0 :fn]) (:errors m))))
                         (t/is (decl/transit-round-trips? m))
                         (cleanup))))))))
+
+(def ^:private setup-call-durations
+  #js {"_set_view" 2
+       "_init_shapes_pool" 3
+       "_begin_loading" 1
+       "_set_shapes_batch" 3
+       "_use_shape" 5
+       "_clear_shape_text" 7
+       "_set_shape_vertical_align" 11
+       "_set_shape_text_content" 13
+       "_end_loading" 17
+       "_is_font_uploaded" 31
+       "_store_font" 37
+       "_update_shape_text_layout_for" 19
+       "_set_view_end" 23
+       "_render_sync" 29})
+
+(defn- get-setup-calls
+  []
+  (->> (read-calls)
+       (keep (fn [[kind operation]]
+               (case kind
+                 "render" "render"
+                 "fetch" "fetch"
+                 "call" (when (some? (aget setup-call-durations operation))
+                          operation)
+                 nil)))
+       vec))
+
+(t/deftest ^:async saved-text-layout-precedes-view-finalization-and-first-render
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchCallDurations" setup-call-durations)
+         (let [args     (scene-args 7 {:id :texts/load})
+               evidence (transit/decode-str (await (browser/load-scene args)))
+               prep     (:preparation evidence)
+               targets  (keep (fn [[_ operation & words]]
+                                (when (#{"_use_shape" "_update_shape_text_layout_for"} operation)
+                                  words))
+                              (read-calls))]
+           (t/is (= "ok" (:status evidence)))
+           (t/is (= ["_set_view" "_init_shapes_pool" "_begin_loading" "_set_shapes_batch" "_use_shape" "_clear_shape_text"
+                     "_set_shape_vertical_align" "_set_shape_text_content" "_set_shape_text_content"
+                     "_end_loading" "_update_shape_text_layout_for" "_set_view_end" "render"]
+                    (get-setup-calls)))
+           (t/is (= 1 (count (set targets))) "layout targets the selected text shape")
+           (t/is (= {:upload-ms 75 :saved-text-upload-ms 49 :view-finalization-ms 23}
+                    (select-keys (:diagnostics prep)
+                                 [:upload-ms :saved-text-upload-ms :view-finalization-ms])))
+           (t/is (= 117 (get-in prep [:phases 0 :elapsed-ms]))
+                 "preparation spans upload, layout, and initial view finalization")
+           (t/is (= [{:command :benches.render-wasm.runtime.text/layout :metrics {:command/elapsed [19]}}]
+                    (get-in prep [:phases 0 :events]))))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async geometry-finalizes-the-view-before-the-preparation-callback
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchCallDurations" setup-call-durations)
+         (register-phase-case {:params {:count 2}
+                               :preparation {:callback camera/render-sync}}
+                              identity)
+         (let [args     (scene-args 7 {})
+               evidence (transit/decode-str (await (browser/load-scene args)))]
+           (t/is (= "ok" (:status evidence)))
+           (t/is (= ["_set_view" "_init_shapes_pool" "_begin_loading" "_set_shapes_batch" "_end_loading" "_set_view_end"
+                     "_render_sync" "render"]
+                    (get-setup-calls)))
+           (t/is (= {:upload-ms 26 :view-finalization-ms 23}
+                    (select-keys (get-in evidence [:preparation :diagnostics])
+                                 [:upload-ms :saved-text-upload-ms :view-finalization-ms]))))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async saved-text-upload-failure-ends-loading-and-releases-the-owner
+  (doseq [[faults operations saved-text-ms]
+          [[["_set_shape_text_content" "_end_loading"] [:write-saved-text :end-loading] nil]
+           [["_end_loading"] [:end-loading] 49]]]
+    (await
+     (with-entry-env
+       (^:async fn [cleanup]
+         (try
+           (unchecked-set js/globalThis "__benchNow" 0)
+           (unchecked-set js/globalThis "__benchCallDurations" setup-call-durations)
+           (unchecked-set js/globalThis "__benchThrowIn" (to-array faults))
+           (let [args     (scene-args 7 {:id :texts/load})
+                 evidence (transit/decode-str (await (browser/load-scene args)))
+                 setup    (get-in evidence [:partial :setup])]
+             (t/is (= "failed" (:status evidence)))
+             (t/is (= "upload" (:phase evidence)))
+             (t/is (= operations (mapv :operation (:errors evidence))))
+             (t/is (= "_end_loading" (peek (get-setup-calls))))
+             (t/is (= saved-text-ms (:saved-text-upload-ms setup)))
+             (t/is (= 1 (effect-count (read-calls) "clean"))))
+           (finally
+             (cleanup))))))))
+
+(t/deftest ^:async initial-font-upload-measures-store-and-checks-registration
+  (doseq [[payload existing status] [[1 false "ok"] [0 false "failed"] [1 true "failed"]]]
+    (await
+     (with-entry-env
+       (^:async fn [cleanup]
+         (try
+           (unchecked-set js/globalThis "__benchNow" 0)
+           (unchecked-set js/globalThis "__benchCallDurations" setup-call-durations)
+           (aset js/window "__benchExistingFont" existing)
+           (aset js/window "fetch"
+                 (fn [url]
+                   (record! ["fetch" url])
+                   (unchecked-set js/globalThis "__benchNow" (+ 101 (js/performance.now)))
+                   (js/Promise.resolve (js/Response. (js/Uint8Array. #js [payload])))))
+           (let [args     (scene-args 7 {:id :texts/register-font})
+                 evidence (transit/decode-str (await (browser/load-scene args)))
+                 phases   (if (= "ok" status) (get-in evidence [:preparation :phases]) (:phases evidence))
+                 events   (get-in phases [0 :events])
+                 order    (cond-> ["_end_loading" "fetch" "_is_font_uploaded"]
+                            (not existing) (into ["_store_font" "_is_font_uploaded"])
+                            (= "ok" status) (into ["_update_shape_text_layout_for" "_set_view_end" "render"]))]
+             (t/is (= status (:status evidence)))
+             (t/is (= order (vec (drop-while #(not= "_end_loading" %) (get-setup-calls)))))
+             (t/is (= [["fetch" "/fonts/WorkSans-Regular.ttf"]]
+                      (filterv #(= "fetch" (first %)) (read-calls))))
+             (when-not existing
+               (t/is (= {:command :benches.render-wasm.runtime.fonts/upload :metrics {:command/elapsed [37]}}
+                        (first events))))
+             (cond
+               existing (t/is (re-find #"face is already registered" (:message evidence)))
+               (= "ok" status) (t/is (= :benches.render-wasm.runtime.text/layout (:command (second events))))
+               :else (t/is (re-find #"renderer did not register font fixture" (:message evidence)))))
+           (finally
+             (cleanup))))))))
+
+(t/deftest ^:async superseded-font-fetch-does-not-touch-the-next-renderer
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (let [^js started (js/Promise.withResolvers)
+               ^js payload (js/Promise.withResolvers)]
+           (aset js/window "fetch"
+                 (fn [_]
+                   (js/Promise.resolve
+                    #js {:ok true
+                         :arrayBuffer (fn []
+                                        ((.-resolve started))
+                                        (.-promise payload))})))
+           (let [args    (scene-args 7 {:id :texts/register-font})
+                 pending (browser/load-scene args)
+                 _       (await (.-promise started))
+                 args    (scene-args 8 {:id :rects/load})
+                 current (transit/decode-str (await (browser/load-scene args)))]
+             ((.-resolve payload) (js/ArrayBuffer. 1))
+             (t/is (= {:status "stale"} (transit/decode-str (await pending))))
+             (t/is (= "ok" (:status current)))
+             (t/is (not-any? #{"_is_font_uploaded" "_store_font"} (get-setup-calls)))))
+         (finally
+           (cleanup)))))))
 
 (t/deftest nested-stale-marker-does-not-resolve-stale
   (let [terminate @#'browser/terminal-failure

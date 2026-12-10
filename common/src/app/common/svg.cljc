@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.math :as mth]
    [app.common.uuid :as uuid]
@@ -700,33 +701,107 @@
         (cond-> (some? style) (assoc :style style))
         (d/kebab-keys))))
 
+(defn- get-node-tag
+  "The tag of a svg `node` as a keyword, or nil when it has none."
+  [node]
+  (let [tag (:tag node)]
+    (cond
+      (keyword? tag) tag
+      (and (string? tag) (not (str/blank? tag))) (keyword tag))))
+
 (defn- normalize-node-tree
-  "Walks a svg node tree applying `attrs-fn` to every `:attrs` map. Tags
-  are stored as keywords in their source spelling (`:clipPath`); string
-  tags found in stored files are turned into keywords, and nil `:attrs`
-  into an empty map."
-  [attrs-fn node]
-  (if-not (map? node)
+  "Brings a svg node tree to the stored node shape: a keyword `:tag`
+  in its source spelling (`:clipPath`), an `:attrs` map passed through
+  `attrs-fn` and, when present, a `:content` vector of text strings and
+  nodes. Stored files can hold string tags, which become keywords, and
+  a nil `:attrs`, which becomes an empty map.
+
+  Files written before 2.20 can also hold what the stored schema
+  rejects and no renderer draws: nodes without a tag, and `nil` or
+  numbers among the children. Those return nil and are dropped from
+  their parent's `:content`, so the file stays loadable. With
+  `closed?` (the def node schema), keys other than `:tag`, `:attrs`
+  and `:content` are removed, and a missing `:attrs` becomes an empty
+  map, since that schema requires it."
+  [attrs-fn closed? node]
+  (cond
+    (string? node)
     node
-    (-> node
-        (d/update-when :tag keyword)
-        (d/update-when :attrs #(attrs-fn (or % {})))
-        (d/update-when :content #(mapv (partial normalize-node-tree attrs-fn) %)))))
+
+    (map? node)
+    (when-let [tag (get-node-tag node)]
+      (let [attrs   (:attrs node)
+            content (:content node)
+            attrs?  (or closed? (contains? node :attrs))
+            node    (cond-> node closed? (select-keys [:content]))]
+        (cond-> (assoc node :tag tag)
+          attrs?
+          (assoc :attrs (attrs-fn (if (map? attrs) attrs {})))
+
+          (contains? node :content)
+          (assoc :content
+                 (into []
+                       (keep (partial normalize-node-tree attrs-fn closed?))
+                       (if (sequential? content) content [content]))))))))
 
 (defn normalize-def-node
   "Normalizes a `:svg-defs` node to the stored convention: keyword tags,
   and `:attrs` through `attrs->kebab-props` (whitelist + kebab),
   recursively through nested `:content`. Ids and values are left
-  untouched."
+  untouched. Returns nil for a node without a tag."
   [node]
-  (normalize-node-tree attrs->kebab-props node))
+  (normalize-node-tree attrs->kebab-props true node))
 
 (defn kebabize-content-node
   "Normalizes an svg-raw `:content` tree: keyword tags, and `:attrs` keys
   kebab-ized in spelling only. Unknown keys are kept because the sidebar
-  reads keys outside the whitelist (e.g. `:stroke-style`)."
+  reads keys outside the whitelist (e.g. `:stroke-style`). Returns nil
+  for a node without a tag."
   [node]
-  (normalize-node-tree d/kebab-keys node))
+  (normalize-node-tree d/kebab-keys false node))
+
+(defn normalize-defs
+  "Normalizes every node of a `:svg-defs` map, dropping the entries
+  whose id is not a string or a keyword or whose node has no tag."
+  [defs]
+  (reduce-kv (fn [res id node]
+               (let [node (when (or (string? id) (keyword? id))
+                            (normalize-def-node node))]
+                 (if node
+                   (assoc res id node)
+                   res)))
+             {}
+             defs))
+
+(defn normalize-shape
+  "Brings the svg data of `shape` to the stored convention: `:svg-attrs`
+  and `:svg-defs` through the whitelist + kebab transform, `:svg-viewbox`
+  as a rect, `:svg-transform` as a matrix and svg-raw `:content` with
+  kebab keys. Shapes written by versions before 2.20 hold camelCase keys
+  that the closed schema rejects, and can hold svg nodes it rejects too
+  (see `normalize-node-tree`): those nodes are dropped, and an svg-raw
+  left without a content node loses its `:content`. Already normalized
+  shapes pass through unchanged."
+  [shape]
+  (let [raw?    (= :svg-raw (:type shape))
+        content (when raw?
+                  (some-> (:content shape) kebabize-content-node))]
+    (-> shape
+        (d/update-when :svg-attrs
+                       (fn [attrs]
+                         (if (map? attrs)
+                           (attrs->kebab-props attrs)
+                           attrs)))
+        (d/update-when :svg-defs
+                       (fn [defs]
+                         (if (map? defs)
+                           (normalize-defs defs)
+                           defs)))
+        (d/update-when :svg-viewbox grc/make-rect)
+        (d/update-when :svg-transform gmt/coerce)
+        (cond->
+         (and raw? (some? content))  (assoc :content content)
+         (and raw? (nil? content))   (dissoc :content)))))
 
 (defn update-attr-ids
   "Replaces the ids inside a property"

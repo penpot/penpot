@@ -16,8 +16,11 @@
    [app.common.geom.rect :as grc]
    [app.common.uuid :as uuid]
    [app.main.ui.shapes.text.html-text :as html-text]
+   [app.main.ui.shapes.text.styles :as sts]
+   [app.util.code-gen.common :as cgc]
    [app.util.code-gen.markup-html :as html]
    [app.util.code-gen.style-css :as css]
+   [app.util.color :as uc]
    [cljs.test :refer [deftest is testing] :include-macros true]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -327,3 +330,166 @@
       (is (= "60px" (css/get-css-value objs c :max-width)))
       (is (= "80px" (css/get-css-value objs c :min-height)))
       (is (= "30px" (css/get-css-value objs c :max-height))))))
+
+;; --- Gradient fills -----------------------------------------------------
+
+(def ^:private red-to-blue
+  [{:color "#ff0000" :opacity 1 :offset 0}
+   {:color "#0000ff" :opacity 1 :offset 1}])
+
+(defn- linear-gradient
+  [[start-x start-y] [end-x end-y] stops]
+  {:type :linear :width 1
+   :start-x start-x :start-y start-y
+   :end-x end-x :end-y end-y
+   :stops stops})
+
+(defn- gradient-background
+  "The CSS background of a `width` x `height` rect filled with a linear
+  gradient from `start` to `end` (points relative to the shape box)."
+  ([size start end]
+   (gradient-background size start end red-to-blue))
+  ([[width height] start end stops]
+   (let [pid   (uuid/next)
+         cid   (uuid/next)
+         shape (child cid pid
+                      :selrect (grc/make-rect 0 0 width height)
+                      :points (pts 0 0 width height)
+                      :fills [{:fill-color-gradient
+                               (linear-gradient start end stops)}])]
+     (css/get-css-value (objects (frame pid) shape) shape :background))))
+
+(deftest gradient-css-keeps-the-angle-of-the-gradient
+  (testing "a top to bottom gradient"
+    (is (= "linear-gradient(180deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [200 100] [0.5 0] [0.5 1]))))
+  (testing "a left to right gradient"
+    (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [100 100] [0 0.5] [1 0.5]))))
+  (testing "a corner to corner gradient takes the proportion of the shape"
+    (is (= "linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [200 100] [0 0] [1 1])))))
+
+(deftest gradient-css-places-the-stops-between-the-gradient-points
+  (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 25%,rgba(0, 0, 255, 1) 75%)"
+         (gradient-background [100 100] [0.25 0.5] [0.75 0.5]))))
+
+(deftest gradient-css-sorts-the-stops
+  (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (gradient-background [100 100] [0 0.5] [1 0.5] (reverse red-to-blue)))))
+
+(deftest gradient-css-without-points-goes-top-to-bottom
+  (is (= "linear-gradient(180deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (uc/gradient->css {:type :linear :stops red-to-blue}
+                           {:width 200 :height 100}))))
+
+(deftest text-gradient-takes-the-proportion-of-the-text
+  (let [shape {:type :text
+               :selrect (grc/make-rect 0 0 200 100)}
+        node  {:fills [{:fill-color-gradient
+                        (linear-gradient [0 0] [1 1] red-to-blue)}]}
+        style (sts/generate-text-styles shape node)]
+    (is (= "linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (.-background style)))))
+
+;; --- Radial gradient fills ----------------------------------------------
+
+(defn- radial-gradient
+  "A radial gradient centered on `center`, with one radius from `center` to
+  `end` and the other one `width` times as long (relative to the box)."
+  [[start-x start-y] [end-x end-y] width]
+  {:type :radial :width width
+   :start-x start-x :start-y start-y
+   :end-x end-x :end-y end-y
+   :stops red-to-blue})
+
+(defn- radial-background
+  "The CSS background of a `width` x `height` rect filled with `gradient`."
+  [[width height] gradient]
+  (let [pid   (uuid/next)
+        cid   (uuid/next)
+        shape (child cid pid
+                     :selrect (grc/make-rect 0 0 width height)
+                     :points (pts 0 0 width height)
+                     :fills [{:fill-color-gradient gradient}])]
+    (css/get-css-value (objects (frame pid) shape) shape :background)))
+
+(deftest radial-gradient-css-fills-the-shape-by-default
+  (is (= "radial-gradient(ellipse 50% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [200 100] (radial-gradient [0.5 0.5] [0.5 1] 1)))))
+
+(deftest radial-gradient-css-keeps-the-center-and-the-size
+  (is (= "radial-gradient(ellipse 12.5% 25% at 25% 25%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [200 100] (radial-gradient [0.25 0.25] [0.25 0.5] 0.5)))))
+
+(deftest radial-gradient-css-keeps-a-horizontal-ellipse
+  (is (= "radial-gradient(ellipse 50% 25% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [1 0.5] 0.5)))))
+
+(deftest radial-gradient-css-turns-a-rotated-ellipse-to-the-closest-axis
+  (is (= "radial-gradient(ellipse 31.62% 15.81% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [0.8 0.6] 0.5)))))
+
+(deftest radial-gradient-css-keeps-a-negative-width-positive
+  ;; The renderer reflects the ellipse, so its size is the same; a negative
+  ;; CSS radius is invalid and the browser drops the whole background.
+  (is (= "radial-gradient(ellipse 25% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [0.5 1] -0.5)))))
+
+(deftest radial-gradient-css-without-points-is-centered
+  (is (= "radial-gradient(ellipse 50% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (uc/gradient->css {:type :radial :stops red-to-blue}
+                           {:width 200 :height 100}))))
+
+;; --- Gradient strokes ---------------------------------------------------
+
+(defn- stroked-shape
+  [stroke & {:as attrs}]
+  (let [pid   (uuid/next)
+        cid   (uuid/next)
+        shape (child cid pid
+                     (merge {:selrect (grc/make-rect 0 0 100 100)
+                             :points (pts 0 0 100 100)
+                             :strokes [(merge {:stroke-width 2
+                                               :stroke-style :solid
+                                               :stroke-alignment :inner
+                                               :stroke-opacity 1}
+                                              stroke)]}
+                            attrs))]
+    [(objects (frame pid) shape) shape]))
+
+(def ^:private gradient-stroke
+  {:stroke-color-gradient (linear-gradient [0 0.5] [1 0.5] red-to-blue)})
+
+(deftest gradient-stroke-css-uses-a-border-image
+  (let [[objs shape] (stroked-shape {:stroke-color-gradient
+                                     (linear-gradient [0 0.5] [1 0.5] red-to-blue)})]
+    (is (= "2px solid transparent" (css/get-css-value objs shape :border)))
+    (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%) 1"
+           (css/get-css-value objs shape :border-image)))))
+
+(deftest solid-stroke-css-has-no-border-image
+  (let [[objs shape] (stroked-shape {:stroke-color "#ff0000"})]
+    (is (nil? (css/get-css-value objs shape :border-image)))))
+
+(deftest square-gradient-stroke-stays-in-css
+  (let [[_ shape] (stroked-shape gradient-stroke)]
+    (is (false? (cgc/svg-markup? shape)))))
+
+(deftest rounded-gradient-stroke-goes-to-svg
+  ;; `border-image` ignores `border-radius`: the corners would be square.
+  (let [[_ shape] (stroked-shape gradient-stroke :r1 8 :r2 8 :r3 8 :r4 8)]
+    (is (true? (cgc/svg-markup? shape)))))
+
+(deftest ellipse-gradient-stroke-goes-to-svg
+  (let [[_ shape] (stroked-shape gradient-stroke :type :circle)]
+    (is (true? (cgc/svg-markup? shape)))))
+
+(deftest dashed-gradient-stroke-goes-to-svg
+  ;; `border-image` ignores `border-style`: the dashes would be a solid line.
+  (let [[_ shape] (stroked-shape (assoc gradient-stroke :stroke-style :dashed))]
+    (is (true? (cgc/svg-markup? shape)))))
+
+(deftest rounded-solid-color-stroke-stays-in-css
+  (let [[_ shape] (stroked-shape {:stroke-color "#ff0000"} :r1 8 :r2 8 :r3 8 :r4 8)]
+    (is (false? (cgc/svg-markup? shape)))))

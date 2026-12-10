@@ -20,6 +20,7 @@
    [app.main.data.media :as di]
    [app.main.data.modal :as modal]
    [app.main.data.nitrate-audit :as nitrate-audit]
+   [app.main.data.notifications :as ntf]
    [app.main.data.profile :as dp]
    [app.main.features :as features]
    [app.main.repo :as rp]
@@ -100,6 +101,23 @@
     :else
     state))
 
+(defn can-delete-content?
+  "True when `permissions` allow deleting projects and files, and deleting
+  them forever from the trash. Restoring them still needs `:can-edit`."
+  [permissions]
+  (or (true? (:can-edit permissions))
+      (true? (:is-owner permissions))))
+
+(defn get-viewer-organization
+  "The organization of `team` when `team` is the Personal Projects of a
+  Viewer in that organization, nil otherwise."
+  [team]
+  (let [organization (:organization team)]
+    (when (and (:is-default team)
+               (some? organization)
+               (ctt/read-only-owner? (:permissions team)))
+      organization)))
+
 (defn with-refreshed-team
   "Fetches fresh team data from the server to ensure up-to-date organization
   permissions, updates the app state, and calls f with the fresh team data.
@@ -136,8 +154,16 @@
                                                             :organization-name (:name organization)}
                                                            {}))]
               (cond
+                (and in-organization? (cto/viewer? organization))
+                (rx/of (modal/show
+                        {:type :alert
+                         :title (tr "labels.create-team")
+                         :message (tr "dashboard.create-team.organization-viewer" (:name organization))
+                         :accept-style :secondary}))
+
                 (not can-create?)
-                (rx/of (modal/show :no-permission-modal {:type :create-team}))
+                (rx/of (modal/show :no-permission-modal {:type :create-team
+                                                         :organization-name (:name organization)}))
 
                 (not in-organization?)
                 (rx/of team-form-modal)
@@ -375,6 +401,19 @@
 
 ;; --- ROLES
 
+(defn handle-organization-viewer-error
+  "Handles a role change rejected because the person is a Viewer of the
+  organization: the list on screen was out of date, so it tells why and
+  reads the members and invitations again. Rethrows any other error."
+  [cause]
+  (let [{:keys [type code]} (ex-data cause)]
+    (if (and (= :validation type)
+             (= :member-is-organization-viewer code))
+      (rx/of (ntf/error (tr "dashboard.organization-viewer-role"))
+             (fetch-members)
+             (fetch-invitations))
+      (rx/throw cause))))
+
 (defn update-member-role
   [{:keys [role member-id] :as params}]
 
@@ -394,7 +433,8 @@
                                  (ev/event {::ev/name "update-team-member-role"
                                             :team-id team-id
                                             :role role
-                                            :member-id member-id})))))))))
+                                            :member-id member-id}))))
+             (rx/catch handle-organization-viewer-error))))))
 
 (defn delete-member
   [{:keys [member-id] :as params}]
