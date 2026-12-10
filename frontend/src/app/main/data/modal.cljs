@@ -40,8 +40,14 @@
      ev/Event
      (-data [_]
        (let [origin (:origin props)
-             data   (if (= type :export-shapes)
+             data   (case type
+                      :export-shapes
                       (assoc (summarize-export-shapes props) :name type)
+
+                      ;; the list of fonts says nothing worth sending
+                      :missing-fonts
+                      {:name type :num-fonts (count (:fonts props))}
+
                       (-> props
                           (dissoc :type)
                           (assoc :name type)))]

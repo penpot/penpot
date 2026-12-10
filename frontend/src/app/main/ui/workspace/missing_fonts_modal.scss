@@ -1,0 +1,49 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+@use "ds/_utils.scss" as *;
+@use "refactor/common-refactor.scss" as deprecated;
+
+.modal-overlay {
+  @extend %modal-overlay-base;
+}
+
+.modal-dialog {
+  @extend %modal-container-base;
+
+  position: relative;
+  color: var(--color-foreground-secondary);
+  display: grid;
+  gap: var(--sp-m);
+  inline-size: px2rem(600); // FIXME: This should be a token
+  max-inline-size: 90vw;
+
+  // it grows with the rows, that scroll past a few (see the table)
+  max-block-size: none;
+
+  // with few rows, the list of fonts opens below its field, over the edge
+  // of the dialog: the dialog must not clip it
+  overflow: visible;
+
+  & > * {
+    margin: 0; // FIXME: This should be in reset styles
+  }
+}
+
+.modal-close {
+  position: absolute;
+  inset-block-start: var(--sp-m);
+  inset-inline-end: var(--sp-m);
+}
+
+.modal-title {
+  color: var(--color-foreground-primary);
+}
+
+.modal-footer {
+  margin-block-start: var(--sp-s);
+  justify-self: end;
+}

@@ -7435,6 +7435,14 @@ msgstr "UPDATES"
 msgid "workspace.libraries.used-by"
 msgstr "Used by %s. To remove it, disconnect %s first."
 
+#: src/app/main/ui/workspace/missing_fonts_modal.cljs
+msgid "workspace.missing-fonts.message"
+msgstr "This file uses fonts that are missing in this team. Add them, or choose a font to use instead. Those you keep missing won't be asked about again for this file until you log out."
+
+#: src/app/main/ui/workspace/missing_fonts_modal.cljs
+msgid "workspace.missing-fonts.title"
+msgstr "Missing fonts"
+
 #: src/app/main/ui/ds/notifications/shared/notification_pill.cljs:61
 msgid "workspace.notification-pill.detail"
 msgstr "Details"

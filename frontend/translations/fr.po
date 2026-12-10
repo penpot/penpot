@@ -7031,6 +7031,14 @@ msgstr "Voir tous les changements"
 msgid "workspace.libraries.updates"
 msgstr "MISES À JOUR"
 
+#: src/app/main/ui/workspace/missing_fonts_modal.cljs
+msgid "workspace.missing-fonts.message"
+msgstr "Ce fichier utilise des polices absentes de cette équipe. Ajoutez-les, ou choisissez une police à utiliser à la place. Celles que vous gardez manquantes ne vous seront plus signalées pour ce fichier jusqu'à votre déconnexion."
+
+#: src/app/main/ui/workspace/missing_fonts_modal.cljs
+msgid "workspace.missing-fonts.title"
+msgstr "Polices manquantes"
+
 #: src/app/main/ui/ds/notifications/shared/notification_pill.cljs:61
 msgid "workspace.notification-pill.detail"
 msgstr "Détails"

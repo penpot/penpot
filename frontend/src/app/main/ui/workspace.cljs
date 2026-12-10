@@ -29,6 +29,7 @@
    [app.main.ui.workspace.coordinates :as coordinates]
    [app.main.ui.workspace.file-restored-modal]
    [app.main.ui.workspace.libraries]
+   [app.main.ui.workspace.missing-fonts-modal]
    [app.main.ui.workspace.nudge]
    [app.main.ui.workspace.palette :refer [palette*]]
    [app.main.ui.workspace.plugins]
