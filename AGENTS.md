@@ -19,10 +19,10 @@
   prevents hiding test failures. See `mem:testing` for details.
 - **Never introduce a new function or macro name ending in `!`.** Side
   effects alone do not justify it: only the exceptions documented in
-  `mem:clojure/design-rules` (public mutators of `app.db` and helpers over
+  `mem:clojure/core` (public mutators of `app.db` and helpers over
   transients), and a new one must be registered in `mem:clojure/idioms`
   with its justification before it is used. Existing names stay until their
-  refactor; a new one fails review. See `mem:clojure/design-rules` before
+  refactor; a new one fails review. See `mem:clojure/core` before
   naming anything.
 - **Read `AGENTS.local.md` after this file whenever it exists.** It carries
   the developer's steering for this project and overrides this file on prose style and
