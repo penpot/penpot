@@ -184,6 +184,20 @@ The container mounts `DIR` at `/home/penpot/workdir` and the active `DIR/penpot`
 
 Do not combine `--workdir` with `--ws` (including `--ws 0`) or `--sync`. This mode uses the existing ws0 project, ports, test database, and user volume; it cannot run alongside normal ws0. The usual ws0 `attach-devenv`, `log-devenv`, `stop-devenv`, and `drop-devenv` commands apply. Stop and restart ws0 to change its mounts. Without `--workdir`, normal workspace selection and synchronization remain unchanged.
 
+#### Select the checkout served by Nginx
+
+By default, Nginx continues to serve the checkout mounted at `/home/penpot/penpot`. To serve another compiled checkout, run `select-worktree NAME` inside the devenv:
+
+```bash
+select-worktree feature-123
+```
+
+The command searches for a valid checkout in this order: `/home/penpot/penpot` when `NAME` is `penpot`, `/home/penpot/workdir/NAME`, then `/home/penpot/workdir/worktrees/NAME`. It selects the first candidate with Git metadata and `frontend/resources/public/index.html`; if a candidate is incomplete, it tries the next location. If none is valid, it reports an error and leaves the active Nginx configuration unchanged. Use `select-worktree penpot` to select the default checkout again.
+
+The command validates the candidate Nginx configuration before installing it and reloading Nginx. It changes which checkout supplies the frontend and related static files; it does not start or switch the backend. Start the backend you want to inspect separately; Nginx continues to proxy API requests to the already-running backend.
+
+`select-worktree` is included in the devenv image. Rebuild the image and recreate the devenv container to install the command. The selected checkout must be mounted under one of the locations above and have its frontend compiled.
+
 ### Connect to OpenCode from the host
 
 The devenv publishes two OpenCode ports on host loopback. For ws0, `localhost:14280` maps to the standalone server on container port 4096, and `localhost:14180` maps to the shared background service on container port 49374. For wsN, add `10000 * N` to the host port. Publishing these ports does not start a server.

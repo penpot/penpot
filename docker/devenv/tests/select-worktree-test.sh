@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT="${SCRIPT_DIR%/tests}/files/select-worktree"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+mkdir -p "$TMP_DIR/bin" "$TMP_DIR/home/workdir" "$TMP_DIR/home/penpot"
+printf '%s\n' 'include /etc/nginx/penpot-checkout.conf;' > "$TMP_DIR/nginx.conf"
+printf '%s\n' 'set $penpot_checkout "/previous";' > "$TMP_DIR/active.conf"
+
+cat > "$TMP_DIR/bin/privilege" <<'EOF'
+#!/usr/bin/env bash
+exec "$@"
+EOF
+
+cat > "$TMP_DIR/bin/nginx" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == "-t" ]]; then
+    exit "${NGINX_TEST_STATUS:-0}"
+fi
+if [[ "$1" == "-s" && "$2" == "reload" ]]; then
+    if [[ -n "${NGINX_RELOAD_STATUS:-}" && ! -e "$NGINX_RELOAD_MARKER" ]]; then
+        : > "$NGINX_RELOAD_MARKER"
+        exit "$NGINX_RELOAD_STATUS"
+    fi
+    exit 0
+fi
+exit 2
+EOF
+
+chmod +x "$TMP_DIR/bin/privilege" "$TMP_DIR/bin/nginx"
+
+make_checkout() {
+    local path="$1"
+    mkdir -p "$path/frontend/resources/public"
+    : > "$path/.git"
+    : > "$path/frontend/resources/public/index.html"
+}
+
+assert_eq() {
+    local expected="$1"
+    local actual="$2"
+    local message="$3"
+
+    if [[ "$expected" != "$actual" ]]; then
+        echo "FAIL: $message: expected '$expected', got '$actual'" >&2
+        exit 1
+    fi
+}
+
+assert_fails() {
+    local message="$1"
+    shift
+
+    if "$@" >/dev/null 2>&1; then
+        echo "FAIL: $message: expected command to fail" >&2
+        exit 1
+    fi
+}
+
+source "$SCRIPT"
+
+DEFAULT_CHECKOUT="$TMP_DIR/home/penpot"
+WORKDIR_ROOT="$TMP_DIR/home/workdir"
+NGINX_CONFIG="$TMP_DIR/nginx.conf"
+ACTIVE_CHECKOUT_CONFIG="$TMP_DIR/active.conf"
+NGINX_BIN="$TMP_DIR/bin/nginx"
+PRIVILEGE_CMD="$TMP_DIR/bin/privilege"
+
+make_checkout "$DEFAULT_CHECKOUT"
+make_checkout "$WORKDIR_ROOT/feature"
+make_checkout "$WORKDIR_ROOT/worktrees/feature"
+make_checkout "$TMP_DIR/outside"
+make_checkout "$WORKDIR_ROOT/unsafe \"checkout"
+resolved="$(resolve_checkout penpot)"
+assert_eq "$DEFAULT_CHECKOUT" "$resolved" "default checkout takes priority"
+
+resolved="$(resolve_checkout feature)"
+assert_eq "$WORKDIR_ROOT/feature" "$resolved" "direct checkout takes priority"
+
+rm -rf "$WORKDIR_ROOT/feature"
+mkdir -p "$WORKDIR_ROOT/feature"
+make_checkout "$WORKDIR_ROOT/worktrees/feature"
+resolved="$(resolve_checkout feature)"
+assert_eq "$WORKDIR_ROOT/worktrees/feature" "$resolved" "invalid direct checkout falls through"
+
+ln -s "$TMP_DIR/outside" "$WORKDIR_ROOT/worktrees/escape"
+ln -s "$WORKDIR_ROOT/unsafe \"checkout" "$WORKDIR_ROOT/worktrees/unsafe"
+assert_fails "invalid checkout name" resolve_checkout '../feature'
+assert_fails "unknown checkout" resolve_checkout missing
+assert_fails "checkout symlink escaping workdir" resolve_checkout escape
+assert_fails "checkout path unsafe for Nginx config" resolve_checkout unsafe
+
+WORKDIR_ROOT="$TMP_DIR/home/escape-workdir"
+mkdir -p "$WORKDIR_ROOT"
+mkdir -p "$TMP_DIR/outside-worktrees"
+make_checkout "$TMP_DIR/outside-worktrees/escape-root"
+ln -s "$TMP_DIR/outside-worktrees" "$WORKDIR_ROOT/worktrees"
+assert_fails "worktrees root symlink escaping workdir" resolve_checkout escape-root
+WORKDIR_ROOT="$TMP_DIR/home/workdir"
+
+make_checkout "$WORKDIR_ROOT/feature"
+export NGINX_TEST_STATUS=1
+previous_config="$(cat "$ACTIVE_CHECKOUT_CONFIG")"
+assert_fails "invalid candidate Nginx config" select_checkout feature
+assert_eq "$previous_config" "$(cat "$ACTIVE_CHECKOUT_CONFIG")" "test failure preserves active config"
+
+export NGINX_TEST_STATUS=0
+export NGINX_RELOAD_STATUS=1
+export NGINX_RELOAD_MARKER="$TMP_DIR/reload-failed"
+assert_fails "failed Nginx reload" select_checkout feature
+assert_eq "$previous_config" "$(cat "$ACTIVE_CHECKOUT_CONFIG")" "reload failure restores active config"
+
+unset NGINX_RELOAD_STATUS
+select_checkout feature >/dev/null
+assert_eq "set \$penpot_checkout \"$WORKDIR_ROOT/feature\";" \
+    "$(cat "$ACTIVE_CHECKOUT_CONFIG")" "successful selection updates active config"
+
+echo "select-worktree tests passed"

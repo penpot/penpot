@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+DEFAULT_CHECKOUT="/home/penpot/penpot"
+WORKDIR_ROOT="/home/penpot/workdir"
+NGINX_CONFIG="/etc/nginx/nginx.conf"
+ACTIVE_CHECKOUT_CONFIG="/etc/nginx/penpot-checkout.conf"
+NGINX_BIN="nginx"
+PRIVILEGE_CMD="sudo"
+
+usage() {
+    echo "Usage: select-worktree <checkout-name>" >&2
+}
+
+is_within() {
+    local path="$1"
+    local root="$2"
+
+    [[ "$path" == "$root" || "$path" == "$root/"* ]]
+}
+
+valid_checkout() {
+    local canonical_path="$1"
+    local allowed_root="$2"
+    local canonical_root
+
+    canonical_root="$(realpath -e "$allowed_root" 2>/dev/null)" || return 1
+    is_within "$canonical_path" "$canonical_root" || return 1
+    [[ "$canonical_path" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ -e "$canonical_path/.git" ]] || return 1
+    [[ -f "$canonical_path/frontend/resources/public/index.html" ]]
+}
+
+resolve_checkout() {
+    local name="$1"
+    local workdir_root worktrees_root candidate canonical_path
+    local -a candidates=()
+
+    if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
+        echo "Invalid checkout name: $name" >&2
+        return 1
+    fi
+
+    workdir_root="$(realpath -e "$WORKDIR_ROOT" 2>/dev/null)" || workdir_root="$WORKDIR_ROOT"
+
+    if [[ "$name" == "$(basename "$DEFAULT_CHECKOUT")" ]]; then
+        candidates+=("$DEFAULT_CHECKOUT")
+    fi
+    candidates+=("$WORKDIR_ROOT/$name" "$WORKDIR_ROOT/worktrees/$name")
+
+    for candidate in "${candidates[@]}"; do
+        [[ -d "$candidate" ]] || continue
+        canonical_path="$(realpath -e "$candidate" 2>/dev/null)" || continue
+
+        if [[ "$candidate" == "$DEFAULT_CHECKOUT" ]]; then
+            valid_checkout "$canonical_path" "$(dirname "$DEFAULT_CHECKOUT")" || continue
+        elif [[ "$candidate" == "$WORKDIR_ROOT/$name" ]]; then
+            valid_checkout "$canonical_path" "$workdir_root" || continue
+        else
+            worktrees_root="$(realpath -e "$workdir_root/worktrees" 2>/dev/null)" || continue
+            is_within "$worktrees_root" "$workdir_root" || continue
+            valid_checkout "$canonical_path" "$worktrees_root" || continue
+        fi
+
+        printf '%s\n' "$canonical_path"
+        return 0
+    done
+
+    echo "No valid compiled checkout found for '$name'." >&2
+    return 1
+}
+
+run_privileged() {
+    "$PRIVILEGE_CMD" "$@"
+}
+
+select_checkout() (
+    local name="$1"
+    local checkout candidate_snippet candidate_main backup_snippet
+
+    checkout="$(resolve_checkout "$name")" || return 1
+
+    candidate_snippet="$(mktemp)"
+    candidate_main="$(mktemp)"
+    backup_snippet="$(mktemp)"
+    trap 'rm -f "$candidate_snippet" "$candidate_main" "$backup_snippet"' EXIT
+
+    printf 'set $penpot_checkout "%s";\n' "$checkout" > "$candidate_snippet"
+
+    if ! grep -Fq 'include /etc/nginx/penpot-checkout.conf;' "$NGINX_CONFIG"; then
+        echo "Nginx config does not include /etc/nginx/penpot-checkout.conf." >&2
+        return 1
+    fi
+
+    sed "s|include /etc/nginx/penpot-checkout.conf;|include $candidate_snippet;|" \
+        "$NGINX_CONFIG" > "$candidate_main"
+
+    if ! run_privileged "$NGINX_BIN" -t -c "$candidate_main"; then
+        echo "Candidate Nginx configuration is invalid; the active checkout was not changed." >&2
+        return 1
+    fi
+
+    if ! run_privileged cp "$ACTIVE_CHECKOUT_CONFIG" "$backup_snippet"; then
+        echo "Could not back up the active checkout configuration." >&2
+        return 1
+    fi
+
+    if ! run_privileged install -m 0644 "$candidate_snippet" "$ACTIVE_CHECKOUT_CONFIG"; then
+        echo "Could not install candidate checkout configuration." >&2
+        return 1
+    fi
+
+    if ! run_privileged "$NGINX_BIN" -s reload; then
+        run_privileged install -m 0644 "$backup_snippet" "$ACTIVE_CHECKOUT_CONFIG" || {
+            echo "Reload failed and the previous Nginx configuration could not be restored." >&2
+            return 1
+        }
+        if ! run_privileged "$NGINX_BIN" -s reload; then
+            echo "Reload failed; the previous configuration was restored, but Nginx could not be reloaded." >&2
+            return 1
+        fi
+        echo "Nginx reload failed; the previous checkout was restored." >&2
+        return 1
+    fi
+
+    printf 'Nginx now serves checkout: %s\n' "$checkout"
+)
+
+main() {
+    if [[ "$#" -ne 1 ]]; then
+        usage
+        return 2
+    fi
+
+    select_checkout "$1"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
