@@ -759,6 +759,165 @@
                        (catch Throwable cause cause))]
         (t/is (= :nitrate-sso-required (:code (ex-data cause))))))))
 
+;; The organization of the team, project, or file a request reaches decides
+;; its SSO check, whatever organization id the client adds to the request.
+
+(defn- method-sso-gate
+  "Builds the SSO gate the way the registry builds it for the RPC method
+  `type`, around a handler that answers ::handler-called."
+  [type]
+  (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))))
+
+(defn- organization-sso-mock
+  "Nitrate where `team-sso` answers for the organization of `team-id`, and
+  `organizations` maps an organization id to its SSO. Any other team or
+  organization is unknown to it."
+  [team-id team-sso organizations]
+  (fn [_cfg method params]
+    (case method
+      :get-organization-sso-by-team (when (= team-id (:team-id params)) team-sso)
+      :get-organization-sso         (get organizations (:organization-id params))
+      nil)))
+
+(defn- active-sso
+  [organization-id]
+  {:active true
+   :issuer "https://idp.example.com"
+   :organization-id organization-id})
+
+(defn- sso-gate-call
+  "Runs `gate` for `profile-id` with `params`, from a session that holds no
+  organization SSO entry. Returns the exception it raises, or its result."
+  [gate profile-id params]
+  (try
+    (gate th/*system* (with-meta (assoc params ::rpc/profile-id profile-id)
+                        {::http/request {::session/session {:profile-id profile-id}}}))
+    (catch Throwable cause
+      cause)))
+
+(defn- organization-sso-fixture
+  "A profile whose default team belongs to an organization with active SSO,
+  with a file in that team and an organization without active SSO."
+  []
+  (let [profile                  (th/create-profile* 1 {:is-active true})
+        team-id                  (:default-team-id profile)
+        organization-id          (uuid/random)
+        inactive-organization-id (uuid/random)]
+    {:profile-id               (:id profile)
+     :team-id                  team-id
+     :file-id                  (:id (th/create-file* 1 {:profile-id (:id profile)
+                                                        :project-id (:default-project-id profile)}))
+     :organization-id          organization-id
+     :inactive-organization-id inactive-organization-id
+     :nitrate-call             (organization-sso-mock team-id
+                                                      (active-sso organization-id)
+                                                      {organization-id          (active-sso organization-id)
+                                                       inactive-organization-id {:active false
+                                                                                 :organization-id inactive-organization-id}})}))
+
+(defn- sso-required-for-the-owning-organization?
+  "True when `type` with `params` plus `organization-id` is refused for the SSO
+  of the organization that owns the team of `fixture`."
+  [{:keys [profile-id team-id nitrate-call] :as fixture} type params organization-id]
+  (with-redefs [nitrate/call nitrate-call
+                audit/submit (constantly nil)]
+    (let [data (ex-data (sso-gate-call (method-sso-gate type) profile-id
+                                       (assoc params :organization-id organization-id)))]
+      (and (= :nitrate-sso-required (:code data))
+           (= (:organization-id fixture) (:organization-id data))
+           (= team-id (:team-id data))))))
+
+(t/deftest sso-gate-get-team-ignores-an-unknown-organization-id
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-team {:id team-id} (uuid/random)))))
+
+(t/deftest sso-gate-get-team-ignores-an-organization-without-active-sso
+  (let [{:keys [team-id inactive-organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-team {:id team-id} inactive-organization-id))))
+
+(t/deftest sso-gate-get-projects-ignores-an-unknown-organization-id
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-projects {:team-id team-id} (uuid/random)))))
+
+(t/deftest sso-gate-get-projects-ignores-an-organization-without-active-sso
+  (let [{:keys [team-id inactive-organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-projects {:team-id team-id} inactive-organization-id))))
+
+(t/deftest sso-gate-get-file-ignores-an-unknown-organization-id
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-file {:id file-id} (uuid/random)))))
+
+(t/deftest sso-gate-get-file-ignores-an-organization-without-active-sso
+  (let [{:keys [file-id inactive-organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-file {:id file-id} inactive-organization-id))))
+
+(t/deftest sso-gate-get-file-is-refused-for-the-owning-organization-id
+  (let [{:keys [file-id organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-file {:id file-id} organization-id))))
+
+(t/deftest sso-gate-get-file-ignores-another-team-id
+  (let [{:keys [profile-id team-id file-id organization-id nitrate-call]} (organization-sso-fixture)
+        ;; A team of the same member outside any organization with SSO.
+        other-team                                                       (th/create-team* 1 {:profile-id profile-id})]
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :get-file) profile-id
+                                         {:id file-id :team-id (:id other-team)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= team-id (:team-id data)))))))
+
+(t/deftest sso-gate-get-file-ignores-a-project-of-another-team
+  (let [{:keys [profile-id team-id file-id organization-id nitrate-call]} (organization-sso-fixture)
+        other-team                                                       (th/create-team* 1 {:profile-id profile-id})
+        other-project                                                    (th/create-project* 1 {:profile-id profile-id
+                                                                                                :team-id (:id other-team)})]
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :get-file) profile-id
+                                         {:id file-id :project-id (:id other-project)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= team-id (:team-id data)))))))
+
+(t/deftest sso-gate-does-not-reuse-a-pass-cached-for-another-organization
+  (let [{:keys [profile-id team-id organization-id inactive-organization-id nitrate-call]} (organization-sso-fixture)
+        gate                                                                              (method-sso-gate :get-projects)]
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      ;; A request for the organization alone passes and is cached.
+      (t/is (= ::handler-called
+               (sso-gate-call gate profile-id {:organization-id inactive-organization-id})))
+      (let [data (ex-data (sso-gate-call gate profile-id {:organization-id inactive-organization-id
+                                                          :team-id team-id}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))))))
+
+(t/deftest sso-gate-checks-the-organization-a-team-is-added-to
+  (let [profile                (th/create-profile* 1 {:is-active true})
+        team-id                (:default-team-id profile)
+        target-organization-id (uuid/random)]
+    ;; The team belongs to no organization; the organization it moves into
+    ;; has active SSO.
+    (with-redefs [nitrate/call (organization-sso-mock team-id nil
+                                                      {target-organization-id (active-sso target-organization-id)})
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :add-team-to-organization) (:id profile)
+                                         {:team-id team-id
+                                          :organization-id target-organization-id}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= target-organization-id (:organization-id data)))
+        (t/is (= team-id (:team-id data)))))))
+
 (t/deftest leave-organization-happy-path-no-extra-teams
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
         profile-user   (th/create-profile* 2 {:is-active true})

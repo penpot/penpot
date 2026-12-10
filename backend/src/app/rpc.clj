@@ -346,86 +346,107 @@
                             :cause cause)
                    nil)))))
 
+(defn- get-sso-team-id
+  "Returns the team of a `[type id]` reference to a team, project, or file."
+  [cfg [type id]]
+  (case type
+    :team    id
+    :project (:team-id (db/get-by-id cfg :project id {:columns [:id :team-id]}))
+    :file    (:id (teams/get-team-for-file cfg id))))
+
+(defn- check-organization-sso
+  "Checks one reference of a request against organization SSO and returns its
+  entry, from the cache when it already passed. `ref` is `[:organization id]`,
+  checked against that organization, or a `[type id]` reference to a team,
+  project, or file, checked against the organization that owns it.
+  `team-id-delay` holds the team the entry reports, which the client needs to
+  restart the SSO flow without sending non-members through the identity
+  provider."
+  [cfg request profile-id [type id :as ref] team-id-delay]
+  (let [cache-key [profile-id ref]
+        cached    (cache/get organization-sso-auth-cache cache-key)]
+    (if (some? cached)
+      cached
+      (let [team-id                            (force team-id-delay)
+            {:keys [authorized sso exception]} (if (= type :organization)
+                                                 (nitrate/sso-session-authorized? cfg id nil profile-id request)
+                                                 (nitrate/sso-session-authorized? cfg nil team-id profile-id request))
+            ;; Only an organization the request names directly may stand in
+            ;; for the one Nitrate reports: a team, project, or file answers
+            ;; for its own organization alone.
+            entry                              {:authorized      authorized
+                                                :organization-id (or (:organization-id sso)
+                                                                     (when (= type :organization) id))
+                                                :team-id         team-id
+                                                :profile-id      profile-id}]
+        (when exception
+          (submit-sso-exception-access-event cfg request profile-id
+                                             (:organization-id entry) team-id))
+        (when authorized
+          (cache/get organization-sso-auth-cache cache-key (constantly entry)))
+        entry))))
+
 (defn- wrap-nitrate-sso
   "Enforce Nitrate organization SSO authentication for RPC handlers.
 
-   Resolves the organization/team context from request params:
-   1. Explicit :organization-id param identifies the organization directly
-   2. The team comes from the first available of: explicit :team-id, explicit
-      :project-id -> lookup project.team_id, explicit :file-id -> lookup file's
-      team via join, or the :id param dispatched by ::rpc/id-type metadata
-      (:team, :project, or :file)
+   Checks every organization these params name or reach:
+   1. The organization named by an explicit :organization-id param
+   2. The organization that owns each team, project, or file named by an
+      explicit :team-id, :project-id, or :file-id, or by the :id param
+      dispatched by ::rpc/id-type metadata (:team, :project, or :file)
 
-   Once the context is resolved, checks if the user is authorized within that organization's
-   SSO session using nitrate/sso-session-authorized?, against the organization when it is
-   known and against the team otherwise. The team is resolved either way, so the raised
-   error can carry it. Authorized results are cached by [profile-id cache-ref] for 15
-   minutes to avoid repeated lookups.
+   Ids sent under any other param (for example a list of file ids) are not
+   checked here.
+
+   A client-supplied :organization-id never replaces the organization of a
+   team, project, or file: both are checked, so naming another organization
+   cannot skip the SSO of the one that owns what the request reads. Each is
+   checked with nitrate/sso-session-authorized?, and an authorized result is
+   cached by [profile-id reference] for 15 minutes to avoid repeated lookups,
+   so a pass cached for one organization never authorizes another.
 
    Only activates when:
    - Nitrate flag is enabled
    - Endpoint requires authentication (::auth true by default)
    - Endpoint is not marked with ::nitrate/organization-sso false
 
-   Raises :nitrate-sso-required error if user is not authorized in the organization.
-   The error carries the resolved :organization-id and :team-id so the client can
-   restart the SSO flow (via :check-nitrate-sso) instead of reporting a plain
-   permission failure."
+   Raises :nitrate-sso-required error if user is not authorized in one of those
+   organizations. The error carries that :organization-id and the request's
+   :team-id so the client can restart the SSO flow (via :check-nitrate-sso)
+   instead of reporting a plain permission failure."
   [_ f mdata]
   (if (and (contains? cf/flags :admin-console)
            (::auth mdata true) ;; only for endpoints that needs auth
            (::nitrate/sso mdata true))
     (fn [cfg params]
-      ;; Resolve team/project/file from explicit keys or from :id via metadata
       (let [profile-id      (::profile-id params)
             organization-id (uuid/coerce (:organization-id params))
             id-type         (::id-type mdata)
-            id              (uuid/coerce (:id params))
-            team-id         (or (uuid/coerce (:team-id params))
-                                (when (= id-type :team) id))
-            project-id      (or (uuid/coerce (:project-id params))
-                                (when (= id-type :project) id))
-            file-id         (or (uuid/coerce (:file-id params))
-                                (when (= id-type :file) id))]
-        (if (and profile-id
-                 (or organization-id team-id project-id file-id))
-          (let [cache-ref  (or organization-id team-id project-id file-id)
-
-                cache-key  [profile-id cache-ref]
-                cached     (cache/get organization-sso-auth-cache cache-key)
-                result     (if (some? cached)
-                             cached
-                             ;; The team is resolved even when the organization is
-                             ;; already known: the client needs it to restart the
-                             ;; SSO flow without sending non-members through the
-                             ;; organization's identity provider.
-                             (let [team-id                  (or team-id
-                                                                (when project-id
-                                                                  (:team-id (db/get-by-id cfg :project project-id {:columns [:id :team-id]})))
-                                                                (when file-id
-                                                                  (:id (teams/get-team-for-file cfg file-id))))
-                                   request                  (-> (meta params) (get ::http/request))
-                                   {:keys [authorized sso exception]}
-                                   (if organization-id
-                                     (nitrate/sso-session-authorized? cfg organization-id nil profile-id request)
-                                     (nitrate/sso-session-authorized? cfg nil team-id profile-id request))
-                                   entry                    {:authorized      authorized
-                                                             :organization-id (or (:organization-id sso) organization-id)
-                                                             :team-id         team-id
-                                                             :profile-id      profile-id}]
-                               (when exception
-                                 (submit-sso-exception-access-event cfg request profile-id
-                                                                    (:organization-id entry) team-id))
-                               (when authorized
-                                 (cache/get organization-sso-auth-cache cache-key (constantly entry)))
-                               entry))]
-            (if (:authorized result)
-              (f cfg params)
-              (ex/raise :type :authentication
-                        :code :nitrate-sso-required
-                        :organization-id (:organization-id result)
-                        :team-id (:team-id result)
-                        :hint "organization SSO authentication required")))
+            resource-refs   (->> [[:team (uuid/coerce (:team-id params))]
+                                  [:project (uuid/coerce (:project-id params))]
+                                  [:file (uuid/coerce (:file-id params))]
+                                  (when (contains? #{:team :project :file} id-type)
+                                    [id-type (uuid/coerce (:id params))])]
+                                 (filter second)
+                                 (distinct))
+            refs            (cond->> resource-refs
+                              organization-id (cons [:organization organization-id]))]
+        (if (and profile-id (seq refs))
+          (let [request         (-> (meta params) (get ::http/request))
+                request-team-id (delay (some->> (first resource-refs)
+                                                (get-sso-team-id cfg)))]
+            (doseq [[type :as ref] refs]
+              (let [team-id (if (= type :organization)
+                              request-team-id
+                              (delay (get-sso-team-id cfg ref)))
+                    result  (check-organization-sso cfg request profile-id ref team-id)]
+                (when-not (:authorized result)
+                  (ex/raise :type :authentication
+                            :code :nitrate-sso-required
+                            :organization-id (:organization-id result)
+                            :team-id (:team-id result)
+                            :hint "organization SSO authentication required"))))
+            (f cfg params))
           (f cfg params))))
     f))
 
