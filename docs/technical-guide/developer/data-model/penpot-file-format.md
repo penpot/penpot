@@ -197,6 +197,8 @@ The `migrations` field lists all data migrations applied to the file. This ensur
 
 Each page is stored at `files/{file-id}/pages/{page-id}.json`.
 
+V3 import requires at least one page per file. The file and page UUIDs in each page metadata path must use their canonical lowercase form, and the page `id` must match the page UUID in the filename. Invalid or duplicate page entries cause the import to fail rather than silently dropping or replacing a page. The manifest does not list pages, so an archive missing a page cannot be detected from the manifest when other pages remain.
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `id` | UUID | Yes | Page identifier |
@@ -214,7 +216,7 @@ The binary v1 importer applies the same recovery to the decoded data and preserv
 
 If Penpot cannot convert the selected list, import fails rather than dropping a flow or changing its starting board. For files already saved in Penpot, the migration leaves the stored data unchanged if it cannot convert the list.
 
-The viewer uses page-level `flows` to pick the first navigable starting board when the link does not specify a board or index. A viewer loaded before this change can open the first board instead after Penpot removes the legacy copy. During an upgrade, reload the viewer to use the new behavior. A rollback does not restore the copy; links with an explicit board or index still work.
+The viewer uses page-level `flows` to pick the first navigable starting board when the link does not specify a board or index. The viewer and workspace lists sort flows by name using a case-sensitive, locale-independent lexicographic order, with the flow UUID as a tie-breaker. Renaming a flow can change the default board on the next viewer opening. A viewer loaded before this change can open the first board instead after Penpot removes the legacy copy. During an upgrade, reload the viewer to use the new behavior. A rollback does not restore the copy; links with an explicit board or index still work.
 
 ### Shapes
 
@@ -223,6 +225,8 @@ Individual shapes are stored at `files/{file-id}/pages/{page-id}/{shape-id}.json
 Use the canonical lowercase UUIDs for the `file-id` and `page-id` path segments. The `shape-id` in the filename and the `id` in the JSON must identify the same UUID, and that UUID can appear only once on the page. Penpot and Library refuse to export a page when an object key is not a UUID or does not match the shape's `id`. The v3 importer rejects invalid or duplicate shape IDs rather than skipping or replacing a layer.
 
 For a page being imported, Penpot also rejects shape paths that use a different spelling of its file or page UUID, such as an uppercase or abbreviated UUID, or that put a slash between the shape UUID and `.json`. Penpot rejects these paths even if the ZIP also contains the shape at the expected path. On failure, Penpot does not save a partial import.
+
+If a page's root shape is absent, v3 import rebuilds it. If a shape with the reserved zero UUID is present but is not a root frame, import fails instead of replacing that shape.
 
 #### Shape Types
 

@@ -14,6 +14,7 @@
    [app.common.geom.point :as gpt]
    [app.common.schema :as sm]
    [app.common.transit :as t]
+   [app.common.types.page :as ctp]
    [app.common.types.shape-tree :as ctt]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.uuid :as uuid]
@@ -692,7 +693,7 @@
             frame-id
             (when (seq flows)
               (let [frame-ids (into #{} (map :id) frames)]
-                (some frame-ids (map :starting-frame (vals flows)))))]
+                (some frame-ids (map (comp :starting-frame val) (ctp/get-ordered-flows flows)))))]
         (if (some? frame-id)
           (rx/of (go-to-frame frame-id))
           (rx/of (go-to-frame-by-index 0)))))))

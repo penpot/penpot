@@ -36,6 +36,21 @@
     (catch #?(:clj Exception :cljs :default) error
       (ex-data error))))
 
+(t/deftest orders-flow-entries-by-name-and-map-key
+  (let [names ["😀" "\uE000" "é" "a" "Flow 2" "Flow 10" "Flow"
+               "Flow" "A" "" nil "𝄞"]
+        ids   (mapv #(uuid/custom 1 %) (range 1 13))
+        flows (into {} (reverse (mapv (fn [id name] [id {:id uuid/zero :name name}])
+                                      ids names)))
+        order [10 11 9 7 8 6 5 4 3 12 1 2]]
+    (t/is (= (mapv #(nth ids (dec %)) order)
+             (mapv first (ctp/get-ordered-flows flows))))
+    (t/is (= flows (into {} (ctp/get-ordered-flows flows))))))
+
+(t/deftest orders-empty-and-absent-flows
+  (t/is (empty? (ctp/get-ordered-flows {})))
+  (t/is (empty? (ctp/get-ordered-flows nil))))
+
 (t/deftest check-object-identities-accepts-a-page-with-a-canonical-root
   (let [id   (uuid/next)
         page (-> (ctp/make-empty-page {})

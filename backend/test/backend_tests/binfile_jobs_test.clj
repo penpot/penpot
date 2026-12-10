@@ -575,6 +575,46 @@
   (t/is (re-find #"(?i)corrupt" (or hint "")))
   (t/is (not (re-find #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-|files/|\.json" (or hint "")))))
 
+(defn- assert-import-job-corruption
+  [profile path code reason]
+  (let [project-id (:default-project-id profile)
+        staged (js/put-resource th/*system* (:id profile)
+                                {:content (sto/content path) :filename "package.penpot"
+                                 :mtype "application/zip"})
+        job-id (th/create-job* :import-binfile {:profile-id (:id profile)
+                                                :resource-id (:resource-id staged)})
+        params {:project-id project-id :name "Imported" :version 3}
+        before (into #{} (map :id) (th/db-query :file {:project-id project-id}))
+        _ (db/update! th/*system* :job {:params (db/json params)} {:id job-id})
+        error (try
+                (jobs/invoke (assoc th/*system* ::jobs/name :import-binfile
+                                    ::jobs/params params ::jobs/context (job-context job-id)))
+                nil
+                (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= {:type :validation :code code :reason reason}
+             (select-keys (ex-data error) [:type :code :reason])))
+    (t/is (= before (into #{} (map :id) (th/db-query :file {:project-id project-id}))))
+    (when error
+      (t/is (= 1 (jobs/fail th/*system* job-id (@#'runner/error-report error)))))
+    (let [out (th/command! {::th/type :get-job ::rpc/profile-id (:id profile) :id job-id})
+          public-error (get-in out [:result :error])]
+      (t/is (= "failed" (get-in out [:result :status])))
+      (t/is (= #{:type :code :hint :ex-type} (set (keys public-error))))
+      (t/is (= {:type :validation :code code} (select-keys public-error [:type :code])))
+      (assert-safe-corruption-hint (:hint public-error)))))
+
+(t/deftest import-job-rolls-back-first-file-when-second-page-id-mismatches
+  (let [profile (th/create-profile* 1)
+        bundle  (binfile-test/prepare-v3-invalid-page-second-file-bundle profile)]
+    (t/is (= 2 (count (:files (v3/get-manifest th/*system* (:path bundle))))))
+    (t/is (= (:file-id bundle) (:id (second (:files (v3/get-manifest th/*system* (:path bundle)))))))
+    (assert-import-job-corruption profile (:path bundle) :binfile-invalid-page-identity :page-id-mismatch)))
+
+(t/deftest import-job-exposes-safe-error-for-a-non-frame-root
+  (let [profile (th/create-profile* 1)
+        bundle  (binfile-test/prepare-v3-invalid-root-bundle profile)]
+    (assert-import-job-corruption profile (:path bundle) :binfile-invalid-shape-identity :invalid-root-type)))
+
 (t/deftest import-job-exposes-a-safe-error-after-the-handler-rejects-a-shape-without-an-id
   (let [profile (th/create-profile* 1)
         project-id (:default-project-id profile)

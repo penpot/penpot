@@ -5541,9 +5541,7 @@
                  [(shape-entry-name "a-b-c-d-e" page-id shape-id) "not JSON"]
                  [(shape-entry-name file-id "a-b-c-d-e" shape-id) "not JSON"]
                  [(shape-entry-name file-id other-page (str shape-id "/")) "not JSON"]
-                 [(str "files/" file-id "/pages/" other-page ".json")
-                  ;; The reader skips the page metadata: its body id is different.
-                  (json/write-str {"id" (str page-id) "name" "Not imported" "index" 3})]
+                 [(str "files/" other-file "/pages/" other-page ".json") "not JSON"]
                  [(str "files/" file-id "/pages/" page-id "/" shape-id ".txt") "not JSON"]
                  [(str "files/" file-id "/pages/" page-id "/nested/.json") "not JSON"]
                  [(str "files/" (str/upper (str file-id)) "/components/" shape-id ".json") "not JSON"]])
@@ -5555,27 +5553,184 @@
     (t/is (= shape-id (get-in objects [shape-id :id])))
     (t/is (= [shape-id] (get-in objects [uuid/zero :shapes])))))
 
-(t/deftest import-v3-rebuilds-a-zero-id-shape-that-is-not-a-root-frame
+(t/deftest import-v3-rejects-a-zero-id-shape-that-is-not-a-root-frame
   (let [profile (th/create-profile* 1)
-        {:keys [path page-id shape-id root-entry]} (prepare-shape-identity-export profile)
+        {:keys [path root-entry] :as bundle} (prepare-shape-identity-export profile)
         root   (-> (read-bundle-json-entry path root-entry)
-                   (assoc "type" "rect" "name" "Not a root frame" "shapes" []))
-        path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})
-        [id]   (import-bundle profile path)
-        file   (get-persisted-import id)
-        root   (get-in file [:data :pages-index page-id :objects uuid/zero])]
-    (t/is (= uuid/zero (:id root)))
-    (t/is (= :frame (:type root)))
-    (t/is (= "Root Frame" (:name root)))
-    (t/is (= [shape-id] (:shapes root)))
-    (t/is (nil? (cfv/validate-file file {})))))
+                   (assoc "type" "rect" "name" "Not a root frame" "shapes" false))
+        path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})]
+    (assert-shape-import-rejected profile (assoc bundle :path path) :invalid-root-type)))
+
+(defn- page-entry-name
+  [file-id page-id]
+  (str "files/" file-id "/pages/" page-id ".json"))
+
+(defn- assert-page-import-rejected
+  [profile {:keys [path file-id]} reason]
+  (let [before (get-project-file-ids profile)
+        error  (try-import-files! (flow-import-cfg profile path))]
+    (t/is (= {:type :validation :code :binfile-invalid-page-identity
+              :reason reason :file-id file-id}
+             (if (map? error) (select-keys error [:type :code :reason :file-id]) error)))
+    (t/is (re-find #"(?i)corrupt" (or (:hint error) "")))
+    (t/is (= before (get-project-file-ids profile)))))
+
+(defn- change-page-json
+  [{:keys [path file-id page-id] :as bundle} update-json]
+  (let [entry (page-entry-name file-id page-id)
+        page  (update-json (read-bundle-json-entry path entry))]
+    (assoc bundle :path (rewrite-identity-zip path {entry [entry (json/write-str page)]}))))
+
+(t/deftest import-v3-rejects-page-body-id-mismatch
+  (let [profile (th/create-profile* 1)
+        bundle  (change-page-json (prepare-shape-identity-export profile)
+                                  #(assoc % "id" (str (uuid/next))))]
+    (assert-page-import-rejected profile bundle :page-id-mismatch)))
+
+(t/deftest import-v3-rejects-missing-page-body-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-page-json (prepare-shape-identity-export profile) #(dissoc % "id"))]
+    (assert-page-import-rejected profile bundle :missing-page-id)))
+
+(t/deftest import-v3-rejects-invalid-page-body-id
+  (let [profile (th/create-profile* 1)
+        bundle  (change-page-json (prepare-shape-identity-export profile) #(assoc % "id" "bad"))]
+    (assert-page-import-rejected profile bundle :invalid-page-id)))
+
+(t/deftest import-v3-rejects-a-file-without-pages
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id] :as bundle} (prepare-shape-identity-export profile)
+        output (tmp/tempfile :suffix ".zip")]
+    (with-open [zip (ZipFile. (fs/file path))
+                out (ZipOutputStream. (io/output-stream output))]
+      (doseq [^ZipEntry entry (enumeration-seq (.entries zip))
+              :let [name (.getName entry)]
+              :when (not (re-matches (re-pattern (str "files/" file-id "/pages/[^/]+\\.json")) name))]
+        (.putNextEntry out (ZipEntry. name))
+        (with-open [input (.getInputStream zip entry)]
+          (io/copy input out))
+        (.closeEntry out)))
+    (assert-page-import-rejected profile (assoc bundle :path output) :missing-pages)))
+
+(t/deftest import-v3-rejects-invalid-page-basename-alongside-a-valid-page
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id] :as bundle} (prepare-shape-identity-export profile)
+        path (rewrite-identity-zip path {} [[(page-entry-name file-id "invalid") "not JSON"]])]
+    (assert-page-import-rejected profile (assoc bundle :path path) :invalid-entry-id)))
+
+(defn- assert-page-alias-rejected
+  [profile {:keys [path file-id page-id] :as bundle} alias keep-canonical]
+  (let [entry (page-entry-name file-id page-id)
+        path  (if keep-canonical
+                (rewrite-identity-zip path {} [[alias "not JSON"]])
+                (rewrite-identity-zip path {entry [alias "not JSON"]}))]
+    (assert-page-import-rejected profile (assoc bundle :path path) :noncanonical-page-path)))
+
+(t/deftest import-v3-rejects-uppercase-file-page-metadata-alias
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id] :as bundle} (prepare-shape-identity-export profile)]
+    (assert-page-alias-rejected profile bundle (page-entry-name (str/upper (str file-id)) page-id) false)))
+
+(t/deftest import-v3-rejects-uppercase-file-page-metadata-alias-with-canonical-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id] :as bundle} (prepare-shape-identity-export profile)]
+    (assert-page-alias-rejected profile bundle (page-entry-name (str/upper (str file-id)) page-id) true)))
+
+(t/deftest import-v3-rejects-uppercase-page-metadata-alias
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id] :as bundle} (prepare-shape-identity-export profile)]
+    (assert-page-alias-rejected profile bundle (page-entry-name file-id (str/upper (str page-id))) false)))
+
+(t/deftest import-v3-rejects-uppercase-page-metadata-alias-with-canonical-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id page-id] :as bundle} (prepare-shape-identity-export profile)]
+    (assert-page-alias-rejected profile bundle (page-entry-name file-id (str/upper (str page-id))) true)))
+
+(t/deftest import-v3-rejects-abbreviated-file-page-metadata-alias
+  (let [profile (th/create-profile* 1)
+        {:keys [page-id] :as bundle} (prepare-shape-identity-export profile :file-id #uuid "0000000a-000b-000c-000d-00000000000e")]
+    (assert-page-alias-rejected profile bundle (page-entry-name "a-b-c-d-e" page-id) true)))
+
+(t/deftest import-v3-rejects-abbreviated-file-page-metadata-alias-alone
+  (let [profile (th/create-profile* 1)
+        {:keys [page-id] :as bundle} (prepare-shape-identity-export profile :file-id #uuid "0000000a-000b-000c-000d-00000000000e")]
+    (assert-page-alias-rejected profile bundle (page-entry-name "a-b-c-d-e" page-id) false)))
+
+(t/deftest import-v3-rejects-abbreviated-page-metadata-alias
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id] :as bundle} (prepare-shape-identity-export profile :page-id #uuid "0000000a-000b-000c-000d-00000000000e")]
+    (assert-page-alias-rejected profile bundle (page-entry-name file-id "a-b-c-d-e") false)))
+
+(t/deftest import-v3-rejects-abbreviated-page-metadata-alias-with-canonical-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id] :as bundle} (prepare-shape-identity-export profile :page-id #uuid "0000000a-000b-000c-000d-00000000000e")]
+    (assert-page-alias-rejected profile bundle (page-entry-name file-id "a-b-c-d-e") true)))
+
+(t/deftest import-v3-rejects-file-alias-even-with-invalid-page-basename
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id] :as bundle} (prepare-shape-identity-export profile)]
+    (assert-page-alias-rejected profile bundle (page-entry-name (str/upper (str file-id)) "invalid") true)))
+
+(t/deftest import-v3-rejects-duplicate-page-filenames-before-reading-bodies
+  ;; ZipOutputStream rejects duplicate names; rename an equal-length entry in
+  ;; both ZIP headers after writing the archive.
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id] :as bundle} (prepare-shape-identity-export profile)
+        entry   (page-entry-name file-id page-id)
+        alias   (page-entry-name file-id #uuid "dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+        path    (rewrite-identity-zip path {entry [entry "not JSON"]} [[alias "not JSON"]])
+        bytes   (java.nio.file.Files/readAllBytes path)
+        text    (String. bytes "ISO-8859-1")
+        text    (str/replace text alias entry)]
+    (java.nio.file.Files/write path (.getBytes text "ISO-8859-1") (make-array java.nio.file.OpenOption 0))
+    (assert-page-import-rejected profile (assoc bundle :path path) :duplicate-page-id)))
+
+(t/deftest import-v3-preserves-all-valid-pages
+  (let [profile (th/create-profile* 1)
+        {:keys [path file-id page-id]} (prepare-shape-identity-export profile)
+        other-id (uuid/next)
+        entry (page-entry-name file-id page-id)
+        page  (assoc (read-bundle-json-entry path entry) "id" (str other-id) "index" 1)
+        expected (into #{other-id}
+                       (keep (fn [name]
+                               (some-> (re-matches (re-pattern (str "files/" file-id "/pages/([^/]+)\\.json")) name)
+                                       second uuid/parse)))
+                       (zip-entry-names path))
+        path  (rewrite-identity-zip path {} [[(page-entry-name file-id other-id) (json/write-str page)]])
+        [id]  (import-bundle profile path)
+        pages (get-in (get-persisted-import id) [:data :pages])]
+    (t/is (= expected (set pages)))
+    (t/is (= (count expected) (count pages)))))
+
+(defn prepare-v3-invalid-page-second-file-bundle
+  [profile]
+  (let [first-file (prepare-simple-file profile 2)
+        bundle     (prepare-shape-identity-export profile :preceding-file first-file)]
+    (change-page-json bundle #(assoc % "id" (str (uuid/next))))))
+
+(defn prepare-v3-invalid-root-bundle
+  [profile]
+  (let [{:keys [path root-entry] :as bundle} (prepare-shape-identity-export profile)
+        root (assoc (read-bundle-json-entry path root-entry) "type" "rect")]
+    (assoc bundle :path (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]}))))
 
 (t/deftest import-v3-rejects-an-invalid-root-id-instead-of-rebuilding-the-root
   (let [profile (th/create-profile* 1)
         {:keys [path root-entry] :as bundle} (prepare-shape-identity-export profile)
-        root   (assoc (read-bundle-json-entry path root-entry) "id" "")
+        root   (assoc (read-bundle-json-entry path root-entry) "id" "" "type" "rect")
         path   (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})]
     (assert-shape-import-rejected profile (assoc bundle :path path) :invalid-shape-id)))
+
+(t/deftest import-v3-cleans-existing-frame-root-attributes
+  (let [profile (th/create-profile* 1)
+        {:keys [path root-entry page-id]} (prepare-shape-identity-export profile)
+        root (assoc (read-bundle-json-entry path root-entry)
+                    "parentId" (str (uuid/next)) "frameId" (str (uuid/next)))
+        path (rewrite-identity-zip path {root-entry [root-entry (json/write-str root)]})
+        [id] (import-bundle profile path)
+        root (get-in (get-persisted-import id) [:data :pages-index page-id :objects uuid/zero])]
+    (t/is (= uuid/zero (:parent-id root)))
+    (t/is (= uuid/zero (:frame-id root)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; V3 PAGE GEOMETRY

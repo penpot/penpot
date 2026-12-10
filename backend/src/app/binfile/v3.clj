@@ -761,8 +761,15 @@
 
           ;; files/<file-id>/pages/<page-id>.json
           (and (= seg-n 4) (= seg-1 "files") (= seg-3 "pages"))
-          (update-in index [:pages seg-2] bfc/conj-vec
-                     {:entry entry :id (parse-uuid (nth segs 3))})
+          (let [file-id   (parse-uuid seg-2)
+                page-path (nth segs 3)
+                page-id   (parse-uuid page-path)]
+            (if (and file-id
+                     (or (not= seg-2 (str file-id))
+                         (and page-id (not= page-path (str page-id)))))
+              (update index :noncanonical-page-paths (fnil conj #{}) file-id)
+              (update-in index [:pages seg-2] bfc/conj-vec
+                         {:entry entry :id page-id})))
 
           ;; files/<file-id>/<category>/<object-id>.json
           (and (= seg-n 4)
@@ -985,6 +992,9 @@
          (reduce (fn [result {:keys [id entry]}]
                    (let [raw-object (read-entry cfg input entry)]
                      (check-shape-entry-id file-id page-id id (:id raw-object))
+                     (when (and (= id uuid/zero) (not= "frame" (:type raw-object)))
+                       (raise-invalid-shape-identity file-id page-id :invalid-root-type
+                                                     "Corrupt page shape: the root must be a frame."))
                      (assoc result id
                             (-> raw-object
                                 (bfl/clean-shape-pre-decode)
@@ -1020,40 +1030,75 @@
             :when (map? flow)]
       (ctp/check-flow-keys (keys flow)))))
 
+(defn- raise-invalid-page-identity
+  [file-id reason hint]
+  (ex/raise :type :validation
+            :code :binfile-invalid-page-identity
+            :reason reason
+            :hint hint
+            :file-id file-id))
+
+(defn- check-page-entries
+  [entries file-id]
+  (when-not (seq entries)
+    (raise-invalid-page-identity file-id :missing-pages "Corrupt file: no page metadata found."))
+  (reduce (fn [ids {:keys [id]}]
+            (cond
+              (not (uuid? id))
+              (raise-invalid-page-identity file-id :invalid-entry-id "Corrupt page: the entry name must contain a UUID.")
+
+              (contains? ids id)
+              (raise-invalid-page-identity file-id :duplicate-page-id "Corrupt page: the same UUID appears more than once.")
+
+              :else (conj ids id)))
+          #{}
+          entries))
+
 (defn- read-page-entry
-  [cfg input entry id recover-legacy?]
+  [cfg input entry file-id id recover-legacy?]
   (let [text    (with-open [^AutoCloseable reader (zip-entry-reader cfg input entry)]
                   (slurp reader))
-        decoded (-> (json/read (StringReader. text) :key-fn json/read-kebab-key)
-                    (decode-page))
-        ;; Remove options before checking the ID, as for the normal page read.
-        ;; This also rejects non-object metadata instead of skipping it.
+        raw     (json/read (StringReader. text) :key-fn json/read-kebab-key)
+        raw-id  (:id raw)
+        page-id (uuid/coerce raw-id)
+        _       (cond
+                  (nil? raw-id)
+                  (raise-invalid-page-identity file-id :missing-page-id "Corrupt page: the page is missing its ID.")
+
+                  (not (uuid? page-id))
+                  (raise-invalid-page-identity file-id :invalid-page-id "Corrupt page: the page ID must be a UUID.")
+
+                  (not= id page-id)
+                  (raise-invalid-page-identity file-id :page-id-mismatch "Corrupt page: the page ID does not match the entry name."))
+        decoded (decode-page raw)
         page    (dissoc decoded :options)]
-    (when (= id (:id page))
-      (let [canonical?     (contains? page :flows)
-            options        (:options decoded)
-            legacy-options (when (and recover-legacy? (not canonical?) (map? options))
-                             (select-keys options [:flows]))
-            flows          (if canonical? (:flows page) (:flows legacy-options))]
-        (when (and (vector? flows) (seq flows))
-          (check-raw-page-flow-keys text canonical?))
-        (cond-> page
-          (seq legacy-options) (assoc :options legacy-options))))))
+    (let [canonical?     (contains? page :flows)
+          options        (:options decoded)
+          legacy-options (when (and recover-legacy? (not canonical?) (map? options))
+                           (select-keys options [:flows]))
+          flows          (if canonical? (:flows page) (:flows legacy-options))]
+      (when (and (vector? flows) (seq flows))
+        (check-raw-page-flow-keys text canonical?))
+      (cond-> page
+        (seq legacy-options) (assoc :options legacy-options)))))
 
 (defn- read-file-pages
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id recover-legacy?]
+  (when (contains? (:noncanonical-page-paths entries-index) file-id)
+    (raise-invalid-page-identity file-id :noncanonical-page-path
+                                 "Corrupt page: the entry path does not match the required format."))
   (let [entries (get-in entries-index [:pages (str file-id)])]
+    (check-page-entries entries file-id)
     (->> (d/enumerate entries)
-         (keep (fn [[index {:keys [id entry]}]]
-                 (let [page (read-page-entry cfg input entry id recover-legacy?)]
-                   (tap-progress cfg {:section :page :id id :file-id file-id
-                                      :current (inc index) :total (count entries)})
-                   (when page
-                     (let [objects (read-file-shapes cfg file-id id)
-                           objects (cond-> objects
-                                     (not (cfh/root? (get objects uuid/zero)))
-                                     (assoc uuid/zero (ctp/make-root-shape objects)))]
-                       (assoc page :objects objects))))))
+         (map (fn [[index {:keys [id entry]}]]
+                (let [page (read-page-entry cfg input entry file-id id recover-legacy?)]
+                  (tap-progress cfg {:section :page :id id :file-id file-id
+                                     :current (inc index) :total (count entries)})
+                  (let [objects (read-file-shapes cfg file-id id)
+                        objects (cond-> objects
+                                  (not (contains? objects uuid/zero))
+                                  (assoc uuid/zero (ctp/make-root-shape objects)))]
+                    (assoc page :objects objects)))))
          (sort-by :index)
          (reduce (fn [result {:keys [id] :as page}]
                    (assoc result id (dissoc page :index)))
