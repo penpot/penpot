@@ -1635,7 +1635,11 @@ mod tests {
             ..NO_LIMITS
         };
         let (board, children) = auto_wrap_bounds(FlexDirection::Row, row_min);
-        assert_bounds(board, (0.0, 0.0, 100.0, 40.0), "row minimum below the tracks");
+        assert_bounds(
+            board,
+            (0.0, 0.0, 100.0, 40.0),
+            "row minimum below the tracks",
+        );
         assert_bounds(children[1], (0.0, 20.0, 80.0, 20.0), "row second track");
 
         let column_min = SizeLimits {
@@ -1644,7 +1648,11 @@ mod tests {
             ..NO_LIMITS
         };
         let (board, children) = auto_wrap_bounds(FlexDirection::Column, column_min);
-        assert_bounds(board, (0.0, 0.0, 40.0, 100.0), "column minimum below the tracks");
+        assert_bounds(
+            board,
+            (0.0, 0.0, 40.0, 100.0),
+            "column minimum below the tracks",
+        );
         assert_bounds(children[1], (20.0, 0.0, 20.0, 80.0), "column second track");
     }
 
