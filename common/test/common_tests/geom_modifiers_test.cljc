@@ -245,7 +245,12 @@
                                           :layout-item-min-h 80
                                           :layout-item-max-h 30})]
       (t/is (mth/close? 70 (:width board)))
-      (t/is (mth/close? 80 (:height board))))))
+      (t/is (mth/close? 80 (:height board)))))
+
+  (t/testing "A maximum of 0 keeps the minimum size and the other axis"
+    (let [board (auto-board-after-layout {:layout-item-max-w 0})]
+      (t/is (mth/close? 0.01 (:width board)))
+      (t/is (mth/close? 50 (:height board))))))
 
 (defn- auto-wrap-board-after-layout
   "The board `:frame1`, wrapping and sized by its content on both axes,
@@ -311,6 +316,18 @@
       (let [{:keys [children]} (auto-wrap-board-after-layout :row {:layout-item-max-w 100
                                                                    :layout-item-min-h 60})]
         (t/is (close-positions? [[0 0] [0 30]] children)))))
+
+  (t/testing "A cross minimum below the wrapped lines keeps their size"
+    (let [{:keys [board children]} (auto-wrap-board-after-layout :row {:layout-item-max-w 100
+                                                                       :layout-item-min-h 30})]
+      (t/is (mth/close? 100 (:width board)))
+      (t/is (mth/close? 40 (:height board)))
+      (t/is (close-positions? [[0 0] [0 20]] children)))
+    (let [{:keys [board children]} (auto-wrap-board-after-layout :column {:layout-item-max-h 100
+                                                                          :layout-item-min-w 30})]
+      (t/is (mth/close? 40 (:width board)))
+      (t/is (mth/close? 100 (:height board)))
+      (t/is (close-positions? [[0 0] [20 0]] children))))
 
   (t/testing "Without a maximum, the children stay on one line"
     (let [{:keys [board children]} (auto-wrap-board-after-layout :row {})]

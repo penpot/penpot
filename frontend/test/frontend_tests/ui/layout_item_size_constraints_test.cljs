@@ -135,7 +135,7 @@
            (first)
            (unchecked-get node)))
 
-(defn- ^:async type-value!
+(defn- ^:async type-value
   "Types `value` in the constraint field `attr`, presses Enter and leaves
   it, which validates it. The input's handlers are called directly:
   react-dom, loaded before the jsdom document exists, handles the input
@@ -156,6 +156,6 @@
        (with-mounted-menu
          {:shape shape :parent? parent?}
          (^:async fn [container emitted]
-           (await (type-value! container attr "120"))
+           (await (type-value container attr "120"))
            (t/testing (str attr ", " (if parent? "layout child" "top level"))
              (t/is (= [{:ids [(:id shape)] :attrs {key 120}}] @emitted)))))))))

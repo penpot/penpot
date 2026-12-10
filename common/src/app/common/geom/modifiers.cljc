@@ -260,7 +260,7 @@
         clamp
         (fn [size min-size max-size]
           (cond-> size
-            (some? max-size) (min max-size)
+            (some? max-size) (min (max max-size 0.01))
             (some? min-size) (max min-size)))
 
         content-width  (when content-bounds (gpo/width-points content-bounds))
@@ -277,7 +277,18 @@
 
         fixed?
         (fn [size content-size]
-          (and (some? size) (not (mth/close? size content-size 0.01))))]
+          (and (some? size) (not (mth/close? size content-size 0.01))))
+
+        fixed-width?  (and (ctl/auto-width? parent) (fixed? auto-width content-width))
+        fixed-height? (and (ctl/auto-height? parent) (fixed? auto-height content-height))
+
+        ;; A wrapping flex layout fixed on its main axis can wrap into
+        ;; more lines: its cross axis stays sized by its content, to be
+        ;; measured again on them
+        wrap-fixed-main?
+        (and (ctl/flex-layout? parent)
+             (ctl/wrap? parent)
+             (if (ctl/row? parent) fixed-width? fixed-height?))]
 
     {:modifiers
      (cond-> (ctm/empty)
@@ -289,11 +300,9 @@
 
      :fixed-axes
      (cond-> #{}
-       (and (ctl/auto-width? parent) (fixed? auto-width content-width))
-       (conj :width)
-
-       (and (ctl/auto-height? parent) (fixed? auto-height content-height))
-       (conj :height))}))
+       fixed-width?     (conj :width)
+       fixed-height?    (conj :height)
+       wrap-fixed-main? (disj (if (ctl/row? parent) :height :width)))}))
 
 (defn- fix-axes
   "`objects` with the `axes` of the layout `layout-id` no longer sized by
@@ -342,7 +351,11 @@
                 ;; layouts recalculated next, the ones above included
                 objects (fix-axes objects layout-id fixed-axes)]
 
-            (if (and (ctm/empty? auto-modifiers) (not (ctl/grid-layout? layout)))
+            ;; A board already in its limited size still lays out its
+            ;; children again: they were placed while sized by content
+            (if (and (ctm/empty? auto-modifiers)
+                     (empty? fixed-axes)
+                     (not (ctl/grid-layout? layout)))
               [modif-tree bounds objects]
 
               (let [from-layout
