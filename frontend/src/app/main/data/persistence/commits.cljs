@@ -184,7 +184,9 @@
 
 (defn release-plan
   "How to roll back every pending commit of `file-id`, as if the server had
-  rejected them all, together with the rest of their undo groups."
+  rejected them all, together with the rest of their undo groups. Like
+  `rollback-plan`, it also compensates the later saved commits of each file,
+  whatever their group, because they may depend on the ones undone."
   [pstate file-id]
   (rollback-plan pstate
                  {:file-id file-id :commits []}

@@ -238,6 +238,29 @@
     (t/is (= [(:id lib)] (mapv :id (get-in plan [:files lib-id :reverted])))
           "the rest of the undo group goes too")))
 
+(t/deftest a-release-plan-compensates-the-later-saved-commits-of-other-groups
+  (let [file-id (uuid/next)
+        group   (uuid/next)
+        saved-a (commit file-id group)
+        saved-b (commit file-id (uuid/next))
+        pending (commit file-id group)
+        pstate  (assoc (queued (pcm/queue-entry [pending])) :saved [saved-a saved-b])
+        plan    (pcm/release-plan pstate file-id)]
+    (t/is (= [(:id saved-a) (:id saved-b)] (mapv :id (:compensate plan)))
+          "a later saved commit of another group goes too")
+    (t/is (= #{group (:undo-group saved-b)} (:groups plan)))))
+
+(t/deftest a-release-plan-keeps-the-saved-commits-older-than-its-first-group
+  (let [file-id (uuid/next)
+        group   (uuid/next)
+        older   (commit file-id (uuid/next))
+        saved-a (commit file-id group)
+        pending (commit file-id group)
+        pstate  (assoc (queued (pcm/queue-entry [pending])) :saved [older saved-a])
+        plan    (pcm/release-plan pstate file-id)]
+    (t/is (= [(:id saved-a)] (mapv :id (:compensate plan))))
+    (t/is (= #{group} (:groups plan)))))
+
 (t/deftest rollback-targets-name-the-files-pages-and-page-shapes-of-the-reverted-changes
   (let [[f1 f2 p1 p2 p3 s1 s2 s3 s4 s5 c1] (repeatedly 11 uuid/next)
         plan {:files      {f1 {:reverted [{:redo-changes [{:type :add-obj :page-id p1 :id s1}
