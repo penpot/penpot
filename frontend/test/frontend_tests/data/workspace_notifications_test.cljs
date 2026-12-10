@@ -252,6 +252,33 @@
                                       "the missed revision is installed without another peer edit"))
          (t/is (= "Missed peer edit" (thp/shape-name store file-id page-id shape-id))))))))
 
+(t/deftest ^:async reconnect-recovers-a-missed-restore-with-pending-edits
+  (await
+   (with-reconnect-subscription
+     {:flags #{:file-catch-up}}
+     (^:async fn [{:keys [store file-id page-id shape-id response sent requests] :as fixture}]
+       (let [pending {:file-id file-id :file-vern 0
+                      :redo-changes [(thp/rename page-id shape-id "Pending")]
+                      :undo-changes [(thp/rename page-id shape-id "Original")]}]
+         (ptk/emit! store #(-> %
+                               (assoc-in [:persistence :buffer] [pending])
+                               (assoc-in [:files file-id :data :pages-index page-id :objects shape-id :name] "Pending")))
+         (await (open-websocket fixture))
+         (await (deliver-ready store file-id (:subscription-id (peek (file-subscriptions sent)))))
+         (t/is (= [[:get-file-changes {:file-id file-id :since 0 :vern 0}]] @requests))
+         (rx/push! response {:vern 1 :head 1 :reload true})
+         (await (async/wait-for #(= 2 (count @requests)) "the restore requires a full read"))
+         (t/is (= [:get-file-changes :get-file] (mapv first @requests)))
+         (t/is (= "Pending" (thp/shape-name store file-id page-id shape-id)))
+         (rx/push! response {:id file-id :vern 1 :revn 1
+                             :data (thp/file-data page-id shape-id "Restored")})
+         (await (async/wait-for-store store #(= :file-restored (get-in @store [::modal/modal :type]))
+                                      "the restored file is installed and announced"))
+         (t/is (= 1 (get-in @store [:files file-id :vern])))
+         (t/is (= "Restored" (thp/shape-name store file-id page-id shape-id)))
+         (t/is (true? (get-in @store [::modal/modal :props :unsaved])))
+         (t/is (empty? (get-in @store [:persistence :buffer]))))))))
+
 (t/deftest ^:async only-the-retry-id-can-prove-readiness-after-the-first-timeout
   (await
    (with-reconnect-subscription

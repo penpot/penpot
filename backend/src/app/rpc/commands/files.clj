@@ -1479,6 +1479,45 @@
   "UPDATE file SET deleted_at = null, has_media_trimmed = false
     WHERE id = ANY(?::uuid[])")
 
+(def ^:private sql:lock-restore-file-changes
+  ;; Snapshot deletion locks file_change before file_data. Take those locks
+  ;; first and read their committed deadlines in the next statement.
+  "SELECT count(*) FROM (
+     SELECT fc.id FROM file_change AS fc
+      WHERE fc.file_id = ANY(?::uuid[])
+      ORDER BY fc.file_id, fc.id
+        FOR UPDATE OF fc
+   ) AS locked")
+
+(def ^:private sql:reconcile-legacy-file-data
+  "UPDATE file_data AS fd
+      SET deleted_at = CASE
+            WHEN fd.type IN ('snapshot', 'revision')
+              THEN (SELECT fc.deleted_at FROM file_change AS fc
+                     WHERE fc.file_id = fd.file_id AND fc.id = fd.id
+                       AND ((fd.type = 'snapshot' AND fc.label IS NOT NULL)
+                            OR (fd.type = 'revision' AND fc.label IS NULL))
+                       AND fc.deleted_at IS DISTINCT FROM f.deleted_at)
+            ELSE NULL
+          END
+     FROM file AS f
+    WHERE f.id = ANY(?::uuid[])
+      AND fd.file_id = f.id
+      AND fd.deleted_at = f.deleted_at
+      AND (fd.type NOT IN ('snapshot', 'revision')
+           OR EXISTS (SELECT 1 FROM file_change AS fc
+                       WHERE fc.file_id = fd.file_id AND fc.id = fd.id
+                         AND ((fd.type = 'snapshot' AND fc.label IS NOT NULL)
+                              OR (fd.type = 'revision' AND fc.label IS NULL))))")
+
+(def ^:private sql:reconcile-legacy-file-changes
+  "UPDATE file_change AS fc
+      SET deleted_at = NULL, updated_at = now()
+     FROM file AS f
+    WHERE f.id = ANY(?::uuid[])
+      AND fc.file_id = f.id
+      AND fc.deleted_at = f.deleted_at")
+
 (def ^:private sql:restore-file-media-objects
   "UPDATE file_media_object SET deleted_at = null
     WHERE file_id = ANY(?::uuid[])")
@@ -1536,6 +1575,9 @@
 (defn- restore-files
   [conn file-ids]
   (let [file-ids (db/create-array conn "uuid" file-ids)]
+    (db/exec-one! conn [sql:lock-restore-file-changes file-ids])
+    (db/exec-one! conn [sql:reconcile-legacy-file-data file-ids])
+    (db/exec-one! conn [sql:reconcile-legacy-file-changes file-ids])
     (db/exec-one! conn [sql:restore-files file-ids])
     (db/exec-one! conn [sql:restore-file-media-objects file-ids])
     (db/exec-one! conn [sql:restore-file-thumbnails file-ids])

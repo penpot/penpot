@@ -453,15 +453,60 @@
             token (make-session-token profile)
             args  {:file-id file-id :label "Named version"}
             [created saved] (http-file-request origin token file-id :create-file-snapshot args)
-            [conflict error] (http-file-request origin token file-id :create-file-snapshot args)
-            [reused existing] (http-file-request origin token file-id :create-file-snapshot
-                                                 (assoc args :reuse-existing true))]
-        (t/is (= 200 created reused))
+            fields [:id :label :revn :kind :created-by :profile-id :deleted-at :updated-at]
+            before (mapv #(select-keys % fields) (label-rows file-id))
+            [conflict error] (http-file-request origin token file-id :create-file-snapshot
+                                                (assoc args :label "Legacy attempt"))
+            after (mapv #(select-keys % fields) (label-rows file-id))]
+        (t/is (= 200 created))
         (t/is (= 409 conflict))
         (t/is (= {:type :restriction :code :snapshot-reload-required}
                  (select-keys error [:type :code])))
-        (t/is (= :existing (:snapshot-result existing)))
-        (t/is (= (:id saved) (:id existing)))))))
+        (t/is (= (count before) (count after)))
+        (t/is (= [{:id (:id saved) :label "Named version"}]
+                 (->> after (filter #(= (:id saved) (:id %)))
+                      (mapv #(select-keys % [:id :label])))))
+        (t/is (= (set before) (set after)))
+        (let [[reused existing] (http-file-request origin token file-id :create-file-snapshot
+                                                   (assoc args :reuse-existing true))]
+          (t/is (= 200 reused))
+          (t/is (= :existing (:snapshot-result existing)))
+          (t/is (= (:id saved) (:id existing))))))))
+
+(t/deftest transit-legacy-grouped-save-returns-intervening-and-own-changes
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id page-id shape-a shape-b revn]} (setup-file)
+            peer-session (uuid/next)
+            peer-changes [(set-attr page-id shape-a :name "peer edit")]
+            peer         (update-file (:id profile) file-id revn peer-changes :session-id peer-session)
+            session      (uuid/next)
+            first-edit   (assoc (commit [(set-attr page-id shape-b :name "first edit")])
+                                :hint-origin :workspace/rename)
+            second-edit  (commit [{:type :mod-page :id page-id :name "renamed page"}])
+            changes      (into (:changes first-edit) (:changes second-edit))
+            params       {:session-id session :revn revn :vern 0
+                          :features cfeat/supported-features
+                          :origin :workspace/commit :created-at (ct/now)
+                          :commit-id (uuid/next)
+                          :changes-with-metadata [first-edit second-edit]}
+            [status result] (http-file-request origin (make-session-token profile) file-id :update-file params)
+            lagged       (:lagged result)
+            stored       (stored-file file-id)]
+        (t/is (th/success? peer))
+        (t/is (= 200 status))
+        (t/is (= (inc revn) (:revn result)))
+        (t/is (not (contains? result :rejected)))
+        (t/is (vector? lagged))
+        (t/is (= [{:revn (inc revn) :session-id peer-session :changes peer-changes}
+                  {:revn (+ revn 2) :session-id session :changes changes}]
+                 (mapv #(select-keys % [:revn :session-id :changes]) lagged)))
+        (t/is (= [file-id file-id] (mapv :file-id lagged)))
+        (t/is (every? uuid? (map :id lagged)))
+        (t/is (= (+ revn 2) (:revn stored)))
+        (t/is (= "peer edit" (get-in stored [:data :pages-index page-id :objects shape-a :name])))
+        (t/is (= "first edit" (get-in stored [:data :pages-index page-id :objects shape-b :name])))
+        (t/is (= "renamed page" (get-in stored [:data :pages-index page-id :name])))))))
 
 (t/deftest transit-opt-in-fallback-replays-relinked-media-without-touching-components
   (thi/reset-idmap!)

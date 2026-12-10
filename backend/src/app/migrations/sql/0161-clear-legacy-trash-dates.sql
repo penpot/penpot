@@ -8,25 +8,11 @@
 -- the upgrade keeps those dates: the collector deletes its History, and with
 -- the pointer map its content, after the file comes back.
 --
--- Both statements filter by `deleted_at IS NOT NULL`, so a second run rewrites
--- nothing and the planner can use the partial deleted_at indexes. The step
--- clears every `file_data` row of a trashed file and the `file_change` rows
--- with a label (versions). Revision rows without a label keep the date they
--- carry: the latest releases gave every new revision its own hour, older rows
--- had no date and the old trash dated them, and the collector takes them as
--- before. `updated_at` moves in `file_change` as a write mark, like
--- `delete-object :snapshot` does, so a delta copy sees the change.
---
--- Accepted consequences, all on data written before the upgrade:
--- - An automatic snapshot, or a version deleted on purpose, of a file that is
---   in the trash loses its own date, because an old trash date and a
---   deliberate one are indistinguishable.
--- - Fragments that the old `file-gc` marked lose that mark, so they stay until
---   the file expires instead of being collected earlier.
--- - A revision payload is cleared while its revision row may keep its date.
---   That leaves an undated payload behind until the file expires if the row is
---   collected first. No released branch writes this pair yet; it can only
---   appear during a rolling deploy.
+-- Treat a child date equal to the file date as inherited. A different date
+-- stays in place. For a revision or snapshot payload overwritten by the old
+-- cascade, restore the matching change's distinct deadline before clearing
+-- matching dates. Equality is a convention: the old schema did not record provenance.
+-- `updated_at` moves on file_change writes so a delta copy sees the change.
 --
 -- Big instances run this step by hand with operations/2.21.0-unified.md. The
 -- guard below fails fast with SQLSTATE 54000 instead of hitting the pool's
@@ -71,16 +57,32 @@ BEGIN
 END $$;
 
 UPDATE file_data AS fd
-   SET deleted_at = NULL
+   SET deleted_at = CASE
+         WHEN fd.type IN ('snapshot', 'revision') THEN (
+           SELECT CASE
+                    WHEN fc.deleted_at IS DISTINCT FROM f.deleted_at THEN fc.deleted_at
+                    ELSE NULL
+                  END
+             FROM file_change AS fc
+            WHERE fc.file_id = fd.file_id AND fc.id = fd.id
+              AND ((fd.type = 'snapshot' AND fc.label IS NOT NULL)
+                   OR (fd.type = 'revision' AND fc.label IS NULL))
+         )
+         ELSE NULL
+       END
   FROM file AS f
  WHERE f.id = fd.file_id
    AND f.deleted_at IS NOT NULL
-   AND fd.deleted_at IS NOT NULL;
+   AND fd.deleted_at = f.deleted_at
+   AND (fd.type NOT IN ('snapshot', 'revision')
+        OR EXISTS (SELECT 1 FROM file_change AS fc
+                    WHERE fc.file_id = fd.file_id AND fc.id = fd.id
+                      AND ((fd.type = 'snapshot' AND fc.label IS NOT NULL)
+                           OR (fd.type = 'revision' AND fc.label IS NULL))));
 
 UPDATE file_change AS fc
    SET deleted_at = NULL, updated_at = now()
   FROM file AS f
  WHERE f.id = fc.file_id
    AND f.deleted_at IS NOT NULL
-   AND fc.label IS NOT NULL
-   AND fc.deleted_at IS NOT NULL;
+   AND fc.deleted_at = f.deleted_at;
