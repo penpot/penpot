@@ -10,6 +10,13 @@ pub static DEFAULT_EMOJI_FONT: &str = "noto-color-emoji";
 const DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../fonts/sourcesanspro-regular.ttf");
 const UI_FONT_BYTES: &[u8] = include_bytes!("../fonts/WorkSans-Numeric.ttf");
 
+/// Empties Skia's glyph cache and the HarfBuzz face cache. Both keep font
+/// bytes alive after the `FontStore` that loaded them is dropped.
+pub fn release_font_caches() {
+    skia::graphics::purge_font_cache();
+    skia::shaper::Shaper::purge_caches();
+}
+
 pub fn default_font() -> String {
     let family = FontFamily::new(default_font_uuid(), 400, FontStyle::Normal);
     format!("{}", family)
@@ -95,13 +102,29 @@ impl FontStore {
         is_emoji: bool,
         is_fallback: bool,
     ) -> Result<()> {
+        self.add_data(
+            family,
+            skia::Data::new_copy(font_data),
+            is_emoji,
+            is_fallback,
+        )
+    }
+
+    /// Like `add`, but the typeface shares `font_data` instead of copying it.
+    pub(crate) fn add_data(
+        &mut self,
+        family: FontFamily,
+        font_data: skia::Data,
+        is_emoji: bool,
+        is_fallback: bool,
+    ) -> Result<()> {
         if self.has_family(&family, is_emoji) {
             return Ok(());
         }
 
         let typeface = self
             .font_mgr
-            .new_from_data(skia::Data::new_copy(font_data), None)
+            .new_from_data(font_data, None)
             .ok_or(Error::CriticalError(
                 "Failed to create typeface".to_string(),
             ))?;

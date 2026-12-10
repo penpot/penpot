@@ -4,7 +4,7 @@ use macros::wasm_error;
 use crate::emscripten::init_gl;
 
 use crate::mem;
-use crate::render::{gpu_state::GpuState, RenderResources, RenderState};
+use crate::render::{gpu_state::GpuState, release_font_caches, RenderResources, RenderState};
 use crate::state::{State, TextEditorState, UIState};
 
 static mut DESIGN_STATE: *mut State = std::ptr::null_mut();
@@ -256,6 +256,7 @@ pub extern "C" fn clean_up() -> Result<()> {
         drop_global(std::ptr::addr_of_mut!(RENDER_RESOURCES));
         drop_global(std::ptr::addr_of_mut!(GPU_STATE));
     }
+    release_font_caches();
     mem::free_bytes()?;
     Ok(())
 }
