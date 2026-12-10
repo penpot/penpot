@@ -31,3 +31,9 @@
                   wasm.api/request-render  mock/noop]
       (ptk/effect (#'dch/sync-wasm-structural-changes {:redo-changes [change]}) state nil))
     (t/is (= [] @synced))))
+
+(t/deftest page-load-skips-a-stub-root
+  (let [shape (assoc shape :parent-id uuid/zero)]
+    (t/is (= [shape]
+             (#'wasm.api/shapes-in-tree-order {uuid/zero  {:shapes [(:id shape)]}
+                                               (:id shape) shape})))))
