@@ -6,9 +6,9 @@ export VERSION_TAG="${VERSION_TAG:-${VERSION:-develop}}";
 export RENDER_TARGET="${RENDER_TARGET:-${1:-frontend}}";
 
 case "$RENDER_TARGET" in
-    frontend|export) ;;
+    frontend|exporter) ;;
     *)
-        echo "ERROR: unknown render target '$RENDER_TARGET' (expected 'frontend' or 'export')" >&2;
+        echo "ERROR: unknown render target '$RENDER_TARGET' (expected 'frontend' or 'exporter')" >&2;
         exit 1;
         ;;
 esac
@@ -112,7 +112,7 @@ if [ "$_CARGO_PROFILE_SET" = "0" ]; then
                 CARGO_ARGS=(--release "${CARGO_ARGS[@]}");
                 export CARGO_PROFILE_DIR="release";
                 ;;
-            export)
+            exporter)
                 CARGO_ARGS=(--profile size "${CARGO_ARGS[@]}");
                 export CARGO_PROFILE_DIR="size";
                 ;;
@@ -160,10 +160,10 @@ if [ "$RENDER_TARGET" = "frontend" ] && [ "${PENPOT_VERSIONED_ASSETS:-false}" = 
 else
     export FRONTEND_DEST="${FRONTEND_DEST:-../frontend/resources/public/js}";
 fi
-export EXPORT_DEST="${EXPORT_DEST:-../exporter/resources/wasm}";
+export EXPORTER_DEST="${EXPORTER_DEST:-../exporter/resources/wasm}";
 
 export FRONTEND_SHARED_DEST="${FRONTEND_SHARED_DEST:-../frontend/src/app/render_wasm/api/shared.js}";
-export EXPORT_SHARED_DEST="${EXPORT_SHARED_DEST:-../exporter/src/app/wasm/shared.js}";
+export EXPORTER_SHARED_DEST="${EXPORTER_SHARED_DEST:-../exporter/src/app/wasm/shared.js}";
 
 function clean {
     cargo clean;
@@ -244,9 +244,9 @@ function copy_target_artifacts {
             copy_artifacts "$FRONTEND_DEST";
             copy_shared_artifact "$FRONTEND_SHARED_DEST";
             ;;
-        export)
-            copy_artifacts "$EXPORT_DEST";
-            copy_shared_artifact "$EXPORT_SHARED_DEST";
+        exporter)
+            copy_artifacts "$EXPORTER_DEST";
+            copy_shared_artifact "$EXPORTER_SHARED_DEST";
             ;;
     esac
 

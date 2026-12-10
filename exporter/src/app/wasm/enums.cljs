@@ -7,7 +7,7 @@
 (ns app.wasm.enums
   "Binds this build's generated enums into the shared bridge.
 
-  `shared.js` is emitted next to this file by `render-wasm/build export` and is
+  `shared.js` is emitted next to this file by `render-wasm/build exporter` and is
   not committed. Requiring this namespace is what makes
   `app.common.render-wasm.wasm/serializers` usable."
   (:require

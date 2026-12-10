@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./check-no-invoke-v [frontend|export] [glue-path]
+# Usage: ./check-no-invoke-v [frontend|exporter] [glue-path]
 #
 # Fail if the Emscripten JS glue has any invoke_* wrapper. With Wasm EH and
 # Wasm SjLj there should be none; invoke_*V (v128) throws a TypeError at the
@@ -16,8 +16,8 @@ RENDER_TARGET=$TARGET
 
 if [[ $# -ge 2 ]]; then
   GLUE=$2
-elif [[ "$TARGET" = "export" ]]; then
-  GLUE="$_SCRIPT_DIR/$EXPORT_DEST/$BUILD_NAME.js"
+elif [[ "$TARGET" = "exporter" ]]; then
+  GLUE="$_SCRIPT_DIR/$EXPORTER_DEST/$BUILD_NAME.js"
 else
   GLUE="$_SCRIPT_DIR/$FRONTEND_DEST/$BUILD_NAME.js"
 fi

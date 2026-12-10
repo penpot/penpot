@@ -37,7 +37,7 @@ else
 fi
 
 # Available modules
-ALL_MODULES=("frontend" "backend" "common" "render-wasm" "exporter" "mcp" "plugins" "library" "media-processor")
+ALL_MODULES=("render-wasm" "frontend" "backend" "common" "exporter" "mcp" "plugins" "library" "media-processor")
 
 # Module commands
 declare -A LINT_CMD=(
@@ -93,7 +93,7 @@ declare -A BUILD_CMD=(
   [backend]="clojure -T:build jar"
   [common]=""
   [render-wasm]="./build"
-  [exporter]="NODE_ENV=production pnpm run build:app"
+  [exporter]="NODE_ENV=production pnpm run build:wasm && NODE_ENV=production pnpm run build:app"
   [mcp]="pnpm run build"
   [plugins]="pnpm run build:runtime && pnpm run build:plugins && pnpm run build:styles-example && pnpm run build:doc"
   [library]="NODE_ENV=production clojure -M:dev:shadow-cljs release library"

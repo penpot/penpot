@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Usage: ./watch [frontend|export] [extra cargo params...]
+# Usage: ./watch [frontend|exporter] [extra cargo params...]
 
 set -e
 
