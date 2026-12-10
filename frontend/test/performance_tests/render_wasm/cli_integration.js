@@ -198,7 +198,7 @@ test("deferred transport carries a complete request and numeric status", testOpt
     }
   `);
   const result = await runCli(fixture, [
-    "run", "--build", "ready", "--warmups", "0", "--quiet", "--no-color",
+    "run", "--build", "ready", "--warmups", "0", "--quiet", "--no-color", "--memory",
     "--browser", "firefox", "--browser", "chromium",
   ]);
   assert.equal(result.exitCode, 37, result.stderr);
@@ -211,6 +211,7 @@ test("deferred transport carries a complete request and numeric status", testOpt
   assert.equal(options.get(k("build")).get(k("kind")).toString(), ":existing");
   assert.equal(options.get(k("build")).get(k("id")), "ready");
   assert.equal(options.get(k("warmups")), 0);
+  assert.equal(options.get(k("memory")), true);
   assert.equal(options.get(k("repetitions")), 10);
   assert.equal(options.get(k("startup-timeout-ms")), 30000);
   assert.deepEqual(options.get(k("browsers")).map(String), [":firefox", ":chromium"]);
@@ -229,7 +230,7 @@ test("decoded requests reject incomplete, unsupported and policy-invalid command
   const k = transit.keyword;
   const measurement = { browsers: [k("chromium")], seed: 42, filter: null, warmups: 3, repetitions: 10,
     "timeout-ms": 30000, "startup-timeout-ms": 30000, "output-dir": null,
-    screenshots: false, "require-gpu": false };
+    screenshots: false, memory: false, "require-gpu": false };
   const ab = { ...measurement, features: ["a"], "max-features": 3, confirm: false,
     "dry-run": false, "build-timeout-ms": 300000, "allow-build-differences": false,
     "allow-scene-differences": false, "allow-all-differences": false };
@@ -676,6 +677,8 @@ function runFixtureText({
       warmups,
       k("repetitions"),
       repetitions,
+      k("memory"),
+      false,
       k("timeout-policy"),
       map([k("case-ms"), 30000]),
     ]),

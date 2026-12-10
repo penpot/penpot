@@ -148,6 +148,44 @@ the previous step. Also, remember what we said about promises: here `as->` binds
 the context after the drag so the resize can read the grid's current selrect.
 
 
+### Sample WASM memory at a checkpoint
+
+With `--memory`, the runner takes an automatic snapshot after the clock
+stops for each of the three main phases, `preparation`, `main`, or `reset`.
+When the preparation phase is reused, only one snapshot is taken.
+
+You can use the `memory/sample` command to add "named checkpoints" within a case
+at any point. **Note that the phase clock will include the time to take this
+snapshot.**
+
+```clojure
+;; require [benches.render-wasm.runtime.memory :as memory]
+(-> rtx
+    (memory/sample :before-render)  ;; arbitrary tag to identify this checkpoint
+    (render/to-full*)
+    (memory/sample :after-render))
+```
+
+One must pass `--memory` to the runner for the command to record data (allocator
+bytes in use, bytes in free allocator chunks, and the current WASM linear memory
+size). Without `--memory` the command is a noop.
+
+The run also saves the configured linear memory limit for each preparation.
+
+We have examples in cases `:rects/load` and `:rects/pan`:
+
+```bash
+pnpm run render-bench run --filter rects/load --memory --warmups 0 --repetitions 2
+pnpm run render-bench run --filter rects/pan --memory --warmups 0 --repetitions 2
+```
+
+As with other metrics, the CLI report aggregates memory usage at each checkpoint
+across executions, but the run's record keeps all samples in the order they are
+captured.
+
+Finally, note that because sampling memory usage costs time, comparing timings
+across runs with different memory settings requires `--allow-all-differences`.
+
 ## 4. Check the declaration and run it
 
 From `frontend/` in the Penpot

@@ -48,7 +48,7 @@
   "Returns resolved settings for executing a prepared run."
   [options]
   (select-keys options [:seed :filter :warmups :repetitions :timeout-ms
-                        :startup-timeout-ms :screenshots :require-gpu :remove :browser-engine]))
+                        :startup-timeout-ms :screenshots :memory :require-gpu :remove :browser-engine]))
 
 (defn- cause-evidence
   "Plain failure evidence for a rejected browser, server or persistence action."
@@ -218,6 +218,7 @@
                                  (transit/encode-str
                                   {:case case
                                    :preparation-id preparation-id
+                                   :memory (get-in state [:opts :memory] false)
                                    :timeout-ms (max 1 (process/remaining deadline))
                                    :module-url (renderer-url build-id "render-wasm.js")
                                    :wasm-url (renderer-url build-id "render-wasm.wasm")})
@@ -238,12 +239,20 @@
                                                  :partial {:response response})
                       (failure? response) (cause-evidence response :preparation)
                       :else response)
-            phases (if (failure? accepted) (get-in response [:preparation :phases]) (:phases failure))]
-        (record-preparation state {:preparation-id preparation-id :case-id (:id case)
-                                   :warmup? warmup?
-                                   :phases (measurement/partial-phases phases preparation-id [:preparation])
-                                   :diagnostics (or (get-in failure [:partial :setup]) {})
-                                   :failure (errors/project-diagnostic failure)})
+            preparation (:preparation response)
+            phases      (if (failure? accepted) (:phases preparation) (:phases failure))
+            samples     (measurement/partial-memory-samples
+                         (if (failure? accepted)
+                           (when (= preparation-id (:preparation-id preparation))
+                             (:memory-samples preparation))
+                           (:memory-samples failure))
+                         [:preparation])]
+        (record-preparation state (cond-> {:preparation-id preparation-id :case-id (:id case)
+                                           :warmup? warmup?
+                                           :phases (measurement/partial-phases phases preparation-id [:preparation])
+                                           :diagnostics (or (get-in failure [:partial :setup]) {})
+                                           :failure (errors/project-diagnostic failure)}
+                                    (seq samples) (assoc :memory-samples samples)))
         {:failure failure :preparation-id preparation-id}))))
 
 (defn- ^:async run-attempt
@@ -393,10 +402,13 @@
                     (record-attempt state measured)
                     measured))
         measured (if (failure? accepted)
-                   (let [invalid (assoc (cause-evidence accepted :invalid-output)
-                                        :phases (measurement/partial-phases (:phases evidence) preparation-id [:main :reset])
-                                        :partial {:response evidence})
-                         failed (measurement/attempt (:id case) preparation-id warmup? invalid)]
+                   (let [order   [:main :reset]
+                         samples (measurement/partial-memory-samples (:memory-samples evidence) order)
+                         invalid (cond-> (assoc (cause-evidence accepted :invalid-output)
+                                                :phases (measurement/partial-phases (:phases evidence) preparation-id order)
+                                                :partial {:response evidence})
+                                   (seq samples) (assoc :memory-samples samples))
+                         failed  (measurement/attempt (:id case) preparation-id warmup? invalid)]
                      (record-attempt state failed)
                      failed)
                    accepted)]
@@ -422,7 +434,7 @@
     (if-let [evidence (:failure prepared)]
       (do
         (record-attempt state (measurement/attempt (:id case) (:preparation-id prepared) warmup?
-                                                   (dissoc evidence :phases)))
+                                                   (dissoc evidence :phases :memory-samples)))
         (await (finish-slot state case page
                             (failure-outcome state deadline evidence) final? deadline)))
       (let [preparation (:preparation prepared)]
@@ -751,6 +763,7 @@
     :plan {:cases cases
            :warmups (:warmups opts)
            :repetitions (:repetitions opts)
+           :memory (get opts :memory false)
            :timeout-policy {:case-ms (:timeout-ms opts)}}
     :metadata (metadata root selected-build opts)}))
 

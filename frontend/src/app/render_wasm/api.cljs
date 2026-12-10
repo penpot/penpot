@@ -1805,9 +1805,13 @@
             noop-fn
             noop-fn
             (fn []
-              (relayout-after-fonts! shapes text-font-state)
-              (request-render "images-loaded")
-              (when (fn? on-complete) (on-complete)))))
+              ;; Callers wait on `on-complete` (worker jobs hold the serial
+              ;; queue), so it must run even when the relayout throws.
+              (try
+                (relayout-after-fonts! shapes text-font-state)
+                (request-render "images-loaded")
+                (finally
+                  (when (fn? on-complete) (on-complete)))))))
       ;; No pending images — complete immediately.
       (when on-complete (on-complete)))))
 

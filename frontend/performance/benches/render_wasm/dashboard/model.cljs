@@ -12,9 +12,9 @@
    [benches.render-wasm.result :as result]))
 
 (def ^:private empty-card
-  {:load :empty
-   :request-id 0
+  {:request-id 0
    :view {:timings :all
+          :memory-view :trace
           :show-warmups true
           :color-calls true
           :log-scale false}})
@@ -26,12 +26,12 @@
 (defn loaded?
   "Reports whether the card has accepted a run."
   [card]
-  (= :loaded (:load card)))
+  (some? (:snapshot card)))
 
 (defn current-read?
   "Reports whether the card awaits the identified request."
   [card request-id]
-  (and (= :reading (:load card))
+  (and (some? (:read card))
        (= request-id (:request-id card))))
 
 (defn get-case-options
@@ -59,20 +59,21 @@
 
 (defn- select-case
   [{:keys [snapshot] :as card} case-id]
-  (let [case-data (try
-                    (evidence/get-case (:run snapshot) case-id)
-                    (catch :default _ nil))]
+  (let [case-data (when (some? case-id)
+                    (try
+                      (evidence/get-case (:run snapshot) case-id)
+                      (catch :default _ nil)))]
     (-> card
         (assoc :case-id case-id :case-evidence case-data :download-error false)
         (with-chart-rows))))
 
 (defn- accept-run
-  [card {:keys [run] :as snapshot}]
-  (let [case-id (get-in run [:plan :cases 0 :id])
-        card    (assoc card :load :loaded :snapshot snapshot)]
-    (if (some? case-id)
-      (select-case card case-id)
-      card)))
+  [{:keys [case-id read] :as card} {:keys [run] :as snapshot}]
+  (let [ids     (map :id (get-in run [:plan :cases]))
+        case-id (if (contains? (set ids) case-id) case-id (first ids))]
+    (-> card
+        (assoc :snapshot (assoc snapshot :home (:home read)) :read nil)
+        (select-case case-id))))
 
 (defn- change-view
   [card setting value]
@@ -82,20 +83,25 @@
       (assoc card :chart-error (nil? (:chart-rows card))))))
 
 (defn- advance-request
-  [card load home]
-  (if (loaded? card)
-    card
-    (-> card
-        (update :request-id inc)
-        (assoc :load load :home home))))
+  [card read]
+  (-> card
+      (update :request-id inc)
+      (assoc :read read)))
+
+(defn- clear-run
+  [card]
+  (-> card
+      (dissoc :snapshot :case-id :case-evidence :chart-rows :chart-error :download-error :read)
+      (assoc :read-error :invalid-data)))
 
 (defn- update-card
   [card {:keys [type home request-id snapshot setting value]}]
   (case type
-    :run/picker-opened (advance-request card :empty nil)
-    :run/read-started (advance-request card :reading home)
+    :run/picker-opened (advance-request card nil)
+    :run/read-started (advance-request (dissoc card :read-error) {:home home})
     :run/read-succeeded (if (current-read? card request-id) (accept-run card snapshot) card)
-    :run/read-failed (if (current-read? card request-id) (assoc card :load :failed :home nil) card)
+    :run/invalid-data (if (current-read? card request-id) (clear-run card) card)
+    :run/read-failed (if (current-read? card request-id) (assoc card :read nil :read-error :read-failed) card)
     :case/selected (if-let [option (some #(when (= value (:value %)) %) (get-case-options card))]
                      (select-case card (:id option))
                      card)
@@ -115,5 +121,7 @@
       (if (identical? before after)
         model
         (cond-> (assoc-in model [:cards card-index] after)
-          (and (not (loaded? before)) (loaded? after))
+          (and (= (inc card-index) (count (:cards model)))
+               (not (loaded? before))
+               (loaded? after))
           (update :cards conj empty-card))))))

@@ -145,9 +145,9 @@
             (rx/create
              (fn [subs]
                (let [done? (volatile! false)
-                     ;; Never `rx/error!` here: the main `ask-many!` stream would
-                     ;; hang because worker error replies used to drop `:error`
-                     ;; and never send `completed`. Emit a terminal message instead.
+                     ;; Never `rx/error!` here: a worker error reply ends the
+                     ;; main `ask-many!` with no value, so the widget would not
+                     ;; learn why. Emit a terminal message instead.
                      finish!
                      (fn [result cause]
                        (when-not @done?

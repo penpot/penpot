@@ -8,7 +8,8 @@
   "Offline analysis of phase durations and command histories."
   (:require
    [benches.render-wasm.report.analysis :as analysis]
-   [benches.render-wasm.report.evidence :as evidence]))
+   [benches.render-wasm.report.evidence :as evidence]
+   [benches.render-wasm.report.memory :as memory]))
 
 (def source-coverage
   "Recorded inputs and settings checked; runtime-helper identity is unverified. Git SHA and dirty state record provenance.")
@@ -134,7 +135,7 @@
    :metrics metrics})
 
 (defn- summarize-case
-  [case-data analysis]
+  [{:keys [preparations attempts definition] :as case-data} analysis memory-mode]
   (let [metrics (into {}
                       (map (fn [id] [id (get-metric-report (get-observations case-data id) analysis)]))
                       (get-metric-ids case-data))
@@ -142,7 +143,9 @@
         elapsed (mapv (fn [[phase values]] [phase (analysis/statistics values analysis)])
                       (get-phase-elapsed-values case-data))]
     (cond-> report
-      (seq elapsed) (assoc :phase-elapsed elapsed))))
+      (seq elapsed) (assoc :phase-elapsed elapsed)
+      memory-mode (assoc :memory (memory/get-report preparations attempts
+                                                    (= :reuse (:context definition)) analysis)))))
 
 (defn summarize
   "Reports a validated saved run using saved cases and quantity descriptions.
@@ -155,9 +158,11 @@
     A report with provenance, termination and separate analyses for each case."
   ([run] (summarize run nil))
   ([run overrides]
-   (let [analysis (analysis/resolve-settings (merge (:analysis run) overrides))]
+   (let [analysis    (analysis/resolve-settings (merge (:analysis run) overrides))
+         memory-mode (get-in run [:plan :memory])]
      {:run-id (:run-id run) :metadata (:metadata run) :analysis analysis
       :termination (:termination run)
       :source-coverage source-coverage :interpretation interpretation
-      :cases (mapv (fn [{:keys [id]}] (summarize-case (evidence/get-case run id) analysis))
+      :cases (mapv (fn [{:keys [id]}]
+                     (summarize-case (evidence/get-case run id) analysis memory-mode))
                    (get-in run [:plan :cases]))})))

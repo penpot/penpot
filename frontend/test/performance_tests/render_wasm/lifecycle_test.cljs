@@ -25,6 +25,7 @@
    [benches.render-wasm.report.summarize :as summary]
    [benches.render-wasm.result :as result]
    [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.memory :as memory]
    [benches.render-wasm.runtime.modifiers :as mod]
    [benches.render-wasm.runtime.scene :as scene]
    [cljs.test :as t :include-macros true]))
@@ -290,6 +291,7 @@
         prev-now         (unchecked-get js/globalThis "__benchNow")
         prev-durations   (unchecked-get js/globalThis "__benchCallDurations")
         prev-script      (unchecked-get js/globalThis "__benchRenderScript")
+        prev-memory      (unchecked-get js/globalThis "__benchMemoryScript")
         prev-calls       (unchecked-get js/globalThis "__benchCalls")
         prev-factory     (unchecked-get js/globalThis "__benchFactoryCalls")
         prev-throw       (unchecked-get js/globalThis "__benchThrowIn")
@@ -340,6 +342,7 @@
       (unchecked-set js/globalThis "__benchNow" prev-now)
       (unchecked-set js/globalThis "__benchCallDurations" prev-durations)
       (unchecked-set js/globalThis "__benchRenderScript" prev-script)
+      (unchecked-set js/globalThis "__benchMemoryScript" prev-memory)
       (unchecked-set js/globalThis "__benchCalls" prev-calls)
       (unchecked-set js/globalThis "__benchFactoryCalls" prev-factory)
       (unchecked-set js/globalThis "__benchThrowIn" prev-throw)
@@ -362,6 +365,10 @@
        "globalThis.__benchFactoryCalls.push(opts || null);"
        "var rec = globalThis.__benchCalls;"
        "function push(e) { rec.push(e); }"
+       "function spend(p) {"
+       "var durations = globalThis.__benchCallDurations;"
+       "if (durations && durations[p]) globalThis.__benchNow += durations[p];"
+       "}"
        "var GL = {"
        "registerContext: function () { push(['register']); return 7; },"
        "makeContextCurrent: function () {},"
@@ -379,6 +386,16 @@
        "_alloc_bytes: function (size) { payloadStart = heapNext; heapNext += ((size + 3) & ~3); return payloadStart; },"
        "_free_bytes: function () {},"
        "_read_error_code: function () { return 0; },"
+       "_get_wasm_allocator_stats: function () {"
+       "push(['memory-sample']);"
+       "spend('_get_wasm_allocator_stats');"
+       "var script = globalThis.__benchMemoryScript;"
+       "var next = (script && script.shift()) || [1024, 4096];"
+       "if (next instanceof Error) throw next;"
+       "base.HEAPU32.set(next, 16);"
+       "return 64;"
+       "},"
+       "_get_wasm_linear_memory_limit: function () { push(['memory-limit']); return 33554432; },"
        "_render: function (timestamp, flags) {"
        "push(['render', timestamp, flags]);"
        "var script = globalThis.__benchRenderScript;"
@@ -397,8 +414,7 @@
        "return function () {"
        "push(p === '_use_shape' || p === '_update_shape_text_layout_for'"
        " ? ['call', p, ...arguments] : ['call', p]);"
-       "var durations = globalThis.__benchCallDurations;"
-       "if (durations && durations[p]) globalThis.__benchNow += durations[p];"
+       "spend(p);"
        "var faults = globalThis.__benchThrowIn;"
        "if (Array.isArray(faults) ? faults.includes(p) : faults === p) throw new Error('fake ' + p + ' failure');"
        "if (p === '_store_font' && base.HEAPU8[payloadStart] === 1) fonts.add(JSON.stringify([...arguments].slice(0, 7)));"
@@ -427,7 +443,8 @@
   (unchecked-set js/globalThis "__benchRafCb" nil)
   (unchecked-set js/globalThis "__benchNow" nil)
   (unchecked-set js/globalThis "__benchCallDurations" nil)
-  (unchecked-set js/globalThis "__benchRenderScript" nil))
+  (unchecked-set js/globalThis "__benchRenderScript" nil)
+  (unchecked-set js/globalThis "__benchMemoryScript" nil))
 
 (defn- read-calls
   "Call log as Clojure data."
@@ -613,12 +630,17 @@
                        (cleanup)
                        (done)))))))
 
-(t/deftest ^:async times-full-preparation-and-each-attempt
+(defn- memory-request
+  [args]
+  (transit/encode-str (assoc (transit/decode-str args) :memory true)))
+
+(t/deftest ^:async automatic-memory-snapshots-follow-the-phase-clocks
   (await
    (with-entry-env
      (^:async fn [cleanup]
        (try
          (unchecked-set js/globalThis "__benchNow" 100)
+         (unchecked-set js/globalThis "__benchCallDurations" #js {"_get_wasm_allocator_stats" 20})
          (let [import-glue (unchecked-get js/globalThis "dynamicImport")
                advance     (fn [ms]
                              (let [now (unchecked-get js/globalThis "__benchNow")]
@@ -641,17 +663,24 @@
                            :callback #(camera/render-sync* (finish 3 %))}
              :reset work}
             work)
-           (let [prepared  (transit/decode-str (await (browser/prepare-scene-request (scene-args 7 {}))))
+           (let [args      (memory-request (scene-args 7 {}))
+                 prepared  (transit/decode-str (await (browser/prepare-scene-request args)))
                  prep      (:preparation prepared)
                  request   (transit/encode-str {:preparation-id (:preparation-id prep)})
                  first     (transit/decode-str (await (browser/run-prepared request)))
                  second    (transit/decode-str (await (browser/run-prepared request)))
-                 durations (juxt :phase :elapsed-ms)]
+                 durations (juxt :phase :elapsed-ms)
+                 snapshot  (juxt :phase :source :tag)]
              (t/is (= ["ok" "ok" "ok"] (mapv :status [prepared first second])))
              (t/is (= [[:preparation 14]] (mapv durations (:phases prep))))
              (t/is (= [[[:main 5] [:reset 6]]
                        [[:main 7] [:reset 8]]]
-                      (mapv #(mapv durations (:phases %)) [first second])))))
+                      (mapv #(mapv durations (:phases %)) [first second])))
+             (t/is (= [[:preparation :automatic :after-preparation]]
+                      (mapv snapshot (:memory-samples prep))))
+             (t/is (= [[:main :automatic :after-main] [:reset :automatic :after-reset]]
+                      (mapv snapshot (:memory-samples first))
+                      (mapv snapshot (:memory-samples second))))))
          (finally
            (cleanup)))))))
 
@@ -751,6 +780,98 @@
                                                      (transit/encode-str {:preparation-id id}))))]
              (t/is (= "failed" (:status expired)))
              (t/is (= "deadline" (:phase expired)))))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async memory-sampling-is-opt-in-for-a-reused-case
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (let [args     (scene-args 42 {:id :rects/pan})
+               off      (transit/decode-str (await (browser/load-scene args)))
+               calls    (read-calls)
+               prepared (transit/decode-str (await (browser/prepare-scene-request (memory-request args))))
+               prep     (:preparation prepared)
+               request  (transit/encode-str {:preparation-id (:preparation-id prep)})
+               first    (transit/decode-str (await (browser/run-prepared request)))
+               second   (transit/decode-str (await (browser/run-prepared request)))
+               values   {:allocator-in-use-bytes 1024
+                         :allocator-free-bytes 4096
+                         :linear-memory-bytes 16777216}]
+           (t/is (= ["ok" "ok" "ok" "ok"] (mapv :status [off prepared first second])))
+           (t/is (= [0 0] (mapv #(effect-count calls %) ["memory-limit" "memory-sample"])))
+           (t/is (= 33554432 (get-in prep [:diagnostics :linear-memory-limit-bytes])))
+           (t/is (= [{:phase :preparation :source :case :tag :after-upload :values values}
+                     {:phase :preparation :source :automatic :tag :after-preparation :values values}]
+                    (:memory-samples prep)))
+           (t/is (= [{:phase :main :source :case :tag :before-pan :values values}
+                     {:phase :main :source :case :tag :after-pan :values values}
+                     {:phase :main :source :automatic :tag :after-main :values values}
+                     {:phase :reset :source :case :tag :after-restore :values values}
+                     {:phase :reset :source :automatic :tag :after-reset :values values}]
+                    (:memory-samples first) (:memory-samples second)))
+           (t/is (= [[::camera/pan] []]
+                    (mapv #(mapv :command (:events %)) (:phases first))
+                    (mapv #(mapv :command (:events %)) (:phases off)))))
+         (catch :default cause
+           (t/do-report {:type :error :message "Memory sampling did not complete" :actual cause}))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async invalid-and-repeated-snapshots-survive-a-later-reset-failure
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchMemoryScript"
+                        #js [#js [1024 4096] #js [1024 4096] #js [16777216 4096]])
+         (register-phase-case
+          {:reset (^:async fn [rtx]
+                    (await (memory/sample rtx :during-reset))
+                    (throw (js/Error. "reset failed")))}
+          (fn [rtx]
+            (-> rtx
+                (memory/sample :around-render)
+                (camera/render-sync*)
+                (memory/sample :around-render))))
+         (let [evidence (transit/decode-str (await (browser/load-scene (memory-request (scene-args 42 {})))))
+               attempt  (measurement/attempt :rects/lifecycle (get-in evidence [:preparation :preparation-id]) false evidence)
+               samples  (:memory-samples attempt)]
+           (t/is (= "reset" (:phase evidence)))
+           (t/is (= [:completed :failed] (mapv :outcome (:phases attempt))))
+           (t/is (= [[:main :case :around-render]
+                     [:main :case :around-render]
+                     [:main :automatic :after-main]
+                     [:reset :case :during-reset]]
+                    (mapv (juxt :phase :source :tag) samples)))
+           (t/is (= [1024 16777216 1024 1024]
+                    (mapv #(get-in % [:values :allocator-in-use-bytes]) samples)))
+           (t/is (= :allocator-footprint-exceeds-linear-memory (:invalid-reason (second samples)))))
+         (catch :default cause
+           (t/do-report {:type :error :message "Failed to read retained memory samples" :actual cause}))
+         (finally
+           (cleanup)))))))
+
+(t/deftest ^:async automatic-probe-failure-keeps-completed-preparation-evidence
+  (await
+   (with-entry-env
+     (^:async fn [cleanup]
+       (try
+         (unchecked-set js/globalThis "__benchNow" 0)
+         (unchecked-set js/globalThis "__benchMemoryScript"
+                        #js [#js [1024 4096] (js/Error. "allocator probe failed")])
+         (register-phase-case {:preparation {:callback #(memory/sample % :before-full)}} camera/render-sync*)
+         (let [request  (memory-request (scene-args 42 {}))
+               evidence (transit/decode-str (await (browser/prepare-scene-request request)))]
+           (t/is (= ["failed" "preparation"] ((juxt :status :phase) evidence)))
+           (t/is (some #(= "allocator probe failed" (:message %)) (:cause evidence)))
+           (t/is (= [[:completed 16]]
+                    (mapv (juxt :outcome :elapsed-ms) (:phases evidence))))
+           (t/is (= [wasm/FRAME_TYPE_FULL]
+                    (mapv :frame-type (get-in evidence [:partial :setup :setup-render :slices]))))
+           (t/is (= [[:case :before-full]]
+                    (mapv (juxt :source :tag) (:memory-samples evidence)))))
          (finally
            (cleanup)))))))
 
@@ -921,14 +1042,23 @@
                          gl     (.getContext canvas "webgl2")]
                      (aset gl "drawingBufferWidth" (fn [] nil))
                      canvas)))
-           (let [request (transit/encode-str (assoc (transit/decode-str (scene-args 7 {}))
-                                                    :preparation-id "fallback"))
-                 data    (transit/decode-str (await (browser/prepare-scene-request request)))]
+           (register-phase-case {:preparation {:callback #(memory/sample % :prepared)}} camera/render-sync*)
+           (let [request (memory-request
+                          (transit/encode-str (assoc (transit/decode-str (scene-args 7 {}))
+                                                     :preparation-id "fallback")))
+                 data    (transit/decode-str (await (browser/prepare-scene-request request)))
+                 values  {:allocator-in-use-bytes 1024
+                          :allocator-free-bytes 4096
+                          :linear-memory-bytes 16777216}]
              (t/is (= "failed" (:status data)))
              (t/is (= :encode-response (:operation data)))
              (t/is (= [:preparation] (mapv :phase (:phases data))))
              (t/is (= :completed (get-in data [:phases 0 :outcome])))
              (t/is (= 23 (get-in data [:partial :setup :view-finalization-ms])))
+             (t/is (= 33554432 (get-in data [:partial :setup :linear-memory-limit-bytes])))
+             (t/is (= [{:phase :preparation :source :case :tag :prepared :values values}
+                       {:phase :preparation :source :automatic :tag :after-preparation :values values}]
+                      (:memory-samples (measurement/check-response :preparation "fallback" data))))
              (t/is (seq (:cause data)))
              (t/is (= "invalid-args"
                       (:phase (transit/decode-str

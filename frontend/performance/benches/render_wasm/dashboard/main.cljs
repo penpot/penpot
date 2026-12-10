@@ -7,6 +7,7 @@
 (ns benches.render-wasm.dashboard.main
   (:require
    [benches.render-wasm.dashboard.download :as download]
+   [benches.render-wasm.dashboard.format :as format]
    [benches.render-wasm.dashboard.loader :as loader]
    [benches.render-wasm.dashboard.measurements :as measurements]
    [benches.render-wasm.dashboard.model :as model]
@@ -32,21 +33,20 @@
               (empty? runs) "No workspace runs found."
               :else "")))
 
-(defn- get-run-heading
+(defn- get-run-description
   [run]
   (let [browser (get-in run [:metadata :environment :browser-engine])]
-    (str "Run " (:run-id run)
-         " · " (name (get-in run [:termination :reason]))
+    (str "· " (name (get-in run [:termination :reason]))
          (when browser (str " · " (result/case-name browser)))
          (when (empty? (get-in run [:plan :cases])) " · no planned cases."))))
 
 (defn- get-run-status
-  [{:keys [load snapshot]}]
-  (case load
-    :empty ""
-    :reading "Reading run..."
-    :failed "Could not load this renderer benchmark run."
-    :loaded (get-run-heading (:run snapshot))))
+  [{:keys [read read-error]}]
+  (cond
+    read "Reading run..."
+    (= :invalid-data read-error) "Invalid run data."
+    (= :read-failed read-error) "Could not load this renderer benchmark run."
+    :else ""))
 
 (defn- get-progress-text
   [{:keys [snapshot case-evidence]}]
@@ -57,22 +57,31 @@
            (when outcome (str " · case " (name (:outcome outcome))))))))
 
 (defn- replace-run-options
-  [^js select runs]
-  (let [^js placeholder (js/Option. "Choose a run" "")]
+  [^js select runs {:keys [home run]}]
+  (let [run-id          (:run-id run)
+        file-run?       (and run (nil? home))
+        ^js placeholder (js/Option. (if file-run? (str "Run " run-id) "Choose a run") "")]
     (set! (.-disabled placeholder) true)
-    (.replaceChildren select placeholder))
-  (doseq [{:keys [home saved-at]} runs]
-    (.add select (js/Option. (if saved-at (str saved-at " | " home) home) home))))
+    (.replaceChildren select placeholder)
+    (doseq [{option-home :home :keys [saved-at]} runs]
+      (let [label (cond
+                    (and (= option-home home) (not= option-home run-id))
+                    (str option-home " · Run " run-id)
+
+                    saved-at (str saved-at " | " option-home)
+                    :else option-home)]
+        (.add select (js/Option. label option-home))))))
 
 (defn- render-run-picker
-  [card data workspace refresh-options]
+  [card before {:keys [snapshot read]} workspace refresh-options]
   (let [^js select (get-element card "saved-run")
         runs       (:runs workspace)]
+    (when (or refresh-options (not (identical? snapshot (:snapshot before))))
+      (replace-run-options select runs snapshot)
+      (set! (.-disabled select) (empty? runs)))
     (when refresh-options
-      (replace-run-options select runs)
-      (set! (.-disabled select) (empty? runs))
       (set-text card "run-list-status" (get-workspace-status workspace)))
-    (set! (.-value select) (or (:home data) ""))))
+    (set! (.-value select) (or (:home (or snapshot read)) ""))))
 
 (defn- render-selected-case
   [card data]
@@ -82,29 +91,32 @@
     (set! (.-disabled button) (nil? (:case-evidence data)))
     (set-text card "case-status" (or (get-progress-text data) ""))))
 
-(defn- reveal-run
-  [card {:keys [case-id] :as data}]
-  (let [^js source   (get-element card "run-source")
-        ^js cases    (get-element card "run-cases")
-        ^js section  (get-element card "case-view")
-        ^js button   (get-element card "download-run")
-        focus-source (.contains source (.-activeElement js/document))]
+(defn- render-run
+  [card {:keys [case-id snapshot] :as data}]
+  (let [^js picker      (get-element card "run-source")
+        ^js description (get-element card "run-description")
+        ^js cases       (get-element card "run-cases")
+        ^js view        (get-element card "case-view")
+        ^js button      (get-element card "download-run")]
+    (.toggle (.-classList picker) "is-loaded" (some? snapshot))
+    (set! (.-textContent description) (when snapshot (get-run-description (:run snapshot))))
+    (set! (.-hidden description) (nil? snapshot))
+    (set! (.-hidden button) (nil? snapshot))
+    (.replaceChildren cases)
     (doseq [{:keys [value label]} (model/get-case-options data)]
       (.add cases (js/Option. label value)))
     (render-selected-case card data)
-    (set! (.-hidden section) (nil? case-id))
-    (set! (.-hidden button) false)
-    (.remove source)
-    (when focus-source
-      (.focus (if (some? case-id) cases button)))))
+    (set! (.-hidden view) (nil? case-id))))
 
 (defn- render-view-controls
-  [card {:keys [timings show-warmups color-calls log-scale]}]
+  [card {:keys [timings memory-view show-warmups color-calls log-scale]}]
   (let [^js select (get-element card "timing-view")
+        ^js memory (get-element card "memory-view-mode")
         ^js warmup (get-element card "show-warmups")
         ^js color  (get-element card "color-calls")
         ^js scale  (get-element card "log-scale")]
     (set! (.-value select) (name timings))
+    (set! (.-value memory) (name memory-view))
     (set! (.-checked warmup) show-warmups)
     (set! (.-checked color) color-calls)
     (set! (.-checked scale) log-scale)))
@@ -112,7 +124,8 @@
 (defn- chart-changed?
   [before after]
   (or (not= (:case-id before) (:case-id after))
-      (not= (:view before) (:view after))
+      (not= (dissoc (:view before) :memory-view)
+            (dissoc (:view after) :memory-view))
       (not= (:chart-error before) (:chart-error after))
       (not (identical? (:chart-rows before) (:chart-rows after)))))
 
@@ -133,28 +146,57 @@
                                    :show-empty-phases (not= :phase timings)})
           (catch :default _ :failed))))))
 
+(defn- render-memory-chart
+  [card {:keys [rows traces] :as memory} {:keys [memory-view log-scale]}]
+  (let [^js section (get-element card "memory-view")
+        ^js chart   (get-element card "memory-chart")
+        ^js note    (get-element card "memory-trace-note")
+        trace       (= :trace memory-view)]
+    (set! (.-hidden section) (nil? memory))
+    (set! (.-hidden note) (not (and trace (seq traces))))
+    (set-text card "memory-capacity" (when (seq rows) (format/format-memory-caption memory)))
+    (cond
+      (nil? memory) (.replaceChildren chart)
+      (empty? rows) (set! (.-textContent chart) "All saved memory snapshots are from warmups.")
+      :else (try
+              (if trace
+                (plot/render-memory-trace chart traces {:log-scale log-scale})
+                (plot/render chart rows {:log-scale log-scale :show-empty-phases false}))
+              (catch :default _
+                (set! (.-textContent chart) "Could not draw memory snapshots. Download the case to inspect them."))))))
+
 (defn- render-loaded-card
   [card before data]
-  (let [opening? (not (model/loaded? before))]
-    (if opening?
-      (reveal-run card data)
-      (when (or (not= (:case-id before) (:case-id data))
-                (not (identical? (:case-evidence before) (:case-evidence data))))
-        (render-selected-case card data)))
-    (when (or opening? (not= (:view before) (:view data)))
+  (let [new-run?       (not (identical? (:snapshot before) (:snapshot data)))
+        memory         (get-in data [:chart-rows :memory])
+        memory-options (select-keys (:view data) [:memory-view :log-scale])]
+    (when (and (not new-run?)
+               (or (not= (:case-id before) (:case-id data))
+                   (not (identical? (:case-evidence before) (:case-evidence data)))))
+      (render-selected-case card data))
+    (when (or new-run? (not= (:view before) (:view data)))
       (render-view-controls card (:view data)))
+    (when (or (not (identical? memory (get-in before [:chart-rows :memory])))
+              (and memory (not= memory-options (select-keys (:view before) [:memory-view :log-scale]))))
+      (render-memory-chart card memory memory-options))
     (when (and (some? (:case-id data)) (chart-changed? before data))
       (render-chart (get-element card "case-chart") data))))
 
 (defn- render-card
   [card before data workspace refresh-options]
-  (when (not= (:load before) (:load data))
+  (render-run-picker card before data workspace refresh-options)
+  (when (or (not= (:read before) (:read data))
+            (not= (:read-error before) (:read-error data)))
     (set-text card "run-status" (get-run-status data)))
   (when (not= (boolean (:download-error before)) (boolean (:download-error data)))
     (set-text card "download-status" (if (:download-error data) "Could not download this file." "")))
-  (if (model/loaded? data)
-    (render-loaded-card card before data)
-    (render-run-picker card data workspace refresh-options)))
+  (when-not (identical? (:snapshot before) (:snapshot data))
+    (render-run card data)
+    (when (nil? (:case-id data))
+      (.replaceChildren (get-element card "case-chart"))
+      (render-memory-chart card nil nil)))
+  (when (model/loaded? data)
+    (render-loaded-card card before data)))
 
 (defn- get-card-state
   [state index]
@@ -162,18 +204,20 @@
 
 (defn- ^:async read-run
   [state dispatch index home read-text]
-  (when-not (model/loaded? (get-card-state state index))
-    (let [started    (dispatch {:type :run/read-started :card-index index :home home})
-          request-id (get-in started [:cards index :request-id])
-          result     (try
-                       (let [text (await (read-text))]
-                         (when (model/current-read? (get-card-state state index) request-id)
+  (let [started    (dispatch {:type :run/read-started :card-index index :home home})
+        request-id (get-in started [:cards index :request-id])
+        result     (try
+                     (let [text (await (read-text))]
+                       (when (model/current-read? (get-card-state state index) request-id)
+                         (try
                            {:type :run/read-succeeded
-                            :snapshot {:run (loader/decode-run text) :text text}}))
-                       (catch :default _
-                         {:type :run/read-failed}))]
-      (when result
-        (dispatch (assoc result :card-index index :request-id request-id))))))
+                            :snapshot {:run (loader/decode-run text) :text text}}
+                           (catch :default _
+                             {:type :run/invalid-data}))))
+                     (catch :default _
+                       {:type :run/read-failed}))]
+    (when result
+      (dispatch (assoc result :card-index index :request-id request-id)))))
 
 (defn- ^:async read-workspace
   [dispatch]
@@ -209,9 +253,8 @@
                          (read-run state dispatch index home #(loader/fetch-run-text home)))))
     (.addEventListener choose "click"
                        (fn [_]
-                         (when-not (model/loaded? (get-card-state state index))
-                           (dispatch {:type :run/picker-opened :card-index index})
-                           (.click input))))
+                         (dispatch {:type :run/picker-opened :card-index index})
+                         (.click input)))
     (.addEventListener input "change"
                        (fn [_]
                          (when-let [^js file (.item (.-files input) 0)]
@@ -225,6 +268,7 @@
     (on-value-change (get-element card "run-cases")
                      #(dispatch {:type :case/selected :card-index index :value %}))
     (on-value-change (get-element card "timing-view") #(change-view :timings (keyword %)))
+    (on-value-change (get-element card "memory-view-mode") #(change-view :memory-view (keyword %)))
     (on-check-change (get-element card "show-warmups") #(change-view :show-warmups %))
     (on-check-change (get-element card "color-calls") #(change-view :color-calls %))
     (on-check-change (get-element card "log-scale") #(change-view :log-scale %))))
@@ -274,8 +318,7 @@
           (keep-indexed
            (fn [index data]
              (let [before (get-in previous [:cards index])]
-               (when (or (not (identical? before data))
-                         (and workspace-changed? (not (model/loaded? data))))
+               (when (or (not (identical? before data)) workspace-changed?)
                  (let [card (if before
                               (.querySelector stack (str "#" (get-card-id index)))
                               (append-card stack template bind-card index))]

@@ -53,6 +53,7 @@
    [:startup-timeout-ms {:default settings/default-startup-timeout-ms} schema:timeout-ms]
    [:output-dir {:default nil} [:maybe ::sm/text]]
    [:screenshots {:default false} :boolean]
+   [:memory {:default false} :boolean]
    [:require-gpu {:default false} :boolean]])
 
 (def schema:comparison-permissions
@@ -99,6 +100,7 @@
                   "must be a positive integer within Node's timer range")
    output-option
    [nil "--screenshots" "Capture one screenshot per case"]
+   [nil "--memory" "Collect WASM memory snapshots at phase ends and case checkpoints"]
    [nil "--require-gpu" "Fail when GPU rendering is unavailable"]])
 
 (def comparison-options

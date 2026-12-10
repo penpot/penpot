@@ -15,7 +15,7 @@
 (def ^:private measurement-defaults
   {:seed 42 :filter nil :warmups 3 :repetitions 10
    :timeout-ms 30000 :startup-timeout-ms 30000 :output-dir nil
-   :screenshots false :require-gpu false :browsers [:chromium]})
+   :screenshots false :require-gpu false :memory false :browsers [:chromium]})
 
 (def ^:private comparison-defaults
   {:allow-build-differences false :allow-scene-differences false
@@ -55,10 +55,10 @@
             (resolved "compare" {:baseline-path "base" :candidate-path "candidate" :case-pair nil
                                  :allow-build-differences true :allow-scene-differences true
                                  :allow-all-differences true :allow-browser-differences true})]
-           [["ab" "--features" "cache" "--filter" "rects" "--require-gpu" "--screenshots"
+           [["ab" "--features" "cache" "--filter" "rects" "--require-gpu" "--screenshots" "--memory"
              "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"]
             (resolved "ab" (assoc measurement-defaults :filter "rects" :require-gpu true
-                                  :screenshots true :features ["cache"] :max-features 3
+                                  :screenshots true :memory true :features ["cache"] :max-features 3
                                   :confirm false :dry-run false :build-timeout-ms 300000
                                   :allow-build-differences true :allow-scene-differences true
                                   :allow-all-differences true))]
@@ -95,13 +95,13 @@
                               :features ["a" "b"] :build-timeout-ms 5000}
                       :seed 0 :filter " rects " :warmups 0 :repetitions 2
                       :timeout-ms 1000 :startup-timeout-ms 2000 :output-dir " ./runs "
-                      :screenshots true :remove true :require-gpu true :browsers [:chromium]}}
+                      :screenshots true :remove true :require-gpu true :memory true :browsers [:chromium]}}
            (cli/parse-resolve
             ["run" "--no-default-features" "--features" " b,a,b "
              "--build-timeout-ms" "5000" "--seed" "0" "--filter" " rects "
              "--warmups" "0" "--repetitions" "2" "--timeout-ms" "1000"
              "--startup-timeout-ms" "2000" "--output-dir" " ./runs "
-             "--screenshots" "--remove" "--require-gpu" "--no-color"]))))
+             "--screenshots" "--remove" "--require-gpu" "--memory" "--no-color"]))))
 
 (t/deftest measurement-commands-select-browsers-in-flag-order
   (doseq [base [["run"] ["ab" "--features" "cache" "--filter" "rects"]]]
@@ -264,10 +264,10 @@
           [["build" #{"--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"}]
            ["run" #{"--build" "--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"
                     "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
-                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser" "--remove"}]
+                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--memory" "--require-gpu" "--browser" "--remove"}]
            ["ab" #{"--features" "--max-features" "--confirm" "--dry-run" "--build-timeout-ms" "--font-dir"
                    "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
-                   "--startup-timeout-ms" "--output-dir" "--screenshots" "--require-gpu" "--browser"
+                   "--startup-timeout-ms" "--output-dir" "--screenshots" "--memory" "--require-gpu" "--browser"
                    "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"}]
            ["compare" #{"--cases" "--allow-build-differences" "--allow-browser-differences"
                         "--allow-scene-differences" "--allow-all-differences"}]

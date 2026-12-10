@@ -36,9 +36,9 @@
   [{:keys [objects geometry-entries structure-modifiers snap-pixel?]}]
   ;; 1. `@wwasm/module` must resolve before init (same as exports/thumbnails).
   ;; 2. On failure, push `{:transforms {} :error ...}`, not `rx/error!`.
-  ;;    Main-thread `ask!` only sees successful worker replies; errors go to
-  ;;    the worker `on-error` handler and never complete the `ask!` stream,
-  ;;    so the layout watch would wait forever. Catch the module promise too.
+  ;;    A worker error reply ends the main-thread `ask!` with no value, so
+  ;;    the layout watch could not log why it skipped. Catch the module
+  ;;    promise too.
   (->> (rx/from @wwasm/module)
        (rx/mapcat
         (fn [_]

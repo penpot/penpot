@@ -17,6 +17,7 @@
    [benches.render-wasm.builder :as sb]
    [benches.render-wasm.declarations :as decl]
    [benches.render-wasm.runtime.camera :as camera]
+   [benches.render-wasm.runtime.memory :as memory]
    [benches.render-wasm.runtime.render :as render]))
 
 ;; This namespace is also loaded by Node discovery. Keep operation helpers
@@ -82,16 +83,26 @@
    :context :fresh
    :preparation {:render :none}}
   [rtx]
-  (render/to-full* rtx))
+  (-> rtx
+      (memory/sample :before-render)
+      (render/to-full*)
+      (memory/sample :after-render)))
 
 (decl/defcase :rects/pan
   {:description "Pans horizontally across the prepared rectangles."
    :params default-params
    :view base-view
    :context :reuse
-   :reset #(camera/restore % (get-in % [:case :view]))}
+   :preparation {:callback #(memory/sample % :after-upload)}
+   :reset (fn [rtx]
+            (-> rtx
+                (camera/restore (get-in rtx [:case :view]))
+                (memory/sample :after-restore)))}
   [rtx]
-  (camera/pan* rtx {:steps 20 :dx 200 :dy 0 :settle-ms 100}))
+  (-> rtx
+      (memory/sample :before-pan)
+      (camera/pan* {:steps 20 :dx 200 :dy 0 :settle-ms 100})
+      (memory/sample :after-pan)))
 
 (decl/defcase :rects/zoom
   {:description "Zooms in on the prepared rectangles."

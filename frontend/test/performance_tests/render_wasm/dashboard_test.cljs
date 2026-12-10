@@ -335,7 +335,7 @@
 
 (defn- open-file-picker
   [^js document]
-  (let [^js button (first (get-controls document "or choose file"))
+  (let [^js button (last (get-controls document "or choose file"))
         selected   (volatile! nil)
         capture    (fn [^js event]
                      (let [^js input (.-target event)]
@@ -385,6 +385,156 @@
   []
   (js/Promise. (fn [resolve _] (js/setImmediate resolve))))
 
+(defn- memory-sample
+  [phase in-use capacity]
+  {:phase phase :source :case :tag :checkpoint
+   :values {:allocator-in-use-bytes in-use
+            :allocator-free-bytes 2048
+            :linear-memory-bytes capacity}})
+
+(defn- get-memory-axis-labels
+  [^js document axis]
+  (mapv #(.-textContent ^js %)
+        (array-seq (.querySelectorAll document
+                                      (str "[aria-label='Memory snapshots'] "
+                                           "[aria-label='" (name axis) "-axis tick label'] text")))))
+
+(t/deftest ^:async plots-saved-memory-for-the-selected-case
+  (let [main    (memory-sample :main 1000100 4194304)
+        warmup  (assoc (get-attempt true [])
+                       :memory-samples [(memory-sample :main 1234567 2097152)])
+        failure (-> (get-attempt false [])
+                    (assoc :outcome :failed
+                           :memory-samples [main (assoc main :tag :another-checkpoint) main
+                                            (memory-sample :main 8388608 8388608)
+                                            (memory-sample :reset 102400 4194304)])
+                    (update :phases conj {:phase :reset :preparation-id :prep
+                                          :outcome :failed :events []}))
+        run     (-> (sample-run)
+                    (assoc-in [:plan :memory] true)
+                    (assoc-in [:preparations 0 :warmup?] true)
+                    (assoc-in [:preparations 0 :diagnostics :linear-memory-limit-bytes] 8388608)
+                    (assoc-in [:preparations 0 :memory-samples]
+                              [(memory-sample :preparation 1000001 2097152)])
+                    (result/record-attempt warmup)
+                    (result/record-attempt failure))
+        fetch   (workspace-fetch {"memory" #(result/encode run)} (atom 0))]
+    (await
+     (with-dashboard
+       fetch
+       (^:async fn [^js document]
+         (await (settle-dashboard))
+         (choose-option (first (get-controls document "Choose a run")) "memory")
+         (await (settle-dashboard))
+         (let [get-chart-text (fn []
+                                (or (some-> (.querySelector document "[aria-label='Memory snapshots']:not([hidden])")
+                                            .-textContent)
+                                    ""))
+               get-ticks      #(get-memory-axis-labels document :x)
+               memory-view    (first (get-controls document "Memory view"))
+               ^js warmups    (first (get-controls document "Show warmups"))]
+           (t/is (str/includes? (get-chart-text) "Allocator in use (MiB)"))
+           (t/is (= ["checkpoint" "checkpoint" "checkpoint" "another-checkpoint"
+                     "checkpoint" "checkpoint" "checkpoint"]
+                    (get-ticks)))
+
+           (set! (.-checked warmups) false)
+           (dispatch-change warmups)
+           (t/is (= ["checkpoint" "checkpoint" "another-checkpoint" "checkpoint"
+                     "checkpoint" "checkpoint"]
+                    (get-ticks)))
+           (set! (.-checked warmups) true)
+           (dispatch-change warmups)
+
+           (choose-option memory-view "checkpoint")
+           (let [chart (get-chart-text)]
+             (t/is (str/includes? chart "Linear capacity (plotted snapshots): 2 MiB (2,097,152 B) to 4 MiB (4,194,304 B)"))
+             (t/is (str/includes? chart "Configured limit: 8 MiB (8,388,608 B)"))
+             (t/is (str/includes? chart "Size (MiB)"))
+             (t/is (< 0 (reduce max 0 (map #(js/Number %) (get-ticks))) 2))
+             (let [labels   (array-seq (.querySelectorAll document "[aria-label='Memory snapshots'] svg text"))
+                   headings (into []
+                                  (comp (map #(.-textContent ^js %))
+                                        (filter #{"checkpoint" "another-checkpoint"}))
+                                  labels)]
+               (t/is (= ["checkpoint" "checkpoint" "another-checkpoint" "checkpoint"] headings)))
+             (t/is (str/includes? chart "Allocator in use"))
+             (t/is (str/includes? chart "Allocator free chunks"))
+             (t/is (str/includes? chart "4 readings · 1 invalid"))
+             (t/is (str/includes? chart "1 attempt · 100 KiB")))
+
+           (set! (.-checked warmups) false)
+           (dispatch-change warmups)
+           (let [chart (get-chart-text)]
+             (t/is (str/includes? chart "1 preparation · 976.56 KiB"))
+             (t/is (str/includes? chart "Size (KiB)"))
+             (t/is (str/includes? chart "3 readings · 1 invalid")))
+
+           (let [^js log-scale (first (get-controls document "Log scale"))]
+             (set! (.-checked log-scale) true)
+             (dispatch-change log-scale)
+             (let [ticks (get-ticks)]
+               (t/is (some #{"0 B"} ticks))
+               (t/is (some #(str/ends-with? % " KiB") ticks))))
+
+           (choose-option (first (get-controls document "Case")) "saved/load")
+           (t/is (= "" (get-chart-text)))))))))
+
+(t/deftest ^:async traces-fresh-renderers-separately
+  (let [initial (assoc-in (sample-run) [:plan :memory] true)
+        setup   (assoc-in (first (:preparations initial))
+                          [:diagnostics :linear-memory-limit-bytes] 65536)
+        run     (reduce (fn [run [id warmup]]
+                          (let [phase (fn [phase]
+                                        {:phase phase :preparation-id id :outcome :completed :events []})]
+                            (-> run
+                                (result/record-preparation
+                                 (assoc setup :case-id :saved/load :preparation-id id
+                                        :warmup? warmup :phases [(phase :preparation)]
+                                        :memory-samples [(assoc (memory-sample :preparation 0 32768)
+                                                                :source :automatic :tag :after-preparation)]))
+                                (result/record-attempt
+                                 {:case-id :saved/load :preparation-id id :warmup? warmup
+                                  :outcome :completed :phases [(phase :main)]
+                                  :memory-samples [(assoc (memory-sample :main 2048 32768)
+                                                          :tag :before-draw)
+                                                   (assoc (memory-sample :main 6144 32768)
+                                                          :source :automatic :tag :after-main)]}))))
+                        initial
+                        [[:warmup true] [:measured false]])
+        fetch   (workspace-fetch {"memory" #(result/encode run)} (atom 0))]
+    (await
+     (with-dashboard
+       fetch
+       (^:async fn [^js document]
+         (await (settle-dashboard))
+         (choose-option (first (get-controls document "Choose a run")) "memory")
+         (await (settle-dashboard))
+         (choose-option (first (get-controls document "Case")) "saved/load")
+         (let [get-renderers (fn []
+                               (into []
+                                     (comp (map #(.-textContent ^js %))
+                                           (filter #(str/starts-with? % "Renderer ")))
+                                     (array-seq (.querySelectorAll document "[aria-label='Memory snapshots'] svg text"))))
+               ^js warmups   (first (get-controls document "Show warmups"))]
+           (t/is (= ["Renderer 1" "Renderer 2"] (get-renderers)))
+           (t/is (= ["after-preparation" "before-draw" "after-main"
+                     "after-preparation" "before-draw" "after-main"]
+                    (get-memory-axis-labels document :x)))
+
+           (set! (.-checked warmups) false)
+           (dispatch-change warmups)
+           (t/is (= ["Renderer 2"] (get-renderers)))
+           (t/is (= ["after-preparation" "before-draw" "after-main"]
+                    (get-memory-axis-labels document :x)))
+
+           (let [^js log-scale (first (get-controls document "Log scale"))]
+             (set! (.-checked log-scale) true)
+             (dispatch-change log-scale)
+             (let [labels (get-memory-axis-labels document :y)]
+               (t/is (some #{"0 B"} labels))
+               (t/is (some #(str/ends-with? % " KiB") labels))))))))))
+
 (t/deftest ^:async opens-successive-runs-with-independent-case-controls
   (let [discoveries (atom 0)
         ^js pending (js/Promise.withResolvers)
@@ -401,15 +551,17 @@
            (.focus picker)
            (choose-option picker "first"))
          (await (settle-dashboard))
-         (t/is (= (first (get-controls document "Case")) (.-activeElement document)))
+         (t/is (= (first (get-controls document "Choose a run")) (.-activeElement document)))
 
-         (choose-option (first (get-controls document "Choose a run")) "third")
+         (choose-option (last (get-controls document "Choose a run")) "third")
          (let [input (open-file-picker document)]
            (.resolve pending (get-saved-text "third"))
            (await (settle-dashboard))
            (choose-file input (get-saved-text "second")))
          (await (settle-dashboard))
-         (t/is (some #(str/starts-with? % "Run second ·") (get-statuses document)))
+         (t/is (= "Run second"
+                  (some-> (second (get-controls document "Choose a run"))
+                          .-selectedOptions (.item 0) .-label)))
 
          (let [[_ second-case]   (get-controls document "Case")
                [_ ^js warmups]  (get-controls document "Show warmups")
@@ -423,40 +575,81 @@
            (choose-option second-case "saved/load")
            (t/is (= [true] (get-warmups))))
 
-         (choose-option (first (get-controls document "Choose a run")) "third")
+         (choose-option (last (get-controls document "Choose a run")) "third")
          (await (settle-dashboard))
 
          (t/is (= ["saved/pan" "saved/load" "saved/pan"]
                   (mapv #(.-value ^js %) (get-controls document "Case"))))
-         (t/is (= 1 (count (get-controls document "Choose a run"))))
-         (t/is (= 1 (count (get-controls document "or choose file"))))
+         (t/is (= 4 (count (get-controls document "Choose a run"))))
+         (t/is (= 4 (count (get-controls document "or choose file"))))
          (t/is (= 1 @discoveries)))))))
 
-(t/deftest ^:async retries-a-failed-load-and-ignores-a-superseded-read
+(t/deftest ^:async replaces-the-run-in-the-same-card
   (let [^js slow (js/Promise.withResolvers)
         reads    (atom 0)
-        fetch    (workspace-fetch {"slow" #(.-promise slow)
-                                   "retry" #(if (= 1 (swap! reads inc))
-                                              "invalid Transit"
-                                              (get-saved-text "retry"))}
+        fetch    (workspace-fetch {"first" #(get-saved-text "first")
+                                   "slow" #(.-promise slow)
+                                   "next" #(if (= 1 (swap! reads inc))
+                                             "invalid Transit"
+                                             (-> (get-saved-text "replacement-run")
+                                                 result/decode
+                                                 (assoc-in [:metadata :environment :browser-engine] :firefox)
+                                                 result/encode))}
                                   (atom 0))]
     (await
      (with-dashboard
        fetch
        (^:async fn [^js document]
          (await (settle-dashboard))
-         (let [select (first (get-controls document "Choose a run"))]
-           (choose-option select "slow")
-           (choose-option select "retry"))
+         (choose-option (first (get-controls document "Choose a run")) "first")
+         (await (settle-dashboard))
+         (let [card     (.querySelector document "article")
+               ^js run  (first (get-controls card "Choose a run"))
+               ^js case (first (get-controls card "Case"))]
+           (t/is (some? run))
+           (when run
+             (choose-option case "saved/load")
+             (choose-option run "slow")
+             (t/is (= "first" (.-value run)))
+             (t/is (= "saved/load" (.-value case)))
+             (choose-option run "next")
+             (await (settle-dashboard))
+             (t/is (= "" (.-value run)))
+             (t/is (some #{"Invalid run data."} (get-statuses card)))
+             (t/is (empty? (get-controls card "Case")))
+             (t/is (empty? (get-controls card "Download run")))
+             (choose-option run "first")
+             (await (settle-dashboard))
+             (choose-option case "saved/load")
+             (choose-option run "next")
+             (await (settle-dashboard))
+             (.resolve slow (get-saved-text "slow"))
+             (await (settle-dashboard))
+             (t/is (= "next" (.-value run)))
+             (t/is (str/includes? (.. run -selectedOptions (item 0) -label) "replacement-run"))
+             (t/is (str/includes? (.-textContent ^js card) "· firefox"))
+             (t/is (= "saved/load" (.-value case)))
+             (t/is (= 2 (count (get-controls document "Choose a run"))))
+             (t/is (= 1 (count (get-controls document "Download run")))))))))))
+
+(t/deftest ^:async retries-a-failed-initial-read
+  (let [reads (atom 0)
+        fetch (workspace-fetch {"retry" #(if (= 1 (swap! reads inc))
+                                           (js/Promise.reject (js/Error. "Could not read the file"))
+                                           (get-saved-text "retry"))}
+                               (atom 0))]
+    (await
+     (with-dashboard
+       fetch
+       (^:async fn [^js document]
+         (await (settle-dashboard))
+         (choose-option (first (get-controls document "Choose a run")) "retry")
          (await (settle-dashboard))
 
          (t/is (some #{"Could not load this renderer benchmark run."} (get-statuses document)))
          (t/is (= 1 (count (get-controls document "Choose a run"))))
          (choose-option (first (get-controls document "Choose a run")) "retry")
          (await (settle-dashboard))
-         (.resolve slow (get-saved-text "slow"))
-         (await (settle-dashboard))
 
-         (t/is (some #(str/starts-with? % "Run retry ·") (get-statuses document)))
-         (t/is (= ["saved/pan"] (mapv #(.-value ^js %) (get-controls document "Case"))))
-         (t/is (= 1 (count (get-controls document "Choose a run")))))))))
+         (t/is (= ["retry" ""] (mapv #(.-value ^js %) (get-controls document "Choose a run"))))
+         (t/is (= ["saved/pan"] (mapv #(.-value ^js %) (get-controls document "Case")))))))))
