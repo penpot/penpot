@@ -38,14 +38,14 @@
   ;; 2. On failure, push `{:transforms {} :error ...}`, not `rx/error!`.
   ;;    Main-thread `ask!` only sees successful worker replies; errors go to
   ;;    the worker `on-error` handler and never complete the `ask!` stream,
-  ;;    so the layout watch would wait forever.
+  ;;    so the layout watch would wait forever. Catch the module promise too.
   (->> (rx/from @wwasm/module)
        (rx/mapcat
         (fn [_]
           (rx/create
            (fn [subs]
              (let [done? (atom false)
-                   finish!
+                   complete
                    (fn [payload]
                      (when (compare-and-set! done? false true)
                        (try (wasm.api/clear-canvas) (catch :default _))
@@ -55,9 +55,9 @@
                    empty-result
                    (fn [hint data]
                      (log/warn :hint hint :data data)
-                     (finish! {:transforms {}
-                               :error hint
-                               :data data}))
+                     (complete {:transforms {}
+                                :error hint
+                                :data data}))
 
                    canvas (js/OffscreenCanvas. canvas-size canvas-size)
                    init?  (wasm.api/init-canvas-context canvas)]
@@ -97,14 +97,21 @@
                                        entries
                                        (boolean snap-pixel?)
                                        nil))]
-                            (finish! {:transforms transforms}))
+                            (complete {:transforms transforms}))
                           (catch :default cause
                             (empty-result (ex-message cause)
                                           (ex-data cause)))))))
                    (catch :default cause
                      (empty-result (ex-message cause) (ex-data cause)))))
                (fn []
-                 (try (wasm.api/clear-canvas) (catch :default _))))))))))
+                 (try (wasm.api/clear-canvas) (catch :default _))))))))
+       (rx/catch
+        (fn [cause]
+          (log/warn :hint "worker wasm module failed for layout"
+                    :cause cause)
+          (rx/of {:transforms {}
+                  :error (or (ex-message cause) "wasm module failed")
+                  :data (or (ex-data cause) {:code :wasm-module-failed})})))))
 
 (defmethod impl/handler :layout/propagate-modifiers
   [message _]

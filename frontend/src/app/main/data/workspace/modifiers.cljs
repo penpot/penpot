@@ -28,6 +28,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.comments :as-alias dwcm]
    [app.main.data.workspace.guides :as-alias dwg]
+   [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
    [app.main.features :as features]
@@ -1168,8 +1169,11 @@
                     :translation? false
                     :clear-local? false)))
         (if (< attempt other-page-layout-max-retries)
-          (apply layout-other-page state page-id modif-tree
-                 (mapcat identity (assoc params :attempt (inc attempt))))
+          ;; The outer :layout-worker task already finished when this commit
+          ;; event ran; keep persistence gated for the retry ask.
+          (wrf/with-pending :layout-worker (keys modif-tree)
+            (apply layout-other-page state page-id modif-tree
+                   (mapcat identity (assoc params :attempt (inc attempt)))))
           (skip-layout page-id
                        "other-page layout skipped: page changed during worker"
                        {:code :stale-objects

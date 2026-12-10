@@ -17,17 +17,23 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.worker :as mw]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]
-   [frontend-tests.helpers.wasm :as thw]))
+   [frontend-tests.helpers.wasm :as thw]
+   [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
-  {:before thw/setup-wasm-mocks!
-   :after  thw/teardown-wasm-mocks!})
+  {:before (fn []
+             (thw/setup-wasm-mocks!)
+             (wrf/reset-pending!))
+   :after  (fn []
+             (thw/teardown-wasm-mocks!)
+             (wrf/reset-pending!))})
 
 (defn- setup-file
   []
@@ -113,4 +119,53 @@
                      "other-page layout asks the worker")
                (t/is (contains? (:objects (first layout-asks)) (cthi/id :board))
                      "worker receives the other page's objects")))))
+        done))))
+
+(defn- bump-page-objects
+  "Returns an update event that replaces the page objects map so
+  `identical?` against a prior snapshot fails."
+  [page-id]
+  (ptk/reify ::bump-page-objects
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [file-id (:current-file-id state)]
+        (update-in state [:files file-id :data :pages-index page-id :objects]
+                   #(into {} %))))))
+
+(t/deftest layout-retry-keeps-layout-worker-pending
+  (t/async
+    done
+    (let [file      (setup-file)
+          store     (ths/setup-store file)
+          page-id   (cthi/id :page-b)
+          event     (#'dwsl/update-layout-positions {:page-id page-id
+                                                     :ids [(cthi/id :board)]})
+          child-id  (cthi/id :child)
+          child-mtx (gmt/matrix 4 0 0 1 -150 0)
+          asks      (atom 0)
+          pending-on-retry (atom false)
+          ask! (mock/stub
+                (fn [_message]
+                  (let [n (swap! asks inc)]
+                    (when (= 1 n)
+                      ;; Force the first commit to see a new objects map.
+                      (ptk/emit! store (bump-page-objects page-id)))
+                    (when (> n 1)
+                      (swap! pending-on-retry #(or % (wrf/layout-worker-pending?))))
+                    (rx/of {:transforms {child-id child-mtx}}))))]
+      (mock/with-mocks
+        {mw/instance (js-obj)
+         mw/ask! ask!}
+        (fn [inner-done]
+          (ths/run-store
+           store inner-done [event]
+           (fn [new-state]
+             (let [file' (ths/get-file-from-state new-state)
+                   child (cths/get-shape file' :child :page-label :page-b)]
+               (t/is (>= @asks 2)
+                     "stale objects trigger at least one retry ask")
+               (t/is (true? @pending-on-retry)
+                     "retry holds :layout-worker pending until the ask returns")
+               (t/is (= 400 (:width child))
+                     "the retried transforms are committed")))))
         done))))
