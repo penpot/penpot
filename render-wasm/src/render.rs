@@ -3261,73 +3261,141 @@ impl RenderState {
         node_render_state: &NodeRenderState,
         target_surface: SurfaceId,
     ) -> Result<()> {
-        if matches!(element.shape_type, Type::Bool(_)) {
+        if !matches!(element.shape_type, Type::Frame(_) | Type::Group(_)) {
             return Ok(());
         }
 
-        let shadow_children = if element.is_recursive() {
-            get_simplified_children(tree, element)
-        } else {
-            Vec::new()
-        };
+        let clip_bounds = node_render_state.get_nested_shadow_clip_bounds(element, shadow);
 
-        for shadow_shape_id in shadow_children.iter() {
-            let Some(shadow_shape) = tree.get(shadow_shape_id) else {
+        self.render_drop_shadow_descendants(
+            element,
+            tree,
+            shadow,
+            scale,
+            inherited_layer_blur,
+            clip_bounds,
+            target_surface,
+        )
+    }
+
+    /// Renders the silhouette of every descendant of `container` into the
+    /// current drop-shadow layer, down through every frame and group.
+    ///
+    /// A silhouette ignores opacity, blend mode, shadows and transform (shapes
+    /// keep absolute geometry), so only a container's clip and layer blur carry
+    /// down. `layer_blur` is the combined layer blur of the containers above
+    /// `container`; `clip_bounds` the clips in force around its children.
+    #[allow(clippy::too_many_arguments)]
+    fn render_drop_shadow_descendants(
+        &mut self,
+        container: &Shape,
+        tree: ShapesPoolRef,
+        shadow: &Shadow,
+        scale: f32,
+        layer_blur: Option<Blur>,
+        clip_bounds: Option<ClipStack>,
+        target_surface: SurfaceId,
+    ) -> Result<()> {
+        for child_id in container.children_ids_iter(false) {
+            let Some(child) = tree.get(child_id) else {
                 continue;
             };
-            if shadow_shape.hidden {
+            if child.hidden {
                 continue;
             }
 
-            let nested_clip_bounds =
-                node_render_state.get_nested_shadow_clip_bounds(element, shadow);
-
-            if !matches!(shadow_shape.shape_type, Type::Text(_)) {
-                self.render_drop_black_shadow(
-                    shadow_shape,
-                    tree,
-                    &shadow_shape.extrect(tree, scale),
+            if matches!(child.shape_type, Type::Text(_)) {
+                self.render_text_drop_shadow_silhouette(
+                    child,
                     shadow,
-                    nested_clip_bounds,
-                    scale,
-                    inherited_layer_blur,
+                    clip_bounds.as_ref(),
                     target_surface,
                 )?;
-            } else {
-                let paint = skia::Paint::default();
-                let layer_rec = skia::canvas::SaveLayerRec::default().paint(&paint);
-                self.surfaces
-                    .canvas(SurfaceId::DropShadows)
-                    .save_layer(&layer_rec);
-
-                let mut transformed_shadow: Cow<Shadow> = Cow::Borrowed(shadow);
-                transformed_shadow.to_mut().color = skia::Color::BLACK;
-                transformed_shadow.to_mut().blur = transformed_shadow.blur;
-                transformed_shadow.to_mut().spread = transformed_shadow.spread;
-
-                let mut new_shadow_paint = skia::Paint::default();
-                new_shadow_paint.set_image_filter(transformed_shadow.get_drop_shadow_filter());
-                new_shadow_paint.set_blend_mode(skia::BlendMode::SrcOver);
-
-                self.with_nested_blurs_suppressed(|state| {
-                    state.render_shape(
-                        shadow_shape,
-                        nested_clip_bounds.as_ref(),
-                        SurfaceId::DropShadows,
-                        SurfaceId::DropShadows,
-                        SurfaceId::DropShadows,
-                        SurfaceId::DropShadows,
-                        true,
-                        None,
-                        Some(vec![new_shadow_paint.clone()]),
-                        None,
-                        target_surface,
-                        false,
-                    )
-                })?;
-                self.surfaces.canvas(SurfaceId::DropShadows).restore();
+                continue;
             }
+
+            let drawn_whole = child.is_masked_group()
+                || !matches!(child.shape_type, Type::Frame(_) | Type::Group(_));
+
+            if drawn_whole || child.has_fills() || child.has_visible_strokes() {
+                self.render_drop_black_shadow(
+                    child,
+                    tree,
+                    &child.extrect(tree, scale),
+                    shadow,
+                    clip_bounds.clone(),
+                    scale,
+                    layer_blur,
+                    target_surface,
+                )?;
+            }
+
+            if drawn_whole || child.container_fill_covers_shadow_descendants(tree) {
+                continue;
+            }
+
+            // The clip is applied before the shadow offset moves the geometry, so
+            // move the clip by the offset too, as the top-level frame's is.
+            let child_clip = NodeRenderState::append_child_clip(
+                child,
+                clip_bounds.clone(),
+                Some((-shadow.offset.0, -shadow.offset.1)),
+                None,
+            );
+            self.render_drop_shadow_descendants(
+                child,
+                tree,
+                shadow,
+                scale,
+                Self::combine_blur_values(layer_blur, child.blur),
+                child_clip,
+                target_surface,
+            )?;
         }
+
+        Ok(())
+    }
+
+    /// Renders a text's drop-shadow silhouette into the current drop-shadow
+    /// layer, through the text renderer so the glyphs, decorations and strokes
+    /// all count.
+    fn render_text_drop_shadow_silhouette(
+        &mut self,
+        text: &Shape,
+        shadow: &Shadow,
+        clip_bounds: Option<&ClipStack>,
+        target_surface: SurfaceId,
+    ) -> Result<()> {
+        let paint = skia::Paint::default();
+        let layer_rec = skia::canvas::SaveLayerRec::default().paint(&paint);
+        self.surfaces
+            .canvas(SurfaceId::DropShadows)
+            .save_layer(&layer_rec);
+
+        let mut black_shadow = *shadow;
+        black_shadow.color = skia::Color::BLACK;
+
+        let mut new_shadow_paint = skia::Paint::default();
+        new_shadow_paint.set_image_filter(black_shadow.get_drop_shadow_filter());
+        new_shadow_paint.set_blend_mode(skia::BlendMode::SrcOver);
+
+        self.with_nested_blurs_suppressed(|state| {
+            state.render_shape(
+                text,
+                clip_bounds,
+                SurfaceId::DropShadows,
+                SurfaceId::DropShadows,
+                SurfaceId::DropShadows,
+                SurfaceId::DropShadows,
+                true,
+                None,
+                Some(vec![new_shadow_paint]),
+                None,
+                target_surface,
+                false,
+            )
+        })?;
+        self.surfaces.canvas(SurfaceId::DropShadows).restore();
 
         Ok(())
     }
