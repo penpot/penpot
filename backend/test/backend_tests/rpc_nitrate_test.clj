@@ -8,7 +8,9 @@
   (:require
    [app.auth.oidc :as oidc]
    [app.common.exceptions :as ex]
+   [app.common.geom.point :as gpt]
    [app.common.json :as json]
+   [app.common.thumbnails :as thc]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -803,12 +805,16 @@
   []
   (let [profile                  (th/create-profile* 1 {:is-active true})
         team-id                  (:default-team-id profile)
+        project-id               (:default-project-id profile)
+        file                     (th/create-file* 1 {:profile-id (:id profile)
+                                                     :project-id project-id})
         organization-id          (uuid/random)
         inactive-organization-id (uuid/random)]
     {:profile-id               (:id profile)
      :team-id                  team-id
-     :file-id                  (:id (th/create-file* 1 {:profile-id (:id profile)
-                                                        :project-id (:default-project-id profile)}))
+     :project-id               project-id
+     :file-id                  (:id file)
+     :page-id                  (get-in file [:data :pages 0])
      :organization-id          organization-id
      :inactive-organization-id inactive-organization-id
      :nitrate-call             (organization-sso-mock team-id
@@ -918,30 +924,119 @@
         (t/is (= target-organization-id (:organization-id data)))
         (t/is (= team-id (:team-id data)))))))
 
+(defn- other-team-fixture
+  "A team of the member of `fixture` outside any organization with SSO, with
+  a project and a file in it."
+  [{:keys [profile-id]}]
+  (let [team    (th/create-team* 2 {:profile-id profile-id})
+        project (th/create-project* 2 {:profile-id profile-id
+                                       :team-id (:id team)})
+        file    (th/create-file* 3 {:profile-id profile-id
+                                    :project-id (:id project)})]
+    {:project-id (:id project)
+     :file-id    (:id file)
+     :page-id    (get-in file [:data :pages 0])}))
+
+(defn- sso-required-for-the-fixture-team?
+  "True when `type` with `params` is refused for the SSO of the organization
+  that owns the team of `fixture`."
+  [{:keys [profile-id team-id organization-id nitrate-call]} type params]
+  (with-redefs [nitrate/call nitrate-call
+                audit/submit (constantly nil)]
+    (let [data (ex-data (sso-gate-call (method-sso-gate type) profile-id params))]
+      (and (= :nitrate-sso-required (:code data))
+           (= organization-id (:organization-id data))
+           (= team-id (:team-id data))))))
+
+(defn- reaches-the-handler?
+  "True when the gate lets `type` with `params` through for the member of
+  `fixture`."
+  [{:keys [profile-id nitrate-call]} type params]
+  (with-redefs [nitrate/call nitrate-call
+                audit/submit (constantly nil)]
+    (= ::handler-called (sso-gate-call (method-sso-gate type) profile-id params))))
+
 (t/deftest sso-gate-move-files-checks-the-files-it-moves
-  (let [{:keys [profile-id team-id file-id organization-id nitrate-call]} (organization-sso-fixture)
-        other-file                                                       (th/create-file* 2 {:profile-id profile-id
-                                                                                             :project-id (:default-project-id
-                                                                                                          (th/db-get :profile {:id profile-id}))})
-        ;; The member's own team, outside any organization with SSO.
-        other-team                                                       (th/create-team* 1 {:profile-id profile-id})
-        other-project                                                    (th/create-project* 1 {:profile-id profile-id
-                                                                                                :team-id (:id other-team)})
-        team-lookups                                                     (atom 0)]
-    (with-redefs [nitrate/call (fn [cfg method params]
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)
+        other                         (other-team-fixture fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :move-files {:ids #{file-id} :project-id (:project-id other)}))))
+
+(t/deftest sso-gate-move-files-looks-up-each-team-once
+  (let [{:keys [profile-id team-id project-id file-id] :as fixture} (organization-sso-fixture)
+        second-file                                                (th/create-file* 2 {:profile-id profile-id
+                                                                                       :project-id project-id})
+        other                                                      (other-team-fixture fixture)
+        team-lookups                                               (atom 0)]
+    ;; The organization of the team has no active SSO, so every reference
+    ;; of the request is checked.
+    (with-redefs [nitrate/call (fn [_cfg method params]
                                  (when (and (= method :get-organization-sso-by-team)
                                             (= team-id (:team-id params)))
-                                   (swap! team-lookups inc))
-                                 (nitrate-call cfg method params))
+                                   (swap! team-lookups inc)
+                                   {:active false}))
                   audit/submit (constantly nil)]
-      (let [data (ex-data (sso-gate-call (method-sso-gate :move-files) profile-id
-                                         {:ids #{file-id (:id other-file)}
-                                          :project-id (:id other-project)}))]
-        (t/is (= :nitrate-sso-required (:code data)))
-        (t/is (= organization-id (:organization-id data)))
-        (t/is (= team-id (:team-id data)))
-        ;; Both files belong to the same team, which is checked once.
-        (t/is (= 1 @team-lookups))))))
+      (t/is (= ::handler-called
+               (sso-gate-call (method-sso-gate :move-files) profile-id
+                              {:ids #{file-id (:id second-file)}
+                               :project-id (:project-id other)})))
+      (t/is (= 1 @team-lookups)))))
+
+(defn- object-id
+  [file-id]
+  (thc/fmt-object-id file-id (uuid/random) (uuid/random) "frame"))
+
+(t/deftest sso-gate-delete-file-object-thumbnails-checks-the-files-of-the-objects
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :delete-file-object-thumbnails {:object-ids [(object-id file-id)]}))))
+
+(t/deftest sso-gate-delete-file-object-thumbnails-checks-every-file
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)
+        other                         (other-team-fixture fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :delete-file-object-thumbnails {:object-ids [(object-id (:file-id other))
+                                                                (object-id file-id)]}))))
+
+(t/deftest sso-gate-delete-file-object-thumbnails-skips-a-malformed-object-id
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :delete-file-object-thumbnails {:object-ids ["not-an-object-id"
+                                                                (object-id file-id)]}))
+    ;; Left to the handler, which reports the malformed id itself.
+    (t/is (reaches-the-handler?
+           fixture :delete-file-object-thumbnails {:object-ids ["not-an-object-id"]}))))
+
+(defn- create-thread
+  [profile-id file-id page-id]
+  (-> (th/command! {::th/type :create-comment-thread
+                    ::rpc/profile-id profile-id
+                    :file-id file-id
+                    :page-id page-id
+                    :position (gpt/point 0)
+                    :content "hello world"
+                    :frame-id uuid/zero})
+      :result
+      :id))
+
+(t/deftest sso-gate-mark-all-threads-as-read-checks-the-files-of-the-threads
+  (let [{:keys [profile-id file-id page-id] :as fixture} (organization-sso-fixture)
+        thread-id                                        (create-thread profile-id file-id page-id)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :mark-all-threads-as-read {:threads [thread-id]}))))
+
+(t/deftest sso-gate-mark-all-threads-as-read-checks-every-file
+  (let [{:keys [profile-id file-id page-id] :as fixture} (organization-sso-fixture)
+        other                                            (other-team-fixture fixture)
+        other-thread-id                                  (create-thread profile-id (:file-id other) (:page-id other))
+        thread-id                                        (create-thread profile-id file-id page-id)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :mark-all-threads-as-read {:threads [other-thread-id thread-id]}))))
+
+(t/deftest sso-gate-mark-all-threads-as-read-leaves-no-threads-to-the-handler
+  (let [fixture (organization-sso-fixture)]
+    (t/is (reaches-the-handler? fixture :mark-all-threads-as-read {:threads []}))
+    (t/is (reaches-the-handler? fixture :mark-all-threads-as-read {:threads [(uuid/random)]}))))
 
 (defn- team-sso-switch-mock
   "Wraps `call-mock` so the SSO of the organization of a team is whatever
@@ -2502,8 +2597,9 @@
                                        :organization-id organization-id
                                        :organization-name "Org"})))
       ;; The pass cached before the team left is not reused.
+      (reset! team-lookups 0)
       (t/is (= ::handler-called (sso-gate-call gate (:id owner) {:id (:id team)})))
-      (t/is (= 2 @team-lookups)))))
+      (t/is (= 1 @team-lookups)))))
 
 (t/deftest remove-team-from-organization-follows-move-team-restriction
   (doseq [[i restrictions-met allowed?] [[431 {:move-teams false} false]

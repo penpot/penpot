@@ -904,7 +904,11 @@
   caller needs to have access to the file that owns every thread."
   {::doc/added "1.15"
    ::doc/changes [["2.19" "The caller needs access to the file that owns every thread and the number of threads is limited to 500"]]
-   ::sm/params schema:mark-all-threads-as-read}
+   ::sm/params schema:mark-all-threads-as-read
+   ::rpc/sso-file-ids (fn [cfg {:keys [threads]}]
+                        (when (seq threads)
+                          (db/run! cfg (fn [{:keys [::db/conn]}]
+                                         (mapv :file-id (get-comment-threads-files conn threads))))))}
   [cfg {:keys [::rpc/profile-id threads]}]
   (let [thread-ids (distinct threads)]
     ;; Nothing to check and nothing to write: an empty list must not open a

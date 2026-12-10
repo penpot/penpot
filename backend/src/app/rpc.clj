@@ -372,7 +372,7 @@
   [cfg file-ids]
   (db/run! cfg (fn [{:keys [::db/conn]}]
                  (->> (db/exec! conn [sql:get-teams-for-files (db/create-array conn "uuid" file-ids)])
-                      (map :team-id)))))
+                      (mapv :team-id)))))
 
 (defn- check-organization-sso
   "Checks one reference of a request against organization SSO and returns its
@@ -414,8 +414,8 @@
    2. The organization that owns each team, project, or file named by an
       explicit :team-id, :project-id, or :file-id, by the :id param
       dispatched by ::rpc/id-type metadata (:team, :project, or :file), or by
-      the files of the :ids param when ::rpc/ids-type metadata is :file (each
-      of their teams is checked once)
+      the files that the ::rpc/sso-file-ids metadata function, called with
+      cfg and params, returns (each of their teams is checked once)
 
    Ids sent under any other param are not checked here.
 
@@ -443,8 +443,9 @@
       (let [profile-id      (::profile-id params)
             organization-id (uuid/coerce (:organization-id params))
             id-type         (::id-type mdata)
-            file-ids        (when (and profile-id (= :file (::ids-type mdata)))
-                              (seq (keep uuid/coerce (:ids params))))
+            file-ids-fn     (::sso-file-ids mdata)
+            file-ids        (when (and profile-id file-ids-fn)
+                              (seq (keep uuid/coerce (file-ids-fn cfg params))))
             resource-refs   (->> (concat
                                   [[:team (uuid/coerce (:team-id params))]
                                    [:project (uuid/coerce (:project-id params))]
