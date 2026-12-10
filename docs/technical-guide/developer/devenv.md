@@ -194,46 +194,17 @@ OpenCode requires authentication. Keep its password private: listening on `0.0.0
 
 ### NVIDIA GPU access
 
-On Linux, `run-devenv --gpu` grants the selected container access to NVIDIA
-GPUs. The host needs an NVIDIA driver, NVIDIA Container Toolkit configured
-with a Docker runtime named `nvidia`, and a readable Vulkan driver manifest
-at `/usr/share/vulkan/icd.d/nvidia_icd.json`. The option checks the runtime
-and manifest before provisioning.
+On Linux, `run-devenv --gpu` grants the selected container access to NVIDIA GPUs through the Container Device Interface (CDI).
+Use Docker Engine and CLI 28.2 or later (API 1.50) with CDI enabled.
+Install the NVIDIA driver and [configure NVIDIA Container Toolkit for CDI](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html).
+`PENPOT_GPU=1` signals GPU access to applications.
 
-Build an image from this checkout to include `xauth` and the Vulkan loader
-(`libvulkan1`), then use the same tag when starting the container:
+`--gpu` works with `--ws N`, and all other options.
 
-```bash
-./manage.sh build-devenv --tag gpu-local
-DEVENV_TAG=gpu-local ./manage.sh run-devenv --gpu
-```
+GPU mode applies at container creation and lasts for that container's lifetime.
+To change it, stop the selected instance and run it again with or without `--gpu`.
 
-`--gpu` works with `--ws N`, `--agentic`, `--attach`, and
-`--opencode-config-dir DIR`. For example:
-
-```bash
-DEVENV_TAG=gpu-local ./manage.sh run-devenv --gpu --ws 1 --agentic
-```
-
-The GPU overlay requests all NVIDIA devices and driver capabilities and
-mounts the host Vulkan manifest directory read-only. Processes inside the
-container inherit `PENPOT_GPU=1` and `NVIDIA_DRIVER_CAPABILITIES=all`.
-`PENPOT_GPU` signals GPU access to applications. The explicit `--gpu` flag
-selects the overlay.
-
-GPU mode applies at container creation and lasts for that container's
-lifetime. To change it, stop the selected instance and run it again with
-or without `--gpu`:
-
-```bash
-./manage.sh stop-devenv --ws 1
-DEVENV_TAG=gpu-local ./manage.sh run-devenv --ws 1
-```
-
-Run browser commands inside devenv. The Chromium ANGLE Vulkan backend
-needs an X display in this setup, so run those commands under
-`xvfb-run -a`. Each caller starts its own Xvfb display. Applications choose
-their rendering backend.
+To run browser commands inside the devenv, the Chromium ANGLE Vulkan backend needs an X display, so run those commands under `xvfb-run -a`.
 
 ### Shared state and workers
 
