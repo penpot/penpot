@@ -113,7 +113,12 @@
     (fn [conn]
       (mg/setup! conn)
       (db/exec! conn ["DROP TABLE team_invitation"])
-      (t/is (thrown? Exception (mg/migrate! conn {:name "test" :steps [(last migrations/migrations)]})))
+      ;; Pin the step instead of taking the last migration: the scratch schema
+      ;; reproduces what `0160` needs, and the assertions below are about it.
+      (t/is (thrown? Exception
+                     (mg/migrate! conn {:name "test"
+                                        :steps [{:name migration-name
+                                                 :fn (mg/resource resource-path)}]})))
       (t/is (empty? (db/exec! conn ["SELECT * FROM migrations WHERE module = 'test' AND step = ?" migration-name])))
       (t/is (empty? (get-indexes conn))))))
 
