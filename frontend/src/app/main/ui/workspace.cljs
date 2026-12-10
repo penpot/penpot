@@ -146,16 +146,13 @@
 (defn- make-file-ref
   [file-id]
   (l/derived (fn [state]
-               ;; NOTE: for ensure ordering of execution, we need to
-               ;; wait the file initialization completly success until
-               ;; mark this file availablea and unlock the rendering
-               ;; of the following components
                (when (= (get state :current-file-id) file-id)
-                 (let [files (get state :files)
-                       file  (get files file-id)]
+                 (let [files  (get state :files)
+                       file   (get files file-id)
+                       ready? (= (:workspace-ready state) file-id)]
                    (-> file
                        (dissoc :data)
-                       (assoc ::has-data (contains? file :data))))))
+                       (assoc ::has-data (and ready? (contains? file :data)))))))
              st/state
              =))
 
