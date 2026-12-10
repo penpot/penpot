@@ -739,7 +739,10 @@
                (dnd/has-type? e "penpot/files")
                (do
                  (reset! dragging? false)
-                 (when (not= selected-project project-id)
+                 ;; A drop can arrive with nothing selected (e.g. a drag
+                 ;; started in another tab); there is nothing to move then.
+                 (when (and (seq selected-files)
+                            (not= selected-project project-id))
                    (let [data  {:ids (into #{} (keys selected-files))
                                 :project-id project-id}
                          mdata {:on-success on-drop-success}]

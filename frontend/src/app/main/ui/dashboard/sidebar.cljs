@@ -134,7 +134,10 @@
          (mf/deps item selected-files)
          (fn [_]
            (swap! local* assoc :dragging? false)
-           (when (not= selected-project (:id item))
+           ;; A drop can arrive with nothing selected (e.g. a drag
+           ;; started in another tab); there is nothing to move then.
+           (when (and (seq selected-files)
+                      (not= selected-project (:id item)))
              (let [data  {:ids selected-files
                           :project-id (:id item)}
                    mdata {:on-success on-drop-success}]
