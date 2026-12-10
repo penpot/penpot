@@ -338,6 +338,22 @@
                 (:undo-group item)
                 (some groups (:undo-groups item))))))))))
 
+(defn- validate-commit-changes
+  "Runs `changes` against the file data of `state` so any `:validate-shapes`
+  change checks the result. Throws on referential integrity errors, so a
+  commit that would leave the file invalid is dropped before it is emitted
+  and reaches persistence, the undo history or the worker index.
+
+  The `:validate-shapes` markers are removed from the returned changes once
+  they have run: the validation is a one-time gate, not part of the edit."
+  [state file-id changes]
+  (if (some #(= :validate-shapes (:type %)) changes)
+    (let [data      (dm/get-in state [:files file-id :data])
+          libraries (dsh/lookup-libraries state)]
+      (cpc/process-changes data changes false libraries)
+      (vec (cpc/skip-validate-changes changes)))
+    changes))
+
 (defn commit-changes
   "Schedules a list of changes to execute now, and add the corresponding undo changes to
    the undo stack.
@@ -382,7 +398,8 @@
                  (or ignore-save-lock (not (plk/locked? state))))
           (do
             (log/trace :hint "commit-changes" :redo-changes redo-changes)
-            (let [selected   (dm/get-in state [:workspace-local :selected])
+            (let [rchg       (validate-commit-changes state file-id rchg)
+                  selected   (dm/get-in state [:workspace-local :selected])
                   tx         (dm/get-in state [:workspace-undo :transaction])
                   ;; A stacked commit that records undo belongs to the action
                   ;; of the entry it is added to, and so do the commits it
