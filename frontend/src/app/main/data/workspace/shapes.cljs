@@ -22,6 +22,7 @@
    [app.main.data.comments :as dc]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.collapse :as dwco]
    [app.main.data.workspace.edition :as dwe]
    [app.main.data.workspace.reflow :as wrf]
@@ -80,6 +81,16 @@
           (wrfs/reflow-ids state page-id objects changed-objects ids nil)]
       (when text-ids
         (ptk/data-event :text/reflow {:ids text-ids :page-id page-id})))))
+
+(defn wait-buffer-commit
+  "Completes, without emitting, once the open shape-update buffer commits
+  or the workspace closes."
+  [stream]
+  (->> stream
+       (rx/filter (ptk/type? ::update-shapes-buffer-commit))
+       (rx/take 1)
+       (rx/take-until (rx/filter (ptk/type? ::dw/finalize-workspace) stream))
+       (rx/ignore)))
 
 (defn update-shapes-buffer-commit
   []

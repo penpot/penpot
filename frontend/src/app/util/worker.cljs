@@ -12,7 +12,6 @@
    [app.worker.messages :as wm]
    [beicon.v2.core :as rx]))
 
-(declare handle-response)
 (defrecord Worker [instance stream])
 
 (defn- send-message!
@@ -23,7 +22,7 @@
    (let [take-messages
          (fn [ob]
            (if many?
-             (rx/take-while #(not (:completed %)) ob)
+             (rx/take-while #(not (or (:completed %) (:error %))) ob)
              (rx/take 1 ob)))
 
          transfer (:transfer message)
@@ -38,8 +37,10 @@
              (->> (:stream worker)
                   (rx/filter #(= (:reply-to %) sender-id))
                   (take-messages)
-                  (rx/filter (complement :dropped))
-                  (rx/map handle-response))
+                  ;; `on-error` already reported a failed reply; end the
+                  ;; caller's stream so it does not wait forever.
+                  (rx/filter #(not (or (:dropped %) (:error %))))
+                  (rx/map :payload))
              (rx/empty)))
        (rx/empty)))))
 
@@ -96,9 +97,9 @@
         handle-message
         (fn [event]
           (let [message (wm/decode (.-data event))]
-            (if (:error message)
-              (on-error (:error message))
-              (rx/push! bus message))))
+            (when-let [error (:error message)]
+              (on-error error))
+            (rx/push! bus message)))
 
         handle-error
         (fn [event]
@@ -108,10 +109,4 @@
     (.addEventListener instance "error" handle-error)
 
     worker))
-
-(defn- handle-response
-  [{:keys [payload error]}]
-  (if-let [{:keys [data message]} error]
-    (throw (ex-info message data))
-    payload))
 

@@ -19,6 +19,7 @@
    [app.common.test-helpers.shapes :as cths]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shape-layout :as dwsl]
+   [app.main.data.workspace.shapes :as dwsh]
    [app.main.worker :as mw]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -168,4 +169,111 @@
                      "retry holds :layout-worker pending until the ask returns")
                (t/is (= 400 (:width child))
                      "the retried transforms are committed")))))
+        done))))
+
+(defn- worker-layout-event
+  "An other-page layout update that owns an open `:layout-worker` task."
+  []
+  (let [board-id (cthi/id :board)]
+    (#'dwsl/update-layout-positions
+     {:page-id      (cthi/id :page-b)
+      :ids          [board-id]
+      :reflow-tasks [(wrf/start! :layout-worker [board-id])]})))
+
+(defn- capture-pending
+  [result]
+  (ptk/reify ::capture-pending
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (reset! result (wrf/layout-worker-pending?)))))
+
+(defn- child-width
+  [state]
+  (-> (ths/get-file-from-state state)
+      (cths/get-shape :child :page-label :page-b)
+      :width))
+
+(def ^:private child-mtx
+  ;; Scales the fill child from width 100 @ x=50 to width 400 @ x=50.
+  (gmt/matrix 4 0 0 1 -150 0))
+
+(t/deftest layout-worker-task-closes-when-sending-to-the-worker-throws
+  (t/async
+    done
+    (let [store (ths/setup-store (setup-file))
+          event (worker-layout-event)
+          ask!  (mock/stub (fn [_] (throw (js/Error. "encode failed"))))]
+      (mock/with-mocks
+        {mw/instance (js-obj)
+         mw/ask! ask!}
+        (fn [inner-done]
+          (ths/run-store
+           store inner-done [event]
+           (fn [new-state]
+             (t/is (false? (wrf/layout-worker-pending?))
+                   "a throw while asking the worker does not hold saves")
+             (t/is (= 100 (child-width new-state))
+                   "the layout is skipped"))))
+        done))))
+
+(t/deftest layout-worker-task-closes-when-the-buffer-commits-before-the-reply
+  (t/async
+    done
+    (let [store    (ths/setup-store (setup-file))
+          child-id (cthi/id :child)
+          board-id (cthi/id :board)
+          event    (worker-layout-event)
+          ask!     (mock/stub
+                    (fn [_]
+                      ;; Token propagation commits while the worker works.
+                      (ptk/emit! store
+                                 (dwsh/update-shapes [board-id]
+                                                     #(assoc % :name "renamed")
+                                                     {:page-id (cthi/id :page-b)})
+                                 (dwsh/update-shapes-buffer-stop))
+                      (rx/of {:transforms {child-id child-mtx}})))]
+      (mock/with-mocks
+        {mw/instance (js-obj)
+         mw/ask! ask!}
+        (fn [inner-done]
+          (ths/run-store
+           store inner-done [(dwsh/update-shapes-buffer-start) event]
+           (fn [new-state]
+             (t/is (= "renamed"
+                      (-> (ths/get-file-from-state new-state)
+                          (cths/get-shape :board :page-label :page-b)
+                          :name))
+                   "the buffer committed before the reply")
+             (t/is (false? (wrf/layout-worker-pending?))
+                   "no wait for a buffer commit that already happened")
+             (t/is (= 400 (child-width new-state))
+                   "the worker transforms are committed"))))
+        done))))
+
+(t/deftest layout-worker-task-waits-for-an-open-buffer-to-commit
+  (t/async
+    done
+    (let [store     (ths/setup-store (setup-file))
+          child-id  (cthi/id :child)
+          event     (worker-layout-event)
+          in-buffer (atom nil)
+          ask!      (mock/stub
+                     (fn [_]
+                       (rx/of {:transforms {child-id child-mtx}})))]
+      (mock/with-mocks
+        {mw/instance (js-obj)
+         mw/ask! ask!}
+        (fn [inner-done]
+          (ths/run-store
+           store inner-done [(dwsh/update-shapes-buffer-start)
+                             event
+                             (capture-pending in-buffer)
+                             (dwsh/update-shapes-buffer-stop)]
+           (fn [new-state]
+             (t/is (true? @in-buffer)
+                   "saves stay held while the commit sits in the buffer")
+             (t/is (false? (wrf/layout-worker-pending?))
+                   "the task closes once the buffer commits")
+             (t/is (= 400 (child-width new-state))
+                   "the buffered transforms are committed"))))
         done))))

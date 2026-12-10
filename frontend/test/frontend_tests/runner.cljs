@@ -136,6 +136,7 @@
    [frontend-tests.render-wasm.mem-tests]
    [frontend-tests.render-wasm.modifiers-test]
    [frontend-tests.render-wasm.process-objects-test]
+   [frontend-tests.render-wasm.process-pending-test]
    [frontend-tests.render-wasm.serialization-test]
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.shape-proxy-test]
@@ -244,6 +245,7 @@
    [frontend-tests.util-text-editor-test]
    [frontend-tests.util-theme-test]
    [frontend-tests.util-webapi-test]
+   [frontend-tests.util-worker-test]
    [frontend-tests.util-zip-test]
    [frontend-tests.util.code-gen-markup-svg-wasm-test]
    [frontend-tests.util.dom.dnd-test]
@@ -405,6 +407,7 @@
    'frontend-tests.render-wasm.fonts-test
    'frontend-tests.render-wasm.mem-tests
    'frontend-tests.render-wasm.process-objects-test
+   'frontend-tests.render-wasm.process-pending-test
    'frontend-tests.render-wasm.serialization-test
    'frontend-tests.render-wasm.set-objects-async-test
    'frontend-tests.render-wasm.shape-proxy-test
@@ -516,6 +519,7 @@
    'frontend-tests.util-text-editor-test
    'frontend-tests.util-theme-test
    'frontend-tests.util-webapi-test
+   'frontend-tests.util-worker-test
    'frontend-tests.util.code-gen-markup-svg-wasm-test
    'frontend-tests.util.dom.dnd-test
    'frontend-tests.util-zip-test
