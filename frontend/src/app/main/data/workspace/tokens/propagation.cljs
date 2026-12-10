@@ -115,7 +115,9 @@
 
 (defn- collect-shapes-update-info
   "Collect the token updates of `shapes`, a seq of [id shape] entries of
-  `objects`."
+  `objects`. Only the shapes with a resolved token add their root frame
+  (to clear its thumbnail) and, for texts, their id (to reset their
+  position data): the others are not changed."
   [resolved-tokens objects shapes]
   (loop [items (seq shapes)
          frame-ids #{}
@@ -125,19 +127,19 @@
       (let [applied-tokens
             (-> (invert-collect-key-vals applied-tokens resolved-tokens shape)
                 (shape-ids-by-values shape-id)
-                (split-attribute-groups))
+                (split-attribute-groups))]
 
-            parent-frame-id
-            (cfh/get-shape-id-root-frame objects shape-id)]
-
-        (recur (rest items)
-               (if parent-frame-id
-                 (conj frame-ids parent-frame-id)
-                 frame-ids)
-               (if (cfh/text-shape? shape)
-                 (conj text-ids shape-id)
-                 text-ids)
-               (deep-merge tokens applied-tokens)))
+        (if (empty? applied-tokens)
+          (recur (rest items) frame-ids text-ids tokens)
+          (let [parent-frame-id (cfh/get-shape-id-root-frame objects shape-id)]
+            (recur (rest items)
+                   (if parent-frame-id
+                     (conj frame-ids parent-frame-id)
+                     frame-ids)
+                   (if (cfh/text-shape? shape)
+                     (conj text-ids shape-id)
+                     text-ids)
+                   (deep-merge tokens applied-tokens)))))
 
       [tokens frame-ids text-ids])))
 

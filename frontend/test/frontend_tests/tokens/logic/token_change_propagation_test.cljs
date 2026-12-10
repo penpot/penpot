@@ -10,17 +10,20 @@
   the event (the Tokens panel and its forms, or the Plugin API)."
   (:require
    [app.common.test-helpers.compositions :as ctho]
+   [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as tho]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.main.data.workspace.thumbnails :as dwt]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.undo :as dwu]
    [app.main.store :as st]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [clojure.string :as str]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
@@ -163,4 +166,46 @@
          (st/emit! dwu/undo)
          (await (async/wait-for-store store #(= 8 (radius-of store)) "undone"))
          (t/is (= "8" (value)))))
+      (rx/dispose! store))))
+
+(defn- setup-file-with-boards
+  "The set `base` defines `radius` as 8. On the first page, `rect-1`, in
+  `board-1`, has `radius` applied. A second page has `board-2` with
+  `text-2`, which use no tokens."
+  []
+  (let [file   (-> (tho/sample-file-with-tokens
+                    :lib-fn #(-> %
+                                 (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-base)
+                                                                    :name "base"))
+                                 (ctob/add-token (thi/id :set-base)
+                                                 (ctob/make-token {:id (thi/new-id! :radius-base)
+                                                                   :name "radius"
+                                                                   :value "8"
+                                                                   :type :border-radius})))
+                    :status-fn #(ctos/set-tokens-status % #{} #{(thi/id :set-base)}))
+                   (ctho/add-frame-with-child :board-1 :rect-1
+                                              :child-params {:applied-tokens {:r1 "radius"}}))
+        page-1 (cthf/current-page-id file)]
+    (-> file
+        (cthf/add-sample-page :page-2)
+        (ctho/add-frame-with-text :board-2 :text-2 "Hello")
+        (vary-meta assoc :current-page-id page-1))))
+
+(t/deftest ^:async test-token-change-leaves-shapes-without-tokens
+  (t/testing "only the boards with shapes that use tokens lose their thumbnail"
+    (let [store   (ths/setup-store (setup-file-with-boards))
+          cleared (atom [])
+          cleared? (fn [label]
+                     (some #(str/includes? % (str (thi/id label))) @cleared))]
+      (await
+       (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
+         (await (start-store store 8))
+         (let [sub (->> (ptk/input-stream store)
+                        (rx/filter (ptk/type? ::dwt/clear-thumbnail))
+                        (rx/subs! #(swap! cleared conj (deref %))))]
+           (st/emit! (dwtl/update-token (thi/id :set-base) (thi/id :radius-base) {:value "12"}))
+           (await (async/wait-for-store store #(= 12 (radius-of store)) "propagated"))
+           (rx/dispose! sub))
+         (t/is (cleared? :board-1))
+         (t/is (not (cleared? :board-2)))))
       (rx/dispose! store))))
