@@ -45,11 +45,11 @@ Flags:
 
 | Module | Command | Output |
 |---|---|---|
-| `frontend` | `NODE_ENV=production pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets` | `frontend/resources/public/`, `frontend/target/` |
+| `frontend` | `NODE_ENV=production pnpm run build:wasm && NODE_ENV=production pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets` | `frontend/resources/public/`, `frontend/target/` |
 | `backend` | `clojure -T:build jar` | `backend/target/penpot.jar` |
 | `common` | *(none; skipped)* | — |
-| `render-wasm` | `./build` (targets `frontend` and `export`) | `render-wasm/target/` |
-| `exporter` | `NODE_ENV=production pnpm run build:app` | `exporter/target/` |
+| `render-wasm` | `./build` (targets `frontend` and `exporter`) | `render-wasm/target/` |
+| `exporter` | `NODE_ENV=production pnpm run build:wasm && NODE_ENV=production pnpm run build:app` | `exporter/target/` |
 | `mcp` | `pnpm run build` | `mcp/*/dist` |
 | `plugins` | `pnpm run build:runtime && pnpm run build:plugins && pnpm run build:styles-example && pnpm run build:doc` | `plugins/dist/` |
 | `library` | `NODE_ENV=production clojure -M:dev:shadow-cljs release library` | `library/target/library/` |
@@ -59,6 +59,7 @@ Flags:
 - The module `build` scripts in each `scripts/build` are **not** used: they delete `node_modules`, wipe `resources/public` and run `pnpm install`, which belongs to the bundle pipeline, not to a local check.
 - `frontend` and `library` have a `build` script that clears the shadow-cljs cache first; the task calls the inner commands to stay incremental. `exporter` uses `build:app` for the same reason.
 - `common` has no artifact of its own: its compilation is exercised by its `test` task and by the builds of `frontend`, `backend` and `exporter`.
+- The `shared.js` and `.wasm` files under `frontend/` and `exporter/` are gitignored build output. `frontend` and `exporter` start their build with `build:wasm`, so `--build` works in a clean checkout; `render-wasm` is first in `ALL_MODULES` for the same reason. GitHub Actions uses `scripts/test` wrappers that also build the WASM before testing.
 - `media-processor` is the ninth module. It has no lint, so that task shows as skipped; its build runs `tsc --noEmit` before esbuild because esbuild does not type-check.
 - Cold-cache cost measured on the devenv: `library` ~120 s, `frontend` ~120 s, `exporter` ~80 s, `backend` ~35 s. With warm caches the whole set (8 builds) takes ~4 min. The first run of `clojure -T:build jar` downloads `tools.build` if it is not in `~/.m2`.
 - `pnpm run` may trigger a dependency check/install when `node_modules` drifts from the lockfile (`verify-deps-before-run`), so the first run after a dependency change can need network.

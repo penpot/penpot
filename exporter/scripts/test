@@ -3,6 +3,6 @@
 set -ex
 pnpm install;
 pushd ../render-wasm;
-./build export;
+./build exporter;
 popd
 pnpm run test;

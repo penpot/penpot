@@ -3,7 +3,7 @@
 - READ `mem:testing` first.
 - Tests use `cljs.test` and live under `exporter/test/exporter_tests/`.
 - Register every test namespace in `exporter-tests.runner`.
-- From `exporter/`: `pnpm run build:test` builds the Node test bundle without running tests.
+- From `exporter/`: `pnpm run build:test` builds the render-wasm artifacts and the Node test bundle without running tests.
 - From `exporter/`: `pnpm run test` builds and runs tests with full output.
 - From `exporter/`: `pnpm run test:quiet` builds and runs tests with reduced build output.
 - After `build:test`, reuse the compiled bundle with `node target/tests/test.js`.
