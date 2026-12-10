@@ -42,15 +42,15 @@
   (filter #(= :app.main.router/navigate (ptk/type %)) events))
 
 (t/deftest ^:async demo-profile-skips-onboarding
-  (let [request (atom nil)]
+  (let [requests (atom [])]
     (await
      (mock/with-mocks*
        {rp/cmd! (mock/stub (fn [command params]
-                             (when (= command :create-demo-profile)
-                               (reset! request [command params]))
+                             (when (= :create-demo-profile command)
+                               (swap! requests conj params))
                              (rx/empty)))}
        (await (async/observe (ptk/watch (da/create-demo-profile) {} (rx/empty))))
-       (t/is (= [:create-demo-profile {:skip-onboarding true}] @request))))))
+       (t/is (= [{:skip-onboarding true}] @requests))))))
 
 
 (t/deftest auth-origin-keeps-only-the-fields-that-apply

@@ -213,8 +213,59 @@
                :headers headers
                :data (body-excerpt body)))))
 
+(defn- invalid-command-response
+  [command {:keys [status headers body]} reason]
+  (let [command-name (name command)
+        hint         (str "invalid " command-name " response")
+        content-type (get headers "content-type")]
+    (ex-info hint
+             (cond-> {:type :internal
+                      :code (keyword (str "invalid-" command-name "-response"))
+                      :hint hint
+                      :command command
+                      :status status
+                      :content-type (cond
+                                      (str/blank? content-type) :missing
+                                      (str/starts-with? content-type "application/transit+json") :transit
+                                      (str/starts-with? content-type "text/html") :html
+                                      :else :other)
+                      :reason reason}
+               (string? body)
+               (assoc :body-length (count body))))))
+
+(defn- decode-validated-response
+  [command params valid-response? {:keys [status body] :as response}]
+  (case status
+    (200 204)
+    (let [decoded (if (= status 204)
+                    response
+                    (try
+                      (http/conditional-decode-transit response)
+                      (catch :default _
+                        ;; The decoder's message can contain response data.
+                        (throw (invalid-command-response command response :decode-failed)))))
+          result  (when (= status 200) (:body decoded))]
+      (when-not (valid-response? params result)
+        (throw (invalid-command-response command response
+                                         (if (or (= status 204) (= body ""))
+                                           :empty-body
+                                           :invalid-envelope))))
+      decoded)
+
+    (http/conditional-decode-transit response)))
+
+(defn- valid-file-response?
+  [{requested-id :id} file]
+  (and (map? file)
+       (uuid? (:id file))
+       (= requested-id (:id file))
+       (map? (:data file))))
+
 (def default-options
+  "A `:response-validator` checks the normal decoded success value with a
+  predicate of [request-params value]. It sees nil for HTTP 204."
   {:update-file {:query-params [:id]}
+   :get-file {:response-validator valid-file-response?}
    :get-raw-file {:rename-to :get-file :raw-transit? true}
 
    :create-file-object-thumbnail
@@ -247,6 +298,7 @@
 (defn- send!
   [id params options]
   (let [{:keys [response-type
+                response-validator
                 stream?
                 form-data?
                 raw-transit?
@@ -256,9 +308,10 @@
             (merge options))
 
         decode-fn
-        (if raw-transit?
-          http/conditional-error-decode-transit
-          http/conditional-decode-transit)
+        (cond
+          raw-transit? http/conditional-error-decode-transit
+          response-validator (partial decode-validated-response id params response-validator)
+          :else http/conditional-decode-transit)
 
         id     (or rename-to id)
         nid    (name id)
