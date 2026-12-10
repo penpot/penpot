@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-07 00:51+0000\n"
+"PO-Revision-Date: 2026-12-10 20:51+0000\n"
 "Last-Translator: Ingrid Pigueron "
 "<ingridpuxd@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
@@ -2408,7 +2408,7 @@ msgstr "Copier dans le Presse-papiers"
 
 #: src/app/main/ui/inspect/styles/style_box.cljs:67, src/app/main/ui/workspace/colorpicker/color_tokens.cljs:183
 msgid "inspect.tabs.styles.toggle-style"
-msgstr "Afficher/cacher le panneau %s"
+msgstr "Afficher/masquer le panneau %s"
 
 #: src/app/main/ui/inspect/styles/style_box.cljs:26
 msgid "inspect.tabs.styles.token-panel"
@@ -2975,11 +2975,11 @@ msgstr "Aide et formation"
 
 #: src/app/main/ui/dashboard/templates.cljs:86
 msgid "labels.hide"
-msgstr "Cacher"
+msgstr "Masquer"
 
 #: src/app/main/ui/viewer/comments.cljs:119, src/app/main/ui/workspace/comments.cljs:78
 msgid "labels.hide-resolved-comments"
-msgstr "Cacher les commentaires résolus"
+msgstr "Masquer les commentaires résolus"
 
 #: src/app/main/ui/settings/shortcuts.cljs:595, src/app/main/ui/workspace/tokens/sidebar.cljs:142
 msgid "labels.import"
@@ -5037,7 +5037,7 @@ msgstr "Répartir horizontalement"
 
 #: src/app/main/data/workspace/shortcuts.cljs:683
 msgid "shortcuts.hide-ui"
-msgstr "Afficher/cacher l'interface utilisateur"
+msgstr "Afficher/masquer l'interface utilisateur"
 
 #: src/app/main/ui/settings/shortcuts.cljs:587
 msgid "shortcuts.import-export"
@@ -5316,11 +5316,11 @@ msgstr "Afficher les mesures"
 
 #: src/app/main/data/workspace/shortcuts.cljs:594
 msgid "shortcuts.show-pixel-grid"
-msgstr "Afficher/cacher la grille de pixels"
+msgstr "Afficher/masquer la grille de pixels"
 
 #: src/app/main/data/workspace/shortcuts.cljs:631
 msgid "shortcuts.show-shortcuts"
-msgstr "Afficher/cacher les raccourcis"
+msgstr "Afficher/masquer les raccourcis"
 
 #: src/app/main/data/workspace/path/shortcuts.cljs:112
 msgid "shortcuts.snap-nodes"
@@ -5417,7 +5417,7 @@ msgstr "Activer/désactiver la palette de couleurs"
 
 #: src/app/main/data/workspace/shortcuts.cljs:442
 msgid "shortcuts.toggle-comments-visibility"
-msgstr "Afficher/cacher les commentaires"
+msgstr "Afficher/masquer les commentaires"
 
 #: src/app/main/data/workspace/shortcuts.cljs:491
 msgid "shortcuts.toggle-focus-mode"
@@ -5429,7 +5429,7 @@ msgstr "Activer/désactiver le plein écran"
 
 #: src/app/main/data/workspace/shortcuts.cljs:572
 msgid "shortcuts.toggle-guides"
-msgstr "Afficher/cacher les repères"
+msgstr "Afficher/masquer les repères"
 
 #: src/app/main/data/workspace/shortcuts.cljs:654
 msgid "shortcuts.toggle-history"
@@ -5457,7 +5457,7 @@ msgstr "Verrouiller les proportions"
 
 #: src/app/main/data/workspace/shortcuts.cljs:558
 msgid "shortcuts.toggle-rulers"
-msgstr "Afficher/cacher les règles"
+msgstr "Afficher/masquer les règles"
 
 #: src/app/main/data/workspace/shortcuts.cljs:623
 msgid "shortcuts.toggle-snap-guides"
@@ -5469,7 +5469,7 @@ msgstr "Aligner sur les repères de règles"
 
 #: src/app/main/data/workspace/shortcuts.cljs:673
 msgid "shortcuts.toggle-textpalette"
-msgstr "Afficher/cacher la palette de texte"
+msgstr "Afficher/masquer la palette de texte"
 
 #: src/app/main/data/dashboard/shortcuts.cljs:20, src/app/main/data/viewer/shortcuts.cljs:27, src/app/main/data/workspace/shortcuts.cljs:824
 msgid "shortcuts.toggle-theme"
@@ -5477,7 +5477,7 @@ msgstr "Changer de thème"
 
 #: src/app/main/data/workspace/shortcuts.cljs:456
 msgid "shortcuts.toggle-visibility"
-msgstr "Afficher/cacher"
+msgstr "Afficher/masquer"
 
 #: src/app/main/data/viewer/shortcuts.cljs:56
 msgid "shortcuts.toggle-zoom-style"
@@ -5792,7 +5792,7 @@ msgstr[1] "Il y a actuellement %s personnes dans vos équipe qui peuvent être 
 #: src/app/main/ui/settings/subscription.cljs:288
 msgid "subscription.settings.management.dialog.downgrade"
 msgstr ""
-"Attention : en passant à un abonnement inférieur, le stockage est moins "
+"Attention : En passant à un abonnement inférieur, le stockage est moins "
 "important et les sauvegardes et les version d'historique sont plus courtes."
 
 #: src/app/main/ui/settings/subscription.cljs:140
@@ -6558,35 +6558,35 @@ msgstr "Rechercher et remplacer"
 
 #: src/app/main/ui/workspace/main_menu.cljs:466
 msgid "workspace.header.menu.hide-artboard-names"
-msgstr "Cacher le nom des plans de travail"
+msgstr "Masquer le nom des plans de travail"
 
 #: src/app/main/ui/workspace/main_menu.cljs:427
 msgid "workspace.header.menu.hide-comments"
-msgstr "Cacher les commentaires"
+msgstr "Masquer les commentaires"
 
 #: src/app/main/ui/workspace/main_menu.cljs:402
 msgid "workspace.header.menu.hide-guides"
-msgstr "Cacher les repères"
+msgstr "Masquer les repères"
 
 #: src/app/main/ui/workspace/main_menu.cljs:441
 msgid "workspace.header.menu.hide-palette"
-msgstr "Cacher la palette de couleurs"
+msgstr "Masquer la palette de couleurs"
 
 #: src/app/main/ui/workspace/main_menu.cljs:478
 msgid "workspace.header.menu.hide-pixel-grid"
-msgstr "Cacher la grille de pixels"
+msgstr "Masquer la grille de pixels"
 
 #: src/app/main/ui/workspace/main_menu.cljs:388
 msgid "workspace.header.menu.hide-rules"
-msgstr "Cacher les règles"
+msgstr "Masquer les règles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:453
 msgid "workspace.header.menu.hide-textpalette"
-msgstr "Cacher la palette de polices"
+msgstr "Masquer la palette de polices"
 
 #: src/app/main/ui/workspace/main_menu.cljs:416
 msgid "workspace.header.menu.lock-guides"
-msgstr "Verrouiller les guides"
+msgstr "Verrouiller les repères"
 
 #: src/app/main/ui/components/mcp_menu.cljs:141, src/app/main/ui/workspace/main_menu.cljs:875
 msgid "workspace.header.menu.mcp.plugin.status.connect"
@@ -6682,7 +6682,7 @@ msgstr "Annuler"
 
 #: src/app/main/ui/workspace/main_menu.cljs:415
 msgid "workspace.header.menu.unlock-guides"
-msgstr "Déverrouiller les guides"
+msgstr "Déverrouiller les repères"
 
 #: src/app/main/ui/viewer/header.cljs:107, src/app/main/ui/workspace/right_header.cljs:98
 msgid "workspace.header.reset-zoom"
@@ -6828,7 +6828,7 @@ msgstr "Enregistrer le style de couleur"
 
 #: src/app/main/ui/workspace/colorpicker/libraries.cljs:334
 msgid "workspace.libraries.colors.toggle-color-palette"
-msgstr "Afficher/cacher la palette de couleurs"
+msgstr "Afficher/masquer la palette de couleurs"
 
 #: src/app/main/ui/workspace/libraries.cljs:172, src/app/main/ui/workspace/libraries.cljs:201, src/app/main/ui/workspace/libraries.cljs:243
 msgid "workspace.libraries.components"
@@ -7045,7 +7045,7 @@ msgstr "Activer/Désactiver le flou"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/blur.cljs:138
 msgid "workspace.options.blur-options.toggle-more-options"
-msgstr "Afficher/cacher plus d'options"
+msgstr "Afficher/masquer plus d'options"
 
 #: src/app/main/ui/exports/assets.cljs:327
 msgid "workspace.options.cancel-export"
@@ -7448,7 +7448,7 @@ msgstr "Repères"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:230
 msgid "workspace.options.guides.toggle-guide"
-msgstr "Afficher/cacher le repère"
+msgstr "Afficher/masquer le repère"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:581, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:600
 msgid "workspace.options.height"
@@ -7740,7 +7740,7 @@ msgstr "Section du menu du calque"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:257, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:264, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:312, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:318
 msgid "workspace.options.layer-options.toggle-layer"
-msgstr "Afficher/Cacher le calque"
+msgstr "Afficher/masquer le calque"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:701, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:707
 msgid "workspace.options.layout-item.layout-item-max-h"
@@ -7808,7 +7808,7 @@ msgstr "En haut à droite"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:205, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:346
 msgid "workspace.options.radius.hide-all-corners"
-msgstr "Cacher les rayons indépendants"
+msgstr "Masquer les rayons indépendants"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:169, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:287
 msgid "workspace.options.radius.radius-section"
@@ -7910,7 +7910,7 @@ msgstr "Ombres de la sélection"
 
 #: src/app/main/ui/workspace/sidebar/options/rows/shadow_row.cljs:156
 msgid "workspace.options.shadow-options.toggle-shadow"
-msgstr "Afficher/Cacher l'ombre"
+msgstr "Afficher/masquer l'ombre"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/fill.cljs:265
 msgid "workspace.options.show-fill-on-export"
@@ -8048,7 +8048,7 @@ msgstr "Solide"
 
 #: src/app/main/ui/workspace/sidebar/options/rows/stroke_row.cljs:409
 msgid "workspace.options.stroke.toggle-stroke"
-msgstr "Afficher/cacher le contour"
+msgstr "Afficher/masquer le contour"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:135
 msgid "workspace.options.text-options.align-bottom"
@@ -8504,11 +8504,11 @@ msgstr "Groupe"
 
 #: src/app/main/ui/workspace/context_menu.cljs:573, src/app/main/ui/workspace/sidebar/layer_item.cljs:191
 msgid "workspace.shape.menu.hide"
-msgstr "Cacher"
+msgstr "Masquer"
 
 #: src/app/main/ui/workspace/context_menu.cljs:861, src/app/main/ui/workspace/main_menu.cljs:490
 msgid "workspace.shape.menu.hide-ui"
-msgstr "Afficher/cacher l'interface"
+msgstr "Afficher/masquer l'interface"
 
 #: src/app/main/ui/workspace/context_menu.cljs:541, src/app/main/ui/workspace/sidebar/options/menus/bool.cljs:92
 msgid "workspace.shape.menu.intersection"
@@ -9773,15 +9773,15 @@ msgstr ""
 #: src/app/main/data/persistence.cljs:686
 msgid "errors.save-rejected-changes-undone-in-file"
 msgstr ""
-"Certains changements à « %s » n'ont pu être sauvegardés, alors les derniers "
-"changements à ce fichier ont été défaits."
+"Certaines modifications apportées à « %s » n'ont pas pu être enregistrées. "
+"Les dernières modifications apportées à ce fichier ont été annulées."
 
 #: src/app/main/data/persistence.cljs:696
 msgid "errors.save-rejected-damaged-data"
 msgstr ""
-"Cette page contient des données endommagées qui ne peuvent être réparées "
-"automatiquement, alors ces changements ne peuvent être sauvegardés et ont "
-"été défaits. Contacter le support."
+"Cette page contient des données endommagées qui ne peuvent pas être réparées "
+"automatiquement. Ces modifications ne peuvent pas être enregistrées et ont "
+"été annulées. Contactez le support."
 
 #: src/app/main/ui/dashboard/import.cljs:637
 msgid "dashboard.import.importing.message"
@@ -10033,28 +10033,28 @@ msgstr "Trop grand pour être exporté, essayez une échelle plus petite"
 #: src/app/main/errors.cljs:901
 msgid "errors.profile-props-too-large"
 msgstr ""
-"La configuration de votre profil est trop lourde pour être sauvegardée. "
-"Supprimez des extensions et essayez à nouveau."
+"La configuration de votre profil est trop lourde pour être enregistrée. "
+"Supprimez des extensions et réessayez."
 
 #: src/app/main/errors.cljs:697
 msgid "errors.save-still-retrying"
 msgstr ""
-"Les changements n'ont pu être sauvegardés, car Penpot ne peut joindre le "
-"serveur. Penpot va tenter de les sauvegarder à nouveau. Maintenez cet onglet "
-"ouvert jusqu'à ce qu'ils soient sauvegardés."
+"Les modifications n'ont pas pu être enregistrées, car Penpot ne peut pas "
+"joindre le serveur. Penpot va réessayer de les enregistrer. Laissez cet "
+"onglet ouvert tant qu'elles n'ont pas été enregistrées."
 
 #: src/app/main/errors.cljs:696
 msgid "errors.save-still-retrying-busy"
 msgstr ""
-"Les changements n'ont pas été sauvegardés, car le serveur est occupé. Penpot "
-"va tenter de les sauvegarder à nouveau. Gardez cet onglet ouvert jusqu'à ce "
-"qu'ils soient sauvegardés."
+"Les modifications n'ont pas été enregistrées, car le serveur est occupé. "
+"Penpot va réessayer de les enregistrer. Laissez cet onglet ouvert tant "
+"qu'elles n'ont pas été enregistrées."
 
 #: src/app/main/ui/exports/files.cljs:392
 msgid "files-download-modal.unsaved-changes"
 msgstr ""
-"Quelques-uns de vos derniers changements n'ont pas encore été sauvegardés, "
-"donc ce téléchargement ne les inclura pas."
+"Quelques-unes de vos dernières modifications n'ont pas encore été "
+"enregistrées et ne figureront donc pas dans ce téléchargement."
 
 #: src/app/main/ui/exports/files.cljs:245
 msgid "files-export-modal.exporting.message"
@@ -10094,8 +10094,8 @@ msgstr "Connexion annulée"
 #: src/app/main/ui/mcp_authorize.cljs:137
 msgid "mcp.oauth.failed"
 msgstr ""
-"Cette requête a expiré, a déjà été utilisée ou n'a pu être complétée. "
-"Démarrez la connexion de nouveau à partir du client MCP."
+"Cette demande est arrivée à expiration, a déjà été utilisée ou n'a pas "
+"abouti. Rétablissez la connexion à partir du client MCP."
 
 #: src/app/main/ui/mcp_authorize.cljs:129
 msgid "mcp.oauth.title"
@@ -10120,13 +10120,14 @@ msgstr "Défiler vers la droite"
 #: src/app/main/data/exports/assets.cljs:388, src/app/main/data/exports/assets.cljs:564
 msgid "workspace.export.unsaved-changes"
 msgstr ""
-"Certains changements n'ont pas encore été sauvegardés, donc cet export ne "
-"les inclura pas."
+"Certaines modifications n'ont pas encore été enregistrées et ne figureront "
+"donc pas dans cet export."
 
 #: src/app/main/data/exports/assets.cljs:370, src/app/main/data/exports/assets.cljs:612
 msgid "workspace.export.unsaved-changes-included"
 msgstr ""
-"Certains changements n'ont pas encor été enregistrés. Cet export les inclut."
+"Certaines modifications n'ont pas encore été enregistrées. Elles figurent "
+"dans cet export."
 
 #: src/app/main/ui/workspace/file_restored_modal.cljs:59
 msgid "workspace.file-restored.accept"
@@ -10135,8 +10136,8 @@ msgstr "Compris"
 #: src/app/main/ui/workspace/file_restored_modal.cljs:55
 msgid "workspace.file-restored.unsaved-changes"
 msgstr ""
-"Les dernières modifications n'ont pu être sauvegardées, car une version de "
-"ce fichier a été restaurée."
+"Les dernières modifications n'ont pas pu être enregistrées, car une version "
+"de ce fichier a été restaurée."
 
 #: src/app/main/ui/workspace/viewport/grid_layout_editor.cljs:932
 msgid "workspace.layout-grid.editor.track-options"
@@ -10177,7 +10178,8 @@ msgstr ""
 #, markdown
 msgid "workspace.save-failure.retrying"
 msgstr ""
-"**Modification désactivée** car les changements ne peuvent être sauvegardés."
+"**Modification désactivée**, car les modifications ne peuvent pas être "
+"enregistrées."
 
 #: src/app/main/ui/dashboard/team_form.cljs:122
 msgid "dashboard.create-team-in-organization"
@@ -10193,3 +10195,117 @@ msgstr "Lien copié dans le presse-papiers"
 
 msgid "inspect.attributes.typography.list-style-type.disc"
 msgstr "Disque"
+
+#: src/app/main/ui/dashboard/file_menu.cljs:323, src/app/main/ui/dashboard/project_menu.cljs:119
+msgid "dashboard.copy-link"
+msgstr "Copier le lien"
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "Propriétaire de l'organisation"
+
+#: src/app/main/data/plugins.cljs:129
+msgid "plugins.runtime-unavailable"
+msgstr ""
+"Les extensions ne sont pas disponibles dans ce navigateur. Quelque chose "
+"dans votre environnement (une extension comme Tampermonkey, par exemple) "
+"empêche l’exécution de l’extension de démarrer. Désactivez les extensions ou "
+"rechargez la page pour réessayer."
+
+#: src/app/main/ui/dashboard/subscription.cljs:217
+msgid "subscription.dashboard.banner.unlock-enterprise"
+msgstr "Activer l'abonnement Entreprise"
+
+#: src/app/main/ui/dashboard/subscription.cljs:219
+msgid "subscription.dashboard.banner.unlock-features-description"
+msgstr ""
+"Pour les organisations qu ont besoin d'une gouvernance avancée, d'une "
+"administration centralisée et d'une collaboration sécurisée."
+
+#: src/app/main/data/workspace/libraries.cljs:1963
+msgid "workspace.libraries.broken-library-disconnected"
+msgstr ""
+"Impossible de charger la bibliothèque « %s ». Elle a été déconnectée de ce "
+"fichier. Les composants et les couleurs déjà utilisés dans le fichier ne "
+"sont pas concernés, mais seront des éléments orphelins tant que la "
+"bibliothèque n'a pas été corrigée et reconnectée."
+
+#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
+msgid "workspace.notifications.file-repaired-changes-undone"
+msgstr ""
+"Nous avons corrigé certains problèmes dans ce fichier. Vous trouverez une "
+"copie de la version originale dans l'historique des versions. Certaines "
+"modifications n'ont pas pu être enregistrées. Vos dernières modifications on "
+"été annulées."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:251
+msgid "workspace.options.text-options.list-bullets"
+msgstr "Liste à points"
+
+#: src/app/main/data/plugins.cljs, src/app/main/ui/dashboard.cljs, src/app/main/ui/workspace/plugins.cljs
+msgid "workspace.plugins.error.global-not-allowed"
+msgstr ""
+"Les extensions qui fonctionnent en dehors d'un fichier ne peuvent être "
+"installées qu'à partir de sources de confiance pour le moment."
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.scale-and-anchor"
+msgstr "Échelle et point d'ancrage"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.title"
+msgstr "Échelle"
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:83
+msgid "workspace.tokens.unsupported-token-data-section"
+msgstr "« %s » n'est pas pris en charge (%s) :"
+
+#: src/app/main/data/common.cljs:213
+msgid "dashboard.team-owner-changed-by-organization"
+msgstr ""
+"Vous êtes maintenant en mode spectateur dans %s. %s est le nouveau "
+"propriétaire."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:247
+msgid "workspace.options.text-options.list-none"
+msgstr "Pas de liste"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor-point"
+msgstr "Point d'ancrage"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-center"
+msgstr "Bas centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-left"
+msgstr "Bas gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-right"
+msgstr "Bas droite"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center"
+msgstr "Centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-left"
+msgstr "Centre gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-right"
+msgstr "Centre droite"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-center"
+msgstr "Haut centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-left"
+msgstr "Haut gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-right"
+msgstr "Haut droite"
