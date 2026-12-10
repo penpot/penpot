@@ -221,7 +221,11 @@
                 "~ud8f8bf78-0231-80d8-8008-d94d1d2f3476",
                 "~ua4b064a3-9770-8051-8008-d9514b74ba38",
                 "~ua4b064a3-9770-8051-8008-d9514e073450",
-                "~ua4b064a3-9770-8051-8008-d95150e15ba8"
+                "~ua4b064a3-9770-8051-8008-d95150e15ba8",
+                "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+                "~u68627fe4-ada9-80a0-8009-077bf6078614",
+                "~u68627fe4-ada9-80a0-8009-077bf6096911",
+                "~u68627fe4-ada9-80a0-8009-077bf60c25c6"
               ]
             }
           },
@@ -690,7 +694,7 @@
               "~:fills": [],
               "~:flip-x": null,
               "~:height": 26,
-              "~:component-file": "~ud0e1f2a3-0000-4000-8000-00000000c0de",
+              "~:component-file": "~u0810e161-5477-81e1-8008-d94c91d8ab73",
               "~:flip-y": null,
               "~:shapes": [
                 "~ua4b064a3-9770-8051-8008-d95150e15bad"
@@ -1722,11 +1726,514 @@
               "~:fills": [],
               "~:flip-x": null,
               "~:height": 26,
-              "~:component-file": "~ud0e1f2a3-0000-4000-8000-00000000c0de",
+              "~:component-file": "~u0810e161-5477-81e1-8008-d94c91d8ab73",
               "~:flip-y": null,
               "~:shapes": [
                 "~ua4b064a3-9770-8051-8008-d9514cbbb106"
               ]
+            }
+          },
+          "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d": {
+            "~#shape": {
+              "~:y": 0,
+              "~:hide-fill-on-export": false,
+              "~:is-variant-container": true,
+              "~:transform": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:rotation": 0,
+              "~:name": "Chip",
+              "~:width": 140.00000208616257,
+              "~:type": "~:frame",
+              "~:points": [
+                {
+                  "~#point": {
+                    "~:x": 600,
+                    "~:y": 0
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 740.0000020861626,
+                    "~:y": 0
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 740.0000020861626,
+                    "~:y": 91.99999794363976
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 600,
+                    "~:y": 91.99999794363976
+                  }
+                }
+              ],
+              "~:r2": 20,
+              "~:proportion-lock": false,
+              "~:transform-inverse": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:r3": 20,
+              "~:r1": 20,
+              "~:id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+              "~:parent-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:frame-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:strokes": [
+                {
+                  "~:stroke-alignment": "~:inner",
+                  "~:stroke-style": "~:solid",
+                  "~:stroke-color": "#bb97d8",
+                  "~:stroke-opacity": 1,
+                  "~:stroke-width": 2
+                }
+              ],
+              "~:x": 600,
+              "~:proportion": 1,
+              "~:r4": 20,
+              "~:selrect": {
+                "~#rect": {
+                  "~:x": 600,
+                  "~:y": 0,
+                  "~:width": 140.00000208616257,
+                  "~:height": 91.99999794363976,
+                  "~:x1": 600,
+                  "~:y1": 0,
+                  "~:x2": 740.0000020861626,
+                  "~:y2": 91.99999794363976
+                }
+              },
+              "~:fills": [],
+              "~:flip-x": null,
+              "~:height": 91.99999794363976,
+              "~:flip-y": null,
+              "~:shapes": [
+                "~u68627fe4-ada9-80a0-8009-077bf5b555cf"
+              ]
+            }
+          },
+          "~u68627fe4-ada9-80a0-8009-077bf6078614": {
+            "~#shape": {
+              "~:y": 200,
+              "~:hide-fill-on-export": false,
+              "~:transform": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:rotation": 0,
+              "~:hide-in-viewer": true,
+              "~:name": "Default copy",
+              "~:width": 80.0000011920929,
+              "~:type": "~:frame",
+              "~:touched": {
+                "~#set": [
+                  "~:name-group"
+                ]
+              },
+              "~:points": [
+                {
+                  "~#point": {
+                    "~:x": 600,
+                    "~:y": 200
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 680.0000011920929,
+                    "~:y": 200
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 680.0000011920929,
+                    "~:y": 231.99999928474426
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 600,
+                    "~:y": 231.99999928474426
+                  }
+                }
+              ],
+              "~:fixed-scroll": false,
+              "~:r2": 0,
+              "~:component-root": true,
+              "~:shape-ref": "~u68627fe4-ada9-80a0-8009-077bf5b555cf",
+              "~:proportion-lock": false,
+              "~:transform-inverse": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:r3": 0,
+              "~:constraints-v": "~:top",
+              "~:constraints-h": "~:left",
+              "~:r1": 0,
+              "~:id": "~u68627fe4-ada9-80a0-8009-077bf6078614",
+              "~:parent-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:component-id": "~u68627fe4-ada9-80a0-8009-077bf5b9581f",
+              "~:frame-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:strokes": [],
+              "~:x": 600,
+              "~:proportion": 1,
+              "~:r4": 0,
+              "~:selrect": {
+                "~#rect": {
+                  "~:x": 600,
+                  "~:y": 200,
+                  "~:width": 80.0000011920929,
+                  "~:height": 31.999999284744263,
+                  "~:x1": 600,
+                  "~:y1": 200,
+                  "~:x2": 680.0000011920929,
+                  "~:y2": 231.99999928474426
+                }
+              },
+              "~:fills": [
+                {
+                  "~:fill-color": "#3366ff",
+                  "~:fill-opacity": 1
+                }
+              ],
+              "~:flip-x": null,
+              "~:height": 31.999999284744263,
+              "~:component-file": "~u0810e161-5477-81e1-8008-d94c91d8ab73",
+              "~:flip-y": null,
+              "~:shapes": []
+            }
+          },
+          "~u68627fe4-ada9-80a0-8009-077bf6096911": {
+            "~#shape": {
+              "~:y": 200,
+              "~:hide-fill-on-export": false,
+              "~:transform": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:rotation": 0,
+              "~:hide-in-viewer": true,
+              "~:name": "Active copy 1",
+              "~:width": 80.0000011920929,
+              "~:type": "~:frame",
+              "~:touched": {
+                "~#set": [
+                  "~:name-group"
+                ]
+              },
+              "~:points": [
+                {
+                  "~#point": {
+                    "~:x": 700,
+                    "~:y": 200
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 780.0000011920929,
+                    "~:y": 200
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 780.0000011920929,
+                    "~:y": 231.99999928474426
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 700,
+                    "~:y": 231.99999928474426
+                  }
+                }
+              ],
+              "~:fixed-scroll": false,
+              "~:r2": 0,
+              "~:component-root": true,
+              "~:shape-ref": "~u68627fe4-ada9-80a0-8009-077bf5b9ee4e",
+              "~:proportion-lock": false,
+              "~:transform-inverse": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:r3": 0,
+              "~:constraints-v": "~:top",
+              "~:constraints-h": "~:left",
+              "~:r1": 0,
+              "~:id": "~u68627fe4-ada9-80a0-8009-077bf6096911",
+              "~:parent-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:component-id": "~u68627fe4-ada9-80a0-8009-077bf5bcdfb4",
+              "~:frame-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:strokes": [],
+              "~:x": 700,
+              "~:proportion": 1,
+              "~:r4": 0,
+              "~:selrect": {
+                "~#rect": {
+                  "~:x": 700,
+                  "~:y": 200,
+                  "~:width": 80.0000011920929,
+                  "~:height": 31.999999284744263,
+                  "~:x1": 700,
+                  "~:y1": 200,
+                  "~:x2": 780.0000011920929,
+                  "~:y2": 231.99999928474426
+                }
+              },
+              "~:fills": [
+                {
+                  "~:fill-color": "#ff3366",
+                  "~:fill-opacity": 1
+                }
+              ],
+              "~:flip-x": null,
+              "~:height": 31.999999284744263,
+              "~:component-file": "~u0810e161-5477-81e1-8008-d94c91d8ab73",
+              "~:flip-y": null,
+              "~:shapes": []
+            }
+          },
+          "~u68627fe4-ada9-80a0-8009-077bf5b555cf": {
+            "~#shape": {
+              "~:y": 30,
+              "~:hide-fill-on-export": false,
+              "~:transform": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:rotation": 0,
+              "~:hide-in-viewer": true,
+              "~:name": "Chip",
+              "~:variant-name": "Default",
+              "~:width": 80.0000011920929,
+              "~:type": "~:frame",
+              "~:touched": {
+                "~#set": []
+              },
+              "~:points": [
+                {
+                  "~#point": {
+                    "~:x": 630,
+                    "~:y": 30
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 710.0000011920929,
+                    "~:y": 30
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 710.0000011920929,
+                    "~:y": 61.99999928474426
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 630,
+                    "~:y": 61.99999928474426
+                  }
+                }
+              ],
+              "~:fixed-scroll": false,
+              "~:r2": 0,
+              "~:component-root": true,
+              "~:proportion-lock": false,
+              "~:transform-inverse": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:r3": 0,
+              "~:constraints-v": "~:top",
+              "~:constraints-h": "~:left",
+              "~:r1": 0,
+              "~:id": "~u68627fe4-ada9-80a0-8009-077bf5b555cf",
+              "~:parent-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+              "~:component-id": "~u68627fe4-ada9-80a0-8009-077bf5b9581f",
+              "~:frame-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+              "~:strokes": [],
+              "~:x": 630,
+              "~:main-instance": true,
+              "~:proportion": 1,
+              "~:r4": 0,
+              "~:selrect": {
+                "~#rect": {
+                  "~:x": 630,
+                  "~:y": 30,
+                  "~:width": 80.0000011920929,
+                  "~:height": 31.999999284744263,
+                  "~:x1": 630,
+                  "~:y1": 30,
+                  "~:x2": 710.0000011920929,
+                  "~:y2": 61.99999928474426
+                }
+              },
+              "~:fills": [
+                {
+                  "~:fill-color": "#3366ff",
+                  "~:fill-opacity": 1
+                }
+              ],
+              "~:flip-x": null,
+              "~:variant-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+              "~:height": 31.999999284744263,
+              "~:component-file": "~u0810e161-5477-81e1-8008-d94c91d8ab73",
+              "~:flip-y": null,
+              "~:shapes": []
+            }
+          },
+          "~u68627fe4-ada9-80a0-8009-077bf60c25c6": {
+            "~#shape": {
+              "~:y": 250,
+              "~:hide-fill-on-export": false,
+              "~:transform": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:rotation": 0,
+              "~:hide-in-viewer": true,
+              "~:name": "Active copy 2",
+              "~:width": 80.0000011920929,
+              "~:type": "~:frame",
+              "~:touched": {
+                "~#set": [
+                  "~:name-group"
+                ]
+              },
+              "~:points": [
+                {
+                  "~#point": {
+                    "~:x": 700,
+                    "~:y": 250
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 780.0000011920929,
+                    "~:y": 250
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 780.0000011920929,
+                    "~:y": 281.99999928474426
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 700,
+                    "~:y": 281.99999928474426
+                  }
+                }
+              ],
+              "~:fixed-scroll": false,
+              "~:r2": 0,
+              "~:component-root": true,
+              "~:shape-ref": "~u68627fe4-ada9-80a0-8009-077bf5b9ee4e",
+              "~:proportion-lock": false,
+              "~:transform-inverse": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:r3": 0,
+              "~:constraints-v": "~:top",
+              "~:constraints-h": "~:left",
+              "~:r1": 0,
+              "~:id": "~u68627fe4-ada9-80a0-8009-077bf60c25c6",
+              "~:parent-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:component-id": "~u68627fe4-ada9-80a0-8009-077bf5bcdfb4",
+              "~:frame-id": "~u00000000-0000-0000-0000-000000000000",
+              "~:strokes": [],
+              "~:x": 700,
+              "~:proportion": 1,
+              "~:r4": 0,
+              "~:selrect": {
+                "~#rect": {
+                  "~:x": 700,
+                  "~:y": 250,
+                  "~:width": 80.0000011920929,
+                  "~:height": 31.999999284744263,
+                  "~:x1": 700,
+                  "~:y1": 250,
+                  "~:x2": 780.0000011920929,
+                  "~:y2": 281.99999928474426
+                }
+              },
+              "~:fills": [
+                {
+                  "~:fill-color": "#ff3366",
+                  "~:fill-opacity": 1
+                }
+              ],
+              "~:flip-x": null,
+              "~:height": 31.999999284744263,
+              "~:component-file": "~u0810e161-5477-81e1-8008-d94c91d8ab73",
+              "~:flip-y": null,
+              "~:shapes": []
             }
           }
         },
@@ -2151,6 +2658,141 @@
         "~:modified-at": "~m1793018114209",
         "~:main-instance-id": "~ua4b064a3-9770-8051-8008-d9514e073450",
         "~:main-instance-page": "~u0810e161-5477-81e1-8008-d94c91d8ab74"
+      },
+      "~u68627fe4-ada9-80a0-8009-077bf5b9581f": {
+        "~:path": "",
+        "~:main-instance-id": "~u68627fe4-ada9-80a0-8009-077bf5b555cf",
+        "~:name": "Chip",
+        "~:variant-properties": [
+          {
+            "~:name": "State",
+            "~:value": "Default"
+          }
+        ],
+        "~:modified-at": "~m1796116280490",
+        "~:main-instance-page": "~u0810e161-5477-81e1-8008-d94c91d8ab74",
+        "~:id": "~u68627fe4-ada9-80a0-8009-077bf5b9581f",
+        "~:variant-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d"
+      },
+      "~u68627fe4-ada9-80a0-8009-077bf5bcdfb4": {
+        "~:path": "",
+        "~:deleted": true,
+        "~:main-instance-id": "~u68627fe4-ada9-80a0-8009-077bf5b9ee4e",
+        "~:objects": {
+          "~u68627fe4-ada9-80a0-8009-077bf5b9ee4e": {
+            "~#shape": {
+              "~:y": 30,
+              "~:hide-fill-on-export": false,
+              "~:transform": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:rotation": 0,
+              "~:hide-in-viewer": true,
+              "~:name": "Chip",
+              "~:variant-name": "Active",
+              "~:width": 80.0000011920929,
+              "~:type": "~:frame",
+              "~:touched": {
+                "~#set": []
+              },
+              "~:points": [
+                {
+                  "~#point": {
+                    "~:x": 630,
+                    "~:y": 30
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 710.0000011920929,
+                    "~:y": 30
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 710.0000011920929,
+                    "~:y": 61.99999928474426
+                  }
+                },
+                {
+                  "~#point": {
+                    "~:x": 630,
+                    "~:y": 61.99999928474426
+                  }
+                }
+              ],
+              "~:fixed-scroll": false,
+              "~:r2": 0,
+              "~:component-root": true,
+              "~:proportion-lock": false,
+              "~:transform-inverse": {
+                "~#matrix": {
+                  "~:a": 1.0,
+                  "~:b": 0.0,
+                  "~:c": 0.0,
+                  "~:d": 1.0,
+                  "~:e": 0.0,
+                  "~:f": 0.0
+                }
+              },
+              "~:r3": 0,
+              "~:constraints-v": "~:top",
+              "~:constraints-h": "~:left",
+              "~:r1": 0,
+              "~:id": "~u68627fe4-ada9-80a0-8009-077bf5b9ee4e",
+              "~:parent-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+              "~:component-id": "~u68627fe4-ada9-80a0-8009-077bf5bcdfb4",
+              "~:frame-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+              "~:strokes": [],
+              "~:x": 630,
+              "~:main-instance": true,
+              "~:proportion": 1,
+              "~:r4": 0,
+              "~:selrect": {
+                "~#rect": {
+                  "~:x": 630,
+                  "~:y": 30,
+                  "~:width": 80.0000011920929,
+                  "~:height": 31.999999284744263,
+                  "~:x1": 630,
+                  "~:y1": 30,
+                  "~:x2": 710.0000011920929,
+                  "~:y2": 61.99999928474426
+                }
+              },
+              "~:fills": [
+                {
+                  "~:fill-color": "#ff3366",
+                  "~:fill-opacity": 1
+                }
+              ],
+              "~:flip-x": null,
+              "~:variant-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d",
+              "~:height": 31.999999284744263,
+              "~:component-file": "~u0810e161-5477-81e1-8008-d94c91d8ab73",
+              "~:flip-y": null,
+              "~:shapes": []
+            }
+          }
+        },
+        "~:name": "Chip",
+        "~:variant-properties": [
+          {
+            "~:name": "State",
+            "~:value": "Active"
+          }
+        ],
+        "~:modified-at": "~m1796116286174",
+        "~:main-instance-page": "~u0810e161-5477-81e1-8008-d94c91d8ab74",
+        "~:id": "~u68627fe4-ada9-80a0-8009-077bf5bcdfb4",
+        "~:variant-id": "~u68627fe4-ada9-80a0-8009-077bf5ca9c7d"
       }
     }
   }

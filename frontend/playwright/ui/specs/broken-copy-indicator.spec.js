@@ -76,9 +76,9 @@ test("Shows the broken indicator when every selected copy is broken", async ({
   await expect(brokenIndicator(workspacePage)).toBeVisible();
 });
 
-// "Banner" is a main with a copy of "Icon" inside ("Nested in main"), and
-// "Banner copy" is a copy of it ("Nested in copy"). Deleting the "Icon" main
-// breaks both nested copies.
+// "Banner" is a main with a copy of the local "Icon" inside ("Nested in
+// main"), and "Banner copy" is a copy of it ("Nested in copy"). Both nested
+// copies are healthy until the "Icon" main is deleted.
 const breakNestedCopies = async (workspacePage) => {
   await workspacePage.clickLeafLayer("Icon");
   await workspacePage.page.keyboard.press("Delete");
@@ -127,7 +127,9 @@ test("Offers only detach on a mix of broken and healthy copies", async ({
 }) => {
   const workspacePage = new WorkspacePage(page);
   await workspacePage.clickLeafLayer("Deleted copy");
-  await workspacePage.clickLeafLayer("Healthy copy", { modifiers: ["ControlOrMeta"] });
+  await workspacePage.clickLeafLayer("Healthy copy", {
+    modifiers: ["ControlOrMeta"],
+  });
 
   await expect(brokenIndicator(workspacePage)).toHaveCount(0);
   await openComponentMenu(workspacePage);
@@ -140,14 +142,14 @@ test("Offers only detach on the right-click menu of broken and healthy copies", 
 }) => {
   const workspacePage = new WorkspacePage(page);
   await workspacePage.clickLeafLayer("Deleted copy");
-  await workspacePage.clickLeafLayer("Healthy copy", { modifiers: ["ControlOrMeta"] });
+  await workspacePage.clickLeafLayer("Healthy copy", {
+    modifiers: ["ControlOrMeta"],
+  });
   await workspacePage.layerRow("Healthy copy").click({ button: "right" });
 
   const contextMenu = workspacePage.contextMenuForShape;
   await expect(contextMenu.getByText("Detach instances")).toBeVisible();
-  await expect(contextMenu.getByText("Restore main component")).toHaveCount(
-    0,
-  );
+  await expect(contextMenu.getByText("Restore main component")).toHaveCount(0);
 });
 
 test("Offers no actions on a main selected with a copy", async ({ page }) => {
@@ -169,17 +171,94 @@ test("Offers no actions when a broken copy nested in a broken copy is selected",
   page,
 }) => {
   const workspacePage = new WorkspacePage(page);
-  // Deleting the "Banner" main breaks "Banner copy", which holds the broken
-  // "Nested in copy".
+  // Deleting the "Icon" main breaks "Nested in copy", and deleting the
+  // "Banner" main breaks "Banner copy", which holds it.
+  await breakNestedCopies(workspacePage);
   await workspacePage.selectLayer("Banner");
   await page.keyboard.press("Delete");
-  await workspacePage.clickToggableLayer("Banner copy");
 
   await workspacePage.clickLeafLayer("Nested in copy");
-  await workspacePage.clickLeafLayer("Deleted copy", { modifiers: ["ControlOrMeta"] });
+  await workspacePage.clickLeafLayer("Deleted copy", {
+    modifiers: ["ControlOrMeta"],
+  });
 
   await expect(brokenIndicator(workspacePage)).toBeVisible();
   await expect(
     workspacePage.rightSidebar.getByRole("button", { name: "Options" }),
   ).toHaveCount(0);
+});
+
+test("Keeps the actions of a copy selected with a layer of another copy", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  // The layers inside a copy are not components: they must not take the
+  // actions of the selected copies away.
+  await workspacePage.clickToggableLayer("Healthy copy");
+  await workspacePage.selectLayer("Deleted copy");
+  const healthyCopyLayer = page
+    .getByTestId("children-d8f8bf78-0231-80d8-8008-d94d164a297d")
+    .getByTestId("layer-row");
+  await healthyCopyLayer.click({ modifiers: ["ControlOrMeta"] });
+  await healthyCopyLayer.click({ button: "right" });
+
+  const contextMenu = workspacePage.contextMenuForShape;
+  await expect(contextMenu.getByText("Restore main component")).toBeVisible();
+});
+
+// "Chip" has two variants: "Default" and "Active". The "Active" main was
+// deleted, so "Active copy 1" and "Active copy 2" are broken and "Default
+// copy" is healthy.
+const variantProperty = (workspacePage) =>
+  workspacePage.rightSidebar.getByText("State", { exact: true });
+
+test("Hides the variant properties of broken and healthy variant copies", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  await workspacePage.clickLeafLayer("Default copy");
+  await expect(variantProperty(workspacePage)).toBeVisible();
+
+  await workspacePage.clickLeafLayer("Active copy 1", {
+    modifiers: ["ControlOrMeta"],
+  });
+
+  await expect(
+    workspacePage.rightSidebar.getByTestId("component-pill-button"),
+  ).toContainText("Mixed");
+  await expect(brokenIndicator(workspacePage)).toHaveCount(0);
+  await expect(variantProperty(workspacePage)).toHaveCount(0);
+  await openComponentMenu(workspacePage);
+  await expect(page.getByText("Detach instances")).toBeVisible();
+  await expect(page.getByText("Restore variant")).toHaveCount(0);
+});
+
+test("Hides the variant properties of broken variant copies", async ({
+  page,
+}) => {
+  const workspacePage = new WorkspacePage(page);
+  await workspacePage.clickLeafLayer("Active copy 1");
+  await workspacePage.clickLeafLayer("Active copy 2", {
+    modifiers: ["ControlOrMeta"],
+  });
+
+  await expect(
+    workspacePage.rightSidebar.getByTestId("component-pill-button"),
+  ).toContainText("Mixed");
+  await expect(brokenIndicator(workspacePage)).toBeVisible();
+  await expect(variantProperty(workspacePage)).toHaveCount(0);
+  await openComponentMenu(workspacePage);
+  await expect(page.getByText("Detach instances")).toBeVisible();
+  await expect(page.getByText("Restore variant")).toBeVisible();
+});
+
+test("Describes the broken state on the component button", async ({ page }) => {
+  const workspacePage = new WorkspacePage(page);
+  await workspacePage.clickLeafLayer("Orphan copy");
+
+  await expect(
+    workspacePage.rightSidebar.getByTestId("component-pill-button"),
+  ).toHaveAccessibleDescription(
+    "Main component not found. This copy won’t receive updates.",
+  );
 });

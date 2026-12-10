@@ -393,10 +393,24 @@
         :show-grids? true
         :is-hidden is-hidden}])))
 
+(defn broken-copy?
+  "True when the shape is a component copy whose main component cannot
+  be found: its library is not connected to the file, or the component
+  was deleted. `component` is the one the shape resolves to, deleted
+  components included."
+  [shape component]
+  (and (not (ctk/main-instance? shape))
+       (or (nil? component)
+           (true? (:deleted component)))))
+
 (defn generate-components-menu-entries
   [shapes & {:keys [for-design-tab?]}]
   (let [multi               (> (count shapes) 1)
-        copies              (filter ctk/in-component-copy? shapes)
+        ;; Only the heads of the copies: the layers inside a copy also
+        ;; have a shape-ref, but they are not components themselves
+        copies              (filter #(and (ctk/in-component-copy? %)
+                                          (ctk/instance-head? %))
+                                    shapes)
 
         current-file-id     (mf/use-ctx ctx/current-file-id)
         current-page-id     (mf/use-ctx ctx/current-page-id)
@@ -416,7 +430,7 @@
                                 (or (= library-id current-file-id)
                                     (some? (get libraries library-id)))))
 
-        dangling-copies     (filter #(nil? (find-component % false)) copies)
+        dangling-copies     (filter #(broken-copy? % (find-component % true)) copies)
 
         restorable-copies   (filter local-or-exists dangling-copies)
 

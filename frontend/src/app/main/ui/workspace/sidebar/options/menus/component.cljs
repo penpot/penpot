@@ -868,6 +868,9 @@
 
         menu-entries? (seq menu-entries)
 
+        broken-id  (mf/use-id)
+        broken-msg (tr "workspace.options.component.broken")
+
         on-menu-click
         (mf/use-fn
          (mf/deps menu-open* menu-open?)
@@ -892,6 +895,7 @@
                                     :with-menu menu-entries?
                                     :broken is-broken)
                :data-testid "component-pill-button"
+               :aria-describedby (when ^boolean is-broken broken-id)
                :on-click on-click
                :disabled disabled}
 
@@ -906,11 +910,16 @@
          [:div {:class (stl/css :pill-btn-subtext)}
           subtext])]
 
+      ;; The tooltip only shows on hover, so the button carries the same
+      ;; text as its description for keyboard and screen reader users
       (when ^boolean is-broken
-        [:> tooltip* {:content (tr "workspace.options.component.broken")
-                      :class (stl/css :pill-btn-broken)}
-         [:> icon* {:icon-id i/orphan
-                    :size "m"}]])]
+        [:*
+         [:span {:id broken-id :hidden true} broken-msg]
+         [:> tooltip* {:content broken-msg
+                       :class (stl/css :pill-btn-broken)}
+          [:> icon* {:icon-id i/orphan
+                     :size "m"
+                     :aria-hidden true}]]])]
 
      (when menu-entries?
        [:div {:class (stl/css :pill-actions)}
@@ -933,15 +942,6 @@
                     :class (stl/css :pill-actions-dropdown-item)
                     :on-click (partial do-action action)}
                [:span {:class (stl/css :pill-actions-dropdown-item-label)} title]]))]]])]))
-
-(defn- broken-copy?
-  "True when the shape is a component copy whose main component cannot
-  be found: its library is not connected to the file, or the component
-  was deleted."
-  [shape component]
-  (and (not (ctk/main-instance? shape))
-       (or (nil? component)
-           (true? (:deleted component)))))
 
 (mf/defc component-menu*
   [{:keys [shapes is-swap-opened]}]
@@ -968,7 +968,7 @@
                                                       current-file
                                                       libraries
                                                       {:include-deleted? true}) shapes)
-        broken          (map broken-copy? shapes components)
+        broken          (map cmm/broken-copy? shapes components)
         all-broken?     (every? true? broken)
 
         ;; A broken copy hides the variant data of the whole selection
@@ -1096,7 +1096,7 @@
                                         (cpn/last-path shape-name))
                                 :subtext (when (and can-swap?
                                                     (or (not multi) same-variant?)
-                                                    (not (broken-copy? shape component)))
+                                                    (not (cmm/broken-copy? shape component)))
                                            (cpn/merge-path-item-with-dot path (:name component)))
                                 :on-click open-component-panel
                                 :disabled (or is-swap-opened (not can-swap?))
