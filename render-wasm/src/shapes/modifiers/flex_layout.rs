@@ -9,9 +9,8 @@ use crate::uuid::Uuid;
 
 use std::collections::{HashMap, VecDeque};
 
-use super::common::{clamp_size, has_in_flow_children, GetBounds};
+use super::common::{clamp_size, has_in_flow_children, GetBounds, MIN_SIZE};
 
-const MIN_SIZE: f32 = 0.01;
 const MAX_SIZE: f32 = f32::INFINITY;
 const TRACK_TOLERANCE: f32 = 0.01;
 

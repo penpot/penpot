@@ -1501,6 +1501,18 @@ mod tests {
     }
 
     #[test]
+    fn test_auto_flex_board_keeps_the_minimum_size_under_a_zero_maximum() {
+        let zero = SizeLimits {
+            max_w: Some(0.0),
+            ..NO_LIMITS
+        };
+        for direction in [FlexDirection::Row, FlexDirection::Column] {
+            let (board, _) = auto_flex_bounds(direction, START, zero);
+            assert_bounds(board, (0.0, 0.0, 0.01, 50.0), "zero maximum");
+        }
+    }
+
+    #[test]
     fn test_auto_flex_board_aligns_children_in_its_constrained_size() {
         let min = SizeLimits {
             min_w: Some(200.0),
@@ -1897,6 +1909,16 @@ mod tests {
             max_h: Some(20.0),
         };
         assert_bounds(size(conflicting), (0.0, 0.0, 200.0, 120.0), "conflicting");
+    }
+
+    #[test]
+    fn test_auto_grid_board_keeps_the_minimum_size_under_a_zero_maximum() {
+        let zero = SizeLimits {
+            max_w: Some(0.0),
+            ..NO_LIMITS
+        };
+        let (board, _) = auto_grid_bounds(FIXED_50, false, zero);
+        assert_bounds(board, (0.0, 0.0, 0.01, 50.0), "zero maximum");
     }
 
     #[test]

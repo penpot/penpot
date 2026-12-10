@@ -10,9 +10,8 @@ use crate::uuid::Uuid;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use super::common::{clamp_size, has_non_absolute_children, GetBounds};
+use super::common::{clamp_size, has_non_absolute_children, GetBounds, MIN_SIZE};
 
-const MIN_SIZE: f32 = 0.01;
 const MAX_SIZE: f32 = f32::INFINITY;
 
 #[derive(Debug)]
