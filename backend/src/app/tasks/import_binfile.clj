@@ -29,6 +29,15 @@
    [datoteka.fs :as fs]
    [integrant.core :as ig]))
 
+(def schema:missing-font
+  "A custom font that the imported files use and the team does not have."
+  [:map {:title "missing-font"}
+   [:font-id :string]
+   [:font-family :string]
+   [:font-variant-id {:optional true} [:maybe :string]]
+   [:font-weight {:optional true} [:maybe :string]]
+   [:font-style {:optional true} [:maybe :string]]])
+
 (def schema:params
   "Business params of an import: where the package goes, its name, the
   format version and the manifest metadata kept for audit."
@@ -100,6 +109,7 @@
   [:map {:title "import-binfile-result" :closed true}
    [:file-ids   [:vector ::sm/uuid]]
    [:resolution {:optional true} schema:resolution]
+   [:missing-fonts {:optional true} [:vector schema:missing-font]]
    [:name       [:or [:string {:max 250}]
                  [:map-of ::sm/uuid [:string {:max 250}]]]]
    [:version    [:enum 1 3]]])

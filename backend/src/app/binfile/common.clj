@@ -11,6 +11,7 @@
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.fonts :as cff]
    [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
@@ -1085,6 +1086,11 @@
         load-fn     (fn [library-id]
                       (get-file cfg library-id :migrate? false))]
     (weak/loadable-weak-value-map library-ids load-fn {id file})))
+
+(defn get-team-fonts
+  "The custom fonts of the team, as `app.common.files.fonts` expects them."
+  [conn team-id]
+  (cff/team-fonts (db/query conn :team-font-variant {:team-id team-id :deleted-at nil})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

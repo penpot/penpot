@@ -15,6 +15,7 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.fonts :as cff]
    [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as-alias fmg]
    [app.common.files.tokens :as cfo]
@@ -957,6 +958,14 @@
      :components components
      :plugin-data plugin-data}))
 
+(defn- relink-fonts
+  "Relink the fonts of the file data to those of the team, and take note of the
+  ones that remain missing, for the user to choose what to do with them."
+  [data {:keys [::team-fonts ::missing-fonts]}]
+  (let [data (cff/relink-fonts data team-fonts)]
+    (vswap! missing-fonts into (cff/get-missing-fonts data team-fonts))
+    data))
+
 (defn- import-file
   [{:keys [::db/conn ::bfc/project-id ::manifest] :as cfg}
    {file-id :id file-name :name}
@@ -1021,6 +1030,7 @@
     (let [data (-> (read-file-data cfg file-id (:tokens-source file))
                    (d/without-nils)
                    (assoc :id file-id')
+                   (relink-fonts cfg)
                    (cond-> (:options file)
                      (assoc :options (:options file)))
                    (cond-> (:tokens-source file)
@@ -1290,6 +1300,9 @@
 
   (let [files    (get manifest :files)
         total    (count files)
+        cfg      (assoc cfg
+                        ::team-fonts (bfc/get-team-fonts (::db/conn cfg) (::bfc/team-id cfg))
+                        ::missing-fonts (volatile! #{}))
         file-ids (reduce (fn [result [index file]]
                            (let [name' (get file :name)
                                  file  (assoc file :name name')]
@@ -1309,8 +1322,10 @@
     (let [resolution (resolve-and-link-libraries cfg files-info)]
 
       (bfm/apply-pending-migrations! cfg)
-      {:file-ids   file-ids
-       :resolution resolution})))
+      (cond-> {:file-ids   file-ids
+               :resolution resolution}
+        (seq @(::missing-fonts cfg))
+        (assoc :missing-fonts (vec @(::missing-fonts cfg)))))))
 
 (defn- import-files
   [{:keys [::bfc/timestamp ::bfc/input] :or {timestamp (ct/now)} :as cfg}]

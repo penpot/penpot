@@ -3875,3 +3875,100 @@
         root      (get-in imported [:data :pages-index page-id :objects uuid/zero])]
     (t/is (= [second-id first-id] (:shapes root)))
     (t/is (= "Custom root" (:name root)))))
+
+(defn- export-file-with-font
+  "A package with a file whose text uses `font-id`, a custom font of another
+  team."
+  [profile font-id]
+  (let [file     (prepare-simple-file profile)
+        shape-id (uuid/custom 2 2)
+        content  {:type "root"
+                  :children [{:type "paragraph-set"
+                              :children [{:type "paragraph"
+                                          :children [{:text "hello"
+                                                      :font-id font-id
+                                                      :font-family "Somefont"
+                                                      :font-variant-id "normal-700"
+                                                      :font-weight "700"
+                                                      :font-style "normal"
+                                                      :fills []}]}]}]}]
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :changes
+     [{:type :add-obj
+       :page-id (uuid/custom 1 1)
+       :id shape-id
+       :parent-id uuid/zero
+       :frame-id uuid/zero
+       :components-v2 true
+       :obj (cts/setup-shape {:id shape-id
+                              :name "text"
+                              :type :text
+                              :x 0 :y 0 :width 10 :height 10
+                              :content content
+                              :frame-id uuid/zero
+                              :parent-id uuid/zero})}])
+    (export-file file)))
+
+(defn- import-with-fonts
+  "Import the package and answer its result and the font of its text."
+  [profile path]
+  (let [result   (-> th/*system*
+                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/team-id (:default-team-id profile))
+                     (assoc ::bfc/profile-id (:id profile))
+                     (assoc ::bfc/input path)
+                     (v3/import-files!))
+        imported (bfc/get-file th/*system* (first (:file-ids result)) :realize? true)]
+    [result
+     (first (for [page  (vals (get-in imported [:data :pages-index]))
+                  shape (vals (:objects page))
+                  :when (= :text (:type shape))]
+              (get-in shape [:content :children 0 :children 0 :children 0])))]))
+
+(defn- insert-team-font!
+  [profile font-id family weight]
+  (th/db-insert! :team-font-variant
+                 {:id (uuid/next)
+                  :team-id (:default-team-id profile)
+                  :font-id font-id
+                  :font-family family
+                  :font-weight weight
+                  :font-style "normal"}))
+
+(t/deftest import-binfile-v3-relinks-fonts-by-family
+  (let [profile (th/create-profile* 1)
+        font-id (uuid/next)
+        output  (export-file-with-font profile (str "custom-" (uuid/next)))]
+    (insert-team-font! profile font-id "somefont" 700)
+    (let [[result text] (import-with-fonts profile output)]
+      (t/is (= (str "custom-" font-id) (:font-id text)))
+      (t/is (= "somefont" (:font-family text)))
+      (t/is (= "normal-700" (:font-variant-id text)))
+      (t/is (nil? (:missing-fonts result))))))
+
+(t/deftest import-binfile-v3-keeps-a-variant-the-team-does-not-have
+  (let [profile (th/create-profile* 1)
+        missing (str "custom-" (uuid/next))
+        output  (export-file-with-font profile missing)]
+    (insert-team-font! profile (uuid/next) "Somefont" 400)
+    (let [[result text] (import-with-fonts profile output)]
+      (t/is (= missing (:font-id text)))
+      (t/is (= [{:font-id missing
+                 :font-family "Somefont"
+                 :font-variant-id "normal-700"
+                 :font-weight "700"
+                 :font-style "normal"}]
+               (:missing-fonts result))))))
+
+(t/deftest import-binfile-v3-reports-missing-fonts
+  (let [profile    (th/create-profile* 1)
+        missing    (str "custom-" (uuid/next))
+        [result _] (import-with-fonts profile (export-file-with-font profile missing))]
+    (t/is (= [{:font-id missing
+               :font-family "Somefont"
+               :font-variant-id "normal-700"
+               :font-weight "700"
+               :font-style "normal"}]
+             (:missing-fonts result)))))
