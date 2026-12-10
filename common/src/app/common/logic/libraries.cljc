@@ -9,6 +9,7 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.variant :as cfv]
@@ -3126,6 +3127,64 @@
          (maybe-sync sync-colors? done? #(generate-sync-file % file-id :colors asset-id library-id libraries current-file-id early-return?))
          (maybe-sync sync-typographies? done? #(generate-sync-file % file-id :typographies asset-id library-id libraries current-file-id early-return?))))))
 
+
+(def ^:private max-swap-propagation-depth
+  "Maximum number of nested mains the sync of a swap climbs through."
+  8)
+
+(defn- changed-component-ids
+  "Ids of the components whose main `changes` modify, checked against the
+  file `data` as it was before the changes."
+  [data changes]
+  (into #{} (mapcat (partial cfc/components-changed data)) changes))
+
+(defn generate-swap-propagation
+  "When the swap in `changes` modifies a component main, adds to `changes`
+  the sync of the copies of that main, and of the copies of the mains that
+  contain them, so the swap and its copies are saved as one valid change
+  set. `libraries` holds the current file, without the swap applied, under
+  `file-id`. Return `changes` untouched for a swap outside a main."
+  [changes file-id libraries]
+  (let [file (get libraries file-id)
+        redo (:redo-changes changes)
+        ids  (changed-component-ids (:data file) redo)]
+    (if (empty? ids)
+      changes
+      (loop [changes changes
+             data    (cfc/process-changes (:data file) redo false)
+             ids     ids
+             depth   0]
+        (cond
+          (empty? ids)
+          changes
+
+          (>= depth max-swap-propagation-depth)
+          (do (log/wrn :hint "swap propagation reached the nesting limit"
+                       :file-id file-id
+                       :component-ids (map str ids))
+              changes)
+
+          :else
+          (let [[changes data ids]
+                (reduce (fn [[changes data next-ids] component-id]
+                          (let [libraries (assoc libraries file-id (assoc file :data data))
+                                sync      (generate-sync-file-changes (pcb/empty-changes nil)
+                                                                      nil
+                                                                      :components
+                                                                      file-id
+                                                                      component-id
+                                                                      file-id
+                                                                      libraries
+                                                                      file-id)
+                                sync-redo (:redo-changes sync)]
+                            (if (seq sync-redo)
+                              [(pcb/concat-changes changes sync)
+                               (cfc/process-changes data sync-redo false)
+                               (into next-ids (changed-component-ids data sync-redo))]
+                              [changes data next-ids])))
+                        [changes data #{}]
+                        ids)]
+            (recur changes data ids (inc depth))))))))
 
 (defn generate-sync-head
   [changes file-full libraries container id reset?]
