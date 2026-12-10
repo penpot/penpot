@@ -252,7 +252,7 @@
               (rx/create
                (fn [subs]
                  (wasm.api/init-canvas-context (js/OffscreenCanvas. 64 64))
-                 (wasm.api/set-objects-callback shapes #(rx/push! subs :done))
+                 (wasm.api/set-objects-callback shapes objects #(rx/push! subs :done))
                  nil))]
 
           (if (d/not-empty? shapes)

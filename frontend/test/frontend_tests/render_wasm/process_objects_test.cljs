@@ -17,9 +17,12 @@
   (:require
    [app.common.render-wasm.mem :as mem]
    [app.common.render-wasm.wasm :as wasm]
+   [app.common.types.shape :as cts]
+   [app.common.uuid :as uuid]
    [app.render-wasm.api :as wasm.api]
    [beicon.v2.core :as rx]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [cuerdas.core :as str]))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -50,10 +53,10 @@
   "Each shape in the input must go through set-object exactly once."
   (let [shapes      [(make-shape :text) (make-shape :text) (make-shape :rect)]
         visited-ids (atom [])
-        mock-set    (fn [s] (swap! visited-ids conj (:id s)) {:thumbnails [] :full []})
+        mock-set    (fn [s _] (swap! visited-ids conj (:id s)) {:thumbnails [] :full []})
         mock-pend   (fn [_sh _t _f _fp _cb] nil)]
 
-    (with-mocks* mock-set mock-pend #(wasm.api/process-objects shapes))
+    (with-mocks* mock-set mock-pend #(wasm.api/process-objects shapes {}))
 
     (t/is (= (mapv :id shapes) @visited-ids)
           "set-object called once per shape in order")))
@@ -65,10 +68,10 @@
    font fetch."
   (let [shapes    [(make-shape :text) (make-shape :text)]
         captured  (atom nil)
-        mock-set  (fn [_s] {:thumbnails [] :full []})
+        mock-set  (fn [_ _] {:thumbnails [] :full []})
         mock-pend (fn [sh t f _fp cb] (reset! captured {:shapes sh :thumbnails t :full f :cb cb}))]
 
-    (with-mocks* mock-set mock-pend #(wasm.api/process-objects shapes))
+    (with-mocks* mock-set mock-pend #(wasm.api/process-objects shapes {}))
 
     (t/is (some? @captured)
           "process-pending was called")
@@ -93,7 +96,7 @@
         ;; Simulate deduplication: shape-a triggers a real font fetch,
         ;; shape-b gets an empty pending list (same URL already in :fetching).
         mock-set
-        (fn [s]
+        (fn [s _]
           (if (= (:id s) (:id shape-a))
             {:thumbnails [{:key "font-url" :callback font-cb}] :full []}
             {:thumbnails [] :full []}))
@@ -101,7 +104,7 @@
         mock-pend
         (fn [sh t f _fp _cb] (reset! captured {:shapes sh :thumbnails t :full f}))]
 
-    (with-mocks* mock-set mock-pend #(wasm.api/process-objects shapes))
+    (with-mocks* mock-set mock-pend #(wasm.api/process-objects shapes {}))
 
     ;; The single font callback from shape-a is present...
     (t/is (= 1 (count (:thumbnails @captured)))
@@ -134,3 +137,14 @@
   (with-redefs [wasm/internal-module          #js {}
                 wasm/context-initialized? false]
     (t/is (nil? (wasm.api/set-shape-blend-mode :multiply)))))
+
+(t/deftest svg-raw-markup-takes-children-from-the-given-objects
+  ;; Workers have no workspace store: the children must come from `objects` (#13690)
+  (let [text-id  (uuid/custom 1 1)
+        node-id  (uuid/custom 1 2)
+        svg-raw  (fn [attrs] (cts/setup-shape (merge {:type :svg-raw :x 0 :y 0 :width 100 :height 30} attrs)))
+        text     (svg-raw {:id text-id :shapes [node-id]
+                           :content {:tag :text :attrs {:x "0" :y "20"} :content ["Hello SVG"]}})
+        node     (svg-raw {:id node-id :parent-id text-id :content "Hello SVG"})]
+    (t/is (str/includes? (wasm.api/get-static-markup text {text-id text node-id node})
+                         ">Hello SVG</text>"))))
