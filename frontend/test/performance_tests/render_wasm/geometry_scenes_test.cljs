@@ -16,7 +16,9 @@
    [benches.render-wasm.scenes.plus]
    [benches.render-wasm.snapshot :as snapshot]
    [cljs.test :as t :include-macros true]
-   [performance-tests.render-wasm.test-helpers :as helpers]))
+   [clojure.string :as str]
+   [performance-tests.render-wasm.test-helpers :as helpers]
+   [shadow.resource :as resource]))
 
 (t/deftest curved-paths-use-canonical-content-and-stable-order
   (let [params   {:count 12 :width 1920 :height 1080 :seed 42}
@@ -75,6 +77,31 @@
     (t/is (= (:id mask) (:id (nth uploaded 2))))
     (t/is (= (count (:objects scene)) (count uploaded)))
     (t/is (= scene (snapshot/validate! scene)))))
+
+
+(t/deftest large-board-replays-its-swatches
+  (let [build        (:build (decl/registered-scene :large-board))
+        get-swatches (fn [scene]
+                       (filterv #(= :rect (:type %)) (snapshot/upload-order scene)))
+        instance     (build {:seed 42})
+        board        (get-in instance [:objects (snapshot/ref-id instance :board)])
+        {:keys [x1 y1 x2 y2]} (:selrect board)
+        swatches     (get-swatches instance)
+        ids          (mapv :id swatches)
+        fixture-ids  (str/split-lines
+                      (resource/inline "benches/render_wasm/fixtures/large_board_rectangle_ids.txt"))]
+    (t/testing "The swatches fit inside the board"
+      (t/is (= 5000 (count swatches)))
+      (t/is (every? (fn [{:keys [selrect]}]
+                      (and (<= x1 (:x1 selrect) (:x2 selrect) x2)
+                           (<= y1 (:y1 selrect) (:y2 selrect) y2)))
+                    swatches)))
+    (t/testing "The swatches replay the fixture in upload order across seeds"
+      (t/is (= fixture-ids (mapv str ids)))
+      (t/is (every? #(and (uuid/user-provided? %)
+                          (= \8 (nth (str %) 14)))
+                    ids))
+      (t/is (= ids (mapv :id (get-swatches (build {:seed 43}))))))))
 
 (t/deftest camera-cases-share-each-scene-seed
   (doseq [scene-id [:paths :plus :masks]]

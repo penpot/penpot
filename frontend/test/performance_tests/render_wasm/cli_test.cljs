@@ -14,7 +14,7 @@
 
 (def ^:private measurement-defaults
   {:seed 42 :filter nil :warmups 3 :repetitions 10
-   :timeout-ms 30000 :startup-timeout-ms 30000 :output-dir nil
+   :timeout-ms 120000 :startup-timeout-ms 30000 :output-dir nil
    :screenshots false :require-gpu false :memory false :browsers [:chromium]})
 
 (def ^:private comparison-defaults
@@ -283,8 +283,8 @@
                            ["run" #"--warmups N\s+3"]
                            ["run" #"--seed N\s+42"]
                            ["run" #"--repetitions N\s+10"]
-                           ["run" #"--timeout-ms MS\s+30000\s+Case deadline"]
-                           ["ab" #"--timeout-ms MS\s+30000\s+Case deadline"]
+                           ["run" #"--timeout-ms MS\s+120000\s+Case deadline"]
+                           ["ab" #"--timeout-ms MS\s+120000\s+Case deadline"]
                            ["run" #"--features FEATURES\s+\[\]"]
                            ["run" #"--\[no-\]default-features\s+true"]
                            ["run" #"--build-timeout-ms MS\s+300000"]

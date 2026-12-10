@@ -37,6 +37,7 @@
    [benches.render-wasm.random :as random]
    benches.render-wasm.scenes.flex
    benches.render-wasm.scenes.groups
+   benches.render-wasm.scenes.large-board
    benches.render-wasm.scenes.masks
    benches.render-wasm.scenes.paths
    benches.render-wasm.scenes.plus

@@ -65,6 +65,27 @@ to the `:require` list in [`cases.cljs`](cases.cljs). **Also,** both Node and
 the browser load that list, so we must keep the namespace and its imports usable
 from Node.
 
+### Shape IDs
+
+Shapes and containers accept a UUID in their attributes:
+
+```clojure
+(sb/frame :board {:id board-id :x 0 :y 0 :width 200 :height 150}
+  (sb/rect :tile {:id tile-id :x 20 :y 20 :width 40 :height 40}))
+```
+
+The IDs must be unique within the scene. The root uses `uuid/zero`. Supply
+each ID on its shape. `:defaults` can set attributes such as position or fill.
+The builder consumes the same draws with either explicit or generated IDs,
+so changing one ID leaves later generated values unchanged.
+
+A case that uses `scene/reset` rebuilds the scene with the same IDs and
+hierarchy. [`large-board`](scenes/large_board.cljs) assigns rectangle IDs in
+panel and swatch order from a [fixture](fixtures/large_board_rectangle_ids.txt).
+The fixture holds 5,000 IDs in mint order from one run of Penpot's JavaScript
+`uuid/next` at revision `4a19a6baf1`, using the system clock and entropy.
+The board and groups use the builder's seeded IDs.
+
 ## 2. Declare a case
 
 Paste the case below its scene. Cases are named with a prefix: in
