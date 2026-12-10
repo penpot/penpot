@@ -606,7 +606,6 @@
 
   ([properties-list distinct-mark]
    (assert (or (sequential? properties-list) (nil? properties-list)))
-   (assert (or (string? distinct-mark) (nil? distinct-mark)))
    (let [grouped (group-properties-by-name (apply concat properties-list))
          check-values (fn [values]
                         (let [vals (map :value values)]
