@@ -25,9 +25,7 @@ flow.
 If the running agent cannot write (for example, the plan agent), say so and
 stop — this skill needs the build agent.
 
-The user pushes from their own shell. Never push, force-push or modify a
-remote. If the command reports that the branch was not pushed, tell the user
-to push it and invoke the skill again.
+Opening or updating a PR does not authorize a push. If the command reports that the branch was not pushed, report that blocker. Handle a separate explicit push request under `AGENTS.md`.
 
 For draft PRs, warn that CI does not run on them and only add `--draft` when
 the user agrees.
