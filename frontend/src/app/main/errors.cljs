@@ -1278,14 +1278,13 @@
     (catch :default _
       false)))
 
-(defonce uncaught-error-handler
+(defn install-uncaught-error-handler
+  "Install global error listeners and return a function that removes them."
+  []
   (letfn [(on-unhandled-error [event]
             (.preventDefault ^js event)
             (when-let [cause (unchecked-get event "error")]
               (cond
-                (stale-asset-error? cause)
-                (cf/throttled-reload :reason (ex-message cause))
-
                 ;; Plugin errors: log to console and ignore
                 (from-plugin? cause)
                 (ex/print-throwable cause :prefix "Plugin Error")
@@ -1293,6 +1292,9 @@
                 ;; Other ignorable exceptions: ignore silently
                 (is-ignorable-exception? cause)
                 nil
+
+                (stale-asset-error? cause)
+                (cf/throttled-reload :reason (ex-message cause))
 
                 ;; Raw fetch failures: connectivity, not a crash
                 (http/network-failure? cause)
@@ -1314,9 +1316,6 @@
             (.preventDefault ^js event)
             (when-let [cause (unchecked-get event "reason")]
               (cond
-                (stale-asset-error? cause)
-                (cf/throttled-reload :reason (ex-message cause))
-
                 ;; Plugin errors: log to console and ignore
                 (from-plugin? cause)
                 (ex/print-throwable cause :prefix "Plugin Error")
@@ -1324,6 +1323,9 @@
                 ;; Other ignorable exceptions: ignore silently
                 (is-ignorable-exception? cause)
                 nil
+
+                (stale-asset-error? cause)
+                (cf/throttled-reload :reason (ex-message cause))
 
                 ;; Raw fetch failures: connectivity, not a crash
                 (http/network-failure? cause)
@@ -1345,3 +1347,6 @@
     (fn []
       (.removeEventListener g/window "error" on-unhandled-error)
       (.removeEventListener g/window "unhandledrejection" on-unhandled-rejection))))
+
+(defonce uncaught-error-handler
+  (install-uncaught-error-handler))

@@ -6,8 +6,16 @@
 
 (ns frontend-tests.ui.error-boundary-test
   (:require
+   ["jsdom" :refer [JSDOM]]
+   ["react-dom" :as rd]
+   ["react-dom/client" :as rdc]
+   [app.config :as cf]
+   [app.main.refs :as refs]
    [app.main.ui.error-boundary :as eb]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [goog.functions :as gfn]
+   [okulary.core :as l]
+   [rumext.v2 :as mf]))
 
 (defn- match
   "A route match like the one `refs/route` holds, with `screen` as the
@@ -53,3 +61,44 @@
         b (eb/reset-keys (match :dashboard-recent {}))]
     (t/is (= (alength a) (alength b)))
     (t/is (not (identical? (aget a 0) (aget b 0))))))
+
+(defn- render-error
+  [error]
+  (let [window    (.-window (JSDOM. "<!doctype html><div id=\"root\"></div>"))
+        container (.getElementById (.-document window) "root")
+        caught    (atom [])
+        reloads   (atom [])
+        root      (rdc/createRoot container #js {:onCaughtError #(swap! caught conj %1)})
+        previous  (.-window js/globalThis)
+        child     (fn [] (throw error))
+        fallback  (fn [_] (mf/html [:div "fallback"]))]
+    (set! (.-window js/globalThis) window)
+    (try
+      (with-redefs [refs/route          (l/atom nil)
+                    gfn/debounce        (fn [f _] f)
+                    cf/throttled-reload (fn [& args] (swap! reloads conj args))]
+        (rd/flushSync
+         #(.render root (mf/element eb/error-boundary*
+                                    #js {:fallback fallback
+                                         :children (mf/element child)})))
+        {:caught @caught :reloads @reloads :markup (.-innerHTML container)})
+      (finally
+        (rd/flushSync #(.unmount root))
+        (.close window)
+        (set! (.-window js/globalThis) previous)))))
+
+(t/deftest extension-dynamic-import-error-does-not-reload
+  (let [error (js/TypeError. "Failed to fetch dynamically imported module")]
+    (set! (.-stack error) "TypeError\n    at load (chrome-extension://abc/script.js:1:1)")
+    (let [{:keys [caught reloads markup]} (render-error error)]
+      (t/is (= [error] caught))
+      (t/is (= "<div>fallback</div>" markup))
+      (t/is (empty? reloads)))))
+
+(t/deftest application-dynamic-import-error-reloads
+  (let [error (js/TypeError. "Failed to fetch dynamically imported module")]
+    (set! (.-stack error) "TypeError\n    at load (https://example.com/js/app.js:1:1)")
+    (let [{:keys [caught reloads markup]} (render-error error)]
+      (t/is (= [error] caught))
+      (t/is (= "<div>fallback</div>" markup))
+      (t/is (= [[:reason (.-message error)]] (mapv vec reloads))))))
