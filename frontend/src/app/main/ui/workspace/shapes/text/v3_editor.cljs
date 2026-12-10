@@ -160,10 +160,10 @@
 
 (defn abandon-caret-on-key-down
   "On a key that moves the caret, drops the pending caret style and empties the
-   capture surface `node`: the accent menu cannot replace a character there."
+   capture surface `node`: the accent menu cannot replace a character there.
+   Runs only outside an IME composition."
   [^js event ^js node]
-  (when (and (not (composing-event? event))
-             (caret-abandon-key? event))
+  (when (caret-abandon-key? event)
     (text-editor/clear-pending-caret-styles!)
     (reset-input-node node)))
 

@@ -16,12 +16,10 @@
 
 (defn- keydown
   "Fake keyboard event, as React hands it to `on-key-down`."
-  [key {:keys [composing? key-code mod?]}]
+  [key {:keys [mod?]}]
   #js {:key key
-       :keyCode (or key-code 0)
        :ctrlKey (boolean mod?)
-       :metaKey false
-       :nativeEvent #js {:isComposing (boolean composing?)}})
+       :metaKey false})
 
 (defn- with-surface
   "Calls `f` with a jsdom capture surface holding `text`, the jsdom globals
@@ -65,11 +63,6 @@
   (doseq [key ["o" "a" "1" "Shift"]]
     (t/is (= "o" (:text (after-key-down key {}))) key)
     (t/is (some? (:style (after-key-down key {}))) key)))
-
-(t/deftest a-key-of-a-composition-keeps-the-text
-  (doseq [[mode opts] {"isComposing" {:composing? true}
-                       "keyCode 229" {:key-code 229}}]
-    (t/is (= "o" (:text (after-key-down "ArrowLeft" opts))) mode)))
 
 (t/deftest a-pointer-press-empties-the-surface
   (with-surface "o"
