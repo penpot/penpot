@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Read-only planning and architecture analysis — produce a structured implementation plan with task breakdown, acceptance criteria, sizing, and checkpoints. Always output to the user with the plan, suggested save path and the next steps.
+description: Read-only planning and architecture analysis — produce a structured implementation plan with task breakdown, acceptance criteria, sizing, and verification. Always output to the user with the plan, suggested save path and the next steps.
 ---
 
 # Planner
@@ -63,8 +63,9 @@ Skipping this step is the #1 cause of incorrect or incomplete plans.
    over unrelated layer-wide batches. Apply DRY and KISS to the proposed
    implementation.
 7. Define exact acceptance criteria and verification for every task.
-8. Add a checkpoint after every two or three tasks in a longer plan.
-9. State which tasks can run in parallel and which must remain sequential.
+8. State which tasks can run in parallel and which must remain sequential.
+   Parallel work is allowed, but never plan more than two subagents working
+   concurrently.
 
 ## Task Format
 
@@ -90,8 +91,8 @@ implementation. Omit when the task is mechanical.
 - [ ] [Specific, testable condition]
 
 **Verification:**
-- [ ] Relevant tests pass (module-specific test command).
-- [ ] Lint/formatter passes (module-specific check command), if applicable.
+- [ ] Focused tests for the changed behavior pass (module-specific command).
+- [ ] Applicable lint/format checks pass, if useful for this task.
 - [ ] The core flow works end-to-end, if applicable.
 
 **Dependencies:** [Task numbers this depends on, or "None"]
@@ -126,23 +127,22 @@ Split a task when it contains independent outcomes, spans unrelated systems, or 
 completed and verified in one focused session (if a task is XL, it should be broken into
 smaller tasks; agents perform best on S and M tasks).
 
-## Task order and checkpoints
+## Task order and verification
 
 Arrange tasks so that:
 
 1. Dependencies are satisfied (build foundation first)
 2. Each task leaves the system in a working state
-3. Verification checkpoints occur after every 2-3 tasks
-4. High-risk tasks are early (fail fast)
+3. High-risk tasks are early (fail fast)
 
-Add explicit checkpoints with the relevant module commands:
-
-```markdown
-### Checkpoint: After Tasks 1-3
-- [ ] Relevant tests pass (module-specific command).
-- [ ] The relevant build or compilation passes, if applicable.
-- [ ] The core flow works end-to-end.
-```
+Each task is self-contained and must run its focused tests and applicable
+checks as part of that task. Do not add separate checkpoints to the plan or
+instruct the implementer to run full CI after each task. Reserve full CI for
+the final verification, and run it only for affected modules. When tasks run
+in parallel, avoid overlapping resource-heavy test runs (especially JVM-based
+suites) to limit process and memory use. Run full CI sequentially if it is
+resource-heavy. An explicit user request or a specific risk can justify an
+earlier full CI run. Never assign more than two concurrent subagents.
 
 ## Output Format
 
@@ -268,7 +268,7 @@ Before delivering the plan, confirm:
 - [ ] Every task has a verification step
 - [ ] Task dependencies are identified and ordered correctly
 - [ ] No task is XL or larger — break it down instead
-- [ ] Checkpoints exist after every 2-3 tasks
+- [ ] Each task is self-contained and includes focused verification
 - [ ] The response states the plan's path (saved or suggested) and suggests
       `@review-plan` and `@implement-plan`
 - [ ] The plan is ready for human review
