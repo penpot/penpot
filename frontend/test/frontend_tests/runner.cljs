@@ -229,6 +229,7 @@
    [frontend-tests.ui.subscription-test]
    [frontend-tests.ui.team-container-test]
    [frontend-tests.ui.text-attrs-multiple-test]
+   [frontend-tests.ui.text-editor-v3-input-test]
    [frontend-tests.ui.text-styles-test]
    [frontend-tests.ui.truncated-text-test]
    [frontend-tests.ui.viewport-texts-html-test]
@@ -505,6 +506,7 @@
    'frontend-tests.ui.subscription-test
    'frontend-tests.ui.team-container-test
    'frontend-tests.ui.text-attrs-multiple-test
+   'frontend-tests.ui.text-editor-v3-input-test
    'frontend-tests.ui.text-styles-test
    'frontend-tests.ui.truncated-text-test
    'frontend-tests.ui.viewport-texts-html-test
