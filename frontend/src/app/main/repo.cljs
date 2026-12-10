@@ -121,12 +121,22 @@
          (when method (str " " method))
          (when (some? code) (str " " (name code))))))
 
+(defn- success-status?
+  "True for the statuses the RPC client treats as a normal success. It is
+  the single source of the client notion of success: `handle-response`
+  decides what to return and `decode-validated-response` decides whether a
+  `:response-validator` runs."
+  [status]
+  (or (= 200 status)
+      (= 204 status)))
+
 (defn handle-response
   [{:keys [status body headers uri] :as response}]
   (cond
-    (= 204 status)
-    ;; We need to send "something" so the streams listening downstream can act
-    (rx/of nil)
+    (success-status? status)
+    ;; A 204 carries no body; it needs "something" so the streams listening
+    ;; downstream can act.
+    (rx/of (when (= 200 status) body))
 
     (= 502 status)
     (rx/throw (ex-info "http error" {:type :bad-gateway}))
@@ -144,9 +154,6 @@
 
     (= 0 (:status response))
     (rx/throw (ex-info "http error" {:type :offline}))
-
-    (= 200 status)
-    (rx/of body)
 
     (= 413 status)
     (rx/throw (ex-info "http error"
@@ -235,8 +242,7 @@
 
 (defn- decode-validated-response
   [command params valid-response? {:keys [status body] :as response}]
-  (case status
-    (200 204)
+  (if (success-status? status)
     (let [decoded (if (= status 204)
                     response
                     (try
@@ -262,8 +268,14 @@
        (map? (:data file))))
 
 (def default-options
-  "A `:response-validator` checks the normal decoded success value with a
-  predicate of [request-params value]. It sees nil for HTTP 204."
+  "A `:response-validator` is a predicate of [request-params value] that
+  checks the normal decoded success value; it sees nil for HTTP 204. It
+  covers only the successes of `success-status?` (200 and 204) and only
+  the commands that go through `send!`: SSE streams, raw Transit reads
+  (`raw-transit?` wins the `cond` in `send!`) and the `cmd!` methods that
+  build their own request are not validated. A rejected value raises an
+  `:internal` error with `:code :invalid-<command>-response` before
+  `handle-response` runs, so HTTP errors keep their own classification."
   {:update-file {:query-params [:id]}
    :get-file {:response-validator valid-file-response?}
    :get-raw-file {:rename-to :get-file :raw-transit? true}

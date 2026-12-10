@@ -118,6 +118,21 @@
     (t/is (nil? failure))
     (t/is (= [(transit/encode-str file {:type :json-verbose})] values))))
 
+(t/deftest ^:async get-file-does-not-validate-a-non-success-reply
+  (let [{:keys [values failure attempts]}
+        (await (read-command-response
+                :get-file
+                {:id file-id}
+                (fn [_]
+                  (js/Response. "" #js {:status 413
+                                        :headers #js {"content-type" "application/transit+json"}}))))]
+    (t/is (empty? values))
+    (t/is (= 1 attempts))
+    ;; the validator only sees successes: an HTTP error keeps its own
+    ;; classification instead of turning into an invalid reply
+    (t/is (= :validation (:type (ex-data failure))))
+    (t/is (= :request-body-too-large (:code (ex-data failure))))))
+
 (t/deftest ^:async get-file-preserves-structured-http-errors
   (let [error {:type :not-found :code :object-not-found}
         body  (transit/encode-str error)
