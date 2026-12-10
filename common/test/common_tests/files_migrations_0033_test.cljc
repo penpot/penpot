@@ -13,7 +13,8 @@
   shape that is not in the `:objects` map (a dangling reference). The
   repair that runs before the walk drops it instead of storing a nil
   shape into the `:objects` map, and the walk keeps normalizing the
-  names of the shapes that do exist."
+  names of the shapes that do exist. A container whose root is a stub
+  with no `:id` is walked from the children of the stub."
   (:require
    [app.common.files.migrations :as cfm]
    [app.common.types.shape :as cts]
@@ -136,3 +137,56 @@
           "no nil key is added to the objects map")
     (t/is (= "Group / Name" (get-in objects' [main-id :name]))
           "the main instance takes the path and name of its component")))
+
+;; --- A container that lost its root shape
+;;
+;; A container can keep, under `uuid/zero`, a stub of its root made only
+;; of a `:shapes` vector, with no `:id` and no `:parent-id`. The stub has
+;; no parent, so it is taken as the container root. The walk must not ask
+;; for a shape with a nil id, and must still reach the stub's children.
+
+(def ^:private stub-root
+  {:shapes []})
+
+(t/deftest page-with-a-stub-root-renames-its-main-instances
+  (let [file-id      (uuid/next)
+        page-id      (uuid/next)
+        component-id (uuid/next)
+        main-id      (uuid/next)
+        main-shape   (-> (make-main-instance main-id file-id component-id "Group/Name")
+                         (assoc :parent-id uuid/zero :frame-id uuid/zero))
+        stub         (assoc stub-root :shapes [main-id])
+        data         (assoc (page-data page-id {uuid/zero stub
+                                                main-id main-shape})
+                            :components {component-id {:id component-id
+                                                       :name "Name"
+                                                       :path "Group"
+                                                       :main-instance-id main-id}})
+        migrated     (cfm/migrate-data data migration)
+        objects'     (get-in migrated [:pages-index page-id :objects])]
+
+    (t/is (= stub (get objects' uuid/zero))
+          "the stub root is left untouched")
+    (t/is (= "Group / Name" (get-in objects' [main-id :name]))
+          "the main instance under the stub takes the path and name of its component")))
+
+(t/deftest component-with-a-stub-root-renames-its-main-instances
+  (let [file-id      (uuid/next)
+        component-id (uuid/next)
+        main-id      (uuid/next)
+        main-shape   (-> (make-main-instance main-id file-id component-id "Group/Name")
+                         (assoc :parent-id uuid/zero :frame-id uuid/zero))
+        stub         (assoc stub-root :shapes [main-id])
+        data         (-> (component-data component-id {uuid/zero stub
+                                                       main-id main-shape})
+                         (update-in [:components component-id] assoc
+                                    :name "Name"
+                                    :path "Group"
+                                    :main-instance-id main-id))
+        migrated     (cfm/migrate-data data migration)
+        objects'     (get-in migrated [:components component-id :objects])]
+
+    (t/is (= stub (get objects' uuid/zero))
+          "the stub root is left untouched")
+    (t/is (= "Group / Name" (get-in objects' [main-id :name]))
+          "the main instance under the stub takes the path and name of its component")))
