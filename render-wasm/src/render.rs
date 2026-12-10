@@ -2,6 +2,7 @@ mod debug;
 mod fills;
 pub mod filters;
 mod fonts;
+mod frame_grids;
 pub mod gpu_state;
 pub mod grid_layout;
 mod images;
@@ -424,6 +425,7 @@ pub(crate) struct RenderState {
     /// the backdrop, capped at the surface margin.
     group_reach: Vec<f32>,
     pub show_grid: Option<Uuid>,
+    pub show_frame_grids: bool,
     pub focus_mode: FocusMode,
     /// Viewer-only whitelist for fixed-scroll layer passes.
     pub include_filter: Option<HashSet<Uuid>>,
@@ -651,6 +653,7 @@ impl RenderState {
             nested_blurs: vec![],
             group_reach: vec![],
             show_grid: None,
+            show_frame_grids: false,
             focus_mode: FocusMode::new(),
             include_filter: None,
             viewer_render_root: None,
@@ -3152,6 +3155,10 @@ impl RenderState {
             self.surfaces.canvas(target_surface).restore();
         }
 
+        if self.show_frame_grids {
+            self.render_frame_grids(element, clip_bounds.as_ref(), target_surface);
+        }
+
         // Pairs with the unconditional `save()` `render_shape_enter` does for a
         // masked group. Keyed on the shape alone so it cannot disagree with the
         // enter side, which runs on an earlier walker pass.
@@ -3163,6 +3170,52 @@ impl RenderState {
             self.focus_mode.exit(&element.id);
         }
         Ok(())
+    }
+
+    /// Draws the grids of `frame` into the tile, clipped by `clips`, the
+    /// boards above it that clip their content.
+    fn render_frame_grids(
+        &mut self,
+        frame: &Shape,
+        clips: Option<&ClipStack>,
+        target_surface: SurfaceId,
+    ) {
+        if target_surface == SurfaceId::Export
+            || frame.frame_grids().is_empty()
+            || !self.focus_mode.is_active()
+        {
+            return;
+        }
+        // A rotate drag changes `transform` but not `rotation`.
+        if !math::is_close_to(frame.rotation, 0.0)
+            || !math::is_close_to(frame.transform.skew_x(), 0.0)
+            || !math::is_close_to(frame.transform.skew_y(), 0.0)
+        {
+            return;
+        }
+
+        let scale = self.get_scale();
+        let translation = self
+            .surfaces
+            .get_render_context_translation(self.render_area, scale);
+
+        let canvas = self.surfaces.canvas(target_surface);
+        canvas.save();
+        canvas.scale((scale, scale));
+        canvas.translate(translation);
+        if let Some(clips) = clips {
+            self.apply_clip_stack_to_surfaces(clips, target_surface as u32, scale, None);
+        }
+
+        let canvas = self.surfaces.canvas(target_surface);
+        frame_grids::render(
+            canvas,
+            frame,
+            self.render_area_with_margins,
+            scale,
+            self.options.dpr,
+        );
+        canvas.restore();
     }
 
     pub fn get_current_tile_bounds(&mut self) -> Result<Rect> {

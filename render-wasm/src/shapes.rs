@@ -128,7 +128,9 @@ impl Type {
             }) => {
                 corners::scale_corners(corners, value);
             }
-            Type::Frame(Frame { corners, layout }) => {
+            Type::Frame(Frame {
+                corners, layout, ..
+            }) => {
                 if let Some(corners) = corners {
                     corners::scale_corners(corners, value);
                 }
@@ -429,6 +431,21 @@ impl Shape {
     pub fn set_clip(&mut self, value: bool) {
         self.clip_content = value;
         self.invalidate_extrect();
+    }
+
+    /// Replaces the displayed grids of a board. Other shapes have no grids,
+    /// so it does nothing on them.
+    pub fn set_frame_grids(&mut self, grids: Vec<FrameGrid>) {
+        if let Type::Frame(frame) = &mut self.shape_type {
+            frame.grids = grids;
+        }
+    }
+
+    pub fn frame_grids(&self) -> &[FrameGrid] {
+        match &self.shape_type {
+            Type::Frame(frame) => &frame.grids,
+            _ => &[],
+        }
     }
 
     pub fn set_rotation(&mut self, angle: f32) {

@@ -249,6 +249,10 @@
           (api/set-shape-background-blur (:background-blur shape))
           (api/set-shape-shadows (:shadow shape)))
 
+        :grids
+        (when (cfh/frame-shape? shape)
+          (api/set-shape-grids v))
+
         :masked-group
         (when (cfh/group-shape? shape)
           (api/set-masked (boolean (:masked-group shape))))

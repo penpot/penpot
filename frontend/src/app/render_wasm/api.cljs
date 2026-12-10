@@ -392,6 +392,10 @@
     (set-rulers-offsets! offset-x offset-y)
     (set-rulers-selection! ruler-selection)))
 
+(defn- sync-frame-grids-to-wasm
+  [visible?]
+  (h/call wasm/internal-module "_set_frame_grids_visible" (if visible? 1 0)))
+
 (defn free-gpu-resources
   []
   ;; Do not use `wasm/live?` here: after `webglcontextrestored` we keep
@@ -1061,6 +1065,10 @@
 (defn set-shape-svg-attrs
   [attrs]
   (props/set-shape-svg-attrs attrs))
+
+(defn set-shape-grids
+  [grids]
+  (props/set-shape-grids grids))
 
 (defn set-shape-path-content
   "Upload path content in chunks to WASM."
@@ -2555,6 +2563,7 @@
                                 :on-shapes-ready on-shapes-ready
                                 :force-sync force-sync)
            (sync-rulers-to-wasm! (rulers-state/from-store @st/state))
+           (sync-frame-grids-to-wasm (contains? (:workspace-layout @st/state) :display-guides))
            (request-render "reload-renderer")
            (ug/dispatch! (ug/event "penpot:wasm:reload-complete"))
            (reset! wasm/reloading? false)
@@ -2622,6 +2631,16 @@
   []
   (when (initialized?)
     (h/call wasm/internal-module "_hide_grid")))
+
+;; Board grids ---------------------------------------------------------------
+
+(defn set-frame-grids-visible
+  "Shows or hides the board grids in the render engine (the \"display
+  guides\" setting)."
+  [visible?]
+  (when (initialized?)
+    (sync-frame-grids-to-wasm visible?)
+    (request-render-preserving-target "set-frame-grids-visible")))
 
 ;; Ruler guides ----------------------------------------------------------------
 

@@ -38,7 +38,6 @@
    [app.main.ui.workspace.viewport.comments :as comments]
    [app.main.ui.workspace.viewport.debug :as wvd]
    [app.main.ui.workspace.viewport.drawarea :as drawarea]
-   [app.main.ui.workspace.viewport.frame-grid :as frame-grid]
    [app.main.ui.workspace.viewport.gradients :as gradients]
    [app.main.ui.workspace.viewport.grid-layout-editor :as grid-layout]
    [app.main.ui.workspace.viewport.guides :as guides]
@@ -362,7 +361,8 @@
         show-cursor-tooltip?     tooltip
         show-draw-area?          drawing-obj
         show-gradient-handlers?  (= (count selected) 1)
-        show-grids?              (and (contains? layout :display-guides) (not page-transition?))
+        display-guides?          (contains? layout :display-guides)
+        show-grids?              (and display-guides? (not page-transition?))
 
         show-frame-outline?      (and (= transform :move) (not panning) (not page-transition?))
         show-outlines?           (and (nil? transform)
@@ -656,6 +656,12 @@
       (when @canvas-init?
         (wasm.api/set-guides wasm-guides objects)))
 
+    ;; Not tied to `page-transition?`: the grids are drawn into the tiles, so
+    ;; the snapshot a page transition shows keeps them.
+    (with-wasm-effect [@canvas-init? display-guides?]
+      (when @canvas-init?
+        (wasm.api/set-frame-grids-visible display-guides?)))
+
     (hooks/setup-dom-events zoom disable-paste-ref in-viewport-ref read-only? drawing-tool path-drawing?)
     (hooks/setup-viewport-size vport viewport-ref)
     (hooks/setup-cursor cursor alt? mod? space? panning drawing-tool path-drawing? path-editing? (get path-bar-state :drag-cursor) z? read-only? can-alt-duplicate?)
@@ -908,15 +914,6 @@
           {:shape draw-area-shape
            :zoom zoom
            :tool drawing-tool}])
-
-       (when show-grids?
-         [:> frame-grid/frame-grid*
-          {:zoom zoom
-           :selected selected
-           :transform transform
-           :focus focus
-           :vbox vbox
-           :clip-rulers show-rulers?}])
 
        (when show-pixel-grid?
          [:> widgets/pixel-grid* {:vbox vbox

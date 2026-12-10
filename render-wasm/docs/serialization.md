@@ -340,6 +340,50 @@ Shadow styles are serialized as `u8`:
 | 3     | Fixed   |
 | \_    | error   |
 
+## Frame Grids
+
+The grids of a board (square, column and row layout guides), not to be
+confused with grid layout. Only the displayed grids are sent. The buffer starts
+with a `u32` holding the number of grids, followed by that many grids of **28
+bytes** each:
+
+| Offset | Length (bytes) | Data Type | Field                            |
+| ------ | -------------- | --------- | -------------------------------- |
+| 0      | 4              | `u32`     | Kind                             |
+| 4      | 4              | `u32`     | ARGB color (opacity included)    |
+| 8      | 4              | `f32`     | Size (`NaN` when not set)        |
+| 12     | 4              | `f32`     | Item length (`NaN` when not set) |
+| 16     | 4              | `f32`     | Margin                           |
+| 20     | 4              | `f32`     | Gutter                           |
+| 24     | 4              | `u32`     | Align                            |
+
+**Size** is the cell size of a square grid, and the number of tracks of a
+column or row grid. **Item length** is the length of a track and only applies
+to column and row grids.
+
+### Frame Grid Kind
+
+| Value | Field  |
+| ----- | ------ |
+| 0     | Square |
+| 1     | Column |
+| 2     | Row    |
+| \_    | Square |
+
+### Frame Grid Align
+
+Where the tracks of a column or row grid sit in the board. `Start` is the
+left of a column grid and the top of a row grid, `End` the right and the
+bottom.
+
+| Value | Field   |
+| ----- | ------- |
+| 0     | Stretch |
+| 1     | Start   |
+| 2     | Center  |
+| 3     | End     |
+| \_    | Start   |
+
 ## Font
 
 ### Style
