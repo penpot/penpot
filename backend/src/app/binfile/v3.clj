@@ -1467,10 +1467,10 @@
 
 (defn get-manifest
   "Reads and validates the manifest of a `.penpot` file at `path`.
-  Runs synchronously on the RPC request thread (before the background
-  import job exists). Limits are resolved from `cfg`, falling back to
-  defaults when the import limit keys are absent. Job creation passes its
-  RPC cfg directly and does not add the keys from `bfc/import-cfg`."
+  The legacy RPC reads it synchronously; an upload-backed import job reads
+  it during preparation. Limits come from `cfg` or namespace defaults when
+  its import limit keys are absent. Neither caller adds the configured
+  limits from `bfc/import-cfg`, which the subsequent import uses."
   [cfg path]
   (let [cfg (setup-limits cfg)]
     (with-open [^AutoCloseable input (ZipFile. ^File (fs/file path))]

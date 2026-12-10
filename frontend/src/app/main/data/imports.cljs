@@ -411,10 +411,10 @@
   with the upload and followed, and its outcome becomes the messages of
   the wizard.
 
-  `on-job` is an optional callback invoked with the id of the created
-  job, so the caller can cancel it while it runs."
-  [ws-conn project-id resolutions {:keys [uri version name entries]} on-job]
+  The callback map reports this package's creation and job lifecycle."
+  [ws-conn project-id resolutions {:keys [uri version name entries]} {:keys [on-job on-job-end on-package can-start]}]
   (let [upload-events (rx/subject)
+        phase* (atom :upload)
         upload-ended? (atom false)
         finish-upload! (fn []
                          (when (compare-and-set! upload-ended? false true)
@@ -433,19 +433,32 @@
                        (->> (uploads/upload-blob-chunked blob :on-progress report-upload!)
                             (rx/tap (fn [_] (finish-upload!))))))
           (rx/mapcat (fn [{:keys [session-id]}]
-                       (rp/cmd! :create-import-binfile-job
-                                {:params    {:project-id project-id
-                                             :name       name
-                                             :version    version}
-                                 :upload-id session-id})))
+                       (if (or (nil? can-start) (can-start))
+                         (do
+                           (reset! phase* :creating)
+                           (when (fn? on-package)
+                             (on-package :pending))
+                           (rp/cmd! :create-import-binfile-job
+                                    {:params    {:project-id project-id
+                                                 :name       name
+                                                 :version    version}
+                                     :upload-id session-id}))
+                         (rx/empty))))
           (rx/mapcat (fn [{job-id :id}]
                        (when (fn? on-job)
                          (on-job job-id))
+                       (reset! phase* :watching)
+                       (when (fn? on-package)
+                         (on-package :settled))
                        ;; the job exists but may wait for a worker: tell
                        ;; every entry it is queued before following it
                        (rx/concat
                         (rx/from (entry-messages entries {:status :queued}))
                         (->> (dj/watch-job ws-conn job-id)
+                             (rx/tap (fn [{:keys [status]}]
+                                       (when (and (fn? on-job-end)
+                                                  (contains? #{"completed" "failed" "cancelled"} status))
+                                         (on-job-end job-id))))
                              (rx/mapcat (fn [{:keys [kind status result error] :as emission}]
                                           (cond
                                             (= "completed" status)
@@ -474,6 +487,10 @@
                                             (rx/empty))))))))
           (rx/catch (fn [cause]
                       (finish-upload!)
+                      (when (and (fn? on-package) (= :creating @phase*))
+                        (on-package (if (dj/definitive-creation-error? :import cause)
+                                      :settled
+                                      :ambiguous)))
                       (rx/from (entry-messages entries (failure-message cause (cause-message cause (tr "labels.error")))))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -640,14 +657,20 @@
   the job for every entry (progress, finish or error) and, once every
   package is over, the resolution of the libraries they brought.
 
-  The optional `:on-job` callback is invoked with the id of every
-  package job created, so the caller can cancel them while they run."
-  [{:keys [project-id entries on-job]}]
+  Optional callbacks: `:on-package` receives `:pending` at the start of
+  each package's creation, followed by `:settled` or `:ambiguous`. `:on-job`
+  receives the package's job id before `:settled`; `:on-job-end` receives
+  that id only for a confirmed terminal outcome, not a watch failure."
+  [{:keys [project-id entries on-job on-job-end on-package can-start]}]
   (let [ws-conn     (:ws-conn @st/state)
         resolutions (volatile! {})
         importing   (->> (rx/from (packages entries))
                          (rx/merge-map (fn [package]
-                                         (import-package ws-conn project-id resolutions package on-job))))]
+                                         (import-package ws-conn project-id resolutions package
+                                                         {:on-job on-job
+                                                          :on-job-end on-job-end
+                                                          :on-package on-package
+                                                          :can-start can-start}))))]
     (rx/concat importing
                (->> (rx/defer #(rx/of @resolutions))
                     (rx/map (fn [resolution]

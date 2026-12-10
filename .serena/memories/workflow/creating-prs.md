@@ -10,22 +10,9 @@ PR only on explicit request.
 
 ## Target Branch
 
-The `create-pr` shortcut detects the base branch automatically: it ports the
-heuristic of `scripts/detect-target-branch` into `detect_target_branch()` in
-`scripts/gh.py` (local commit graph, no remote/network), usually yielding
-`staging` or `develop`. When several branches point at the same commit, it
-prefers one published to a remote and then `staging`/`develop`/`main`, so a
-stale local branch cannot win. Do not ask the user for the target branch
-unless the command fails. Pass `--base` only when the detected branch is not
-the one wanted; explicit user context overrides the detection. If detection
-fails with `detected base '<name>' is not a local branch; pass --base
-explicitly`, rerun with `--base <name>` using the name from the error; do not
-ask the user and do not add pre-flight checks for this case.
+The `create-pr` shortcut detects the base branch automatically: it ports the heuristic of `scripts/detect-target-branch` into `detect_target_branch()` in `scripts/gh.py` (local commit graph, no remote/network), usually yielding `staging` or `develop`. When several branches point at the same commit, it prefers one published to a remote and then `staging`/`develop`/`main`, so a stale local branch cannot win. Do not ask the user for the target branch unless the command fails. Pass `--base` only when the detected branch is not the one wanted; explicit user context overrides the detection. If detection fails with `detected base '<name>' is not a local branch; pass --base explicitly`, rerun with `--base <name>` using the name from the error; do not ask the user and do not add pre-flight checks for this case.
 
-The head is the current branch. When it is pushed to a fork, the command
-prefixes it with the fork owner (`<owner>:<branch>`) using the branch's push
-remote, because `gh` looks for a bare head in the base repository. An explicit
-`--head` is passed as-is.
+The head is the current branch. When it is pushed to a fork, the command prefixes it with the fork owner (`<owner>:<branch>`) using the branch's push remote, because `gh` looks for a bare head in the base repository. An explicit `--head` is passed as-is.
 
 ## Metadata
 
@@ -45,14 +32,9 @@ See `mem:workflow/creating-commits` for emoji codes. Squash merge uses the PR ti
 
 Policy: `CONTRIBUTING.md` → "Merging", under "Pull Requests".
 
-- Squash merge is the default, so the PR's own commits never reach `main`
-  and the PR title becomes the landed subject.
-- A regular merge is possible on request only. The request is the **first
-  line** of the PR body, above the `**Note:**` line:
-  `> **Merge:** do not squash; each commit is self-contained.`
-- Ask for it only when every commit on the branch is self-contained (builds
-  and passes lint on its own). Default to squash unless the user asks for
-  the opposite.
+- Squash merge is the default, so the PR's own commits never reach `main` and the PR title becomes the landed subject.
+- A regular merge is possible on request only. The request is the **first line** of the PR body, above the `**Note:**` line: `> **Merge:** do not squash; each commit is self-contained.`
+- Ask for it only when every commit on the branch is self-contained (builds and passes lint on its own). Default to squash unless the user asks for the opposite.
 
 ## Description Body
 
@@ -82,12 +64,7 @@ PR descriptions follow this structure:
 <high-level approach and key decisions — bullet items, grouped by area (bold lead-ins) for larger PRs>
 ```
 
-The "Note:" line is required at the top. Adjust if this is a manual (non-AI) PR.
-When the PR requests a regular merge instead of a squash merge, its
-`**Merge:**` line goes above the `**Note:**` line (see Merge Strategy).
-For AI-assisted work, include one `AI-assisted-by:` trailer per model that
-worked on the branch, using the canonical model ID rules in
-`mem:workflow/creating-commits`. Preserve the attributions when updating a PR.
+The "Note:" line is required at the top. Adjust if this is a manual (non-AI) PR. When the PR requests a regular merge instead of a squash merge, its `**Merge:**` line goes above the `**Note:**` line (see Merge Strategy). For AI-assisted work, include one `AI-assisted-by:` trailer per model that worked on the branch, using the canonical model ID rules in `mem:workflow/creating-commits`. Preserve the attributions when updating a PR.
 
 ## Writing Principles
 
@@ -121,9 +98,7 @@ worked on the branch, using the canonical model ID rules in
 
 ## Creating the PR
 
-Write the body to a temp file and run the shortcut. It detects the base, runs
-`gh pr create` with `--project Main`, parses the PR number and, with
-`--issue N`, creates the explicit issue link (see `mem:scripts/gh`):
+Write the body to a temp file and run the shortcut. It detects the base, runs `gh pr create` with `--project Main`, parses the PR number and, with `--issue N`, creates the explicit issue link (see `mem:scripts/gh`):
 
 ```bash
 cat > /tmp/pr-body.md << 'PR_BODY'
@@ -137,6 +112,4 @@ python3 scripts/gh.py create-pr \
 rm -f /tmp/pr-body.md
 ```
 
-Do not pre-check authentication, push state or an existing PR: the command
-and `gh` report those errors. Never push yourself; ask the user if the
-command reports that the branch was not pushed.
+Do not pre-check authentication, push state or an existing PR: the command and `gh` report those errors. Never push yourself; ask the user if the command reports that the branch was not pushed.

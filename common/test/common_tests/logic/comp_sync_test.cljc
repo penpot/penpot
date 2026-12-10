@@ -903,6 +903,35 @@
     (t/is (= :bool (:type copy-bool')))
     (t/is (= :union (:bool-type copy-bool')))))
 
+(t/deftest test-sync-bool-to-group-keeps-the-content-of-a-moved-copy
+  ;; The main group keeps the stale :content of the bool it was, at the
+  ;; main's position. The moved copy is still a bool, so it must keep its
+  ;; own :content instead of drawing the main's path.
+  (let [;; ==== Setup
+        file         (-> (file-with-bool-component)
+                         (move-shapes [:copy-bool :copy-p1 :copy-p2] (gpt/point 5 0)))
+        page         (thf/current-page file)
+        copy-bool    (ths/get-shape file :copy-bool)
+
+        ;; ==== Action
+        updated-file (thf/apply-changes file
+                                        (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                                    #{(thi/id :main-bool)}
+                                                                    (fn [shape]
+                                                                      (-> shape
+                                                                          (assoc :type :group)
+                                                                          (dissoc :bool-type)
+                                                                          (gsh/update-group-selrect (mapv (d/getf (:objects page)) (:shapes shape)))))
+                                                                    (:objects page)
+                                                                    {}))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+
+        ;; ==== Get
+        copy-bool'   (ths/get-shape file' :copy-bool)]
+
+    ;; ==== Check
+    (t/is (= (:content copy-bool) (:content copy-bool')))))
+
 (defn- update-shape-with
   [file label update-fn]
   (let [page (thf/current-page file)]
@@ -958,6 +987,33 @@
     ;; ==== Check
     (t/is (= :group (:type copy-group')))
     (t/is (not (contains? copy-group' :bool-type)))))
+
+(t/deftest test-sync-group-to-bool-adds-no-content-to-a-moved-copy
+  ;; A moved copy of a group stays a group when its main becomes a bool,
+  ;; so it must not get the main's path :content.
+  (let [;; ==== Setup
+        content      [{:command :move-to :params {:x 10 :y 10}}
+                      {:command :line-to :params {:x 24 :y 10}}
+                      {:command :line-to :params {:x 17 :y 24}}
+                      {:command :close-path}]
+        file         (-> (thf/sample-file :file1)
+                         (tho/add-frame :main-root)
+                         (tho/add-group :main-group :parent-label :main-root)
+                         (ths/add-sample-shape :main-p1 :type :path :parent-label :main-group :content content)
+                         (ths/add-sample-shape :main-p2 :type :path :parent-label :main-group :content content)
+                         (thc/make-component :component1 :main-root)
+                         (thc/instantiate-component :component1 :copy-root {:children-labels [:copy-group :copy-p1 :copy-p2]})
+                         (move-shapes [:copy-group :copy-p1 :copy-p2] (gpt/point 5 0)))
+
+        ;; ==== Action
+        updated-file (update-shape-with file :main-group #(assoc % :type :bool :bool-type :union :content (path/content content)))
+        file'        (thf/apply-changes updated-file (sync-file-changes updated-file))
+
+        ;; ==== Get
+        copy-group'  (ths/get-shape file' :copy-group)]
+
+    ;; ==== Check
+    (t/is (nil? (:content copy-group')))))
 
 (t/deftest test-sync-keeps-a-bool-type-override-on-a-copy
   ;; An operation chosen on the copy is an override: a new operation in

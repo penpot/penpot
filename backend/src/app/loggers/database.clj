@@ -30,6 +30,20 @@
 
 (defonce enabled (atom true))
 
+(def ^:private max-report-field-length 1000000)
+(def ^:private truncation-marker " [truncated]")
+
+(defn- truncate-report-field
+  [value]
+  (if (and (string? value) (> (count value) max-report-field-length))
+    (let [^String value value
+          end           (- max-report-field-length (count truncation-marker))
+          end           (if (Character/isHighSurrogate (.charAt value (dec end)))
+                          (dec end)
+                          end)]
+      (str (.substring value 0 end) truncation-marker))
+    value))
+
 (defn- persist-on-database!
   [pool id source report]
   (when-not (db/read-only? pool)
@@ -37,7 +51,7 @@
                 {:id id
                  :source source
                  :version source ;; backward compatibility with old code that reads version column
-                 :content (db/tjson report)})))
+                 :content (db/tjson (update-vals report truncate-report-field))})))
 
 (defn- concurrent-exception?
   [cause]

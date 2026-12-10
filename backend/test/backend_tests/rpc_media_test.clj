@@ -12,7 +12,9 @@
    [app.media :as media]
    [app.media.svg :as svg]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.media :as media-cmd]
    [app.storage :as sto]
+   [app.storage.tmp :as tmp]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -551,6 +553,50 @@
           (t/is (sto/object? mobj1))
           (t/is (sto/object? mobj2))
           (t/is (= total-size (:size mobj1))))))))
+
+(t/deftest assembly-locks-the-session-while-reading-chunks
+  (let [prof       (th/create-profile* 1)
+        session-id (create-session! prof 1)
+        content    (make-chunk-mfile (.getBytes "test") "application/octet-stream")
+        uploaded   (th/multipart-command! {::th/type :upload-chunk
+                                           ::rpc/profile-id (:id prof)
+                                           :session-id session-id
+                                           :index 0
+                                           :content content})
+        cfg        {::db/pool (::db/pool th/*system*)
+                    ::sto/storage (::sto/storage th/*system*)}
+        entered    (promise)
+        release    (promise)
+        get-bytes  sto/get-object-bytes]
+    (t/is (nil? (:error uploaded)))
+    (with-redefs [sto/get-object-bytes (fn [storage object]
+                                         (deliver entered true)
+                                         @release
+                                         (get-bytes storage object))]
+      (let [worker (future (db/tx-run! cfg media-cmd/assemble-chunks (:id prof) session-id))]
+        (try
+          (t/is (= true (deref entered 10000 :timeout)))
+          (t/is (thrown? Exception
+                         (db/tx-run! cfg
+                                     (fn [{:keys [::db/conn]}]
+                                       (db/exec-one! conn ["SELECT id FROM upload_session WHERE id = ? FOR UPDATE NOWAIT"
+                                                           session-id])))))
+          (finally
+            (deliver release true)
+            (when-let [path (:path (deref worker 10000 nil))]
+              (fs/delete path))))))))
+
+(t/deftest assembly-removes-a-partial-file-on-read-failure
+  (let [path (java.nio.file.Files/createTempFile "penpot-assembly-test" ".tmp"
+                                                 (make-array java.nio.file.attribute.FileAttribute 0))]
+    (try
+      (with-redefs [tmp/tempfile (fn [& _] path)
+                    sto/get-object (fn [_ id] id)
+                    sto/get-object-bytes (fn [& _] (throw (ex-info "read failed" {})))]
+        (t/is (thrown? Exception (#'media-cmd/concat-chunks nil [{:id (uuid/next)}] (constantly nil))))
+        (t/is (not (fs/exists? path))))
+      (finally
+        (java.nio.file.Files/deleteIfExists path)))))
 
 (t/deftest chunked-upload-idempotency
   (let [prof       (th/create-profile* 1)

@@ -23,6 +23,7 @@ Model, schema, and persistence shape:
 - For organization and team permission rules shared across runtimes, start at `app.common.types.organization`.
 - Config and team feature flags, activation and persistence, file compatibility, and mixed-version rollout risks: `mem:common/feature-flags`.
 - Token data structures, token import/export, active theme/set semantics, and schema/coercion behavior: `mem:common/tokens-schema-subtleties`.
+- Custom `:decode/json` on schemas consumed at the RPC/plugin boundary: type-safe decoders and the unhandled-500 trap: `mem:common/schema-json-decoding`.
 
 Geometry and layout:
 - Shape geometry invariants, coordinate drift and approximate comparisons: `mem:common/geometry`.

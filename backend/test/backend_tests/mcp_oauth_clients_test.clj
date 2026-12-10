@@ -140,6 +140,34 @@
                       "http://user@localhost/callback"]]
       (t/is (not (clients/redirect-uri? redirect))))))
 
+(t/deftest malformed-redirects-are-rejected
+  (t/is (not (clients/redirect-uri? nil)))
+  (t/is (not (clients/redirect-uri? "https://client.example/invalid path")))
+  (t/is (not (clients/redirect-uri? "https://client.example/callback#fragment")))
+  (t/is (not (clients/redirect-uri? "https://user@client.example/callback"))))
+
+(t/deftest native-redirects-require-an-exact-match
+  (let [client {:redirect_uris ["com.example.app:/callback"]}]
+    (t/is (clients/redirect-matches? client "com.example.app:/callback"))
+    (t/is (not (clients/redirect-matches? client "com.example.app:/other")))
+    (t/is (not (clients/redirect-uri? "com.example.app:opaque")))))
+
+(t/deftest loopback-redirects-preserve-the-raw-path-and-query
+  (let [client {:redirect_uris ["http://127.0.0.1:3000/callback%2Fnext?state=a%2Fb"]}]
+    (t/is (clients/redirect-matches? client "http://127.0.0.1:4000/callback%2Fnext?state=a%2Fb"))
+    (t/is (not (clients/redirect-matches? client "http://127.0.0.1:4000/callback/next?state=a%2Fb")))
+    (t/is (not (clients/redirect-matches? client "http://127.0.0.1:4000/callback%2Fnext?state=a/b")))))
+
+(t/deftest client-logo-with-fragment-is-ignored
+  (let [metadata {:redirect_uris ["https://client.example/callback"]
+                  :logo_uri "https://client.example/logo.png#fragment"}]
+    (t/is (not (contains? (clients/validate-metadata metadata false) :logo_uri)))))
+
+(t/deftest client-metadata-identifiers-require-a-path
+  (t/is (= "invalid_client"
+           (try (clients/resolve-client {} "https://client.example")
+                (catch clojure.lang.ExceptionInfo cause (:oauth-error (ex-data cause)))))))
+
 (t/deftest codex-published-client-metadata
   ;; Public metadata from https://chatgpt.com/oauth/codex/client.json.
   ;; Keep this fixture offline so upstream changes cannot make CI flaky.

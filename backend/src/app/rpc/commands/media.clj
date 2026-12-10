@@ -26,6 +26,7 @@
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.util.services :as sv]
+   [datoteka.fs :as fs]
    [datoteka.io :as io])
   (:import
    java.io.OutputStream))
@@ -484,17 +485,43 @@
   [conn session-id]
   (db/exec! conn [sql:get-upload-session-chunks session-id]))
 
+(defn validate-upload-session
+  "Lock an owned upload and return its linked valid chunks. Incomplete,
+  missing and consumed sessions are rejected without reading any blob."
+  [{:keys [::db/conn]} profile-id session-id]
+  (let [session (db/get conn :upload-session {:id session-id :profile-id profile-id}
+                        {::db/for-update true})]
+    (when (:deleted-at session)
+      (ex/raise :type :not-found
+                :code :object-not-found
+                :hint "upload session already consumed"
+                :session-id session-id))
+    (let [chunks (get-upload-chunks conn session-id)]
+      (when (not= (count chunks) (:total-chunks session))
+        (ex/raise :type :validation
+                  :code :missing-chunks
+                  :hint "number of stored chunks does not match expected total"
+                  :session-id session-id
+                  :expected (:total-chunks session)
+                  :found (count chunks)))
+      chunks)))
+
 (defn- concat-chunks
   "Reads all chunk storage objects in order and writes them to a single
   temporary file on the local filesystem. Returns a path to that file."
-  [storage chunks]
+  [storage chunks on-chunk]
   (let [tmp (tmp/tempfile :prefix "penpot.chunked-upload.")]
-    (with-open [^OutputStream out (io/output-stream tmp)]
-      (doseq [{:keys [id]} chunks]
-        (let [sobj  (sto/get-object storage id)
-              bytes (sto/get-object-bytes storage sobj)]
-          (.write out ^bytes bytes))))
-    tmp))
+    (try
+      (with-open [^OutputStream out (io/output-stream tmp)]
+        (doseq [{:keys [id]} chunks]
+          (on-chunk)
+          (let [sobj  (sto/get-object storage id)
+                bytes (sto/get-object-bytes storage sobj)]
+            (.write out ^bytes bytes))))
+      tmp
+      (catch Throwable cause
+        (fs/delete tmp)
+        (throw cause)))))
 
 (defn assemble-chunks
   "Validates that all expected chunks are present for `session-id` and
@@ -505,44 +532,34 @@
   Raises a :validation/:missing-chunks error when the number of stored
   chunks does not match `:total-chunks` recorded in the session row.
   Raises :not-found when the session does not belong to `profile-id` or
-  was already consumed. Marks the session row as consumed (`deleted_at`);
-  the chunk mappings stay until the objects-gc task purges them (touching
-  the chunk objects so storage GC reclaims them), and the session row is
-  purged afterwards."
-  [{:keys [::db/conn] :as cfg} profile-id session-id]
-  (let [session (db/get conn :upload-session {:id session-id :profile-id profile-id})]
-    (when (:deleted-at session)
-      (ex/raise :type :not-found
-                :code :object-not-found
-                :hint "upload session already consumed"
-                :session-id session-id))
-
-    (let [chunks (get-upload-chunks conn session-id)]
-
-      (when (not= (count chunks) (:total-chunks session))
-        (ex/raise :type :validation
-                  :code :missing-chunks
-                  :hint "number of stored chunks does not match expected total"
-                  :session-id session-id
-                  :expected   (:total-chunks session)
-                  :found      (count chunks)))
-
-      (let [storage (sto/resolve cfg ::db/reuse-conn true)
-            path    (concat-chunks storage chunks)
-            size    (reduce #(+ %1 (:size %2)) 0 chunks)]
-
-        ;; NOTE: the session row is only marked (deleted_at) here; the
-        ;; chunk mappings stay until the objects-gc task removes them
-        ;; (before the session row, as the NO ACTION foreign keys
-        ;; require) while touching the chunk objects.
-        (db/update! conn :upload-session
-                    {:deleted-at (ct/now)}
-                    {:id session-id}
-                    {::db/return-keys false})
-
-        {:filename "upload"
-         :path     path
-         :size     size}))))
+  was already consumed. Locks the session row until the caller's transaction
+  ends and marks it as consumed (`deleted_at`); the chunk mappings stay
+  until the objects-gc task purges them (touching the chunk objects so
+  storage GC reclaims them), and the session row is purged afterwards.
+  The optional `on-assembled` callback receives the temporary path before
+  the session update, so a transaction owner can clean it if commit fails."
+  ([cfg profile-id session-id]
+   (assemble-chunks cfg profile-id session-id (constantly nil)))
+  ([cfg profile-id session-id on-chunk]
+   (assemble-chunks cfg profile-id session-id on-chunk (constantly nil)))
+  ([{:keys [::db/conn] :as cfg} profile-id session-id on-chunk on-assembled]
+   (let [chunks  (validate-upload-session cfg profile-id session-id)
+         storage (sto/resolve cfg ::db/reuse-conn true)
+         path    (concat-chunks storage chunks on-chunk)
+         size    (reduce #(+ %1 (:size %2)) 0 chunks)]
+     (try
+       (on-assembled path)
+       ;; The mappings stay until objects-gc touches and removes them.
+       (db/update! conn :upload-session
+                   {:deleted-at (ct/now)}
+                   {:id session-id}
+                   {::db/return-keys false})
+       {:filename "upload"
+        :path     path
+        :size     size}
+       (catch Throwable cause
+         (fs/delete path)
+         (throw cause))))))
 
 ;; --- Chunked Upload: Assemble all chunks into a final media object
 
@@ -588,4 +605,3 @@
                       :file-id   file-id
                       :is-local  is-local
                       :mtype     mtype}})))))
-
