@@ -132,14 +132,16 @@
 (defn- new-flow-event
   "Returns an `add-flow` event that creates an implicit flow for the root
   frame containing `shape-id`, or nil when that frame is already part of a
-  flow. Mirrors the editor behavior of creating a flow when an interaction
-  is added outside of any existing flow."
+  flow or when the shape is outside any frame, which cannot start a flow.
+  Mirrors the editor behavior of creating a flow when an interaction is
+  added outside of any existing flow."
   [state page-id shape-id]
   (let [page    (dsh/lookup-page state page-id)
         objects (get page :objects)
         frame   (cfh/get-root-frame objects shape-id)
         flow    (ctp/get-frame-flow (get page :flows) (:id frame))]
-    (when (and (not (connected-frame? objects (:id frame)))
+    (when (and (some? frame)
+               (not (connected-frame? objects (:id frame)))
                (nil? flow))
       (add-flow (:id frame)))))
 
