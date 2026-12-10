@@ -81,6 +81,18 @@
     (let [err (js/Error. "foo$cljs$cst$bar is not a function")]
       (t/is (true? (boolean (errors/stale-asset-error? err)))))))
 
+(t/deftest stale-asset-error-chrome-dynamic-import
+  (let [err (js/TypeError. "Failed to fetch dynamically imported module: https://example.com/js/old/main-workspace.js")]
+    (t/is (true? (boolean (errors/stale-asset-error? err))))))
+
+(t/deftest stale-asset-error-firefox-dynamic-import
+  (let [err (js/TypeError. "error loading dynamically imported module: https://example.com/js/old/render-wasm.js")]
+    (t/is (true? (boolean (errors/stale-asset-error? err))))))
+
+(t/deftest stale-asset-error-safari-dynamic-import
+  (let [err (js/TypeError. "Importing a module script failed.")]
+    (t/is (true? (boolean (errors/stale-asset-error? err))))))
+
 (t/deftest stale-asset-error-unrelated-message
   (t/testing "ordinary error without stale-asset signature is NOT recognised"
     (let [err (js/Error. "Cannot read properties of undefined (reading 'foo')")]
