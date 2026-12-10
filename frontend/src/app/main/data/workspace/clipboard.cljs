@@ -10,13 +10,16 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
+   [app.common.files.repair :as cfr]
    [app.common.files.variant :as cfv]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.grid-layout :as gslg]
+   [app.common.logging :as log]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
@@ -890,6 +893,25 @@
                 (assoc change :index (get map-ids (:old-id change)))
                 change)))
 
+          ;; Pasted copies can carry validation errors from a main whose
+          ;; sync was lost. The backend rejects them on a clean page, so
+          ;; the paste repairs them before it commits.
+          (repair-pasted-copies [changes file page-id libraries objects]
+            (if (some #(or (:shape-ref %) (:component-id %)) (vals objects))
+              (let [added    (into [] (filter add-obj?) (:redo-changes changes))
+                    ids      (into #{} (map :id) added)
+                    root-ids (into [] (comp (remove #(contains? ids (:parent-id %)))
+                                            (map :id))
+                                   added)
+                    file'    (update file :data cfc/process-changes (:redo-changes changes))
+                    repair   (cfr/repair-shapes file' page-id root-ids libraries)]
+                (if (seq repair)
+                  (do
+                    (log/wrn :hint "repair pasted copies" :changes (count repair))
+                    (update changes :redo-changes into repair))
+                  changes))
+              changes))
+
           (process-shape [valid-file-ids other-team? frame-id parent-id shape]
             (cond-> shape
               :always
@@ -1014,6 +1036,9 @@
                   changes      (pcb/update-shapes changes selected
                                                   #(ctl/fix-child-sizing %2 {} %1)
                                                   {:with-objects? true})
+
+                  changes      (repair-pasted-copies changes (dsh/lookup-file state file-id)
+                                                     page-id libraries objects)
 
                   add-component-to-variant? (and
                                              ;; Any of the shapes is a head

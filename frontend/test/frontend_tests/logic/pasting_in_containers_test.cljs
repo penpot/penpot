@@ -6,8 +6,11 @@
 (ns frontend-tests.logic.pasting-in-containers-test
   (:require
    [app.common.data :as d]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
+   [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
+   [app.common.logic.libraries :as cll]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
@@ -25,12 +28,14 @@
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.svg-upload :as dwsvg]
+   [app.main.data.workspace.undo :as dwu]
    [app.main.streams :as ms]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [cuerdas.core :as str]
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
+   [frontend-tests.tokens.helpers.state :as tohs]
    [potok.v2.core :as ptk]))
 
 (defonce ^:private original-navigator-clipboard
@@ -1394,3 +1399,109 @@
   (paste-fill-rect {}
                    (fn [pasted _board]
                      (t/is (= :fill (:layout-item-h-sizing pasted))))))
+
+(defn- outer-copy-file
+  "A file with a board `:dest` and a copy of Outer, which holds a nested
+  copy of Inner. When `stale?`, the Inner head of the Outer main is
+  detached without syncing the Outer copy."
+  [stale?]
+  (let [file (-> (cthf/sample-file :file1)
+                 (ctho/add-frame :dest {:name "dest"})
+                 (ctho/add-nested-component-with-copy :inner :inner-root :inner-child
+                                                      :outer :outer-root :inner-head
+                                                      :outer-copy))
+        page (cthf/current-page file)]
+    (if stale?
+      (cthf/apply-changes
+       file
+       (cll/generate-detach-instance
+        (-> (pcb/empty-changes nil)
+            (pcb/with-page page)
+            (pcb/with-objects (:objects page)))
+        page
+        {(:id file) file}
+        (cthi/id :inner-head))
+       :validate? false)
+      file)))
+
+(defn- paste-outer-copy
+  "Copies the Outer copy of `file`, pastes it into `:dest` and calls `check`
+  with the file after the paste. `extra-events` run after the paste."
+  [file extra-events check]
+  (t/async
+    done
+    (let [store (ths/setup-store file)
+          page  (cthf/current-page file)
+          pdata (thp/simulate-copy-shape #{(cthi/id :outer-copy)} (:objects page)
+                                         {(:id file) file} page file #{} 67)]
+      (ths/run-store
+       store done
+       (into [(tohs/watch-undo-stack)
+              (dws/select-shape (cthi/id :dest))
+              (dw/paste-shapes pdata)]
+             extra-events)
+       (fn [new-state]
+         (check (ths/get-file-from-state new-state)))))))
+
+(defn- pasted-outer-copy
+  [file]
+  (let [page  (cthf/current-page file)
+        dest  (cths/get-shape file :dest)]
+    (get-in page [:objects (first (:shapes dest))])))
+
+(t/deftest paste-stale-copy-repairs-pasted-shapes
+  (let [file (outer-copy-file true)]
+    (t/is (seq (cfv/validate-shape (cthi/id :outer-copy) file (cthf/current-page file) {})))
+    (paste-outer-copy
+     file []
+     (fn [file']
+       (let [page'   (cthf/current-page file')
+             pasted' (pasted-outer-copy file')]
+         (t/is (some? pasted'))
+         (t/is (empty? (cfv/validate-shape (:id pasted') file' page' {})))
+         (t/is (= (cths/get-shape file :outer-copy) (cths/get-shape file' :outer-copy)))
+         (t/is (= (cths/get-shape file :outer-root) (cths/get-shape file' :outer-root))))))))
+
+(t/deftest paste-valid-copy-keeps-refs
+  (let [file (outer-copy-file false)]
+    (paste-outer-copy
+     file []
+     (fn [file']
+       (let [page'     (cthf/current-page file')
+             pasted'   (pasted-outer-copy file')
+             original  (cths/get-shape file :outer-copy)
+             ref-keys  (fn [shape] (select-keys shape [:shape-ref :component-id :component-file]))
+             child-of  (fn [objects shape] (get objects (first (:shapes shape))))]
+         (t/is (empty? (cfv/validate-shape (:id pasted') file' page' {})))
+         (t/is (= (ref-keys original) (ref-keys pasted')))
+         (t/is (= (ref-keys (child-of (:objects (cthf/current-page file)) original))
+                  (ref-keys (child-of (:objects page') pasted')))))))))
+
+(t/deftest paste-stale-copy-undo-removes-pasted-shapes
+  (t/async
+    done
+    (let [file  (outer-copy-file true)
+          store (ths/setup-store file)
+          page  (cthf/current-page file)
+          pdata (thp/simulate-copy-shape #{(cthi/id :outer-copy)} (:objects page)
+                                         {(:id file) file} page file #{} 67)]
+      (ths/run-store
+       store identity
+       [(tohs/watch-undo-stack)
+        (dws/select-shape (cthi/id :dest))
+        (dw/paste-shapes pdata)]
+       (fn [new-state]
+         (let [file'   (ths/get-file-from-state new-state)
+               pasted' (pasted-outer-copy file')]
+           (t/is (some? pasted'))
+           (t/is (empty? (cfv/validate-shape (:id pasted') file' (cthf/current-page file') {}))))))
+
+      (ths/run-store
+       store done
+       [dwu/undo]
+       (fn [undone-state]
+         (let [file' (ths/get-file-from-state undone-state)]
+           (t/is (empty? (:shapes (cths/get-shape file' :dest))))
+           (t/is (= (set (keys (:objects (cthf/current-page file))))
+                    (set (keys (:objects (cthf/current-page file'))))))))
+       (tohs/stop-on ::dwu/undo)))))
