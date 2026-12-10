@@ -1,4 +1,7 @@
+mod error_message;
+
 use crate::{error::Result, performance};
+use error_message::ErrorMessage;
 
 pub const LAYOUT_ALIGN: usize = 4;
 
@@ -16,10 +19,62 @@ pub const LAYOUT_ALIGN: usize = 4;
 // because access/modification is always sequential, not parallel.
 pub static mut BUFFERU8: Option<Vec<u8>> = None;
 pub static mut BUFFER_ERROR: u8 = 0x00;
+static mut BUFFER_ERROR_MESSAGE: ErrorMessage = ErrorMessage::new();
+
+/// Installs, once, a panic hook that keeps the first panic message of a call
+/// for `read_error_message`, then runs the previous hook.
+#[cfg(target_arch = "wasm32")]
+pub fn install_panic_hook() {
+    use error_message::describe_panic;
+
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let message = describe_panic(info.payload_as_str(), info.location());
+            unsafe {
+                #[allow(static_mut_refs)]
+                BUFFER_ERROR_MESSAGE.record(&message);
+            }
+            previous(info);
+        }));
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn install_panic_hook() {}
+
+/// Ends a failed export with a trap that JS catches. A trap after the panic is
+/// caught leaves no panic in progress, so the next panic still runs the hook.
+pub fn trap() -> ! {
+    #[cfg(target_arch = "wasm32")]
+    core::arch::wasm32::unreachable();
+    #[cfg(not(target_arch = "wasm32"))]
+    std::process::abort();
+}
 
 pub fn clear_error_code() {
     unsafe {
         BUFFER_ERROR = 0x00;
+        #[allow(static_mut_refs)]
+        BUFFER_ERROR_MESSAGE.clear();
+    }
+}
+
+/// Sets the error message. Used by #[wasm_error] for `Err` results.
+pub fn set_error_message(message: &str) {
+    unsafe {
+        #[allow(static_mut_refs)]
+        BUFFER_ERROR_MESSAGE.set(message);
+    }
+}
+
+/// Returns the NUL-terminated message of the last failed call, or null.
+#[no_mangle]
+pub extern "C" fn read_error_message() -> *const u8 {
+    unsafe {
+        #[allow(static_mut_refs)]
+        BUFFER_ERROR_MESSAGE.as_ptr()
     }
 }
 
