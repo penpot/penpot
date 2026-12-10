@@ -194,6 +194,7 @@
   {::mf/wrap [mf/memo]}
   [{:keys [page index]}]
   (let [flows            (not-empty (:flows page))
+        ordered-flows    (mf/with-memo [flows] (ctp/get-ordered-flows flows))
         frames           (:frames page)
 
         frame            (get frames index)
@@ -232,7 +233,7 @@
        [:& dropdown {:show show-dropdown?
                      :on-close hide-dropdown}
         [:ul {:class (stl/css :dropdown)}
-         (for [[flow-id flow] flows]
+         (for [[flow-id flow] ordered-flows]
            [:li {:key (dm/str "flow-" flow-id)
                  :class (stl/css-case :dropdown-element true
                                       :selected (= flow-id (:id current-flow)))

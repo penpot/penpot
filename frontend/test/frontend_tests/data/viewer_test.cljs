@@ -6,7 +6,6 @@
 
 (ns frontend-tests.data.viewer-test
   (:require
-   [app.common.data :as d]
    [app.common.uuid :as uuid]
    [app.main.data.viewer :as dv]
    [app.main.router :as rt]
@@ -226,8 +225,12 @@
                       boards)
         page    (cond-> {:objects objects}
                   (some? starting-frames)
-                  (assoc :flows (into (d/ordered-map)
-                                      (map (comp (juxt :id identity) make-flow))
+                  (assoc :flows (into {}
+                                      (map-indexed (fn [index frame-id]
+                                                     (let [id (uuid/custom 5 (inc index))]
+                                                       [id {:id id
+                                                            :name (str "Flow " index)
+                                                            :starting-frame frame-id}])))
                                       starting-frames))
 
                   (some? legacy-start)
@@ -253,6 +256,19 @@
   (let [bundle (bundle-with-flows [third-board first-board] second-board)
         index  (await (get-initial-frame-index bundle {}))]
     (t/is (= 2 index))))
+
+(t/deftest ^:async opens-first-navigable-flow-by-name-then-key
+  (let [bundle (bundle-with-flows [] nil)
+        ids    (mapv #(uuid/custom 8 %) (range 1 11))
+        names  ["Same" "Same" "A hidden" "Zulu" "Z1" "Z2" "Z3" "Z4" "Z5" "Z6"]
+        boards [second-board third-board hidden-board first-board first-board
+                first-board first-board first-board first-board first-board]
+        flows  (into {} (reverse (mapv (fn [id name board]
+                                         [id {:id id :name name :starting-frame board}])
+                                       ids names boards)))
+        bundle (assoc-in bundle [:file :data :pages-index page-id :flows] flows)
+        index  (await (get-initial-frame-index bundle {}))]
+    (t/is (= 1 index))))
 
 (t/deftest ^:async skips-hidden-and-missing-flow-starts
   (let [bundle (bundle-with-flows [hidden-board missing-board second-board] nil)
