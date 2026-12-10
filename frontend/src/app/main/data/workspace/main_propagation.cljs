@@ -39,18 +39,23 @@
            (when-not (= (:frame-id shape) uuid/zero)
              (dwt/clear-thumbnail file-id (:page-id shape) (:frame-id shape) "frame")))))))
 
+(defn changed-frames
+  "The frames, each with its `:page-id`, that `changes` modify. Frames are
+  looked up in `file-data`, the data before `changes`."
+  [file-data changes]
+  (->> (:redo-changes changes)
+       (mapcat (fn [change]
+                 (->> (ch/frames-changed file-data change)
+                      (map #(assoc % :page-id (:page-id change))))))
+       (distinct)))
+
 (defn other-pages-sync-events
-  "Layout of the frames of the pages other than `page-id` that `changes`
-  modify, and thumbnail clears for all the frames it modifies, as a library
-  sync does. Frames are looked up in `file-data`, the data before `changes`.
-  Tracked as pending work so the save waits for that layout."
-  [file-id file-data changes page-id undo-group]
-  (let [frames         (->> (:redo-changes changes)
-                            (mapcat (fn [change]
-                                      (->> (ch/frames-changed file-data change)
-                                           (map #(assoc % :page-id (:page-id change))))))
-                            (distinct))
-        pending-ids    (sync-file-pending-ids file-id changes)
+  "Layout of the `frames` of the pages other than `page-id`, and thumbnail
+  clears for all of them, as a library sync does. `changes` are the ones that
+  modify the frames. Tracked as pending work so the save waits for that
+  layout."
+  [file-id frames changes page-id undo-group]
+  (let [pending-ids    (sync-file-pending-ids file-id changes)
         layout-events  (->> (group-by :page-id frames)
                             (remove #(= page-id (key %)))
                             (map (fn [[other-page-id other-frames]]
@@ -65,7 +70,7 @@
 (defn propagate-main-changes
   "Adds to `changes` the sync of the copies of the mains it modifies.
   Returns a map with the propagated `:changes`, the `:layout-ids` of the
-  synced shapes on `page-id` to lay out, and the `:events` stream with the
+  synced frames on `page-id` to lay out, and the `:events` stream with the
   layout and thumbnail work for the other pages. Without a modified main,
   `:changes` is untouched, `:layout-ids` is empty and `:events` completes
   with no event."
@@ -74,15 +79,14 @@
         libraries      (dsh/lookup-libraries state)
         edit-count     (count (:redo-changes changes))
         changes        (cll/generate-main-propagation changes file-id libraries)
-        synced-changes (update changes :redo-changes #(into [] (drop edit-count) %))]
+        synced-changes (update changes :redo-changes #(into [] (drop edit-count) %))
+        frames         (changed-frames (dsh/lookup-file-data state file-id) synced-changes)]
     {:changes    changes
-     :layout-ids (->> (:redo-changes synced-changes)
-                      (filter #(= (:page-id %) page-id))
-                      (keep :id))
+     :layout-ids (into [] (comp (filter #(= (:page-id %) page-id)) (map :id)) frames)
      :events     (if (empty? (:redo-changes synced-changes))
                    (rx/empty)
                    (other-pages-sync-events file-id
-                                            (dsh/lookup-file-data state file-id)
+                                            frames
                                             synced-changes
                                             page-id
                                             (:undo-group changes)))}))

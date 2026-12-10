@@ -27,7 +27,10 @@
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
-  {:before thp/reset-idmap!})
+  {:before (fn []
+             (thp/reset-idmap!)
+             (ths/stub-thumbnails))
+   :after  ths/restore-thumbnails})
 
 (defn- setup-file
   "Main :row holds two icon copies and a board; :row-copy is a copy of it on
@@ -71,6 +74,10 @@
         sub        (->> (ptk/input-stream store)
                         (rx/filter dch/commit?)
                         (rx/subs! (fn [event] (swap! commits conj @event))))
+        layouts    (atom [])
+        layout-sub (->> (ptk/input-stream store)
+                        (rx/filter (ptk/type? :layout/update))
+                        (rx/subs! (fn [event] (swap! layouts conj @event))))
         icon-id    (cthi/id :icon-1)
         page-1     (cthi/id :page-1)
         page-2     (cthi/id :page-2)
@@ -79,6 +86,7 @@
      store done [(make-event icon-id)]
      (fn [new-state]
        (rx/dispose! sub)
+       (rx/dispose! layout-sub)
        (let [file'     (ths/get-file-from-state new-state)
              touched   (fn [commit]
                          (into #{} (mapcat #(cons (:id %) (:shapes %))) (:redo-changes commit)))
@@ -88,6 +96,8 @@
          (t/is (contains? (touched (first edits)) (:id (copy-of file page-1 icon-id))))
          (t/is (contains? (touched (first edits)) (:id (copy-of file page-2 icon-id))))
          (t/is (some? copy-1))
+         (t/is (some #(contains? (set (:ids %)) (cthi/id :row-copy)) @layouts)
+               "the copy on the current page is laid out")
          (t/is (nil? (cfv/validate-file file' {(:id file') file'})))
          (t/is (= parent-id (parent-ref file' page-1 icon-id)))
          (t/is (= parent-id (parent-ref file' page-2 icon-id))))))))

@@ -20,7 +20,10 @@
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
-  {:before thp/reset-idmap!})
+  {:before (fn []
+             (thp/reset-idmap!)
+             (ths/stub-thumbnails))
+   :after  ths/restore-thumbnails})
 
 (defn- setup-file
   "Main X holds a copy of A (:nested-a); :copy-x is a copy of X on the same
