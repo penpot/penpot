@@ -47,6 +47,18 @@
   max-inline-size: none;
 }
 
+// a layer of main without changes: there, but not what to look at
+.is-context {
+  opacity: 0.5;
+}
+
+// the box that stands for it until its picture is drawn
+.placeholder {
+  position: absolute;
+  background-color: var(--color-background-quaternary);
+  opacity: 0.5;
+}
+
 // a layer the branch has and main lacks: the place it would take
 .is-missing {
   border-style: dashed;
