@@ -13,7 +13,9 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gco]
+   [app.common.logging :as l]
    [app.common.math :as mth]
+   [app.common.schema :as sm]
    [app.common.types.modifiers :as ctm]
    [app.common.types.path :as path]))
 
@@ -381,19 +383,80 @@
                                                   :transform transform}))
         (assoc :rotation rotation))))
 
+(defn- finite-matrix?
+  [m]
+  (and ^boolean (mth/finite? (dm/get-prop m :a))
+       ^boolean (mth/finite? (dm/get-prop m :b))
+       ^boolean (mth/finite? (dm/get-prop m :c))
+       ^boolean (mth/finite? (dm/get-prop m :d))
+       ^boolean (mth/finite? (dm/get-prop m :e))
+       ^boolean (mth/finite? (dm/get-prop m :f))))
+
+(defn- safe-number?
+  "Whether `v` is in the range the backend accepts for geometry."
+  [v]
+  (and ^boolean (mth/finite? v)
+       (<= sm/min-safe-int v sm/max-safe-int)))
+
+(defn- safe-point?
+  [p]
+  (and ^boolean (safe-number? (dm/get-prop p :x))
+       ^boolean (safe-number? (dm/get-prop p :y))))
+
+(defn- safe-geometry?
+  [shape]
+  (let [selrect (dm/get-prop shape :selrect)]
+    (and (some? selrect)
+         ^boolean (safe-number? (dm/get-prop selrect :x1))
+         ^boolean (safe-number? (dm/get-prop selrect :y1))
+         ^boolean (safe-number? (dm/get-prop selrect :x2))
+         ^boolean (safe-number? (dm/get-prop selrect :y2))
+         ^boolean (safe-number? (dm/get-prop selrect :width))
+         ^boolean (safe-number? (dm/get-prop selrect :height))
+         (every? safe-point? (dm/get-prop shape :points)))))
+
+(defn- normalize-points
+  "The shape with its points as Point instances, or nil when they cannot
+  be converted. Points stored as plain maps would transform to nil."
+  [shape]
+  (let [points (dm/get-prop shape :points)]
+    (cond
+      (every? gpt/point? points)
+      shape
+
+      (every? gpt/point-like? points)
+      (do
+        (l/wrn :hint "converting plain-map points"
+               :id (dm/get-prop shape :id))
+        (assoc shape :points (mapv gpt/point points)))
+
+      :else
+      nil)))
+
 (defn apply-transform
   "Given a new set of points transformed, set up the rectangle so it keeps
-  its properties. We adjust de x,y,width,height and create a custom transform"
+  its properties. We adjust de x,y,width,height and create a custom transform.
+
+  Points stored as plain maps are converted to Point instances first. The
+  shape is returned unchanged when the transform would leave it with
+  invalid geometry: a non-finite matrix, points that cannot be converted,
+  or a result without selrect or with values outside the range the
+  backend accepts."
   [shape transform-mtx]
-  (cond
-    (nil? transform-mtx)
+  (if (nil? transform-mtx)
     shape
-
-    ^boolean (gmt/move? transform-mtx)
-    (apply-transform-move shape transform-mtx)
-
-    :else
-    (apply-transform-generic shape transform-mtx)))
+    (let [source (when ^boolean (finite-matrix? transform-mtx)
+                   (normalize-points shape))
+          result (when (some? source)
+                   (if ^boolean (gmt/move? transform-mtx)
+                     (apply-transform-move source transform-mtx)
+                     (apply-transform-generic source transform-mtx)))]
+      (if ^boolean (safe-geometry? result)
+        result
+        (do
+          (l/wrn :hint "skipping transform that would invalidate shape geometry"
+                 :id (dm/get-prop shape :id))
+          shape)))))
 
 (defn- update-group-viewbox
   "Updates the viewbox for groups imported from SVG's"

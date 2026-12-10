@@ -3521,15 +3521,6 @@ impl RenderState {
         transformed_shadow.to_mut().offset = (0.0, 0.0);
         transformed_shadow.to_mut().color = skia::Color::BLACK;
 
-        let mut plain_shape = Cow::Borrowed(shape);
-        let combined_blur =
-            Self::combine_blur_values(self.combined_layer_blur(shape.blur), extra_layer_blur);
-        let blur_filter = combined_blur.and_then(|blur| {
-            let sigma = blur.sigma();
-            skia::image_filters::blur((sigma, sigma), None, None, None)
-        });
-
-        let use_low_zoom_path = scale <= 1.0 && combined_blur.is_none();
         let mut transform_matrix = shape.transform;
         let center = shape.center();
         // Re-center the matrix so rotations/scales happen around the shape center,
@@ -3542,31 +3533,54 @@ impl RenderState {
         let mapped = transform_matrix.map_vector((shadow.offset.0, shadow.offset.1));
         let world_offset = (mapped.x, mapped.y);
 
+        let Some(drop_filter) = transformed_shadow.get_drop_shadow_filter() else {
+            return Ok(());
+        };
+
+        let mut bounds = drop_filter.compute_fast_bounds(shape_bounds);
+        // Account for the shadow offset so the temporary surface fully contains the shifted blur.
+        bounds.offset(world_offset);
+        // Early cull if the shadow bounds are outside the render area. It runs
+        // before the shape is copied below, so a culled shape costs no copy.
+        if !bounds.intersects(self.render_area_with_margins) && target_surface != SurfaceId::Export
+        {
+            return Ok(());
+        }
+
+        let combined_blur =
+            Self::combine_blur_values(self.combined_layer_blur(shape.blur), extra_layer_blur);
+        let blur_filter = combined_blur.and_then(|blur| {
+            let sigma = blur.sigma();
+            skia::image_filters::blur((sigma, sigma), None, None, None)
+        });
+
+        let use_low_zoom_path = scale <= 1.0 && combined_blur.is_none();
+
         // The opacity of fills and strokes shouldn't affect the shadow,
         // so we paint everything black with the same opacity. Image fills stay
         // so their alpha shapes the shadow; `shadow_mask_paint` tints them.
-        let plain_shape_mut = plain_shape.to_mut();
+        let mut plain_shape = shape.clone();
         let image_silhouette = shape.has_only_image_fills();
         if image_silhouette {
             let image_fills = shape.fills().map(Fill::with_full_opacity).collect();
-            plain_shape_mut.set_fills(image_fills);
+            plain_shape.set_fills(image_fills);
         } else if shape.has_fills() {
-            plain_shape_mut.set_fills(vec![Fill::Solid(SolidColor(skia::Color::BLACK))]);
+            plain_shape.set_fills(vec![Fill::Solid(SolidColor(skia::Color::BLACK))]);
         }
 
         // Reuse existing strokes and only override their fill color.
-        for stroke in plain_shape_mut.strokes.iter_mut() {
+        for stroke in plain_shape.strokes.iter_mut() {
             stroke.fill = Fill::Solid(SolidColor(skia::Color::BLACK));
         }
 
-        plain_shape_mut.clear_shadows();
-        plain_shape_mut.blur = None;
-        plain_shape_mut.background_blur = None;
+        plain_shape.clear_shadows();
+        plain_shape.blur = None;
+        plain_shape.background_blur = None;
 
         // Shadow rendering uses a single render_shape call with no render_shape_exit,
         // so strokes must be drawn here. Disable clip_content to avoid skip_strokes
         // (which defers strokes to render_shape_exit for clipped frames).
-        plain_shape_mut.clip_content = false;
+        plain_shape.clip_content = false;
 
         // Image spread dilates the mask, which on a tile only sees its margin.
         let image_spread = image_silhouette && shadow.spread > 0.0;
@@ -3575,24 +3589,11 @@ impl RenderState {
         let spread_outset = if image_spread {
             None
         } else if shadow.spread > 0.0 && shape.spreads_through_strokes() {
-            plain_shape_mut.apply_shadow_spread(shadow.spread);
+            plain_shape.apply_shadow_spread(shadow.spread);
             None
         } else {
             Some(shadow.spread)
         };
-
-        let Some(drop_filter) = transformed_shadow.get_drop_shadow_filter() else {
-            return Ok(());
-        };
-
-        let mut bounds = drop_filter.compute_fast_bounds(shape_bounds);
-        // Account for the shadow offset so the temporary surface fully contains the shifted blur.
-        bounds.offset(world_offset);
-        // Early cull if the shadow bounds are outside the render area.
-        if !bounds.intersects(self.render_area_with_margins) && target_surface != SurfaceId::Export
-        {
-            return Ok(());
-        }
 
         let shadow_paint = shadows::shadow_mask_paint(
             radius_to_sigma(shadow.blur),

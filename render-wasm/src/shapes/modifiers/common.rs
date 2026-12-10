@@ -5,6 +5,8 @@ use crate::shapes::Shape;
 use crate::state::ShapesPoolRef;
 use crate::uuid::Uuid;
 
+pub const MIN_SIZE: f32 = 0.01;
+
 pub trait GetBounds {
     fn find(&self, shape: &Shape) -> Bounds;
 }
@@ -30,4 +32,11 @@ pub fn has_non_absolute_children(shape: &Shape, shapes: ShapesPoolRef) -> bool {
         .children_ids_iter(true)
         .filter_map(|id| shapes.get(id))
         .any(|child| !child.is_absolute())
+}
+
+/// The size of a board sized by its content once its own minimum and maximum sizes apply,
+/// as in CSS: the minimum wins over a smaller maximum. A maximum never goes below `MIN_SIZE`.
+pub fn clamp_size(size: f32, min: Option<f32>, max: Option<f32>) -> f32 {
+    let size = max.map_or(size, |max| f32::min(size, f32::max(max, MIN_SIZE)));
+    min.map_or(size, |min| f32::max(size, min))
 }
