@@ -2302,8 +2302,17 @@
             [container]
             (let [container (repair-container-children container)
                   root      (ctn/get-container-root container)]
-              (if root
+              (cond
+                (uuid? (:id root))
                 (update-shape container (:id root))
+
+                ;; A container that lost its root can keep a stub of it
+                ;; made only of `:shapes`, with no `:id`. The stub is not
+                ;; a shape, but its children are, so walk them instead.
+                (some? root)
+                (reduce update-shape container (:shapes root))
+
+                :else
                 container)))]
 
     (-> data
