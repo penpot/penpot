@@ -301,10 +301,7 @@
 ;; Based on app.main.render/object-svg
 (mf/defc object-svg*
   [{:keys [shape objects]}]
-  (let [shape-wrapper
-        (mf/with-memo [shape]
-          (shape-wrapper-factory objects))]
-
+  (let [shape-wrapper (shape-wrapper-factory objects)]
     [:svg {:version "1.1"
            :xmlns "http://www.w3.org/2000/svg"
            :xmlnsXlink "http://www.w3.org/1999/xlink"
