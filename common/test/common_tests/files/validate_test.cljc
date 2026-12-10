@@ -38,13 +38,13 @@
 ;; Test-local helpers
 ;; ----------------------------------------------------------------
 
-(defn- inject-broken-child
-  "Add a reference to a non-existent shape ID to the root shape's
-  children list on the page identified by `page-label`.
+(defn- inject-broken-child-in
+  "Add a reference to a non-existent shape ID to the children list of the
+  shape identified by `shape-id` on the page identified by `page-label`.
 
   This causes `check-parent-children` to report a :child-not-found
-  error whenever that page is validated."
-  [file page-label]
+  error whenever that shape is validated."
+  [file page-label shape-id]
   (let [page-id    (thi/id page-label)
         missing-id (uuid/next)]
     (ctf/update-file-data
@@ -54,8 +54,17 @@
         file-data
         page-id
         (fn [page]
-          (let [root (ctst/get-shape page uuid/zero)]
-            (ctst/set-shape page (update root :shapes conj missing-id)))))))))
+          (let [shape (ctst/get-shape page shape-id)]
+            (ctst/set-shape page (update shape :shapes conj missing-id)))))))))
+
+(defn- inject-broken-child
+  "Add a reference to a non-existent shape ID to the root shape's
+  children list on the page identified by `page-label`.
+
+  This causes `check-parent-children` to report a :child-not-found
+  error whenever that page is validated."
+  [file page-label]
+  (inject-broken-child-in file page-label uuid/zero))
 
 (defn- inject-invalid-page
   "Give the page identified by `page-label` a name that is not a string,
@@ -660,6 +669,36 @@
        (t/is (= :validation (:type error)))
        (t/is (= :referential-integrity (:code error)))
        (t/is (some #(= :child-not-found (:code %)) (:details error))))))
+
+#?(:cljs
+   (t/deftest validate-shapes-change-validates-every-shape-id
+     ;; The shape ids of one commit share a single page pass, so every id
+     ;; must still be checked and its errors collected.
+     (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                       (tho/add-simple-component :c01 :m01 :r01)
+                       (tho/add-simple-component :c02 :m02 :r02))
+           main1   (thi/id :m01)
+           main2   (thi/id :m02)
+           file    (-> file
+                       (inject-broken-child-in :page1 main1)
+                       (inject-broken-child-in :page1 main2))
+           changes [{:type :validate-shapes
+                     :page-id (thi/id :page1)
+                     :shape-ids [main1 main2]
+                     :context "test"}]
+           error   (try
+                     (ch/process-changes (:data file) changes true {(:id file) file})
+                     nil
+                     (catch :default cause
+                       (ex-data cause)))]
+
+       (t/is (= :validation (:type error)))
+       (t/is (= :referential-integrity (:code error)))
+       (t/is (= #{main1 main2}
+                (into #{}
+                      (comp (filter #(= :child-not-found (:code %)))
+                            (map :shape-id))
+                      (:details error)))))))
 
 #?(:clj
    (t/deftest validate-shapes-change-is-ignored

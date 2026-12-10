@@ -1310,19 +1310,16 @@
    (defmethod cfc/process-change :validate-shapes
      [data {:keys [page-id shape-ids context]} libraries]
      (when libraries
-       (let [file {:id (:id data) :data data}
-             errors (reduce (fn [acc shape-id]
-                              (if-let [page (ctpl/get-page data page-id)]
-                                (let [page-errors (validate-shape shape-id file page libraries)]
-                                  (if (seq page-errors)
-                                    (into acc page-errors)
-                                    acc))
-                                acc))
-                            []
-                            shape-ids)]
-         (when (seq errors)
-           (ex/raise :type :validation
-                     :code :referential-integrity
-                     :hint (str "error on validating shapes: " context)
-                     :details errors))))
+       (when-let [page (ctpl/get-page data page-id)]
+         (let [file   {:id (:id data) :data data}
+               errors (binding [*errors* (volatile! [])
+                                *ref-shape-cache* (volatile! {})
+                                *children-sets* (build-children-sets (:objects page))]
+                        (run! #(check-shape % file page libraries) shape-ids)
+                        (deref *errors*))]
+           (when (seq errors)
+             (ex/raise :type :validation
+                       :code :referential-integrity
+                       :hint (str "error on validating shapes: " context)
+                       :details errors)))))
      data))

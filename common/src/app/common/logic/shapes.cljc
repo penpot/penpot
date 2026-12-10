@@ -473,7 +473,8 @@
                                                                                (id-to-delete? (:destination %))))
                                                                  interactions))))))
 
-         modified-components (ctn/get-all-instance-roots objects (disj all-parents uuid/zero))
+         modified-components (ctn/get-all-instance-roots objects all-deleted-ids)
+
          ;; There is no need to validate deleted objects. Probably also no need to validate hidden or unmasked objects,
          ;; but we may think of it
 
