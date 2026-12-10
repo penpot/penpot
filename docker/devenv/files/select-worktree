@@ -29,7 +29,8 @@ valid_checkout() {
     is_within "$canonical_path" "$canonical_root" || return 1
     [[ "$canonical_path" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
     [[ -e "$canonical_path/.git" ]] || return 1
-    [[ -f "$canonical_path/frontend/resources/public/index.html" ]]
+    [[ -f "$canonical_path/frontend/resources/public/index.html" \
+        && -f "$canonical_path/frontend/resources/public/js/main.js" ]]
 }
 
 resolve_checkout() {
@@ -75,6 +76,28 @@ run_privileged() {
     "$PRIVILEGE_CMD" "$@"
 }
 
+replace_checkout_config() {
+    local source="$1"
+    local staged_config
+
+    staged_config="$(run_privileged mktemp "${ACTIVE_CHECKOUT_CONFIG}.XXXXXX")" || {
+        echo "Could not create a staged checkout configuration." >&2
+        return 1
+    }
+
+    if ! run_privileged install -m 0644 "$source" "$staged_config"; then
+        run_privileged rm -f "$staged_config" || true
+        echo "Could not write the staged checkout configuration." >&2
+        return 1
+    fi
+
+    if ! run_privileged mv -f -- "$staged_config" "$ACTIVE_CHECKOUT_CONFIG"; then
+        run_privileged rm -f "$staged_config" || true
+        echo "Could not atomically replace the active checkout configuration." >&2
+        return 1
+    fi
+}
+
 select_checkout() (
     local name="$1"
     local checkout candidate_snippet candidate_main backup_snippet
@@ -106,13 +129,13 @@ select_checkout() (
         return 1
     fi
 
-    if ! run_privileged install -m 0644 "$candidate_snippet" "$ACTIVE_CHECKOUT_CONFIG"; then
-        echo "Could not install candidate checkout configuration." >&2
+    if ! replace_checkout_config "$candidate_snippet"; then
+        echo "The active checkout configuration was not changed." >&2
         return 1
     fi
 
     if ! run_privileged "$NGINX_BIN" -s reload; then
-        run_privileged install -m 0644 "$backup_snippet" "$ACTIVE_CHECKOUT_CONFIG" || {
+        replace_checkout_config "$backup_snippet" || {
             echo "Reload failed and the previous Nginx configuration could not be restored." >&2
             return 1
         }
@@ -124,7 +147,7 @@ select_checkout() (
         return 1
     fi
 
-    printf 'Nginx now serves checkout: %s\n' "$checkout"
+    printf 'Nginx reload signal sent for checkout: %s\n' "$checkout"
 )
 
 main() {

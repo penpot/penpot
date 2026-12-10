@@ -13,6 +13,12 @@ printf '%s\n' 'set $penpot_checkout "/previous";' > "$TMP_DIR/active.conf"
 
 cat > "$TMP_DIR/bin/privilege" <<'EOF'
 #!/usr/bin/env bash
+if [[ "${FAIL_STAGING_INSTALL:-}" == "1" && "$1" == "install" ]]; then
+    exit 1
+fi
+if [[ "${FAIL_STAGING_MOVE:-}" == "1" && "$1" == "mv" ]]; then
+    exit 1
+fi
 exec "$@"
 EOF
 
@@ -36,9 +42,13 @@ chmod +x "$TMP_DIR/bin/privilege" "$TMP_DIR/bin/nginx"
 
 make_checkout() {
     local path="$1"
-    mkdir -p "$path/frontend/resources/public"
+    local include_bundle="${2:-yes}"
+    mkdir -p "$path/frontend/resources/public/js"
     : > "$path/.git"
     : > "$path/frontend/resources/public/index.html"
+    if [[ "$include_bundle" == "yes" ]]; then
+        : > "$path/frontend/resources/public/js/main.js"
+    fi
 }
 
 assert_eq() {
@@ -62,6 +72,13 @@ assert_fails() {
     fi
 }
 
+assert_no_staging_files() {
+    if compgen -G "$ACTIVE_CHECKOUT_CONFIG.*" >/dev/null; then
+        echo "FAIL: unexpected staged checkout config file remains" >&2
+        exit 1
+    fi
+}
+
 source "$SCRIPT"
 
 DEFAULT_CHECKOUT="$TMP_DIR/home/penpot"
@@ -72,21 +89,20 @@ NGINX_BIN="$TMP_DIR/bin/nginx"
 PRIVILEGE_CMD="$TMP_DIR/bin/privilege"
 
 make_checkout "$DEFAULT_CHECKOUT"
-make_checkout "$WORKDIR_ROOT/feature"
+make_checkout "$WORKDIR_ROOT/priority"
+make_checkout "$WORKDIR_ROOT/worktrees/priority"
+make_checkout "$WORKDIR_ROOT/feature" no-bundle
 make_checkout "$WORKDIR_ROOT/worktrees/feature"
 make_checkout "$TMP_DIR/outside"
 make_checkout "$WORKDIR_ROOT/unsafe \"checkout"
 resolved="$(resolve_checkout penpot)"
 assert_eq "$DEFAULT_CHECKOUT" "$resolved" "default checkout takes priority"
 
-resolved="$(resolve_checkout feature)"
-assert_eq "$WORKDIR_ROOT/feature" "$resolved" "direct checkout takes priority"
+resolved="$(resolve_checkout priority)"
+assert_eq "$WORKDIR_ROOT/priority" "$resolved" "direct checkout takes priority"
 
-rm -rf "$WORKDIR_ROOT/feature"
-mkdir -p "$WORKDIR_ROOT/feature"
-make_checkout "$WORKDIR_ROOT/worktrees/feature"
 resolved="$(resolve_checkout feature)"
-assert_eq "$WORKDIR_ROOT/worktrees/feature" "$resolved" "invalid direct checkout falls through"
+assert_eq "$WORKDIR_ROOT/worktrees/feature" "$resolved" "index-only checkout falls through"
 
 ln -s "$TMP_DIR/outside" "$WORKDIR_ROOT/worktrees/escape"
 ln -s "$WORKDIR_ROOT/unsafe \"checkout" "$WORKDIR_ROOT/worktrees/unsafe"
@@ -110,6 +126,18 @@ assert_fails "invalid candidate Nginx config" select_checkout feature
 assert_eq "$previous_config" "$(cat "$ACTIVE_CHECKOUT_CONFIG")" "test failure preserves active config"
 
 export NGINX_TEST_STATUS=0
+export FAIL_STAGING_INSTALL=1
+assert_fails "staging install failure" select_checkout feature
+assert_eq "$previous_config" "$(cat "$ACTIVE_CHECKOUT_CONFIG")" "staging failure preserves active config"
+assert_no_staging_files
+unset FAIL_STAGING_INSTALL
+
+export FAIL_STAGING_MOVE=1
+assert_fails "staging rename failure" select_checkout feature
+assert_eq "$previous_config" "$(cat "$ACTIVE_CHECKOUT_CONFIG")" "rename failure preserves active config"
+assert_no_staging_files
+unset FAIL_STAGING_MOVE
+
 export NGINX_RELOAD_STATUS=1
 export NGINX_RELOAD_MARKER="$TMP_DIR/reload-failed"
 assert_fails "failed Nginx reload" select_checkout feature

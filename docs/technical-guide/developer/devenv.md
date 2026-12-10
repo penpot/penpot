@@ -192,9 +192,9 @@ By default, Nginx continues to serve the checkout mounted at `/home/penpot/penpo
 select-worktree feature-123
 ```
 
-The command searches for a valid checkout in this order: `/home/penpot/penpot` when `NAME` is `penpot`, `/home/penpot/workdir/NAME`, then `/home/penpot/workdir/worktrees/NAME`. It selects the first candidate with Git metadata and `frontend/resources/public/index.html`; if a candidate is incomplete, it tries the next location. If none is valid, it reports an error and leaves the active Nginx configuration unchanged. Use `select-worktree penpot` to select the default checkout again.
+The command searches for a valid checkout in this order: `/home/penpot/penpot` when `NAME` is `penpot`, `/home/penpot/workdir/NAME`, then `/home/penpot/workdir/worktrees/NAME`. It selects the first candidate with Git metadata, `frontend/resources/public/index.html`, and the application entry bundle `frontend/resources/public/js/main.js`. If a candidate is incomplete, it tries the next location. If none is valid, it reports an error and leaves the active Nginx configuration unchanged. Use `select-worktree penpot` to select the default checkout again.
 
-The command validates the candidate Nginx configuration before installing it and reloading Nginx. It changes which checkout supplies the frontend and related static files; it does not start or switch the backend. Start the backend you want to inspect separately; Nginx continues to proxy API requests to the already-running backend.
+The command validates the candidate Nginx configuration before installing it and asking Nginx to reload. A successful command means Nginx accepted the reload signal; it does not confirm that Nginx finished applying the new configuration. The command does not poll HTTP responses or logs. It changes which checkout supplies the frontend and related static files; it does not start or switch the backend. Start the backend you want to inspect separately; Nginx continues to proxy API requests to the already-running backend.
 
 `select-worktree` is included in the devenv image. Rebuild the image and recreate the devenv container to install the command. The selected checkout must be mounted under one of the locations above and have its frontend compiled.
 
