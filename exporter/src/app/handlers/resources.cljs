@@ -92,9 +92,9 @@
            mark-flushed!  #(do (vreset! flushed? true) (maybe-resolve!))]
        (vreset! timer
                 (js/setTimeout
-                 #(settle! (ex-info "close-zip timeout waiting for archive completion"
-                                    {:type :internal
-                                     :code :close-zip-timeout}))
+                 #(settle! (ex/error :type :internal
+                                     :code :close-zip-timeout
+                                     :hint "timeout waiting for zip archive completion"))
                  close-zip-timeout-ms))
 
        ;; The archiver `end`/`close` alone does not guarantee the piped

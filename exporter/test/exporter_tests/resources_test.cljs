@@ -77,8 +77,8 @@
                                     :on-progress (fn [_] nil))]
       (-> (p/let [_ (rsc/close-zip zip out)]
             (t/is false "close-zip should reject when the destination stream errors"))
-          (p/catch (fn [_cause]
-                     (t/is true "rejected on destination stream error")))
+          (p/catch (fn [cause]
+                     (t/is (= "ENOENT" (.-code cause)))))
           (p/finally (fn [& _]
                        (js/clearTimeout timer)
                        (done)))))))
