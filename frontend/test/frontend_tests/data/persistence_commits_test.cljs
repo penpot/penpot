@@ -119,19 +119,98 @@
                                                 (pcm/queue-entry [bad])
                                                 {:commit-ids [(:id bad)]}))))))
 
-(t/deftest saved-commits-are-kept-while-a-pending-commit-shares-their-group
-  (let [file-id (uuid/next)
-        group   (uuid/next)
-        shared  (commit file-id group)
-        alone   (commit file-id (uuid/next))
-        pending (commit file-id group)
-        old     (commit file-id (uuid/next))
-        entry   (pcm/queue-entry [shared alone])
-        pstate  (pcm/keep-saved-commits {:queue #queue [] :index {} :buffer [pending] :saved [old]}
-                                        entry)]
-    (t/is (= [(:id shared)] (mapv :id (:saved pstate))))
+(t/deftest saved-commits-are-kept-from-the-first-one-a-pending-commit-shares-a-group-with
+  (let [file-id   (uuid/next)
+        other-id  (uuid/next)
+        group     (uuid/next)
+        shared    (commit file-id group)
+        alone     (commit file-id (uuid/next))
+        pending   (commit file-id group)
+        old       (commit file-id (uuid/next))
+        elsewhere (commit other-id (uuid/next))
+        entry     (pcm/queue-entry [shared alone])
+        pstate    (pcm/keep-saved-commits {:queue #queue [] :index {} :buffer [pending]
+                                           :saved [old elsewhere]}
+                                          entry)]
+    (t/is (= [(:id shared) (:id alone)] (mapv :id (:saved pstate)))
+          "later commits of the file stay, earlier ones and other files go")
     (t/is (= file-id (:file-id (first (:saved pstate))))
           "a saved commit carries the file it was saved to")))
+
+(t/deftest saved-commits-are-kept-through-the-groups-of-the-kept-ones
+  (let [file-id (uuid/next)
+        lib-id  (uuid/next)
+        g       (uuid/next)
+        h       (uuid/next)
+        h1      (commit file-id h)
+        a       (commit file-id g)
+        b       (commit file-id h)
+        x       (commit lib-id h)
+        pending (commit file-id g)
+        saved   (commit file-id (uuid/next))
+        entry   (pcm/queue-entry [saved])]
+    (t/testing "another file"
+      (let [pstate (pcm/keep-saved-commits {:queue #queue [] :index {} :buffer [pending]
+                                            :saved [a b x]}
+                                           entry)]
+        (t/is (= [(:id a) (:id b) (:id x) (:id saved)] (mapv :id (:saved pstate))))))
+    (t/testing "the same file, saved earlier"
+      (let [pstate (pcm/keep-saved-commits {:queue #queue [] :index {} :buffer [pending]
+                                            :saved [h1 a b]}
+                                           entry)]
+        (t/is (= [(:id h1) (:id a) (:id b) (:id saved)] (mapv :id (:saved pstate))))))))
+
+(t/deftest a-rollback-plan-compensates-the-saved-commits-of-the-groups-it-reaches
+  (let [file-id (uuid/next)
+        lib-id  (uuid/next)
+        g       (uuid/next)
+        h       (uuid/next)
+        a       (commit file-id g)
+        b       (commit file-id h)
+        x       (commit lib-id h)
+        bad     (commit file-id g)
+        head    (pcm/queue-entry [bad])
+        plan    (pcm/rollback-plan (assoc (queued head) :saved [a b x])
+                                   head {:commit-ids [(:id bad)]})]
+    (t/is (= [(:id a) (:id b) (:id x)] (mapv :id (:compensate plan))))))
+
+(t/deftest a-rollback-plan-compensates-the-later-saved-commits-of-the-file
+  (let [file-id  (uuid/next)
+        other-id (uuid/next)
+        group    (uuid/next)
+        early    (assoc (commit file-id (uuid/next)) :file-id file-id)
+        first-g  (assoc (commit file-id group) :file-id file-id)
+        later    (assoc (commit file-id (uuid/next)) :file-id file-id)
+        other-1  (assoc (commit other-id (uuid/next)) :file-id other-id)
+        other-g  (assoc (commit other-id group) :file-id other-id)
+        other-2  (assoc (commit other-id (uuid/next)) :file-id other-id)
+        bad      (commit file-id group)
+        head     (pcm/queue-entry [bad])
+        pstate   (assoc (queued head) :saved [early first-g other-1 later other-g other-2])
+        plan     (pcm/rollback-plan pstate head {:commit-ids [(:id bad)]})]
+    (t/is (= [(:id first-g) (:id later) (:id other-g) (:id other-2)]
+             (mapv :id (:compensate plan)))
+          "a later commit of another group goes, one before the first does not")
+    (t/is (not-any? #{(:id other-1)} (map :id (:compensate plan)))
+          "another file is cut by group only")))
+
+(t/deftest the-groups-of-the-extra-compensated-commits-revert-their-pending-commits
+  (let [file-id  (uuid/next)
+        lib-id   (uuid/next)
+        group    (uuid/next)
+        extra    (uuid/next)
+        first-g  (assoc (commit file-id group) :file-id file-id)
+        later    (assoc (commit file-id extra) :file-id file-id)
+        bad      (commit file-id group)
+        lib-1    (commit lib-id (uuid/next))
+        linked   (commit lib-id extra)
+        head     (pcm/queue-entry [bad])
+        pstate   (assoc (queued head (pcm/queue-entry [lib-1 linked]))
+                        :saved [first-g later])
+        plan     (pcm/rollback-plan pstate head {:commit-ids [(:id bad)]})]
+    (t/is (= [(:id first-g) (:id later)] (mapv :id (:compensate plan))))
+    (t/is (= #{group extra} (:groups plan)))
+    (t/is (= [(:id linked)] (mapv :id (get-in plan [:files lib-id :reverted]))))))
 
 (t/deftest remote-changes-older-than-the-oldest-pending-commit-are-forgotten
   (let [file-id (uuid/next)
