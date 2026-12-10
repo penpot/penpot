@@ -11,6 +11,7 @@
    [app.common.data.macros :as dm]
    [app.common.logic.library-swap :as clsw]
    [app.common.math :as mth]
+   [app.common.time :as ct]
    [app.common.types.components-list :as ctkl]
    [app.common.types.file :as ctf]
    [app.common.types.tokens-lib :as ctob]
@@ -20,6 +21,7 @@
    [app.main.fonts :as fonts]
    [app.main.refs :as refs]
    [app.main.render :refer [component-svg]]
+   [app.main.repo :as rp]
    [app.main.store :as st]
    [app.main.ui.components.dropdown-menu :refer [dropdown-menu* dropdown-menu-item*]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
@@ -35,6 +37,7 @@
    [app.util.color :as uc]
    [app.util.dom :as dom]
    [app.util.i18n :refer [c tr]]
+   [beicon.v2.core :as rx]
    [clojure.set :as set]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -485,6 +488,35 @@
    [:> text* {:as "span" :typography t/body-small :class (stl/css :section-detail)}
     detail]])
 
+(defn- library-options
+  "The options to choose one of `libraries`, sorted by label. A library
+  that shares its name with another one also shows its project (from
+  `projects`, by id), and its last change when it shares the project too."
+  [libraries projects]
+  (let [by-name      (group-by :name libraries)
+        project-name (fn [{:keys [project-id]}]
+                       (let [project (get projects project-id)]
+                         (if (:is-default project)
+                           (tr "labels.drafts")
+                           (:name project))))
+        label        (fn [& parts]
+                       (str/join " · " (remove str/blank? parts)))]
+    (->> libraries
+         (map (fn [{:keys [id name project-id modified-at] :as library}]
+                (let [same-name    (get by-name name)
+                      same-project (filter #(= project-id (:project-id %)) same-name)]
+                  {:id (dm/str id)
+                   :label (cond
+                            (= 1 (count same-name))
+                            name
+
+                            (= 1 (count same-project))
+                            (label name (project-name library))
+
+                            :else
+                            (label name (project-name library) (ct/timeago modified-at)))})))
+         (sort-by (comp str/lower :label)))))
+
 (mf/defc replace-library-dialog
   {::mf/register modal/components
    ::mf/register-as :replace-library}
@@ -493,14 +525,25 @@
         shared-libraries (mf/deref refs/shared-files)
         file             (get linked-libraries file-id)
 
-        options
+        team-id          (:id (mf/deref refs/team))
+
+        libraries
         (mf/with-memo [linked-libraries shared-libraries]
           (->> (merge shared-libraries linked-libraries)
                (vals)
-               (remove #(contains? #{file-id library-id} (:id %)))
-               (map (fn [{:keys [id name]}] {:id (dm/str id) :label name}))
-               (sort-by (comp str/lower :label))
-               (into [{:id "none" :label (tr "workspace.libraries.swap.choose-library")}])))
+               (remove #(contains? #{file-id library-id} (:id %)))))
+
+        ;; Only needed to tell apart libraries with the same name
+        same-names?      (mf/with-memo [libraries]
+                           (not= (count libraries)
+                                 (count (into #{} (map :name) libraries))))
+        projects*        (mf/use-state {})
+        projects         (deref projects*)
+
+        options
+        (mf/with-memo [libraries projects]
+          (into [{:id "none" :label (tr "workspace.libraries.swap.choose-library")}]
+                (library-options libraries projects)))
 
         target-id*       (mf/use-state nil)
         target-id        (deref target-id*)
@@ -708,6 +751,12 @@
         (st/emit! (dwl/load-library-preview target-id
                                             #(swap! previews* assoc (:id %) %)
                                             #(swap! previews* assoc target-id :failed)))))
+
+    (mf/with-effect [team-id same-names?]
+      (when (and same-names? (some? team-id))
+        (let [subs (->> (rp/cmd! :get-projects {:team-id team-id})
+                        (rx/subs! #(reset! projects* (d/index-by :id %))))]
+          #(rx/dispose! subs))))
 
     [:> dialog* {:title (tr "workspace.libraries.swap.title")
                  :file-id file-id
