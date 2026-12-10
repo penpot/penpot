@@ -62,8 +62,8 @@ pub fn get_source_rect(size: ISize, container: &MathRect, image_fill: &ImageFill
 enum StoredImage {
     Raw(Vec<u8>),
     Gpu(Image),
-    /// Scaled down to fit the GPU texture limit. Exports decode `raw` to keep
-    /// the original resolution.
+    /// Scaled down by the browser to fit the GPU texture limit. Exports decode
+    /// `raw` to keep the original resolution.
     Downscaled {
         image: Image,
         raw: Vec<u8>,
@@ -141,48 +141,16 @@ fn create_image_from_gl_texture(
     Ok(image)
 }
 
-fn fit_to_max_side(size: ISize, max_side: i32) -> ISize {
-    let longest = size.width.max(size.height);
-    if longest <= max_side {
-        return size;
-    }
-    let scale = max_side as f64 / longest as f64;
-    let fit = |side: i32| ((side as f64 * scale).round() as i32).clamp(1, max_side);
-    ISize::new(fit(size.width), fit(size.height))
-}
-
-fn scale_image(image: &Image, size: ISize) -> Option<Image> {
-    let mut surface = skia::surfaces::raster_n32_premul(size)?;
-    let sampling = skia::SamplingOptions::new(skia::FilterMode::Linear, skia::MipmapMode::Linear);
-    let dest_rect = skia::Rect::from_wh(size.width as f32, size.height as f32);
-    surface.canvas().draw_image_rect_with_sampling_options(
-        image,
-        None,
-        dest_rect,
-        sampling,
-        &skia::Paint::default(),
-    );
-    Some(surface.image_snapshot())
-}
-
-// Decode and upload to GPU. The flag tells whether the image was scaled down
-// to fit the GPU texture limit.
-fn decode_image(context: &mut Box<DirectContext>, raw_data: &[u8]) -> Option<(Image, bool)> {
+// Decode and upload to GPU
+fn decode_image(context: &mut Box<DirectContext>, raw_data: &[u8]) -> Option<Image> {
     let data = unsafe { skia::Data::new_bytes(raw_data) };
     let codec = Codec::from_data(&data)?;
-    let mut image = Image::from_encoded(&data)?;
+    let image = Image::from_encoded(&data)?;
 
     let mut dimensions = codec.dimensions();
     if codec.origin().swaps_width_height() {
         dimensions.width = codec.dimensions().height;
         dimensions.height = codec.dimensions().width;
-    }
-
-    let fitted = fit_to_max_side(dimensions, context.max_texture_size());
-    let downscaled = fitted != dimensions;
-    if downscaled {
-        image = scale_image(&image, fitted)?;
-        dimensions = fitted;
     }
 
     let image_info = skia::ImageInfo::new_n32_premul(dimensions, None);
@@ -205,19 +173,7 @@ fn decode_image(context: &mut Box<DirectContext>, raw_data: &[u8]) -> Option<(Im
         .canvas()
         .draw_image_rect(&image, None, dest_rect, &skia::Paint::default());
 
-    Some((surface.image_snapshot(), downscaled))
-}
-
-fn decode_stored_image(context: &mut Box<DirectContext>, raw_data: &[u8]) -> Option<StoredImage> {
-    let (image, downscaled) = decode_image(context, raw_data)?;
-    Some(if downscaled {
-        StoredImage::Downscaled {
-            image,
-            raw: raw_data.to_vec(),
-        }
-    } else {
-        StoredImage::Gpu(image)
-    })
+    Some(surface.image_snapshot())
 }
 
 // Size for SVGs without intrinsic dimensions nor a viewBox.
@@ -367,13 +323,14 @@ impl ImageStore {
             return Ok(());
         }
 
-        let bytes = image_data.len();
+        let raw_data = image_data.to_vec();
+        let bytes = raw_data.len();
 
         match self.context.as_mut() {
             Some(context) => {
-                if let Some(image) = decode_stored_image(context, image_data) {
-                    self.insert_entry(key, image, bytes);
-                } else if let Some((dom, size)) = parse_svg(image_data) {
+                if let Some(gpu_image) = decode_image(context, &raw_data) {
+                    self.insert_entry(key, StoredImage::Gpu(gpu_image), bytes);
+                } else if let Some((dom, size)) = parse_svg(&raw_data) {
                     self.insert_entry(
                         key,
                         StoredImage::Svg {
@@ -386,13 +343,13 @@ impl ImageStore {
                 } else {
                     // The lazy re-decode in `get_internal` only retries raster codecs,
                     // so SVGs that fail to parse here stay raw.
-                    self.insert_entry(key, StoredImage::Raw(image_data.to_vec()), bytes);
+                    self.insert_entry(key, StoredImage::Raw(raw_data), bytes);
                 }
             }
             // GPU-free: keep the encoded bytes; decoded on the CPU at draw time.
             // SVGs still get parsed up front since that needs no GPU context.
             None => {
-                if let Some((dom, size)) = parse_svg(image_data) {
+                if let Some((dom, size)) = parse_svg(&raw_data) {
                     self.insert_entry(
                         key,
                         StoredImage::Svg {
@@ -403,7 +360,7 @@ impl ImageStore {
                         bytes,
                     );
                 } else {
-                    self.insert_entry(key, StoredImage::Raw(image_data.to_vec()), bytes);
+                    self.insert_entry(key, StoredImage::Raw(raw_data), bytes);
                 }
             }
         }
@@ -412,7 +369,8 @@ impl ImageStore {
 
     /// Creates a Skia image from an existing WebGL texture, avoiding re-decoding.
     /// This is much more efficient as it reuses the texture that was already
-    /// decoded and uploaded to GPU by the browser.
+    /// decoded and uploaded to GPU by the browser. `original` holds the encoded
+    /// bytes when the browser scaled the texture down to the GPU limit.
     pub fn add_image_from_gl_texture(
         &mut self,
         id: Uuid,
@@ -420,6 +378,7 @@ impl ImageStore {
         texture_id: u32,
         width: i32,
         height: i32,
+        original: Option<&[u8]>,
     ) -> Result<()> {
         let key = (id, is_thumbnail);
 
@@ -434,8 +393,18 @@ impl ImageStore {
             ));
         };
         let image = create_image_from_gl_texture(context, texture_id, width, height)?;
-        let bytes = (width as usize) * (height as usize) * 4;
-        self.insert_entry(key, StoredImage::Gpu(image), bytes);
+        let texture_bytes = (width as usize) * (height as usize) * 4;
+        match original {
+            Some(raw) => self.insert_entry(
+                key,
+                StoredImage::Downscaled {
+                    image,
+                    raw: raw.to_vec(),
+                },
+                texture_bytes + raw.len(),
+            ),
+            None => self.insert_entry(key, StoredImage::Gpu(image), texture_bytes),
+        }
 
         Ok(())
     }
@@ -534,12 +503,13 @@ impl ImageStore {
                 }
                 StoredImage::Raw(raw_data) => {
                     let context = self.context.as_mut()?;
-                    *image = decode_stored_image(context, raw_data)?;
+                    let gpu_image = decode_image(context, raw_data)?;
+                    *image = StoredImage::Gpu(gpu_image);
 
-                    match image {
-                        StoredImage::Gpu(ref img)
-                        | StoredImage::Downscaled { image: ref img, .. } => Some(img),
-                        _ => None,
+                    if let StoredImage::Gpu(ref img) = image {
+                        Some(img)
+                    } else {
+                        None
                     }
                 }
                 StoredImage::Svg { dom, size, raster } => {
@@ -570,35 +540,57 @@ impl ImageStore {
 mod tests {
     use super::*;
 
-    #[test]
-    fn fit_to_max_side_keeps_images_within_the_limit() {
-        assert_eq!(
-            fit_to_max_side(ISize::new(800, 600), 8192),
-            ISize::new(800, 600)
-        );
-        assert_eq!(
-            fit_to_max_side(ISize::new(8192, 100), 8192),
-            ISize::new(8192, 100)
-        );
+    fn raster_image(width: i32, height: i32) -> Image {
+        let mut surface = skia::surfaces::raster_n32_premul((width, height)).unwrap();
+        surface.canvas().clear(skia::Color::RED);
+        surface.image_snapshot()
+    }
+
+    fn encoded_png(width: i32, height: i32) -> Vec<u8> {
+        raster_image(width, height)
+            .encode_to_data(skia::EncodedImageFormat::PNG)
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn store_with(entry: StoredImage) -> (ImageStore, Uuid) {
+        let mut store = ImageStore::new_without_gpu();
+        let id = Uuid::new_v4();
+        store.insert_entry((id, false), entry, 0);
+        (store, id)
     }
 
     #[test]
-    fn fit_to_max_side_scales_the_longest_side_to_the_limit() {
-        assert_eq!(
-            fit_to_max_side(ISize::new(20000, 1000), 16384),
-            ISize::new(16384, 819)
-        );
-        assert_eq!(
-            fit_to_max_side(ISize::new(1000, 20000), 8192),
-            ISize::new(410, 8192)
-        );
+    fn exports_of_a_downscaled_image_use_the_original_size() {
+        let (mut store, id) = store_with(StoredImage::Downscaled {
+            image: raster_image(16, 8),
+            raw: encoded_png(64, 32),
+        });
+
+        let image = store.get_cpu_image(&id).unwrap();
+
+        assert_eq!(image.dimensions(), ISize::new(64, 32));
     }
 
     #[test]
-    fn fit_to_max_side_never_returns_an_empty_side() {
-        assert_eq!(
-            fit_to_max_side(ISize::new(100000, 1), 8192),
-            ISize::new(8192, 1)
-        );
+    fn drawing_a_downscaled_image_uses_the_scaled_copy() {
+        let (store, id) = store_with(StoredImage::Downscaled {
+            image: raster_image(16, 8),
+            raw: encoded_png(64, 32),
+        });
+
+        let image = store.decode_raw_cpu_image(&id, false).unwrap();
+
+        assert_eq!(image.dimensions(), ISize::new(16, 8));
+    }
+
+    #[test]
+    fn only_downscaled_images_have_an_original() {
+        let (gpu_store, gpu_id) = store_with(StoredImage::Gpu(raster_image(16, 8)));
+        let (raw_store, raw_id) = store_with(StoredImage::Raw(encoded_png(64, 32)));
+
+        assert!(gpu_store.get_original_image(&gpu_id).is_none());
+        assert!(raw_store.get_original_image(&raw_id).is_none());
     }
 }

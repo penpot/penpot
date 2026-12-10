@@ -41,7 +41,7 @@
 
 (defn- store-svg-image
   [blob]
-  (@#'wasm.api/store-image-bytes (random-uuid) (random-uuid) false blob))
+  (@#'wasm.api/store-svg-image (random-uuid) (random-uuid) false blob))
 
 (t/deftest ^:async live-renderer-stores-the-svg
   (let [module      wasm/internal-module
