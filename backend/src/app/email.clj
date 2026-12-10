@@ -482,7 +482,8 @@
    [:invited-by ::sm/text]
    [:user-name {:optional true} [:maybe ::sm/text]]
    [:token ::sm/text]
-   [:organization schema:organization-data]])
+   [:organization schema:organization-data]
+   [:invited-as-viewer {:optional true} :boolean]])
 
 (def invite-to-organization
   "Organization member invitation email."

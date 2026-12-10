@@ -31,6 +31,7 @@
    [app.rpc.commands.profile :as profile]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.nitrate.organization-helper :as noh]
    [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
    [app.rpc.quotes :as quotes]
@@ -658,41 +659,72 @@
         team     (create-team cfg params)]
     (select-keys team [:id])))
 
+(declare limit-invitations-to-viewer)
+
+(defn- join-organization
+  "If needed, create a default team for the user on the organization,
+  and initialize the user in the organization with the org `role` or,
+  when nil, the one their pending invitations to it carry, Editor
+  without any. The pending editor or admin team invitations of a Viewer
+  become viewer invitations. Answers the `:default-team-id` and the
+  `:role`, or nil when the user already belongs to the organization."
+  [cfg profile-id organization-id email role]
+  (assert (db/connection-map? cfg)
+          "expected cfg with valid connection")
+  (when (contains? cf/flags :admin-console)
+    (db/tx-run!
+     cfg
+     (fn [{:keys [::db/conn] :as tx-cfg}]
+
+       (let [membership (nitrate/call cfg :get-organization-membership {:profile-id profile-id
+                                                                        :organization-id organization-id})]
+         ;; Only when the user doesn't belong to the organization yet
+         (when (and
+                (some? (:organization-id membership)) ;; the organization exists
+                (not (:is-member membership)))        ;; the user is not a member of the organization yet
+
+           (let [summary          (nitrate/call cfg :get-organization-summary {:organization-id organization-id})
+                 team-ids         (noh/get-organization-team-ids summary)
+                 member-email     (or email (:email (db/get conn :profile {:id profile-id} {:columns [:email]})))
+                 role             (or role
+                                      (noh/get-pending-organization-role conn organization-id team-ids member-email)
+                                      :editor)
+                 default-team     (create-default-organization-team (assoc tx-cfg ::db/conn conn) profile-id organization-id)
+                 default-team-id  (:id default-team)
+                 result           (nitrate/call tx-cfg :add-profile-to-organization (cond-> {:profile-id profile-id
+                                                                                             :team-id default-team-id
+                                                                                             :organization-id organization-id
+                                                                                             :role role}
+                                                                                      (some? email) (assoc :email email)))]
+             (when (not (:is-member result))
+               (ex/raise :type :internal
+                         :code :failed-add-profile-organization-nitrate
+                         :context {:profile-id profile-id
+                                   :organization-id organization-id
+                                   :default-team-id default-team-id}))
+             (when (= :viewer role)
+               ;; A Viewer keeps their Personal Projects as a read-only
+               ;; owner, as when a member becomes a Viewer.
+               (db/update! conn :team-profile-rel
+                           types.team/read-only-owner-flags
+                           {:team-id default-team-id :profile-id profile-id})
+               (limit-invitations-to-viewer tx-cfg {:email member-email
+                                                    :team-ids team-ids
+                                                    :organization-id organization-id
+                                                    :organization-owner-id (or (:owner-id summary) profile-id)}))
+             {:default-team-id default-team-id
+              :role role})))))))
+
 (defn initialize-user-in-organization
   "If needed, create a default team for the user on the organization,
-   and initialize the user in the organization."
+   and initialize the user in the organization, with the org `role`
+   when given: see `join-organization`."
   ([cfg profile-id organization-id]
-   (initialize-user-in-organization cfg profile-id organization-id nil))
+   (initialize-user-in-organization cfg profile-id organization-id nil nil))
   ([cfg profile-id organization-id email]
-   (assert (db/connection-map? cfg)
-           "expected cfg with valid connection")
-   (when (contains? cf/flags :admin-console)
-     (db/tx-run!
-      cfg
-      (fn [{:keys [::db/conn] :as tx-cfg}]
-
-        (let [membership (nitrate/call cfg :get-organization-membership {:profile-id profile-id
-                                                                         :organization-id organization-id})]
-          ;; Only when the user doesn't belong to the organization yet
-          (when (and
-                 (some? (:organization-id membership)) ;; the organization exists
-                 (not (:is-member membership)))        ;; the user is not a member of the organization yet
-
-
-            (let [organization-id           organization-id
-                  default-team     (create-default-organization-team (assoc tx-cfg ::db/conn conn) profile-id organization-id)
-                  default-team-id  (:id default-team)
-                  result           (nitrate/call tx-cfg :add-profile-to-organization (cond-> {:profile-id profile-id
-                                                                                              :team-id default-team-id
-                                                                                              :organization-id organization-id}
-                                                                                       (some? email) (assoc :email email)))]
-              (when (not (:is-member result))
-                (ex/raise :type :internal
-                          :code :failed-add-profile-organization-nitrate
-                          :context {:profile-id profile-id
-                                    :organization-id organization-id
-                                    :default-team-id default-team-id}))
-              default-team-id))))))))
+   (initialize-user-in-organization cfg profile-id organization-id email nil))
+  ([cfg profile-id organization-id email role]
+   (:default-team-id (join-organization cfg profile-id organization-id email role))))
 
 (defn- params->role
   "Derive the team role from membership flags, inverse of
@@ -732,14 +764,18 @@
   ([{:keys [::db/conn] :as cfg} {:keys [:profile-id :team-id] :as params} options event-opts]
    (assert (db/connection-map? cfg)
            "expected cfg with valid connection")
-   (when (contains? cf/flags :admin-console)
-     (let [membership (nitrate/call cfg :get-organization-membership-by-team {:profile-id profile-id :team-id team-id})]
-       ;; Only when the team belong to an organization and the user is not a member
-       (when (and
-              (some? (:organization-id membership)) ;; the team do belong to an organization
-              (not (:is-member membership)))        ;; the user is not a member of the organization yet
-         (initialize-user-in-organization cfg profile-id (:organization-id membership)))))
-   (let [options (merge options {::db/return-keys [:id]})
+   (let [joined  (when (contains? cf/flags :admin-console)
+                   (let [membership (nitrate/call cfg :get-organization-membership-by-team {:profile-id profile-id :team-id team-id})]
+                     ;; Only when the team belong to an organization and the user is not a member
+                     (when (and
+                            (some? (:organization-id membership)) ;; the team do belong to an organization
+                            (not (:is-member membership)))        ;; the user is not a member of the organization yet
+                       (join-organization cfg profile-id (:organization-id membership) nil nil))))
+         ;; Who joins the organization as a Viewer joins the team as viewer.
+         params  (cond-> params
+                   (= :viewer (:role joined))
+                   (merge (get types.team/permissions-for-role :viewer)))
+         options (merge options {::db/return-keys [:id]})
          result  (db/insert! conn :team-profile-rel (assoc params :id (uuid/next)) options)]
      ;; Only emit when a row was actually inserted: with `on-conflict-do-nothing`
      ;; an existing membership returns nil and must not be reported twice.
@@ -1268,6 +1304,24 @@ RETURNING ti.team_id, ti.email_to")
       (ntf/notify-permissions-changed cfg profile-id))
 
     (mapv #(select-keys % [:id :name :photo-id]) owned-teams)))
+
+(def ^:private sql:downgrade-email-team-invitations
+  "UPDATE team_invitation
+      SET role = 'viewer',
+          updated_at = now()
+    WHERE email_to = lower(?)
+      AND team_id = ANY(?)
+      AND role IN ('editor', 'admin')
+RETURNING team_id, email_to")
+
+(defn limit-invitations-to-viewer
+  "Turns the pending editor or admin invitations of `email` to the given
+  teams of an organization into viewer invitations, for a person who is,
+  or is invited to be, a Viewer of it. Expects a connection in `cfg`."
+  [{:keys [::db/conn] :as cfg} {:keys [email team-ids] :as params}]
+  (let [team-ids-array (db/create-array conn "uuid" team-ids)]
+    (doseq [invitation (db/exec! conn [sql:downgrade-email-team-invitations email team-ids-array])]
+      (submit-invitation-role-event cfg params invitation))))
 
 ;; --- Mutation: Delete Team Member
 
