@@ -17,6 +17,7 @@
 (def ^:private make-schema @#'wtsh/make-schema)
 (def ^:private form-value @#'wtsh/make-default-value)
 (def ^:private check-self-reference @#'wtsh/check-shadow-token-self-reference)
+(def ^:private token-value @#'wtsh/shadow->token-value)
 
 (def ^:private shadow
   (assoc @#'wtsh/default-token-shadow :color "#000000"))
@@ -89,6 +90,18 @@
     (t/is (nil? (check-self-reference
                  {:name "shadow.md"
                   :value [(assoc shadow :color "{color.black}")]})))))
+
+(t/deftest saved-shadow
+  (t/testing "the color the form resolved for its swatch is not saved"
+    (t/is (= shadow (token-value (assoc shadow :color-result "#000000")))))
+
+  (t/testing "a blank blur or spread is saved as 0"
+    (t/is (= (assoc shadow :blur "0" :spread "0")
+             (token-value (assoc shadow :blur "" :spread "  ")))))
+
+  (t/testing "an inner shadow is saved as true or false"
+    (t/is (= (assoc shadow :inset true) (token-value (assoc shadow :inset "true"))))
+    (t/is (= (assoc shadow :inset false) (token-value (assoc shadow :inset "false"))))))
 
 (t/deftest initial-form-value
   (t/testing "a reference opens on the reference tab"
