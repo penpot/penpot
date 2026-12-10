@@ -425,3 +425,60 @@
           (aset heapf32 (+ base 3) (or frame-start js/NaN))
           (aset heapf32 (+ base 4) (or frame-end js/NaN)))
         (recur (inc i))))))
+
+;; --- Frame grids
+
+;; The displayed grids of a board, as 32-bit words: the number of grids, then
+;; for each grid
+;;   kind | color (argb, opacity included) | size | item-length | margin | gutter | align
+;; `size` and `item-length` are NaN when the grid does not set them.
+(def ^:private frame-grid-words 7)
+
+(defn displayed-frame-grids
+  "The grids of a board that are shown. The others are never sent."
+  [grids]
+  (filterv :display grids))
+
+(defn get-frame-grids-byte-size
+  "Heap size (in bytes) needed to serialize `grids`."
+  [grids]
+  (* 4 (inc (* frame-grid-words (count grids)))))
+
+(defn- translate-frame-grid-kind
+  [type]
+  (let [values  (unchecked-get wasm/serializers "frame-grid-kind")
+        default (unchecked-get values "square")]
+    (d/nilv (unchecked-get values (d/name type)) default)))
+
+(defn- translate-frame-grid-align
+  "Maps the grid `:type` param (how the tracks are laid out) to the
+  `RawFrameGridAlign` discriminant. `:left` and `:right` also stand for the
+  top and bottom of a row grid; a grid without a type starts at the margin."
+  [type]
+  (let [values (unchecked-get wasm/serializers "frame-grid-align")]
+    (unchecked-get values (case type
+                            :stretch "stretch"
+                            :center  "center"
+                            :right   "end"
+                            "start"))))
+
+(defn- write-frame-grid
+  [grid heapu32 heapf32 offset]
+  (let [params (get grid :params)
+        color  (get params :color)
+        ;; Support for the old color format
+        hex    (or (get color :color) (get color :value) "#000000")]
+    (aset heapu32 offset (translate-frame-grid-kind (get grid :type)))
+    (aset heapu32 (+ offset 1) (sr-clr/hex->u32argb hex (get color :opacity 1)))
+    (aset heapf32 (+ offset 2) (d/nilv (get params :size) js/NaN))
+    (aset heapf32 (+ offset 3) (d/nilv (get params :item-length) js/NaN))
+    (aset heapf32 (+ offset 4) (d/nilv (get params :margin) 0))
+    (aset heapf32 (+ offset 5) (d/nilv (get params :gutter) 0))
+    (aset heapu32 (+ offset 6) (translate-frame-grid-align (get params :type)))))
+
+(defn write-frame-grids
+  "Writes `grids` into the heap views starting at the 32-bit `offset`."
+  [grids heapu32 heapf32 offset]
+  (aset heapu32 offset (count grids))
+  (doseq [[i grid] (map-indexed vector grids)]
+    (write-frame-grid grid heapu32 heapf32 (+ offset 1 (* i frame-grid-words)))))

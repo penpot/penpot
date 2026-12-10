@@ -405,6 +405,75 @@ test("Renders the drop shadow of a board through the containers inside it", asyn
   await expect(workspace.canvas).toHaveScreenshot();
 });
 
+test("Renders board grids", async ({ page }) => {
+  const workspace = new WasmWorkspacePage(page);
+  await workspace.setupEmptyFile();
+  await workspace.mockGetFile("render-wasm/get-file-frame-grids.json");
+
+  await workspace.goToWorkspace({
+    id: "4a6b0c2e-7c51-80b1-8007-5d1b0e6f9a10",
+    pageId: "4a6b0c2e-7c51-80b1-8007-5d1b0e6f9a11",
+    pageName: "Grids",
+  });
+  await workspace.waitForFirstRenderWithoutUI();
+
+  await expect(workspace.canvas).toHaveScreenshot();
+});
+
+test("Hides the grids of a board while it is rotated", async ({ page }) => {
+  const workspace = new WasmWorkspacePage(page);
+  await workspace.setupEmptyFile();
+  await workspace.mockGetFile("render-wasm/get-file-frame-grids.json");
+
+  await workspace.goToWorkspace({
+    id: "4a6b0c2e-7c51-80b1-8007-5d1b0e6f9a10",
+    pageId: "4a6b0c2e-7c51-80b1-8007-5d1b0e6f9a11",
+    pageName: "Grids",
+  });
+  await workspace.waitForFirstRenderWithoutUI();
+
+  // Select the "square" board by its title, then drag its top right rotation
+  // handler.
+  await workspace.viewport.click({ position: { x: 1000, y: 536 } });
+  await page.waitForTimeout(200);
+
+  await workspace.viewport.hover({ position: { x: 1257, y: 540 } });
+  await page.mouse.down();
+  for (const [x, y] of [
+    [1270, 580],
+    [1280, 620],
+  ]) {
+    await workspace.viewport.hover({ position: { x, y } });
+    await page.waitForTimeout(100);
+  }
+  await page.waitForTimeout(600);
+
+  await expect(workspace.canvas).toHaveScreenshot();
+
+  await page.mouse.up();
+});
+
+test("Renders the grids of boards inside a focused board", async ({ page }) => {
+  const workspace = new WasmWorkspacePage(page);
+  await workspace.setupEmptyFile();
+  await workspace.mockGetFile("render-wasm/get-file-frame-grids.json");
+
+  await workspace.goToWorkspace({
+    id: "4a6b0c2e-7c51-80b1-8007-5d1b0e6f9a10",
+    pageId: "4a6b0c2e-7c51-80b1-8007-5d1b0e6f9a11",
+    pageName: "Grids",
+  });
+  await workspace.waitForFirstRenderWithoutUI();
+
+  // Select the "clipped by the parent" board by its title, then focus on it.
+  await workspace.viewport.click({ position: { x: 690, y: 763 } });
+  await page.keyboard.press("f");
+  // Until the renderer gets the focus list, it still draws every grid.
+  await page.waitForTimeout(1000);
+
+  await expect(workspace.canvas).toHaveScreenshot();
+});
+
 test("Renders a file with solid, dotted, dashed and mixed stroke styles", async ({
   page,
 }) => {

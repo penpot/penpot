@@ -187,6 +187,17 @@
         fill-none       (= "none" (or (:fill style) (:fill attrs)))]
     (h/call wasm/internal-module "_set_shape_svg_attrs" fill-rule stroke-linecap stroke-linejoin fill-none)))
 
+(defn set-shape-grids
+  "Sends the grids of the current shape, a board. Only the displayed ones are
+  sent; an empty or nil `grids` clears them."
+  [grids]
+  (let [grids   (sr/displayed-frame-grids grids)
+        offset  (mem/alloc->offset-32 (sr/get-frame-grids-byte-size grids))
+        heapu32 (mem/get-heap-u32)
+        heapf32 (mem/get-heap-f32)]
+    (sr/write-frame-grids grids heapu32 heapf32 offset)
+    (h/call wasm/internal-module "_set_shape_grids")))
+
 (defn set-shape-svg-raw-content
   [content]
   (let [size (get-string-length content)
