@@ -20,6 +20,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
+   [app.main.data.team :as dtm]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.specialized-panel :as dwsp]
@@ -964,6 +965,31 @@
 
         main-instance?  (ctk/main-instance? shape)
 
+        ;; A copy whose component cannot be found: its library is not linked,
+        ;; or does not have it anymore
+        library-id      (:component-file shape)
+        missing?        (and (not multi)
+                             (ctk/in-component-copy? shape)
+                             (nil? component)
+                             (not= library-id current-file-id))
+
+        shared-libraries (mf/deref refs/shared-files)
+        ;; Still there but not linked anymore: it can be linked back
+        reconnectable?  (and missing?
+                             (not (contains? libraries library-id))
+                             (contains? shared-libraries library-id))
+
+        on-reconnect
+        (mf/use-fn
+         (mf/deps current-file-id library-id)
+         #(st/emit! (dwl/link-file-to-library current-file-id library-id)))
+
+        on-replace-library
+        (mf/use-fn
+         (mf/deps current-file-id library-id)
+         #(modal/show! :replace-library {:file-id current-file-id
+                                         :library-id library-id}))
+
         toggle-content
         (mf/use-fn
          #(swap! state* update :show-content not))
@@ -1025,6 +1051,11 @@
         menu-entries (cmm/generate-components-menu-entries shapes {:for-design-tab? true})
         path         (->> component (:path) (cpn/split-path) (cpn/join-path-with-dot))]
 
+    ;; The shared libraries tell whether a missing one can be linked back
+    (mf/with-effect [missing?]
+      (when (and missing? (nil? shared-libraries))
+        (st/emit! (dtm/fetch-shared-files))))
+
     (when (seq shapes)
       [:div {:class (stl/css :component-section)}
        [:div {:class (stl/css :component-title)}
@@ -1073,8 +1104,14 @@
                                         (tr "settings.multiple")
                                         (cpn/last-path shape-name))
                                 :subtext (when (and can-swap? (or (not multi) same-variant?))
-                                           (if (:deleted component)
+                                           (cond
+                                             missing?
+                                             (tr "workspace.options.component.missing")
+
+                                             (:deleted component)
                                              (tr "workspace.options.component.unlinked")
+
+                                             :else
                                              (cpn/merge-path-item-with-dot path (:name component))))
                                 :on-click open-component-panel
                                 :disabled (or is-swap-opened (not can-swap?))
@@ -1085,6 +1122,28 @@
                                :on-click add-new-property
                                :tooltip-placement "top-left"
                                :icon i/add}])]
+
+          (when (and missing? (not is-swap-opened))
+            [:div {:class (stl/css :component-missing)}
+             [:p {:class (stl/css :component-missing-text)}
+              (cond
+                (contains? libraries library-id)
+                (tr "workspace.options.component.missing-in-library")
+
+                reconnectable?
+                (tr "workspace.options.component.not-linked" (get-in shared-libraries [library-id :name]))
+
+                :else
+                (tr "workspace.options.component.missing-library"))]
+             (when reconnectable?
+               [:> button* {:variant "primary"
+                            :type "button"
+                            :on-click on-reconnect}
+                (tr "workspace.libraries.swap.reconnect")])
+             [:> button* {:variant "secondary"
+                          :type "button"
+                          :on-click on-replace-library}
+              (tr "workspace.libraries.swap.title")]])
 
           (when is-swap-opened
             [:> component-swap* {:shapes copies}])

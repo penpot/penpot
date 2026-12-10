@@ -186,6 +186,13 @@
   margin-block: var(--sp-l);
 }
 
+// Next to a missing library, the empty state takes less room
+.add-shared-library {
+  display: flex;
+  justify-content: center;
+  margin-block: var(--sp-l);
+}
+
 .empty-libraries-text {
   color: var(--color-foreground-secondary);
 }

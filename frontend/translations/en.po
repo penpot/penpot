@@ -7327,6 +7327,106 @@ msgstr "Added"
 msgid "workspace.libraries.shared-library-btn"
 msgstr "Connect library"
 
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.choose-library"
+msgstr "Choose a library"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.components-title"
+msgstr "Components"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.copies"
+msgid_plural "workspace.libraries.swap.copies"
+msgstr[0] "1 copy"
+msgstr[1] "%s copies"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.copies-header"
+msgstr "Copies"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.description"
+msgstr "The components will come from the chosen library. The copies take their look, except what was changed by hand in them."
+
+#: src/app/main/data/workspace/libraries.cljs
+msgid "workspace.libraries.swap.disconnect"
+msgstr "Disconnect %s"
+
+#: src/app/main/data/workspace/libraries.cljs
+msgid "workspace.libraries.swap.done"
+msgid_plural "workspace.libraries.swap.done"
+msgstr[0] "1 element replaced"
+msgstr[1] "%s elements replaced"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.found"
+msgstr "%s found out of %s"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.load-failed"
+msgstr "This library could not be loaded."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.missing-components"
+msgstr "Missing in %s"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.missing-library"
+msgstr "Missing library"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.not-found"
+msgstr "Not found"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.not-linked"
+msgstr "%s is not connected"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.nothing"
+msgstr "Nothing of this library is used in the file."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.pages"
+msgid_plural "workspace.libraries.swap.pages"
+msgstr[0] "on 1 page"
+msgstr[1] "on %s pages"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.reconnect"
+msgstr "Reconnect"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.replace"
+msgstr "Replace"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.search"
+msgstr "Search"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.select-all"
+msgstr "Select all"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.show"
+msgstr "Show"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.title"
+msgstr "Replace library"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.to-replace"
+msgid_plural "workspace.libraries.swap.to-replace"
+msgstr[0] "1 copy to replace"
+msgstr[1] "%s copies to replace"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.to-review"
+msgstr "To review"
+
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:552
 msgid "workspace.libraries.text.mixed-tokens"
 msgstr "Mixed tokens"
@@ -7517,6 +7617,22 @@ msgstr "Swap component"
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:826
 msgid "workspace.options.component.swap.empty"
 msgstr "There are no assets in this library yet"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs
+msgid "workspace.options.component.missing"
+msgstr "Component not found"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs
+msgid "workspace.options.component.missing-in-library"
+msgstr "Its library does not have this component anymore. Replace it to link the copies to another library."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs
+msgid "workspace.options.component.missing-library"
+msgstr "Its library is not connected to the file. Replace it to link the copies to another library."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs
+msgid "workspace.options.component.not-linked"
+msgstr "%s is not connected to the file anymore. Reconnect it, or replace it to link the copies to another library."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1075
 msgid "workspace.options.component.unlinked"

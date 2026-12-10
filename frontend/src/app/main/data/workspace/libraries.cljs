@@ -15,6 +15,7 @@
    [app.common.geom.point :as gpt]
    [app.common.logging :as log]
    [app.common.logic.libraries :as cll]
+   [app.common.logic.library-swap :as clsw]
    [app.common.logic.shapes :as cls]
    [app.common.logic.tokens :as clo]
    [app.common.logic.variants :as clv]
@@ -61,7 +62,8 @@
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.util.color :as uc]
-   [app.util.i18n :refer [tr]]
+   [app.util.dom :as dom]
+   [app.util.i18n :refer [c tr]]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
@@ -1944,6 +1946,14 @@
                        :library-of file-id
                        :is-indirect (and indirect? (not known-direct?))))))))
 
+(defn- load-thumbnails
+  [library-id]
+  (->> (rp/cmd! :get-file-object-thumbnails {:file-id library-id :tag "component"})
+       (rx/map (fn [thumbnails]
+                 (fn [state]
+                   (update state :thumbnails merge
+                           (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil}))))))))
+
 (defn- load-library-file
   "Loads a library of `file-id`. `indirect?` tells whether it is there
   only because another library uses it, like the flag the libraries
@@ -1959,11 +1969,52 @@
               (rx/mapcat (fn [file]
                            (rx/of
                             (library-loaded file-id file indirect?)))))
-         (->> (rp/cmd! :get-file-object-thumbnails {:file-id library-id :tag "component"})
-              (rx/map (fn [thumbnails]
-                        (fn [state]
-                          (update state :thumbnails merge
-                                  (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil}))))))))))))
+         (load-thumbnails library-id))))))
+
+(defn load-library-preview
+  "Load the library `library-id` without linking it, to look at its
+  components: `on-load` gets it, and its thumbnails go to the state.
+  `on-error` is called when it cannot be loaded."
+  [library-id on-load on-error]
+  (ptk/reify ::load-library-preview
+    ptk/WatchEvent
+    (watch [_ state _]
+      (rx/merge
+       (->> (rp/cmd! :get-file {:id library-id :features (get state :features)})
+            (rx/merge-map fpmap/resolve-file)
+            (rx/tap on-load)
+            (rx/ignore)
+            (rx/catch (fn [cause]
+                        (log/error :hint "unable to load library preview"
+                                   :library-id (str library-id)
+                                   :cause cause)
+                        (on-error)
+                        (rx/empty))))
+       (->> (load-thumbnails library-id)
+            (rx/catch (fn [_] (rx/empty))))))))
+
+(defn- connect-library
+  "Link `library`, loaded or only known by its `:id`, to the file, then load
+  it and the libraries it brings that are not in `loaded` yet. Ends once they
+  are all there."
+  [file-id library loaded features]
+  (let [library-id (:id library)
+        fetch      (fn [id indirect?]
+                     (rx/merge
+                      (->> (rp/cmd! :get-file {:id id :features features})
+                           (rx/merge-map fpmap/resolve-file)
+                           (rx/map #(library-loaded file-id % indirect?)))
+                      (->> (load-thumbnails id)
+                           (rx/catch (fn [_] (rx/empty))))))]
+    (->> (rp/cmd! :link-file-to-library {:file-id file-id :library-id library-id})
+         (rx/mapcat (fn [libraries-to-load]
+                      (rx/concat
+                       (if (some? (:data library))
+                         (rx/of (library-loaded file-id library false))
+                         (fetch library-id false))
+                       (->> (rx/from libraries-to-load)
+                            (rx/filter #(and (not= library-id %) (not (contains? loaded %))))
+                            (rx/merge-map #(fetch % true)))))))))
 
 (defn link-file-to-library
   [file-id library-id]
@@ -2090,3 +2141,178 @@
                    (update state :files dissoc id))))
         (rx/of (unlink-file-from-library file-id id)
                (ntf/warn (tr "workspace.libraries.broken-library-disconnected" name)))))))
+
+;; --- Replace libraries
+
+(defn- get-swap-candidates
+  "The libraries of the file where to search components, `library-id` first."
+  [libraries file-id library-id]
+  (let [others (-> libraries (dissoc file-id library-id) vals)]
+    (->> (cons (get libraries library-id) others)
+         (filter #(some? (:data %))))))
+
+(defn get-library-replacements
+  "The components of the library `source-id` used in the file, each with the
+  component that can replace it, searched first in the library `target-id`."
+  [file libraries source-id target-id]
+  (clsw/find-replacements file libraries source-id
+                          (get-swap-candidates (dissoc libraries source-id) (:id file) target-id)))
+
+(defn- relayout
+  "Lay out again the boards that `changes`, not committed yet, change, and
+  measure again the texts of the current page whose size they can change,
+  as a library sync does."
+  [state file-id changes undo-group]
+  (let [data            (dsh/lookup-file-data state file-id)
+        current-page-id (:current-page-id state)
+        texts           (when (and (features/active-feature? state "render-wasm/v1")
+                                   (some? current-page-id))
+                          (sync-auto-grow-text-ids-on-page
+                           changes current-page-id (dsh/lookup-page-objects state file-id current-page-id)))
+        frames          (->> (:redo-changes changes)
+                             (mapcat (fn [change]
+                                       (map #(assoc % :page-id (:page-id change))
+                                            (ch/frames-changed data change))))
+                             (distinct))
+        ids-by-page     (cond-> (update-vals (group-by :page-id frames) #(mapv :id %))
+                          (seq texts) (update current-page-id (fnil into []) texts))]
+    (rx/concat
+     (when (seq texts)
+       (rx/of (dwwt/resize-wasm-text-all texts {:skip-component-sync? true
+                                                :undo-group undo-group})))
+     (->> ids-by-page
+          (map (fn [[page-id ids]]
+                 (ptk/data-event :layout/update {:page-id page-id
+                                                 :ids ids
+                                                 :undo-group undo-group})))
+          (rx/from)))))
+
+(defn- notify-replaced
+  "Tell that `total` elements were replaced. When nothing uses the library
+  `source` anymore, offer to disconnect it: it is not done at once, so that
+  undoing the replacement finds it there."
+  [file-id source total unused?]
+  (ntf/show (d/without-nils
+             {:content (tr "workspace.libraries.swap.done" (c total))
+              :level :success
+              :type :toast
+              :position :fixed
+              ;; Time to choose whether to disconnect it
+              :timeout (if unused? 15000 ntf/default-timeout)
+              :links (when unused?
+                       [{:label (tr "workspace.libraries.swap.disconnect" (:name source))
+                         :callback (fn [event]
+                                     (dom/prevent-default event)
+                                     (st/emit! (ntf/hide)
+                                               (unlink-file-from-library file-id (:id source))))}])})))
+
+(defn- apply-library-replacement
+  [file-id source-id target-id replacements]
+  (ptk/reify ::apply-library-replacement
+    ptk/WatchEvent
+    (watch [it state _]
+      (let [file       (dsh/lookup-file state file-id)
+            files      (:files state)
+            libraries  (refs/select-libraries files file-id)
+            candidates (get-swap-candidates (dissoc libraries source-id) file-id target-id)
+            source     (get files source-id)
+            file'      (clsw/replace-library file source-id candidates replacements source)
+            file'      (clsw/repair file file' libraries)
+            copies     (clsw/replaced-copies file file' source-id)
+            undo-group (uuid/next)
+
+            ;; The replacement and the sync of the replaced copies with their
+            ;; new components: one commit, one undo
+            changes    (-> (pcb/empty-changes it)
+                           (clsw/generate-changes file file')
+                           (clsw/generate-sync-changes file' (assoc libraries file-id file') copies)
+                           (assoc :file-id file-id :undo-group undo-group))
+
+            ;; The sync only brings what comes from the new libraries
+            unused?    (and (= file-id (:library-of source))
+                            (not (:is-indirect source))
+                            (not (clsw/uses-library? file' source-id)))
+            total      (count (into #{} (map #(get-in file [:data :pages-index (:page-id %) :objects (:id %) :component-id])) copies))]
+        (rx/concat
+         (when (seq (:redo-changes changes))
+           (rx/concat
+            (rx/of (dch/commit-changes changes))
+            (relayout state file-id changes undo-group)))
+         (rx/of (notify-replaced file-id source total unused?)))))))
+
+(defn- direct-library?
+  [state file-id library-id]
+  (let [library (get-in state [:files library-id])]
+    (and (= file-id (:library-of library))
+         (false? (:is-indirect library))
+         (some? (:data library)))))
+
+(defn replace-library
+  "Replace in the file the copies of components of the library `source-id`, that
+  may be missing. `replacements` maps the ids of those components to the new
+  ones. The copies then take the look of their new components, except what
+  was changed by hand in them. The library `target-id`, and those of the
+  replacements, are linked first when they are not: `library` is the content
+  of `target-id` when it was loaded with `load-library-preview`. Once done,
+  the library `source-id` can be disconnected when nothing uses it anymore."
+  [file-id source-id target-id replacements & {:keys [library]}]
+  (ptk/reify ::replace-library
+    ev/Event
+    (-data [_]
+      {::ev/name "replace-library"
+       :file-id file-id
+       :library-id target-id
+       :components (count replacements)})
+
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [;; Only used inside the file, but linked indirectly, or not at all
+            to-link (->> (concat [target-id]
+                                 (map :library-id (vals replacements)))
+                         (remove #(or (nil? %) (= file-id %) (direct-library? state file-id %)))
+                         (distinct))
+            loaded  (into #{}
+                          (keep (fn [[id file]] (when (some? (:data file)) id)))
+                          (:files state))
+            replace (rx/of (apply-library-replacement file-id source-id target-id replacements))]
+        (->> (rx/concat
+              (->> (rx/from to-link)
+                   (rx/mapcat (fn [library-id]
+                                (connect-library file-id
+                                                 (or (when (= library-id (:id library)) library)
+                                                     (get-in state [:files library-id])
+                                                     {:id library-id})
+                                                 loaded
+                                                 (:features state)))))
+              ;; Once all the libraries are there
+              replace)
+             (rx/catch (fn [cause]
+                         (if (= :circular-library-reference (:code (ex-data cause)))
+                           (rx/of (ntf/error (tr "errors.circular-library-reference")))
+                           (rx/throw cause)))))))))
+
+(defn select-copies
+  "Select the `copies`, maps of their `:page-id` and `:id`, of the first page
+  that has some, and zoom to them."
+  [copies]
+  (ptk/reify ::select-copies
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (let [page-id (or (when (some #(= (:current-page-id state) (:page-id %)) copies)
+                          (:current-page-id state))
+                        (:page-id (first copies)))
+            ids     (into (d/ordered-set)
+                          (comp (filter #(= page-id (:page-id %))) (map :id))
+                          copies)
+            select  (rx/of (dws/select-shapes ids)
+                           dwz/zoom-to-selected-shape)]
+        (if (= page-id (:current-page-id state))
+          select
+          (rx/merge
+           (->> stream
+                (rx/filter (ptk/type? ::dwpg/initialize-page))
+                (rx/take 1)
+                (rx/observe-on :async)
+                (rx/mapcat (fn [_] select)))
+           (rx/of (dcm/go-to-workspace :page-id page-id))))))))
+

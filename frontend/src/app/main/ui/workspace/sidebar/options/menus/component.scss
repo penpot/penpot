@@ -509,6 +509,21 @@
   gap: var(--sp-xs);
 }
 
+.component-missing {
+  display: grid;
+  gap: var(--sp-s);
+  padding: var(--sp-s);
+  border: $b-1 solid var(--color-accent-warning);
+  border-radius: $br-8;
+}
+
+.component-missing-text {
+  @include t.use-typography("body-small");
+
+  margin: 0;
+  color: var(--color-foreground-secondary);
+}
+
 .component-combine {
   justify-content: center;
 }

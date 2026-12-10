@@ -44,6 +44,7 @@
    [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.icons :as deprecated-icon]
+   [app.main.ui.workspace.library-swap :refer [missing-libraries* use-missing-libraries]]
    [app.main.ui.workspace.tokens.import-from-library]
    [app.util.color :as uc]
    [app.util.dom :as dom]
@@ -805,6 +806,9 @@
            (->> dependencies
                 (keep (fn [[k v]] (when (contains? v library-id) k))))))
 
+        missing-libraries
+        (use-missing-libraries file-id)
+
         linked-libraries
         (mf/with-memo [linked-libraries find-connected-to]
           (->> (vals linked-libraries)
@@ -891,6 +895,17 @@
                        :on-cancel on-delete-cancel
                        :count-libraries 1}))))
 
+        replace-library
+        (mf/use-fn
+         (mf/deps file-id)
+         (fn [event]
+           (let [library-id (some-> (dom/get-current-target event)
+                                    (dom/get-data "library-id")
+                                    (uuid/parse))]
+             (modal/show! :replace-library {:file-id file-id
+                                            :library-id library-id
+                                            :origin :libraries}))))
+
         go-to-shared
         (mf/use-fn
          (mf/deps on-change-tab)
@@ -943,6 +958,7 @@
                        :title       (tr "workspace.libraries.connected-libraries")
                        :class       (stl/css :title-spacing-lib)
                        :title-class (stl/css :connected-libraries-title)}]
+       [:> missing-libraries* {:file-id file-id :missing missing-libraries}]
        (if (seq linked-libraries)
          (for [{:keys [id name data nested? parent-name] :as library} linked-libraries]
            (let [hint               (library-disconnect-hint library libraries-by-id)
@@ -985,6 +1001,12 @@
                      :variant "secondary"
                      :on-click import-tokens}]))
 
+               [:> icon-button* {:type "button"
+                                 :aria-label (tr "workspace.libraries.swap.title")
+                                 :icon i/switch
+                                 :data-library-id (dm/str id)
+                                 :variant "secondary"
+                                 :on-click replace-library}]
                (if (some? hint)
                  [:> tooltip* {:class (stl/css :library-locked)
                                :tab-index 0
@@ -1010,14 +1032,20 @@
                                    :data-library-id (dm/str id)
                                    :variant "secondary"
                                    :on-click unlink-library}])]]))
-         [:div {:class (stl/css :shared-libraries-empty)}
-          [:> text* {:class (stl/css :empty-libraries-text)
-                     :as "span"
-                     :typography "body-small"}
-           (tr "workspace.libraries.empty.no-connected-libraries")]
-          [:button {:class (stl/css :go-to-shared-button)
-                    :on-click go-to-shared}
-           (tr "workspace.libraries.add-shared-library")]])]]]))
+         ;; The missing libraries cards are already shown above
+         (if (seq missing-libraries)
+           [:div {:class (stl/css :add-shared-library)}
+            [:button {:class (stl/css :go-to-shared-button)
+                      :on-click go-to-shared}
+             (tr "workspace.libraries.add-shared-library")]]
+           [:div {:class (stl/css :shared-libraries-empty)}
+            [:> text* {:class (stl/css :empty-libraries-text)
+                       :as "span"
+                       :typography "body-small"}
+             (tr "workspace.libraries.empty.no-connected-libraries")]
+            [:button {:class (stl/css :go-to-shared-button)
+                      :on-click go-to-shared}
+             (tr "workspace.libraries.add-shared-library")]]))]]]))
 
 
 (defn- extract-assets
