@@ -6,7 +6,7 @@
 
 (ns backend-tests.migrations-mod-file-table-cleanup-test
   "Covers 0161-mod-file-table-cleanup: the dead indexes and columns of
-  `file` are dropped, `file.data` stays and `fillfactor` becomes 80. The
+  `file` are dropped, `file.data` stays and `fillfactor` becomes 100. The
   scratch schema reproduces the old shape, so the SQL is exercised whatever
   the ambient test database already has."
   (:require
@@ -131,8 +131,8 @@
           (t/is (contains? columns "data"))))
       (t/testing "only the live indexes remain"
         (t/is (= expected-indexes (file-indexes conn))))
-      (t/testing "the fillfactor is 80"
-        (t/is (:ok (db/exec-one! conn ["SELECT 'fillfactor=80' = ANY(reloptions) AS ok
+      (t/testing "the fillfactor is 100"
+        (t/is (:ok (db/exec-one! conn ["SELECT 'fillfactor=100' = ANY(reloptions) AS ok
                                           FROM pg_class
                                          WHERE oid = 'file'::regclass"])))))))
 

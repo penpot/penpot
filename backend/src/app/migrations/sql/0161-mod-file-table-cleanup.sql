@@ -24,6 +24,7 @@ ALTER TABLE file DROP COLUMN IF EXISTS data_backend;
 -- `0125` set 50 for HOT updates that cannot happen: `persist-file!` writes
 -- `modified_at` and sets `has_media_trimmed = false` in the same update, and
 -- `modified_at` is indexed by the partial index on `modified_at` whose
--- predicate is `has_media_trimmed IS FALSE`. The value applies on the next
--- table rewrite.
-ALTER TABLE file SET (fillfactor = 80);
+-- predicate is `has_media_trimmed IS FALSE`. Every save rewrites an index
+-- entry, so no update is HOT and a reserve only adds pages. Back to the
+-- default 100; the value applies on the next table rewrite.
+ALTER TABLE file SET (fillfactor = 100);
