@@ -1056,31 +1056,31 @@
 
 (defn- read-page-entry
   [cfg input entry file-id id recover-legacy?]
-  (let [text    (with-open [^AutoCloseable reader (zip-entry-reader cfg input entry)]
-                  (slurp reader))
-        raw     (json/read (StringReader. text) :key-fn json/read-kebab-key)
-        raw-id  (:id raw)
-        page-id (uuid/coerce raw-id)
-        _       (cond
-                  (nil? raw-id)
-                  (raise-invalid-page-identity file-id :missing-page-id "Corrupt page: the page is missing its ID.")
+  (let [text           (with-open [^AutoCloseable reader (zip-entry-reader cfg input entry)]
+                         (slurp reader))
+        raw            (json/read (StringReader. text) :key-fn json/read-kebab-key)
+        raw-id         (:id raw)
+        page-id        (uuid/coerce raw-id)
+        _              (cond
+                         (nil? raw-id)
+                         (raise-invalid-page-identity file-id :missing-page-id "Corrupt page: the page is missing its ID.")
 
-                  (not (uuid? page-id))
-                  (raise-invalid-page-identity file-id :invalid-page-id "Corrupt page: the page ID must be a UUID.")
+                         (not (uuid? page-id))
+                         (raise-invalid-page-identity file-id :invalid-page-id "Corrupt page: the page ID must be a UUID.")
 
-                  (not= id page-id)
-                  (raise-invalid-page-identity file-id :page-id-mismatch "Corrupt page: the page ID does not match the entry name."))
-        decoded (decode-page raw)
-        page    (dissoc decoded :options)]
-    (let [canonical?     (contains? page :flows)
-          options        (:options decoded)
-          legacy-options (when (and recover-legacy? (not canonical?) (map? options))
-                           (select-keys options [:flows]))
-          flows          (if canonical? (:flows page) (:flows legacy-options))]
-      (when (and (vector? flows) (seq flows))
-        (check-raw-page-flow-keys text canonical?))
-      (cond-> page
-        (seq legacy-options) (assoc :options legacy-options)))))
+                         (not= id page-id)
+                         (raise-invalid-page-identity file-id :page-id-mismatch "Corrupt page: the page ID does not match the entry name."))
+        decoded        (decode-page raw)
+        page           (dissoc decoded :options)
+        canonical?     (contains? page :flows)
+        options        (:options decoded)
+        legacy-options (when (and recover-legacy? (not canonical?) (map? options))
+                         (select-keys options [:flows]))
+        flows          (if canonical? (:flows page) (:flows legacy-options))]
+    (when (and (vector? flows) (seq flows))
+      (check-raw-page-flow-keys text canonical?))
+    (cond-> page
+      (seq legacy-options) (assoc :options legacy-options))))
 
 (defn- read-file-pages
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id recover-legacy?]
