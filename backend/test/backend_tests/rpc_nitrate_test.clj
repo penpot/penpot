@@ -918,6 +918,40 @@
         (t/is (= target-organization-id (:organization-id data)))
         (t/is (= team-id (:team-id data)))))))
 
+(t/deftest sso-gate-move-files-checks-the-files-it-moves
+  (let [{:keys [profile-id team-id file-id organization-id nitrate-call]} (organization-sso-fixture)
+        other-file                                                       (th/create-file* 2 {:profile-id profile-id
+                                                                                             :project-id (:default-project-id
+                                                                                                          (th/db-get :profile {:id profile-id}))})
+        ;; The member's own team, outside any organization with SSO.
+        other-team                                                       (th/create-team* 1 {:profile-id profile-id})
+        other-project                                                    (th/create-project* 1 {:profile-id profile-id
+                                                                                                :team-id (:id other-team)})
+        team-lookups                                                     (atom 0)]
+    (with-redefs [nitrate/call (fn [cfg method params]
+                                 (when (and (= method :get-organization-sso-by-team)
+                                            (= team-id (:team-id params)))
+                                   (swap! team-lookups inc))
+                                 (nitrate-call cfg method params))
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :move-files) profile-id
+                                         {:ids #{file-id (:id other-file)}
+                                          :project-id (:id other-project)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= team-id (:team-id data)))
+        ;; Both files belong to the same team, which is checked once.
+        (t/is (= 1 @team-lookups))))))
+
+(defn- team-sso-switch-mock
+  "Wraps `call-mock` so the SSO of the organization of a team is whatever
+  `team-sso` holds when the gate asks for it."
+  [call-mock team-sso]
+  (fn [cfg method params]
+    (if (= method :get-organization-sso-by-team)
+      @team-sso
+      (call-mock cfg method params))))
+
 (t/deftest leave-organization-happy-path-no-extra-teams
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
         profile-user   (th/create-profile* 2 {:is-active true})
@@ -2138,6 +2172,42 @@
               :new-owner-id (:id org-owner)}
              (:props (first events))))))
 
+(t/deftest add-team-to-organization-drops-the-cached-sso-passes-of-the-team
+  (let [owner           (th/create-profile* 341 {:is-active true})
+        org-owner       (th/create-profile* 342 {:is-active true})
+        team            (th/create-team* 341 {:profile-id (:id owner)})
+        organization-id (uuid/random)
+        team-sso        (atom nil)
+        gate            (method-sso-gate :get-team)]
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (team-sso-switch-mock
+                                (add-team-to-organization-nitrate-mock
+                                 {:organization-id organization-id
+                                  :organization-summary {:id organization-id
+                                                         :name "Moringa"
+                                                         :owner-id (:id org-owner)
+                                                         :teams []}
+                                  :organization-perms {:owner-id (:id org-owner)
+                                                       :permissions {:create-teams "any"
+                                                                     :move-teams "always"
+                                                                     :new-team-members "anyone"}}
+                                  :owner-id (:id owner)
+                                  :team-id (:id team)
+                                  :sso-active? true})
+                                team-sso)
+                  audit/submit (constantly nil)
+                  teams/initialize-user-in-organization (fn [& _] nil)]
+      ;; Read while the team belongs to no organization: the pass is cached.
+      (t/is (= ::handler-called (sso-gate-call gate (:id owner) {:id (:id team)})))
+      (reset! team-sso (active-sso organization-id))
+      (t/is (th/success? (th/command! {::th/type :add-team-to-organization
+                                       ::rpc/profile-id (:id owner)
+                                       :team-id (:id team)
+                                       :organization-id organization-id})))
+      (let [data (ex-data (sso-gate-call gate (:id owner) {:id (:id team)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))))))
+
 (t/deftest add-team-to-organization-sends-sso-emails-to-new-members-and-invitees
   (let [owner      (th/create-profile* 301 {:is-active true
                                             :fullname "Owner"
@@ -2404,6 +2474,36 @@
               (t/is (= :not-allowed (th/ex-code (:error out)))))
             (t/is (= allowed?
                      (contains? (set @calls) :set-team-organization)))))))))
+
+(t/deftest remove-team-from-organization-drops-the-cached-sso-passes-of-the-team
+  (let [owner           (th/create-profile* 411 {:is-active true})
+        team            (th/create-team* 411 {:profile-id (:id owner)})
+        organization-id (uuid/random)
+        team-lookups    (atom 0)
+        gate            (method-sso-gate :get-team)
+        call-mock       (move-team-nitrate-mock
+                         {:owner-id (:id owner)
+                          :team-id (:id team)
+                          :perms-by-organization-id
+                          {organization-id {:owner-id (uuid/random)
+                                            :permissions {:move-teams "always"}}}
+                          :calls (atom [])})]
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (fn [cfg method params]
+                                 (if (= method :get-organization-sso-by-team)
+                                   (do (swap! team-lookups inc)
+                                       {:active false :organization-id organization-id})
+                                   (call-mock cfg method params)))
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (sso-gate-call gate (:id owner) {:id (:id team)})))
+      (t/is (th/success? (th/command! {::th/type :remove-team-from-organization
+                                       ::rpc/profile-id (:id owner)
+                                       :team-id (:id team)
+                                       :organization-id organization-id
+                                       :organization-name "Org"})))
+      ;; The pass cached before the team left is not reused.
+      (t/is (= ::handler-called (sso-gate-call gate (:id owner) {:id (:id team)})))
+      (t/is (= 2 @team-lookups)))))
 
 (t/deftest remove-team-from-organization-follows-move-team-restriction
   (doseq [[i restrictions-met allowed?] [[431 {:move-teams false} false]

@@ -14,12 +14,13 @@
    [app.db :as db]
    [app.email :as eml]
    [app.http :as-alias http]
+   [app.http.session :as session]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.media.svg :as svg]
    [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
-   [app.rpc :as-alias rpc]
+   [app.rpc :as rpc]
    [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
    [app.util.ssrf :as ssrf]
@@ -427,6 +428,43 @@
       (t/is (= (:slug organization) (-> msg :team :organization :slug)))
       (t/is (= (:owner-id organization) (-> msg :team :organization :owner-id)))
       (t/is (= (:avatar-bg-url organization) (str (-> msg :team :organization :avatar-bg-url)))))))
+
+(t/deftest notify-team-change-drops-the-cached-sso-passes-of-the-team
+  (let [organization-id (uuid/random)
+        team-sso        (atom nil)
+        [mdata _]       (get-in th/*system* [:app.rpc/methods :get-team])
+        gate            (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata)]
+    (with-redefs [nitrate/call (fn [_cfg method _params]
+                                 (when (= method :get-organization-sso-by-team)
+                                   @team-sso))
+                  mbus/pub!    (constantly nil)
+                  audit/submit (constantly nil)]
+      (let [profile  (th/create-profile* 1 {:is-active true})
+            team-id  (:default-team-id profile)
+            get-team (fn []
+                       (try
+                         (gate th/*system* (with-meta {::rpc/profile-id (:id profile)
+                                                       :id team-id}
+                                             {::http/request {::session/session {:profile-id (:id profile)}}}))
+                         (catch Throwable cause
+                           cause)))]
+        ;; Read while the team belongs to no organization: the pass is cached.
+        (t/is (= ::handler-called (get-team)))
+        ;; Nitrate moves the team into an organization with active SSO.
+        (reset! team-sso {:active true
+                          :issuer "https://idp.example.com"
+                          :organization-id organization-id})
+        (t/is (th/success? (th/management-command! {::th/type :notify-team-change
+                                                    :id team-id
+                                                    :is-your-penpot false
+                                                    :organization {:id organization-id
+                                                                   :name "Acme Inc"
+                                                                   :slug "acme-inc"
+                                                                   :owner-id (uuid/random)
+                                                                   :avatar-bg-url "http://example.com/avatar.svg"}})))
+        (let [data (ex-data (get-team))]
+          (t/is (= :nitrate-sso-required (:code data)))
+          (t/is (= organization-id (:organization-id data))))))))
 
 (t/deftest notify-team-removal-publishes-event
   (let [team-id           (uuid/random)

@@ -307,6 +307,13 @@
   [organization-id]
   (cache/invalidate-if organization-sso-auth-cache #(= (:organization-id %) organization-id)))
 
+(defn invalidate-organization-sso-cache-by-team
+  "Invalidates the organization-SSO authorization cache entries reached through
+  the given team, so the next request is checked against the organization the
+  team belongs to now. Used when the team joins or leaves an organization."
+  [team-id]
+  (cache/invalidate-if organization-sso-auth-cache #(= (:team-id %) team-id)))
+
 (defonce ^:private organization-sso-exception-access-cache
   (cache/create :expire "15m" :max-size 1024))
 
@@ -354,6 +361,19 @@
     :project (:team-id (db/get-by-id cfg :project id {:columns [:id :team-id]}))
     :file    (:id (teams/get-team-for-file cfg id))))
 
+(def ^:private sql:get-teams-for-files
+  "SELECT DISTINCT p.team_id
+     FROM file AS f
+     JOIN project AS p ON (p.id = f.project_id)
+    WHERE f.id = ANY(?)")
+
+(defn- get-sso-teams-for-files
+  "Returns the ids of the teams that own the given files."
+  [cfg file-ids]
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (->> (db/exec! conn [sql:get-teams-for-files (db/create-array conn "uuid" file-ids)])
+                      (map :team-id)))))
+
 (defn- check-organization-sso
   "Checks one reference of a request against organization SSO and returns its
   entry, from the cache when it already passed. `ref` is `[:organization id]`,
@@ -392,11 +412,12 @@
    Checks every organization these params name or reach:
    1. The organization named by an explicit :organization-id param
    2. The organization that owns each team, project, or file named by an
-      explicit :team-id, :project-id, or :file-id, or by the :id param
-      dispatched by ::rpc/id-type metadata (:team, :project, or :file)
+      explicit :team-id, :project-id, or :file-id, by the :id param
+      dispatched by ::rpc/id-type metadata (:team, :project, or :file), or by
+      the files of the :ids param when ::rpc/ids-type metadata is :file (each
+      of their teams is checked once)
 
-   Ids sent under any other param (for example a list of file ids) are not
-   checked here.
+   Ids sent under any other param are not checked here.
 
    A client-supplied :organization-id never replaces the organization of a
    team, project, or file: both are checked, so naming another organization
@@ -422,11 +443,17 @@
       (let [profile-id      (::profile-id params)
             organization-id (uuid/coerce (:organization-id params))
             id-type         (::id-type mdata)
-            resource-refs   (->> [[:team (uuid/coerce (:team-id params))]
-                                  [:project (uuid/coerce (:project-id params))]
-                                  [:file (uuid/coerce (:file-id params))]
-                                  (when (contains? #{:team :project :file} id-type)
-                                    [id-type (uuid/coerce (:id params))])]
+            file-ids        (when (and profile-id (= :file (::ids-type mdata)))
+                              (seq (keep uuid/coerce (:ids params))))
+            resource-refs   (->> (concat
+                                  [[:team (uuid/coerce (:team-id params))]
+                                   [:project (uuid/coerce (:project-id params))]
+                                   [:file (uuid/coerce (:file-id params))]
+                                   (when (contains? #{:team :project :file} id-type)
+                                     [id-type (uuid/coerce (:id params))])]
+                                  (when file-ids
+                                    (map (fn [team-id] [:team team-id])
+                                         (get-sso-teams-for-files cfg file-ids))))
                                  (filter second)
                                  (distinct))
             refs            (cond->> resource-refs
