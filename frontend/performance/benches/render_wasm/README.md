@@ -1815,7 +1815,7 @@ Interruption uses those statuses to report aborted work. Errors writing the
 command's record or log also produce diagnostics.
 
 `--warmups` defaults to 3, `--repetitions` to 10, `--timeout-ms` (the case
-deadline) to 30000, and `--startup-timeout-ms` (host and initial browser
+deadline) to 120000, and `--startup-timeout-ms` (host and initial browser
 readiness) to 30000. `build`, a run that prepares its build, and an A/B
 experiment use a default `--build-timeout-ms` of 300000; a run with `--build`
 uses the retained build's recorded provenance. The master seed defaults to 42

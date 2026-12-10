@@ -12,6 +12,7 @@
    [benches.render-wasm.node.settings :as settings]
    [benches.render-wasm.node.storage.artifacts :as artifacts]
    [benches.render-wasm.random :as random]
+   [benches.render-wasm.result :as result]
    [clojure.string :as str]))
 
 (def schema:nonnegative-count
@@ -47,13 +48,13 @@
    [:browsers {:default [settings/default-browser]} schema:browsers]
    [:seed {:default 42} schema:seed]
    [:filter {:default nil} [:maybe :string]]
-   [:warmups {:default 3} schema:nonnegative-count]
-   [:repetitions {:default 10} schema:positive-count]
-   [:timeout-ms {:default 30000} schema:timeout-ms]
+   [:warmups {:default (:warmups result/default-run-plan)} schema:nonnegative-count]
+   [:repetitions {:default (:repetitions result/default-run-plan)} schema:positive-count]
+   [:timeout-ms {:default (get-in result/default-run-plan [:timeout-policy :case-ms])} schema:timeout-ms]
    [:startup-timeout-ms {:default settings/default-startup-timeout-ms} schema:timeout-ms]
    [:output-dir {:default nil} [:maybe ::sm/text]]
    [:screenshots {:default false} :boolean]
-   [:memory {:default false} :boolean]
+   [:memory {:default (:memory result/default-run-plan)} :boolean]
    [:require-gpu {:default false} :boolean]])
 
 (def schema:comparison-permissions

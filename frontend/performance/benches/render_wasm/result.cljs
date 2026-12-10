@@ -437,14 +437,20 @@
     (check-completion run (:termination run)))
   run)
 
+(def default-run-plan
+  "Supplies the sampling defaults and case deadline for a run."
+  {:warmups 3
+   :repetitions 10
+   :timeout-policy {:case-ms 120000}
+   :memory false})
+
 (defn create-run
   "Creates an empty raw run from externally supplied identities and facts.
-  The plan defaults to 3 warmups, 10 repetitions, a 30000 ms case timeout
-  and memory collection off.
+  Supplies missing plan settings from `default-run-plan`.
   For each case, all warmup slots precede measured slots. Failed attempts consume
   their slot too; attempts retain chronological order across cases."
   [{:keys [run-id started-at plan metadata analysis quantities]}]
-  (let [plan (merge {:warmups 3 :repetitions 10 :timeout-policy {:case-ms 30000} :memory false} plan)]
+  (let [plan (merge default-run-plan plan)]
     (check-run {:type :run-record
                 :run-id run-id :started-at started-at :ended-at nil
                 :plan plan :metadata metadata :analysis (analysis/resolve-settings analysis)
