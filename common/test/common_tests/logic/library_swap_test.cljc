@@ -6,6 +6,7 @@
 
 (ns common-tests.logic.library-swap-test
   (:require
+   [app.common.data :as d]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.validate :as cfv]
    [app.common.logic.library-swap :as cll]
@@ -14,7 +15,11 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.test-helpers.tokens :as tht]
    [app.common.types.component :as ctk]
+   [app.common.types.text :as txt]
+   [app.common.types.tokens-lib :as ctob]
+   [app.common.types.tokens-status :as ctos]
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
@@ -76,7 +81,7 @@
   [file source target & {:keys [loaded? candidates]}]
   (let [candidates (or candidates [target])
         items      (cll/find-replacements file (by-id source) (:id source) candidates)
-        file'      (cll/replace-library file (:id source) candidates (replacements items)
+        file'      (cll/replace-library file (:id source) candidates (replacements items) nil
                                         (when loaded? source))]
     (cll/generate-changes (pcb/empty-changes)
                           file
@@ -93,7 +98,7 @@
 (t/deftest missing-libraries-are-listed
   (let [source (setup-library "old")
         file   (setup-file source)]
-    (t/is (= [{:id (:id source) :name nil :copies 2 :components 2}]
+    (t/is (= [{:id (:id source) :name nil :copies 2 :components 2 :colors 0 :typographies 0}]
              (map #(dissoc % :shapes) (cll/get-missing-libraries file {}))))
     (t/is (= #{(thi/id :copy-button) (thi/id :copy-icon)}
              (into #{} (map :id) (:shapes (first (cll/get-missing-libraries file {}))))))))
@@ -346,7 +351,191 @@
     (t/is (not (cll/uses-library? (cll/replace-library file (:id source) [target] (replacements items))
                                   (:id source))))))
 
+;; --- Colors and typographies
+
+(defn- setup-styles-library
+  "A library with a color and a typography, with their labels prefixed."
+  [prefix & {:keys [color-name color typography-name font-size]
+             :or {color-name "Primary" color "#111111" typography-name "Title" font-size "24"}}]
+  (let [l (partial label prefix)]
+    (-> (thf/sample-file (l "library"))
+        (ths/add-sample-library-color (l "color") :name color-name :color color)
+        (ths/add-sample-typography (l "typography") :name typography-name :font-size font-size))))
+
+(defn- text-content
+  [typography-id library-id]
+  {:type "root"
+   :children [{:type "paragraph-set"
+               :children [{:type "paragraph"
+                           :children [{:text "Hello"
+                                       :typography-ref-id typography-id
+                                       :typography-ref-file library-id
+                                       :font-id "sourcesanspro"
+                                       :font-family "sourcesanspro"
+                                       :font-variant-id "regular"
+                                       :font-size "24"
+                                       :font-weight "400"
+                                       :font-style "normal"
+                                       :line-height "1.2"
+                                       :letter-spacing "0"
+                                       :text-transform "none"
+                                       :fills [{:fill-color "#000000" :fill-opacity 1}]}]}]}]})
+
+(defn- setup-styles-file
+  "A file with a rectangle of the color and a text of the typography of the
+  library of `prefix`."
+  [prefix]
+  (let [library-id (thi/id (label prefix "library"))]
+    (-> (thf/sample-file :file)
+        (ths/add-sample-shape :rect :fills [{:fill-color "#111111"
+                                             :fill-opacity 1
+                                             :fill-color-ref-id (thi/id (label prefix "color"))
+                                             :fill-color-ref-file library-id}])
+        (ths/add-sample-shape :text :type :text :content (text-content (thi/id (label prefix "typography"))
+                                                                       library-id)))))
+
+(defn- text-node
+  [file]
+  (->> (:content (ths/get-shape file :text))
+       (txt/node-seq)
+       (some #(when (some? (:text %)) %))))
+
+(defn- asset-replacements
+  [items]
+  (into {} (map (juxt :id :replacement)) items))
+
+(t/deftest assets-found-by-name
+  (let [source (setup-styles-library "old")
+        target (setup-styles-library "new" :color "#222222" :font-size "32")
+        file   (setup-styles-file "old")
+        found  (cll/find-asset-replacements file (by-id source) (:id source) [target])]
+    (t/is (= [:name] (map (comp :reason :replacement) (:colors found))))
+    (t/is (= [:name] (map (comp :reason :replacement) (:typographies found))))
+    (t/is (= [1] (map :uses (:colors found))))))
+
+(t/deftest assets-of-a-missing-library-found-by-value
+  (let [source (setup-styles-library "old")
+        target (setup-styles-library "new" :color-name "Blue" :typography-name "Heading")
+        file   (setup-styles-file "old")
+        found  (cll/find-asset-replacements file {} (:id source) [target])]
+    (t/is (= [:value] (map (comp :reason :replacement) (:colors found))))
+    (t/is (= [:value] (map (comp :reason :replacement) (:typographies found))))
+    (t/is (= [nil] (map :name (:colors found))))))
+
+(t/deftest replaced-assets-take-the-new-look
+  (let [source (setup-styles-library "old")
+        target (setup-styles-library "new" :color "#222222" :font-size "32")
+        file   (setup-styles-file "old")
+        found  (cll/find-asset-replacements file (by-id source) (:id source) [target])
+        file'  (cll/replace-library file (:id source) [target] {}
+                                    {:colors (asset-replacements (:colors found))
+                                     :typographies (asset-replacements (:typographies found))})
+        fill   (-> (ths/get-shape file' :rect) :fills first)
+        node   (text-node file')]
+    (t/is (= "#222222" (:fill-color fill)))
+    (t/is (= (thi/id :new-color) (:fill-color-ref-id fill)))
+    (t/is (= (:id target) (:fill-color-ref-file fill)))
+    (t/is (= "32" (:font-size node)))
+    (t/is (= (thi/id :new-typography) (:typography-ref-id node)))
+    (t/is (= (:id target) (:typography-ref-file node)))
+    (t/is (not (cll/uses-library? file' (:id source))))))
+
+(t/deftest unticked-assets-stay
+  (let [source (setup-styles-library "old")
+        target (setup-styles-library "new" :color "#222222")
+        file   (setup-styles-file "old")
+        file'  (cll/replace-library file (:id source) [target] {} {:colors {} :typographies {}})]
+    (t/is (= "#111111" (-> (ths/get-shape file' :rect) :fills first :fill-color)))
+    (t/is (cll/uses-library? file' (:id source)))))
+
+(t/deftest missing-libraries-count-colors-and-typographies
+  (let [source  (setup-styles-library "old")
+        file    (setup-styles-file "old")
+        missing (cll/get-missing-libraries file {})]
+    (t/is (= [{:id (:id source) :copies 0 :colors 1 :typographies 1}]
+             (map #(select-keys % [:id :copies :colors :typographies]) missing)))
+    (t/is (= 2 (count (:shapes (first missing)))))))
+
 (t/deftest tokens-source-is-a-use-of-the-library
   (let [file (-> (thf/sample-file :file)
                  (assoc-in [:data :tokens-source] (thi/new-id! :tokens-library)))]
-    (t/is (cll/uses-library? file (thi/id :tokens-library)))))
+    (t/is (cll/uses-library? file (thi/id :tokens-library)))
+    (t/is (= [{:id (thi/id :tokens-library) :tokens? true}]
+             (map #(select-keys % [:id :tokens?]) (cll/get-missing-libraries file {}))))))
+
+;; Tokens
+
+(defn- tokens-library
+  "A library of color tokens, with a theme for each set of `sets`, a vector of
+  set names and their tokens. The theme of the first set is active."
+  [label sets]
+  (let [ids (mapv (fn [[set-name]] [(thi/new-id! (keyword (str label "-" set-name "-set")))
+                                    (thi/new-id! (keyword (str label "-" set-name "-theme")))])
+                  sets)
+        lib (reduce (fn [lib [[set-name tokens] [set-id theme-id]]]
+                      (-> (reduce (fn [lib [name value]]
+                                    (ctob/add-token lib set-id (ctob/make-token {:name name :value value :type :color})))
+                                  (ctob/add-set lib (ctob/make-token-set :id set-id :name set-name))
+                                  tokens)
+                          (ctob/add-theme (ctob/make-token-theme :id theme-id :name set-name :group "" :sets #{set-name}))))
+                    (ctob/make-tokens-lib)
+                    (map vector sets ids))
+        [set-id theme-id] (first ids)]
+    {:lib lib
+     :status (ctos/make-tokens-status :active-theme-ids #{theme-id} :active-set-ids #{set-id})}))
+
+(defn- resolve-raw
+  "Resolves tokens to their raw values, the later sets first."
+  [entries]
+  (reduce (fn [result [_ tokens]]
+            (merge result (update-vals tokens #(assoc % :resolved-value (:value %)))))
+          {}
+          entries))
+
+(defn- setup-tokens-file
+  []
+  (-> (thf/sample-file :file)
+      (ths/add-sample-shape :primary :fills [{:fill-color "#000091" :fill-opacity 1}])
+      (ths/add-sample-shape :secondary :fills [{:fill-color "#e1000f" :fill-opacity 1}])
+      (ths/add-sample-shape :other :fills [{:fill-color "#00ff00" :fill-opacity 1}])
+      (tht/apply-token-to-shape :primary "color.primary" #{:fill} #{:fill} "#000091")
+      (tht/apply-token-to-shape :secondary "color.secondary" #{:fill} #{:fill} "#e1000f")
+      (tht/apply-token-to-shape :other "color.other" #{:fill} #{:fill} "#00ff00")))
+
+(defn- token-matches
+  [found]
+  (into {} (map (juxt :name (comp #(when % [(:name %) (:reason %)]) :replacement))) found))
+
+(t/deftest tokens-found-by-name-then-by-value
+  (let [source (tokens-library "old" [["light" [["color.primary" "#000091"] ["color.secondary" "#e1000f"] ["color.other" "#00ff00"]]]])
+        target (tokens-library "new" [["light" [["color.primary" "#1212ff"] ["color.accent" "#e1000f"]]]])
+        found  (cll/find-token-replacements (setup-tokens-file) source target resolve-raw)]
+    (t/is (= {"color.primary" ["color.primary" :name]
+              "color.secondary" ["color.accent" :value]
+              "color.other" nil}
+             (token-matches found)))
+    (t/is (= "color.other" (:name (first found))))
+    (t/is (= "#000091" (:value (d/seek #(= "color.primary" (:name %)) found))))
+    (t/is (= [false] (keep (comp :ambiguous? :replacement) found)))))
+
+(t/deftest tokens-with-another-value-in-a-theme-are-ambiguous
+  (let [source (tokens-library "old" [["light" [["color.secondary" "#e1000f"]]]
+                                      ["dark" [["color.secondary" "#ff5655"]]]])
+        target (tokens-library "new" [["light" [["color.accent" "#e1000f"]]]
+                                      ["dark" [["color.accent" "#ffffff"]]]])
+        found  (cll/find-token-replacements (setup-tokens-file) source target resolve-raw)]
+    (t/is (= ["color.accent" :value] (get (token-matches found) "color.secondary")))
+    (t/is (= [true] (keep (comp :ambiguous? :replacement) found)))))
+
+(t/deftest tokens-of-a-missing-library-found-by-name-only
+  (let [target (tokens-library "new" [["light" [["color.primary" "#1212ff"] ["color.accent" "#e1000f"]]]])
+        found  (cll/find-token-replacements (setup-tokens-file) nil target resolve-raw)]
+    (t/is (= #{"color.primary"} (into #{} (comp (filter :replacement) (map :name)) found)))))
+
+(t/deftest replaced-tokens-are-renamed-or-removed
+  (let [file' (cll/replace-tokens (setup-tokens-file) {"color.primary" "color.primary"
+                                                       "color.secondary" "color.accent"})]
+    (t/is (= {:fill "color.primary"} (:applied-tokens (ths/get-shape file' :primary))))
+    (t/is (= {:fill "color.accent"} (:applied-tokens (ths/get-shape file' :secondary))))
+    (t/is (= {} (:applied-tokens (ths/get-shape file' :other))))
+    (t/is (= "#00ff00" (-> (ths/get-shape file' :other) :fills first :fill-color)))))

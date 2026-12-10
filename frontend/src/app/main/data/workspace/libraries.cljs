@@ -12,6 +12,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
+   [app.common.files.tokens :as cfo]
    [app.common.geom.point :as gpt]
    [app.common.logging :as log]
    [app.common.logic.libraries :as cll]
@@ -40,6 +41,7 @@
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
+   [app.main.data.tokenscript :as ts]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.groups :as dwg]
    [app.main.data.workspace.notifications :as-alias dwn]
@@ -2158,6 +2160,33 @@
   (clsw/find-replacements file libraries source-id
                           (get-swap-candidates (dissoc libraries source-id) (:id file) target-id)))
 
+(defn get-token-replacements
+  "The tokens applied in the file, each with the token of the library
+  `target-id` that replaces it."
+  [file libraries source-id target-id]
+  (let [tokens-of (fn [library-id status]
+                    (when-let [lib (get-in libraries [library-id :data :tokens-lib])]
+                      {:lib lib :status status}))]
+    ;; The file has the status of its tokens source, the library its own
+    (clsw/find-token-replacements file
+                                  (tokens-of source-id (get-in file [:data :tokens-status]))
+                                  (tokens-of target-id (get-in libraries [target-id :data :tokens-status]))
+                                  ts/resolve-sets)))
+
+(defn get-active-theme-names
+  "The names of the themes of `tokens-lib` active in `status`."
+  [tokens-lib status]
+  (when (and (some? tokens-lib) (some? status))
+    (mapv :name (cfo/get-active-themes status tokens-lib))))
+
+(defn get-asset-replacements
+  "The colors and typographies of the library `source-id` used in the file,
+  each with the one that can replace it, searched first in the library
+  `target-id`."
+  [file libraries source-id target-id]
+  (clsw/find-asset-replacements file libraries source-id
+                                (get-swap-candidates (dissoc libraries source-id) (:id file) target-id)))
+
 (defn- relayout
   "Lay out again the boards that `changes`, not committed yet, change, and
   measure again the texts of the current page whose size they can change,
@@ -2207,7 +2236,7 @@
                                                (unlink-file-from-library file-id (:id source))))}])})))
 
 (defn- apply-library-replacement
-  [file-id source-id target-id replacements]
+  [file-id source-id target-id replacements assets tokens]
   (ptk/reify ::apply-library-replacement
     ptk/WatchEvent
     (watch [it state _]
@@ -2216,27 +2245,41 @@
             libraries  (refs/select-libraries files file-id)
             candidates (get-swap-candidates (dissoc libraries source-id) file-id target-id)
             source     (get files source-id)
-            file'      (clsw/replace-library file source-id candidates replacements source)
+            file'      (cond-> (clsw/replace-library file source-id candidates replacements assets source)
+                         (some? tokens) (clsw/replace-tokens tokens))
             file'      (clsw/repair file file' libraries)
             copies     (clsw/replaced-copies file file' source-id)
             undo-group (uuid/next)
 
-            ;; The replacement and the sync of the replaced copies with their
-            ;; new components: one commit, one undo
+            ;; The replacement, the sync of the replaced copies with their new
+            ;; components and the new tokens source: one commit, one undo
             changes    (-> (pcb/empty-changes it)
                            (clsw/generate-changes file file')
                            (clsw/generate-sync-changes file' (assoc libraries file-id file') copies)
+                           (cond-> (some? tokens)
+                             (-> (pcb/with-library-data (:data file'))
+                                 (clo/generate-set-tokens-source (get files target-id))
+                                 (pcb/set-tokens-source target-id)))
                            (assoc :file-id file-id :undo-group undo-group))
 
             ;; The sync only brings what comes from the new libraries
             unused?    (and (= file-id (:library-of source))
                             (not (:is-indirect source))
-                            (not (clsw/uses-library? file' source-id)))
-            total      (count (into #{} (map #(get-in file [:data :pages-index (:page-id %) :objects (:id %) :component-id])) copies))]
+                            (not (clsw/uses-library?
+                                  (cond-> file'
+                                    (some? tokens) (assoc-in [:data :tokens-source] target-id))
+                                  source-id)))
+            total      (+ (count (into #{} (map #(get-in file [:data :pages-index (:page-id %) :objects (:id %) :component-id])) copies))
+                          (count (:colors assets))
+                          (count (:typographies assets))
+                          (if (some? tokens) (max 1 (count tokens)) 0))]
         (rx/concat
          (when (seq (:redo-changes changes))
            (rx/concat
-            (rx/of (dch/commit-changes changes))
+            (if (some? tokens)
+              ;; The tokens that resolve differently are propagated in the same undo
+              (rx/of (dwtp/with-propagation changes nil))
+              (rx/of (dch/commit-changes changes)))
             (relayout state file-id changes undo-group)))
          (rx/of (notify-replaced file-id source total unused?)))))))
 
@@ -2251,11 +2294,16 @@
   "Replace in the file the copies of components of the library `source-id`, that
   may be missing. `replacements` maps the ids of those components to the new
   ones. The copies then take the look of their new components, except what
-  was changed by hand in them. The library `target-id`, and those of the
-  replacements, are linked first when they are not: `library` is the content
-  of `target-id` when it was loaded with `load-library-preview`. Once done,
-  the library `source-id` can be disconnected when nothing uses it anymore."
-  [file-id source-id target-id replacements & {:keys [library]}]
+  was changed by hand in them. `assets` maps `:colors` and `:typographies` to
+  maps of the ids of the old ones to the `:library-id` and `:id` of the new
+  ones. With `tokens`, a map of the names of the tokens applied in the file
+  to those of the library `target-id`, the file takes its tokens from it:
+  the tokens that are not in the map are no longer applied. The library
+  `target-id`, and those of the replacements, are linked first when they are
+  not: `library` is the content of `target-id` when it was loaded with
+  `load-library-preview`. Once done, the library `source-id` can be
+  disconnected when nothing uses it anymore."
+  [file-id source-id target-id replacements & {:keys [library assets tokens]}]
   (ptk/reify ::replace-library
     ev/Event
     (-data [_]
@@ -2268,13 +2316,14 @@
     (watch [_ state _]
       (let [;; Only used inside the file, but linked indirectly, or not at all
             to-link (->> (concat [target-id]
-                                 (map :library-id (vals replacements)))
+                                 (map :library-id (vals replacements))
+                                 (mapcat #(map :library-id (vals %)) (vals assets)))
                          (remove #(or (nil? %) (= file-id %) (direct-library? state file-id %)))
                          (distinct))
             loaded  (into #{}
                           (keep (fn [[id file]] (when (some? (:data file)) id)))
                           (:files state))
-            replace (rx/of (apply-library-replacement file-id source-id target-id replacements))]
+            replace (rx/of (apply-library-replacement file-id source-id target-id replacements assets tokens))]
         (->> (rx/concat
               (->> (rx/from to-link)
                    (rx/mapcat (fn [library-id]

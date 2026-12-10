@@ -10,11 +10,14 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.logic.library-swap :as clsw]
+   [app.common.math :as mth]
    [app.common.types.components-list :as ctkl]
    [app.common.types.file :as ctf]
+   [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
    [app.main.data.modal :as modal]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.fonts :as fonts]
    [app.main.refs :as refs]
    [app.main.render :refer [component-svg]]
    [app.main.store :as st]
@@ -29,6 +32,7 @@
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
+   [app.util.color :as uc]
    [app.util.dom :as dom]
    [app.util.i18n :refer [c tr]]
    [clojure.set :as set]
@@ -237,10 +241,239 @@
                              :checked (contains? selected id)
                              :on-toggle on-toggle}])]))
 
+(defn- font-name
+  [value]
+  (or (:name (fonts/get-font-data (:font-id value)))
+      (:font-family value)))
+
+(defn- asset-label
+  "The name of a color or a typography, or a description of its value when
+  its library is not there."
+  [asset-type name value]
+  (or name
+      (case asset-type
+        :colors       (if (some? (:gradient value))
+                        (tr "workspace.libraries.swap.gradient")
+                        (some-> (:color value) str/upper))
+        :typographies (dm/str (font-name value) " · " (:font-size value)))))
+
+(defn- asset-details
+  "The value of a color or a typography, shown when hovering its preview."
+  [asset-type value]
+  (case asset-type
+    :colors
+    (if (some? (:gradient value))
+      (tr "workspace.libraries.swap.gradient")
+      (let [opacity (or (:opacity value) 1)]
+        (cond-> (str/upper (or (:color value) ""))
+          (< opacity 1) (dm/str " · " (mth/round (* 100 opacity)) "%"))))
+
+    :typographies
+    (let [variant (some-> (fonts/get-font-data (:font-id value))
+                          (fonts/get-variant (:font-variant-id value)))]
+      (->> [(font-name value)
+            (or (:name variant) (:font-weight value))
+            (some-> (:font-size value) (dm/str "px"))
+            (:line-height value)]
+           (remove nil?)
+           (str/join " · ")))))
+
+(mf/defc asset-preview*
+  "A swatch for a color, a sample for a typography."
+  {::mf/private true}
+  [{:keys [type value]}]
+  (mf/with-effect [type value]
+    (when (and (= :typographies type) (some? (:font-id value)))
+      (fonts/ensure-loaded! (:font-id value) (:font-variant-id value))))
+  [:div {:class (stl/css :preview)
+         :title (asset-details type value)}
+   (case type
+     :colors
+     [:div {:class (stl/css :swatch)
+            :style {:background (uc/color->background value)}}]
+
+     :typographies
+     [:span {:class (stl/css :sample)
+             :style {:font-family (:font-family value)
+                     :font-weight (:font-weight value)
+                     :font-style (:font-style value)}}
+      "Ag"])])
+
+(mf/defc asset-row*
+  {::mf/private true}
+  [{:keys [type item target-id libraries checked on-toggle]}]
+  (let [{:keys [id name uses value replacement]} item
+        input-id (dm/str "replace-" (d/name type) "-" id)]
+    [:li {:class (stl/css-case :table-row true :unavailable (nil? replacement)) :on-click on-row-click :data-testid (dm/str "replacement-" (d/name type))}
+     [:div {:class (stl/css :component)}
+      [:> checkbox* {:id input-id
+                     :data-id (dm/str id)
+                     :checked checked
+                     :disabled (nil? replacement)
+                     :on-change on-toggle}]
+      [:label {:for input-id :class (stl/css :component-label)}
+       [:> asset-preview* {:type type :value value}]
+       [:> text* {:as "span" :typography t/body-small :class (stl/css :component-name)}
+        (asset-label type name value)]]]
+     [:label {:for input-id :class (stl/css :copies)}
+      [:> text* {:as "span" :typography t/body-small}
+       (dm/str uses)]]
+     (if (some? replacement)
+       [:label {:for input-id :class (stl/css :component-label)}
+        [:> asset-preview* {:type type :value (:value replacement)}]
+        [:div {:class (stl/css :component-text)}
+         [:> text* {:as "span" :typography t/body-small :class (stl/css :component-name)}
+          (:name replacement)]
+         (when (not= target-id (:library-id replacement))
+           [:> text* {:as "span" :typography t/body-small :class (stl/css :component-detail)}
+            (get-in libraries [(:library-id replacement) :name])])
+         ;; Another asset has the same value
+         (when (:ambiguous? item)
+           [:> text* {:as "span" :typography t/body-small :class (stl/css :to-review)}
+            (tr "workspace.libraries.swap.to-review")])]]
+       [:> text* {:as "span" :typography t/body-small :class (stl/css :not-found)}
+        (tr "workspace.libraries.swap.not-found")])]))
+
+(mf/defc asset-table*
+  "The colors or the typographies of the old library used in the file, each
+  with the one that replaces it, to tick those to replace."
+  {::mf/private true}
+  [{:keys [type items source target source-label target-label libraries selected on-toggle on-toggle-all]}]
+  (let [selectable (filter :replacement items)
+        all?       (and (seq selectable)
+                        (every? #(contains? selected (:id %)) selectable))
+        all-id     (dm/str "replace-all-" (d/name type))]
+    [:ul {:class (stl/css :table)}
+     [:li {:class (stl/css :table-header)}
+      [:div {:class (stl/css :component)}
+       [:> checkbox* {:id all-id
+                      :checked (boolean all?)
+                      :disabled (empty? selectable)
+                      :aria-label (tr "workspace.libraries.swap.select-all")
+                      :on-change on-toggle-all}]
+       [:label {:for all-id :class (stl/css :header-label)}
+        (or source-label (:name source) (tr "workspace.libraries.swap.missing-library"))]]
+      [:span {:class (stl/css :copies)}
+       (tr "workspace.libraries.swap.uses-header")]
+      [:span {:class (stl/css :header-label)} (or target-label (:name target))]]
+     (for [{:keys [id] :as item} items]
+       [:> asset-row* {:key (dm/str id)
+                       :type type
+                       :item item
+                       :target-id (:id target)
+                       :libraries libraries
+                       :checked (contains? selected id)
+                       :on-toggle on-toggle}])]))
+
+(defn- use-toggle-all
+  "The handler of the box that ticks all the `items` that have a replacement."
+  [selected* items]
+  (mf/use-fn
+   (mf/deps items)
+   (fn [event]
+     (let [ids (into #{} (comp (filter :replacement) (map :id)) items)]
+       (if (dom/checked? (dom/get-target event))
+         (swap! selected* set/union ids)
+         (swap! selected* set/difference ids))))))
+
 (defn- matches-search?
   [search label]
   (or (str/blank? search)
       (str/includes? (str/lower (or label "")) (str/lower (str/trim search)))))
+
+(mf/defc token-value*
+  {::mf/private true}
+  [{:keys [type name value notes]}]
+  [:*
+   (when (and (= :color type) (some? value))
+     [:> asset-preview* {:type :colors :value {:color value}}])
+   [:div {:class (stl/css :component-text)}
+    [:> text* {:as "span" :typography t/body-small :class (stl/css :component-name)} name]
+    (when (some? value)
+      [:> text* {:as "span" :typography t/body-small :class (stl/css :component-detail)} value])
+    (when (seq notes)
+      [:> text* {:as "span" :typography t/body-small :class (stl/css :to-review)}
+       (str/join " · " notes)])]])
+
+(mf/defc token-row*
+  {::mf/private true}
+  [{:keys [item index checked on-toggle]}]
+  (let [{:keys [id name uses type value replacement]} item
+        input-id (dm/str "replace-token-" index)]
+    [:li {:class (stl/css-case :table-row true :unavailable (nil? replacement)) :on-click on-row-click :data-testid "replacement-token"}
+     [:div {:class (stl/css :component)}
+      [:> checkbox* {:id input-id
+                     :data-id id
+                     :checked checked
+                     :disabled (nil? replacement)
+                     :on-change on-toggle}]
+      [:label {:for input-id :class (stl/css :component-label)}
+       [:> token-value* {:type type :name name :value value}]]]
+     [:label {:for input-id :class (stl/css :copies)}
+      [:> text* {:as "span" :typography t/body-small} (dm/str uses)]]
+     [:label {:for input-id :class (stl/css :component-label)}
+      (if (some? replacement)
+        [:> token-value* {:type type
+                          :name (:name replacement)
+                          :value (:value replacement)
+                          :notes (cond-> []
+                                   (:ambiguous? replacement)
+                                   (conj (tr "workspace.libraries.swap.to-review"))
+
+                                   (not checked)
+                                   (conj (tr "workspace.libraries.swap.tokens-detached")))}]
+        [:> text* {:as "span" :typography t/body-small :class (stl/css :to-review)}
+         (tr "workspace.libraries.swap.tokens-detached")])]]))
+
+(defn- library-label
+  "The name of a library, with its active themes."
+  [library themes]
+  (cond-> (or (:name library) (tr "workspace.libraries.swap.missing-library"))
+    (seq themes) (dm/str " · " (str/join ", " themes))))
+
+(mf/defc tokens-section*
+  "Whether the file takes its tokens from the new library, with the tokens
+  applied in the file and those that replace them. A file has one source of
+  tokens: those not ticked are no longer applied."
+  {::mf/private true}
+  [{:keys [items source target source-themes target-themes checked on-change
+           selected on-toggle on-toggle-all]}]
+  (let [tokens-lib (get-in target [:data :tokens-lib])
+        has-tokens (and (some? tokens-lib) (not (ctob/empty-lib? tokens-lib)))
+        lost       (count (remove #(contains? selected (:id %)) items))
+        selectable (filter :replacement items)
+        all?       (and (seq selectable) (every? #(contains? selected (:id %)) selectable))]
+    (if has-tokens
+      [:div {:class (stl/css :tokens)}
+       [:> checkbox* {:id "replace-tokens"
+                      :checked checked
+                      :label (tr "workspace.libraries.swap.tokens-take" (:name target))
+                      :on-change on-change}]
+       (when (and checked (pos? lost))
+         [:> text* {:as "p" :typography t/body-small :class (stl/css :to-review)}
+          (tr "workspace.libraries.swap.tokens-lost" (c lost))])
+       (when (and checked (seq items))
+         [:ul {:class (stl/css :table)}
+          [:li {:class (stl/css :table-header)}
+           [:div {:class (stl/css :component)}
+            [:> checkbox* {:id "replace-all-tokens"
+                           :checked (boolean all?)
+                           :disabled (empty? selectable)
+                           :aria-label (tr "workspace.libraries.swap.select-all")
+                           :on-change on-toggle-all}]
+            [:label {:for "replace-all-tokens" :class (stl/css :header-label)}
+             (library-label source source-themes)]]
+           [:span {:class (stl/css :copies)}
+            (tr "workspace.libraries.swap.uses-header")]
+           [:span {:class (stl/css :header-label)} (library-label target target-themes)]]
+          (for [[index item] (map-indexed vector items)]
+            [:> token-row* {:key (:id item)
+                            :item item
+                            :index index
+                            :checked (contains? selected (:id item))
+                            :on-toggle on-toggle}])])]
+      [:> text* {:as "p" :typography t/body-small :class (stl/css :component-detail)}
+       (tr "workspace.libraries.swap.tokens-none" (:name target))])))
 
 (mf/defc section-header*
   "The title of a part of the dialog, with its counts on the same line."
@@ -322,8 +555,86 @@
         (mf/with-memo [matches search]
           (filterv #(matches-search? search (:name %)) matches))
 
+        assets
+        (mf/with-memo [file-data libraries-data library-id target-id loaded?]
+          (when ^boolean loaded?
+            (-> (dwl/get-asset-replacements file-data libraries-data library-id target-id)
+                (update-vals (fn [items]
+                               (->> items
+                                    (sort-by (juxt (comp nil? :replacement) #(str/lower (or (:name %) ""))))
+                                    (vec)))))))
+
+        visible-assets
+        (mf/with-memo [assets search]
+          (reduce-kv (fn [result asset-type items]
+                       (assoc result asset-type
+                              (filterv #(matches-search? search (asset-label asset-type (:name %) (:value %)))
+                                       items)))
+                     {}
+                     assets))
+
+        initial-colors
+        (mf/with-memo [assets]
+          (into #{} (comp (filter :replacement) (map :id)) (:colors assets)))
+
+        initial-typographies
+        (mf/with-memo [assets]
+          (into #{} (comp (filter :replacement) (map :id)) (:typographies assets)))
+
+        [selected-colors on-toggle-color selected-colors*]
+        (use-selection initial-colors [target-id (row-ids (:colors assets))])
+
+        [selected-typographies on-toggle-typography selected-typographies*]
+        (use-selection initial-typographies [target-id (row-ids (:typographies assets))])
+
+        on-toggle-all-colors
+        (use-toggle-all selected-colors* (:colors visible-assets))
+
+        on-toggle-all-typographies
+        (use-toggle-all selected-typographies* (:typographies visible-assets))
+
+        ;; The file takes its tokens from the old library
+        tokens-source?   (= library-id (get-in file [:data :tokens-source]))
+        tokens-lib       (get-in target [:data :tokens-lib])
+        can-take-tokens? (and tokens-source?
+                              (some? tokens-lib)
+                              (not (ctob/empty-lib? tokens-lib)))
+        token-items
+        (mf/with-memo [file-data libraries-data library-id target-id loaded? tokens-source?]
+          (when (and ^boolean loaded? tokens-source?)
+            (dwl/get-token-replacements file-data libraries-data library-id target-id)))
+
+        ;; A match by value is ticked only when it is the same in every theme
+        initial-tokens
+        (mf/with-memo [token-items]
+          (into #{}
+                (comp (filter :replacement)
+                      (remove (comp :ambiguous? :replacement))
+                      (map :id))
+                token-items))
+
+        [selected-tokens on-toggle-token selected-tokens*]
+        (use-selection initial-tokens [target-id (row-ids token-items)])
+
+        on-toggle-all-tokens
+        (use-toggle-all selected-tokens* token-items)
+
+        source-themes
+        (mf/with-memo [file source]
+          (dwl/get-active-theme-names (get-in source [:data :tokens-lib]) (get-in file [:data :tokens-status])))
+
+        target-themes
+        (mf/with-memo [target]
+          (dwl/get-active-theme-names (get-in target [:data :tokens-lib]) (get-in target [:data :tokens-status])))
+
+        tokens*          (mf/use-state true)
+        tokens?          (and can-take-tokens? (deref tokens*))
+
+        on-toggle-tokens
+        (mf/use-fn #(swap! tokens* not))
+
         total
-        (count matches)
+        (+ (count matches) (count (:colors assets)) (count (:typographies assets)))
 
         initial
         (mf/with-memo [matches]
@@ -363,16 +674,32 @@
 
         on-accept
         (mf/use-fn
-         (mf/deps file-id origin library-id target-id items selected preview)
+         (mf/deps file-id origin library-id target-id items selected preview assets
+                  selected-colors selected-typographies tokens? token-items selected-tokens)
          (fn []
            (let [replacements (into {}
                                     (comp (filter :replacement)
                                           (filter #(or (zero? (:copies %))
                                                        (contains? selected (:component-id %))))
                                           (map (juxt :component-id :replacement)))
-                                    items)]
+                                    items)
+                 chosen       (fn [items selected]
+                                (into {}
+                                      (comp (filter #(contains? selected (:id %)))
+                                            (map (juxt :id #(select-keys (:replacement %) [:library-id :id]))))
+                                      items))
+                 colors       (chosen (:colors assets) selected-colors)
+                 typographies (chosen (:typographies assets) selected-typographies)]
              (st/emit! (dwl/replace-library file-id library-id target-id replacements
-                                            :library preview))
+                                            :library preview
+                                            :assets {:colors colors :typographies typographies}
+                                            :tokens (when tokens?
+                                                      (into {}
+                                                            (keep (fn [{:keys [id name replacement]}]
+                                                                    (when (and (some? replacement)
+                                                                               (contains? selected-tokens id))
+                                                                      [name (:name replacement)])))
+                                                            token-items))))
              (close! file-id origin))))]
 
     (mf/with-effect [target-id linked?]
@@ -386,7 +713,9 @@
                  :file-id file-id
                  :origin origin
                  :accept-label (tr "workspace.libraries.swap.replace")
-                 :accept-disabled (or (not loaded?) (empty? selected))
+                 :accept-disabled (or (not loaded?)
+                                      (and (empty? selected) (empty? selected-colors)
+                                           (empty? selected-typographies) (not tokens?)))
                  :on-accept on-accept}
      [:> text* {:as "p" :typography t/body-medium}
       (tr "workspace.libraries.swap.description")]
@@ -436,7 +765,44 @@
                                      :on-toggle on-toggle
                                      :on-toggle-all on-toggle-all}]])
 
-          (when (empty? matches)
+          (for [[asset-type title selected on-toggle on-toggle-all]
+                [[:colors (tr "workspace.libraries.swap.colors-title")
+                  selected-colors on-toggle-color on-toggle-all-colors]
+                 [:typographies (tr "workspace.libraries.swap.typographies-title")
+                  selected-typographies on-toggle-typography on-toggle-all-typographies]]
+                :let [items (get assets asset-type)]
+                :when (seq items)]
+            [:section {:class (stl/css :section) :key (d/name asset-type)}
+             [:> section-header* {:title title
+                                  :detail (tr "workspace.libraries.swap.found"
+                                              (count (filter :replacement items))
+                                              (count items))}]
+             [:> asset-table* {:type asset-type
+                               :items (get visible-assets asset-type)
+                               :source source
+                               :target target
+                               :libraries libraries
+                               :selected selected
+                               :on-toggle on-toggle
+                               :on-toggle-all on-toggle-all}]])
+
+          (when tokens-source?
+            [:section {:class (stl/css :section)}
+             [:> text* {:as "h3" :typography t/headline-small :class (stl/css :section-title)}
+              (tr "workspace.libraries.swap.tokens-title")]
+             [:> tokens-section* {:items token-items
+                                  :source source
+                                  :target target
+                                  :source-themes source-themes
+                                  :target-themes target-themes
+                                  :selected selected-tokens
+                                  :on-toggle on-toggle-token
+                                  :on-toggle-all on-toggle-all-tokens
+                                  :checked tokens?
+                                  :on-change on-toggle-tokens}]])
+
+          (when (and (empty? matches) (empty? (:colors assets))
+                     (empty? (:typographies assets)) (not tokens-source?))
             [:> text* {:as "p" :typography t/body-small}
              (tr "workspace.libraries.swap.nothing")])]])]]))
 
@@ -516,7 +882,7 @@
         on-close-menu
         (mf/use-fn #(reset! menu* nil))]
 
-    (for [{:keys [id name copies shapes]} missing
+    (for [{:keys [id name copies colors typographies tokens? shapes]} missing
           ;; Still there but not linked anymore: it can be linked back
           :let [shared (get shared-libraries id)]]
       [:div {:class (stl/css :missing-library)
@@ -530,6 +896,9 @@
            :else          (tr "workspace.libraries.swap.missing-library"))]
         [:> text* {:as "div" :typography t/body-small}
          (->> [(when (pos? copies) (tr "workspace.libraries.swap.copies" (c copies)))
+               (when (pos? colors) (tr "workspace.libraries.swap.colors" (c colors)))
+               (when (pos? typographies) (tr "workspace.libraries.swap.typographies" (c typographies)))
+               (when tokens? (tr "workspace.libraries.swap.tokens-source"))
                (let [pages (count (into #{} (map :page-id) shapes))]
                  (when (> pages 1)
                    (tr "workspace.libraries.swap.pages" (c pages))))]

@@ -6936,6 +6936,16 @@ msgid "workspace.libraries.swap.choose-library"
 msgstr "Choisir une bibliothèque"
 
 #: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.colors"
+msgid_plural "workspace.libraries.swap.colors"
+msgstr[0] "1 couleur"
+msgstr[1] "%s couleurs"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.colors-title"
+msgstr "Couleurs"
+
+#: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.components-title"
 msgstr "Composants"
 
@@ -6951,7 +6961,7 @@ msgstr "Copies"
 
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.description"
-msgstr "Les composants viendront de la bibliothèque choisie. Les copies prennent leur apparence, sauf ce qui y a été modifié à la main."
+msgstr "Les composants, couleurs, typographies et tokens viendront de la bibliothèque choisie. Les copies prennent leur apparence, sauf ce qui y a été modifié à la main."
 
 #: src/app/main/data/workspace/libraries.cljs
 msgid "workspace.libraries.swap.disconnect"
@@ -6966,6 +6976,10 @@ msgstr[1] "%s éléments remplacés"
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.found"
 msgstr "Retrouvés : %s sur %s"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.gradient"
+msgstr "Dégradé"
 
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.load-failed"
@@ -7030,6 +7044,46 @@ msgstr[1] "%s copies à remplacer"
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.to-review"
 msgstr "À vérifier"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-detached"
+msgstr "Sera détaché"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-lost"
+msgid_plural "workspace.libraries.swap.tokens-lost"
+msgstr[0] "Un fichier n'a qu'une seule source de tokens : 1 token décoché ou sans correspondance ne sera plus appliqué. Ses formes garderont leur valeur actuelle."
+msgstr[1] "Un fichier n'a qu'une seule source de tokens : %s tokens décochés ou sans correspondance ne seront plus appliqués. Leurs formes garderont leur valeur actuelle."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-none"
+msgstr "%s n'a pas de tokens : le fichier garde sa source de tokens."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-source"
+msgstr "source des tokens"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-take"
+msgstr "Prendre les tokens de %s"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-title"
+msgstr "Tokens"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.typographies"
+msgid_plural "workspace.libraries.swap.typographies"
+msgstr[0] "1 typographie"
+msgstr[1] "%s typographies"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.typographies-title"
+msgstr "Typographies"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.uses-header"
+msgstr "Utilisations"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:552
 msgid "workspace.libraries.text.mixed-tokens"

@@ -105,6 +105,23 @@
   color: var(--color-foreground-primary);
 }
 
+.swatch {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: $br-4;
+}
+
+.sample {
+  @include t.use-typography("body-large");
+
+  color: var(--color-foreground-primary);
+}
+
+.tokens {
+  display: grid;
+  gap: var(--sp-xs);
+}
+
 .table-header,
 .table-row {
   display: grid;

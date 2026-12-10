@@ -382,12 +382,13 @@
   propagated values and the sizes of the texts they resize, and nothing
   else, even when other edits are made meanwhile. Only the shapes of
   `scope` (see `propagate-workspace-tokens`) and their children can
-  resolve differently."
+  resolve differently. The action takes the `:undo-group` of `changes`,
+  if any, so that what follows the commit can join it."
   [changes scope]
   (ptk/reify ::with-propagation
     ptk/WatchEvent
     (watch [_ _ _]
-      (let [undo-group (uuid/next)]
+      (let [undo-group (or (:undo-group changes) (uuid/next))]
         (rx/of (dwu/start-action undo-group)
                (dch/commit-changes (assoc changes :undo-group undo-group))
                ;; After the commit, to resolve what it changed

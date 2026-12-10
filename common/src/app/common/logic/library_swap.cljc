@@ -14,6 +14,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.repair :as cfr]
+   [app.common.files.tokens :as cfo]
    [app.common.files.validate :as cfv]
    [app.common.logic.libraries :as cll]
    [app.common.path-names :as cpn]
@@ -21,7 +22,10 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.library :as ctl]
    [app.common.types.shape :as cts]
+   [app.common.types.text :as txt]
+   [app.common.types.tokens-lib :as ctob]
    [app.common.types.typography :as cty]
    [cuerdas.core :as str]))
 
@@ -186,28 +190,92 @@
   [f m]
   (update-vals m f))
 
+(def ^:private typography-attrs
+  [:font-id :font-family :font-variant-id :font-size :font-weight :font-style
+   :line-height :letter-spacing :text-transform])
+
+(defn- shape-asset-refs
+  "The colors and typographies of libraries that `shape` uses, as maps of
+  their `:type`, `:library-id`, `:id` and `:value` in the shape."
+  [shape]
+  (concat
+   (for [color (cts/get-all-colors shape)
+         :when (and (some? (:ref-id color)) (some? (:ref-file color)))]
+     {:type :colors
+      :library-id (:ref-file color)
+      :id (:ref-id color)
+      :value (dissoc color :ref-id :ref-file)})
+   (when (and (= :text (:type shape)) (some? (:content shape)))
+     (for [node (txt/node-seq (:content shape))
+           :when (and (some? (:typography-ref-id node)) (some? (:typography-ref-file node)))]
+       {:type :typographies
+        :library-id (:typography-ref-file node)
+        :id (:typography-ref-id node)
+        :value (select-keys node typography-attrs)}))))
+
+(defn- asset-refs
+  "The colors and typographies of libraries used in the pages of `file`, each
+  with the `:shape` and the `:page-id` that use it."
+  [file]
+  (for [[page-id page] (get-in file [:data :pages-index])
+        shape          (vals (:objects page))
+        ref            (shape-asset-refs shape)]
+    (assoc ref :shape shape :page-id page-id)))
+
+(defn- missing-asset?
+  [file libraries {:keys [type library-id id]}]
+  (and (not= library-id (:id file))
+       (nil? (get-in libraries [library-id :data type id]))))
+
 (defn get-missing-libraries
-  "The libraries used in `file` whose components are missing, either because
-  the library is not linked or because it does not have them. `:copies`
-  counts the copies that do not depend on another one, `:components` their
-  components, and `:shapes` gives the `:page-id` and `:id` of the copies."
+  "The libraries used in `file` whose components, colors or typographies are
+  missing, either because the library is not linked or because it does not
+  have them, and the library that is the tokens source when it is not linked.
+  `:copies` counts the copies that do not depend on another one, `:colors`
+  and `:typographies` the missing ones, `:tokens?` tells whether the library
+  is the tokens source, and `:shapes` gives the `:page-id` and `:id` of the
+  copies and of the shapes that use the missing colors and typographies."
   [file libraries]
-  (let [shape-ref (fn [{:keys [shape page-id]}] {:page-id page-id :id (:id shape)})]
-    ;; A copy without library is broken, not missing a library
-    (->> (copy-heads file)
-         (filter #(some? (get-in % [:shape :component-file])))
-         (filter #(missing? file libraries (:shape %)))
-         (group-by #(get-in % [:shape :component-file]))
-         (map-vals (fn [heads]
-                     (let [heads (remove #(follows-parent? (:objects %) (:shape %)) heads)]
-                       {:copies (count heads)
-                        :components (count (into #{} (map #(get-in % [:shape :component-id])) heads))
-                        :shapes (mapv shape-ref heads)})))
+  (let [shape-ref (fn [{:keys [shape page-id]}] {:page-id page-id :id (:id shape)})
+
+        ;; A copy without library is broken, not missing a library
+        copies
+        (->> (copy-heads file)
+             (filter #(some? (get-in % [:shape :component-file])))
+             (filter #(missing? file libraries (:shape %)))
+             (group-by #(get-in % [:shape :component-file]))
+             (map-vals (fn [heads]
+                         (let [heads (remove #(follows-parent? (:objects %) (:shape %)) heads)]
+                           {:copies (count heads)
+                            :components (count (into #{} (map #(get-in % [:shape :component-id])) heads))
+                            :shapes (mapv shape-ref heads)}))))
+
+        assets
+        (->> (asset-refs file)
+             (filter #(missing-asset? file libraries %))
+             (group-by :library-id)
+             (map-vals (fn [refs]
+                         {:colors (count (into #{} (comp (filter #(= :colors (:type %))) (map :id)) refs))
+                          :typographies (count (into #{} (comp (filter #(= :typographies (:type %))) (map :id)) refs))
+                          :shapes (into [] (comp (map shape-ref) (distinct)) refs)})))
+
+        tokens-source (get-in file [:data :tokens-source])
+        tokens
+        (when (and (some? tokens-source)
+                   (not= tokens-source (:id file))
+                   (not (contains? libraries tokens-source)))
+          {tokens-source {:tokens? true}})]
+
+    (->> (merge-with (fn [a b]
+                       (-> (merge a b)
+                           (assoc :shapes (into [] (distinct) (concat (:shapes a) (:shapes b))))))
+                     copies assets tokens)
          (keep (fn [[library-id info]]
-                 (when (pos? (:copies info))
-                   (assoc info
-                          :id library-id
-                          :name (get-in libraries [library-id :name])))))
+                 (let [info (merge {:copies 0 :components 0 :colors 0 :typographies 0 :shapes []} info)]
+                   (when (or (pos? (:copies info)) (pos? (:colors info)) (pos? (:typographies info)) (:tokens? info))
+                     (assoc info
+                            :id library-id
+                            :name (get-in libraries [library-id :name]))))))
          (sort-by (juxt (comp - :copies) (comp - count :shapes)))
          (vec))))
 
@@ -320,6 +388,76 @@
   [{:keys [replacement]}]
   (contains? #{:id :layers :name} (:reason replacement)))
 
+;; --- Search of the replacements of colors and typographies
+
+(defn- asset-name
+  [asset]
+  (cpn/merge-path-item (:path asset) (:name asset)))
+
+(defn- color-value
+  [color]
+  [(some-> (:color color) str/lower) (or (:opacity color) 1) (:gradient color) (get-in color [:image :id])])
+
+(defn- typography-value
+  [typography]
+  (mapv #(some-> (get typography %) str) [:font-id :font-variant-id :font-size :line-height
+                                          :letter-spacing :text-transform]))
+
+(def ^:private asset-value
+  {:colors color-value
+   :typographies typography-value})
+
+(defn- find-asset
+  "The only asset of the first library of `candidates` that has one, and only
+  one, for which `pred` is true."
+  [candidates asset-type pred reason]
+  (some (fn [library]
+          (let [found (filter pred (vals (get-in library [:data asset-type])))]
+            (when (= 1 (count found))
+              (let [asset (first found)]
+                {:library-id (:id library)
+                 :id (:id asset)
+                 :name (asset-name asset)
+                 :value asset
+                 :reason reason}))))
+        candidates))
+
+(defn- find-asset-replacement
+  "The asset of `candidates` that replaces the asset `id`, searched by id, then
+  by name when the old one is known, then by value."
+  [candidates asset-type id asset sample]
+  (let [value-of (get asset-value asset-type)
+        value    (value-of (or asset sample))]
+    (or (find-asset candidates asset-type #(= id (:id %)) :id)
+        (when (some? asset)
+          (let [name (normalize-name (asset-name asset))]
+            (find-asset candidates asset-type #(= name (normalize-name (asset-name %))) :name)))
+        (find-asset candidates asset-type #(= value (value-of %)) :value))))
+
+(defn find-asset-replacements
+  "For each color and typography of the library `source-id` used in `file`,
+  search its replacement in `candidates`. Gives a map with the `:colors` and
+  the `:typographies`, each one with its `:id`, its `:name` when the library is
+  there, the number of shapes that use it as `:uses`, its `:value` and its
+  `:replacement`, if any, with the `:reason` why it was chosen: `:id`, `:name`
+  or `:value`."
+  [file libraries source-id candidates]
+  (let [refs (->> (asset-refs file)
+                  (filter #(= source-id (:library-id %)))
+                  (group-by (juxt :type :id)))]
+    (reduce-kv (fn [result [asset-type id] refs]
+                 (let [asset (get-in libraries [source-id :data asset-type id])
+                       match (find-asset-replacement candidates asset-type id asset (:value (first refs)))]
+                   (update result asset-type conj
+                           (cond-> {:id id
+                                    :name (some-> asset asset-name)
+                                    :uses (count (into #{} (map (comp :id :shape)) refs))
+                                    :value (or asset (:value (first refs)))}
+                             (some? match)
+                             (assoc :replacement match)))))
+               {:colors [] :typographies []}
+               refs)))
+
 ;; --- Match of the shapes of a copy with those of a main
 
 (defn- same-kind?
@@ -411,6 +549,61 @@
 
 ;; --- Replacement of a library
 
+(defn- get-asset-library
+  "The id of the first library of `candidates` that has the asset."
+  [candidates asset-type asset-id]
+  (:id (d/seek #(some? (get-in % [:data asset-type asset-id])) candidates)))
+
+(defn- replace-assets
+  "Make the colors and typographies of `source-id` used in the shape come from
+  `candidates`, with the look they have there. `assets` maps the asset types to
+  maps of the ids of the old assets to the `:library-id` and `:id` of the new
+  ones. Without them, an asset comes from the library of `candidates` that has
+  one with the same id, if any."
+  [shape source-id candidates assets]
+  (let [libraries (d/index-by :id candidates)
+
+        get-replacement
+        (fn [asset-type ref-file ref-id]
+          (when (= source-id ref-file)
+            (if (some? assets)
+              (let [{:keys [library-id id] :as replacement} (get-in assets [asset-type ref-id])]
+                (when (some? (get-in libraries [library-id :data asset-type id]))
+                  replacement))
+              (when-let [library-id (get-asset-library candidates asset-type ref-id)]
+                {:library-id library-id :id ref-id}))))
+
+        color-libraries (volatile! #{})
+
+        replace-color
+        (fn [item position color _ attach-fn _]
+          (if-let [{:keys [library-id id]} (get-replacement :colors (:ref-file color) (:ref-id color))]
+            (do (vswap! color-libraries conj library-id)
+                (attach-fn item position id library-id))
+            item))
+
+        replace-typography
+        (fn [node]
+          (if-let [{:keys [library-id id]} (get-replacement :typographies (:typography-ref-file node) (:typography-ref-id node))]
+            (-> node
+                (merge (select-keys (get-in libraries [library-id :data :typographies id]) typography-attrs))
+                (assoc :typography-ref-id id :typography-ref-file library-id))
+            node))
+
+        shape
+        (cond-> shape
+          (cts/uses-library-colors? shape source-id)
+          (cts/process-shape-colors replace-color)
+
+          (and (= :text (:type shape)) (some? (:content shape)))
+          (update :content #(txt/transform-nodes replace-typography %)))]
+
+    ;; The new colors give their look to the shape
+    (reduce (fn [shape library-id]
+              (ctl/sync-colors shape library-id (get-in libraries [library-id :data :colors])))
+            shape
+            @color-libraries)))
+
 (defn- shape-finder
   "A function that gives the shape of the pages of `library` with an id, if
   the library is there."
@@ -457,10 +650,14 @@
   components in `replacements`, a map of component ids to maps with the
   `:library-id` and `:component-id` of the new one. The copies keep their look.
   The copies inside them follow, but a swapped one keeps its component, in
-  the same place. `source` is the library `source-id`, when it is there."
+  the same place. The colors and typographies that are also in `candidates`
+  come from them, or those of `assets`, as `replace-assets` takes them, when
+  given. `source` is the library `source-id`, when it is there."
   ([file source-id candidates replacements]
-   (replace-library file source-id candidates replacements nil))
-  ([file source-id candidates replacements source]
+   (replace-library file source-id candidates replacements nil nil))
+  ([file source-id candidates replacements assets]
+   (replace-library file source-id candidates replacements assets nil))
+  ([file source-id candidates replacements assets source]
    (let [index     (make-index candidates)
          old-shape (shape-finder source)
          get-main  (fn [shape]
@@ -472,15 +669,22 @@
          ;; The nested copies that follow their parent are linked with it
          replace-in-page
          (fn [page]
-           (let [objects (:objects page)]
+           (let [objects (:objects page)
+                 objects (reduce (fn [objects shape]
+                                   (if-let [main (when-not (follows-parent? objects shape)
+                                                   (get-main shape))]
+                                     (link-copy objects (:id shape) main old-shape)
+                                     objects))
+                                 objects
+                                 (vals objects))]
              (assoc page :objects
-                    (reduce (fn [objects shape]
-                              (if-let [main (when-not (follows-parent? objects shape)
-                                              (get-main shape))]
-                                (link-copy objects (:id shape) main old-shape)
-                                objects))
-                            objects
-                            (vals objects)))))]
+                    (reduce-kv (fn [objects id shape]
+                                 (let [shape' (replace-assets shape source-id candidates assets)]
+                                   (cond-> objects
+                                     (not= shape shape')
+                                     (assoc id shape'))))
+                               objects
+                               objects))))]
 
      (-> (update-in file [:data :pages-index] d/update-vals replace-in-page)
          (follow-local-mains source-id)))))
@@ -514,6 +718,135 @@
                    (not= source-id (:component-file shape'))
                    (not (follows-parent? objects' shape')))]
     {:page-id page-id :id (:id shape)}))
+
+;; --- Tokens
+
+(defn- applied-tokens
+  "The names of the tokens applied to the shapes of `file`, with the number
+  of shapes to which each one is applied."
+  [file]
+  (frequencies
+   (for [page  (vals (get-in file [:data :pages-index]))
+         shape (vals (:objects page))
+         name  (distinct (vals (:applied-tokens shape)))]
+     name)))
+
+(defn- set-entries
+  "The sets of `lib` whose names are in `names`, as `[[set-id tokens] ..]` in
+  their order, the way the resolvers take them."
+  [lib names]
+  (into []
+        (comp (filter #(contains? names (ctob/get-name %)))
+              (map (fn [set] [(ctob/get-id set) (ctob/get-tokens- set)])))
+        (ctob/get-sets lib)))
+
+(defn- active-entries
+  "The sets of `lib` that are active in `status`, or all of them without one."
+  [{:keys [lib status]}]
+  (if (some? status)
+    (cfo/get-active-token-sets status lib)
+    (set-entries lib (into #{} (map ctob/get-name) (ctob/get-sets lib)))))
+
+(defn- theme-entries
+  "The sets of each theme of `lib`, by the path of the theme."
+  [lib]
+  (into {}
+        (comp (remove #(= ctob/hidden-theme-id (ctob/get-id %)))
+              (map (fn [theme] [(ctob/get-theme-path theme) (set-entries lib (set (:sets theme)))])))
+        (ctob/get-themes lib)))
+
+(defn- resolved-values
+  "The values of the tokens of `entries`, by their names, as `resolve` gives
+  them, as text."
+  [resolve entries]
+  (into {}
+        (map (fn [[name token]] [name (some-> (:resolved-value token) str)]))
+        (resolve entries)))
+
+(defn find-token-replacements
+  "For each token applied in `file`, the token of the target library that
+  replaces it: the one with the same name, or else the only one of the same
+  type with the same value. `source` and `target` are maps with the `:lib` of
+  tokens of a library and its `:status`, the themes and sets that are active.
+  The source is nil when its library is missing. `resolve` gives the values
+  of tokens from their sets, as `[[set-id tokens] ..]`, in a `:resolved-value`.
+
+  Each item has the `:name`, the number of shapes that use it as `:uses`,
+  its `:type` and its `:value` with the active themes, and the
+  `:replacement`, if any, with the `:name`, `:value` and the `:reason`:
+  `:name` or `:value`. A match by value is `:ambiguous?` when the two tokens
+  do not have the same value in every theme that both libraries have."
+  [file source target resolve]
+  (let [source-tokens (some-> (:lib source) ctob/get-all-tokens-map)
+        target-tokens (or (some-> (:lib target) ctob/get-all-tokens-map) {})
+        source-values (if (some? source) (resolved-values resolve (active-entries source)) {})
+        target-values (if (some? target) (resolved-values resolve (active-entries target)) {})
+
+        ;; The values in each theme that both libraries have
+        themes        (when (and (some? source) (some? target))
+                        (let [source-themes (theme-entries (:lib source))
+                              target-themes (theme-entries (:lib target))]
+                          (for [path (keys source-themes)
+                                :when (contains? target-themes path)]
+                            [(delay (resolved-values resolve (get source-themes path)))
+                             (delay (resolved-values resolve (get target-themes path)))])))
+
+        same-in-themes?
+        (fn [old-name new-name]
+          (every? (fn [[old-values new-values]]
+                    (= (get @old-values old-name) (get @new-values new-name)))
+                  themes))
+
+        find-by-value
+        (fn [name]
+          (let [value (get source-values name)
+                type  (get-in source-tokens [name :type])
+                found (when (some? value)
+                        (filter (fn [[name' token]]
+                                  (and (= type (:type token))
+                                       (= value (get target-values name'))))
+                                target-tokens))]
+            (when (= 1 (count found))
+              (let [name' (key (first found))]
+                {:name name'
+                 :value (get target-values name')
+                 :reason :value
+                 :ambiguous? (not (same-in-themes? name name'))}))))]
+
+    (->> (applied-tokens file)
+         (map (fn [[name uses]]
+                (let [match (if (contains? target-tokens name)
+                              {:name name :value (get target-values name) :reason :name}
+                              (find-by-value name))]
+                  (cond-> {:id name
+                           :name name
+                           :uses uses
+                           :type (or (get-in source-tokens [name :type])
+                                     (get-in target-tokens [name :type]))
+                           :value (get source-values name)}
+                    (some? match) (assoc :replacement match)))))
+         (sort-by (juxt (comp some? :replacement) :name))
+         (vec))))
+
+(defn replace-tokens
+  "Apply to the shapes of `file` the tokens of `renames`, a map of the names
+  of the tokens applied to their new names. The others are no longer applied:
+  the shapes keep their values, without a token."
+  [file renames]
+  (let [rename (fn [applied]
+                 (reduce-kv (fn [result attr name]
+                              (if-let [name' (get renames name)]
+                                (assoc result attr name')
+                                result))
+                            {}
+                            applied))]
+    (update-in file [:data :pages-index] d/update-vals
+               (fn [page]
+                 (update page :objects d/update-vals
+                         (fn [shape]
+                           (if (seq (:applied-tokens shape))
+                             (assoc shape :applied-tokens (rename (:applied-tokens shape)))
+                             shape)))))))
 
 ;; --- Changes
 

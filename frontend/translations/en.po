@@ -7332,6 +7332,16 @@ msgid "workspace.libraries.swap.choose-library"
 msgstr "Choose a library"
 
 #: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.colors"
+msgid_plural "workspace.libraries.swap.colors"
+msgstr[0] "1 color"
+msgstr[1] "%s colors"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.colors-title"
+msgstr "Colors"
+
+#: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.components-title"
 msgstr "Components"
 
@@ -7347,7 +7357,7 @@ msgstr "Copies"
 
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.description"
-msgstr "The components will come from the chosen library. The copies take their look, except what was changed by hand in them."
+msgstr "The components, colors, typographies and tokens will come from the chosen library. The copies take their look, except what was changed by hand in them."
 
 #: src/app/main/data/workspace/libraries.cljs
 msgid "workspace.libraries.swap.disconnect"
@@ -7362,6 +7372,10 @@ msgstr[1] "%s elements replaced"
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.found"
 msgstr "%s found out of %s"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.gradient"
+msgstr "Gradient"
 
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.load-failed"
@@ -7426,6 +7440,46 @@ msgstr[1] "%s copies to replace"
 #: src/app/main/ui/workspace/library_swap.cljs
 msgid "workspace.libraries.swap.to-review"
 msgstr "To review"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-detached"
+msgstr "Will be detached"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-lost"
+msgid_plural "workspace.libraries.swap.tokens-lost"
+msgstr[0] "A file has only one tokens source: 1 token unticked or without a match in it will no longer be applied. Its shapes keep their current value."
+msgstr[1] "A file has only one tokens source: %s tokens unticked or without a match in it will no longer be applied. Their shapes keep their current value."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-none"
+msgstr "%s has no tokens: the file keeps its tokens source."
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-source"
+msgstr "tokens source"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-take"
+msgstr "Take the tokens from %s"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.tokens-title"
+msgstr "Tokens"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.typographies"
+msgid_plural "workspace.libraries.swap.typographies"
+msgstr[0] "1 typography"
+msgstr[1] "%s typographies"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.typographies-title"
+msgstr "Typographies"
+
+#: src/app/main/ui/workspace/library_swap.cljs
+msgid "workspace.libraries.swap.uses-header"
+msgstr "Uses"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:552
 msgid "workspace.libraries.text.mixed-tokens"
