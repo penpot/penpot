@@ -84,7 +84,8 @@
     :firefox {:headless true
               :transport :playwright
               :env {"MOZ_WEBGL_FORCE_EGL" "1"}
-              :firefox-user-prefs {"webgl.force-enabled" true}}))
+              :firefox-user-prefs {"webgl.force-enabled" true
+                                   "privacy.resistFingerprinting.reduceTimerPrecision.microseconds" 100}}))
 
 (defn within
   "Calls work while its absolute deadline and optional AbortSignal allow it.
