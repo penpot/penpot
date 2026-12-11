@@ -12,6 +12,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.tokens :as cfo]
+   [app.common.files.validate :as cfval]
    [app.common.files.variant :as cfv]
    [app.common.logging :as log]
    [app.common.path-names :as cpn]
@@ -1210,3 +1211,33 @@
                          (inc iteration)
                          fp
                          nil))))))))))
+
+(defn repair-shapes
+  "Return the redo changes that repair the shapes `shape-ids`, and their
+  children, on page `page-id` of `file`. The result holds redo changes
+  only, and is empty when the shapes are valid. The check runs from the
+  outermost component root above each id, so a shape inside a component
+  sees its context, but only errors on the given shapes and their
+  children are repaired. Libraries without `:data` are ignored: a copy
+  of one of their components is not reported as broken."
+  [file page-id shape-ids libraries]
+  (let [libraries (into {} (filter (comp :data val)) libraries)
+        errors-fn
+        (fn [file _]
+          (let [page    (ctpl/get-page (:data file) page-id)
+                objects (:objects page)
+                scope   (into #{} (mapcat #(cfh/get-children-ids-with-self objects %))
+                              shape-ids)
+                top-ids (into #{}
+                              (map #(or (->> (cfh/get-parents-with-self objects %)
+                                             (filter ctk/instance-root?)
+                                             last
+                                             :id)
+                                        %))
+                              shape-ids)]
+            (not-empty
+             (into []
+                   (comp (mapcat #(cfval/validate-shape % file page libraries))
+                         (filter #(contains? scope (:id (:shape %)))))
+                   top-ids))))]
+    (:changes (repair-file-until-valid file libraries errors-fn))))
