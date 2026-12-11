@@ -108,12 +108,29 @@
           (wasm.api/process-objects shapes)
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
+(defn- wasm-object-sync
+  "The event that re-syncs the WASM model after `commit`'s structural
+  changes, or nil when it needs none."
+  [state {:keys [redo-changes ignore-wasm?]}]
+  (when (and (not ignore-wasm?)
+             (features/active-feature? state "render-wasm/v1")
+             (redo-changes-need-wasm-object-sync? redo-changes))
+    (sync-wasm-structural-changes {:redo-changes redo-changes})))
+
 (defn- apply-changes-locally
-  [{:keys [file-id redo-changes ignore-wasm? source] :as commit} pending]
+  "Applies `commit-event` to the local file data. Only when it succeeds does
+  it emit the `::commit` event that persistence and undo watch; when it
+  raises, the commit is never emitted, so a rejected edit is not saved or
+  undone."
+  [commit-event]
   (ptk/reify ::apply-changes-locally
     ptk/UpdateEvent
     (update [_ state]
-      (let [libraries (dsh/lookup-libraries state)
+      (let [commit    (deref commit-event)
+            libraries (dsh/lookup-libraries state)
+            {:keys [file-id redo-changes ignore-wasm? source]} commit
+            pending   (when (= :remote source)
+                        (not-empty (pcm/pending-commits (:persistence state) file-id)))
 
             undo-changes
             (if pending
@@ -166,14 +183,31 @@
 
     ptk/WatchEvent
     (watch [_ state _]
-      ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
-      ;; Emit only for structural commits, after file data is in state.
-      (when (and (not ignore-wasm?)
-                 (features/active-feature? state "render-wasm/v1")
-                 (redo-changes-need-wasm-object-sync? redo-changes))
-        (rx/of (sync-wasm-structural-changes {:redo-changes redo-changes}))))))
+      (let [commit  (deref commit-event)
+            {:keys [file-id source]} commit
+            pending (when (= :remote source)
+                      (not-empty (pcm/pending-commits (:persistence state) file-id)))]
 
-(defn commit
+        (rx/concat
+         ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
+         ;; Emit only for structural commits, after file data is in state.
+         (when-let [event (wasm-object-sync state commit)]
+           (rx/of event))
+
+         ;; The commit reaches persistence and undo only now, once the local
+         ;; application above has succeeded; the watch does not run otherwise.
+         (rx/of commit-event)
+
+         (if pending
+           (rx/concat
+            (->> (rx/from (reverse pending))
+                 (rx/map (fn [pending-commit] (update-indexes pending-commit :undo-changes))))
+            (rx/of (update-indexes commit :redo-changes))
+            (->> (rx/from pending)
+                 (rx/map (fn [pending-commit] (update-indexes pending-commit :redo-changes)))))
+           (rx/of (update-indexes commit :redo-changes))))))))
+
+(defn commit*
   "Create a commit event instance"
   [{:keys [commit-id redo-changes undo-changes origin save-undo? features
            file-id file-revn file-vern undo-group tags stack-undo? source ignore-wasm?
@@ -187,7 +221,6 @@
 
   (let [commit-id (or commit-id (uuid/next))
         source    (d/nilv source :local)
-        local?    (= source :local)
         ;; The component sync emits a `reg-objects` per touched shape, so a
         ;; component swap or a wide group edit fills the batch with hundreds of
         ;; them for a handful of groups. Fusing per container keeps the batch
@@ -220,22 +253,14 @@
 
     (ptk/reify ::commit
       cljs.core/IDeref
-      (-deref [_] commit)
+      (-deref [_] commit))))
 
-      ptk/WatchEvent
-      (watch [_ state _]
-        (let [pending (when-not local?
-                        (not-empty (pcm/pending-commits (:persistence state) file-id)))]
-          (rx/concat
-           (rx/of (apply-changes-locally commit pending))
-           (if pending
-             (rx/concat
-              (->> (rx/from (reverse pending))
-                   (rx/map (fn [commit] (update-indexes commit :undo-changes))))
-              (rx/of (update-indexes commit :redo-changes))
-              (->> (rx/from pending)
-                   (rx/map (fn [commit] (update-indexes commit :redo-changes)))))
-             (rx/of (update-indexes commit :redo-changes)))))))))
+(defn commit
+  "Applies a commit locally and, only when it succeeds, emits the `::commit`
+  event that persistence and undo watch. A failure aborts before the commit
+  is emitted, so a rejected edit is not saved or undone."
+  [params]
+  (apply-changes-locally (commit* params)))
 
 (defn rebase-commits
   "Undoes `undo`, applies `remote` and redoes `redo` on the local data of
@@ -251,7 +276,7 @@
                                    (into (mapcat :undo-changes) (reverse undo))
                                    (into remote)
                                    (into (mapcat :redo-changes) redo))}
-        event   (apply-changes-locally commit nil)
+        event   (apply-changes-locally (ptk/data-event ::commit commit))
         failed? (volatile! false)]
     (ptk/reify ::rebase-commits
       IDeref
@@ -272,14 +297,15 @@
           state))
 
       ptk/WatchEvent
-      (watch [_ state stream]
+      (watch [_ state _]
         (cond
           @failed?
           (rx/of (ptk/event ::dw/reload-current-file))
 
           (dsh/lookup-file-data state file-id)
-          (rx/merge
-           (or (ptk/watch event state stream) (rx/empty))
+          (rx/concat
+           (when-let [event (wasm-object-sync state commit)]
+             (rx/of event))
            (rx/of (update-indexes commit :redo-changes)))
 
           :else
@@ -398,19 +424,18 @@
                                  (:undo-group tx)
                                  (:commit-group tx)
                                  (uuid/next))]
-              (rx/of (-> params
-                         (assoc :undo-group undo-group)
-                         (assoc :features features)
-                         (assoc :tags tags)
-                         (assoc :stack-undo? stack-undo?)
-                         (assoc :save-undo? save-undo?)
-                         (assoc :file-id file-id)
-                         (assoc :file-revn (resolve-file-revn state file-id))
-                         (assoc :file-vern (resolve-file-vern state file-id))
-                         (assoc :undo-changes uchg)
-                         (assoc :redo-changes rchg)
-                         (assoc :selected-before selected)
-                         (assoc :translation? translation?)
-                         (assoc :skip-component-sync? skip-component-sync?)
-                         (commit)))))
+              (rx/of (commit (-> params
+                                 (assoc :undo-group undo-group)
+                                 (assoc :features features)
+                                 (assoc :tags tags)
+                                 (assoc :stack-undo? stack-undo?)
+                                 (assoc :save-undo? save-undo?)
+                                 (assoc :file-id file-id)
+                                 (assoc :file-revn (resolve-file-revn state file-id))
+                                 (assoc :file-vern (resolve-file-vern state file-id))
+                                 (assoc :undo-changes uchg)
+                                 (assoc :redo-changes rchg)
+                                 (assoc :selected-before selected)
+                                 (assoc :translation? translation?)
+                                 (assoc :skip-component-sync? skip-component-sync?))))))
           (rx/empty))))))

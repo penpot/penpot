@@ -1647,6 +1647,39 @@
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the save lands")))))))
 
+;; Scenario: a local edit carries the frontend-only :validate-shapes change
+;; and the validation rejects it. Proves: the commit is never emitted, so it
+;; is not buffered and nothing reaches the request stream.
+(t/deftest ^:async a-locally-rejected-commit-is-not-queued
+  (let [errors (atom [])]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests store]}]
+         (let [page-id  (uuid/next)
+               shape-id (uuid/next)
+               ;; The root lists a child that does not exist, so the
+               ;; :validate-shapes change reports :child-not-found.
+               broken   (-> (thp/file-data page-id shape-id "Original")
+                            (assoc :id file-id)
+                            (update-in [:pages-index page-id :objects uuid/zero :shapes]
+                                       conj (uuid/next)))]
+           (ptk/emit! store (thp/open-file file-id page-id broken))
+           (ptk/emit! store (dch/commit-changes
+                             {:file-id file-id
+                              :redo-changes [{:type :mod-page :id page-id :name "Edited"}
+                                             {:type :validate-shapes
+                                              :page-id page-id
+                                              :shape-ids [uuid/zero]
+                                              :context "test"}]
+                              :undo-changes []}))
+           (await (async/settle))
+           (t/is (empty? @requests) "the rejected commit is not sent")
+           (t/is (not (seq (get-in @store [:persistence :buffer])))
+                 "the rejected commit is not buffered")
+           (t/is (= :referential-integrity (some-> (first @errors) ex-data :code)))))
+       nil
+       #(swap! errors conj %)))))
+
 ;; Scenario: a save is in flight while a later edit waits in the buffer, and
 ;; something waits for the edits to be saved (as a library sync does before
 ;; marking the library synced). The save lands and the queue empties, so the
