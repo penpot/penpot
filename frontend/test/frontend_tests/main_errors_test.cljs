@@ -26,13 +26,14 @@
    [app.common.uuid :as uuid]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
-   [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace :as dw]
    [app.main.errors :as errors]
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.util.dom :as dom]
+   [app.util.http :as http]
    [app.util.i18n :as i18n]
    [app.util.timers :as tm]
    [app.util.webapi :as wapi]
@@ -40,6 +41,7 @@
    [cljs.test :as t :include-macros true]
    [cuerdas.core :as str]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.http :as h]
    [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
@@ -349,6 +351,58 @@
                    (errors/submit-report :event-name "exception-page"
                                          :report "report" :hint "other" :cause cause-b)))]
     (t/is (= 2 (count events)))))
+
+(t/deftest ^:async workspace-file-load-recovers-after-resetting-the-exception
+  (let [file-id  (uuid/next)
+        team-id  (uuid/next)
+        file     {:id file-id :data {:pages-index {} :pages []}}
+        store    (ptk/store {:state {} :on-error errors/on-error})
+        attempts (atom 0)
+        marker   "private content in malformed Transit"
+        fetch    (fn [{:keys [uri]}]
+                   (let [response
+                         (cond
+                           (str/ends-with? (:path uri) "/get-file")
+                           (if (= 1 (swap! attempts inc))
+                             (js/Response. marker #js {:headers #js {"content-type" "application/transit+json"}})
+                             (h/make-transit-response file))
+
+                           (str/ends-with? (:path uri) "/get-file-object-thumbnails")
+                           (h/make-transit-response {})
+
+                           :else
+                           (throw (ex-info "Unexpected workspace request" {:path (:path uri)})))]
+                     (rx/observe-on :async (rx/of response))))]
+    (try
+      (await
+       (mock/with-mocks*
+         {st/state              store
+          http/fetch            (mock/stub fetch)
+          st/format-last-events (mock/stub (constantly ""))
+          rt/get-current-href   (constantly "https://penpot.example.com/?screen=workspace")}
+         (st/emit! (dw/initialize-file team-id file-id))
+         (await (async/wait-for #(:exception @store) "the file load enters the exception state"))
+         (t/is (nil? (get-in @store [:files file-id])))
+         (t/is (= 1 @attempts))
+
+         (let [{:keys [code] :as error} (:exception @store)
+               cause  (::errors/instance error)
+               report (errors/generate-report cause)]
+           (t/is (= :invalid-get-file-response code))
+           (t/is (str/includes? report ":decode-failed"))
+           (t/is (str/includes? report ":invalid-get-file-response"))
+           (t/is (not (str/includes? report marker))))
+
+         ;; This reset unmounts the exception page. The remounted workspace
+         ;; starts file initialization again, exercised separately here.
+         (st/emit! (rt/assign-exception nil))
+         (st/emit! (dw/initialize-file team-id file-id))
+         (await (async/wait-for #(get-in @store [:files file-id]) "the retried file is loaded"))
+         (t/is (nil? (:exception @store)))
+         (t/is (= file (get-in @store [:files file-id])))
+         (t/is (= 2 @attempts))))
+      (finally
+        (rx/dispose! store)))))
 
 (t/deftest reports-of-the-same-cause-under-different-names-do-not-coalesce
   (let [cause  (error-cause :type :internal :hint "boom")

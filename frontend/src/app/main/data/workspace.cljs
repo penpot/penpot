@@ -201,7 +201,8 @@
                                      (rx/map library-resolved)
                                      ;; A broken library must not break the whole file
                                      (rx/catch (fn [cause]
-                                                 (if (dwl/broken-library-error? cause)
+                                                 (if (or (dwl/broken-library-error? cause)
+                                                         (dwl/invalid-response-error? cause))
                                                    (rx/of (dwl/library-load-failed file-id library cause))
                                                    (rx/throw cause))))))))
                         (->> (rx/from libraries)
