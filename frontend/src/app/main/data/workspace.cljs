@@ -216,7 +216,52 @@
              (rx/take-until stopper-s))))))
 
 
+(def ^:private position-data-chunk-size
+  "Max texts measured per turn before yielding to the event loop."
+  16)
+
+(defn- text-needs-position-data?
+  [shape]
+  (and (cfh/text-shape? shape)
+       (nil? (:position-data shape))))
+
+(defn- position-data-change
+  [page-id shape]
+  {:type :mod-obj
+   :id (:id shape)
+   :page-id page-id
+   :operations
+   [{:type :set
+     :attr :position-data
+     :val (wasm.api/calculate-position-data shape)
+     :ignore-touched true
+     :ignore-geometry true}]})
+
+(defn- commit-position-data-changes
+  [it changes]
+  (dch/commit-changes
+   {:redo-changes changes
+    :undo-changes []
+    :save-undo? false
+    :origin it
+    :tags #{:position-data}
+    :skip-component-sync? true
+    ;; Derived from the text, so it follows it while saves fail
+    :ignore-save-lock true}))
+
+(defn- shapes-missing-position-data
+  [objects]
+  (reduce-kv
+   (fn [result _ shape]
+     (cond-> result
+       (text-needs-position-data? shape) (conj shape)))
+   []
+   objects))
+
 (defn update-page-position-data
+  "Fill missing text `:position-data` via WASM layout. Work is split into
+  small chunks with async yields so a large page does not freeze the UI
+  in one turn."
   ([]
    (update-page-position-data nil nil))
   ([file-id page-id]
@@ -225,34 +270,32 @@
      (watch [it state _]
        (let [file-id (or file-id (:current-file-id state))
              page-id (or page-id (:current-page-id state))
-             changes
-             (reduce-kv
-              (fn [result _ shape]
-                (if (and (cfh/text-shape? shape)
-                         (nil? (:position-data shape)))
-                  (conj result
-                        {:type :mod-obj
-                         :id (:id shape)
-                         :page-id page-id
-                         :operations
-                         [{:type :set
-                           :attr :position-data
-                           :val (wasm.api/calculate-position-data shape)
-                           :ignore-touched true
-                           :ignore-geometry true}]})
-                  result))
-              []
-              (dsh/lookup-page-objects state file-id page-id))]
-         (if (d/not-empty? changes)
-           (rx/of (dch/commit-changes
-                   {:redo-changes changes :undo-changes []
-                    :save-undo? false
-                    :origin it
-                    :tags #{:position-data}
-                    :skip-component-sync? true
-                    ;; Derived from the text, so it follows it while saves fail
-                    :ignore-save-lock true}))
-           (rx/empty)))))))
+             shapes  (shapes-missing-position-data
+                      (dsh/lookup-page-objects state file-id page-id))]
+         (if (empty? shapes)
+           (rx/empty)
+           (->> (rx/from (partition-all position-data-chunk-size shapes))
+                (rx/mapcat
+                 (fn [chunk]
+                   (->> (rx/of (commit-position-data-changes
+                                it
+                                (mapv #(position-data-change page-id %) chunk)))
+                        (rx/observe-on :async)))))))))))
+
+(defn schedule-page-position-data
+  "Run `update-page-position-data` after the first WASM paint so reveal is
+  not contested by text layout. Without WASM, runs immediately."
+  [file-id page-id]
+  (ptk/reify ::schedule-page-position-data
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (if (features/active-feature? state "render-wasm/v1")
+        (->> stream
+             (rx/filter (ptk/type? ::wasm.api/page-painted))
+             (rx/filter #(= page-id (deref %)))
+             (rx/take 1)
+             (rx/map (fn [_] (update-page-position-data file-id page-id))))
+        (rx/of (update-page-position-data file-id page-id))))))
 
 (defn get-text-position-data
   "Pairs of `[id position-data]` for the texts added or modified by `commits`.
