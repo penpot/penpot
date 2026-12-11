@@ -69,6 +69,75 @@
       (io/copy (sto/get-object-data (get-storage) object) out))
     path))
 
+(defn- add-media
+  [file-id bucket]
+  (let [storage (get-storage)
+        source  (jio/file (io/resource "backend_tests/test_files/sample.jpg"))
+        content (sto/wrap-with-hash (sto/content source) (sto/calculate-hash source))
+        object  (sto/put-object! storage {::sto/content content
+                                          :content-type "image/jpeg"
+                                          :bucket bucket})]
+    {:object object
+     :row (th/create-file-media-object* {:file-id file-id :is-local true :media-id (:id object)})}))
+
+(t/deftest export-handler-propagates-probe-io-errors-and-cleans-up
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        {:keys [object row]} (add-media file-id "file-object-thumbnail")
+        job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
+        before  (count-storage-objects)]
+    (with-redefs [bfc/get-file-media (fn [& _] [row])
+                  sto/get-object-by-hash (fn [& _] object)
+                  sto/readable-object? (fn [& _] (throw (java.io.IOException. "probe failed")))]
+      (t/is (thrown-with-msg? java.io.IOException #"probe failed"
+                              (run-export job-id {:file-ids #{file-id}
+                                                  :export-type :detach-libraries}))))
+    (t/is (= before (count-storage-objects)))
+    (t/is (nil? (:resource-id (jobs/get-job th/*system* job-id))))
+    (t/is (empty? (temp-files)))))
+
+(t/deftest export-handler-propagates-storage-read-io-errors-and-cleans-up
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        {:keys [row]} (add-media file-id "file-media-object")
+        job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
+        before  (count-storage-objects)]
+    (with-redefs [bfc/get-file-media (fn [& _] [row])
+                  sto/get-object-data (fn [& _]
+                                        (proxy [java.io.InputStream] []
+                                          (read
+                                            ([] (throw (java.io.IOException. "read failed")))
+                                            ([_ _ _] (throw (java.io.IOException. "read failed"))))))]
+      (t/is (thrown-with-msg? java.io.IOException #"read failed"
+                              (run-export job-id {:file-ids #{file-id}
+                                                  :export-type :detach-libraries}))))
+    (t/is (= before (count-storage-objects)))
+    (t/is (empty? (temp-files)))))
+
+(t/deftest export-core-propagates-output-write-io-errors
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        output  (proxy [java.io.OutputStream] []
+                  (write
+                    ([_] (throw (java.io.IOException. "write failed")))
+                    ([_ _ _] (throw (java.io.IOException. "write failed")))))]
+    (t/is (thrown-with-msg? java.io.IOException #"write failed"
+                            (v3/export-files! (bfc/export-cfg th/*system*
+                                                              {:file-ids #{file-id}
+                                                               :export-type :detach-libraries
+                                                               :output output}))))))
+
+(t/deftest export-core-propagates-output-close-io-errors
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        output  (proxy [java.io.ByteArrayOutputStream] []
+                  (close [] (throw (java.io.IOException. "close failed"))))]
+    (t/is (thrown-with-msg? java.io.IOException #"close failed"
+                            (v3/export-files! (bfc/export-cfg th/*system*
+                                                              {:file-ids #{file-id}
+                                                               :export-type :detach-libraries
+                                                               :output output}))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; TESTS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
