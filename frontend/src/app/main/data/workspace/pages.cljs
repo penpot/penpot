@@ -11,9 +11,11 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
+   [app.common.transit :as t]
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
+   [app.common.types.objects-map :as omap]
    [app.common.types.page :as ctp]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
@@ -149,6 +151,12 @@
                               :selected-pages :selected-pages-anchor))
             exit? (not= :workspace (rt/lookup-name state))
             state (-> state
+                      ;; Drop realized ObjectsMap shapes so leaving a large
+                      ;; page does not keep its CLJS decode cache in the
+                      ;; Window heap.
+                      (dsh/update-page file-id page-id
+                                       (fn [page]
+                                         (update page :objects omap/release-page-objects)))
                       (update :workspace-cache assoc [file-id page-id] local)
                       (dissoc :current-page-id
                               :workspace-local
@@ -160,7 +168,11 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
-      ;; Free the worker's copy of the page and its indexes
+      ;; Free the worker's copy of the page and its indexes. Also drop the
+      ;; main-thread transit uuid identity cache: the worker already clears
+      ;; its own on `:index/finalize`, and without this the Window keeps
+      ;; UUID instances (and any leftover `__u32_buffer`) across switches.
+      (t/clear-uuid-cache)
       (mw/emit! {:cmd :index/finalize :page-id page-id}))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

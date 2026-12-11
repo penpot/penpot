@@ -35,7 +35,8 @@
 (defprotocol IObjectsMap
   (^:no-doc compact [this])
   (^:no-doc get-data [this] "retrieve internal data")
-  (^:no-doc -hash-for-key [this key] "retrieve a hash for a key"))
+  (^:no-doc -hash-for-key [this key] "retrieve a hash for a key")
+  (^:no-doc clear-decode-cache [this] "empty the decode cache in place"))
 
 #?(:cljs
    (deftype ObjectsMapEntry [key omap]
@@ -198,6 +199,10 @@
      (get-data [this]
        (compact this)
        data)
+
+     (clear-decode-cache [this]
+       (set! (.-cache this) {})
+       this)
 
      (-hash-for-key [this key]
        (if (c/-contains-key? cache key)
@@ -366,6 +371,10 @@
        (compact this)
        data)
 
+     (clear-decode-cache [this]
+       (set! (.-cache this) {})
+       this)
+
      (-hash-for-key [this key]
        (if (contains? cache key)
          (c/hash (get cache key))
@@ -484,6 +493,25 @@
 (defn objects-map?
   [o]
   (instance? ObjectsMap o))
+
+(defn release-page-objects
+  "Drop the decode cache (and on CLJS, WASM uuid `__u32_buffer` on keys) in
+  place so leaving a page does not keep realized shapes in the Window heap.
+
+  Returns `objects` unchanged when it is not an ObjectsMap."
+  [objects]
+  (if-not (objects-map? objects)
+    objects
+    (do
+      (compact objects)
+      (let [ids (keys (get-data objects))]
+        (clear-decode-cache objects)
+        #?(:cljs
+           (doseq [id ids]
+             (when (and (uuid? id)
+                        (some? (unchecked-get id "__u32_buffer")))
+               (js-delete id "__u32_buffer")))))
+      objects)))
 
 (defn create
   ([] (from-data {}))
