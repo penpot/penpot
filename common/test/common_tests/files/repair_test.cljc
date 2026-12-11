@@ -79,6 +79,17 @@
   [file shape-tag]
   (set-touched file shape-tag nil))
 
+(defn- update-shape-data
+  "Apply `f` to the shape with `shape-tag` directly in the file data,
+   bypassing the changes pipeline, to build the corrupt files that
+   validation must survive."
+  [file shape-tag f]
+  (let [shape   (ths/get-shape file shape-tag)
+        page-id (thf/current-page-id file)]
+    (update file :data
+            (fn [file-data]
+              (update-in file-data [:pages-index page-id :objects (:id shape)] f)))))
+
 (t/deftest repair-invalid-main-instance-name
   (t/testing "detect and repair a main instance whose name doesn't match the component's name"
     (let [file    (-> (thf/sample-file :file1 :page-label :page1)
@@ -2563,4 +2574,30 @@
                   :validate? false)
           errors (validate-touched file')]
       (t/is (some #(= :ref-shape-not-found (:code %)) errors))
+      (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-missing-copy-root-geometry
+  (t/testing "the check is skipped when the copy root has no :selrect"
+    (let [file   (update-shape-data (simple-component-with-copy)
+                                    :copy-root
+                                    #(dissoc % :selrect))
+          errors (validate-touched file)]
+      (t/is (some #(= :invalid-geometry (:code %)) errors))
+      (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-missing-main-root-geometry
+  (t/testing "the check is skipped when the main root has no :selrect"
+    (let [file   (update-shape-data (simple-component-with-copy)
+                                    :main-root
+                                    #(dissoc % :selrect))
+          errors (validate-touched file)]
+      (t/is (some #(= :invalid-geometry (:code %)) errors))
+      (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
+
+(t/deftest validate-missing-touched-groups-skips-non-numeric-root-geometry
+  (t/testing "the check is skipped when the copy root position is not a number"
+    (let [file   (update-shape-data (simple-component-with-copy)
+                                    :copy-root
+                                    #(assoc-in % [:selrect :x] :invalid))
+          errors (validate-touched file)]
       (t/is (not-any? #(= :missing-touched-groups (:code %)) errors)))))
