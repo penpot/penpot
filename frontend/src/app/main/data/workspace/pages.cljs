@@ -59,6 +59,13 @@
                   (some? metadata)   (cf/resolve-file-media metadata)
                   (some? fill-image) (cf/resolve-file-media fill-image))))))
 
+(defn prefetch-page-file-media?
+  "True when page open should warm file-media as data-URIs. WASM loads
+  fills and images through its own path, so the SVG-era prefetch is
+  skipped there."
+  [state]
+  (not (features/active-feature? state "render-wasm/v1")))
+
 (defn- get-page-cache
   [state file-id page-id]
   (dm/get-in state [:workspace-cache [file-id page-id]]))
@@ -85,13 +92,15 @@
 
     ptk/WatchEvent
     (watch [_ state _]
-      (let [page (dsh/lookup-page state file-id page-id)
-            uris (into #{} xf:collect-file-media (:objects page))]
+      (let [page (dsh/lookup-page state file-id page-id)]
         (rx/merge
          (rx/of (ptk/data-event ::initialized page-id))
-         (->> (rx/from uris)
-              (rx/map #(http/fetch-data-uri % false))
-              (rx/ignore))
+         (if (prefetch-page-file-media? state)
+           (let [uris (into #{} xf:collect-file-media (:objects page))]
+             (->> (rx/from uris)
+                  (rx/map #(http/fetch-data-uri % false))
+                  (rx/ignore)))
+           (rx/empty))
          (->> (mw/ask! {:cmd :index/initialize :page page})
               (rx/ignore)))))))
 

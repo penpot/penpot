@@ -165,8 +165,8 @@
   []
   (into #{}
         (comp (filter #(false? (:customizable (val %))))
-              (mapcat #(let [command (:command (val %))]
-                         (if (vector? command) command [command])))
+              (keep #(not-empty (:command (val %))))
+              (mapcat #(if (vector? %) % [%]))
               (mapcat #(.split % " "))
               (map canonical-command-step))
         wsc/shortcuts))

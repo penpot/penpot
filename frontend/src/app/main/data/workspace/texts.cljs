@@ -349,15 +349,20 @@
               (rx/of (dws/deselect-shape id)
                      (dwsh/delete-shapes #{id})))))))))
 
+(defn get-new-text-attrs
+  "The text attrs a new text takes: the defaults with the last font style set,
+   when its font is still installed."
+  [state]
+  (merge (txt/get-default-text-attrs)
+         (fonts/valid-default-font (get-in state [:workspace-global :default-font]))))
+
 (defn initialize-editor-state
   [{:keys [id name content] :as shape} decorator]
   (ptk/reify ::initialize-editor-state
     ptk/UpdateEvent
     (update [_ state]
       (let [text-state   (some->> content ted/import-content)
-            attrs        (merge (txt/get-default-text-attrs)
-                                (fonts/valid-default-font
-                                 (get-in state [:workspace-global :default-font])))
+            attrs        (get-new-text-attrs state)
             editor       (cond-> (ted/create-editor-state text-state decorator)
                            (and (nil? content) (some? attrs))
                            (ted/update-editor-current-block-data attrs))]
@@ -1656,6 +1661,14 @@
         (when (text-clipboard/valid-payload? payload)
           payload)))))
 
+(defn unformatted-text
+  "The words to paste for clipboard `text` without formatting: for layers copied on
+   the canvas, the text of their text layers (nil when none), else `text` itself."
+  [text]
+  (if-let [shapes (decode-copied-shapes text)]
+    (some-> (copied-shapes->payload shapes) :content txt/content->text)
+    text))
+
 (defn- penpot-paste
   [state payload]
   (let [content (payload-content state payload)]
@@ -1665,13 +1678,19 @@
      :fragment (text-paste/content->fragment content)}))
 
 (defn- clipboard->paste
-  "What to paste for clipboard `html` and `text`, or nil: text and text shapes copied
-   in Penpot keep their styles; any other text takes the caret style."
-  [state html text]
-  (let [html-paste? (features/active-feature? state "text-editor-wasm/v1-html-paste")
+  "What to paste for clipboard `html` and `text`, or nil: Penpot text keeps its styles
+   unless `without-formatting`; any other text takes the caret style."
+  [state html text without-formatting]
+  (let [html-paste? (and (not without-formatting)
+                         (features/active-feature? state "text-editor-wasm/v1-html-paste"))
         payload     (when html-paste? (text-clipboard/html->payload html))
         shapes      (when (and html-paste? (nil? payload)) (decode-copied-shapes text))]
     (cond
+      without-formatting
+      (when-let [fragment (text-clipboard/text->fragment (unformatted-text text))]
+        {:penpot? false
+         :fragment fragment})
+
       (some? payload)
       (penpot-paste state payload)
 
@@ -1770,28 +1789,30 @@
       (v3-sync-editor-content))))
 
 (defn v3-paste
-  "Paste clipboard `html` and `text` at the caret, replacing the selection."
-  [html text]
+  "Paste clipboard `html` and `text` at the caret, replacing the selection. With
+   `without-formatting`, only the words are pasted, in the caret style."
+  [html text & {:keys [without-formatting]}]
   (ptk/reify ::v3-paste
     ptk/WatchEvent
     (watch [_ state _]
       (if-let [paste (when (wasm.text-editor/text-editor-has-focus?)
-                       (clipboard->paste state html text))]
+                       (clipboard->paste state html text without-formatting))]
         (let [event (insert-fragment state paste)]
           (wasm.api/request-render-preserving-target "text-paste")
           (if (some? event) (rx/of event) (rx/empty)))
         (rx/empty)))))
 
 (defn v3-paste-text
-  "Paste the system clipboard at the caret, replacing the selection."
-  []
+  "Paste the system clipboard at the caret, replacing the selection. With
+   `without-formatting`, only the words are pasted, in the caret style."
+  [& {:keys [without-formatting]}]
   (ptk/reify ::v3-paste-text
     ptk/WatchEvent
     (watch [_ _ _]
       (if-not (wasm.text-editor/text-editor-has-focus?)
         (rx/empty)
         (->> (rx/from (clipboard/read-html-and-text))
-             (rx/map (fn [{:keys [html text]}] (v3-paste html text)))
+             (rx/map (fn [{:keys [html text]}] (v3-paste html text :without-formatting without-formatting)))
              (rx/catch on-clipboard-error))))))
 
 (defn v3-select-all

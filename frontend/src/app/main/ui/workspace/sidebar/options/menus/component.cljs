@@ -40,6 +40,7 @@
    [app.main.ui.ds.controls.switch :refer [switch*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.product.input-with-meta :refer [input-with-meta*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.main.ui.workspace.sidebar.options.menus.variants-help-modal]
@@ -861,11 +862,14 @@
                                              :on-enter-group on-enter-group}]))]]]]))
 
 (mf/defc component-pill*
-  [{:keys [icon text subtext menu-entries disabled on-click]}]
+  [{:keys [icon text subtext menu-entries disabled on-click is-broken]}]
   (let [menu-open* (mf/use-state false)
         menu-open? (deref menu-open*)
 
         menu-entries? (seq menu-entries)
+
+        broken-id  (mf/use-id)
+        broken-msg (tr "workspace.options.component.broken")
 
         on-menu-click
         (mf/use-fn
@@ -888,8 +892,10 @@
 
     [:div {:class (stl/css :pill)}
      [:button {:class (stl/css-case :pill-btn true
-                                    :with-menu menu-entries?)
+                                    :with-menu menu-entries?
+                                    :broken is-broken)
                :data-testid "component-pill-button"
+               :aria-describedby (when ^boolean is-broken broken-id)
                :on-click on-click
                :disabled disabled}
 
@@ -902,7 +908,23 @@
         text]
        (when subtext
          [:div {:class (stl/css :pill-btn-subtext)}
-          subtext])]]
+          subtext])]
+
+      ;; Hidden from assistive technology: the tooltip text would end up
+      ;; in the accessible name of the button
+      (when ^boolean is-broken
+        [:> tooltip* {:content broken-msg
+                      :class (stl/css :pill-btn-broken)
+                      :aria-hidden true
+                      :data-testid "broken-copy-indicator"}
+         [:> icon* {:icon-id i/orphan
+                    :size "m"}]])]
+
+     ;; The tooltip only shows on hover, so the button takes the same text
+     ;; as its description for keyboard and screen reader users. It sits
+     ;; outside the button to stay out of its accessible name.
+     (when ^boolean is-broken
+       [:span {:id broken-id :hidden true} broken-msg])
 
      (when menu-entries?
        [:div {:class (stl/css :pill-actions)}
@@ -951,7 +973,12 @@
                                                       current-file
                                                       libraries
                                                       {:include-deleted? true}) shapes)
-        same-variant?   (ctv/same-variant? components)
+        broken          (map cmm/broken-copy? shapes components)
+        all-broken?     (every? true? broken)
+
+        ;; A broken copy hides the variant data of the whole selection
+        same-variant?   (and (ctv/same-variant? components)
+                             (not-any? true? broken))
 
         ;; For when it's only one shape
         shape           (first shapes)
@@ -1072,12 +1099,13 @@
                                 :text (if (and multi (not same-variant?))
                                         (tr "settings.multiple")
                                         (cpn/last-path shape-name))
-                                :subtext (when (and can-swap? (or (not multi) same-variant?))
-                                           (if (:deleted component)
-                                             (tr "workspace.options.component.unlinked")
-                                             (cpn/merge-path-item-with-dot path (:name component))))
+                                :subtext (when (and can-swap?
+                                                    (or (not multi) same-variant?)
+                                                    (not (cmm/broken-copy? shape component)))
+                                           (cpn/merge-path-item-with-dot path (:name component)))
                                 :on-click open-component-panel
                                 :disabled (or is-swap-opened (not can-swap?))
+                                :is-broken all-broken?
                                 :menu-entries menu-entries}]
            (when (and is-variant? main-instance?)
              [:> icon-button* {:variant "ghost"

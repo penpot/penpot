@@ -11,6 +11,7 @@
    [frontend-tests.config-test]
    [frontend-tests.copy-as-svg-test]
    [frontend-tests.data.auth-test]
+   [frontend-tests.data.clipboard-test]
    [frontend-tests.data.comments-batches-test]
    [frontend-tests.data.comments-filters-test]
    [frontend-tests.data.common-test]
@@ -38,6 +39,8 @@
    [frontend-tests.data.uploads-test]
    [frontend-tests.data.viewer-test]
    [frontend-tests.data.workspace-board-link-test]
+   [frontend-tests.data.workspace-clipboard-copy-test]
+   [frontend-tests.data.workspace-clipboard-text-test]
    [frontend-tests.data.workspace-colors-test]
    [frontend-tests.data.workspace-comments-test]
    [frontend-tests.data.workspace-context-menu-test]
@@ -142,6 +145,7 @@
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.shape-proxy-test]
    [frontend-tests.render-wasm.stale-text-selrects-test]
+   [frontend-tests.render-wasm.store-raster-image-test]
    [frontend-tests.render-wasm.store-svg-image-test]
    [frontend-tests.render-wasm.text-editor-apply-styles-test]
    [frontend-tests.render-wasm.text-editor-caret-color-test]
@@ -190,6 +194,7 @@
    [frontend-tests.ui.comments-clustering-test]
    [frontend-tests.ui.comments-position-modifier-test]
    [frontend-tests.ui.context-menu-submenu-test]
+   [frontend-tests.ui.copy-button-test]
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-linking-test]
    [frontend-tests.ui.drawarea-test]
@@ -217,6 +222,7 @@
    [frontend-tests.ui.modal-test]
    [frontend-tests.ui.options-path-editing-test]
    [frontend-tests.ui.organization-team-switch-test]
+   [frontend-tests.ui.paste-without-formatting-menu-test]
    [frontend-tests.ui.routes-test]
    [frontend-tests.ui.scale-sidebar-test]
    [frontend-tests.ui.settings-password-schema-test]
@@ -241,6 +247,7 @@
    [frontend-tests.util-dom-test]
    [frontend-tests.util-http-test]
    [frontend-tests.util-i18n-test]
+   [frontend-tests.util-keyboard-test]
    [frontend-tests.util-object-test]
    [frontend-tests.util-quadtree-test]
    [frontend-tests.util-queue-test]
@@ -282,6 +289,7 @@
    'frontend-tests.config-test
    'frontend-tests.copy-as-svg-test
    'frontend-tests.data.auth-test
+   'frontend-tests.data.clipboard-test
    'frontend-tests.data.comments-batches-test
    'frontend-tests.data.comments-filters-test
    'frontend-tests.data.common-test
@@ -316,6 +324,8 @@
    'frontend-tests.data.uploads-test
    'frontend-tests.data.viewer-test
    'frontend-tests.data.workspace-board-link-test
+   'frontend-tests.data.workspace-clipboard-copy-test
+   'frontend-tests.data.workspace-clipboard-text-test
    'frontend-tests.data.workspace-colors-test
    'frontend-tests.data.workspace-comments-test
    'frontend-tests.data.workspace-context-menu-test
@@ -419,6 +429,7 @@
    'frontend-tests.render-wasm.shape-proxy-test
    'frontend-tests.render-wasm.text-serialization-test
    'frontend-tests.render-wasm.stale-text-selrects-test
+   'frontend-tests.render-wasm.store-raster-image-test
    'frontend-tests.render-wasm.store-svg-image-test
    'frontend-tests.render-wasm.text-editor-apply-styles-test
    'frontend-tests.render-wasm.text-editor-caret-color-test
@@ -466,6 +477,7 @@
    'frontend-tests.ui.comments-clustering-test
    'frontend-tests.ui.comments-position-modifier-test
    'frontend-tests.ui.context-menu-submenu-test
+   'frontend-tests.ui.copy-button-test
    'frontend-tests.ui.dashboard-fonts-test
    'frontend-tests.ui.dashboard-import-linking-test
    'frontend-tests.ui.drawarea-test
@@ -492,6 +504,7 @@
    'frontend-tests.ui.modal-test
    'frontend-tests.ui.options-path-editing-test
    'frontend-tests.ui.organization-team-switch-test
+   'frontend-tests.ui.paste-without-formatting-menu-test
    'frontend-tests.ui.mcp-authorize-test
    'frontend-tests.ui.routes-test
    'frontend-tests.ui.scale-sidebar-test
@@ -520,6 +533,7 @@
    'frontend-tests.util-dom-test
    'frontend-tests.util-http-test
    'frontend-tests.util-i18n-test
+   'frontend-tests.util-keyboard-test
    'frontend-tests.util-object-test
    'frontend-tests.util-quadtree-test
    'frontend-tests.util-queue-test

@@ -115,7 +115,7 @@
                   :preview-complete? false
                   :option-highlighted? true)
 
-           (when wasm-renderer-enabled?
+           (when (and wasm-renderer-enabled? (wasm.api/initialized?))
              (doseq [id ids]
                (wselect/use-shape id)
                (wasm.api/set-shape-blend-mode value)
@@ -129,7 +129,7 @@
          (mf/deps ids current-blend-mode wasm-renderer-enabled?)
          (fn [_value]
            (swap! state* assoc :preview-complete? true)
-           (when wasm-renderer-enabled?
+           (when (and wasm-renderer-enabled? (wasm.api/initialized?))
              (doseq [id ids]
                (wselect/use-shape id)
                (wasm.api/set-shape-blend-mode current-blend-mode)

@@ -15,6 +15,7 @@
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.media :as di]
@@ -773,10 +774,16 @@
         (->> (rp/cmd! :get-team-invitation-token params)
              (rx/map (fn [params]
                        (rt/resolve-uri router :auth-verify-token params)))
-             (rx/tap (fn [uri]
-                       (clipboard/to-clipboard uri)))
-             (rx/tap on-success)
-             (rx/ignore)
+             ;; A clipboard failure becomes a toast and skips both
+             ;; callbacks. The copied uri goes on to `on-success`
+             ;; outside that catch, so an error of the RPC or of
+             ;; `on-success` reaches `on-error`.
+             (rx/mapcat (fn [uri]
+                          (->> (rx/from (clipboard/to-clipboard uri))
+                               (rx/map (constantly uri))
+                               (rx/catch #(rx/of (dclp/copy-error %))))))
+             (rx/tap #(when (string? %) (on-success %)))
+             (rx/filter (ptk/type? ::ntf/show))
              (rx/catch on-error))))))
 
 (defn update-invitation-role

@@ -60,3 +60,44 @@
                  (catch :default cause
                    (ex-data cause)))]
     (t/is (= :panic (:code data)))))
+
+(defn- failure-data
+  "Calls a failing export of `module` and returns the thrown ex-data."
+  [module]
+  (try
+    (h/call module "_fail")
+    nil
+    (catch :default cause
+      (ex-data cause))))
+
+(defn- module-with-message
+  "Module whose failed call left `message` at address 8 of its memory, or
+  nothing when `message` is nil."
+  [error-code message]
+  #js {"_read_error_code"    (fn [] error-code)
+       "_read_error_message" (fn [] (if message 8 0))
+       "UTF8ToString"        (fn [ptr] (when (= 8 ptr) message))
+       "_fail"               (fn [] (throw (js/Error. "unreachable")))})
+
+(t/deftest failed-call-reports-panic-message
+  (let [message "index out of bounds (src/shapes.rs:12:5)"
+        data    (failure-data (module-with-message 0x02 message))]
+    (t/is (= :panic (:code data)))
+    (t/is (= message (:message data)))))
+
+(t/deftest failed-call-reports-recoverable-error-message
+  (let [message "[Recoverable] Text content not found"
+        data    (failure-data (module-with-message 0x01 message))]
+    (t/is (= :non-blocking (:code data)))
+    (t/is (= message (:message data)))))
+
+(t/deftest failed-call-without-message-has-no-message-key
+  (let [data (failure-data (module-with-message 0x02 nil))]
+    (t/is (= :panic (:code data)))
+    (t/is (not (contains? data :message)))))
+
+(t/deftest module-without-message-reader-still-reports-errors
+  (let [data (failure-data #js {"_read_error_code" (fn [] 0x02)
+                                "_fail"            (fn [] (throw (js/Error. "unreachable")))})]
+    (t/is (= :panic (:code data)))
+    (t/is (not (contains? data :message)))))
