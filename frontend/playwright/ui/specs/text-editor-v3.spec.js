@@ -517,7 +517,9 @@ test.describe("Text Editor context menu", () => {
   }
 
   function menuItem(page, name) {
-    return contextMenu(page).getByRole("listitem").filter({ hasText: name });
+    return contextMenu(page)
+      .getByRole("listitem")
+      .filter({ has: page.getByText(name, { exact: true }) });
   }
 
   function readClipboard(page) {
@@ -534,6 +536,7 @@ test.describe("Text Editor context menu", () => {
     await expect(menuItem(page, "Cut")).toBeVisible();
     await expect(menuItem(page, "Copy")).toBeVisible();
     await expect(menuItem(page, "Paste")).toBeVisible();
+    await expect(menuItem(page, "Paste without formatting")).toBeVisible();
     await expect(menuItem(page, "Select all")).toBeVisible();
 
     // The menu acts on the text, so the shape entries are not offered.

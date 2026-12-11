@@ -280,8 +280,17 @@
   #js {:decodeTransit t/decode-str
        :allowHTMLPaste (v3-html-paste? state)})
 
+(defn- html->text
+  "The words of clipboard `html`: those of the text copied in Penpot it carries,
+   else its visible text; nil when it has none."
+  [html]
+  (or (some-> (text-clipboard/html->payload html) :content txt/content->text)
+      (some-> (text-clipboard/html->fragment html) text-paste/fragment->text)))
+
 (defn- create-paste-from-blob
-  [in-viewport? replace?]
+  "Paste handler for a clipboard blob. With `without-formatting`, text is pasted
+   as a new text in the style new texts take."
+  [in-viewport? {:keys [replace? without-formatting]}]
   (fn [blob]
     (let [type (.-type blob)]
       (cond
@@ -291,6 +300,12 @@
 
         (some #(= type %) clipboard/image-types)
         (rx/of (paste-image blob))
+
+        (and (= type "text/html") without-formatting)
+        (->> (rx/from (.text blob))
+             (rx/mapcat #(if-let [text (html->text %)]
+                           (rx/of (paste-text text :without-formatting true))
+                           (rx/empty))))
 
         (= type "text/html")
         (->> (rx/from (.text blob))
@@ -315,7 +330,7 @@
 
         :else
         (->> (rx/from (.text blob))
-             (rx/map paste-text))))))
+             (rx/map #(paste-text % :without-formatting without-formatting)))))))
 
 (defn- on-clipboard-permission-error
   [cause]
@@ -336,15 +351,20 @@
        (some? (:shapes (get objects uuid/zero)))))
 
 (defn paste-from-clipboard
-  "Perform a `paste` operation using the Clipboard API."
+  "Paste from the Clipboard API. `replace?` swaps the selected shapes;
+   `without-formatting` gives pasted text the new-text style (v3 editor only)."
   ([] (paste-from-clipboard nil))
-  ([{:keys [replace?]}]
+  ([{:keys [replace? without-formatting]}]
    (ptk/reify ::paste-from-clipboard
      ptk/WatchEvent
      (watch [_ state _]
        (if (page-ready? (dsh/lookup-page-objects state))
          (->> (clipboard/from-navigator (clipboard-options state))
-              (rx/mapcat (create-paste-from-blob false (boolean replace?)))
+              (rx/mapcat (create-paste-from-blob
+                          false
+                          {:replace?           (boolean replace?)
+                           :without-formatting (and (boolean without-formatting)
+                                                    (features/active-feature? state "text-editor-wasm/v1"))}))
               (rx/take 1)
               (rx/catch on-clipboard-permission-error))
          (rx/empty))))))
@@ -365,7 +385,7 @@
         (if (or is-editing? (not (page-ready? objects)))
           (rx/empty)
           (->> (clipboard/from-synthetic-clipboard-event event (clipboard-options state))
-               (rx/mapcat (create-paste-from-blob in-viewport? false))))))))
+               (rx/mapcat (create-paste-from-blob in-viewport? nil))))))))
 
 (defn copy-selected-svg
   []
@@ -1064,11 +1084,12 @@
                         (ev/event {::ev/name "add-component-to-variant"})))))
             (rx/empty)))))))
 
-(defn- as-content [text]
+(defn- as-content
+  [text attrs]
   (let [paragraphs (->> (str/lines text)
                         (map str/trim)
                         (mapv #(hash-map :type "paragraph"
-                                         :children [(merge (txt/get-default-text-attrs) {:text %})])))]
+                                         :children [(merge attrs {:text %})])))]
     ;; if text is composed only by line breaks paragraphs is an empty list and should be nil
     (when (d/not-empty? paragraphs)
       {:type "root"
@@ -1131,12 +1152,17 @@
                (rx/of (dwu/commit-undo-transaction undo-id))))))))))
 
 (defn- paste-text
-  [text]
+  "Paste `text` as a new text shape, in the default text style, or with
+   `without-formatting` in the style new texts take."
+  [text & {:keys [without-formatting]}]
   (dm/assert! (string? text))
   (ptk/reify ::paste-text
     ptk/WatchEvent
     (watch [_ state _]
       (let [id            (uuid/next)
+            attrs         (if without-formatting
+                            (dwtxt/get-new-text-attrs state)
+                            (txt/get-default-text-attrs))
             width         (max 8 (min (* 7 (count text)) 700))
             height        16
             {:keys [x y]} (calculate-paste-position state)
@@ -1150,7 +1176,7 @@
                    :width width
                    :height height
                    :grow-type (if (> (count text) 100) :auto-height :auto-width)
-                   :content (as-content text)}
+                   :content (as-content text attrs)}
             undo-id (js/Symbol)]
 
         (rx/concat

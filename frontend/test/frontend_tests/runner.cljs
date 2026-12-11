@@ -40,6 +40,7 @@
    [frontend-tests.data.viewer-test]
    [frontend-tests.data.workspace-board-link-test]
    [frontend-tests.data.workspace-clipboard-copy-test]
+   [frontend-tests.data.workspace-clipboard-text-test]
    [frontend-tests.data.workspace-colors-test]
    [frontend-tests.data.workspace-comments-test]
    [frontend-tests.data.workspace-context-menu-test]
@@ -221,6 +222,7 @@
    [frontend-tests.ui.modal-test]
    [frontend-tests.ui.options-path-editing-test]
    [frontend-tests.ui.organization-team-switch-test]
+   [frontend-tests.ui.paste-without-formatting-menu-test]
    [frontend-tests.ui.routes-test]
    [frontend-tests.ui.scale-sidebar-test]
    [frontend-tests.ui.settings-password-schema-test]
@@ -245,6 +247,7 @@
    [frontend-tests.util-dom-test]
    [frontend-tests.util-http-test]
    [frontend-tests.util-i18n-test]
+   [frontend-tests.util-keyboard-test]
    [frontend-tests.util-object-test]
    [frontend-tests.util-quadtree-test]
    [frontend-tests.util-queue-test]
@@ -322,6 +325,7 @@
    'frontend-tests.data.viewer-test
    'frontend-tests.data.workspace-board-link-test
    'frontend-tests.data.workspace-clipboard-copy-test
+   'frontend-tests.data.workspace-clipboard-text-test
    'frontend-tests.data.workspace-colors-test
    'frontend-tests.data.workspace-comments-test
    'frontend-tests.data.workspace-context-menu-test
@@ -500,6 +504,7 @@
    'frontend-tests.ui.modal-test
    'frontend-tests.ui.options-path-editing-test
    'frontend-tests.ui.organization-team-switch-test
+   'frontend-tests.ui.paste-without-formatting-menu-test
    'frontend-tests.ui.mcp-authorize-test
    'frontend-tests.ui.routes-test
    'frontend-tests.ui.scale-sidebar-test
@@ -528,6 +533,7 @@
    'frontend-tests.util-dom-test
    'frontend-tests.util-http-test
    'frontend-tests.util-i18n-test
+   'frontend-tests.util-keyboard-test
    'frontend-tests.util-object-test
    'frontend-tests.util-quadtree-test
    'frontend-tests.util-queue-test
