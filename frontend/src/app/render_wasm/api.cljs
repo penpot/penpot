@@ -41,7 +41,6 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.render-wasm :as drw]
    [app.main.data.workspace.texts-v3 :as texts]
-   [app.main.refs :as refs]
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.shapes.text]
@@ -301,12 +300,8 @@
 
 ;; Based on app.main.render/object-svg
 (mf/defc object-svg*
-  [{:keys [shape]}]
-  (let [objects (mf/deref refs/workspace-page-objects)
-        shape-wrapper
-        (mf/with-memo [shape]
-          (shape-wrapper-factory objects))]
-
+  [{:keys [shape objects]}]
+  (let [shape-wrapper (shape-wrapper-factory objects)]
     [:svg {:version "1.1"
            :xmlns "http://www.w3.org/2000/svg"
            :xmlnsXlink "http://www.w3.org/1999/xlink"
@@ -321,9 +316,9 @@
         (contains? enabled-features "text-editor-wasm/v1"))))
 
 (defn get-static-markup
-  [shape]
+  [shape objects]
   (->
-   (mf/element object-svg* #js {:shape shape})
+   (mf/element object-svg* #js {:shape shape :objects objects})
    (rds/renderToStaticMarkup)))
 
 ;; forward declare helpers so render can call them
@@ -1621,7 +1616,7 @@
 
    Always `use-shape` first: after a multi-shape batch the WASM current shape is
    the last record in the chunk, not this shape."
-  [shape skip-layout? & {:keys [skip-fills-strokes?] :or {skip-fills-strokes? false}}]
+  [shape objects skip-layout? & {:keys [skip-fills-strokes?] :or {skip-fills-strokes? false}}]
   (let [id      (dm/get-prop shape :id)
         type    (dm/get-prop shape :type)
         fills   (get shape :fills)
@@ -1642,7 +1637,7 @@
       (wselect/use-shape id))
 
     (when (and (some? content) (= type :svg-raw))
-      (set-shape-svg-raw-content (get-static-markup shape)))
+      (set-shape-svg-raw-content (get-static-markup shape objects)))
 
     (if skip-layout?
       (when (ctl/grid-layout? shape)
@@ -1670,13 +1665,13 @@
        :pending-font-face-keys (or pending-font-face-keys #{})})))
 
 (defn set-object
-  [shape]
+  [shape objects]
   (if-not (and shape (wasm/live?))
     {:thumbnails [] :full [] :font-face-keys #{} :pending-font-face-keys #{}}
     (do
       (perf/begin-measure "set-object")
       (let [prepared (serialize-shape/serialize-shape shape)
-            result (set-object-host-attrs prepared false)]
+            result (set-object-host-attrs prepared objects false)]
         (perf/end-measure "set-object")
         result))))
 
@@ -1829,7 +1824,7 @@
   their thumbnails, full-image callbacks, and text font state. Then calls
   `process-pending` once for the whole batch, so text layouts are updated for
   all shapes after pending fonts and images are processed."
-  [shapes]
+  [shapes objects]
   (let [total-shapes (count shapes)
         {:keys [thumbnails full text-font-state]}
         (loop [index 0
@@ -1839,7 +1834,7 @@
           (if (< index total-shapes)
             (let [shape (nth shapes index)
                   {:keys [thumbnails full font-face-keys pending-font-face-keys]}
-                  (set-object shape)]
+                  (set-object shape objects)]
               (recur (inc index)
                      (reduce conj! thumbnails-acc thumbnails)
                      (reduce conj! full-acc full)
@@ -1861,7 +1856,7 @@
    host-specific attrs (fills/strokes/text/grid/path) stay per-shape.
 
    Returns {:thumbnails [...] :full [...] :text-font-state {...} :next-index n}"
-  [shapes start-index thumbnails-acc full-acc text-font-state-acc]
+  [shapes objects start-index thumbnails-acc full-acc text-font-state-acc]
   (let [total     (count shapes)
         end-index (min total (+ start-index BATCH_MAX_SHAPES))
         chunk     (into [] (subvec (if (vector? shapes) shapes (vec shapes))
@@ -1877,7 +1872,7 @@
            font-state-acc text-font-state-acc]
       (if-let [shape (first xs)]
         (let [{:keys [thumbnails full font-face-keys pending-font-face-keys]}
-              (set-object-host-attrs shape true :skip-fills-strokes? true)]
+              (set-object-host-attrs shape objects true :skip-fills-strokes? true)]
           (recur (next xs)
                  (reduce conj! t-acc thumbnails)
                  (reduce conj! f-acc full)
@@ -1894,7 +1889,7 @@
   "Asynchronously process shapes in time-budgeted chunks, yielding to the
    browser between chunks so the UI stays responsive.
    Returns a promise that resolves when all shapes are processed."
-  [shapes render-callback on-shapes-ready]
+  [shapes objects render-callback on-shapes-ready]
   (let [total-shapes (count shapes)
         generation   @load-generation
         stale?       #(not= generation @load-generation)]
@@ -1909,7 +1904,7 @@
                    (< index total-shapes)
                    ;; Process one time-budgeted chunk
                    (let [{:keys [thumbnails full text-font-state next-index]}
-                         (process-shapes-chunk shapes index
+                         (process-shapes-chunk shapes objects index
                                                thumbnails-acc full-acc text-font-state-acc)]
                      ;; Yield to browser, then continue with next chunk
                      (-> (yield-to-browser)
@@ -2008,13 +2003,13 @@
   "Sets the shapes and when the async operations are done calls the callback. Won't
   interact with the rendering pipeline, this call is only to set the model (used currently
   in the viewer)."
-  [shapes set-objects-cb]
+  [shapes objects set-objects-cb]
   (let [total-shapes (count shapes)
         {:keys [thumbnails full]}
         (loop [index 0 thumbnails-acc (transient []) full-acc (transient [])]
           (if (< index total-shapes)
             (let [shape (nth shapes index)
-                  {:keys [thumbnails full]} (set-object shape)]
+                  {:keys [thumbnails full]} (set-object shape objects)]
               (recur (inc index)
                      (reduce conj! thumbnails-acc thumbnails)
                      (reduce conj! full-acc full)))
@@ -2024,7 +2019,7 @@
 
 (defn- set-objects-sync
   "Synchronously process all shapes (for small shape counts)."
-  [shapes render-callback on-shapes-ready]
+  [shapes objects render-callback on-shapes-ready]
   (let [prepared     (serialize-shape/serialize-shapes-batch
                       shapes
                       {:include-layout? true
@@ -2038,7 +2033,7 @@
           (if (< index total-shapes)
             (let [shape (nth prepared index)
                   {:keys [thumbnails full font-face-keys pending-font-face-keys]}
-                  (set-object-host-attrs shape true :skip-fills-strokes? true)]
+                  (set-object-host-attrs shape objects true :skip-fills-strokes? true)]
               (recur (inc index)
                      (reduce conj! thumbnails-acc thumbnails)
                      (reduce conj! full-acc full)
@@ -2116,7 +2111,7 @@
      (let [shapes (shapes-in-tree-order objects)
            total-shapes (count shapes)]
        (if (or force-sync (< total-shapes ASYNC_THRESHOLD))
-         (set-objects-sync shapes render-callback on-shapes-ready)
+         (set-objects-sync shapes objects render-callback on-shapes-ready)
          (do
            (begin-shapes-loading!)
            (h/call wasm/internal-module "_begin_loading")
@@ -2124,7 +2119,7 @@
            ;;  (when-not on-shapes-ready
            ;;    (h/call wasm/internal-module "_render_loading_overlay"))
            (try
-             (-> (set-objects-async shapes render-callback on-shapes-ready)
+             (-> (set-objects-async shapes objects render-callback on-shapes-ready)
                  (p/catch (fn [error]
                             (h/call wasm/internal-module "_end_loading")
                             (end-shapes-loading!)
