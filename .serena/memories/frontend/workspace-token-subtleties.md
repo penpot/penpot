@@ -3,6 +3,7 @@
 ## Token refs and visibility
 
 - Workspace token refs intentionally hide the internal hidden theme from theme trees/lists and expose active tokens through `get-tokens-in-active-sets`.
+- The tokens status built from a theme only carries the ids of the sets that the library has: a theme can reference a set that was deleted or renamed, and that reference does not resolve to any set.
 - Token values stored on shapes are token names under `:applied-tokens`, not token ids. Renames/group renames must update those paths in common token logic.
 
 ## Token application
