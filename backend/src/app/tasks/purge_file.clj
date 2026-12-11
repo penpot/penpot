@@ -17,6 +17,7 @@
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.tasks.file-purge-data :as purge-data]
+   [app.tasks.legacy-purge :as legacy-purge]
    [app.tasks.purge-authorization :as authorization]
    [app.tasks.purge-queue :as queue]
    [app.tasks.purge-reason :as reason]
@@ -117,9 +118,20 @@
     {:deleted false}))
 
 (defn- execute
-  [cfg params]
-  (if (contains? params :reason)
+  [{:keys [::db/conn] :as cfg} {:keys [file-id legacy reason] :as params}]
+  (cond
+    reason
     (execute-reason-purge cfg params)
+
+    legacy
+    (if-let [{:keys [project-id]} (legacy-purge/get-locked-target cfg :file file-id)]
+      (let [{:keys [team-id]} (db/exec-one! conn ["SELECT team_id FROM project WHERE id = ?" project-id])]
+        (libraries/lock-team-graph conn team-id)
+        (delete-file cfg file-id)
+        {:deleted true})
+      {:deleted false})
+
+    :else
     (execute-purge cfg params)))
 
 (defmethod ig/init-key ::job-def

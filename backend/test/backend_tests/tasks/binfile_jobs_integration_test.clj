@@ -454,7 +454,7 @@
         upload  (upload-chunked! profile)
         job-id  (submit-upload-import profile upload)]
     (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
-    (th/run-legacy-objects-gc {})
+    (th/run-task! :upload-sessions-gc {})
     (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
     (t/is (= "failed" (:status (job-row job-id))))
@@ -474,7 +474,7 @@
       (let [assembly (future (db/tx-run! th/*system* media/assemble-chunks (:id profile) upload))]
         (try
           (await-value entered)
-          (th/run-legacy-objects-gc {})
+          (th/run-task! :upload-sessions-gc {})
           (t/is (some? (th/db-get :upload-session {:id upload})))
           (t/is (= 1 (:count (th/db-exec-one! ["SELECT count(*) AS count FROM upload_session_chunk WHERE session_id = ?" upload]))))
           (finally
@@ -500,7 +500,7 @@
                   media/validate-upload-session (fn [cfg & args]
                                                   (deliver pid (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))
                                                   (apply validate cfg args))]
-      (let [gc (future (th/run-legacy-objects-gc {}))]
+      (let [gc (future (th/run-task! :upload-sessions-gc {}))]
         (try
           (await-value entered)
           (let [assembly (future (try

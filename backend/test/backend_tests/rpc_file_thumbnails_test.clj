@@ -19,6 +19,7 @@
    [app.setup.clock :as clock]
    [app.storage :as sto]
    [app.tokens :as tokens]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [clojure.test :as t]
@@ -264,8 +265,8 @@
         (t/is (th/success? out)))
 
       ;; Only the explicitly deleted thumbnail row is purged.
-      (let [result (th/run-legacy-objects-gc {})]
-        (t/is (= 1 (:processed result))))
+      (t/is (= {:processed 1} (th/run-task! :file-assets-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
 
       ;; check if row2 related thumbnail row still exists
       (let [[row :as rows] (th/db-query :file-tagged-object-thumbnail
@@ -369,20 +370,22 @@
         (let [rows (th/db-query :file-thumbnail {:file-id (:id file) :deleted-at nil})]
           (t/is (= #{2 3} (into #{} (map :revn) rows)))))
 
-      (t/testing "trash still makes every file thumbnail eligible for purge"
+      (t/testing "file purge removes retained thumbnails"
         (let [out (th/command! {::th/type :delete-file
                                 ::rpc/profile-id (:id profile)
                                 :id (:id file)})]
           (t/is (th/success? out)))
         (th/run-pending-jobs)
 
-        (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
+        (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
         (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
           (t/is (= #{2 3} (into #{} (map :revn) rows)))
-          (t/is (every? :deleted-at rows)))
+          (t/is (every? (comp nil? :deleted-at) rows)))
 
-        (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-          (th/run-legacy-objects-gc {}))
+        (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
+        (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+        (let [row (first (th/db-query :job {:status "new" :queue "purge"}))]
+          (t/is (= "completed" (:status (#'runner/execute-job th/*system* row)))))
         (t/is (empty? (th/db-query :file-thumbnail {:file-id (:id file)})))
         (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
 

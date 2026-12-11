@@ -80,7 +80,7 @@
       (th/run-task! :delete-object (get-order-params :team team-id (ct/in-past "1h")))
       (t/is (some #(= :team-purge-scheduler (:job %)) (main/worker-cron-entries)))
       (t/is (= {:admitted 1} (scan-teams)))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:deleted false} (th/run-legacy-purge :team team-id)))
       (t/is (some? (get-row :team team-id))))))
 
 (t/deftest team-purge-deletes-projects-and-fonts-in-separate-jobs
@@ -105,7 +105,7 @@
         (t/is (= (:generation future) (:generation (orders/get-deletion-order th/*system* :project project-id)))))
       (th/db-update! :team-font-variant {:deleted-at nil} {:id font-id})
       (th/db-update! :file {:deleted-at nil} {:id file-id})
-      (th/run-task! :objects-gc {})
+      (t/is (= {:admitted 1} (th/run-task! :font-variant-purge-scheduler)))
       (t/is (some? (get-row :team-font-variant expired)))
       (t/is (= {:deleted true} (:result (run-next :purge-team-font-variant))))
       (t/is (nil? (get-row :team-font-variant expired)))
@@ -166,14 +166,15 @@
       (t/is (some? (get-row :team-font-variant shared)))
       (t/is (nil? (:deleted-at (get-row :storage-object blob)))))))
 
-(t/deftest objects-gc-leaves-due-fonts-in-a-team-owned-by-purge-team
+(t/deftest font-discovery-defers-to-the-owning-team-purge
   (let [profile (th/create-profile* 1)
         team-id (:id (th/create-team* 1 {:profile-id (:id profile)}))
         old     (ct/in-past "1h")
         font    (create-font team-id {:deleted-at old})]
     (with-redefs [cf/flags (purge-flags)]
       (th/run-task! :delete-object (get-order-params :team team-id (ct/in-future "1h")))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:admitted 0} (th/run-task! :font-variant-purge-scheduler)))
+      (t/is (empty? (get-pending :purge-team-font-variant)))
       (t/is (some? (get-row :team-font-variant font)))
       (t/is (= {:admitted 0} (scan-teams))))))
 
@@ -218,7 +219,8 @@
       (th/run-task! :delete-object (get-order-params :profile (:id profile) old))
       (t/is (= :profile (:root-type (orders/get-deletion-order th/*system* :team team-id))))
       (t/is (= {:admitted 0} (scan-teams)))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:deleted false} (th/run-legacy-purge :profile (:id profile))))
+      (t/is (= {:deleted false} (th/run-legacy-purge :team team-id)))
       (t/is (some? (get-row :profile (:id profile))))
       (t/is (= {:admitted 1} (th/run-task! :profile-purge-scheduler {})))
       (t/is (= {:deleted true} (:result (run-next :purge-profile))))

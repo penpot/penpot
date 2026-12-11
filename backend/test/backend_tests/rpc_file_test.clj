@@ -47,10 +47,8 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- purge-root
-  [object id]
-  (th/db-update! object {:deleted-at (ct/in-past "1h")} {:id id})
-  (t/is (= {:admitted 1} (th/run-task! (keyword (str (name object) "-purge-scheduler")) {})))
+(defn- drain-purge-jobs
+  []
   (loop [remaining 12]
     (when (pos? remaining)
       (doseq [row (th/db-exec! ["SELECT * FROM job WHERE status = 'new' AND queue = 'purge' ORDER BY created_at"])]
@@ -60,6 +58,12 @@
       (when (or (seq (th/db-query :job {:status "new" :queue "purge"}))
                 (seq (th/db-exec! ["SELECT 1 FROM purge_continuation LIMIT 1"])))
         (recur (dec remaining))))))
+
+(defn- purge-root
+  [object id]
+  (th/db-update! object {:deleted-at (ct/in-past "1h")} {:id id})
+  (t/is (= {:admitted 1} (th/run-task! (keyword (str (name object) "-purge-scheduler")) {})))
+  (drain-purge-jobs))
 
 (t/deftest get-file-info-returns-a-live-file
   (let [profile (th/create-profile* 1)
@@ -349,8 +353,8 @@
       (t/is (= 2 (count rows)))
       (t/is (= 0 (count (filterv :deleted-at rows)))))
 
-    ;; The objects-gc has nothing to remove.
-    (let [res (th/run-legacy-objects-gc {})]
+    ;; file-data-gc has no marked fragments to remove.
+    (let [res (th/run-task! :file-data-gc)]
       (t/is (= 0 (:processed res))))
 
     ;; Check the number of fragments
@@ -391,7 +395,7 @@
 
     ;; Only the replaced page fragment is marked; the live pages keep
     ;; their ids instead of being re-persisted.
-    (let [res (th/run-legacy-objects-gc {})]
+    (let [res (th/run-task! :file-data-gc)]
       (t/is (= 1 (:processed res))))
 
     ;; Check the number of fragments;
@@ -410,7 +414,7 @@
       (t/is (= 2 (count rows)))
       (t/is (= 2 (count (remove :deleted-at rows)))))
 
-    (let [res (th/run-legacy-objects-gc {})]
+    (let [res (th/run-task! :file-data-gc)]
       (t/is (= 0 (:processed res))))
 
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
@@ -510,16 +514,15 @@
       ;; The deleted shape's fragment is pinned by the automatic
       ;; snapshot taken before the deletion, and its media is still
       ;; referenced there too: nothing is marked, nothing to purge.
-      (let [res (th/run-legacy-objects-gc {})]
-        (t/is (= 0 (:processed res))))
+      (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
 
-      ;; Delete all snapshots
-      (th/db-exec! ["update file_data set deleted_at = now() where file_id = ? and type = 'snapshot'" (:id file)])
+      ;; Expire both snapshots; their payloads have no independent deadline.
       (th/db-exec! ["update file_change set deleted_at = now() where file_id = ? and label is not null" (:id file)])
 
-      (let [res (th/run-legacy-objects-gc {})]
-        ;; this will remove the file change and file data entries for two snapshots
-        (t/is (= 4 (:processed res))))
+      (t/is (= {:processed 2} (th/run-task! :file-history-gc)))
+      (t/is (empty? (th/db-query :file-data {:file-id (:id file) :type "snapshot"}
+                                 {::db/remove-deleted false})))
 
       (t/testing "media named only by a retained revision survives fragment and storage GC"
         (let [head  (bfc/get-file th/*system* (:id file) :realize? true)
@@ -535,7 +538,8 @@
 
         (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
         ;; Only the two orphaned page fragments are purged.
-        (t/is (= 2 (:processed (th/run-legacy-objects-gc {}))))
+        (t/is (= {:processed 2} (th/run-task! :file-data-gc)))
+        (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
 
         (let [rows (th/db-query :file-media-object {:file-id (:id file) :deleted-at nil})]
           (t/is (= #{(:id fmo1) (:id fmo2)} (into #{} (map :id) rows))))
@@ -654,10 +658,9 @@
       ;; run the task again
       (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
-      (let [res (th/run-legacy-objects-gc {})]
-        ;; 0 (was 2, then 1): no churn orphans and every replaced page
-        ;; fragment stays pinned by an automatic snapshot.
-        (t/is (= 0 (:processed res))))
+      ;; Every replaced page fragment stays pinned by an automatic snapshot.
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
 
       (let [rows (th/db-query :file-data {:file-id (:id file)
                                           :type "fragment"
@@ -701,17 +704,17 @@
       ;; The deleted shapes' fragments stay pinned by the automatic
       ;; snapshots taken before the deletion, and the media is still
       ;; referenced there too: nothing is marked, nothing to purge.
-      (let [res (th/run-legacy-objects-gc {})]
-        (t/is (= 0 (:processed res))))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
 
       ;; Drop the snapshots so only revision history names the media.
       (th/db-exec! ["DELETE FROM file_change WHERE file_id = ? AND label IS NOT NULL" (:id file)])
       (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
       (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
-      (let [res (th/run-legacy-objects-gc {})]
-        ;; The two orphaned page fragments are purged, not the media.
-        (t/is (= 2 (:processed res))))
+      ;; The two orphaned page fragments are purged, not the media.
+      (t/is (= {:processed 2} (th/run-task! :file-data-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
 
       (let [rows (th/db-query :file-data {:file-id (:id file)
                                           :type "fragment"
@@ -856,9 +859,8 @@
                               :object-id (thc/fmt-object-id file-id page-id frame-id-2 "frame")})]
         (t/is (th/success? out)))
 
-      ;; objects-gc still purges explicitly deleted thumbnails.
-      (let [res (th/run-legacy-objects-gc {})]
-        (t/is (= 1 (:processed res))))
+      (t/is (= {:processed 1} (th/run-task! :file-assets-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
 
       ;; The other thumbnail still references the shared storage object.
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
@@ -894,8 +896,8 @@
                               :object-id (thc/fmt-object-id file-id page-id frame-id-1 "frame")})]
         (t/is (th/success? out)))
 
-      (let [res (th/run-legacy-objects-gc {})]
-        (t/is (= 1 (:processed res))))
+      (t/is (= {:processed 1} (th/run-task! :file-assets-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
 
       ;; We still have th storage objects in the table
       (let [rows (th/db-query :storage-object {:deleted-at nil})]
@@ -1607,8 +1609,7 @@
                                      :profile-id (:id profile1)})]
     ;; file is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
 
     ;; query the list of files
     (let [data {::th/type :get-project-files
@@ -1650,9 +1651,8 @@
         (t/is (th/ex-info? error))
         (t/is (= (:type error-data) :not-found))))
 
-    ;; run permanent deletion (should be noop)
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    ;; Legacy purge cannot remove a registered root.
+    (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
 
     ;; Advance the deadline and run the registered root through the purge queue.
     (purge-root :file (:id file))
@@ -1846,7 +1846,76 @@
         (t/is (contains? result :file-id))
         (t/is (= (:id file) (:file-id result)))
         (t/is (nil? (get-in result [:page :objects frame1-id :thumbnail])))
-        (t/is (not= [] (get-in result [:page :objects frame1-id :shapes])))))))
+        (t/is (not= [] (get-in result [:page :objects frame1-id :shapes])))))
+
+    (t/testing "TASK :file-gc"
+
+      ;; insert object snapshot for known frame
+      (let [data {::th/type :create-file-object-thumbnail
+                  ::rpc/profile-id (:id prof)
+                  :file-id (:id file)
+                  :object-id (thc/fmt-object-id (:id file) page-id frame1-id "frame")
+                  :media {:filename "sample.jpg"
+                          :size 7923
+                          :path (th/tempfile "backend_tests/test_files/sample2.jpg")
+                          :mtype "image/jpeg"}}
+            {:keys [error result] :as out} (th/multipart-command! data)]
+        (t/is (nil? error))
+        (t/is (map? result)))
+
+      ;; Wait to file be ellegible for GC
+      (th/sleep 300)
+
+      ;; run the task
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
+
+      ;; check that object thumbnails are still here
+      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
+        ;; (app.common.pprint/pprint rows)
+        (t/is (= 1 (count rows))))
+
+      ;; insert object snapshot for for unknown frame
+      (let [data {::th/type :create-file-object-thumbnail
+                  ::rpc/profile-id (:id prof)
+                  :file-id (:id file)
+                  :object-id (thc/fmt-object-id (:id file) page-id (uuid/next) "frame")
+                  :media {:filename "sample.jpg"
+                          :size 7923
+                          :path (th/tempfile "backend_tests/test_files/sample2.jpg")
+                          :mtype "image/jpeg"}}
+            {:keys [error result] :as out} (th/multipart-command! data)]
+        (t/is (nil? error))
+        (t/is (map? result)))
+
+      ;; Mark file as modified
+      (th/db-exec! ["update file set has_media_trimmed=false where id=?" (:id file)])
+
+      ;; check that we have all object thumbnails
+      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
+        ;; (app.common.pprint/pprint rows)
+        (t/is (= 2 (count rows))))
+
+      ;; run the task again
+      (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
+
+      ;; check that we have all object thumbnails
+      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
+        ;; (app.common.pprint/pprint rows)
+        (t/is (= 2 (count rows))))
+
+
+      ;; Both known and unknown frame thumbnails remain live.
+      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
+        (t/is (= 2 (count rows)))
+        (t/is (= 2 (count (remove :deleted-at rows)))))
+
+      ;; Neither thumbnail is marked, and unchanged pages keep their IDs.
+      (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
+
+      (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)})]
+        ;; (app.common.pprint/pprint rows)
+        (t/is (= 2 (count rows)))))))
 
 (t/deftest file-data-for-thumbnail-frame-on-other-page
   (let [prof     (th/create-profile* 1 {:is-active true})
@@ -1959,6 +2028,8 @@
 
     (t/testing "file GC retains both thumbnail revisions"
       (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
+      (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
       (let [rows (th/db-query :file-thumbnail {:file-id (:id file) :deleted-at nil})]
         (t/is (= #{1 2} (into #{} (map :revn) rows)))
         (t/is (= 1 (count (into #{} (map :media-id) rows))))))))
@@ -1976,8 +2047,8 @@
     ;; Preventive file-gc
     (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
-    ;; Preventive objects-gc
-    (let [result (th/run-legacy-objects-gc {})]
+    ;; The preventive file-gc pass left nothing for file-data-gc.
+    (let [result (th/run-task! :file-data-gc)]
       ;; nothing to delete: without churn the preventive file-gc above
       ;; marked and created nothing.
       (t/is (= 0 (:processed result))))
@@ -2006,7 +2077,7 @@
 
     ;; Clean objects after file-gc: nothing to purge, the single
     ;; fragment was kept (no churn re-persist) and offloaded as is.
-    (let [result (th/run-legacy-objects-gc {})]
+    (let [result (th/run-task! :file-data-gc)]
       (t/is (= 0 (:processed result))))
 
     ;; Check the number of fragments before adding the page
@@ -2079,8 +2150,8 @@
       (t/is (= "db" (:backend row2)))
       (t/is (nil? (:deleted-at row2))))
 
-    ;; The objects-gc has nothing to remove: no fragment was marked.
-    (let [res (th/run-legacy-objects-gc {})]
+    ;; file-data-gc has nothing to remove: no fragment was marked.
+    (let [res (th/run-task! :file-data-gc)]
       (t/is (= 0 (:processed res))))
 
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
@@ -2091,8 +2162,7 @@
       (t/is (= 1 (count (filter #(= "storage" (:backend %)) rows))))
       (t/is (= 1 (count (filter #(= "db" (:backend %)) rows)))))
 
-    ;; we ensure that once object-gc is passed and marked two storage
-    ;; objects to delete
+    ;; storage-gc-touched marks the released storage object for deletion.
     (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
                 (th/run-task! :storage-gc-touched {}))]
       (t/is (= 0 (:freeze res)))
@@ -3301,8 +3371,12 @@
     (t/testing "the purge leaves the version's own schedule alone"
       (t/is (= later (get-deletion-date :file-change version)))
       (t/is (= later (get-deletion-date :file-data version))))
-    (th/run-legacy-objects-gc {})
+    (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+    (t/is (= {:admitted 1} (th/run-task! :project-purge-scheduler {})))
+    (drain-purge-jobs)
     (t/testing "the collector takes the version with the expired file"
+      (t/is (nil? (th/db-get :project {:id (:id project)} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
       (t/is (nil? (th/db-get :file-change {:id (:id version)} {::db/remove-deleted false})))
       (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id version)}
                              {::db/remove-deleted false}))))))
@@ -3330,6 +3404,234 @@
       (t/is (nil? (get-deletion-date :file-data {:file-id first-id :id first-id})))
       (t/is (nil? (get-deletion-date :file {:id other-id})))
       (t/is (nil? (get-deletion-date :file-data {:file-id other-id :id other-id}))))))
+
+(defn- check-restore-file-descendant-marks
+  [root-only]
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file-id  (:id (th/create-file* 1 {:profile-id (:id profile)
+                                          :project-id (:default-project-id profile)}))
+        same     {:id (uuid/next) :file-id file-id}
+        distinct {:id (uuid/next) :file-id file-id}
+        revision {:id (uuid/next) :file-id file-id}
+        old-revision {:id (uuid/next) :file-id file-id}
+        hidden   {:id (uuid/next) :file-id file-id}
+        fragment {:id (uuid/next) :file-id file-id}
+        same-fragment {:id (uuid/next) :file-id file-id}
+        distinct-fragment {:id (uuid/next) :file-id file-id}
+        blob     (uuid/next)
+        other    (uuid/next)
+        hidden-blob (uuid/next)
+        fragment-blob (uuid/next)]
+    (if root-only
+      (t/is (th/success? (th/command! {::th/type :delete-file
+                                       ::rpc/profile-id (:id profile) :id file-id})))
+      (th/db-update! :file {:deleted-at (ct/in-future {:days 7})} {:id file-id}))
+    (let [deadline (get-deletion-date :file {:id file-id})
+          later    (ct/plus deadline (ct/duration {:days 1}))]
+      (th/db-insert! :storage-object {:id blob :size 10 :backend "test" :deleted-at deadline})
+      (th/db-insert! :storage-object {:id other :size 10 :backend "test" :deleted-at later})
+      (th/db-insert! :storage-object {:id hidden-blob :size 10 :backend "test" :deleted-at later})
+      (th/db-insert! :storage-object {:id fragment-blob :size 10 :backend "test" :deleted-at later})
+      (th/db-insert! :file-change (assoc same :kind 1 :label "Same" :deleted-at deadline))
+      (th/db-insert! :file-data (assoc same :type "snapshot" :deleted-at deadline :storage-object-id blob))
+      (th/db-insert! :file-change (assoc distinct :kind 1 :revn 1 :label "Distinct" :deleted-at later))
+      (th/db-insert! :file-data (assoc distinct :type "snapshot" :deleted-at later :storage-object-id other))
+      (th/db-insert! :file-change (assoc revision :kind 2 :deleted-at deadline))
+      (th/db-insert! :file-data (assoc revision :type "revision" :deleted-at deadline))
+      (th/db-insert! :file-change (assoc old-revision :kind 2 :revn 4 :deleted-at later))
+      (th/db-insert! :file-data (assoc old-revision :type "revision" :deleted-at later))
+      (th/db-insert! :file-change (assoc hidden :kind 1 :revn 2 :label "Hidden" :deleted-at later))
+      (th/db-insert! :file-data (assoc hidden :type "snapshot" :deleted-at deadline
+                                       :storage-object-id hidden-blob))
+      ;; A fragment can share an ID with unrelated, still-marked metadata.
+      (th/db-insert! :file-change (assoc fragment :kind 1 :revn 3 :label "Other" :deleted-at later))
+      (th/db-insert! :file-data (assoc fragment :type "fragment" :storage-object-id fragment-blob))
+      (th/db-insert! :file-data (assoc same-fragment :type "fragment" :deleted-at deadline))
+      (th/db-insert! :file-data (assoc distinct-fragment :type "fragment" :deleted-at later))
+      (th/db-insert! :file-thumbnail {:file-id file-id :revn 1 :media-id blob :deleted-at deadline})
+      (th/db-insert! :file-thumbnail {:file-id file-id :revn 2 :media-id other :deleted-at later})
+      (th/db-insert! :file-tagged-object-thumbnail {:file-id file-id :object-id "same"
+                                                    :media-id blob :deleted-at deadline})
+      (th/db-insert! :file-tagged-object-thumbnail {:file-id file-id :object-id "different"
+                                                    :media-id other :deleted-at later})
+      (let [media (th/create-file-media-object* {:file-id file-id :media-id blob})
+            kept  (th/create-file-media-object* {:file-id file-id :media-id other})]
+        (th/db-update! :file-media-object {:deleted-at deadline} {:id (:id media)})
+        (th/db-update! :file-media-object {:deleted-at later} {:id (:id kept)})
+        (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id})))
+        (t/is (nil? (get-deletion-date :file-change same)))
+        (t/is (nil? (get-deletion-date :file-data same)))
+        (t/is (nil? (get-deletion-date :file-change revision)))
+        (t/is (nil? (get-deletion-date :file-data revision)))
+        (t/is (nil? (get-deletion-date :file-data same-fragment)))
+        (t/is (nil? (get-deletion-date :file-data hidden)))
+        (t/is (nil? (get-deletion-date :file-media-object {:id (:id media)})))
+        (t/is (nil? (get-deletion-date :file-thumbnail {:file-id file-id :revn 1})))
+        (t/is (nil? (get-deletion-date :file-tagged-object-thumbnail {:file-id file-id :object-id "same"})))
+        (t/is (nil? (get-deletion-date :storage-object {:id blob})))
+        (t/is (nil? (get-deletion-date :storage-object {:id fragment-blob})))
+        (t/is (= later (get-deletion-date :file-change distinct)))
+        (t/is (= later (get-deletion-date :file-data distinct)))
+        (t/is (= later (get-deletion-date :file-change old-revision)))
+        (t/is (= later (get-deletion-date :file-data old-revision)))
+        (t/is (= later (get-deletion-date :file-data distinct-fragment)))
+        (t/is (= later (get-deletion-date :file-media-object {:id (:id kept)})))
+        (t/is (= later (get-deletion-date :file-thumbnail {:file-id file-id :revn 2})))
+        (t/is (= later (get-deletion-date :file-tagged-object-thumbnail {:file-id file-id :object-id "different"})))
+        (t/is (= later (get-deletion-date :storage-object {:id other})))
+        (t/is (= later (get-deletion-date :storage-object {:id hidden-blob})))))))
+
+(t/deftest restore-root-only-file-clears-only-matching-descendant-marks
+  (check-restore-file-descendant-marks true))
+
+(t/deftest restore-legacy-file-clears-only-matching-descendant-marks
+  (check-restore-file-descendant-marks false))
+
+(t/deftest restore-root-only-project-clears-matching-unselected-files
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        project  (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+        options  {:profile-id (:id profile) :project-id (:id project)}
+        selected (:id (th/create-file* 1 options))
+        same     (:id (th/create-file* 2 options))
+        distinct (:id (th/create-file* 3 options))
+        version  {:id (uuid/next) :file-id same}
+        blocked  {:id (uuid/next) :file-id distinct}
+        active   {:id (uuid/next) :file-id selected}]
+    (t/is (th/success? (th/command! {::th/type :delete-project
+                                     ::rpc/profile-id (:id profile) :id (:id project)})))
+    (let [deadline (get-deletion-date :project {:id (:id project)})
+          later    (ct/plus deadline (ct/duration {:days 1}))]
+      (th/db-update! :file {:deleted-at deadline} {:id same})
+      (th/db-update! :file {:deleted-at later} {:id distinct})
+      (th/db-insert! :file-change (assoc version :kind 1 :label "Version" :deleted-at deadline))
+      (th/db-insert! :file-data (assoc version :type "snapshot" :deleted-at deadline))
+      (th/db-insert! :file-change (assoc blocked :kind 1 :label "Blocked" :deleted-at deadline))
+      (th/db-insert! :file-data (assoc blocked :type "snapshot" :deleted-at deadline))
+      (th/db-insert! :file-change (assoc active :kind 1 :label "Active" :deleted-at deadline))
+      (th/db-insert! :file-data (assoc active :type "snapshot" :deleted-at deadline))
+      (t/is (= #{selected} (run-trash-command :restore-deleted-team-files profile #{selected})))
+      (t/is (nil? (get-deletion-date :file {:id same})))
+      (t/is (nil? (get-deletion-date :file-change version)))
+      (t/is (nil? (get-deletion-date :file-data version)))
+      (t/is (nil? (get-deletion-date :file-change active)))
+      (t/is (nil? (get-deletion-date :file-data active)))
+      (t/is (= later (get-deletion-date :file {:id distinct})))
+      (t/is (= deadline (get-deletion-date :file-change blocked)))
+      (t/is (= deadline (get-deletion-date :file-data blocked))))))
+
+(t/deftest restore-legacy-project-uses-deadline-for-unmarked-file
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        project  (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+        file-id  (:id (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)}))
+        same     {:id (uuid/next) :file-id file-id}
+        distinct {:id (uuid/next) :file-id file-id}]
+    (th/db-update! :project {:deleted-at (ct/in-future {:days 7})} {:id (:id project)})
+    (let [deadline (get-deletion-date :project {:id (:id project)})
+          later    (ct/plus deadline (ct/duration {:days 1}))]
+      (th/db-insert! :file-change (assoc same :kind 1 :label "Same" :deleted-at deadline))
+      (th/db-insert! :file-data (assoc same :type "snapshot" :deleted-at deadline))
+      (th/db-insert! :file-change (assoc distinct :kind 1 :revn 1 :label "Different" :deleted-at later))
+      (th/db-insert! :file-data (assoc distinct :type "snapshot" :deleted-at later))
+      (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id})))
+      (t/is (nil? (get-deletion-date :file-change same)))
+      (t/is (nil? (get-deletion-date :file-data same)))
+      (t/is (= later (get-deletion-date :file-change distinct)))
+      (t/is (= later (get-deletion-date :file-data distinct))))))
+
+(t/deftest restore-legacy-project-stops-at-independently-marked-file
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        project  (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+        file-id  (:id (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)}))
+        version  {:id (uuid/next) :file-id file-id}]
+    (th/db-update! :project {:deleted-at (ct/in-future {:days 7})} {:id (:id project)})
+    (let [deadline (get-deletion-date :project {:id (:id project)})
+          later    (ct/plus deadline (ct/duration {:days 1}))]
+      (th/db-update! :file {:deleted-at later} {:id file-id})
+      (th/db-insert! :file-change (assoc version :kind 1 :label "Version" :deleted-at deadline))
+      (th/db-insert! :file-data (assoc version :type "snapshot" :deleted-at deadline))
+      (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{file-id})))
+      (t/is (nil? (get-deletion-date :project {:id (:id project)})))
+      (t/is (= later (get-deletion-date :file {:id file-id})))
+      (t/is (= deadline (get-deletion-date :file-change version)))
+      (t/is (= deadline (get-deletion-date :file-data version))))))
+
+(t/deftest restore-legacy-file-retires-old-generation
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        file-id    (:id (th/create-file* 1 {:profile-id (:id profile)
+                                            :project-id (:default-project-id profile)}))
+        deadline   (ct/in-future {:days 7})
+        generation (uuid/next)]
+    (th/db-update! :file {:deleted-at deadline} {:id file-id})
+    (db/tx-run! th/*system* deletion-order/record-order :file file-id
+                {:generation generation :root-type :file :root-id file-id})
+    (with-redefs [cf/flags (disj cf/flags :deletion-generations)]
+      (t/is (= #{file-id} (run-trash-command :restore-deleted-team-files profile #{file-id}))))
+    (t/is (nil? (deletion-order/get-deletion-order th/*system* :file file-id)))
+    ;; Simulate an older writer re-deleting without recording a generation.
+    (th/db-update! :file {:deleted-at deadline} {:id file-id})
+    (th/run-task! :delete-object {:object :file :id file-id :generation generation})
+    (t/is (nil? (get-deletion-date :file-data {:file-id file-id :id file-id})))))
+
+(t/deftest restore-root-project-retires-only-cleared-orders
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        project    (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+        options    {:profile-id (:id profile) :project-id (:id project)}
+        selected   (:id (th/create-file* 1 options))
+        matching   (:id (th/create-file* 2 options))
+        independent (:id (th/create-file* 3 options))
+        generation (uuid/next)
+        other      (uuid/next)]
+    (t/is (th/success? (th/command! {::th/type :delete-project
+                                     ::rpc/profile-id (:id profile) :id (:id project)})))
+    (let [deadline (get-deletion-date :project {:id (:id project)})
+          later    (ct/plus deadline (ct/duration {:days 1}))]
+      (th/db-update! :file {:deleted-at deadline} {:id matching})
+      (th/db-update! :file {:deleted-at later} {:id independent})
+      (db/tx-run! th/*system* deletion-order/record-order :project (:id project)
+                  {:generation generation :root-type :project :root-id (:id project)})
+      (db/tx-run! th/*system* deletion-order/record-order :file matching
+                  {:generation generation :root-type :project :root-id (:id project)})
+      (db/tx-run! th/*system* deletion-order/record-order :file independent
+                  {:generation other :root-type :file :root-id independent})
+      (db/tx-run! th/*system* deletion-order/record-order :file selected
+                  {:generation other :root-type :file :root-id selected})
+      (t/is (= #{selected} (run-trash-command :restore-deleted-team-files profile #{selected})))
+      (t/is (nil? (deletion-order/get-deletion-order th/*system* :project (:id project))))
+      (t/is (nil? (deletion-order/get-deletion-order th/*system* :file matching)))
+      (t/is (= other (:generation (deletion-order/get-deletion-order th/*system* :file independent))))
+      (t/is (= other (:generation (deletion-order/get-deletion-order th/*system* :file selected))))
+      (th/db-update! :file {:deleted-at deadline} {:id matching})
+      (th/run-task! :delete-object {:object :file :id matching :generation generation})
+      (t/is (nil? (get-deletion-date :file-data {:file-id matching :id matching}))))))
+
+(t/deftest durable-legacy-project-restore-keeps-new-sibling-order
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        team-id    (:default-team-id profile)
+        project    (th/create-project* 1 {:profile-id (:id profile) :team-id team-id})
+        options    {:profile-id (:id profile) :project-id (:id project)}
+        selected   (:id (th/create-file* 1 options))
+        sibling    (:id (th/create-file* 2 options))
+        deadline   (ct/truncate (ct/in-future {:days 7}) :millisecond)
+        generation (uuid/next)
+        new-order  (uuid/next)]
+    (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
+    (th/db-update! :file {:deleted-at deadline} {:id selected})
+    (db/tx-run! th/*system* deletion-order/record-order :project (:id project)
+                {:generation generation :root-type :project :root-id (:id project)})
+    (db/tx-run! th/*system* deletion-order/record-order :file selected
+                {:generation generation :root-type :project :root-id (:id project)})
+    (let [selection (db/tx-run! th/*system* #'files/get-restore-scope team-id #{selected})]
+      (t/is (= #{selected}
+               (db/tx-run! th/*system* files/apply-restore-order new-order
+                           {:profile-id (:id profile) :team-id team-id :selection selection}))))
+    (t/is (nil? (deletion-order/get-deletion-order th/*system* :project (:id project))))
+    (t/is (nil? (deletion-order/get-deletion-order th/*system* :file selected)))
+    (t/is (= new-order (:generation (deletion-order/get-deletion-order th/*system* :file sibling))))
+    (t/is (= deadline (get-deletion-date :file {:id sibling})))
+    (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
+    (th/run-task! :delete-object {:object :project :id (:id project) :generation generation})
+    (t/is (nil? (get-deletion-date :file {:id selected})))
+    (t/is (= new-order (:generation (deletion-order/get-deletion-order th/*system* :file sibling))))))
 
 (t/deftest expired-project-prevents-restore-even-with-a-later-file-deadline
   (let [profile  (th/create-profile* 1 {:is-active true})
@@ -3365,7 +3667,8 @@
           (t/is (= later (get-deletion-date :file {:id later-id})))
           (t/is (nil? (get-deletion-date :file-data {:file-id later-id :id later-id}))))))))
 
-(t/deftest live-project-deadline-does-not-extend-expired-or-purged-files
+(defn- setup-live-project-with-expired-files
+  []
   (let [profile   (th/create-profile* 1 {:is-active true})
         project   (th/create-project* 1 {:profile-id (:id profile)
                                          :team-id (:default-team-id profile)})
@@ -3379,20 +3682,31 @@
     (binding [ct/*clock* (ct/fixed-clock now)]
       ;; Simulate a legacy project mark without a root-only marker.
       (th/db-update! :project {:deleted-at (ct/in-future "48h")} {:id (:id project)})
-      (t/is (= #{purged} (run-trash-command :permanently-delete-team-files profile #{purged})))
-      (let [deadline (get-deletion-date :project {:id (:id project)})]
-        (t/testing "before the cascade"
-          (t/is (= {available deadline} (get-trash-deadlines profile)))
-          (check-restore-expired profile #{expired purged})
-          (t/is (= deadline (get-deletion-date :project {:id (:id project)}))))
-        (th/run-task! :delete-object {:object :project :id (:id project) :deleted-at deadline})
-        (t/testing "after the cascade"
-          (t/is (= {available deadline} (get-trash-deadlines profile)))
-          (check-restore-expired profile #{expired purged})
-          (t/is (= earlier (get-deletion-date :file {:id expired})))
-          (t/is (= now (get-deletion-date :file {:id purged})))
-          (t/is (nil? (get-deletion-date :file-data {:file-id purged :id purged})))
-          (t/is (= deadline (get-deletion-date :project {:id (:id project)}))))))))
+      (t/is (= #{purged} (run-trash-command :permanently-delete-team-files profile #{purged}))))
+    {:profile profile :project project :expired expired :purged purged
+     :available available :now now :earlier earlier
+     :deadline (get-deletion-date :project {:id (:id project)})}))
+
+(defn- check-independent-expired-files-after-restore
+  [{:keys [profile project expired purged available now earlier deadline]}]
+  (t/is (= {available deadline} (get-trash-deadlines profile)))
+  (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{expired purged})))
+  (t/is (nil? (get-deletion-date :project {:id (:id project)})))
+  (t/is (= earlier (get-deletion-date :file {:id expired})))
+  (t/is (= now (get-deletion-date :file {:id purged})))
+  (t/is (nil? (get-deletion-date :file-data {:file-id purged :id purged})))
+  (t/is (not-any? #{expired purged} (keys (get-trash-deadlines profile)))))
+
+(t/deftest live-project-restore-preserves-expired-files-before-cascade
+  (let [{:keys [now] :as fixture} (setup-live-project-with-expired-files)]
+    (binding [ct/*clock* (ct/fixed-clock now)]
+      (check-independent-expired-files-after-restore fixture))))
+
+(t/deftest live-project-restore-preserves-expired-files-after-cascade
+  (let [{:keys [now project deadline] :as fixture} (setup-live-project-with-expired-files)]
+    (binding [ct/*clock* (ct/fixed-clock now)]
+      (th/run-task! :delete-object {:object :project :id (:id project) :deleted-at deadline})
+      (check-independent-expired-files-after-restore fixture))))
 
 (t/deftest queued-file-deletion-does-not-remark-a-restored-file
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -3903,7 +4217,7 @@
   ;; Public contract: the RPC serves unmarked rows only. The internal
   ;; loader still reads a row that a `file-gc` pass marked, because the
   ;; mark is a liveness hypothesis that maintenance operations refute and
-  ;; only `objects-gc` purges the row.
+  ;; `file-data-gc` owns expiry of the row.
   (let [profile  (th/create-profile* 1 {:is-active true})
         file     (th/create-file* 1 {:profile-id (:id profile)
                                      :project-id (:default-project-id profile)})

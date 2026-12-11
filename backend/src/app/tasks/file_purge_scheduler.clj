@@ -152,25 +152,31 @@
                            0 page)]
       {:admitted admitted :more (and (pos? admitted) (= limit (count page)))})))
 
+(defn- admit-orders-and-roots
+  [{:keys [::db/conn] :as cfg} limit]
+  (if (zero? limit)
+    {:admitted 0 :more false}
+    (let [turn   (get-turn conn "file-root-turn")
+          root-n (if (= limit 1) (if turn 1 0) (quot limit 2))
+          legacy (admit-legacy-files cfg (- limit root-n))
+          root   (admit-root-files cfg root-n)
+          extra  (when (and (= limit 1) (zero? (+ (:admitted legacy) (:admitted root))))
+                   (if turn (admit-legacy-files cfg 1) (admit-root-files cfg 1)))]
+      {:admitted (+ (:admitted legacy) (:admitted root) (or (:admitted extra) 0))
+       :more (or (:more legacy) (:more root) (:more extra))
+       :delay (when-not (:more legacy)
+                (or (:delay root) (:delay extra)))})))
+
 (defn- discover-files
   [cfg]
   (queue/run-discovery
    cfg :file
-   (fn [{:keys [::db/conn] :as cfg} limit]
-     ;; heartbeat_at is a durable one-slot turn bit on this separate row.
-     ;; waiting_at stays NULL, so this row never enters scheduler fairness.
+   (fn [cfg limit]
      (if-not (libraries/file-jobs-enabled?)
        (admit-root-files cfg limit)
-       (let [turn   (get-turn conn "file-root-turn")
-             root-n (if (= limit 1) (if turn 1 0) (quot limit 2))
-             legacy (admit-legacy-files cfg (- limit root-n))
-             root   (admit-root-files cfg root-n)
-             extra  (when (and (= limit 1) (zero? (+ (:admitted legacy) (:admitted root))))
-                      (if turn (admit-legacy-files cfg 1) (admit-root-files cfg 1)))]
-         {:admitted (+ (:admitted legacy) (:admitted root) (or (:admitted extra) 0))
-          :more (or (:more legacy) (:more root) (:more extra))
-          :delay (when-not (:more legacy)
-                   (or (:delay root) (:delay extra)))})))))
+       (queue/admit-with-collector cfg :file limit
+                                   #(admit-orders-and-roots cfg %)
+                                   #(queue/submit-legacy-file cfg %))))))
 
 (defmethod ig/init-key ::job-def
   [_ cfg]

@@ -327,8 +327,8 @@
                      {:deleted-at (ct/now)}
                      {:id (:id result-1)})
 
-      ;; run the objects gc task for permanent deletion
-      (let [res (th/run-legacy-objects-gc {})]
+      ;; Permanently delete the marked media row.
+      (let [res (th/run-task! :file-assets-gc)]
         (t/is (= 1 (:processed res))))
 
       ;; check that we still have all the storage objects
@@ -441,12 +441,12 @@
                         :font-family "Future" :font-weight 400 :font-style "normal"
                         :deleted-at (ct/in-future "1h")})
 
-        ;; The session is deleted immediately; the variant requires its job.
-        (let [res     (th/run-legacy-objects-gc {})
-              queued  (th/db-query :job {:name "purge-team-font-variant" :status "new"})
+        ;; The session is reclaimed directly; the scheduler only queues the variant.
+        (t/is (= {:processed 1} (th/run-task! :upload-sessions-gc)))
+        (t/is (= {:admitted 1} (th/run-task! :font-variant-purge-scheduler)))
+        (let [queued  (th/db-query :job {:name "purge-team-font-variant" :status "new"})
               job     (first queued)
               job-def (jobs/get-job-def (jobs/get-defs th/*system*) :purge-team-font-variant)]
-          (t/is (= 1 (:processed res)))
           (t/is (= 1 (count queued)))
           (t/is (some? (th/db-get :team-font-variant {:id (:id result-2)}
                                   {::db/remove-deleted false})))
@@ -493,7 +493,7 @@
                    {:id survivor :team-id team-id :font-id (uuid/next)
                     :font-family "Survivor" :font-weight 400 :font-style "normal"
                     :ttf-file-id (:id blob)})
-    (th/run-legacy-objects-gc {})
+    (t/is (= {:admitted 1} (th/run-task! :font-variant-purge-scheduler)))
     (let [queued (th/db-query :job {:name "purge-team-font-variant" :status "new"})
           job    (first queued)]
       (t/is (= 1 (count queued)))
@@ -556,7 +556,7 @@
     ;; now we proceed to manually delete all file_media_object
     (th/db-exec! ["update file_media_object set deleted_at = ?" (ct/now)])
 
-    (let [res (th/run-legacy-objects-gc {})]
+    (let [res (th/run-task! :file-assets-gc)]
       (t/is (= 2 (:processed res))))
 
     ;; run the touched gc task
@@ -817,7 +817,7 @@
         (finally
           (alter-var-root #'gcd/process-chunk-deletion (constantly orig)))))))
 
-(t/deftest objects-gc-old-skip-delay-payload-still-respects-the-deadline
+(t/deftest legacy-file-purge-respects-the-deadline
   (let [storage (-> (:app.storage/storage th/*system*)
                     (configure-storage-backend))
         prof    (th/create-profile* 1)
@@ -841,15 +841,16 @@
     (t/is (nil? (:error out2)))
 
     (let [media-id (:id (:result out1))
-          deadline (ct/inst "2026-10-31T00:00:00Z")]
+          deadline (:deadline (th/db-exec-one! ["SELECT now() + interval '1 hour' AS deadline"]))]
       (th/run-task! :delete-object {:object :file :id (:id file) :deleted-at deadline})
-      (binding [ct/*clock* (ct/fixed-clock (ct/minus deadline (ct/duration "1s")))]
-        (t/is (zero? (:processed (th/run-legacy-objects-gc {:skip-delay true}))))
-        (t/is (some? (th/db-get :file-media-object {:id media-id} {::db/remove-deleted false}))))
-      (binding [ct/*clock* (ct/fixed-clock deadline)]
-        (t/is (pos? (:processed (th/run-legacy-objects-gc {}))))
-        (t/is (nil? (th/db-get :file-media-object {:id media-id} {::db/remove-deleted false})))
-        (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))))))
+      (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
+      (t/is (some? (th/db-get :file-media-object {:id media-id} {::db/remove-deleted false})))
+
+      ;; The worker compares against the database clock, not ct/*clock*.
+      (th/db-exec! ["UPDATE file SET deleted_at = now() WHERE id = ?" (:id file)])
+      (t/is (= {:deleted true} (th/run-legacy-purge :file (:id file))))
+      (t/is (nil? (th/db-get :file-media-object {:id media-id} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))))
 
 (t/deftest put-object-write-failure-leaves-pending-row
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -1208,7 +1209,7 @@
       (t/is (some? (:error assemble-out))))))
 
 (t/deftest upload-session-stalled-purge-lifecycle
-  ;; Full lifecycle of a stalled session: objects-gc purges the session and
+  ;; Full lifecycle of a stalled session: upload-sessions-gc purges the session and
   ;; its mappings while touching the objects, touched-gc marks them deleted
   ;; and deleted-gc removes rows and blobs.
   (let [prof       (th/create-profile* 1)
@@ -1239,8 +1240,8 @@
     (th/db-exec! ["update upload_session set created_at = now() - interval '2 hours' where id = ?"
                   session-id])
 
-    ;; objects-gc purges session and mappings, touching the objects
-    (let [res (th/run-legacy-objects-gc {})]
+    ;; upload-sessions-gc purges the session and mappings, touching the objects
+    (let [res (th/run-task! :upload-sessions-gc)]
       (t/is (= 1 (:processed res))))
     (t/is (= 0 (:count (th/db-exec-one! ["select count(*) from upload_session where id = ?"
                                          session-id]))))
@@ -1345,7 +1346,7 @@
 (t/deftest upload-session-gc-deleted-skips-live-mapping
   ;; A row marked for deletion while its mapping is still alive must NOT
   ;; be reaped silently: the chunk is skipped loud (logged) and retried
-  ;; once objects-gc purges the session. This pins the mark-time
+  ;; once upload-sessions-gc purges the session. This pins the mark-time
   ;; invariant instead of breaking sessions quietly.
   (let [prof       (th/create-profile* 1)
         _          (th/create-project* 1 {:profile-id (:id prof)
@@ -1386,7 +1387,7 @@
   ;; ACTION foreign key: gc-deleted cannot purge that object while the
   ;; session is intact. The blocked chunk fails and is skipped, and both
   ;; the object row and the mapping stay in place, so the stalled session
-  ;; stays retryable; objects-gc owns purging the mapping before the
+  ;; stays retryable; upload-sessions-gc purges the mapping before the
   ;; object (see upload-session-consumed-purge below).
   (let [prof       (th/create-profile* 1)
         _          (th/create-project* 1 {:profile-id (:id prof)
@@ -1422,7 +1423,7 @@
                                          session-id]))))))
 
 (t/deftest upload-session-consumed-purge
-  ;; An assembled session is marked as consumed and objects-gc purges it
+  ;; An assembled session is marked as consumed and upload-sessions-gc purges it
   ;; right away, without waiting for the stalled threshold.
   (let [prof       (th/create-profile* 1)
         _          (th/create-project* 1 {:profile-id (:id prof)
@@ -1455,15 +1456,15 @@
                                      :mtype "image/jpeg"})]
       (t/is (nil? (:error assemble-out))))
 
-    ;; mappings stay, session row stays marked as consumed; objects-gc
+    ;; mappings stay, session row stays marked as consumed; upload-sessions-gc
     ;; purges both
     (t/is (= 1 (:count (th/db-exec-one! ["select count(*) from upload_session_chunk where session_id = ?"
                                          session-id]))))
     (t/is (some? (:deleted-at (th/db-exec-one! ["select deleted_at from upload_session where id = ?"
                                                 session-id]))))
 
-    ;; objects-gc purges the consumed session immediately
-    (let [res (th/run-legacy-objects-gc {})]
+    ;; upload-sessions-gc purges the consumed session immediately
+    (let [res (th/run-task! :upload-sessions-gc)]
       (t/is (= 1 (:processed res))))
     (t/is (= 0 (:count (th/db-exec-one! ["select count(*) from upload_session where id = ?"
                                          session-id]))))
@@ -1492,7 +1493,8 @@
     ;; soft-delete the profile; the live session is neither consumed nor stalled
     (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id prof)})
 
-    (th/run-legacy-objects-gc {})
+    (t/is (= {:processed 0} (th/run-task! :upload-sessions-gc)))
+    (t/is (= {:deleted true} (th/run-legacy-purge :profile (:id prof))))
 
     ;; session and mappings are gone, profile row deletes cleanly
     (t/is (= 0 (:count (th/db-exec-one! ["select count(*) from upload_session where id = ?"

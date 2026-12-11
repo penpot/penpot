@@ -11,6 +11,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.deletion-order :as orders]
+   [app.features.file-changes :as fchanges]
    [app.features.library-purge :as libraries]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
@@ -209,7 +210,7 @@
         media   (attach-media file-id)
         later   (ct/in-future "24h")
         events  (atom [])]
-    (th/db-insert! :file-change {:file-id file-id :deleted-at later})
+    (th/db-insert! :file-change {:file-id file-id :kind fchanges/revision-kind :deleted-at later})
     (th/db-insert! :file-data {:file-id file-id :id (uuid/next) :type "fragment" :deleted-at later})
     (th/db-insert! :file-thumbnail {:file-id file-id :revn 1 :media-id media :deleted-at later})
     (th/db-insert! :file-tagged-object-thumbnail {:file-id file-id :object-id "frame" :media-id media})
@@ -220,7 +221,8 @@
       [audit/submit (fn [_ event] (swap! events conj event))]
       (let [job-id (:job-id (reconcile-purge params))]
         (t/is (= :not-admitted (:status (reconcile-purge params))))
-        (th/run-task! :objects-gc {})
+        (t/is (= {:deleted false} (th/run-legacy-purge :file file-id)))
+        (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
         (t/is (some? (find-file file-id)))
         (t/is (some? (th/db-get :file-media-object {:file-id file-id} {::db/remove-deleted false})))
         (t/is (= {:deleted true} (:result (execute job-id))))
@@ -366,7 +368,7 @@
         (t/is (true? (:is-shared (find-file file-id))))
         (t/is (some? (th/db-get :file-library-rel {:file-id target :library-file-id file-id})))
         (t/is (= {:admitted 0} (th/run-task! :file-purge-scheduler {})))
-        (th/run-task! :objects-gc {})
+        (t/is (= {:deleted false} (th/run-legacy-purge :file file-id)))
         (t/is (some? (find-file file-id)))
         (t/is (= {:admitted 1} (th/run-task! :project-purge-scheduler {})))
         (let [parent (first (th/db-query :job {:name "purge-project" :status "new"}))]
@@ -376,7 +378,7 @@
         (t/is (nil? (find-file file-id)))
         (t/is (nil? (th/db-get :file-library-sync {:file-id target :library-file-id file-id})))))))
 
-(t/deftest objects-gc-does-not-remove-a-library-edge-during-a-graph-check
+(t/deftest legacy-file-purge-does-not-remove-a-library-edge-during-a-graph-check
   (let [profile (th/create-profile* 1)
         file-id (create-file profile 1)
         target  (create-file profile 2)
@@ -387,9 +389,9 @@
       (db/tx-run! th/*system*
                   (fn [{:keys [::db/conn]}]
                     (libraries/lock-team-graph conn (:default-team-id profile))
-                    (th/run-task! :objects-gc {})
+                    (t/is (nil? (th/run-legacy-purge :file file-id)))
                     (t/is (some? (find-file file-id)))
                     (t/is (some? (th/db-get :file-library-rel link)))))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:deleted true} (th/run-legacy-purge :file file-id)))
       (t/is (nil? (find-file file-id)))
       (t/is (nil? (th/db-get :file-library-rel link))))))

@@ -42,6 +42,100 @@
 (defn- execute [job]
   (#'runner/execute-job th/*system* job))
 
+(defn- create-legacy-file [n]
+  (let [profile    (th/create-profile* n)
+        project-id (:default-project-id profile)
+        file-id    (:id (th/create-file* n {:profile-id (:id profile)
+                                            :project-id project-id}))]
+    (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id file-id})
+    {:file-id file-id :project-id project-id}))
+
+(t/deftest scheduler-purges-a-due-file-without-a-deletion-record
+  (let [{:keys [file-id]} (create-legacy-file 1)]
+    (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+    (when-let [job (get-purge)]
+      (t/is (= {:file-id (str file-id) :legacy true}
+               (:params (jobs/get-job th/*system* (:id job)))))
+      (t/is (= {:deleted true} (:result (execute job)))))
+    (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false})))))
+
+(t/deftest fallback-worker-rechecks-the-current-deadline
+  (let [{:keys [file-id]} (create-legacy-file 1)]
+    (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+    (when-let [job (get-purge)]
+      (th/db-update! :file {:deleted-at nil} {:id file-id})
+      (t/is (= {:deleted false} (:result (execute job)))))
+    (t/is (some? (th/db-get :file {:id file-id})))))
+
+(t/deftest fallback-worker-defers-to-a-project-that-acquired-a-marker
+  (let [{:keys [file-id project-id]} (create-legacy-file 1)]
+    (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+    (when-let [job (get-purge)]
+      (th/db-update! :project {:deleted-at (ct/in-future "1h")} {:id project-id})
+      (model/record th/*system* :project project-id)
+      (t/is (= {:deleted false} (:result (execute job)))))
+    (t/is (some? (th/db-get :file {:id file-id} {::db/remove-deleted false})))))
+
+(t/deftest fallback-admits-a-propagated-inherited-order-without-an-owner
+  (let [{:keys [file-id project-id]} (create-legacy-file 1)
+        generation (uuid/next)]
+    (orders/record-order th/*system* :file file-id
+                         {:root-type :project :root-id project-id :generation generation})
+    (t/is (= {:admitted 0} (th/run-task! :file-purge-scheduler {})))
+    (orders/record-propagation th/*system* :file file-id generation)
+    (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+    (when-let [job (get-purge)]
+      (t/is (= {:deleted true} (:result (execute job)))))
+    (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false})))))
+
+(t/deftest fallback-does-not-duplicate-active-work-for-the-same-file
+  (let [{:keys [file-id]} (create-legacy-file 1)]
+    (jobs/submit th/*system* {::jobs/name :purge-file
+                              ::jobs/queue :purge
+                              ::jobs/params {:file-id file-id :generation (uuid/next)}})
+    (t/is (= {:admitted 0} (th/run-task! :file-purge-scheduler {})))
+    (t/is (= 1 (count (th/db-query :job {:name "purge-file"}))))))
+
+(t/deftest legacy-scan-skips-protected-rows-and-uses-spare-capacity
+  (let [{:keys [file-id project-id]} (create-legacy-file 1)
+        more  (mapv #(create-legacy-file %) (range 10 14))
+        ready (mapv #(create-legacy-file %) (range 20 22))]
+    (th/db-update! :project {:deleted-at (ct/in-future "1h")} {:id project-id})
+    (model/record th/*system* :project project-id)
+    (th/db-update! :file {:deleted-at (ct/in-past "2h")} {:id file-id})
+    (doseq [{:keys [file-id project-id]} more]
+      (th/db-update! :project {:deleted-at (ct/in-future "1h")} {:id project-id})
+      (model/record th/*system* :project project-id)
+      (th/db-update! :file {:deleted-at (ct/in-past "2h")} {:id file-id}))
+    (t/is (= {:admitted 2} (th/run-task! :file-purge-scheduler {})))
+    (t/is (= (into #{} (map (comp str :file-id)) ready)
+             (into #{} (map #(get-in (jobs/get-job th/*system* (:id %)) [:params :file-id]))
+                   (th/db-query :job {:name "purge-file"}))))))
+
+(t/deftest legacy-sweep-revisits-skipped-files-before-new-backdated-marks
+  (let [{first-id :file-id} (create-legacy-file 1)
+        {second-id :file-id} (create-legacy-file 2)
+        {third-id :file-id} (create-legacy-file 3)
+        active (jobs/submit th/*system* {::jobs/name :purge-file
+                                         ::jobs/queue :purge
+                                         ::jobs/params {:file-id first-id :legacy true}})]
+    (th/db-update! :file {:deleted-at (ct/in-past "3h")} {:id first-id})
+    (th/db-update! :file {:deleted-at (ct/in-past "2h")} {:id second-id})
+    (with-redefs [queue/get-free-slots (constantly 1)]
+      (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+      (t/is (= #{{:file-id (str first-id) :legacy true}
+                 {:file-id (str second-id) :legacy true}}
+               (into #{} (map #(:params (jobs/get-job th/*system* (:id %))))
+                     (th/db-query :job {:name "purge-file" :status "new"}))))
+      (let [{new-id :file-id} (create-legacy-file 4)]
+        (th/db-update! :file {:deleted-at (ct/in-past "90m")} {:id new-id})
+        (th/db-update! :job {:status "failed"} {:id active})
+        (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+        (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+        (t/is (= (set (map str [first-id second-id third-id]))
+                 (into #{} (map #(get-in (jobs/get-job th/*system* (:id %)) [:params :file-id]))
+                       (th/db-query :job {:name "purge-file" :status "new"}))))))))
+
 (t/deftest scheduler-submits-reason-and-job-deletes-with-audit
   (let [{:keys [id]} (create-root 1)
         reason {:version 1 :root {:type :file :id id}}]

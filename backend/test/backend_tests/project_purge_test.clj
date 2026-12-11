@@ -72,7 +72,7 @@
       (t/is (= {:admitted 1} (scan-projects)))
       (t/is (= 1 (count (get-new-jobs :purge-project))))
       (t/is (some #(= :project-purge-scheduler (:job %)) (main/worker-cron-entries)))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:deleted false} (th/run-legacy-purge :project project)))
       (t/is (some? (get-row :project project))))))
 
 (t/deftest a-due-project-owns-files-without-a-mark-or-with-later-orders
@@ -91,7 +91,8 @@
         ;; Model a mark missed by the soft cascade.
         (th/db-update! :file {:deleted-at nil} {:id first-id})
         (t/is (= (:generation later) (:generation (orders/get-deletion-order th/*system* :file later-id)))))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:deleted false} (th/run-legacy-purge :file first-id)))
+      (t/is (= {:deleted false} (th/run-legacy-purge :file later-id)))
       (t/is (some? (get-row :file first-id)))
       (t/is (some? (get-row :file later-id)))
       (t/is (= {:admitted 1} (scan-projects)))

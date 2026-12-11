@@ -27,7 +27,7 @@
 (def ^:dynamic *cascade*
   "Accumulates the ids marked deleted by the current cascade execution,
   grouped by entity. Bound by the task entry point; nil on direct calls
-  (e.g. objects-gc, whose purges are announced by their own procs)."
+  such as the legacy profile handoff."
   nil)
 
 (defn- record

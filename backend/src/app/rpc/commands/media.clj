@@ -515,7 +515,8 @@
 
 (defn assemble-chunks
   "Read and consume an owned session in the caller's transaction. The optional
-  callbacks run before each chunk and after assembly, before consumption."
+  callbacks run before each chunk and after assembly, before consumption.
+  upload-sessions-gc later removes the chunk mappings and touches their blobs."
   ([cfg profile-id session-id]
    (assemble-chunks cfg profile-id session-id (constantly nil)))
   ([cfg profile-id session-id on-chunk]

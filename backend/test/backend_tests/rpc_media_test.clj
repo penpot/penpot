@@ -1336,7 +1336,7 @@
                                      :mtype           "image/jpeg"})]
       (t/is (nil? (:error assemble-out))))
 
-    ;; chunk mappings stay until objects-gc purges them, session row
+    ;; chunk mappings stay until upload-sessions-gc purges them, session row
     ;; stays marked as consumed
     (t/is (= 1 (:count (th/db-exec-one! ["select count(*) from upload_session_chunk where session_id = ?"
                                          session-id]))))
@@ -1390,7 +1390,7 @@
                                                     session-id]))))
       ;; the profile cannot disappear either while its session is live
       ;; (profile_id FK is NO ACTION DEFERRABLE; purge goes through
-      ;; objects-gc). The deletion_protection rule is disabled here so the
+      ;; purge-profile). The deletion_protection rule is disabled here so the
       ;; statement reaches the FK check.
       (t/is (= "23503" (sql-state-of #(db/transact! th/*pool*
                                                     (fn [conn]

@@ -13,7 +13,6 @@
    [app.features.deletion-model :as model]
    [app.jobs :as jobs]
    [app.storage :as storage]
-   [app.tasks.objects-gc :as ogc]
    [app.tasks.purge-queue :as queue]
    [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
@@ -69,7 +68,7 @@
 (t/deftest shared-team-font-expires-with-a-marked-owner
   (let [{:keys [team-id font-id]} (make-marked-owner-team true)]
     (with-redefs [cf/flags #{}]
-      (th/run-task! :objects-gc {})
+      (th/run-task! :font-variant-purge-scheduler {})
       (let [job (first (get-jobs))]
         (t/is (some? job))
         (when job
@@ -81,7 +80,7 @@
 (t/deftest sole-owner-profile-marker-defers-font-discovery
   (let [{:keys [font-id]} (make-marked-owner-team false)]
     (with-redefs [cf/flags #{}]
-      (th/run-task! :objects-gc {})
+      (th/run-task! :font-variant-purge-scheduler {})
       (t/is (empty? (get-jobs)))
       (t/is (some? (get-font font-id))))))
 
@@ -92,14 +91,14 @@
                   (db/update! cfg :team {:deleted-at (ct/in-future "1h")} {:id team-id})
                   (model/record cfg :team team-id)))
     (with-redefs [cf/flags #{}]
-      (th/run-task! :objects-gc {})
+      (th/run-task! :font-variant-purge-scheduler {})
       (t/is (empty? (get-jobs)))
       (t/is (some? (get-font font-id))))))
 
 (t/deftest shared-team-becoming-sole-owned-before-execution-is-rechecked
   (let [{:keys [owner-id team-id font-id]} (make-marked-owner-team true)]
     (with-redefs [cf/flags #{}]
-      (th/run-task! :objects-gc {})
+      (th/run-task! :font-variant-purge-scheduler {})
       (let [job (first (get-jobs))]
         (t/is (some? job))
         (when job
@@ -110,7 +109,7 @@
 (t/deftest restored-profile-marker-is-rechecked-at-execution
   (let [{:keys [owner-id team-id font-id]} (make-marked-owner-team true)]
     (with-redefs [cf/flags #{}]
-      (th/run-task! :objects-gc {})
+      (th/run-task! :font-variant-purge-scheduler {})
       (let [job (first (get-jobs))]
         (t/is (some? job))
         (db/tx-run! th/*system*
@@ -125,7 +124,7 @@
 (t/deftest shared-owner-lock-conflict-retries-the-enqueued-job
   (let [{:keys [owner-id font-id]} (make-marked-owner-team true)]
     (with-redefs [cf/flags #{}]
-      (th/run-task! :objects-gc {})
+      (th/run-task! :font-variant-purge-scheduler {})
       (let [job (first (get-jobs))]
         (t/is (some? job))
         (when job
@@ -137,7 +136,7 @@
 
 (defn- scan
   []
-  (#'ogc/schedule-fonts (assoc th/*system* ::ogc/threshold (ct/now) ::ogc/chunk-size 2)))
+  (th/run-task! :font-variant-purge-scheduler {:chunk-size 2}))
 
 (defn- ordered-id
   [n]
@@ -196,7 +195,7 @@
         future  (create-font team-id (ct/in-future "1h"))]
     (with-redefs [cf/flags (disj cf/flags :root-only-deletion :team-purge-jobs
                                  :project-purge-jobs :file-purge-jobs :deletion-generations)]
-      (t/is (zero? (scan)))
+      (t/is (= {:admitted 1} (scan)))
       (t/is (every? get-font [due live future]))
       (t/is (= [{:team-id team-id :font-variant-id due
                  :reason {:version 1 :root {:type :font-variant :id due}}}]
@@ -300,7 +299,7 @@
     (t/is (some? (get-font id)))
     (t/is (= id (:font-variant-id (get-params (first (get-jobs))))))))
 
-(t/deftest objects-gc-enqueues-without-reporting-a-font-delete
+(t/deftest font-discovery-enqueues-without-deleting-or-releasing-storage
   (let [profile (th/create-profile* 1)
         id      (create-font (:default-team-id profile) (ct/in-past "1h"))
         blob    (storage/put-object! (::storage/storage th/*system*)
@@ -308,8 +307,8 @@
                                       :content-type "application/octet-stream"
                                       :bucket "team-font-variant"})
         _       (th/db-update! :team-font-variant {:ttf-file-id (:id blob)} {:id id})
-        result  (th/run-task! :objects-gc {})]
-    (t/is (zero? (:processed result)))
+        result  (th/run-task! :font-variant-purge-scheduler {})]
+    (t/is (= {:admitted 1} result))
     (t/is (some? (get-font id)))
     (t/is (nil? (:touched-at (th/db-get :storage-object {:id (:id blob)}))))
     (t/is (= id (:font-variant-id (get-params (first (get-jobs))))))))

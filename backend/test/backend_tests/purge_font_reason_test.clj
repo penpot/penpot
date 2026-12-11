@@ -101,19 +101,22 @@
     (t/is (= {:deleted false} (:result (execute (submit input)))))
     (t/is (some? (font font-variant-id)))))
 
-(t/deftest legacy-team-is-cleaned-after-objects-gc-discovery
+(t/deftest legacy-team-waits-for-projects-and-independently-expired-fonts
   (let [{:keys [team-id font-variant-id]} (make-branch)]
     (th/db-update! :team {:deleted-at (ct/in-past "1h")} {:id team-id})
     (th/db-exec! ["UPDATE project SET deleted_at = ? WHERE team_id = ?" (ct/in-past "1h") team-id])
     (th/db-update! :team-font-variant {:deleted-at (ct/in-past "1h")} {:id font-variant-id})
     (with-redefs [cf/flags (disj (flags) :team-purge-jobs :project-purge-jobs
                                  :file-purge-jobs :profile-purge-jobs :deletion-generations)]
-      (th/run-task! :objects-gc {})
+      (doseq [{:keys [id]} (th/db-query :project {:team-id team-id} {::db/remove-deleted false})]
+        (t/is (= {:deleted true} (th/run-legacy-purge :project id))))
+      (t/is (= {:deleted false :waiting true} (th/run-legacy-purge :team team-id)))
+      (th/run-task! :font-variant-purge-scheduler {})
       (let [job (first (th/db-query :job {:name "purge-team-font-variant" :status "new"}))]
         (t/is (some? job))
         (t/is (= {:deleted true} (:result (execute (:id job))))))
       (t/is (nil? (font font-variant-id)))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:deleted true} (th/run-legacy-purge :team team-id)))
       (t/is (nil? (th/db-get :team {:id team-id} {::db/remove-deleted false}))))))
 
 (t/deftest legacy-marked-team-retains-future-font
@@ -199,7 +202,7 @@
       (t/is (some? (th/db-get :profile-purge-target {:team-id team-id})))
       (t/is (= {:deleted false} (:result (execute (submit (params path :font-variant))))))
       (t/is (some? (font font-variant-id)))
-      (th/run-task! :objects-gc {})
+      (th/run-task! :font-variant-purge-scheduler {})
       (t/is (some? (th/db-get :team {:id team-id} {::db/remove-deleted false}))))))
 
 (t/deftest verified-profile-handoff-retains-precedence-when-enabled

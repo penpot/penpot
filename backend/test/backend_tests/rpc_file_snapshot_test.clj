@@ -448,7 +448,7 @@
                                     (fn [& args]
                                       ;; This read starts after both rows are locked.
                                       (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 2}))]
-                                        (reset! gc-result (th/run-legacy-objects-gc {})))
+                                        (reset! gc-result (th/run-task! :file-history-gc)))
                                       (apply load-snapshot args))]
                         (th/command! {::th/type :create-file-snapshot
                                       ::rpc/profile-id (:id profile)
@@ -583,7 +583,12 @@
         (t/is (some? deadline))
         (t/is (nil? (:deleted-at (th/db-get :file-data row-key opts))))
 
-        (save-during-snapshot-deletion row-key request th/run-pending-jobs)
+        (save-during-snapshot-deletion
+         row-key request
+         #(th/run-task! :delete-object {:object :snapshot
+                                        :id snapshot-id
+                                        :file-id file-id
+                                        :deleted-at deadline}))
         (let [later (th/command! request)]
           (t/is (= :snapshot-version-conflict (th/ex-code (:error later))))
           (t/is (nil? (:result later))))
@@ -718,13 +723,12 @@
               (t/is (= (:type data) :validation))
               (t/is (= (:code data) :system-snapshots-cant-be-deleted)))))
 
-        ;; this will run pending task triggered by deleting user snapshot
-        (th/run-pending-jobs)
-
         (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-          (let [res (th/run-legacy-objects-gc {})]
-            ;; delete 2 snapshots and 2 file data entries
-            (t/is (= 4 (:processed res)))))))))
+          (t/is (= {:processed 2} (th/run-task! :file-history-gc))))
+        (t/is (empty? (th/db-query :file-change {:file-id (:id file) :kind 1}
+                                   {::db/remove-deleted false})))
+        (t/is (empty? (th/db-query :file-data {:file-id (:id file) :type "snapshot"}
+                                   {::db/remove-deleted false})))))))
 
 (t/deftest snapshot-preview-resolves-fragments
   ;; Regression test (R1): previewing an automatic snapshot of a
@@ -1046,7 +1050,7 @@
       ;; The racing pass marks nothing (the file is unchanged, so
       ;; reattach keeps every id), therefore there is nothing to purge;
       ;; the snapshot keeps resolving afterwards.
-      (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
+      (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
       (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
       ;; The pinned snapshot (not an arbitrary autosnapshot: those may
       ;; reference fragments an earlier pass already marked) must keep
@@ -1673,12 +1677,13 @@
             (t/is (< (inst-ms (:updated-at row)) (inst-ms (:deleted-at row)))
                   "the soft delete must not stamp updated_at with the future deleted_at")))))
 
-    (t/testing "the deleted snapshot is marked as deleted"
+    (t/testing "the snapshot deadline is stored only on its metadata"
       (t/is (some? (:deleted-at (th/db-get :file-change {:id (:id snapshot)}
-                                           {::db/remove-deleted false})))))
-
-    ;; process the delete-object job enqueued by the snapshot delete
-    (th/run-pending-jobs)))
+                                           {::db/remove-deleted false}))))
+      (let [payload (th/db-get :file-data {:file-id (:id file) :id (:id snapshot) :type "snapshot"}
+                               {::db/remove-deleted false})]
+        (t/is (some? payload))
+        (t/is (nil? (:deleted-at payload)))))))
 
 (t/deftest unknown-snapshot-is-reported-as-not-found
   ;; The error points at the id that was not found: the snapshots are looked

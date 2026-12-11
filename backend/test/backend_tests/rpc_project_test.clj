@@ -222,8 +222,7 @@
 
     ;; project is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (t/is (= {:admitted 0} (th/run-task! :project-purge-scheduler)))
 
     ;; query the list of projects
     (let [data {::th/type :get-projects
@@ -254,9 +253,8 @@
         (t/is (= 2 (count result)))
         (t/is (= 1 (count (remove :deleted-at result))))))
 
-    ;; run permanent deletion (should be noop)
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    ;; The project is still within its restore window.
+    (t/is (= {:admitted 0} (th/run-task! :project-purge-scheduler)))
 
     ;; query the list of files of a after soft deletion
     (let [data {::th/type :get-project-files

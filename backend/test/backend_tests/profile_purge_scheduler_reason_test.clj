@@ -150,7 +150,7 @@
       (t/is (= {:admitted 0} (th/run-task! :profile-purge-scheduler {})))
       (t/is (= 1 (count (th/db-query :job {:name "purge-profile"})))))))
 
-(t/deftest legacy-order-and-root-both-progress-without-adopting-unordered-mark
+(t/deftest legacy-orders-roots-and-collector-candidates-all-progress
   (let [root (:id (th/create-profile* 1))
         legacy (:id (th/create-profile* 2))
         unordered (:id (th/create-profile* 3))
@@ -162,11 +162,12 @@
                   (db/update! cfg :profile {:deleted-at (ct/in-past "1h")} {:id legacy})
                   (orders/record-order cfg :profile legacy {:generation generation :root-type :profile :root-id legacy})))
     (with-redefs [cf/flags (flags)]
-      (t/is (= {:admitted 2} (th/run-task! :profile-purge-scheduler {})))
-      (t/is (= 2 (count (th/db-query :job {:name "purge-profile" :status "new"}))))
+      (t/is (= {:admitted 3} (th/run-task! :profile-purge-scheduler {})))
+      (t/is (= 3 (count (th/db-query :job {:name "purge-profile" :status "new"}))))
       (let [params (set (map #(->> (:id %) (jobs/get-job th/*system*) :params)
                              (th/db-query :job {:name "purge-profile" :status "new"})))]
-        (t/is (= #{{:profile-id (str legacy) :generation (str generation)}
+        (t/is (= #{{:profile-id (str unordered) :legacy true}
+                   {:profile-id (str legacy) :generation (str generation)}
                    {:profile-id (str root) :reason {:version 1 :root {:type "profile" :id (str root)}}}}
                  params)))
       (t/is (nil? (orders/get-deletion-order th/*system* :profile root)))
@@ -176,10 +177,9 @@
   (let [{:keys [id default-team-id default-project-id]} (th/create-profile* 1)]
     (th/db-update! :profile {:deleted-at (ct/in-past "24h")} {:id id})
     (with-redefs [cf/flags (flags)]
-      (t/is (= {:admitted 0} (th/run-task! :profile-purge-scheduler {})))
-      (t/is (empty? (th/db-query :job {:name "purge-profile"})))
+      (t/is (= {:admitted 1} (th/run-task! :profile-purge-scheduler {})))
       (t/is (nil? (orders/get-deletion-order th/*system* :profile id)))
-      (th/run-task! :objects-gc {})
+      (t/is (= {:deleted true} (:result (execute "purge-profile"))))
       (t/is (nil? (get-profile id)))
       (t/is (nil? (orders/get-deletion-order th/*system* :profile id)))
       (let [handoff (th/db-get :profile-purge-target {:profile-id id :team-id default-team-id})

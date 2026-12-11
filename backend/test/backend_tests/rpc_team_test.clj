@@ -1595,8 +1595,7 @@
 
     ;; team is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (t/is (= {:admitted 0} (th/run-task! :team-purge-scheduler)))
 
     ;; query the list of teams
     (let [data {::th/type :get-teams
@@ -1628,9 +1627,8 @@
 
     (th/run-pending-jobs)
 
-    ;; run permanent deletion (should be noop)
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    ;; The team is still within its restore window.
+    (t/is (= {:admitted 0} (th/run-task! :team-purge-scheduler)))
 
     ;; query the list of projects after hard deletion
     (let [data {::th/type :get-projects

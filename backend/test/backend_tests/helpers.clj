@@ -40,7 +40,6 @@
    [app.rpc.helpers :as rph]
    [app.storage.tmp :as tmp]
    [app.tasks.file-gc :as fgc]
-   [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
    [app.util.services :as sv]
    [app.worker.runner]
@@ -757,10 +756,19 @@
   [params]
   (fgc/execute-file-gc *system* params))
 
-(defn run-legacy-objects-gc
-  "Exercise the physical purge implementation without invoking the paused job."
-  [params]
-  (ogc/execute-objects-gc (assoc *system* ::ogc/chunk-size 100) params))
+(defn run-legacy-purge
+  "Run one job through the durable path formerly owned by the legacy collector."
+  [object id]
+  (let [[job key] (case object
+                    :file [:purge-file :file-id]
+                    :project [:purge-project :project-id]
+                    :team [:purge-team :team-id]
+                    :profile [:purge-profile :profile-id])
+        job-id    (jobs/submit *system* {::jobs/name job
+                                         ::jobs/queue :purge
+                                         ::jobs/params {key id :legacy true}})
+        row       (jobs/get-job *system* job-id)]
+    (:result (#'app.worker.runner/execute-job *system* row))))
 
 (def sql:pending-jobs
   "select * from job

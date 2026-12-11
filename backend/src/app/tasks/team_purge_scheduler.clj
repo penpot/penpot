@@ -21,4 +21,4 @@
      ::jobs/result-schema [:map [:admitted ::sm/int]]
      ::jobs/handler (fn [_ _]
                       (queue/run-discovery cfg :team
-                                           #(queue/admit-hierarchy-and-roots %1 :team false %2)))}))
+                                           #(queue/admit-hierarchy-with-collector %1 :team false %2)))}))

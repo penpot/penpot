@@ -22,4 +22,4 @@
      ::jobs/result-schema [:map [:admitted ::sm/int]]
      ::jobs/handler (fn [_ _]
                       (queue/run-discovery cfg :project
-                                           #(queue/admit-hierarchy-and-roots %1 :project (libraries/team-jobs-enabled?) %2)))}))
+                                           #(queue/admit-hierarchy-with-collector %1 :project (libraries/team-jobs-enabled?) %2)))}))

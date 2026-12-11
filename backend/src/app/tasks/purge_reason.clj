@@ -57,20 +57,26 @@
     (into [:map {:closed true}] (concat fields [[:reason schema:reason]]))
     [:fn (fn [params] (compatible? target params))]]])
 
+(defn- legacy-params
+  [schema id-key]
+  [:or schema [:map {:closed true} [id-key ::sm/uuid] [:legacy [:= true]]]])
+
 (def schema:profile-params
-  (params-schema :profile [[:profile-id ::sm/uuid]]))
+  (legacy-params (params-schema :profile [[:profile-id ::sm/uuid]]) :profile-id))
 
 (def schema:team-params
-  (params-schema :team [[:team-id ::sm/uuid]]))
+  (legacy-params (params-schema :team [[:team-id ::sm/uuid]]) :team-id))
 
 (def schema:project-params
-  (params-schema :project [[:project-id ::sm/uuid]
-                           [:team-id {:optional true} ::sm/uuid]]))
+  (legacy-params (params-schema :project [[:project-id ::sm/uuid]
+                                          [:team-id {:optional true} ::sm/uuid]])
+                 :project-id))
 
 (def schema:file-params
-  (params-schema :file [[:file-id ::sm/uuid]
-                        [:project-id {:optional true} ::sm/uuid]
-                        [:team-id {:optional true} ::sm/uuid]]))
+  (legacy-params (params-schema :file [[:file-id ::sm/uuid]
+                                       [:project-id {:optional true} ::sm/uuid]
+                                       [:team-id {:optional true} ::sm/uuid]])
+                 :file-id))
 
 (def schema:font-variant-params
   (params-schema :font-variant [[:team-id ::sm/uuid]

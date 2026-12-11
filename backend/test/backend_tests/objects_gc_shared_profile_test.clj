@@ -59,7 +59,8 @@
     (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
     (th/db-update! :project {:deleted-at (ct/in-past "1h")} {:id (:id project)})
     (mark-owner ctx)
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted true} (th/run-legacy-purge :file (:id file))))
+    (t/is (= {:deleted true} (th/run-legacy-purge :project (:id project))))
     (t/is (nil? (get-row :file (:id file))))
     (t/is (nil? (get-row :project (:id project))))
     (t/is (some? (get-row :profile (:id owner))))
@@ -70,7 +71,7 @@
         file  (create-file ctx 1)
         media (create-expired-media file)]
     (mark-owner ctx)
-    (th/run-task! :objects-gc {})
+    (t/is (= {:processed 1} (th/run-task! :file-assets-gc)))
     (t/is (some? (get-row :file (:id file))))
     (t/is (nil? (get-row :file-media-object (:id media))))))
 
@@ -83,7 +84,9 @@
     (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
     (th/db-update! :project {:deleted-at (ct/in-past "1h")} {:id (:id project)})
     (mark-owner ctx)
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
+    (t/is (= {:deleted false} (th/run-legacy-purge :project (:id project))))
+    (t/is (= {:processed 0} (th/run-task! :file-assets-gc)))
     (t/is (some? (get-row :file (:id file))))
     (t/is (some? (get-row :project (:id project))))
     (t/is (some? (get-row :file-media-object (:id media))))))
@@ -94,7 +97,7 @@
     (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
     (model/record th/*system* :file (:id file))
     (mark-owner ctx)
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
     (t/is (some? (get-row :file (:id file))))
     (t/is (model/registered? th/*system* :file (:id file)))))
 
@@ -103,17 +106,19 @@
     (th/db-update! :profile {:default-project-id (:id project)} {:id (:id other)})
     (th/db-update! :project {:deleted-at (ct/in-past "1h")} {:id (:id project)})
     (mark-owner ctx)
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted false} (th/run-legacy-purge :project (:id project))))
     (t/is (some? (get-row :project (:id project))))))
 
 (t/deftest shared-team-preserves-unverified-profile-order-guard
   (let [{:keys [owner] :as ctx} (create-context true)
-        file (create-file ctx 1)]
+        file       (create-file ctx 1)
+        generation (uuid/next)]
     (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
     (orders/record-order th/*system* :file (:id file)
-                         {:generation (uuid/next) :root-type :profile :root-id (:id owner)})
+                         {:generation generation :root-type :profile :root-id (:id owner)})
+    (orders/record-propagation th/*system* :file (:id file) generation)
     (mark-owner ctx)
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
     (t/is (some? (get-row :file (:id file))))))
 
 (t/deftest locked-participant-defers-file-until-membership-is-stable
@@ -126,9 +131,9 @@
                   (db/exec-one! conn ["SELECT profile_id FROM team_profile_rel
                                        WHERE team_id = ? AND profile_id = ? FOR UPDATE"
                                       (:id team) (:id other)])
-                  (th/run-task! :objects-gc {})
+                  (t/is (not (:deleted (th/run-legacy-purge :file (:id file)))))
                   (t/is (some? (get-row :file (:id file))))))
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted true} (th/run-legacy-purge :file (:id file))))
     (t/is (nil? (get-row :file (:id file))))))
 
 (t/deftest locked-project-defers-file-until-path-is-stable
@@ -139,9 +144,9 @@
     (db/tx-run! th/*system*
                 (fn [{:keys [::db/conn]}]
                   (db/exec-one! conn ["SELECT id FROM project WHERE id = ? FOR UPDATE" (:id project)])
-                  (th/run-task! :objects-gc {})
+                  (t/is (not (:deleted (th/run-legacy-purge :file (:id file)))))
                   (t/is (some? (get-row :file (:id file))))))
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted true} (th/run-legacy-purge :file (:id file))))
     (t/is (nil? (get-row :file (:id file))))))
 
 (t/deftest removing-last-participant-defers-then-protects-the-file
@@ -152,9 +157,9 @@
     (db/tx-run! th/*system*
                 (fn [{:keys [::db/conn]}]
                   (db/delete! conn :team-profile-rel {:team-id (:id team) :profile-id (:id other)})
-                  (th/run-task! :objects-gc {})
+                  (t/is (not (:deleted (th/run-legacy-purge :file (:id file)))))
                   (t/is (some? (get-row :file (:id file))))))
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
     (t/is (some? (get-row :file (:id file))))))
 
 (t/deftest participant-cannot-enter-and-leave-during-visibility-check
@@ -188,7 +193,7 @@
                                          (when (= ::timeout (deref finish 10000 ::timeout))
                                            (throw (ex-info "visibility checkpoint timed out" {}))))))
                                  result))]
-        (reset! task (future (th/run-task! :objects-gc {})))
+        (reset! task (future (th/run-legacy-purge :file (:id file))))
         (t/is (= true (deref locked 10000 ::timeout)))
         (let [insertion (try
                           (db/tx-run! th/*system*
@@ -212,10 +217,10 @@
       (finally
         (deliver proceed true)
         (deliver finish true)
-        (when-let [collector @task]
-          (let [result (deref collector 10000 ::timeout)]
-            (when (= ::timeout result) (future-cancel collector))
-            (t/is (not= ::timeout result))))))
+        (when-let [purge @task]
+          (let [result (deref purge 10000 ::timeout)]
+            (when (= ::timeout result) (future-cancel purge))
+            (t/is (= {:deleted false} result))))))
     (t/is (some? (get-row :file (:id file))))))
 
 (t/deftest moved-file-uses-its-current-team-visibility
@@ -226,5 +231,5 @@
     (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
     (mark-owner ctx)
     (th/db-update! :file {:project-id (:id project)} {:id (:id file)})
-    (th/run-task! :objects-gc {})
+    (t/is (= {:deleted false} (th/run-legacy-purge :file (:id file))))
     (t/is (some? (get-row :file (:id file))))))

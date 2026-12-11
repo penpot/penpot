@@ -11,6 +11,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.deletion-model :as model]
+   [app.features.file-changes :as fchanges]
    [app.features.library-purge :as libraries]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
@@ -691,7 +692,9 @@
                                                :content-type "text/plain"
                                                :bucket "file-media-object"}))]
     (th/create-file-media-object* {:file-id file-id :media-id media})
-    (th/db-insert! :file-change {:file-id file-id :deleted-at (ct/in-future "24h")})
+    (th/db-insert! :file-change {:file-id file-id
+                                 :kind fchanges/revision-kind
+                                 :deleted-at (ct/in-future "24h")})
     (mark-file file-id)
     (th/with-audit-config (conj (flags) :nexus)
       [audit/submit (fn [cfg event]

@@ -244,16 +244,15 @@
     (let [ids (expire-font-variants team-id font-id)]
       (t/is (= 2 (count ids)))
       (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-        (let [res (th/run-legacy-objects-gc {})]
-          ;; Only the two consumed upload sessions are deleted synchronously.
-          (t/is (= 2 (:processed res))))
+        (t/is (= {:processed 2} (th/run-task! :upload-sessions-gc)))
+        (t/is (= {:admitted 2} (th/run-task! :font-variant-purge-scheduler)))
         (run-font-purge-jobs team-id ids)))
 
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8 :hours 3}))]
       (let [res (th/run-task! :storage-gc-touched {})]
         (t/is (= 0 (:freeze res)))
         ;; deleted = 8: the 6 font objects plus the 2 chunk objects touched
-        ;; by objects-gc when purging the consumed sessions
+        ;; by upload-sessions-gc when purging the consumed sessions
         (t/is (= 8 (:delete res)))))))
 
 (t/deftest font-deletion-2
@@ -316,8 +315,8 @@
     (let [ids (expire-font-variants team-id font-id)]
       (t/is (= 1 (count ids)))
       (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-        (let [res (th/run-legacy-objects-gc {})]
-          (t/is (= 2 (:processed res))))
+        (t/is (= {:processed 2} (th/run-task! :upload-sessions-gc)))
+        (t/is (= {:admitted 1} (th/run-task! :font-variant-purge-scheduler)))
         (run-font-purge-jobs team-id ids))
       (t/is (= 1 (count (th/db-query :team-font-variant
                                      {:team-id team-id :font-id (uuid/custom 10 2)})))))
@@ -326,7 +325,7 @@
       (let [res (th/run-task! :storage-gc-touched {})]
         (t/is (= 0 (:freeze res)))
         ;; deleted = 5: the 3 font objects plus the 2 chunk objects touched
-        ;; by objects-gc when purging the consumed sessions
+        ;; by upload-sessions-gc when purging the consumed sessions
         (t/is (= 5 (:delete res)))))))
 
 (t/deftest font-deletion-3
@@ -366,12 +365,12 @@
       (t/is (= 0 (:freeze res)))
       (t/is (= 0 (:delete res))))
 
-    ;; objects-gc at days 8, then storage-gc-touched at days 8 + 3h
+    ;; Purge references at day 8, then run storage-gc-touched three hours later.
     (let [ids (expire-font-variants team-id font-id)]
       (t/is (= #{(-> out1 :result :id)} ids))
       (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-        (let [res (th/run-legacy-objects-gc {})]
-          (t/is (= 2 (:processed res))))
+        (t/is (= {:processed 2} (th/run-task! :upload-sessions-gc)))
+        (t/is (= {:admitted 1} (th/run-task! :font-variant-purge-scheduler)))
         (run-font-purge-jobs team-id ids))
       (t/is (some? (th/db-get :team-font-variant {:id (-> out2 :result :id)}))))
 
@@ -379,7 +378,7 @@
       (let [res (th/run-task! :storage-gc-touched {})]
         (t/is (= 0 (:freeze res)))
         ;; deleted = 5: the 3 font objects plus the 2 chunk objects touched
-        ;; by objects-gc when purging the consumed sessions
+        ;; by upload-sessions-gc when purging the consumed sessions
         (t/is (= 5 (:delete res)))))))
 
 (t/deftest input-sanitization-1

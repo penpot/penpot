@@ -12,7 +12,6 @@
    [app.db :as db]
    [app.features.deletion-model :as deletion-model]
    [app.features.deletion-order :as orders]
-   [app.tasks.objects-gc :as ogc]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -21,9 +20,6 @@
 
 (defn- get-row [table id]
   (th/db-get table {:id id} {::db/remove-deleted false}))
-
-(defn- purge-chunk [id]
-  (#'ogc/delete-profiles-chunk (assoc th/*system* ::ogc/threshold (ct/now)) [id]))
 
 (defn- mark-due [id]
   (th/db-update! :profile {:deleted-at (ct/in-past "1h")} {:id id}))
@@ -38,7 +34,7 @@
     (mark-due id)
     (th/db-update! :team {:deleted-at earlier} {:id (:id team)})
     (let [deadline (:deleted-at (get-row :team (:id team)))]
-      (t/is (= 1 (purge-chunk id)))
+      (t/is (= {:deleted true} (th/run-legacy-purge :profile id)))
       (t/is (nil? (get-row :profile id)))
       (let [handoff (th/db-get :profile-purge-target {:profile-id id :team-id team-id})
             other   (th/db-get :profile-purge-target {:profile-id id :team-id (:id team)})
@@ -57,13 +53,13 @@
   (with-redefs [cf/flags (disj cf/flags :deletion-generations)]
     (verify-handoff)))
 
-(t/deftest full-collector-detaches-owned-job
+(t/deftest legacy-purge-detaches-owned-job
   (let [profile (th/create-profile* 1)
         id      (:id profile)
         job-id  (th/create-job* :export-binfile {:profile-id id})]
     (mark-due id)
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (th/run-task! :objects-gc {}))
+      (t/is (= {:deleted true} (th/run-legacy-purge :profile id))))
     (t/is (nil? (get-row :profile id)))
     (t/is (nil? (:profile-id (get-row :job job-id))))
     (t/is (true? (:is-user-job (get-row :job job-id))))))
@@ -76,7 +72,7 @@
     (th/db-insert! :team-profile-rel {:team-id team-id :profile-id (:id other) :can-edit true})
     (mark-due id)
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (zero? (purge-chunk id))))
+      (t/is (= {:deleted false :blocked "owned-team-has-participants"} (th/run-legacy-purge :profile id))))
     (t/is (some? (get-row :profile id)))
     (t/is (nil? (:deleted-at (get-row :team team-id))))
     (t/is (empty? (th/db-query :profile-purge-target {:profile-id id})))))
@@ -88,7 +84,7 @@
     (mark-due id)
     (th/db-update! :team-profile-rel {:is-owner false} {:team-id team-id :profile-id id})
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (zero? (purge-chunk id))))
+      (t/is (= {:deleted false :blocked "unverified-defaults"} (th/run-legacy-purge :profile id))))
     (t/is (some? (get-row :profile id)))
     (t/is (nil? (:deleted-at (get-row :team team-id))))
     (t/is (empty? (th/db-query :profile-purge-target {:profile-id id})))))
@@ -102,7 +98,7 @@
     (th/db-update! :team {:deleted-at (ct/in-past "1h")} {:id team-id})
     (orders/record-order th/*system* :team team-id order)
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (= 1 (purge-chunk id))))
+      (t/is (= {:deleted true} (th/run-legacy-purge :profile id))))
     (t/is (= (:generation order) (:generation (orders/get-deletion-order th/*system* :team team-id))))
     (t/is (nil? (th/db-get :profile-purge-target {:profile-id id :team-id team-id})))))
 
@@ -115,7 +111,7 @@
                   (db/update! cfg :team {:deleted-at (ct/in-past "1h")} {:id default-team-id})
                   (deletion-model/record cfg :team default-team-id)))
     (with-redefs [cf/flags #{}]
-      (t/is (= 1 (purge-chunk id))))
+      (t/is (= {:deleted true} (th/run-legacy-purge :profile id))))
     (t/is (nil? (get-row :profile id)))
     (t/is (deletion-model/registered? th/*system* :team default-team-id))
     (t/is (nil? (orders/get-deletion-order th/*system* :team default-team-id)))
@@ -134,7 +130,7 @@
                   (db/update! cfg :team {:deleted-at (ct/in-past "1h")} {:id team-id})
                   (deletion-model/record cfg :team team-id)))
     (with-redefs [cf/flags #{}]
-      (t/is (= 1 (purge-chunk id))))
+      (t/is (= {:deleted true} (th/run-legacy-purge :profile id))))
     (t/is (some? (th/db-get :profile-purge-target {:profile-id id :team-id default-team-id})))
     (t/is (nil? (th/db-get :profile-purge-target {:profile-id id :team-id team-id})))
     (t/is (nil? (orders/get-deletion-order th/*system* :team team-id)))
@@ -160,7 +156,7 @@
                                            (catch java.sql.SQLException cause
                                              (.getSQLState cause)))))
                                (apply delete cfg table where opts))]
-      (t/is (= 1 (purge-chunk id))))
+      (t/is (= {:deleted true} (th/run-legacy-purge :profile id))))
     (t/is (= "55P03" @state))
     (t/is (some? (th/db-get :profile-purge-target {:profile-id id :team-id team-id})))))
 
@@ -171,8 +167,8 @@
     (mark-due (:id restored))
     (th/db-update! :profile {:deleted-at nil} {:id (:id restored)})
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (zero? (purge-chunk (:id future))))
-      (t/is (zero? (purge-chunk (:id restored)))))
+      (t/is (= {:deleted false} (th/run-legacy-purge :profile (:id future))))
+      (t/is (= {:deleted false} (th/run-legacy-purge :profile (:id restored)))))
     (t/is (some? (get-row :profile (:id future))))
     (t/is (some? (get-row :profile (:id restored))))))
 
@@ -182,7 +178,7 @@
     (mark-due id)
     (deletion-model/record th/*system* :profile id)
     (with-redefs [cf/flags (conj (disj cf/flags :root-only-deletion) :deletion-generations)]
-      (t/is (zero? (purge-chunk id))))
+      (t/is (= {:deleted false :blocked "root-only-profile"} (th/run-legacy-purge :profile id))))
     (t/is (some? (get-row :profile id)))
     (t/is (nil? (:deleted-at (get-row :team (:default-team-id profile)))))))
 
@@ -193,7 +189,7 @@
     (orders/record-order th/*system* :profile id
                          {:root-type :team :root-id (uuid/next) :generation (uuid/next)})
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (zero? (purge-chunk id))))
+      (t/is (= {:deleted false} (th/run-legacy-purge :profile id))))
     (t/is (some? (get-row :profile id)))
     (t/is (empty? (th/db-query :profile-purge-target {:profile-id id})))))
 
@@ -211,7 +207,7 @@
                                              (some? (db/get* cfg :profile-purge-target {:team-id team-id})))
                                      (throw (ex-info "rollback" {})))
                                  (apply delete cfg table where opts)))]
-      (t/is (zero? (purge-chunk id))))
+      (t/is (nil? (th/run-legacy-purge :profile id))))
     (t/is @handoff-seen)
     (t/is (some? (get-row :profile id)))
     (t/is (nil? (:deleted-at (get-row :team team-id))))

@@ -320,7 +320,7 @@
         live    (th/create-file* 3 {:profile-id (:id profile) :project-id (:id project)})
         deadline (ct/in-future "24h")]
     (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
-    (th/db-update! :file {:deleted-at deadline} {:id (:id sibling)})
+    (th/db-update! :file {:deleted-at (ct/plus deadline "1h")} {:id (:id sibling)})
     (deletion-model/record th/*system* :project (:id project))
     (deletion-model/record th/*system* :file (:id sibling))
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
@@ -343,7 +343,7 @@
         media   (th/create-file-media-object* {:file-id (:id file) :media-id (:id object)})
         at      (ct/in-future "24h")]
     (th/db-update! :file {:deleted-at at} {:id (:id file)})
-    (th/db-update! :file-media-object {:deleted-at at} {:id (:id media)})
+    (th/db-update! :file-media-object {:deleted-at (ct/plus at "1h")} {:id (:id media)})
     (deletion-model/record th/*system* :file (:id file))
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
       (restore-files-in-trash profile #{(:id file)}))
@@ -372,7 +372,7 @@
         file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
         at      (ct/in-future "24h")]
     (th/db-update! :project {:deleted-at at} {:id (:id project)})
-    (th/db-update! :file {:deleted-at at} {:id (:id file)})
+    (th/db-update! :file {:deleted-at (ct/plus at "1h")} {:id (:id file)})
     (deletion-model/record th/*system* :project (:id project))
     (deletion-model/record th/*system* :file (:id file))
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
@@ -669,7 +669,7 @@
         (t/is (some? (th/db-get :file-library-rel {:file-id (:id survivor)
                                                    :library-file-id (:id library)})))))))
 
-(t/deftest collector-defers-a-file-that-still-needs-soft-cascade
+(t/deftest legacy-purge-defers-a-file-that-still-needs-soft-cascade
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})
@@ -680,10 +680,10 @@
                                (fn [cfg]
                                  (db/update! cfg :file {:deleted-at at} {:id file-id})
                                  (deletion-order/admit-delete cfg :file file-id at)))]
-        (th/run-legacy-objects-gc {})
+        (t/is (= {:deleted false} (th/run-legacy-purge :file file-id)))
         (t/is (some? (th/db-get :file {:id file-id} {::db/remove-deleted false})))
         (th/run-task! :delete-object params)
-        (th/run-legacy-objects-gc {})
+        (t/is (= {:deleted false} (th/run-legacy-purge :file file-id)))
         (t/is (some? (db/get* th/*system* :file {:id file-id} {::db/remove-deleted false})))
         (t/is (some? (:propagated-at (deletion-order/get-deletion-order th/*system* :file file-id))))))))
 
@@ -973,8 +973,8 @@
         (t/is (nil? (get-deadline :file-change revision)))
         (t/is (nil? (get-deadline :file-data revision)))
         (t/is (= snap-date (get-deadline :file-change snapshot))))
-      (th/run-legacy-objects-gc {})
-      (t/testing "the legacy collector defers the file protected by the project marker"
+      (t/is (= {:deleted false} (th/run-legacy-purge :file file-id)))
+      (t/testing "legacy purge defers the file protected by the project marker"
         (t/is (some? (th/db-get :file-change {:id (:id revision)} {::db/remove-deleted false})))
         (t/is (some? (th/db-get :file-data {:file-id file-id :id (:id revision)}
                                 {::db/remove-deleted false})))

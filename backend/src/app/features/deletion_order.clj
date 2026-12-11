@@ -62,7 +62,7 @@
           (db/exec! conn [sql (name object) (db/create-array conn "uuid" ids)]))))
 
 (defn forget-orders
-  "Retire orders and root-only markers after deleting their objects in the same transaction."
+  "Retire orders and root-only markers when locked objects are restored or deleted."
   [{:keys [::db/conn]} object ids]
   (let [ids (db/create-array conn "uuid" ids)]
     (when (contains? #{:project :team} object)

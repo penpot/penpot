@@ -17,6 +17,7 @@
    [app.features.file-snapshots :as fsnap]
    [app.jobs :as jobs]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files :as files]
    [app.srepl.cli :as cli]
    [app.srepl.main :as srepl]
    [app.system :as sys]
@@ -674,7 +675,197 @@
                 (db/update! cfg object {:deleted-at deadline} {:id id})
                 (deletion-model/record cfg object id))))
 
-(t/deftest legacy-project-restore-keeps-root-only-file
+(t/deftest file-restore-clears-only-matching-descendant-marks
+  (let [profile   (th/create-profile* 1)
+        file      (create-snapshot-test-file profile 1)
+        matching  (create-snapshot file {:label "Matching" :created-by "system"})
+        _         (save-page-name profile file "Next revision")
+        different (create-snapshot file {:label "Different" :created-by "system"})
+        deadline  (ct/truncate (ct/in-future "1h") :micros)
+        other     (ct/truncate (ct/in-future "2h") :micros)]
+    (th/db-update! :file-change {:deleted-at deadline} {:id (:id matching)})
+    (th/db-update! :file-change {:deleted-at other} {:id (:id different)})
+    (mark-root-only :file file deadline)
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :restored (srepl/restore-file! file))))
+    (t/is (nil? (get-deleted-at :file file)))
+    (t/is (nil? (get-deleted-at :file-change (:id matching))))
+    (t/is (= other (get-deleted-at :file-change (:id different))))
+    (t/is (not (deletion-model/registered? th/*system* :file file)))))
+
+(t/deftest project-restore-prunes-differently-marked-files
+  (let [profile   (th/create-profile* 1)
+        project   (:default-project-id profile)
+        opts      {:profile-id (:id profile) :project-id project}
+        matching  (:id (th/create-file* 1 opts))
+        different (:id (th/create-file* 2 opts))
+        deadline  (ct/truncate (ct/in-future "1h") :micros)
+        other     (ct/truncate (ct/in-future "2h") :micros)]
+    (mark-root-only :project project deadline)
+    (mark-root-only :file matching deadline)
+    (mark-root-only :file different other)
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :restored (srepl/restore-project! project))))
+    (t/is (nil? (get-deleted-at :file matching)))
+    (t/is (not (deletion-model/registered? th/*system* :file matching)))
+    (t/is (= other (get-deleted-at :file different)))
+    (t/is (deletion-model/registered? th/*system* :file different))))
+
+(t/deftest team-restore-traverses-live-projects-and-preserves-other-branches
+  (let [profile   (th/create-profile* 1)
+        team      (:default-team-id profile)
+        live      (:default-project-id profile)
+        blocked   (:id (th/create-project* 2 {:profile-id (:id profile) :team-id team}))
+        matching  (:id (th/create-file* 1 {:profile-id (:id profile) :project-id live}))
+        hidden    (:id (th/create-file* 2 {:profile-id (:id profile) :project-id blocked}))
+        font      (uuid/next)
+        other-font (uuid/next)
+        deadline  (ct/truncate (ct/in-future "1h") :micros)
+        other     (ct/truncate (ct/in-future "2h") :micros)
+        variant   {:team-id team :profile-id (:id profile) :font-id (uuid/next)
+                   :font-family "Test" :font-weight 400 :font-style "normal"}]
+    (th/db-insert! :team-font-variant (assoc variant :id font :deleted-at deadline))
+    (th/db-insert! :team-font-variant (assoc variant :id other-font :deleted-at other))
+    (mark-root-only :team team deadline)
+    (mark-root-only :project blocked other)
+    (mark-root-only :file matching deadline)
+    (mark-root-only :file hidden deadline)
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :restored (srepl/restore-team! team))))
+    (t/is (nil? (get-deleted-at :file matching)))
+    (t/is (= deadline (get-deleted-at :file hidden)))
+    (t/is (deletion-model/registered? th/*system* :file hidden))
+    (t/is (= other (get-deleted-at :project blocked)))
+    (t/is (nil? (get-deleted-at :team-font-variant font)))
+    (t/is (= other (get-deleted-at :team-font-variant other-font)))))
+
+(t/deftest profile-restore-traverses-shared-owned-teams-but-not-foreign-teams
+  (let [profile  (th/create-profile* 1)
+        other    (th/create-profile* 2)
+        team     (:default-team-id profile)
+        shared   (:id (th/create-team* 2 {:profile-id (:id profile)}))
+        foreign  (:default-team-id other)
+        project  (:default-project-id profile)
+        file     (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project}))
+        shared-project (:id (th/create-project* 3 {:profile-id (:id profile) :team-id shared}))
+        shared-file (:id (th/create-file* 3 {:profile-id (:id profile) :project-id shared-project}))
+        deadline (ct/truncate (ct/in-future "1h") :micros)]
+    (th/db-insert! :team-profile-rel {:team-id shared :profile-id (:id other)})
+    (th/db-insert! :team-profile-rel {:team-id foreign :profile-id (:id profile)})
+    (mark-root-only :profile (:id profile) deadline)
+    (th/db-update! :team {:deleted-at deadline} {:id shared})
+    (th/db-update! :project {:deleted-at deadline} {:id shared-project})
+    (th/db-update! :file {:deleted-at deadline} {:id shared-file})
+    (mark-root-only :team foreign deadline)
+    (mark-root-only :file file deadline)
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :restored (srepl/restore-profile! (:id profile)))))
+    (t/is (nil? (get-deleted-at :file file)))
+    (t/is (nil? (get-deleted-at :team team)))
+    (t/is (nil? (get-deleted-at :team shared)))
+    (t/is (nil? (get-deleted-at :project shared-project)))
+    (t/is (nil? (get-deleted-at :file shared-file)))
+    (t/is (= deadline (get-deleted-at :team foreign)))
+    (t/is (not (deletion-model/registered? th/*system* :team shared)))
+    (t/is (deletion-model/registered? th/*system* :team foreign))))
+
+(t/deftest profile-restore-retires-legacy-orders-only-on-restored-branches
+  (let [profile  (th/create-profile* 1)
+        team     (:default-team-id profile)
+        project  (:default-project-id profile)
+        blocked  (:id (th/create-project* 2 {:profile-id (:id profile) :team-id team}))
+        deadline (ct/truncate (ct/in-future "1h") :micros)
+        other    (ct/truncate (ct/in-future "2h") :micros)
+        order    {:generation (uuid/next) :root-type :profile :root-id (:id profile)}]
+    (th/db-update! :profile {:deleted-at deadline} {:id (:id profile)})
+    (th/db-update! :team {:deleted-at deadline} {:id team})
+    (th/db-update! :project {:deleted-at deadline} {:id project})
+    (th/db-update! :project {:deleted-at other} {:id blocked})
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (deletion-order/record-order cfg :profile (:id profile) order)
+                  (deletion-order/record-order cfg :team team order)
+                  (deletion-order/record-order cfg :project project order)
+                  (deletion-order/record-order cfg :project blocked order)))
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :restored (srepl/restore-profile! (:id profile)))))
+    (t/is (nil? (deletion-order/get-deletion-order th/*system* :profile (:id profile))))
+    (t/is (nil? (deletion-order/get-deletion-order th/*system* :team team)))
+    (t/is (nil? (deletion-order/get-deletion-order th/*system* :project project)))
+    (t/is (some? (deletion-order/get-deletion-order th/*system* :project blocked)))
+    (t/is (= other (get-deleted-at :project blocked)))))
+
+(t/deftest profile-restore-locks-file-and-font-storage-together
+  (let [profile  (th/create-profile* 1)
+        team-a   (:default-team-id profile)
+        team-b   (:id (th/create-team* 2 {:profile-id (:id profile)}))
+        project-a (:default-project-id profile)
+        project-b (:id (th/create-project* 2 {:profile-id (:id profile) :team-id team-b}))
+        file-a   (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project-a}))
+        file-b   (:id (th/create-file* 2 {:profile-id (:id profile) :project-id project-b}))
+        blob-a   (uuid/next)
+        blob-b   (uuid/next)
+        font-a   (uuid/next)
+        font-b   (uuid/next)
+        hidden   (uuid/next)
+        change   (uuid/next)
+        deadline (ct/truncate (ct/in-future "1h") :micros)
+        other    (ct/truncate (ct/in-future "2h") :micros)
+        exec-one db/exec-one!
+        locks    (atom [])]
+    (doseq [id [blob-a blob-b font-a font-b hidden]]
+      (th/db-insert! :storage-object {:id id :size 10 :backend "test" :deleted-at deadline}))
+    (th/db-insert! :file-thumbnail {:file-id file-a :revn 1 :media-id blob-a :deleted-at deadline})
+    (th/db-insert! :file-thumbnail {:file-id file-b :revn 1 :media-id blob-b :deleted-at deadline})
+    (th/db-insert! :file-change {:id change :file-id file-a :kind 1 :label "Hidden" :deleted-at other})
+    (th/db-insert! :file-data {:id change :file-id file-a :type "snapshot"
+                               :deleted-at deadline :storage-object-id hidden})
+    (doseq [[team blob] [[team-a font-a] [team-b font-b]]]
+      (th/db-insert! :team-font-variant {:id (uuid/next) :team-id team :profile-id (:id profile)
+                                         :font-id (uuid/next) :font-family "Test"
+                                         :font-weight 400 :font-style "normal"
+                                         :woff1-file-id blob :deleted-at deadline}))
+    (th/db-update! :profile {:deleted-at deadline} {:id (:id profile)})
+    (doseq [team [team-a team-b]]
+      (th/db-update! :team {:deleted-at deadline} {:id team}))
+    (doseq [file [file-a file-b]]
+      (th/db-update! :file {:deleted-at deadline} {:id file}))
+    (with-redefs [sys/system th/*system*
+                  db/exec-one! (fn [conn query & args]
+                                 (when (str/includes? (first query) "FOR UPDATE OF so")
+                                   (swap! locks conj (first query)))
+                                 (exec-one conn query (first args)))]
+      (t/is (= :restored (srepl/restore-profile! (:id profile)))))
+    (t/is (= 1 (count @locks)))
+    (t/is (str/includes? (first @locks) "ORDER BY so.id"))
+    (doseq [id [blob-a blob-b font-a font-b]]
+      (t/is (nil? (get-deleted-at :storage-object id))))
+    (t/is (= deadline (get-deleted-at :storage-object hidden)))))
+
+(t/deftest team-restore-rolls-back-storage-and-descendant-marks
+  (let [profile  (th/create-profile* 1)
+        team     (:default-team-id profile)
+        deadline (ct/truncate (ct/in-future "1h") :micros)
+        blob     (uuid/next)
+        variant  (uuid/next)
+        restore  files/restore-matching-file-marks]
+    (th/db-insert! :storage-object {:id blob :size 10 :backend "test" :deleted-at deadline})
+    (th/db-insert! :team-font-variant {:id variant :team-id team :profile-id (:id profile)
+                                       :font-id (uuid/next) :font-family "Test"
+                                       :font-weight 400 :font-style "normal"
+                                       :woff1-file-id blob :deleted-at deadline})
+    (mark-root-only :team team deadline)
+    (with-redefs [sys/system th/*system*
+                  files/restore-matching-file-marks (fn [& args]
+                                                      (apply restore args)
+                                                      (throw (ex-info "rollback" {})))]
+      (t/is (thrown? clojure.lang.ExceptionInfo (srepl/restore-team! team))))
+    (t/is (= deadline (get-deleted-at :storage-object blob)))
+    (t/is (= deadline (get-deleted-at :team-font-variant variant)))
+    (t/is (= deadline (get-deleted-at :team team)))
+    (t/is (deletion-model/registered? th/*system* :team team))))
+
+(t/deftest legacy-project-restore-clears-matching-root-only-file
   (let [profile  (th/create-profile* 1)
         project  (:default-project-id profile)
         opts     {:profile-id (:id profile) :project-id project}
@@ -689,10 +880,10 @@
       (t/is (= :restored (srepl/restore-project! project))))
     (t/is (nil? (get-deleted-at :project project)))
     (t/is (nil? (get-deleted-at :file sibling)))
-    (t/is (= deadline (get-deleted-at :file child)))
-    (t/is (deletion-model/registered? th/*system* :file child))))
+    (t/is (nil? (get-deleted-at :file child)))
+    (t/is (not (deletion-model/registered? th/*system* :file child)))))
 
-(t/deftest legacy-team-restore-keeps-root-only-project
+(t/deftest legacy-team-restore-clears-matching-root-only-project
   (let [profile  (th/create-profile* 1)
         team     (:default-team-id profile)
         child    (:default-project-id profile)
@@ -706,10 +897,10 @@
       (t/is (= :restored (srepl/restore-team! team))))
     (t/is (nil? (get-deleted-at :team team)))
     (t/is (nil? (get-deleted-at :project sibling)))
-    (t/is (= deadline (get-deleted-at :project child)))
-    (t/is (deletion-model/registered? th/*system* :project child))))
+    (t/is (nil? (get-deleted-at :project child)))
+    (t/is (not (deletion-model/registered? th/*system* :project child)))))
 
-(t/deftest legacy-profile-restore-keeps-root-only-team-out-of-audit
+(t/deftest legacy-profile-restore-audits-matching-root-only-team
   (let [profile  (th/create-profile* 1)
         id       (:id profile)
         child    (:default-team-id profile)
@@ -722,14 +913,14 @@
       (with-redefs [sys/system th/*system*
                     cf/flags (-> cf/flags (conj :root-only-deletion) (disj :deletion-generations))]
         (t/is (= :restored (srepl/restore-profile! id))))
-      (t/is (= [sibling] (get-in (second (first (:call-args-list @audit-mock)))
-                                 [:props :team-ids]))))
+      (t/is (= #{child sibling} (set (get-in (second (first (:call-args-list @audit-mock)))
+                                             [:props :team-ids])))))
     (t/is (nil? (get-deleted-at :profile id)))
     (t/is (nil? (get-deleted-at :team sibling)))
-    (t/is (= deadline (get-deleted-at :team child)))
-    (t/is (deletion-model/registered? th/*system* :team child))))
+    (t/is (nil? (get-deleted-at :team child)))
+    (t/is (not (deletion-model/registered? th/*system* :team child)))))
 
-(t/deftest generation-project-restore-keeps-root-only-file-with-old-order
+(t/deftest generation-project-restore-clears-matching-root-only-file-with-old-order
   (let [profile    (th/create-profile* 1)
         project    (:default-project-id profile)
         file       (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project}))
@@ -744,10 +935,10 @@
     (with-redefs [sys/system th/*system*
                   cf/flags (conj cf/flags :deletion-generations :root-only-deletion)]
       (t/is (= :restored (srepl/restore-project! project))))
-    (t/is (= deadline (get-deleted-at :file file)))
-    (t/is (deletion-model/registered? th/*system* :file file))))
+    (t/is (nil? (get-deleted-at :file file)))
+    (t/is (not (deletion-model/registered? th/*system* :file file)))))
 
-(t/deftest root-only-profile-restore-audits-no-teams
+(t/deftest root-only-profile-restore-audits-matching-team
   (let [profile  (th/create-profile* 1)
         id       (:id profile)
         team     (:default-team-id profile)
@@ -758,9 +949,9 @@
       (with-redefs [sys/system th/*system*
                     cf/flags (conj cf/flags :root-only-deletion)]
         (t/is (= :restored (srepl/restore-profile! id))))
-      (t/is (= [] (get-in (second (first (:call-args-list @audit-mock)))
-                          [:props :team-ids]))))
-    (t/is (= deadline (get-deleted-at :team team)))
+      (t/is (= [team] (get-in (second (first (:call-args-list @audit-mock)))
+                              [:props :team-ids]))))
+    (t/is (nil? (get-deleted-at :team team)))
     (t/is (not (deletion-model/registered? th/*system* :profile id)))))
 
 (defn- check-root-only

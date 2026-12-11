@@ -635,7 +635,7 @@
       (th/run-pending-jobs)
 
       (t/testing "the retention deadline still protects the file and its blobs in trash"
-        (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
+        (t/is (= {:admitted 0} (th/run-task! :file-purge-scheduler {})))
         (t/is (every? some? (map #(sto/get-object storage %) ref-ids))))
 
       (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})

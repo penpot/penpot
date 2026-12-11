@@ -28,7 +28,7 @@
 (def ^:private schema:params reason/schema:profile-params)
 
 (defn- execute-purge
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id generation]}]
+  [{:keys [::db/conn] :as cfg} {:keys [profile-id generation legacy]}]
   (or
    (when (profile-purge/jobs-enabled?)
      (when-let [row (lifecycle/lock-rows db/exec-one! conn ["SELECT id, deleted_at, default_team_id, default_project_id, photo_id
@@ -36,13 +36,14 @@
                                                             profile-id])]
        (when (and (:deleted-at row) (not (ct/is-after? (:deleted-at row) (ct/now))))
          (let [order (orders/get-deletion-order conn :profile profile-id)]
-           (when (profile-data/own-order? profile-id generation order)
+           (when (if legacy (nil? order) (profile-data/own-order? profile-id generation order))
              (if-let [blocked (profile-data/prepare-deleted-profile cfg row order)]
                {:deleted false :blocked (name blocked)}
                (do
                  (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                  (profile-data/delete-profile cfg row)
-                 (audit/submit-hard-delete-event cfg "purge-profile" :profile-ids [profile-id])
+                 (when-not legacy
+                   (audit/submit-hard-delete-event cfg "purge-profile" :profile-ids [profile-id]))
                  {:deleted true})))))))
    {:deleted false}))
 

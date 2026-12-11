@@ -84,15 +84,18 @@
       (t/is (= {:admitted 0} (th/run-task! :project-purge-scheduler {})))
       (t/is (= 1 (count (th/db-query :job {:name "purge-project"})))))))
 
-(t/deftest scheduler-requires-marker-but-not-legacy-flag
+(t/deftest collector-work-does-not-adopt-a-later-root-marker
   (let [{:keys [project-id]} (branch)]
     (th/db-update! :project {:deleted-at (ct/in-past "1h")} {:id project-id})
     (with-redefs [cf/flags (flags)]
-      (t/is (= {:admitted 0} (th/run-task! :project-purge-scheduler {})))
-      (model/record th/*system* :project project-id))
+      (t/is (= {:admitted 1} (th/run-task! :project-purge-scheduler {})))
+      (model/record th/*system* :project project-id)
+      (let [job (first (th/db-query :job {:name "purge-project" :status "new"}))]
+        (t/is (= {:deleted false} (:result (execute job))))
+        (th/db-update! :job {:created-at (ct/in-past "2m")} {:id (:id job)})))
     (with-redefs [cf/flags (disj (flags) :project-purge-jobs)]
       (t/is (= {:admitted 1} (th/run-task! :project-purge-scheduler {})))
-      (t/is (= 1 (count (th/db-query :job {:name "purge-project"})))))))
+      (t/is (= 1 (count (th/db-query :job {:name "purge-project" :status "new"})))))))
 
 (t/deftest failed-admission-rolls-back-cursors
   (let [{:keys [team-id]} (branch)]

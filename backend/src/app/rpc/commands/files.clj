@@ -1537,40 +1537,38 @@
     WHERE id = ANY(?::uuid[])")
 
 (def ^:private sql:restore-file-changes
-  ;; Keep the old restore behavior for snapshots. Clear a revision date
-  ;; only if an old writer copied the file's date onto a retained revision.
   "UPDATE file_change AS fc
       SET deleted_at = NULL, updated_at = now()
-     FROM file AS f
+     FROM file AS f JOIN project AS p ON p.id = f.project_id
     WHERE f.id = ANY(?::uuid[])
       AND fc.file_id = f.id
-      AND fc.deleted_at IS NOT NULL
-      AND (fc.label IS NOT NULL
-           OR (fc.deleted_at = f.deleted_at
-               AND EXISTS (SELECT 1 FROM file_data AS fd
-                            WHERE fd.file_id = fc.file_id AND fd.id = fc.id
-                              AND fd.type = 'revision')))")
+      AND fc.deleted_at = COALESCE(f.deleted_at, p.deleted_at)")
 
 (def ^:private sql:restore-file-data
   "UPDATE file_data AS fd
       SET deleted_at = NULL
-     FROM file AS f
+     FROM file AS f JOIN project AS p ON p.id = f.project_id
     WHERE f.id = ANY(?::uuid[])
       AND fd.file_id = f.id
-      AND fd.deleted_at IS NOT NULL
-      AND (fd.type <> 'revision' OR fd.deleted_at = f.deleted_at)")
+      AND fd.deleted_at = COALESCE(f.deleted_at, p.deleted_at)")
 
 (def ^:private sql:restore-file-media-objects
-  "UPDATE file_media_object SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
+  "UPDATE file_media_object AS child SET deleted_at = null
+     FROM file AS f JOIN project AS p ON p.id = f.project_id
+    WHERE f.id = ANY(?::uuid[]) AND child.file_id = f.id
+      AND child.deleted_at = COALESCE(f.deleted_at, p.deleted_at)")
 
 (def ^:private sql:restore-file-thumbnails
-  "UPDATE file_thumbnail SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
+  "UPDATE file_thumbnail AS child SET deleted_at = null
+     FROM file AS f JOIN project AS p ON p.id = f.project_id
+    WHERE f.id = ANY(?::uuid[]) AND child.file_id = f.id
+      AND child.deleted_at = COALESCE(f.deleted_at, p.deleted_at)")
 
 (def ^:private sql:restore-file-tagged-object-thumbnails
-  "UPDATE file_tagged_object_thumbnail SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
+  "UPDATE file_tagged_object_thumbnail AS child SET deleted_at = null
+     FROM file AS f JOIN project AS p ON p.id = f.project_id
+    WHERE f.id = ANY(?::uuid[]) AND child.file_id = f.id
+      AND child.deleted_at = COALESCE(f.deleted_at, p.deleted_at)")
 
 (def ^:private sql:restore-storage-objects
   ;; Collect referenced storage ids first (UUID set), then join by PK.
@@ -1578,6 +1576,8 @@
   ;; the reference is already a uuid and no JSON cast is needed.
   "WITH ids AS (SELECT unnest(?::uuid[]) AS file_id),
         refs AS (
+          SELECT unnest(?::uuid[]) AS id
+          UNION
           SELECT fmo.media_id AS id
             FROM file_media_object AS fmo
             JOIN ids ON (ids.file_id = fmo.file_id)
@@ -1607,6 +1607,10 @@
              JOIN ids ON (ids.file_id = fd.file_id)
             WHERE fd.deleted_at IS NULL
               AND fd.storage_object_id IS NOT NULL
+              AND (fd.type NOT IN ('snapshot', 'revision')
+                   OR NOT EXISTS (SELECT 1 FROM file_change AS fc
+                                   WHERE fc.file_id = fd.file_id AND fc.id = fd.id
+                                     AND fc.deleted_at IS NOT NULL))
         ),
         locked AS (
           SELECT so.id
@@ -1624,20 +1628,87 @@
 (defn- restore-files
   [conn file-ids]
   (let [file-ids (db/create-array conn "uuid" file-ids)]
-    ;; Match snapshot deletion's lock order. Keep the file's date until
-    ;; both statements have cleared marks inherited from it.
+    ;; Match snapshot deletion's lock order and keep the deadline until all
+    ;; descendant marks have been compared with it.
     (db/exec-one! conn [sql:restore-file-changes file-ids])
     (db/exec-one! conn [sql:restore-file-data file-ids])
-    (db/exec-one! conn [sql:restore-files file-ids])
     (db/exec-one! conn [sql:restore-file-media-objects file-ids])
     (db/exec-one! conn [sql:restore-file-thumbnails file-ids])
     (db/exec-one! conn [sql:restore-file-tagged-object-thumbnails file-ids])
+    (db/exec-one! conn ["DELETE FROM object_deletion_order AS d
+                         USING file AS f
+                         WHERE d.object_type = 'file' AND d.object_id = f.id
+                           AND f.id = ANY(?::uuid[]) AND f.deleted_at IS NOT NULL" file-ids])
+    (db/exec-one! conn [sql:restore-files file-ids])))
 
-    ;; NOTE: the storage objects referenced by the rows we just brought back
-    ;; must stop being marked for deletion. The storage GC cannot delete an
-    ;; object that a live row references (those foreign keys are `NO ACTION`),
-    ;; so a marked object that comes back to life is skipped forever otherwise.
-    (db/exec-one! conn [sql:restore-storage-objects file-ids])))
+(defn- restore-root-file-marks
+  [conn file-ids deadline]
+  ;; Equality is a compatibility heuristic, not proof of ancestry: it can
+  ;; also clear an independent mark that happens to have the same deadline.
+  (let [ids (db/create-array conn "uuid" file-ids)]
+    ;; Snapshot deletion and file purge lock metadata before payloads.
+    (db/exec-one! conn ["UPDATE file_change SET deleted_at = NULL, updated_at = now()
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_data SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_media_object SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_thumbnail SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_tagged_object_thumbnail SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["DELETE FROM root_only_deletion_marker
+                         WHERE object_type = 'file' AND object_id = ANY(?::uuid[])
+                           AND EXISTS (SELECT 1 FROM file WHERE id = object_id AND deleted_at = ?)"
+                        ids deadline])
+    (db/exec-one! conn ["DELETE FROM object_deletion_order AS d
+                         USING file AS f
+                         WHERE d.object_type = 'file' AND d.object_id = f.id
+                           AND f.id = ANY(?::uuid[]) AND f.deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file SET deleted_at = NULL, has_media_trimmed = false
+                         WHERE id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])))
+
+(defn- restore-matching-file-groups
+  [conn groups]
+  (doseq [[deadline file-ids] groups]
+    (restore-root-file-marks conn file-ids deadline)))
+
+(defn restore-matching-file-marks
+  "Clear file and descendant marks equal to deadline and revive live storage
+  references. The caller must select authorized files, stop at independently
+  marked branches, and lock their hierarchy and file rows before calling.
+  Pass all file IDs and additional live storage references in one call to
+  lock storage objects in UUID order."
+  ([conn file-ids deadline]
+   (restore-matching-file-marks conn file-ids deadline []))
+  ([conn file-ids deadline storage-ids]
+   (when (seq file-ids)
+     (restore-matching-file-groups conn [[deadline file-ids]]))
+   (when (or (seq file-ids) (seq storage-ids))
+     (db/exec-one! conn [sql:restore-storage-objects
+                         (db/create-array conn "uuid" file-ids)
+                         (db/create-array conn "uuid" storage-ids)]))))
+
+(defn- restore-root-marks
+  [conn project-ids file-ids]
+  (let [projects (db/create-array conn "uuid" project-ids)
+        files    (db/create-array conn "uuid" file-ids)
+        rows     (db/exec! conn ["SELECT f.id, CASE WHEN p.id = ANY(?::uuid[])
+                                                      THEN p.deleted_at ELSE f.deleted_at END AS deadline
+                                    FROM file AS f JOIN project AS p ON p.id = f.project_id
+                                   WHERE (p.id = ANY(?::uuid[]) AND p.deleted_at IS NOT NULL
+                                          AND (f.deleted_at IS NULL OR f.deleted_at = p.deleted_at))
+                                      OR f.id = ANY(?::uuid[])
+                                   ORDER BY f.id FOR UPDATE OF f NOWAIT"
+                                 projects projects files])]
+    (restore-matching-file-groups
+     conn
+     (->> rows
+          (filter :deadline)
+          (group-by :deadline)
+          (sort-by key)
+          (mapv (fn [[deadline group]] [deadline (mapv :id group)]))))
+    (mapv :id rows)))
 
 (def ^:private sql:restore-projects
   "UPDATE project SET deleted_at = null WHERE id = ANY(?::uuid[])")
@@ -1645,6 +1716,10 @@
 (defn- restore-projects
   [conn project-ids]
   (let [project-ids (db/create-array conn "uuid" project-ids)]
+    (db/exec-one! conn ["DELETE FROM object_deletion_order AS d
+                         USING project AS p
+                         WHERE d.object_type = 'project' AND d.object_id = p.id
+                           AND p.id = ANY(?::uuid[]) AND p.deleted_at IS NOT NULL" project-ids])
     (->> (db/exec-one! conn [sql:restore-projects project-ids])
          (db/get-update-count))))
 
@@ -1695,13 +1770,13 @@
     current))
 
 (defn- check-restore-deadlines
-  [conn scope]
+  [_conn scope]
   (deadlines/check-restore-deadlines
    (ct/now)
-   (mapcat (fn [{:keys [file-deleted-at project-deleted-at project-id]}]
+   (mapcat (fn [{:keys [file-deleted-at project-deleted-at]}]
              (cond-> [project-deleted-at]
                (not (and file-deleted-at project-deleted-at
-                         (deletion-model/registered? conn :project project-id)))
+                         (not= file-deleted-at project-deleted-at)))
                (conj file-deleted-at)))
            scope)))
 
@@ -1761,8 +1836,9 @@
         root-projects (into #{} (filter #(deletion-model/registered? conn :project %)) projects)
         legacy-projects (reduce disj projects root-projects)
         selected      (into #{} (map :id) scope)
-        restorable    (filterv #(or (not (contains? root-projects (:project-id %)))
-                                    (nil? (:file-deleted-at %)))
+        restorable    (filterv #(or (nil? (:project-deleted-at %))
+                                    (nil? (:file-deleted-at %))
+                                    (= (:file-deleted-at %) (:project-deleted-at %)))
                                scope)
         file-ids      (into #{} (map :id) restorable)
         mutable-files (into #{} (comp (remove #(contains? root-projects (:project-id %)))
@@ -1791,13 +1867,19 @@
           (schedule-file-deletion cfg id deleted-at))))
     (when (seq legacy-files)
       (restore-files conn legacy-files))
-    (doseq [id root-files]
-      (db/update! conn :file {:deleted-at nil} {:id id} {::db/return-keys false})
-      (deletion-model/forget conn :file id))
+    (let [root-ids (when (or (seq root-projects) (seq root-files))
+                     (restore-root-marks conn root-projects root-files))
+          ids      (into (vec legacy-files) root-ids)]
+      ;; Lock all referenced storage objects together in UUID order.
+      (when (seq ids)
+        (db/exec-one! conn [sql:restore-storage-objects
+                            (db/create-array conn "uuid" ids)
+                            (db/create-array conn "uuid" [])])))
     (when (seq legacy-projects)
       (restore-projects conn legacy-projects))
+    (when (seq root-projects)
+      (restore-projects conn root-projects))
     (doseq [id root-projects]
-      (db/update! conn :project {:deleted-at nil} {:id id} {::db/return-keys false})
       (deletion-model/forget conn :project id))
     file-ids))
 
@@ -1876,7 +1958,7 @@
 
 (sv/defmethod ::restore-deleted-team-files
   "Restores the specified files and their projects on the team. A root-only
-  project is restored whole without restoring independently marked files.
+  project also clears descendant marks matching its deletion deadline.
   Rejects the selection if an object being restored has reached its deadline."
   {::doc/added "2.13"
    ::sse/stream? true

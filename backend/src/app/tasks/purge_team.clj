@@ -18,6 +18,7 @@
    [app.features.root-only-profile-purge :as root-profile]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
+   [app.tasks.legacy-purge :as legacy-purge]
    [app.tasks.purge-authorization :as authorization]
    [app.tasks.purge-continuation :as continuation]
    [app.tasks.purge-queue :as queue]
@@ -182,11 +183,44 @@
               (audit/submit-hard-delete-event cfg "purge-team" :team-ids [team-id] {:reason reason})
               {:deleted true})))))))
 
+(defn- execute-collector-purge
+  [{:keys [::db/conn] :as cfg} {:keys [team-id] :as params}]
+  (let [{:keys [id photo-id]} (legacy-purge/get-locked-target cfg :team team-id)]
+    (cond
+      (nil? id)
+      (do (continuation/forget cfg :team params) {:deleted false})
+
+      (:present (db/exec-one! conn ["SELECT EXISTS (SELECT 1 FROM project WHERE team_id = ?)
+                                            OR EXISTS (SELECT 1 FROM team_font_variant WHERE team_id = ?) AS present"
+                                    team-id team-id]))
+      (do
+        (if (:present (db/exec-one! conn ["SELECT EXISTS (
+                                            SELECT 1 FROM project WHERE team_id = ?
+                                              AND (deleted_at IS NULL OR deleted_at > now())
+                                          ) OR EXISTS (
+                                            SELECT 1 FROM team_font_variant WHERE team_id = ?
+                                              AND (deleted_at IS NULL OR deleted_at > now())
+                                          ) AS present" team-id team-id]))
+          (continuation/forget cfg :team params)
+          (continuation/register cfg :team params))
+        {:deleted false :waiting true})
+
+      :else
+      (do
+        (continuation/forget cfg :team params)
+        (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
+        (when photo-id (storage/touch-released cfg [photo-id]))
+        (db/delete! conn :team {:id team-id})
+        (orders/forget-orders cfg :team [team-id])
+        (audit/submit-hard-delete-event cfg "purge-team" :team-ids [team-id])
+        {:deleted true}))))
+
 (defn- execute
-  [cfg params]
-  (if (contains? params :reason)
-    (execute-reason-purge cfg params)
-    (execute-purge cfg params)))
+  [cfg {:keys [reason legacy] :as params}]
+  (cond
+    reason (execute-reason-purge cfg params)
+    legacy (execute-collector-purge cfg params)
+    :else (execute-purge cfg params)))
 
 (defmethod ig/init-key ::job-def
   [_ cfg]

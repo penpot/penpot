@@ -693,7 +693,11 @@
     :process-webhook-event (ig/ref ::webhooks/process-webhook-event-job-def)
     :file-gc               (ig/ref :app.tasks.file-gc/job-def)
     :offload-file-data     (ig/ref :app.tasks.offload-file-data/job-def)
-    :objects-gc            (ig/ref :app.tasks.objects-gc/job-def)
+    :file-history-gc       (ig/ref :app.tasks.file-history-gc/job-def)
+    :file-data-gc          (ig/ref :app.tasks.file-data-gc/job-def)
+    :file-assets-gc        (ig/ref :app.tasks.file-assets-gc/job-def)
+    :upload-sessions-gc    (ig/ref :app.tasks.upload-sessions-gc/job-def)
+    :font-variant-purge-scheduler (ig/ref :app.tasks.font-variant-purge-scheduler/job-def)
     :preview-file-purge    (ig/ref :app.tasks.purge-preview/job-def)
     :purge-file            (ig/ref :app.tasks.purge-file/job-def)
     :file-purge-scheduler (ig/ref :app.tasks.file-purge-scheduler/job-def)
@@ -766,9 +770,26 @@
     ::sto/storage (ig/ref ::sto/storage)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
-   :app.tasks.objects-gc/job-def
+   :app.tasks.file-history-gc/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.file-data-gc/job-def
    {::db/pool     (ig/ref ::db/pool)
     ::sto/storage (ig/ref ::sto/storage)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.file-assets-gc/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.upload-sessions-gc/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.font-variant-purge-scheduler/job-def
+   {::db/pool     (ig/ref ::db/pool)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
    :app.tasks.purge-preview/job-def
@@ -966,6 +987,21 @@
         [{:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :session-gc}
 
+         {:cron #penpot/cron "0 0 0 * * ?" ;; daily
+          :job :file-history-gc}
+
+         {:cron #penpot/cron "0 5 0 * * ?" ;; daily
+          :job :file-data-gc}
+
+         {:cron #penpot/cron "0 10 0 * * ?" ;; daily
+          :job :file-assets-gc}
+
+         {:cron #penpot/cron "0 15 0 * * ?" ;; daily
+          :job :upload-sessions-gc}
+
+         {:cron #penpot/cron "0 20 0 * * ?" ;; daily
+          :job :font-variant-purge-scheduler}
+
          {:cron #penpot/cron "0 0 * * * ?" ;; hourly
           :job :file-purge-scheduler
           ::jobs/dedupe true}
@@ -1005,17 +1041,27 @@
             :job :audit-log-gc})]))
 
 (def worker-config
-  {::wrk/cron
+  {:app.tasks.objects-gc-retirement/retirement
+   {::db/pool     (ig/ref ::db/pool)
+    ::jobs/defs   (ig/ref ::jobs/defs)
+    ::mtx/metrics (ig/ref ::mtx/metrics)
+    ::mbus/msgbus (ig/ref ::mbus/msgbus)
+    ::wrk/tenant  (cf/get :tenant)
+    ::migrations  (ig/ref :app.migrations/migrations)}
+
+   ::wrk/cron
    {::jobs/defs               (ig/ref ::jobs/defs)
     ::db/pool                 (ig/ref ::db/pool)
     ::mtx/metrics             (ig/ref ::mtx/metrics)
-    ::wrk/entries             (worker-cron-entries)}
+    ::wrk/entries             (worker-cron-entries)
+    ::objects-gc-retirement   (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    ::wrk/dispatcher
    {::rds/client  (ig/ref ::rds/client)
     ::mtx/metrics (ig/ref ::mtx/metrics)
     ::db/pool     (ig/ref ::db/pool)
-    ::wrk/tenant  (cf/get :tenant)}
+    ::wrk/tenant  (cf/get :tenant)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    [::default ::wrk/runner]
    {::wrk/parallelism (cf/get :worker-default-parallelism 1)
@@ -1025,7 +1071,8 @@
     ::jobs/defs       (ig/ref ::jobs/defs)
     ::mtx/metrics     (ig/ref ::mtx/metrics)
     ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
+    ::mbus/msgbus     (ig/ref ::mbus/msgbus)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    [::webhook ::wrk/runner]
    {::wrk/parallelism (cf/get :worker-webhook-parallelism 1)
@@ -1035,7 +1082,8 @@
     ::jobs/defs       (ig/ref ::jobs/defs)
     ::mtx/metrics     (ig/ref ::mtx/metrics)
     ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
+    ::mbus/msgbus     (ig/ref ::mbus/msgbus)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    ;; the heavy work of a user job does not share the default runner
    [::binfile ::wrk/runner]
@@ -1046,7 +1094,8 @@
     ::jobs/defs       (ig/ref ::jobs/defs)
     ::mtx/metrics     (ig/ref ::mtx/metrics)
     ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
+    ::mbus/msgbus     (ig/ref ::mbus/msgbus)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    [::cron ::wrk/runner]
    {::wrk/parallelism (cf/get :worker-cron-parallelism 2)
@@ -1056,7 +1105,8 @@
     ::jobs/defs       (ig/ref ::jobs/defs)
     ::mtx/metrics     (ig/ref ::mtx/metrics)
     ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
+    ::mbus/msgbus     (ig/ref ::mbus/msgbus)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    [::purge ::wrk/runner]
    {::wrk/parallelism (cf/get :worker-purge-parallelism 1)
@@ -1066,7 +1116,8 @@
     ::jobs/defs       (ig/ref ::jobs/defs)
     ::mtx/metrics     (ig/ref ::mtx/metrics)
     ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
+    ::mbus/msgbus     (ig/ref ::mbus/msgbus)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    ;; The audit-log consumers are loops, not jobs: each one starts a
    ;; thread that takes its tick lock, drains up to the frontier of the

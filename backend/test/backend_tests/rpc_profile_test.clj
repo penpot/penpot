@@ -44,6 +44,15 @@
       (t/is (= {:deleted false :waiting true}
                (:result (#'runner/execute-job th/*system* job)))))))
 
+(defn- check-legacy-purge-defers-profile-branch
+  [{:keys [id default-team-id default-project-id]} file-id]
+  (t/is (= {:deleted false :blocked "root-only-profile"} (th/run-legacy-purge :profile id)))
+  (t/is (= {:deleted false} (th/run-legacy-purge :team default-team-id)))
+  (t/is (= {:deleted false} (th/run-legacy-purge :project default-project-id)))
+  (t/is (= {:deleted false} (th/run-legacy-purge :file file-id)))
+  (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
+  (t/is (= {:processed 0} (th/run-task! :file-history-gc))))
+
 
 (t/deftest clean-email
   (t/is "foo@example.com" (profile/clean-email "mailto:foo@example.com"))
@@ -184,8 +193,7 @@
 
     ;; profile is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (t/is (= {:admitted 0} (th/run-task! :profile-purge-scheduler)))
 
     ;; Request profile to be deleted
     (let [params {::th/type :delete-profile
@@ -212,9 +220,7 @@
 
     (t/is (seq (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
 
-    ;; The legacy collector defers the registered root and its descendants.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (check-legacy-purge-defers-profile-branch prof (:id file))
 
     (t/is (some? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
     (t/is (seq (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
@@ -381,9 +387,7 @@
 
     (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
 
-    ;; The legacy collector defers the registered root and its descendants.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (check-legacy-purge-defers-profile-branch prof1 (:id file1))
 
     (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
     (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
@@ -430,9 +434,7 @@
 
     (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
 
-    ;; The legacy collector defers the registered root and its descendants.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (check-legacy-purge-defers-profile-branch prof1 (:id file1))
     (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
     (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
     (t/is (empty? (th/db-query :file-change {:file-id (:id file1)} {::db/remove-deleted false})))
@@ -466,7 +468,7 @@
     (let [count-after (:count (th/db-exec-one! ["SELECT count(*) FROM http_session_v2 WHERE profile_id = ?" (:id prof)]))]
       (t/is (= 0 count-after)))))
 
-(t/deftest profile-deletion-via-gc-cascades
+(t/deftest legacy-profile-purge-cascades
   (let [prof (th/create-profile* 1)
         file (th/create-file* 1 {:profile-id (:id prof)
                                  :project-id (:default-project-id prof)
@@ -485,8 +487,7 @@
     (let [team-before (th/db-get :team {:id team-id} {::db/remove-deleted false})]
       (t/is (nil? (:deleted-at team-before))))
 
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (pos? (:processed result))))
+    (t/is (= {:deleted true} (th/run-legacy-purge :profile (:id prof))))
 
     (let [profile-after (th/db-get :profile {:id (:id prof)} {::db/remove-deleted false})]
       (t/is (nil? profile-after)))

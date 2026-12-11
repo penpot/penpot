@@ -14,7 +14,6 @@
    [app.features.deletion-order :as orders]
    [app.jobs :as jobs]
    [app.rpc.commands.files :as files]
-   [app.tasks.objects-gc :as ogc]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -23,9 +22,6 @@
 
 (defn- get-row [table id]
   (th/db-get table {:id id} {::db/remove-deleted false}))
-
-(defn- purge-profile [id]
-  (#'ogc/delete-profiles-chunk (assoc th/*system* ::ogc/threshold (ct/now)) [id]))
 
 (defn- mark-team [id]
   (db/tx-run! th/*system*
@@ -181,7 +177,8 @@
     (mark-team team-id)
     (th/db-update! :profile {:deleted-at (ct/in-past "1h")} {:id (:id owner)})
     (with-redefs [cf/flags #{}]
-      (t/is (zero? (purge-profile (:id owner)))))
+      (t/is (= {:deleted false :blocked "owned-team-has-participants"}
+               (th/run-legacy-purge :profile (:id owner)))))
     (t/is (some? (get-row :profile (:id owner))))
     (t/is (true? (:is-owner (th/db-get :team-profile-rel {:team-id team-id :profile-id (:id owner)}))))
     (t/is (some? (th/db-get :team-profile-rel {:team-id team-id :profile-id (:id member)})))
@@ -195,7 +192,7 @@
     (mark-team team-id)
     (th/db-update! :profile {:deleted-at (ct/in-past "1h")} {:id (:id owner)})
     (with-redefs [cf/flags #{}]
-      (t/is (= 1 (purge-profile (:id owner)))))
+      (t/is (= {:deleted true} (th/run-legacy-purge :profile (:id owner)))))
     (t/is (nil? (get-row :profile (:id owner))))
     (t/is (some? (get-row :team team-id)))
     (t/is (deletion-model/registered? th/*system* :team team-id))

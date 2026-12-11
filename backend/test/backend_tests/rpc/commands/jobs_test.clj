@@ -832,7 +832,7 @@
                                   :total-chunks 1})]
         (t/is (= :max-quote-reached (th/ex-code (:error blocked)))))
       (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
-      (th/run-legacy-objects-gc {})
+      (th/run-task! :upload-sessions-gc {})
       (let [out (th/command! {::th/type :create-upload-session
                               ::rpc/profile-id (:id profile)
                               :total-chunks 1})]

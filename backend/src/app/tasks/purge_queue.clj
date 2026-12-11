@@ -12,6 +12,7 @@
    [app.features.library-purge :as libraries]
    [app.features.profile-purge :as profile-purge]
    [app.jobs :as jobs]
+   [app.tasks.legacy-purge :as legacy-purge]
    [app.tasks.purge-discovery :as discovery]
    [app.tasks.purge-reason :as reason]))
 
@@ -272,6 +273,32 @@
        :more (or (:more legacy) (:more root) (:more extra))
        :delay (when-not (:more legacy) (or (:delay root) (:delay extra)))})))
 
+(defn admit-with-collector
+  "Reserve a turn for work previously owned by the legacy collector,
+   reusing any unused capacity for the scheduler's other candidates."
+  [{:keys [::db/conn] :as cfg} object limit regular submit]
+  (let [turn      (or (> limit 1) (get-discovery-turn conn (str (name object) "-collector-turn")))
+        collector (when turn (legacy-purge/admit-page cfg object 1 submit))
+        remaining (- limit (or (:admitted collector) 0))
+        other     (if (pos? remaining) (regular remaining) {:admitted 0 :more false})
+        collector (if (and (not turn) (zero? (:admitted other)))
+                    (legacy-purge/admit-page cfg object 1 submit)
+                    collector)
+        extra     (when (and turn (:more collector) (pos? (:admitted collector))
+                             (> remaining (:admitted other)))
+                    (legacy-purge/admit-page cfg object (- remaining (:admitted other)) submit))
+        more      (if extra (:more extra) (:more collector))]
+    {:admitted (+ (:admitted other) (or (:admitted collector) 0) (or (:admitted extra) 0))
+     :more (or (:more other) more)
+     :delay (if (:more other) (:delay other) (if extra (:delay extra) (:delay collector)))}))
+
+(defn admit-hierarchy-with-collector
+  [cfg object team-precedence limit]
+  (let [id-key (case object :project :project-id :team :team-id :profile :profile-id)]
+    (admit-with-collector cfg object limit
+                          #(admit-hierarchy-and-roots cfg object team-precedence %)
+                          #(submit-hierarchy cfg object % {id-key % :legacy true}))))
+
 (defn- get-child-page
   [conn child parent-id generation after limit]
   (let [[table parent] (case child
@@ -322,17 +349,21 @@
                   (db/exec-one! cfg ["SET LOCAL statement_timeout = '30s'"])
                   (jobs/complete-with-write cfg job-id (execute cfg params))))))
 
+(defn- active-file-job?
+  [cfg file-id]
+  (:active (db/exec-one! cfg ["SELECT EXISTS (
+                                 SELECT 1 FROM job
+                                  WHERE tenant = ? AND queue = 'purge'
+                                    AND name = 'purge-file' AND params->>'file-id' = ?
+                                    AND status IN ('new', 'scheduled', 'running', 'retry')
+                               ) AS active"
+                              (cf/get :tenant) (str file-id)])))
+
 (defn submit-file
   "Submit one file generation in the caller's transaction."
   [{:keys [::db/conn] :as cfg} {:keys [file-id generation] :as params}]
   (when (and (pos? (or (get-free-slots conn (cf/get :tenant)) 0))
-             (not (:active (db/exec-one! conn ["SELECT EXISTS (
-                                                  SELECT 1 FROM job
-                                                   WHERE tenant = ? AND queue = 'purge'
-                                                     AND name = 'purge-file' AND label = ?
-                                                     AND status IN ('new', 'scheduled', 'running', 'retry')
-                                                ) AS active"
-                                               (cf/get :tenant) (str "file-root:" file-id)]))))
+             (not (active-file-job? cfg file-id)))
     (jobs/submit cfg
                  {::jobs/name :purge-file
                   ::jobs/queue :purge
@@ -344,13 +375,25 @@
 (defn submit-root-file
   "Submit a root-only file recheck while holding the admission lock."
   [cfg file-id]
-  (jobs/submit cfg {::jobs/name :purge-file
-                    ::jobs/queue :purge
-                    ::jobs/label (str "file-root:" file-id)
-                    ::jobs/skip-if-active true
-                    ::jobs/max-retries 1
-                    ::jobs/params {:file-id file-id
-                                   :reason {:version 1 :root {:type :file :id file-id}}}}))
+  (when-not (active-file-job? cfg file-id)
+    (jobs/submit cfg {::jobs/name :purge-file
+                      ::jobs/queue :purge
+                      ::jobs/label (str "file-root:" file-id)
+                      ::jobs/skip-if-active true
+                      ::jobs/max-retries 1
+                      ::jobs/params {:file-id file-id
+                                     :reason {:version 1 :root {:type :file :id file-id}}}})))
+
+(defn submit-legacy-file
+  "Submit a former collector candidate under the shared admission lock."
+  [cfg file-id]
+  (when-not (active-file-job? cfg file-id)
+    (jobs/submit cfg {::jobs/name :purge-file
+                      ::jobs/queue :purge
+                      ::jobs/label (str "file-legacy:" file-id)
+                      ::jobs/skip-if-active true
+                      ::jobs/max-retries 1
+                      ::jobs/params {:file-id file-id :legacy true}})))
 
 (defn- get-reason-child-page
   [conn parent parent-id child after limit]
