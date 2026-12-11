@@ -156,6 +156,16 @@
                         :uri uri
                         :status status}))
 
+    ;; A transit map is the backend's own error; it wins over the
+    ;; Cloudflare classification below.
+    (and (>= status 400) (map? body))
+    (rx/throw (ex-info "http error"
+                       (assoc body
+                              :uri uri
+                              :status status
+                              :hint (or (:hint body)
+                                        (http-error-hint uri status body)))))
+
     (and (= status 403)
          (or (= "cloudflare" (get headers "server"))
              (= "challenge" (get headers "cf-mitigated"))))
@@ -165,14 +175,6 @@
                         :hint "challenge required"
                         :uri uri
                         :status status}))
-
-    (and (>= status 400) (map? body))
-    (rx/throw (ex-info "http error"
-                       (assoc body
-                              :uri uri
-                              :status status
-                              :hint (or (:hint body)
-                                        (http-error-hint uri status body)))))
 
     ;; The branches below handle responses the backend never wrote: the
     ;; body carries no error code, so the status is all we can read.
