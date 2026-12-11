@@ -50,8 +50,7 @@
 
   ;; Resolves token values, reads and writes token files.
   penpot/tokenscript-interpreter
-  {:git/tag "v0.5.0"
-   :git/sha "afe1995979928d3fa5942088848f7b3c99f3a548"
+  {:git/sha "f6bcfab679cd27fb70d8ccaea76461a3cce5e3c4"
    :git/url "https://github.com/penpot/tokenscript-interpreter.git"}
 
   com.sun.mail/jakarta.mail {:mvn/version "2.0.2"}
