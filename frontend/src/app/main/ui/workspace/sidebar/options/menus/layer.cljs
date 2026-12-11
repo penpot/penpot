@@ -16,8 +16,8 @@
    [app.main.features :as features]
    [app.main.store :as st]
    [app.main.ui.components.numeric-input :as deprecated-input]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.workspace.sidebar.options.menus.input-wrapper-tokens :refer [numeric-input-wrapper*]]
    [app.render-wasm.api :as wasm.api]
@@ -83,38 +83,22 @@
         current-blend-mode  (or (get values :blend-mode) :normal)
         current-opacity     (opacity->string (:opacity values))
 
-        state*              (mf/use-state
-                             #(do {:selected-blend-mode current-blend-mode
-                                   :option-highlighted? false
-                                   :preview-complete? true}))
-
-        state               (deref state*)
-        selected-blend-mode (get state :selected-blend-mode)
-        option-highlighted? (get state :option-highlighted?)
-        preview-complete?   (get state :preview-complete?)
-
         wasm-renderer-enabled?
         (features/use-feature "render-wasm/v1")
 
         handle-change-blend-mode
         (mf/use-fn
          (mf/deps ids)
-         (fn [value]
-           (swap! state* assoc
-                  :selected-blend-mode value
-                  :option-highlighted? false
-                  :preview-complete? true)
+         (fn [id]
            (st/emit! (dw/unset-preview-blend-mode ids))
-           (on-change ids :blend-mode value)))
+           ;; The mixed "--" entry only shows that the shapes differ
+           (when (not= id "multiple")
+             (on-change ids :blend-mode (keyword id)))))
 
         handle-blend-mode-enter
         (mf/use-fn
-         (mf/deps ids current-blend-mode)
+         (mf/deps ids wasm-renderer-enabled?)
          (fn [value]
-           (swap! state* assoc
-                  :preview-complete? false
-                  :option-highlighted? true)
-
            (when wasm-renderer-enabled?
              (doseq [id ids]
                (wselect/use-shape id)
@@ -127,14 +111,22 @@
         handle-blend-mode-leave
         (mf/use-fn
          (mf/deps ids current-blend-mode wasm-renderer-enabled?)
-         (fn [_value]
-           (swap! state* assoc :preview-complete? true)
+         (fn []
            (when wasm-renderer-enabled?
              (doseq [id ids]
                (wselect/use-shape id)
                (wasm.api/set-shape-blend-mode current-blend-mode)
                (wasm.api/request-render "preview-blend-mode")))
            (st/emit! (dw/unset-preview-blend-mode ids))))
+
+        ;; `id` is nil when the pointer leaves the list
+        on-blend-mode-hover
+        (mf/use-fn
+         (mf/deps handle-blend-mode-enter handle-blend-mode-leave)
+         (fn [id]
+           (if (or (nil? id) (= id "multiple"))
+             (handle-blend-mode-leave)
+             (handle-blend-mode-enter (keyword id)))))
 
         handle-opacity-change
         (mf/use-fn
@@ -186,31 +178,23 @@
         (mf/with-memo [current-blend-mode]
           (d/concat-vec
            (when (= :multiple current-blend-mode)
-             [{:value :multiple :label "--"}])
-           [{:value :normal :label (tr "workspace.options.layer-options.blend-mode.normal")}
-            {:value :darken :label (tr "workspace.options.layer-options.blend-mode.darken")}
-            {:value :multiply :label (tr "workspace.options.layer-options.blend-mode.multiply")}
-            {:value :color-burn :label (tr "workspace.options.layer-options.blend-mode.color-burn")}
-            {:value :lighten :label (tr "workspace.options.layer-options.blend-mode.lighten")}
-            {:value :screen :label (tr "workspace.options.layer-options.blend-mode.screen")}
-            {:value :color-dodge :label (tr "workspace.options.layer-options.blend-mode.color-dodge")}
-            {:value :overlay :label (tr "workspace.options.layer-options.blend-mode.overlay")}
-            {:value :soft-light :label (tr "workspace.options.layer-options.blend-mode.soft-light")}
-            {:value :hard-light :label (tr "workspace.options.layer-options.blend-mode.hard-light")}
-            {:value :difference :label (tr "workspace.options.layer-options.blend-mode.difference")}
-            {:value :exclusion :label (tr "workspace.options.layer-options.blend-mode.exclusion")}
-            {:value :hue :label (tr "workspace.options.layer-options.blend-mode.hue")}
-            {:value :saturation :label (tr "workspace.options.layer-options.blend-mode.saturation")}
-            {:value :color :label (tr "workspace.options.layer-options.blend-mode.color")}
-            {:value :luminosity :label (tr "workspace.options.layer-options.blend-mode.luminosity")}]))]
-
-    (mf/with-effect [current-blend-mode
-                     option-highlighted?
-                     preview-complete?]
-      (when (or (not option-highlighted?)
-                (and option-highlighted?
-                     preview-complete?))
-        (swap! state* assoc :selected-blend-mode current-blend-mode)))
+             [{:id "multiple" :label "--"}])
+           [{:id "normal" :label (tr "workspace.options.layer-options.blend-mode.normal")}
+            {:id "darken" :label (tr "workspace.options.layer-options.blend-mode.darken")}
+            {:id "multiply" :label (tr "workspace.options.layer-options.blend-mode.multiply")}
+            {:id "color-burn" :label (tr "workspace.options.layer-options.blend-mode.color-burn")}
+            {:id "lighten" :label (tr "workspace.options.layer-options.blend-mode.lighten")}
+            {:id "screen" :label (tr "workspace.options.layer-options.blend-mode.screen")}
+            {:id "color-dodge" :label (tr "workspace.options.layer-options.blend-mode.color-dodge")}
+            {:id "overlay" :label (tr "workspace.options.layer-options.blend-mode.overlay")}
+            {:id "soft-light" :label (tr "workspace.options.layer-options.blend-mode.soft-light")}
+            {:id "hard-light" :label (tr "workspace.options.layer-options.blend-mode.hard-light")}
+            {:id "difference" :label (tr "workspace.options.layer-options.blend-mode.difference")}
+            {:id "exclusion" :label (tr "workspace.options.layer-options.blend-mode.exclusion")}
+            {:id "hue" :label (tr "workspace.options.layer-options.blend-mode.hue")}
+            {:id "saturation" :label (tr "workspace.options.layer-options.blend-mode.saturation")}
+            {:id "color" :label (tr "workspace.options.layer-options.blend-mode.color")}
+            {:id "luminosity" :label (tr "workspace.options.layer-options.blend-mode.luminosity")}]))]
 
     ;; NOTE:
     ;; This code is temporarily duplicated because the UI is changing with a new feature.
@@ -222,14 +206,11 @@
       ;; TODO: When duplicated code is remove rename this class removing the "token" reference from it
       [:section {:class (stl/css :element-set-content-token)
                  :aria-label (tr "workspace.options.layer-options.layer-section")}
-       [:& select
-        {:default-value selected-blend-mode
-         :options options
-         :on-change handle-change-blend-mode
-         :is-open? option-highlighted?
-         :class (stl/css-case :hidden-select hidden?)
-         :on-pointer-enter-option handle-blend-mode-enter
-         :on-pointer-leave-option handle-blend-mode-leave}]
+       [:> select* {:default-selected (name current-blend-mode)
+                    :options options
+                    :on-change handle-change-blend-mode
+                    :on-option-hover on-blend-mode-hover
+                    :disabled (boolean hidden?)}]
 
        [:> numeric-input-wrapper*
         {:on-change on-opacity-change
@@ -285,14 +266,11 @@
                                       :hidden hidden?)
                  :aria-label (tr "workspace.options.layer-options.layer-section")}
        [:div {:class (stl/css :select)}
-        [:& select
-         {:default-value selected-blend-mode
-          :options options
-          :on-change handle-change-blend-mode
-          :is-open? option-highlighted?
-          :class (stl/css-case :hidden-select hidden?)
-          :on-pointer-enter-option handle-blend-mode-enter
-          :on-pointer-leave-option handle-blend-mode-leave}]]
+        [:> select* {:default-selected (name current-blend-mode)
+                     :options options
+                     :on-change handle-change-blend-mode
+                     :on-option-hover on-blend-mode-hover
+                     :disabled (boolean hidden?)}]]
 
        [:div {:class (stl/css :input)
               :title (tr "workspace.options.opacity")}
