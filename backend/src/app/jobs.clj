@@ -1212,6 +1212,45 @@
                 :hint "resource-id must be a uuid"
                 :resource-id resource-id))))
 
+(defn- complete-job
+  [{:keys [::db/conn] :as cfg} job-id result resource-id]
+  (let [job (some-> (db/exec-one! conn [sql:lock-job job-id]) decode-row)]
+    (if-not (contains? #{"running" "retry"} (:status job))
+      0
+      (do
+        (when (and (some? resource-id) (:resource-id job))
+          (ex/raise :type :validation
+                    :code :resource-already-associated
+                    :hint "the job already has a resource, it cannot be replaced"
+                    :job-id job-id
+                    :resource-id (:resource-id job)))
+        (check-result (get (get-defs cfg) (keyword (:name job))) result)
+        (let [encoded (when (some? result) (encode-result (:name job) result))]
+          (if (db/exec-one! conn [sql:complete-job (ct/now) (ct/now)
+                                  encoded resource-id job-id])
+            (do
+              (run-on-terminal cfg job (cond-> {:status "completed" :result result}
+                                         resource-id (assoc :resource-id resource-id)))
+              (insert-event cfg job-id "end" {:outcome "completed"})
+              (db/after-commit #(record-terminal cfg job :completed))
+              1)
+            0))))))
+
+(defn complete-with-write
+  "Complete a job in the caller's write transaction and return its result.
+   The caller must let an interruption roll back its writes if the job has
+   already reached a terminal state."
+  [{:keys [::db/conn] :as cfg} job-id result]
+  (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
+  (assert (db/connection? conn) "expected a connection in the caller's transaction")
+  (when (zero? (complete-job cfg job-id result nil))
+    (ex/raise :type :interrupt
+              :code :job-not-active
+              :hint "job is no longer active"
+              :job-id job-id))
+  (db/after-commit #(cleanup-throttle job-id))
+  result)
+
 (defn complete
   "Mark a running job as completed and record the `end` event.
 
@@ -1245,37 +1284,7 @@
   [cfg & {:keys [job-id result resource-id]}]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
   (check-resource-id resource-id)
-  (let [n (db/tx-run! (db/own-transaction cfg)
-                      (fn [{:keys [::db/conn] :as tx-cfg}]
-                        (let [job    (some-> (db/exec-one! conn [sql:lock-job job-id])
-                                             decode-row)
-                              encoded (when (some? result)
-                                        (encode-result (:name job) result))]
-                          (if-not (contains? #{"running" "retry"} (:status job))
-                            0
-                            (do
-                              (when (and (some? resource-id)
-                                         (:resource-id job))
-                                (ex/raise :type :validation
-                                          :code :resource-already-associated
-                                          :hint "the job already has a resource, it cannot be replaced"
-                                          :job-id job-id
-                                          :resource-id (:resource-id job)))
-                              (check-result (get (get-defs tx-cfg)
-                                                 (keyword (:name job)))
-                                            result)
-                              (if (db/exec-one! conn [sql:complete-job (ct/now) (ct/now)
-                                                      encoded resource-id job-id])
-                                (do
-                                  (run-on-terminal tx-cfg job (cond-> {:status "completed"
-                                                                       :result result}
-                                                                resource-id (assoc :resource-id resource-id)))
-                                  (insert-event tx-cfg
-                                                job-id "end" {:outcome "completed"})
-                                  (db/after-commit
-                                   #(record-terminal tx-cfg job :completed))
-                                  1)
-                                0))))))]
+  (let [n (db/tx-run! (db/own-transaction cfg) complete-job job-id result resource-id)]
     (cleanup-throttle job-id)
     n))
 

@@ -13,9 +13,11 @@
    [app.common.time :as ct]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-order :as orders]
    [app.features.fdata :as fdata]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
+   [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
    [app.tasks.delete-object :as dobj]
    [integrant.core :as ig]))
@@ -146,6 +148,28 @@
       FOR UPDATE
      SKIP LOCKED")
 
+(defn- prepare-deleted-profile
+  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at]}]
+  (if (orders/enabled?)
+    (do
+      (when-let [{:keys [generation]} (orders/get-deletion-order conn :profile id)]
+        (dobj/execute-delete-object cfg {:object :profile :id id :generation generation}))
+      ;; An old collector cannot grant a new order to still-live teams
+      ;; solely because a marked profile owns them at this moment.
+      (if (seq (profile/get-owned-teams conn id))
+        (do (l/wrn :hint "deferring profile purge with live teams" :profile-id id) false)
+        true))
+    (do
+      (dobj/delete-object cfg {:object :profile :id id :deleted-at deleted-at})
+      true)))
+
+(defn- get-propagated-rows
+  [cfg object rows]
+  (if (and (orders/enabled?) (seq rows))
+    (let [pending (orders/get-pending-ids cfg object (mapv :id rows))]
+      (remove #(contains? pending (:id %)) rows))
+    rows))
+
 (defn- delete-profiles-chunk
   [cfg ids]
   (try
@@ -154,22 +178,18 @@
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [ids (db/create-array conn "uuid" ids)]
                     (->> (db/exec! conn [sql:lock-profiles ids threshold])
-                         (reduce (fn [total {:keys [id photo-id deleted-at]}]
+                         (reduce (fn [total {:keys [id photo-id deleted-at] :as row}]
                                    (l/trc :obj "profile" :id (str id))
 
-                                   ;; Mark as deleted the storage object
-                                   (some->> photo-id (sto/touch-object! storage))
-
-                                   ;; Cascade soft-delete to owned teams, projects, files, etc.
-                                   ;; with the deletion date of the profile, not the
-                                   ;; date of the run.
-                                   (dobj/delete-object cfg {:object :profile
-                                                            :id id
-                                                            :deleted-at deleted-at})
-
-                                   (let [affected (-> (db/delete! conn :profile {:id id})
-                                                      (db/get-update-count))]
-                                     (+ total affected)))
+                                   (if (prepare-deleted-profile cfg row)
+                                     (do
+                                       (some->> photo-id (sto/touch-object! storage))
+                                       (let [affected (-> (db/delete! conn :profile {:id id})
+                                                          (db/get-update-count))]
+                                         (when (pos? affected)
+                                           (orders/forget-orders cfg :profile [id]))
+                                         (+ total affected)))
+                                     total))
                                  0)))))
     (catch Throwable cause
       (l/err :obj "profile"
@@ -214,6 +234,7 @@
                   (let [ids (db/create-array conn "uuid" ids)
                         [total deleted-ids]
                         (->> (db/exec! conn [sql:lock-teams ids threshold])
+                             (get-propagated-rows cfg :team)
                              (reduce (fn [[total deleted-ids] {:keys [id photo-id deleted-at]}]
                                        (l/trc :obj "team"
                                               :id (str id)
@@ -229,6 +250,7 @@
                                           (cond-> deleted-ids (pos? affected) (conj id))]))
                                      [0 []]))]
                     (when (seq deleted-ids)
+                      (orders/forget-orders cfg :team deleted-ids)
                       (submit-hard-delete-event cfg :team-ids deleted-ids))
                     total)))
     (catch Throwable cause
@@ -333,6 +355,7 @@
                   (let [ids (db/create-array conn "uuid" ids)
                         [total deleted-ids]
                         (->> (db/exec! conn [sql:lock-projects ids threshold])
+                             (get-propagated-rows cfg :project)
                              (reduce (fn [[total deleted-ids] {:keys [id team-id deleted-at]}]
                                        (l/trc :obj "project"
                                               :id (str id)
@@ -345,6 +368,7 @@
                                           (cond-> deleted-ids (pos? affected) (conj id))]))
                                      [0 []]))]
                     (when (seq deleted-ids)
+                      (orders/forget-orders cfg :project deleted-ids)
                       (submit-hard-delete-event cfg :project-ids deleted-ids))
                     total)))
     (catch Throwable cause
@@ -426,7 +450,7 @@
                 (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [ids    (db/create-array conn "uuid" ids)
-                        rows   (db/exec! conn [sql:lock-files ids threshold])
+                        rows   (get-propagated-rows cfg :file (db/exec! conn [sql:lock-files ids threshold]))
                         doomed (when (seq rows)
                                  (db/create-array conn "uuid" (mapv :id rows)))
                         ;; The file row wins over its descendants. Every child
@@ -472,6 +496,7 @@
                                           (cond-> deleted-ids (pos? affected) (conj id))]))
                                      [0 []]))]
                     (when (seq deleted-ids)
+                      (orders/forget-orders cfg :file deleted-ids)
                       (submit-hard-delete-event cfg :file-ids deleted-ids))
                     total)))
     (catch Throwable cause

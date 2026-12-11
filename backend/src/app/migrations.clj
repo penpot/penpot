@@ -559,7 +559,13 @@
     :fn (mg/resource "app/migrations/sql/0160-add-team-invitation-org-role.sql")}
 
    {:name "0160-ensure-file-change-kind-and-revision-uniqueness"
-    :fn (mg/resource "app/migrations/sql/0160-ensure-file-change-kind-and-revision-uniqueness.sql")}])
+    :fn (mg/resource "app/migrations/sql/0160-ensure-file-change-kind-and-revision-uniqueness.sql")}
+
+   {:name "0163-add-object-deletion-orders"
+    :fn (mg/resource "app/migrations/sql/0163-add-object-deletion-orders.sql")}
+
+   {:name "0164-add-deletion-order-propagated-at"
+    :fn (mg/resource "app/migrations/sql/0164-add-deletion-order-propagated-at.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

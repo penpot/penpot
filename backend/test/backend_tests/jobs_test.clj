@@ -210,6 +210,36 @@
       (t/is (not= "rolled-back" (:label (jobs/get-job cfg id))))
       (t/is (empty? (get-outcomes id))))))
 
+(t/deftest job-completion-rolls-back-with-the-business-write
+  (let [cfg        (make-cfg (get-job-defs))
+        profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        job-id     (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})]
+    (th/db-exec! ["UPDATE job SET status = 'running' WHERE id = ?" job-id])
+    (raised #(db/tx-run! cfg
+                         (fn [tx-cfg]
+                           (db/update! tx-cfg :project {:name "Uncommitted"} {:id project-id})
+                           (jobs/complete-with-write tx-cfg job-id {:project-id project-id})
+                           (throw (ex-info "Roll back the write" {})))))
+    (t/is (= "running" (:status (jobs/get-job cfg job-id))))
+    (t/is (empty? (get-outcomes job-id)))
+    (t/is (not= "Uncommitted" (:name (th/db-get :project {:id project-id}))))))
+
+(t/deftest terminal-job-cannot-commit-a-new-business-write
+  (let [cfg        (make-cfg (get-job-defs))
+        profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        job-id     (jobs/submit cfg {::jobs/name :echo ::jobs/params (make-params)})]
+    (jobs/cancel cfg job-id)
+    (let [error (raised #(db/tx-run! cfg
+                                     (fn [tx-cfg]
+                                       (db/update! tx-cfg :project {:name "Uncommitted"} {:id project-id})
+                                       (jobs/complete-with-write tx-cfg job-id {:project-id project-id}))))]
+      (t/is (= :interrupt (:type (ex-data error)))))
+    (t/is (= "cancelled" (:status (jobs/get-job cfg job-id))))
+    (t/is (= ["cancelled"] (get-outcomes job-id)))
+    (t/is (not= "Uncommitted" (:name (th/db-get :project {:id project-id}))))))
+
 (t/deftest terminal-transitions-allow-a-missing-definition-or-hook
   (doseq [remove-definition [false true]]
     (let [defs (get-job-defs)

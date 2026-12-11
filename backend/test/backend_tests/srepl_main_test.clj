@@ -363,6 +363,25 @@
         (t/is (= "restore-file" (:name event)))
         (t/is (= (:default-team-id profile) (get-in event [:props :team-id])))))))
 
+(t/deftest administrative-project-restore-keeps-a-separate-file-deletion
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        opts    {:profile-id (:id profile) :project-id (:id project)}
+        cover   (th/create-file* 1 opts)
+        icons   (th/create-file* 2 opts)
+        get-row #(db/get* th/*system* :file {:id %} {::db/remove-deleted false})]
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :deletion-generations)]
+      (srepl/delete-file! (:id icons))
+      (let [marked (:deleted-at (get-row (:id icons)))]
+        (srepl/delete-project! (:id project))
+        (t/is (some? (:deleted-at (get-row (:id cover)))))
+        (t/is (= :restored (srepl/restore-project! (:id project))))
+        (t/is (nil? (:deleted-at (get-row (:id cover)))))
+        (t/is (some? marked))
+        (t/is (= marked (:deleted-at (get-row (:id icons)))))))))
+
 (t/deftest restore-team-carries-its-team
   (with-mocks [audit-mock {:target 'app.loggers.audit/insert :return nil}]
     (let [profile (th/create-profile* 1 {:is-active true})

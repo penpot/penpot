@@ -23,6 +23,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
+   [app.features.deletion-order :as deletion-order]
    [app.features.fdata :as fdata]
    [app.http :as http]
    [app.jobs :as-alias jobs]
@@ -2831,6 +2832,70 @@
 (defn- get-deletion-date
   [table where]
   (:deleted-at (th/db-get table where {::db/remove-deleted false})))
+
+(t/deftest permanent-deletion-preserves-earlier-deadlines-with-generations
+  (let [profile  (th/create-profile* 1)
+        team-id  (:default-team-id profile)
+        project  (th/create-project* 1 {:profile-id (:id profile) :team-id team-id})
+        file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        now      (ct/inst "2026-10-31T00:00:00Z")
+        earlier  (ct/minus now (ct/duration {:days 1}))]
+    (th/db-update! :project {:deleted-at earlier} {:id (:id project)})
+    (th/db-update! :file {:deleted-at earlier} {:id (:id file)})
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (binding [ct/*clock* (ct/fixed-clock now)]
+        (let [out (th/command! {::th/type :permanently-delete-team-files
+                                ::rpc/profile-id (:id profile)
+                                :team-id team-id
+                                :ids #{(:id file)}
+                                :project-ids #{(:id project)}})]
+          (t/is (th/success? out))
+          (t/is (= [:end #{(:id file)}] (last (th/consume-sse (:result out)))))))
+      (t/is (= earlier (get-deletion-date :project {:id (:id project)})))
+      (t/is (= earlier (get-deletion-date :file {:id (:id file)})))
+      (t/is (some? (deletion-order/get-deletion-order th/*system* :project (:id project))))
+      (t/is (some? (deletion-order/get-deletion-order th/*system* :file (:id file)))))))
+
+(t/deftest durable-restore-excludes-expired-files-after-locking
+  (let [profile  (th/create-profile* 1)
+        project  (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+        file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        deadline (ct/inst "2026-10-31T00:00:00Z")
+        team-id  (:default-team-id profile)]
+    (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (let [selection (db/tx-run! th/*system* #'files/get-restore-scope team-id #{(:id file)})]
+        (binding [ct/*clock* (ct/fixed-clock deadline)]
+          (t/is (= #{} (db/tx-run! th/*system* files/apply-restore-order (uuid/next)
+                                   {:profile-id (:id profile) :team-id team-id :selection selection}))))
+        (t/is (= deadline (get-deletion-date :project {:id (:id project)})))
+        (t/is (nil? (get-deletion-date :file {:id (:id file)})))))))
+
+(t/deftest durable-partial-restore-preserves-independent-sibling-deadline
+  (let [profile  (th/create-profile* 1)
+        project  (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+        opts     {:profile-id (:id profile) :project-id (:id project)}
+        selected (th/create-file* 1 opts)
+        sibling  (th/create-file* 2 opts)
+        now      (ct/inst "2026-10-31T00:00:00Z")
+        deadline (ct/plus now (ct/duration {:days 1}))
+        later    (ct/plus deadline (ct/duration {:days 1}))
+        generation (uuid/next)
+        team-id  (:default-team-id profile)]
+    (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
+    (th/db-update! :file {:deleted-at later} {:id (:id sibling)})
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (db/tx-run! th/*system* deletion-order/record-order :file (:id sibling)
+                  {:generation generation :root-type :file :root-id (:id sibling)})
+      (let [selection (db/tx-run! th/*system* #'files/get-restore-scope team-id #{(:id selected)})]
+        (binding [ct/*clock* (ct/fixed-clock now)]
+          (t/is (= #{(:id selected)}
+                   (db/tx-run! th/*system* files/apply-restore-order (uuid/next)
+                               {:profile-id (:id profile) :team-id team-id :selection selection}))))
+        (t/is (nil? (get-deletion-date :project {:id (:id project)})))
+        (t/is (= later (get-deletion-date :file {:id (:id sibling)})))
+        (t/is (= generation (:generation (deletion-order/get-deletion-order
+                                          th/*system* :file (:id sibling)))))))))
 
 (t/deftest permanently-deleting-a-project-purges-history-of-unlisted-files
   (let [profile (th/create-profile* 1 {:is-active true})

@@ -685,6 +685,8 @@
    {:sendmail              (ig/ref ::email/job-def)
     :send-templated-mail   (ig/ref ::email/templated-job-def)
     :delete-object         (ig/ref :app.tasks.delete-object/job-def)
+    :restore-deleted-team-files (ig/ref :app.tasks.restore-files/job-def)
+    :propagate-restore-file-deletions (ig/ref :app.tasks.restore-files/propagation-job-def)
     :demo-purge            (ig/ref :app.tasks.demo-purge/job-def)
     :run-webhook           (ig/ref ::webhooks/run-webhook-job-def)
     :process-webhook-event (ig/ref ::webhooks/process-webhook-event-job-def)
@@ -715,6 +717,15 @@
     ::mtx/metrics   (ig/ref ::mtx/metrics)}
 
    :app.tasks.delete-object/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.restore-files/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.restore-files/propagation-job-def
    {::db/pool     (ig/ref ::db/pool)
     ::sto/storage (ig/ref ::sto/storage)
     ::mtx/metrics (ig/ref ::mtx/metrics)}

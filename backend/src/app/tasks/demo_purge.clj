@@ -12,6 +12,7 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.db :as db]
+   [app.features.deletion-order :as deletion-order]
    [app.jobs :as jobs]
    [integrant.core :as ig]))
 
@@ -48,8 +49,4 @@
                               {:deleted-at now}
                               {:id profile-id}
                               {::db/return-keys false})
-                  (jobs/submit cfg
-                               {::jobs/name :delete-object
-                                ::jobs/params {:object :profile
-                                               :deleted-at now
-                                               :id profile-id}})))))
+                  (deletion-order/submit-delete cfg :profile profile-id now)))))

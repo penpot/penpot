@@ -19,8 +19,8 @@
    [app.db :as db]
    [app.db.sql :as sql]
    [app.email :as eml]
+   [app.features.deletion-order :as deletion-order]
    [app.features.logical-deletion :as ldel]
-   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
    [app.media.validation :as media.v]
@@ -1071,11 +1071,7 @@
       (when (contains? cf/flags :admin-console)
         (nitrate/call cfg :delete-team {:profile-id profile-id :team-id team-id}))
 
-      (jobs/submit cfg
-                   {::jobs/name :delete-object
-                    ::jobs/params {:object :team
-                                   :deleted-at (:deleted-at team)
-                                   :id team-id}})
+      (deletion-order/submit-delete cfg :team team-id (:deleted-at team))
       ;; The team is soft-deleted, so every subscription its members hold
       ;; loses its authorization at once. One event: the watcher resolves
       ;; the members itself.

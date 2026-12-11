@@ -28,7 +28,9 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.deletion-order :as deletion-order]
    [app.features.fdata :as feat.fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.logical-deletion :as ldel]
    [app.http.sse :as sse]
    [app.jobs :as jobs]
@@ -47,7 +49,8 @@
    [app.util.events :as events]
    [app.util.pointer-map :as pmap]
    [app.util.services :as sv]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str]
+   [promesa.exec :as px]))
 
 ;; --- FEATURES
 
@@ -1171,11 +1174,7 @@
 (defn- schedule-file-deletion
   [{:keys [::db/conn] :as cfg} file-id deleted-at]
   (when-let [file (db/exec-one! conn [sql:mark-file-deleted deleted-at file-id])]
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :file
-                                 :deleted-at (:deleted-at file)
-                                 :id file-id}})
+    (deletion-order/submit-delete cfg :file file-id (:deleted-at file))
     file))
 
 (defn- mark-file-deleted
@@ -1192,6 +1191,9 @@
 (defn- delete-file
   [{:keys [::db/conn] :as cfg} {:keys [profile-id id] :as params}]
   (check-delete-permissions conn profile-id id)
+  (when (deletion-order/enabled?)
+    (lifecycle/lock-live-file-path conn id :write-file)
+    (check-delete-permissions conn profile-id id))
   (let [team (teams/get-team conn
                              :profile-id profile-id
                              :file-id id)
@@ -1375,8 +1377,7 @@
    WHERE t.deleted_at IS NULL
      AND t.id = ?
      AND f.id = ANY(?::uuid[])
-   ORDER BY f.project_id, f.id
-     FOR UPDATE OF f")
+   ORDER BY f.project_id, f.id")
 
 (def ^:private sql:get-delete-team-projects-candidates
   "SELECT p.id, LEAST(p.deleted_at, ?::timestamptz) AS deleted_at
@@ -1386,8 +1387,18 @@
      AND t.id = ?
      AND p.deleted_at IS NOT NULL
      AND p.id = ANY(?::uuid[])
-   ORDER BY p.id
-     FOR UPDATE OF p")
+   ORDER BY p.id")
+
+(def ^:private sql:lock-delete-projects
+  "SELECT p.id
+     FROM project AS p
+     JOIN team AS t ON t.id = p.team_id
+    WHERE t.id = ? AND t.deleted_at IS NULL
+      AND (p.id = ANY(?::uuid[])
+           OR EXISTS (SELECT 1 FROM file AS f
+                       WHERE f.project_id = p.id AND f.id = ANY(?::uuid[])))
+    ORDER BY p.id
+      FOR UPDATE OF p")
 
 (def ^:private schema:permanently-delete-team-files
   [:map {:title "permanently-delete-team-files"}
@@ -1395,31 +1406,49 @@
    [:ids [::sm/set ::sm/uuid]]
    [:project-ids {:optional true} [::sm/set ::sm/uuid]]])
 
+(defn- get-permanent-delete-candidates
+  [conn sql locks request-at team-id ids]
+  (let [ids (db/create-array conn "uuid" ids)]
+    (if (deletion-order/enabled?)
+      (let [locked (db/exec! conn [(str sql " " locks) request-at team-id ids])
+            fresh  (db/exec! conn [sql request-at team-id ids])]
+        (when-not (= locked fresh)
+          (ex/raise :type :conflict
+                    :code :delete-scope-changed
+                    :hint "the deletion selection changed"))
+        locked)
+      (db/exec! conn [(str sql " " locks) request-at team-id ids]))))
+
 (defn- permanently-delete-team-projects
   "Brings the deletion of the given projects of the trash forward to
   `request-at`. Projects of another team or not in the trash are left
   alone."
   [{:keys [::db/conn] :as cfg} request-at team-id project-ids]
-  (let [projects (db/exec! conn [sql:get-delete-team-projects-candidates request-at team-id
-                                 (db/create-array conn "uuid" project-ids)])]
+  (let [projects (get-permanent-delete-candidates conn sql:get-delete-team-projects-candidates
+                                                  "FOR UPDATE OF p" request-at team-id project-ids)]
     (doseq [{:keys [id deleted-at]} projects]
       (db/update! conn :project
                   {:deleted-at deleted-at}
                   {:id id}
                   {::db/return-keys false})
-      (jobs/submit cfg
-                   {::jobs/name :delete-object
-                    ::jobs/params {:object :project
-                                   :deleted-at deleted-at
-                                   :id id}}))))
+      (deletion-order/submit-delete cfg :project id deleted-at))))
 
 (defn- permanently-delete-team-files
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids project-ids]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at ::rpc/profile-id team-id ids project-ids]}]
+  (when (deletion-order/enabled?)
+    (lifecycle/lock-live-team conn team-id)
+    (teams/check-delete-permissions conn profile-id team-id))
   ;; Match restore and the project cascade: lock projects before files.
+  (db/exec! conn [(str sql:lock-delete-projects (when (deletion-order/enabled?) " NOWAIT")) team-id
+                  (db/create-array conn "uuid" (or project-ids #{}))
+                  (db/create-array conn "uuid" ids)])
   (when (seq project-ids)
     (permanently-delete-team-projects cfg request-at team-id project-ids))
-  (let [files (db/exec! conn [sql:get-delete-team-files-candidates request-at team-id
-                              (db/create-array conn "uuid" ids)])]
+  (let [files (get-permanent-delete-candidates conn sql:get-delete-team-files-candidates
+                                               (if (deletion-order/enabled?)
+                                                 "FOR UPDATE OF f NOWAIT FOR UPDATE OF p NOWAIT"
+                                                 "FOR UPDATE OF f")
+                                               request-at team-id ids)]
 
     (reduce (fn [acc {:keys [id deleted-at]}]
               (events/tap :progress {:file-id id :index (inc (count acc)) :total (count files)})
@@ -1545,17 +1574,24 @@
            WHERE fot.deleted_at IS NULL
              AND fot.media_id IS NOT NULL
           UNION
-          SELECT fd.storage_object_id
-            FROM file_data AS fd
-            JOIN ids ON (ids.file_id = fd.file_id)
-           WHERE fd.deleted_at IS NULL
-             AND fd.storage_object_id IS NOT NULL
+           SELECT fd.storage_object_id
+             FROM file_data AS fd
+             JOIN ids ON (ids.file_id = fd.file_id)
+            WHERE fd.deleted_at IS NULL
+              AND fd.storage_object_id IS NOT NULL
+        ),
+        locked AS (
+          SELECT so.id
+            FROM storage_object AS so
+            JOIN refs ON refs.id = so.id
+           WHERE so.deleted_at IS NOT NULL
+           ORDER BY so.id
+           FOR UPDATE OF so
         )
    UPDATE storage_object AS so
-      SET deleted_at = null
-     FROM refs
-    WHERE so.id = refs.id
-      AND so.deleted_at IS NOT NULL")
+       SET deleted_at = null
+      FROM locked
+     WHERE so.id = locked.id")
 
 (defn- restore-files
   [conn file-ids]
@@ -1583,6 +1619,117 @@
   (let [project-ids (db/create-array conn "uuid" project-ids)]
     (->> (db/exec-one! conn [sql:restore-projects project-ids])
          (db/get-update-count))))
+
+(def ^:private sql:restore-scope
+  "SELECT f.id, f.project_id, f.deleted_at AS file_deleted_at,
+          p.deleted_at AS project_deleted_at,
+          fo.generation AS file_generation, po.generation AS project_generation
+     FROM file AS f
+     JOIN project AS p ON p.id = f.project_id
+     JOIN team AS t ON t.id = p.team_id
+     LEFT JOIN object_deletion_order AS fo ON fo.object_type = 'file' AND fo.object_id = f.id
+     LEFT JOIN object_deletion_order AS po ON po.object_type = 'project' AND po.object_id = p.id
+    WHERE t.id = ? AND t.deleted_at IS NULL AND f.id = ANY(?)
+    ORDER BY f.id")
+
+(def ^:private sql:lock-restore-scope
+  (str sql:restore-scope
+       " FOR UPDATE OF f NOWAIT FOR UPDATE OF p NOWAIT FOR SHARE OF t NOWAIT"))
+
+(def ^:private sql:lock-restore-order-projects
+  "SELECT p.id FROM project AS p
+     JOIN team AS t ON t.id = p.team_id
+    WHERE t.id = ? AND t.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM file AS f
+                   WHERE f.project_id = p.id AND f.id = ANY(?::uuid[]))
+    ORDER BY p.id
+      FOR UPDATE OF p NOWAIT")
+
+(defn- get-restore-scope
+  [{:keys [::db/conn]} team-id file-ids]
+  (db/exec! conn [sql:restore-scope team-id (db/create-array conn "uuid" file-ids)]))
+
+(defn- same-restore-scope?
+  [expected current]
+  (and (= (:id expected) (:id current))
+       (= (:project-id expected) (:project-id current))
+       (= (:project-deleted-at expected) (:project-deleted-at current))
+       (= (:project-generation expected) (:project-generation current))
+       (or (= ((juxt :file-deleted-at :file-generation) expected)
+              ((juxt :file-deleted-at :file-generation) current))
+           ;; A pending project cascade may have reached this file since
+           ;; submission. It is still the same deletion we intend to undo.
+           (and (nil? (:file-deleted-at expected))
+                (some? (:project-deleted-at expected))
+                (some? (:project-generation expected))
+                (= (:project-generation expected) (:file-generation current))
+                (= (:project-deleted-at expected) (:file-deleted-at current))))))
+
+(def ^:private sql:keep-unselected-files-in-trash
+  "WITH marked AS (
+     UPDATE file AS f
+        SET deleted_at = p.deleted_at
+       FROM project AS p
+      WHERE f.project_id = p.id
+        AND p.id = ANY(?)
+         AND p.deleted_at IS NOT NULL
+         AND f.deleted_at IS NULL
+        AND NOT (f.id = ANY(?))
+      RETURNING f.id
+   )
+   INSERT INTO object_deletion_order
+      (object_type, object_id, generation, root_type, root_id)
+   SELECT 'file', id, ?, 'file', id FROM marked
+   ON CONFLICT (object_type, object_id)
+   DO UPDATE SET generation = EXCLUDED.generation,
+                 root_type = EXCLUDED.root_type,
+                 root_id = EXCLUDED.root_id,
+                 propagated_at = NULL")
+
+(defn- keep-unselected-files-in-trash
+  [{:keys [::db/conn] :as cfg} project-ids file-ids generation]
+  ;; Reopening the project must not revive the other files. Give the newly
+  ;; marked files independent orders. One follow-up job streams their
+  ;; work instead of admitting one queue row per file in the restore.
+  (when (pos? (db/get-update-count
+               (db/exec-one! conn [sql:keep-unselected-files-in-trash project-ids file-ids generation])))
+    (jobs/submit cfg {::jobs/name :propagate-restore-file-deletions
+                      ::jobs/params {:generation generation}})))
+
+(defn apply-restore-order
+  "Recheck a queued restore and restore the selection in the caller's
+   transaction. Leave any necessary new sibling orders in the same commit."
+  [{:keys [::db/conn] :as cfg} job-id {:keys [profile-id team-id selection]}]
+  (let [file-ids (into #{} (map :id) selection)
+        ids      (db/create-array conn "uuid" file-ids)
+        _        (lifecycle/lock-live-team conn team-id)
+        _        (db/exec! conn [sql:lock-restore-order-projects team-id ids])
+        locked   (db/exec! conn [sql:lock-restore-scope team-id ids])
+        current  (db/exec! conn [sql:restore-scope team-id ids])
+        now      (ct/now)]
+    (teams/check-edition-permissions! conn profile-id team-id)
+    (when-not (and (= locked current)
+                   (= (count selection) (count current))
+                   (every? true? (map same-restore-scope? selection current)))
+      (ex/raise :type :validation
+                :code :restore-scope-changed
+                :hint "the selected files or their deletion order changed"))
+    (let [eligible (filter (fn [{:keys [file-deleted-at project-deleted-at]}]
+                             (let [deadline (cond
+                                              (nil? file-deleted-at) project-deleted-at
+                                              (nil? project-deleted-at) file-deleted-at
+                                              (ct/is-after? file-deleted-at project-deleted-at) project-deleted-at
+                                              :else file-deleted-at)]
+                               (and deadline (ct/is-after? deadline now))))
+                           current)
+          file-ids (into #{} (map :id) eligible)]
+      (when (seq file-ids)
+        (let [projects (into #{} (map :project-id) eligible)
+              ids      (db/create-array conn "uuid" file-ids)]
+          (keep-unselected-files-in-trash cfg (db/create-array conn "uuid" projects) ids job-id)
+          (restore-files conn file-ids)
+          (restore-projects conn projects)))
+      file-ids)))
 
 (defn- restore-deleted-team-files
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id team-id ids]}]
@@ -1636,11 +1783,51 @@
    [:team-id ::sm/uuid]
    [:ids [::sm/set ::sm/uuid]]])
 
+(defn- submit-restore-order
+  [cfg profile-id team-id ids]
+  (db/tx-run! cfg
+              (fn [cfg]
+                (teams/check-edition-permissions! cfg profile-id team-id)
+                (jobs/submit cfg {::jobs/name :restore-deleted-team-files
+                                  ::jobs/params {:profile-id profile-id
+                                                 :team-id team-id
+                                                 :selection (get-restore-scope cfg team-id ids)}}))))
+
+(defn- await-restore-result
+  [cfg job-id total]
+  (let [elapsed (ct/tpoint)]
+    (loop []
+      (let [{:keys [status result error]} (jobs/get-job cfg job-id)]
+        (case status
+          "completed"
+          (do
+            (doseq [[index id] (map-indexed vector result)]
+              (events/tap :progress {:file-id id :index (inc index) :total total}))
+            result)
+
+          ("new" "scheduled" "running" "retry")
+          (if (< (inst-ms (elapsed)) 120000)
+            (do (px/sleep 500) (recur))
+            (ex/raise :type :conflict
+                      :code :restore-still-running
+                      :hint "the restore is still running"))
+
+          (case (:code (jobs/decode-job-error error))
+            :object-not-found (ex/raise :type :not-found :code :object-not-found)
+            :restore-scope-changed (ex/raise :type :validation :code :restore-scope-changed)
+            (ex/raise :type :internal :code :restore-job-failed :hint "the restore did not complete")))))))
+
 (sv/defmethod ::restore-deleted-team-files
   "Removes the deletion mark from the specified files (and respective
   projects) on the specified team."
   {::doc/added "2.13"
    ::sse/stream? true
    ::sm/params schema:restore-deleted-team-files}
-  [cfg params]
-  (sse/response #(db/tx-run! cfg restore-deleted-team-files params)))
+  [cfg {:keys [::rpc/profile-id team-id ids] :as params}]
+  (if (deletion-order/enabled?)
+    (try
+      (let [job (submit-restore-order cfg profile-id team-id ids)]
+        (sse/response #(await-restore-result cfg job (count ids))))
+      (catch clojure.lang.ExceptionInfo cause
+        (sse/response #(throw cause))))
+    (sse/response #(db/tx-run! cfg restore-deleted-team-files params))))

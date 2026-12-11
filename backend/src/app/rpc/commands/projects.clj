@@ -15,9 +15,9 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.deletion-order :as deletion-order]
    [app.features.file-lifecycle :as lifecycle]
    [app.features.logical-deletion :as ldel]
-   [app.jobs :as jobs]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as webhooks]
    [app.rpc :as-alias rpc]
@@ -319,11 +319,7 @@
                 :code :non-deletable-project
                 :hint "impossible to delete default project"))
 
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :project
-                                 :deleted-at (:deleted-at project)
-                                 :id project-id}})
+    (deletion-order/submit-delete cfg :project project-id (:deleted-at project))
 
     project))
 
@@ -339,6 +335,9 @@
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
   (check-delete-permissions conn profile-id id)
+  (when (deletion-order/enabled?)
+    (lifecycle/lock-live-project-path conn id :write-project)
+    (check-delete-permissions conn profile-id id))
   (let [team    (teams/get-team conn
                                 :profile-id profile-id
                                 :project-id id)

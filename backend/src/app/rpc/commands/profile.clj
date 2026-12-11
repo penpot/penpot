@@ -19,8 +19,8 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.email :as eml]
+   [app.features.deletion-order :as deletion-order]
    [app.http.session :as session]
-   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
    [app.media :as media]
@@ -575,11 +575,7 @@
                     {:profile-id profile-id}))
 
     ;; Schedule cascade deletion to a worker
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :profile
-                                 :deleted-at deleted-at
-                                 :id profile-id}})
+    (deletion-order/submit-delete cfg :profile profile-id deleted-at)
 
     ;; Invalidate all sessions for this profile to ensure immediate
     ;; access revocation across all devices

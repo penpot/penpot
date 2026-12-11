@@ -86,6 +86,9 @@
     :demo-users
     ;; disabled by default. When enabled, it displays a warning that this is a test instance and data will be deleted periodically.
     :demo-warning
+    ;; Disabled by default. Enable only after every deletion producer and
+    ;; executor understands generation-checked hierarchy orders.
+    :deletion-generations
     ;; disabled by default. When enabled, server errors are persisted
     ;; on the database (server-error-report) and notified to mattermost
     ;; (only when the webhook url is also configured).

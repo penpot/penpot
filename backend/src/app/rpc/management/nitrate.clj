@@ -23,9 +23,9 @@
    [app.config :as cf]
    [app.db :as db]
    [app.email :as eml]
+   [app.features.deletion-order :as deletion-order]
    [app.http :as-alias http]
    [app.http.session :as session]
-   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
@@ -402,11 +402,7 @@ RETURNING id, deleted_at;")
                                      deleted-at
                                      (db/create-array conn "uuid" team-ids)])]
       (doseq [{:keys [id deleted-at]} updated]
-        (jobs/submit cfg
-                     {::jobs/name :delete-object
-                      ::jobs/params {:object :team
-                                     :deleted-at deleted-at
-                                     :id id}}))))
+        (deletion-order/submit-delete cfg :team id deleted-at))))
   nil)
 
 (defn manage-deleted-organization-teams
