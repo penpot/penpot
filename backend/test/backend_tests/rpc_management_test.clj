@@ -30,6 +30,116 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
+(t/deftest move-files-rejects-a-deleted-source-file
+  (let [profile (th/create-profile* 1)
+        source  (:default-project-id profile)
+        dest    (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id source})]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id file)})
+    (let [out (th/command! {::th/type :move-files
+                            ::rpc/profile-id (:id profile)
+                            :project-id (:id dest)
+                            :ids #{(:id file)}})]
+      (t/is (th/ex-of-type? (:error out) :not-found))
+      (t/is (empty? (th/db-query :file {:project-id (:id dest)}))))))
+
+(t/deftest move-files-rejects-a-deleted-destination-project
+  (let [profile (th/create-profile* 1)
+        source  (:default-project-id profile)
+        dest    (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id source})]
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id dest)})
+    (let [out (th/command! {::th/type :move-files
+                            ::rpc/profile-id (:id profile)
+                            :project-id (:id dest)
+                            :ids #{(:id file)}})]
+      (t/is (th/ex-of-type? (:error out) :not-found))
+      (t/is (= source (:project-id (th/db-get :file {:id (:id file)})))))))
+
+(t/deftest move-project-serializes-with-destination-team-deletion
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        dest    (th/create-team* 1 {:profile-id (:id profile)})
+        check   cfeat/check-teams-compatibility!
+        out     (with-redefs [cfeat/check-teams-compatibility!
+                              (fn [& args]
+                                (apply check args)
+                                (try
+                                  (db/tx-run! th/*system*
+                                              (fn [cfg]
+                                                (db/exec-one! cfg ["SET LOCAL lock_timeout = '250ms'"])
+                                                (db/update! cfg :team {:deleted-at (ct/now)} {:id (:id dest)})))
+                                  (catch java.sql.SQLException cause
+                                    (when-not (= "55P03" (.getSQLState cause))
+                                      (throw cause)))))]
+                  (th/command! {::th/type :move-project
+                                ::rpc/profile-id (:id profile)
+                                :project-id (:id project)
+                                :team-id (:id dest)}))]
+    (t/is (nil? (:error out)))
+    (t/is (some? (th/db-get :team {:id (:id dest)})))
+    (t/is (= (:id dest) (:team-id (th/db-get :project {:id (:id project)}))))))
+
+(t/deftest duplicate-file-serializes-with-project-deletion
+  (let [profile (th/create-profile* 1)
+        project (:default-project-id profile)
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id project})
+        get-file bfc/get-file
+        out     (with-redefs [bfc/get-file (fn [& args]
+                                             (let [file (apply get-file args)]
+                                               (try
+                                                 (db/tx-run! th/*system*
+                                                             (fn [cfg]
+                                                               (db/exec-one! cfg ["SET LOCAL lock_timeout = '250ms'"])
+                                                               (db/update! cfg :project {:deleted-at (ct/now)} {:id project})))
+                                                 (catch java.sql.SQLException cause
+                                                   (when-not (= "55P03" (.getSQLState cause))
+                                                     (throw cause))))
+                                               file))]
+                  (th/command! {::th/type :duplicate-file
+                                ::rpc/profile-id (:id profile)
+                                :file-id (:id file)
+                                :name "late copy"}))]
+    (t/is (nil? (:error out)))
+    (t/is (some? (th/db-get :project {:id project})))
+    (t/is (= 1 (count (th/db-query :file {:project-id project :name "late copy"}))))))
+
+(t/deftest duplicate-file-rejects-a-deleted-project
+  (let [profile (th/create-profile* 1)
+        project (:default-project-id profile)
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id project})]
+    (th/db-update! :project {:deleted-at (ct/now)} {:id project})
+    (let [out (th/command! {::th/type :duplicate-file
+                            ::rpc/profile-id (:id profile)
+                            :file-id (:id file)})]
+      (t/is (th/ex-of-type? (:error out) :not-found))
+      (t/is (= [(:id file)] (mapv :id (th/db-query :file {:project-id project})))))))
+
+(t/deftest duplicate-team-copies-only-files-from-live-source-projects
+  (let [profile (th/create-profile* 1)
+        team    (th/create-team* 1 {:profile-id (:id profile)})
+        project (th/create-project* 1 {:profile-id (:id profile) :team-id (:id team)})
+        trashed (th/create-project* 2 {:profile-id (:id profile) :team-id (:id team)})
+        live    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        deleted (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)})]
+    (th/create-file* 3 {:profile-id (:id profile) :project-id (:id trashed)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id deleted)})
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id trashed)})
+    (let [copy (db/tx-run! th/*system*
+                           (fn [cfg]
+                             (db/exec-one! cfg ["SET CONSTRAINTS ALL DEFERRED"])
+                             (management/duplicate-team (assoc cfg ::bfc/timestamp (ct/now))
+                                                        :team-id (:id team)
+                                                        :name "copied team")))]
+      (t/is (not= (:id team) (:id copy)))
+      (t/is (= [(:name live)]
+               (mapv :name (th/db-exec! ["SELECT f.name FROM file AS f
+                                           JOIN project AS p ON p.id = f.project_id
+                                          WHERE p.team_id = ?" (:id copy)])))))))
+
 (defn- update-file!
   [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
   (let [params {::th/type :update-file

@@ -67,6 +67,53 @@
         instance  (::mdef/instance collector)]
     (.get ^Counter$Child (.labels ^Counter instance (into-array String [])))))
 
+(defn- touch-counter-value
+  [bucket backend]
+  (let [metrics   (:app.metrics/metrics th/*system*)
+        collector (mtx/get-collector metrics :storage-operations)
+        instance  (::mdef/instance collector)]
+    (.get ^Counter$Child (.labels ^Counter instance (into-array String ["touch" bucket backend])))))
+
+(t/deftest touch-object-with-invalid-transit-metadata
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        object  (sto/put-object! storage {::sto/content (sto/content "content")
+                                          :content-type "text/plain"})
+        id      (:id object)
+        before  (touch-counter-value "unknown" "fs")]
+    (th/db-exec-one! ["UPDATE storage_object SET metadata = '{\"~:bucket\":\"~ufoo\"}'::jsonb WHERE id = ?" id])
+    (t/is (true? (sto/touch-object! storage id)))
+    (let [row (th/db-exec-one! ["SELECT touched_at, metadata = '{\"~:bucket\":\"~ufoo\"}'::jsonb AS unchanged FROM storage_object WHERE id = ?" id])]
+      (t/is (some? (:touched-at row)))
+      (t/is (:unchanged row))
+      (t/is (= (inc before) (touch-counter-value "unknown" "fs"))))))
+
+(t/deftest touch-object-records-valid-bucket-and-skips-missing-rows
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        object  (sto/put-object! storage {::sto/content (sto/content "content")
+                                          :content-type "text/plain"
+                                          :bucket "file-media-object"})
+        before  (touch-counter-value "file-media-object" "fs")
+        unknown (touch-counter-value "unknown" "fs")]
+    (t/is (true? (sto/touch-object! storage (:id object))))
+    (t/is (= (inc before) (touch-counter-value "file-media-object" "fs")))
+    (t/is (false? (sto/touch-object! storage (uuid/next))))
+    (t/is (= unknown (touch-counter-value "unknown" "fs")))))
+
+(t/deftest touch-object-propagates-sql-errors
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        object  (sto/put-object! storage {::sto/content (sto/content "content")
+                                          :content-type "text/plain"})
+        id      (:id object)]
+    (th/db-update! :storage-object {:touched-at nil} {:id id})
+    (t/is (thrown? java.sql.SQLException
+                   (db/tx-run! {::db/pool th/*pool*}
+                               (fn [{:keys [::db/conn]}]
+                                 (db/exec-one! conn ["UPDATE storage_object SET touched_at = now() WHERE id = ?" id])
+                                 (with-redefs [db/update! (fn [ds & _]
+                                                            (db/exec-one! ds ["SELECT 1 / 0"]))]
+                                   (sto/touch-object! (assoc storage ::db/conn conn) id))))))
+    (t/is (nil? (:touched-at (th/db-get :storage-object {:id id}))))))
+
 (t/deftest put-and-retrieve-object
   (let [storage (-> (:app.storage/storage th/*system*)
                     (configure-storage-backend))
@@ -1543,3 +1590,19 @@
         (t/is (some? (:deleted-at (th/db-get :storage-object
                                              {:id (:id object)}
                                              {::db/remove-deleted false}))))))))
+
+(t/deftest touch-object-with-poison-metadata-still-marks-the-object
+  ;; A corrupt metadata row must only cost the metric bucket label. The
+  ;; touch is written in the caller transaction and must not be lost.
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        object  (sto/put-object! storage {::sto/content (sto/content "content")
+                                          :content-type "text/plain"})
+        id      (:id object)]
+    (th/db-exec-one! ["UPDATE storage_object SET metadata = '[]'::jsonb WHERE id = ?"
+                      id])
+    (t/is (true? (sto/touch-object! storage id)))
+    (let [row (th/db-exec-one! ["SELECT metadata::text AS metadata, touched_at
+                                  FROM storage_object WHERE id = ?" id])]
+      (t/is (some? (:touched-at row)))
+      (t/is (= "[]" (:metadata row))))))

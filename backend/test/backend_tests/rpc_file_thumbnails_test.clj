@@ -40,6 +40,129 @@
         content (slurp (sto/get-object-data storage sobject))]
     (:attrs (svg/parse-svg content))))
 
+(defn- thumbnail-upload
+  [profile file extra]
+  (merge {::rpc/profile-id (:id profile)
+          :file-id (:id file)
+          :media {:filename "sample2.jpg"
+                  :size 7923
+                  :path (th/tempfile "backend_tests/test_files/sample2.jpg")
+                  :mtype "image/jpeg"}}
+         extra))
+
+(defn- await-thumbnail-step
+  [result]
+  (let [value (deref result 10000 ::timeout)]
+    (when (= ::timeout value)
+      (throw (ex-info "Timed out waiting for thumbnail upload" {})))
+    value))
+
+(defn- upload-across-deletion
+  [params deletion]
+  (let [uploaded (promise)
+        proceed  (promise)
+        put      sto/put-object!]
+    (with-redefs [sto/put-object! (fn [storage options]
+                                    (let [object (put storage options)]
+                                      (deliver uploaded (:id object))
+                                      (await-thumbnail-step proceed)
+                                      object))]
+      (let [request (future (th/multipart-command! params))]
+        (try
+          (let [media-id (await-thumbnail-step uploaded)]
+            ;; Deletion must be able to commit before the upload is allowed
+            ;; to return. This also checks that no parent lock spans storage I/O.
+            (db/tx-run! th/*system*
+                        (fn [cfg]
+                          (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
+                          (deletion cfg)))
+            (deliver proceed true)
+            [(await-thumbnail-step request) media-id])
+          (finally
+            (deliver proceed true)
+            (await-thumbnail-step request)))))))
+
+(t/deftest file-thumbnail-cannot-be-inserted-after-file-deletion
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        key      {:file-id (:id file) :revn (:revn file)}
+        params   (thumbnail-upload profile file {::th/type :create-file-thumbnail
+                                                 :revn (:revn file)})
+        [out id] (upload-across-deletion params
+                                         #(db/update! % :file {:deleted-at (ct/now)} {:id (:id file)}))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file-thumbnail key)))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id id}))))))
+
+(t/deftest object-thumbnail-cannot-be-reactivated-after-project-deletion
+  (let [profile  (th/create-profile* 1)
+        project  (th/create-project* 1 {:profile-id (:id profile)
+                                        :team-id (:default-team-id profile)})
+        file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        params   (thumbnail-upload profile file {::th/type :create-file-object-thumbnail
+                                                 :object-id "frame"})
+        key      (select-keys params [:file-id :object-id])
+        initial  (th/multipart-command! params)]
+    (t/is (nil? (:error initial)))
+    (let [media-id   (:media-id (first (th/db-query :file-tagged-object-thumbnail key)))
+          deleted-at (ct/now)
+          [out _]    (upload-across-deletion
+                      (assoc params :media {:filename "sample.jpg"
+                                            :size 312043
+                                            :path (th/tempfile "backend_tests/test_files/sample.jpg")
+                                            :mtype "image/jpeg"})
+                      (fn [cfg]
+                        (db/update! cfg :project {:deleted-at deleted-at} {:id (:id project)})
+                        (db/update! cfg :file-tagged-object-thumbnail {:deleted-at deleted-at} key)))
+          row        (first (th/db-query :file-tagged-object-thumbnail key))]
+      (t/is (th/ex-of-type? (:error out) :not-found))
+      (t/is (= media-id (:media-id row)))
+      (t/is (some? (:deleted-at row))))))
+
+(t/deftest object-thumbnail-cannot-be-inserted-after-team-deletion
+  (let [profile  (th/create-profile* 1)
+        team-id  (:default-team-id profile)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        params   (thumbnail-upload profile file {::th/type :create-file-object-thumbnail
+                                                 :object-id "frame"})
+        [out id] (upload-across-deletion params
+                                         #(db/update! % :team {:deleted-at (ct/now)} {:id team-id}))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file-tagged-object-thumbnail (select-keys params [:file-id :object-id]))))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id id}))))))
+
+(t/deftest thumbnail-attachment-defers-to-a-concurrent-parent-write
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        params  (thumbnail-upload profile file {::th/type :create-file-thumbnail
+                                                :revn (:revn file)})]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (db/update! cfg :file {:deleted-at (ct/now)} {:id (:id file)})
+                  (let [request (future (th/multipart-command! params))]
+                    (try
+                      (t/is (instance? java.sql.SQLTransientException
+                                       (:error (await-thumbnail-step request))))
+                      (finally
+                        (future-cancel request))))))
+    (t/is (empty? (th/db-query :file-thumbnail {:file-id (:id file)})))))
+
+(t/deftest file-cascade-marks-thumbnails-that-were-attached-first
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        params  (thumbnail-upload profile file {::th/type :create-file-thumbnail
+                                                :revn (:revn file)})
+        out     (th/multipart-command! params)]
+    (t/is (nil? (:error out)))
+    (th/run-task! :delete-object {:object :file :id (:id file) :deleted-at (ct/now)})
+    (let [row (first (th/db-query :file-thumbnail {:file-id (:id file)}))]
+      (t/is (= (get-in out [:result :id]) (:media-id row)))
+      (t/is (some? (:deleted-at row))))))
+
 (t/deftest upsert-file-object-thumbnail
   (let [storage (::sto/storage th/*system*)
         profile (th/create-profile* 1)

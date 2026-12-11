@@ -8,6 +8,7 @@
 - If the upload completes but the caller fails to attach a reference, a `valid` object marked `touched` is checked by `storage-gc-touched`. The collector checks references for the logical bucket before marking an object for deletion. Preserve touch-on-create at call sites that rely on this recovery. If an upload never promotes its row, `storage-pending-gc` owns cleanup instead; normal reads, deduplication and GC skip pending rows.
 - `objects-gc` touches blobs when it purges their domain references. Keep the read-only scan separate from chunk write transactions, and copy row values before buffering (`mem:backend/core`). `storage-gc-deleted` instead locks and deletes in short keyset chunks. Advance past failed or locked rows in the current sweep so one chunk cannot stall the rest; later sweeps retry. Physical deletion must tolerate a missing blob: rollback of a chunk does not restore bytes already removed.
 - A valid, unmarked upload object without an `upload_session_chunk` mapping is a leak signal **only for the `upload-session` bucket**. Other buckets have different references. Keep poison metadata rows from blocking an entire touched-object chunk; see the deferral path in `app.storage.gc-touched`.
+- `touch-object!` writes `touched_at` even when metadata cannot be decoded for its metric; the bucket label falls back to `unknown`, and the metadata stays unchanged. Keep the SQL update outside that fallback so database errors still abort the caller's transaction.
 
 ## Buckets, deduplication and access
 

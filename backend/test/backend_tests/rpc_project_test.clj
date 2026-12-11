@@ -12,6 +12,7 @@
    [app.db :as db]
    [app.http :as http]
    [app.rpc :as-alias rpc]
+   [app.rpc.quotes :as quotes]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -106,6 +107,24 @@
       (let [result (:result out)]
         (t/is (= 1 (count (remove :deleted-at result))))
         (t/is (= 2 (count result)))))))
+
+(t/deftest create-project-rejects-a-team-deleted-after-permission-check
+  (let [profile  (th/create-profile* 1)
+        team-id  (:default-team-id profile)
+        request  {::th/type :create-project
+                  ::rpc/profile-id (:id profile)
+                  :team-id team-id
+                  :name "late project"}
+        check    quotes/check!
+        out      (with-redefs [quotes/check! (fn [& args]
+                                               (apply check args)
+                                               (db/tx-run! th/*system*
+                                                           (fn [cfg]
+                                                             (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
+                                                             (db/update! cfg :team {:deleted-at (ct/now)} {:id team-id}))))]
+                   (th/command! request))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :project {:team-id team-id :name (:name request)})))))
 
 (t/deftest permissions-checks-create-project
   (let [profile1 (th/create-profile* 1)

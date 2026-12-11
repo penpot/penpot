@@ -17,6 +17,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-lifecycle :as lifecycle]
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
@@ -31,15 +32,19 @@
    [app.setup :as-alias setup]
    [app.setup.templates :as tmpl]
    [app.storage.tmp :as tmp]
-   [app.util.services :as sv]))
+   [app.util.services :as sv])
+  (:import
+   java.sql.SQLTransientException))
 
 ;; --- COMMAND: Duplicate File
 
 (defn duplicate-file
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} {:keys [profile-id file-id name reset-shared-flag] :as params}]
-  (let [;; We don't touch the original file on duplication
-        file       (bfc/get-file cfg file-id :realize? true)
-        project-id (:project-id file)
+  (let [{:keys [project-id]} (lifecycle/lock-live-file-path conn file-id)
+        _          (when (uuid? profile-id)
+                     (proj/check-edition-permissions! conn profile-id project-id))
+        ;; Migrate the source in memory: the shared lock cannot be upgraded.
+        file       (bfc/get-file cfg file-id :realize? true :read-only? true)
         file       (-> file
                        (update :id bfc/lookup-index)
                        (update :project-id bfc/lookup-index)
@@ -50,9 +55,6 @@
 
         flibs  (bfc/get-files-rels cfg #{file-id})
         fmeds  (bfc/get-file-media cfg file)]
-
-    (when (uuid? profile-id)
-      (proj/check-edition-permissions! conn profile-id project-id))
 
     (vswap! bfc/*state* update :index bfc/update-index fmeds :id)
 
@@ -122,6 +124,8 @@
 
 (defn duplicate-project
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} {:keys [profile-id project-id name] :as params}]
+  (let [{:keys [team-id]} (lifecycle/lock-live-project-path conn project-id)]
+    (teams/check-edition-permissions! conn profile-id team-id))
   (binding [bfc/*state* (volatile! {:index {project-id (uuid/next)}})]
     (let [project (-> (db/get-by-id conn :project project-id)
                       (assoc :created-at timestamp)
@@ -136,9 +140,6 @@
       ;; Update index with the project files and the project-id
       (vswap! bfc/*state* update :index bfc/update-index files)
 
-
-      ;; Check if the source team-id allow creating new project for current user
-      (teams/check-edition-permissions! conn profile-id (:team-id project))
 
       ;; create the duplicated project and assign the current profile as
       ;; a project owner
@@ -195,6 +196,7 @@
 
 (defn duplicate-team
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} & {:keys [profile-id team-id name] :as params}]
+  (lifecycle/lock-live-team conn team-id)
 
   ;; Check if the source team-id allowed to be read by the user if
   ;; profile-id is present; it can be ommited if this function is
@@ -204,7 +206,11 @@
 
   (binding [bfc/*state* (volatile! {:index {team-id (uuid/next)}})]
     (let [projs (bfc/get-team-projects cfg team-id)
-          files (bfc/get-team-files-ids cfg team-id)
+          _     (doseq [project-id (sort projs)]
+                  (let [path (lifecycle/lock-live-project-path conn project-id)]
+                    (when (not= team-id (:team-id path))
+                      (throw (SQLTransientException. "Project moved during team duplication")))))
+          files (into #{} (mapcat #(bfc/get-project-files cfg %)) projs)
           frels (bfc/get-files-rels cfg files)
 
           team  (-> (db/get-by-id conn :team team-id)
@@ -314,7 +320,8 @@
 
 (defn move-files
   [{:keys [::db/conn] :as cfg} {:keys [profile-id ids project-id] :as params}]
-
+  (lifecycle/lock-live-file-paths-for-move conn ids)
+  (lifecycle/lock-live-project-path conn project-id :write-project)
   (let [fids    (db/create-array conn "uuid" ids)
         files   (->> (db/exec! conn [sql:get-files fids])
                      (map files/decode-row))
@@ -419,9 +426,9 @@
   - Permission exceptions if user lacks required permissions
   - Team compatibility exceptions if teams are incompatible"
   [{:keys [::db/conn] :as cfg} {:keys [profile-id team-id project-id] :as params}]
-  ;; Lock before reading or validating; retain get-by-id's not-found behavior.
-  (proj/get-project-for-update cfg project-id)
-  (let [project (db/get-by-id conn :project project-id {:columns [:id :team-id]})
+  ;; Keep the project lock order used by imports, then freeze the destination.
+  (let [project (proj/get-project-for-update cfg project-id)
+        _       (lifecycle/lock-live-team conn team-id)
         pids    (->> (db/query conn :project {:team-id (:team-id project)} {:columns [:id]})
                      (map :id)
                      (db/create-array conn "uuid"))]
@@ -482,45 +489,40 @@
 ;; --- COMMAND: Clone Template
 
 (defn clone-template
-  [{:keys [::db/pool] :as cfg} {:keys [project-id profile-id] :as params} template]
+  [cfg {:keys [project-id profile-id team-id] :as params} template]
   (let [template (tmp/tempfile-from template
                                     :prefix "penpot.template."
                                     :suffix ""
                                     :min-age "30m")
-
         format   (bfc/parse-file-format template)
-        team     (teams/get-team pool
-                                 :profile-id profile-id
-                                 :project-id project-id)
-
-        cfg      (-> cfg
-                     (assoc ::bfc/project-id project-id)
-                     (assoc ::bfc/profile-id profile-id)
-                     (assoc ::bfc/team-id (:id team))
-                     (assoc ::bfc/input template)
-                     (assoc ::bfc/features (cfeat/get-team-enabled-features cf/flags team))
-                     (assoc ::bfc/import-max-binary-entry-size (cf/get :binfile-import-max-binary-entry-size))
-                     (assoc ::bfc/import-max-text-entry-size (cf/get :binfile-import-max-text-entry-size))
-                     (assoc ::bfc/import-max-text-total-size (cf/get :binfile-import-max-text-total-size))
-                     (assoc ::bfc/import-max-zip-entries (cf/get :binfile-import-max-zip-entries)))
-
-        result   (if (= format :binfile-v3)
-                   (bf.v3/import-files! cfg)
-                   (bf.v1/import-files! cfg))]
+        [result imported-team-id]
+        (db/tx-run! cfg
+                    (fn [cfg]
+                      (let [project (proj/get-project-for-update cfg project-id)]
+                        (teams/check-edition-permissions! cfg profile-id (:team-id project))
+                        (bfc/check-import-team team-id (:team-id project))
+                        (let [team   (teams/get-team cfg :profile-id profile-id :team-id (:team-id project))
+                              cfg    (bfc/import-cfg cfg {:profile-id profile-id
+                                                          :project-id project-id
+                                                          :team team
+                                                          :input template})
+                              result (if (= format :binfile-v3)
+                                       (bf.v3/import-files! cfg)
+                                       (bf.v1/import-files! cfg))]
+                          (db/update! cfg :project
+                                      {:modified-at (ct/now)}
+                                      {:id project-id}
+                                      {::db/return-keys false})
+                          [result (:id team)]))))]
 
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn] :as cfg}]
-                  (db/update! conn :project
-                              {:modified-at (ct/now)}
-                              {:id project-id}
-                              {::db/return-keys false})
-
+                (fn [cfg]
                   (doseq [file-id (:file-ids result)]
                     (audit/submit-file-created-event
                      cfg
                      (assoc params :profile-id profile-id)
                      file-id
-                     {:team-id (:id team)}))))
+                     {:team-id imported-team-id}))))
 
     result))
 
@@ -540,7 +542,7 @@
   (let [project   (db/get-by-id pool :project project-id {:columns [:id :team-id]})
         _         (teams/check-edition-permissions! pool profile-id (:team-id project))
         template  (tmpl/get-template-stream cfg template-id)
-        params    (assoc params :profile-id profile-id)]
+        params    (assoc params :profile-id profile-id :team-id (:team-id project))]
 
     (when-not template
       (ex/raise :type :not-found

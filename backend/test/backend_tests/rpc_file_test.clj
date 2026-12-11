@@ -30,6 +30,7 @@
    [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
+   [app.rpc.quotes :as quotes]
    [app.storage :as sto]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -55,6 +56,50 @@
     ;; (th/print-result! out)
     (t/is (nil? (:error out)))
     (:result out)))
+
+(defn- create-file-across-project-change
+  [profile project-id change-project]
+  (let [check quotes/check!]
+    (with-redefs [quotes/check! (fn [& args]
+                                  (apply check args)
+                                  (db/tx-run! th/*system*
+                                              (fn [cfg]
+                                                (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
+                                                (change-project cfg))))]
+      (th/command! {::th/type :create-file
+                    ::rpc/profile-id (:id profile)
+                    :project-id project-id
+                    :name "late file"}))))
+
+(t/deftest create-file-rejects-a-project-deleted-after-permission-check
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        out        (create-file-across-project-change
+                    profile project-id
+                    #(db/update! % :project {:deleted-at (ct/now)} {:id project-id}))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file {:project-id project-id})))))
+
+(t/deftest create-file-rechecks-the-team-after-permission-check
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        out        (create-file-across-project-change
+                    profile project-id
+                    #(db/update! % :team {:deleted-at (ct/now)} {:id (:default-team-id profile)}))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file {:project-id project-id})))))
+
+(t/deftest create-file-retries-if-the-project-moved-to-another-team
+  (let [profile    (th/create-profile* 1)
+        project    (th/create-project* 1 {:team-id (:default-team-id profile)
+                                          :profile-id (:id profile)})
+        project-id (:id project)
+        other-team (th/create-team* 1 {:profile-id (:id profile)})
+        out        (create-file-across-project-change
+                    profile project-id
+                    #(db/update! % :project {:team-id (:id other-team)} {:id project-id}))]
+    (t/is (instance? java.sql.SQLTransientException (:error out)))
+    (t/is (empty? (th/db-query :file {:project-id project-id})))))
 
 (t/deftest files-crud
   (let [prof    (th/create-profile* 1 {:is-active true})

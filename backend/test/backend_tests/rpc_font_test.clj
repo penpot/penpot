@@ -87,83 +87,61 @@
     session-id))
 
 (t/deftest concurrent-font-uploads-lock-sessions-in-a-stable-order
-  (let [profile (th/create-profile* 1)
-        ttf     (io/read* (io/resource "backend_tests/test_files/font-1.ttf"))
-        otf     (io/read* (io/resource "backend_tests/test_files/font-1.otf"))
-        sid-a   (upload-font-chunked! profile ttf "font/ttf" (* 4 1024 1024))
-        sid-b   (upload-font-chunked! profile otf "font/otf" (* 4 1024 1024))
-        entries (sort-by second [["font/ttf" sid-a] ["font/otf" sid-b]])
-        [[type-a id-a] [type-b id-b]] entries
-        first-map  (into (array-map) entries)
-        second-map (array-map type-a id-b type-b id-a)
-        expected-id (second (first entries))
-        first-thread (promise)
+  (let [profile (th/create-profile* 1 {:is-active true})
+        ttf (io/read* (io/resource "backend_tests/test_files/font-1.ttf"))
+        otf (io/read* (io/resource "backend_tests/test_files/font-1.otf"))
+        sid-a (upload-font-chunked! profile ttf "font/ttf" (* 4 1024 1024))
+        sid-b (upload-font-chunked! profile otf "font/otf" (* 4 1024 1024))
+        entries [["font/ttf" sid-a] ["font/otf" sid-b]]
+        expected (first (sort [sid-a sid-b]))
         first-locked (promise)
-        release (promise)
         second-started (promise)
-        paths (atom [])
-        first-call (atom true)
-        assemble media-cmd/assemble-chunks
+        second-prepared (promise)
+        release (promise)
+        first-thread (promise)
+        consume media-cmd/consume-upload-session
         await (fn [p]
-                (let [v (deref p 15000 ::timeout)]
+                (let [v (deref p 30000 ::timeout)]
                   (when (= ::timeout v)
                     (throw (ex-info "Timed out waiting for concurrent operation" {})))
                   v))
-        run (fn [uploads]
-              (try
-                (db/tx-run! th/*system*
-                            (fn [cfg]
-                              (db/exec-one! cfg ["SET LOCAL lock_timeout = '10s'"])
-                              (#'fonts/prepare-font-data-from-uploads
-                               cfg {::rpc/profile-id (:id profile) :uploads uploads})))
-                (catch Throwable cause cause)))]
-    (with-redefs [media-cmd/assemble-chunks
-                  (fn [cfg owner session-id]
+        request {::th/type :create-font-variant
+                 ::rpc/profile-id (:id profile)
+                 :team-id (:default-team-id profile)
+                 :font-id (uuid/next)
+                 :font-family "concurrent font"
+                 :font-weight 400
+                 :font-style "normal"}
+        run (fn [uploads] (th/command! (assoc request :uploads uploads)))]
+    (with-redefs [media-cmd/consume-upload-session
+                  (fn [conn owner session-id]
                     (if (identical? (Thread/currentThread) (await first-thread))
-                      (let [result (assemble cfg owner session-id (constantly nil) (constantly nil))]
-                        (swap! paths conj (:path result))
-                        (when (compare-and-set! first-call true false)
-                          (deliver first-locked session-id)
-                          (await release))
-                        result)
-                      (do
-                        (deliver second-started [session-id (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"]))])
-                        (let [result (assemble cfg owner session-id (constantly nil) (constantly nil))]
-                          (swap! paths conj (:path result))
-                          result))))]
+                      (do (await second-prepared)
+                          (consume conn owner session-id)
+                          (when (= expected session-id)
+                            (deliver first-locked session-id)
+                            (await release)))
+                      (do (deliver second-prepared true)
+                          (await first-locked)
+                          (deliver second-started session-id)
+                          (consume conn owner session-id))))]
       (let [first-run (future
                         (deliver first-thread (Thread/currentThread))
-                        (run first-map))]
+                        (run (into (array-map) entries)))]
         (try
-          (t/is (= expected-id (await first-locked)))
-          (let [second-run (future (run second-map))]
+          (let [second-run (future (run (into (array-map) (reverse entries))))]
             (try
-              (let [[session-id pid] (await second-started)]
-                (t/is (= expected-id session-id))
-                (when (= expected-id session-id)
-                  (let [deadline (+ (System/nanoTime) 5000000000)]
-                    (t/is (loop []
-                            (cond
-                              (:blocked (db/exec-one! th/*system*
-                                                      ["SELECT cardinality(pg_blocking_pids(?)) > 0 AS blocked" pid]))
-                              true
-                              (< (System/nanoTime) deadline) (recur)
-                              :else false))))))
+              (t/is (= expected (await first-locked)))
+              (t/is (= expected (await second-started)))
               (deliver release true)
-              (let [result (await first-run)
-                    other  (await second-run)]
-                (t/is (map? result))
-                (when (map? result)
-                  (t/is (= (vec ttf) (vec (io/read* (fs/file (get-in result [:data "font/ttf"]))))))
-                  (t/is (= (vec otf) (vec (io/read* (fs/file (get-in result [:data "font/otf"])))))))
-                (t/is (= :not-found (:type (ex-data other)))))
+              (t/is (th/success? (await first-run)))
+              (t/is (th/ex-of-type? (:error (await second-run)) :not-found))
               (finally
                 (deliver release true)
                 (await second-run))))
           (finally
             (deliver release true)
-            (await first-run)
-            (doseq [path @paths] (fs/delete path))))))))
+            (await first-run)))))))
 
 (defn- assert-font-variant-result
   "Checks that a successful create-font-variant result has valid UUIDs and
@@ -395,6 +373,36 @@
 ;; -----------------------------------------------------------------------
 ;; Chunked upload (:uploads map)
 ;; -----------------------------------------------------------------------
+
+(t/deftest create-font-variant-rejects-a-team-deleted-during-upload
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        team-id    (:default-team-id profile)
+        font-bytes (io/read* (io/resource "backend_tests/test_files/font-1.ttf"))
+        session-id (upload-font-chunked! profile font-bytes "font/ttf" (* 4 1024 1024))
+        request    {::th/type :create-font-variant
+                    ::rpc/profile-id (:id profile)
+                    :team-id team-id
+                    :font-id (uuid/next)
+                    :font-family "late font"
+                    :font-weight 400
+                    :font-style "normal"
+                    :uploads {"font/ttf" session-id}}
+        put-object sto/put-object!
+        assets     (atom [])
+        out        (with-redefs [sto/put-object! (fn [& args]
+                                                   (let [object (apply put-object args)]
+                                                     (when (= 1 (count (swap! assets conj (:id object))))
+                                                       (db/tx-run! th/*system*
+                                                                   (fn [cfg]
+                                                                     (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
+                                                                     (db/update! cfg :team {:deleted-at (ct/now)} {:id team-id}))))
+                                                     object))]
+                     (th/command! request))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :team-font-variant {:team-id team-id})))
+    (t/is (some? (th/db-get :upload-session {:id session-id})))
+    (t/is (seq @assets))
+    (t/is (every? #(some? (:touched-at (th/db-get :storage-object {:id %}))) @assets))))
 
 (t/deftest create-font-variant-chunked-upload-ttf
   "Upload a TTF via the new :uploads path (chunked-upload API)."

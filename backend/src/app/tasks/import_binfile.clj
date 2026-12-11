@@ -139,11 +139,7 @@
                             _       (projects/check-edition-permissions! tx-cfg profile-id project-id)
                             team    (teams/get-team tx-cfg :profile-id profile-id
                                                     :project-id project-id)]
-                        (when (and (:team-id params)
-                                   (not= (:team-id params) (:team-id project)))
-                          (ex/raise :type :validation
-                                    :code :import-team-changed
-                                    :hint "the destination project changed teams"))
+                        (bfc/check-import-team (:team-id params) (:team-id project))
                         ;; the core joins this transaction: it is the one
                         ;; that decides whether the whole import is kept or
                         ;; rolled back

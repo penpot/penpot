@@ -80,6 +80,16 @@
                                 :project-id project-id
                                 :team-id team-id}))
 
+(t/deftest legacy-job-rejects-a-project-deleted-while-queued
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        job        (setup-import profile project-id nil)]
+    (th/db-update! :project {:deleted-at (ct/now)} {:id project-id})
+    (let [error (try (run-import job)
+                     (catch Throwable cause cause))]
+      (t/is (= :not-found (:type (ex-data error))))
+      (t/is (empty? (get-files project-id))))))
+
 (t/deftest move-waits-for-import-to-commit
   (let [profile     (th/create-profile* 1)
         project     (th/create-project* 1 {:profile-id (:id profile)

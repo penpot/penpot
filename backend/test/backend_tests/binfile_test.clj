@@ -428,6 +428,21 @@
                    (v3/import-files!))]
     (bfc/get-file th/*system* (first (:file-ids result)))))
 
+(t/deftest direct-import-rejects-a-team-deleted-before-writing
+  (let [profile (th/create-profile* 1)
+        setup   bfc/configure-import-transaction
+        error   (with-redefs [bfc/configure-import-transaction
+                              (fn [cfg]
+                                (db/tx-run! th/*system*
+                                            (fn [cfg]
+                                              (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
+                                              (db/update! cfg :team {:deleted-at (ct/now)} {:id (:default-team-id profile)})))
+                                (setup cfg))]
+                  (try (import-svg-attrs-asset profile)
+                       (catch Throwable cause cause)))]
+    (t/is (th/ex-of-type? error :not-found))
+    (t/is (empty? (th/db-query :file {:project-id (:default-project-id profile)})))))
+
 (t/deftest import-binfile-v3-normalizes-svg-attrs-to-kebab
   ;; The json reader used by the v3 import rewrites every key of every
   ;; zip entry to kebab-case, and birth stores `:svg-attrs` in kebab-case
@@ -1592,7 +1607,7 @@
 
     ;; Import in team 2 (where library with same name exists)
     (let [result (-> th/*system*
-                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/project-id (:default-project-id team2))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id (:id team2))
                      (assoc ::bfc/input output)
@@ -1625,7 +1640,7 @@
 
     ;; Import in team 2 (no library exists)
     (let [result (-> th/*system*
-                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/project-id (:default-project-id team2))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id (:id team2))
                      (assoc ::bfc/input output)
@@ -1650,7 +1665,7 @@
 
     ;; Import in team 2 (library with different name)
     (let [result (-> th/*system*
-                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/project-id (:default-project-id team2))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id (:id team2))
                      (assoc ::bfc/input output)
@@ -1681,7 +1696,7 @@
 
     ;; Import in team 2 (library exists but not shared)
     (let [result (-> th/*system*
-                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/project-id (:default-project-id team2))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id (:id team2))
                      (assoc ::bfc/input output)
@@ -1711,7 +1726,7 @@
 
     ;; Import in team 2 (library deleted)
     (let [result (-> th/*system*
-                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/project-id (:default-project-id team2))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id (:id team2))
                      (assoc ::bfc/input output)
@@ -2400,7 +2415,7 @@
 
     ;; Import in team 2 (no library exists)
     (let [result (-> th/*system*
-                     (assoc ::bfc/project-id (:default-project-id profile))
+                     (assoc ::bfc/project-id (:default-project-id team2))
                      (assoc ::bfc/profile-id (:id profile))
                      (assoc ::bfc/team-id (:id team2))
                      (assoc ::bfc/input output)
@@ -3075,17 +3090,18 @@
   ;; pool connection without any upper bound. The ceiling is scoped
   ;; with SET LOCAL: once the transaction ends, the pool session
   ;; default is restored for subsequent transactions.
-  (db/tx-run! th/*system*
-              (fn [{::db/keys [conn] :as cfg}]
-                (t/testing "export transaction"
-                  (bfc/set-transaction-idle-timeout cfg)
-                  (t/is (true? (-> (db/exec-one! conn [sql:current-idle-timeout])
-                                   :ok))))
+  (let [profile (th/create-profile* 1)]
+    (db/tx-run! th/*system*
+                (fn [{::db/keys [conn] :as cfg}]
+                  (t/testing "export transaction"
+                    (bfc/set-transaction-idle-timeout cfg)
+                    (t/is (true? (-> (db/exec-one! conn [sql:current-idle-timeout])
+                                     :ok))))
 
-                (t/testing "import transaction"
-                  (bfc/configure-import-transaction cfg)
-                  (t/is (true? (-> (db/exec-one! conn [sql:current-idle-timeout])
-                                   :ok)))))))
+                  (t/testing "import transaction"
+                    (bfc/configure-import-transaction (assoc cfg ::bfc/project-id (:default-project-id profile)))
+                    (t/is (true? (-> (db/exec-one! conn [sql:current-idle-timeout])
+                                     :ok))))))))
 
 (def ^:private index-test-file-id "22222222-2222-2222-2222-222222222222")
 (def ^:private index-test-page-id "44444444-4444-4444-4444-444444444444")

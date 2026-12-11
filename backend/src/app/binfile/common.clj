@@ -26,6 +26,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-migrations :as fmigr]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
@@ -813,11 +814,20 @@
     (db/exec-one! conn [(str "SET LOCAL idle_in_transaction_session_timeout = "
                              transaction-idle-timeout-ms)])))
 
+(defn check-import-team
+  "Reject a changed destination; older imports may not have a frozen team."
+  [expected-team-id current-team-id]
+  (when (and expected-team-id (not= expected-team-id current-team-id))
+    (ex/raise :type :validation
+              :code :import-team-changed
+              :hint "the destination project changed teams")))
+
 (defn configure-import-transaction
-  [cfg]
+  [{:keys [::project-id ::team-id] :as cfg}]
   (set-transaction-idle-timeout cfg)
-  (let [conn (db/get-connection cfg)]
-    (db/exec-one! conn ["SET CONSTRAINTS ALL DEFERRED"])))
+  (let [project (lifecycle/lock-live-project-for-update cfg project-id)]
+    (check-import-team team-id (:team-id project))
+    (db/exec-one! cfg ["SET CONSTRAINTS ALL DEFERRED"])))
 
 (defn process-file
   [cfg {:keys [id] :as file}]

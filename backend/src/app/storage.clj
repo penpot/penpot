@@ -323,16 +323,21 @@
 
 (defn touch-object!
   "Mark object as touched. Takes the object id (UUID). The metric labels
-  come from the updated row itself (RETURNING); no row, no metric."
+  come from the updated row itself (RETURNING); no row, no metric. Invalid
+  metadata only costs the bucket label: the mark must still be written."
   [storage id]
   (assert (valid-storage? storage))
   (let [ds  (db/get-connectable storage)
         res (db/update! ds :storage-object
                         {:touched-at (ct/now)}
                         {:id id}
-                        {::db/return-keys [:id :backend :metadata]})]
-    (when-some [object (some-> res row->storage-object)]
-      (emit-op! storage "touch" (-> object meta :bucket) object))
+                        {::db/return-keys [:id :backend :metadata]})
+        bucket (try
+                 (some-> res :metadata stsch/decode-metadata :bucket)
+                 (catch Exception _
+                   nil))]
+    (when (some? res)
+      (emit-op! storage "touch" bucket {:backend (:backend res)}))
     (some? res)))
 
 (defn get-object-data

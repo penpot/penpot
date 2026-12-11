@@ -15,6 +15,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.logical-deletion :as ldel]
    [app.jobs :as jobs]
    [app.loggers.audit :as-alias audit]
@@ -83,10 +84,9 @@
   (perms/make-check-fn has-read-permissions?))
 
 (defn get-project-for-update
-  "Lock a project against concurrent updates for the caller's transaction."
+  "Lock a live project and its team for the caller's transaction."
   [cfg project-id]
-  (db/exec-one! cfg ["SELECT id, team_id FROM project WHERE id = ? FOR NO KEY UPDATE"
-                     project-id]))
+  (lifecycle/lock-live-project-for-update cfg project-id))
 
 ;; --- QUERY: Get projects
 
@@ -240,7 +240,11 @@
                       ::quotes/team-id team-id})
 
   (let [params  (assoc params :profile-id profile-id)
-        project (db/tx-run! cfg create-project params)]
+        project (db/tx-run! cfg
+                            (fn [{:keys [::db/conn] :as cfg}]
+                              (lifecycle/lock-live-team conn team-id)
+                              (teams/check-edition-permissions! conn profile-id team-id)
+                              (create-project cfg params)))]
     (rph/with-meta project {::audit/props {:id (:id project)}})))
 
 ;; --- MUTATION: Toggle Project Pin

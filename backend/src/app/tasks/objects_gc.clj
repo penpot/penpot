@@ -381,15 +381,85 @@
       FOR UPDATE
      SKIP LOCKED")
 
+(def ^:private sql:delete-file-changes-of-files
+  "DELETE FROM file_change WHERE file_id = ANY(?::uuid[])")
+
+(def ^:private sql:delete-file-data-of-files
+  "DELETE FROM file_data WHERE file_id = ANY(?::uuid[])
+     RETURNING storage_object_id")
+
+(def ^:private sql:delete-file-media-objects-of-files
+  "DELETE FROM file_media_object WHERE file_id = ANY(?::uuid[])
+     RETURNING media_id, thumbnail_id")
+
+(def ^:private sql:delete-file-thumbnails-of-files
+  "DELETE FROM file_thumbnail WHERE file_id = ANY(?::uuid[])
+     RETURNING media_id")
+
+(def ^:private sql:delete-file-tagged-object-thumbnails-of-files
+  "DELETE FROM file_tagged_object_thumbnail WHERE file_id = ANY(?::uuid[])
+     RETURNING media_id")
+
+(def ^:private sql:lock-storage-objects
+  "SELECT id FROM storage_object
+    WHERE id = ANY(?::uuid[])
+    ORDER BY id
+      FOR UPDATE")
+
+(defn- storage-refs
+  [rows]
+  (into #{} (comp (mapcat (juxt :media-id :thumbnail-id :storage-object-id))
+                  (remove nil?))
+        rows))
+
+(defn- touch-storage-ref
+  [cfg {:keys [media-id thumbnail-id storage-object-id]}]
+  (let [storage (sto/resolve cfg ::db/reuse-conn true)]
+    (some->> media-id (sto/touch-object! storage))
+    (some->> thumbnail-id (sto/touch-object! storage))
+    (some->> storage-object-id (sto/touch-object! storage))))
+
 (defn- delete-files-chunk
   [cfg ids]
   (try
     (db/tx-run! cfg
                 (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
-                  (let [ids (db/create-array conn "uuid" ids)
+                  (let [ids    (db/create-array conn "uuid" ids)
+                        rows   (db/exec! conn [sql:lock-files ids threshold])
+                        doomed (when (seq rows)
+                                 (db/create-array conn "uuid" (mapv :id rows)))
+                        ;; The file row wins over its descendants. Every child
+                        ;; still pointing at a doomed file goes now, even if its
+                        ;; own date was not reached or its mark was missed: a
+                        ;; stale child must not roll back the whole chunk.
+                        _          (when (some? doomed)
+                                     (db/exec-one! conn [sql:delete-file-changes-of-files doomed]))
+                        data-rows  (when (some? doomed)
+                                     (db/exec! conn [sql:delete-file-data-of-files doomed]))
+                        media-rows (when (some? doomed)
+                                     (db/exec! conn [sql:delete-file-media-objects-of-files doomed]))
+                        thumb-rows (when (some? doomed)
+                                     (db/exec! conn [sql:delete-file-thumbnails-of-files doomed]))
+                        tagged-rows (when (some? doomed)
+                                      (db/exec! conn
+                                                [sql:delete-file-tagged-object-thumbnails-of-files doomed]))
+                        storage-ids (storage-refs (concat data-rows media-rows
+                                                          thumb-rows tagged-rows))
+                        ;; storage-gc-touched locks candidates by ascending id.
+                        ;; Take the same order before touching, in this same
+                        ;; transaction, so the two jobs cannot invert locks.
+                        _          (when (seq storage-ids)
+                                     (db/exec! conn [sql:lock-storage-objects
+                                                     (db/create-array conn "uuid"
+                                                                      (vec storage-ids))]))
+                        _          (when (some? doomed)
+                                     (run! (partial touch-storage-ref cfg) data-rows)
+                                     (run! (partial touch-storage-ref cfg) media-rows)
+                                     (run! (partial touch-storage-ref cfg) thumb-rows)
+                                     (run! (partial touch-storage-ref cfg) tagged-rows))
                         [total deleted-ids]
-                        (->> (db/exec! conn [sql:lock-files ids threshold])
+                        (->> rows
                              (reduce (fn [[total deleted-ids] {:keys [id deleted-at project-id]}]
                                        (l/trc :obj "file"
                                               :id (str id)
@@ -414,10 +484,9 @@
 (defn- delete-files
   "Deletes the pending files chunk by chunk.
 
-  A file that cannot be deleted (for example, because a child row was left
-  unmarked and its `NO ACTION` foreign key still points at it) aborts the
-  transaction of the whole chunk: the chunk is reported and skipped, and the
-  next run retries its files."
+  Every doomed file purges its remaining descendants in the same transaction,
+  so a child with a missed mark or a later deletion date cannot block the
+  physical deletion of its parent."
   [{:keys [::threshold ::chunk-size] :as cfg}]
   (let [rf (fn ([total] total)
              ([total chunk]
