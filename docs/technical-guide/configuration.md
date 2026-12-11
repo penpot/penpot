@@ -50,14 +50,59 @@ as explained in the [Developer Guide][3].
 **NOTE**: All the examples that have value represent the **default** value, and the
 examples that do not have value are optional, and inactive or disabled by default.
 
-## Telemetries
+<a id="telemetries"></a>
 
-Penpot uses anonymous telemetries from the self-hosted instances to improve the platform experience.
-Consider sharing these anonymous telemetries enabling the corresponding flag:
+## Telemetry
+
+Self-hosted Penpot instances can send telemetry to Kaleidos to help us improve the platform.
+Telemetry is enabled by default in the standard Docker Compose and Kubernetes (Helm) configurations.
+
+### Turning telemetry off
+
+To turn telemetry off, set the following variable to `false` in your instance configuration:
 
 ```bash
-PENPOT_FLAGS: [...] enable-telemetry
+PENPOT_TELEMETRY_ENABLED: false
 ```
+
+### What is sent
+
+When telemetry is enabled, the instance sends two payloads.
+
+#### Event stream
+
+- The user's internal account ID (a UUID, not rotated or hashed)
+- Event dates, truncated to the day
+- Event properties, limited to IDs, booleans and numbers, except:
+  - navigation events: route name, and file, team and page IDs
+  - sign-in, registration and profile events: email domain (not the full address), language, authentication method and activation source
+  - subscription events: plan type, deployment, status and counts
+  - instance start event: Penpot version, enabled flags and the instance's public URL
+  - SSO failure events: the failure reason
+- Technical context: Penpot version, browser, operating system, device type, screen size and locale
+
+IP addresses are replaced with `0.0.0.0` and are never sent.
+
+#### Daily aggregate report
+
+- Instance details: public URL, instance ID and Penpot version
+- Usage counts and averages: teams, projects, files, users, uploaded fonts, comments and file changes
+- The list of distinct email domains used by accounts on the instance
+- Authentication methods in use, with user counts
+- Server details: memory, CPU count, operating system and timezone
+- Email addresses of users who opted in to the Penpot newsletter
+
+### What is not sent
+
+Telemetry never includes design content, file contents, names or full email addresses, except for users who opted in to the newsletter.
+
+### Privacy note
+
+Telemetry is designed to minimize personal data, but it isn't strictly anonymous.
+Details such as the instance URL, email domains and usage patterns could, in principle, help identify an individual, especially on a small instance.
+If your organization requires that no data leave its infrastructure, turn telemetry off as described above.
+
+Penpot is open source, so you can check exactly what is collected in the [source code](https://github.com/penpot/penpot).
 
 ## Registration and authentication
 
