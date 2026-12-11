@@ -763,6 +763,8 @@
               (-> obj
                   (update :fills translate-fills)
                   (update :strokes translate-strokes)
+                  (cond-> (cfh/image-shape? obj)
+                    (translate-media media-idx :metadata))
                   (d/update-when :content #(txt/transform-nodes process-text-node %))
                   ;; Removes the position-data so it's regenerated
                   (dissoc :position-data))))
@@ -916,7 +918,8 @@
         (let [;; Clipboard data skips the file migrations: shapes copied
               ;; from an older version can hold camelCase svg attrs that
               ;; the closed schema rejects, which would cancel the paste.
-              pdata        (update pdata :objects d/update-vals csvg/normalize-shape)
+              pdata        (update pdata :objects d/update-vals
+                                   (comp cts/convert-image-shape csvg/normalize-shape))
               file-id      (:current-file-id state)
               page-id      (:current-page-id state)
               page         (dsh/lookup-page state file-id page-id)

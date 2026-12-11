@@ -956,3 +956,157 @@
 
     (t/is (not (cfm/need-migration? file')) "new migrations recorded")
     (t/is (= [child1-id] (:shapes (ths/get-shape file' :frame1))))))
+
+(defn- legacy-image-shape
+  [metadata]
+  (let [shape-id (uuid/next)]
+    (-> (cts/setup-shape {:id shape-id :type :image :name "Legacy image" :metadata metadata})
+        (assoc :metadata metadata))))
+
+(t/deftest migration-0042-converts-legacy-image-shape
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/png" :id (uuid/next)}
+        data         {:pages-index {page-id {:objects {shape-id (legacy-image-shape metadata)}}}}
+        data'        (cfm/migrate-data data migration-id)
+        shape'       (get-in data' [:pages-index page-id :objects shape-id])]
+
+    (t/is (= :rect (:type shape')))
+    (t/is (nil? (:metadata shape')))
+    (t/is (= {:fill-image (assoc metadata :keep-aspect-ratio false)
+              :fill-opacity 1}
+             (first (:fills shape'))))))
+
+(t/deftest migration-0042-leaves-image-shape-without-mtype
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype nil :id (uuid/next)}
+        shape        (legacy-image-shape metadata)
+        data         {:pages-index {page-id {:objects {shape-id shape}}}}
+        data'        (cfm/migrate-data data migration-id)]
+
+    (t/is (= shape (get-in data' [:pages-index page-id :objects shape-id])))))
+
+(t/deftest migration-0042-leaves-image-shape-with-blank-mtype
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "   " :id (uuid/next)}
+        shape        (legacy-image-shape metadata)
+        data         {:pages-index {page-id {:objects {shape-id shape}}}}
+        data'        (cfm/migrate-data data migration-id)]
+
+    (t/is (= shape (get-in data' [:pages-index page-id :objects shape-id])))))
+
+(t/deftest migration-0042-filters-extra-metadata-keys
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/png" :id (uuid/next)
+                      :legacy-extra true}
+        data         {:pages-index {page-id {:objects {shape-id (legacy-image-shape metadata)}}}}
+        data'        (cfm/migrate-data data migration-id)
+        fill-image   (get-in data' [:pages-index page-id :objects shape-id :fills 0 :fill-image])]
+
+    (t/is (= :rect (get-in data' [:pages-index page-id :objects shape-id :type])))
+    (t/is (nil? (:legacy-extra fill-image)))))
+
+(t/deftest migration-0042-runs-for-files-that-applied-0005
+  (let [migration-id "0042-deprecate-image-type"
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/jpeg" :id (uuid/next)}
+        file         (ctf/make-file {:name "Legacy image"})
+        page-id      (first (get-in file [:data :pages]))
+        file         (-> file
+                         (assoc :migrations (-> cfm/available-migrations
+                                                (disj migration-id)
+                                                (conj "0005-deprecate-image-type")))
+                         (assoc-in [:data :pages-index page-id :objects shape-id]
+                                   (legacy-image-shape metadata)))
+        file'        (cfm/migrate-file file nil)]
+
+    (t/is (= :rect (get-in file' [:data :pages-index page-id :objects shape-id :type])))
+    (t/is (contains? (:migrations file') migration-id))
+    (t/is (contains? (:migrations file') "0005-deprecate-image-type"))))
+
+(t/deftest migration-0005-is-kept-and-0042-delegates-to-it
+  (let [page-id   (uuid/next)
+        shape-id  (uuid/next)
+        metadata  {:width 128 :height 64 :mtype "image/png" :id (uuid/next)}
+        data      {:pages-index {page-id {:objects {shape-id (legacy-image-shape metadata)}}}}
+        via-0005  (cfm/migrate-data data "0005-deprecate-image-type")
+        via-0042  (cfm/migrate-data data "0042-deprecate-image-type")
+        ms        (vec cfm/available-migrations)
+        before-6  (take-while #(not= "0006-fix-old-texts-fills" %) ms)]
+
+    (t/is (= via-0005 via-0042) "0042 runs the same conversion as 0005")
+    (t/is (contains? (set before-6) "0005-deprecate-image-type")
+          "0005 keeps its original position")
+    (t/is (= "0042-deprecate-image-type" (peek ms))
+          "0042 stays last")))
+
+(t/deftest migration-0042-upgrades-file-from-before-0005
+  (let [shape-id  (uuid/next)
+        media-id  (uuid/next)
+        metadata  {:width 128 :height 64 :mtype "image/jpeg" :id media-id}
+        solid     {:fill-color "#FFFFFF" :fill-opacity 1}
+        shape     (-> (legacy-image-shape metadata)
+                      (assoc :fills [solid]))
+        file      (ctf/make-file {:name "Old legacy image"})
+        page-id   (first (get-in file [:data :pages]))
+        old-ids   (-> cfm/available-migrations
+                      (disj "0005-deprecate-image-type"
+                            "0013-clear-invalid-strokes-and-fills"
+                            "0042-deprecate-image-type"))
+        file      (-> file
+                      (assoc :migrations old-ids)
+                      (assoc-in [:data :pages-index page-id :objects shape-id] shape))
+        file'     (cfm/migrate-file file nil)
+        shape'    (get-in file' [:data :pages-index page-id :objects shape-id])
+        file''    (cfm/migrate file' nil)]
+
+    (t/is (= :rect (:type shape')))
+    (t/is (nil? (:metadata shape')))
+    (t/is (= {:fill-image (assoc metadata :keep-aspect-ratio false)
+              :fill-opacity 1}
+             (first (:fills shape'))))
+    (t/is (= solid (second (:fills shape'))) "existing fills are preserved")
+    (t/is (= media-id (get-in shape' [:fills 0 :fill-image :id])))
+    (t/is (= (:data file') (:data file'')) "second pass does not migrate again")))
+
+(t/deftest migration-0005-converts-image-shape-in-components
+  (let [component-id (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/png" :id (uuid/next)}
+        data         {:components {component-id {:objects (omap/wrap
+                                                           {shape-id (legacy-image-shape metadata)})}}}
+        data'        (cfm/migrate-data data "0005-deprecate-image-type")
+        shape'       (get-in data' [:components component-id :objects shape-id])]
+
+    (t/is (= :rect (:type shape')))
+    (t/is (nil? (:metadata shape')))))
+
+(t/deftest migration-0005-leaves-image-shape-without-mtype-key
+  (let [page-id  (uuid/next)
+        shape-id (uuid/next)
+        metadata {:width 128 :height 64 :id (uuid/next)}
+        shape    (legacy-image-shape metadata)
+        data     {:pages-index {page-id {:objects {shape-id shape}}}}
+        data'    (cfm/migrate-data data "0005-deprecate-image-type")]
+
+    (t/is (= shape (get-in data' [:pages-index page-id :objects shape-id])))))
+
+(t/deftest migration-0005-keeps-image-shape-with-invalid-name
+  (let [shape-id (uuid/next)
+        metadata {:width 128 :height 64 :mtype "image/png" :id (uuid/next) :name ""}
+        file     (ctf/make-file {:name "Invalid image name"})
+        page-id  (first (get-in file [:data :pages]))
+        file     (assoc-in file [:data :pages-index page-id :objects shape-id]
+                           (legacy-image-shape metadata))
+        file'    (cfm/migrate-file file nil)
+        shape'   (get-in file' [:data :pages-index page-id :objects shape-id])]
+
+    (t/is (= :image (:type shape')))
+    (t/is (= metadata (:metadata shape')))))
