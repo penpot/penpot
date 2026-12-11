@@ -791,10 +791,13 @@
         bottom (copied-text (uuid/next) 50 "world")]
     (t/is (= "Hello\nworld" (dwt/unformatted-text (copied-shapes-text bottom top))))))
 
-(t/deftest unformatted-text-keeps-copied-shapes-without-texts
-  (let [rect-id (uuid/next)
-        text    (copied-shapes-text {:id rect-id :type :rect :x 0 :y 0})]
-    (t/is (= text (dwt/unformatted-text text)))))
+(t/deftest unformatted-text-is-nil-for-copied-shapes-without-texts
+  (let [text (copied-shapes-text {:id (uuid/next) :type :rect :x 0 :y 0})]
+    (t/is (nil? (dwt/unformatted-text text)))))
+
+(t/deftest paste-without-formatting-ignores-copied-shapes-without-texts
+  (let [text (copied-shapes-text {:id (uuid/next) :type :rect :x 0 :y 0})]
+    (t/is (nil? (#'dwt/clipboard->paste {} nil text true)))))
 
 (t/deftest unformatted-text-keeps-invalid-json
   (t/is (= "{not json" (dwt/unformatted-text "{not json"))))

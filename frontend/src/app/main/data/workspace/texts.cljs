@@ -1662,11 +1662,12 @@
           payload)))))
 
 (defn unformatted-text
-  "The words to paste for clipboard `text` when matching the caret style: the
-   text of the text layers copied on the canvas, else `text` itself."
+  "The words to paste for clipboard `text` without formatting: for layers copied on
+   the canvas, the text of their text layers (nil when none), else `text` itself."
   [text]
-  (or (some-> (decode-copied-shapes text) copied-shapes->payload :content txt/content->text)
-      text))
+  (if-let [shapes (decode-copied-shapes text)]
+    (some-> (copied-shapes->payload shapes) :content txt/content->text)
+    text))
 
 (defn- penpot-paste
   [state payload]
