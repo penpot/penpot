@@ -139,9 +139,15 @@
                                        tokenscript-resolved-active-tokens
                                        resolved-active-tokens))))
 
+        ;; With tokenscript a new name is checked against every set, as
+        ;; the token is validated against all of them on submit. The sets
+        ;; a remap of its references reaches are picked in the remapping
+        ;; modal.
         schema
-        (mf/with-memo [tokens-tree-in-selected-set active-tab]
-          (make-schema tokens-tree-in-selected-set active-tab))
+        (mf/with-memo [tokens-tree-in-selected-set active-tab tokenscript? tokens-lib selected-token-set-id token]
+          (cond-> (make-schema tokens-tree-in-selected-set active-tab)
+            (and tokenscript? (= action "edit"))
+            (cfo/with-token-rename-check tokens-lib selected-token-set-id (:name token))))
 
         initial
         (mf/with-memo [token initial]
@@ -207,15 +213,15 @@
 
         on-remap-token
         (mf/use-fn
-         (mf/deps token token-type)
-         (fn [valid-token new-name old-name description]
+         (mf/deps token token-type selected-token-set-id)
+         (fn [valid-token new-name old-name description scope]
            (st/emit!
             (dwtl/toggle-nested-token-path token-type new-name)
             (dwtl/update-token (:id token)
                                {:name new-name
                                 :value (:value valid-token)
                                 :description description})
-            (remap/remap-tokens old-name new-name)
+            (remap/remap-tokens old-name new-name :scope scope :set-id selected-token-set-id)
             (dwtp/propagate-workspace-tokens)
             (modal/hide!))))
 
@@ -233,7 +239,8 @@
 
         on-submit
         (mf/use-fn
-         (mf/deps validate-token token tokens token-type value-subfield value-type active-tab on-remap-token on-rename-token is-create)
+         (mf/deps validate-token token tokens token-type value-subfield value-type active-tab on-remap-token on-rename-token is-create
+                  tokenscript? selected-token-set-id)
          (fn [form event]
            (let [name (get-in @form [:clean-data :name])
                  description (get-in @form [:clean-data :description])
@@ -251,12 +258,17 @@
                            file-data (dh/lookup-file-data state)
                            old-name (:name token)
                            is-rename (and (= action "edit") (not= name old-name))
-                           references-count (remap/count-token-references file-data old-name)
-                           on-remap #(on-remap-token valid-token name old-name description)
+                           references-count (if is-rename
+                                              (remap/count-token-references file-data old-name)
+                                              0)
+                           on-remap (fn [scope] (on-remap-token valid-token name old-name description scope))
                            on-rename #(on-rename-token valid-token name description)
-                           remap-data {:new-name name
-                                       :old-name old-name
-                                       :type "token"}]
+                           remap-data (cond-> {:new-name name
+                                               :old-name old-name
+                                               :type "token"}
+                                        tokenscript?
+                                        (assoc :set-id selected-token-set-id
+                                               :renames {old-name name}))]
                        (if (and is-rename (> references-count 0))
                          (st/emit! (modal/show :tokens/remapping-confirmation {:remap-data remap-data
                                                                                :on-remap on-remap
