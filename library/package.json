@@ -26,11 +26,13 @@
     "clear:shadow-cache": "rm -rf .shadow-cljs",
     "build": "pnpm run clear:shadow-cache && clojure -M:dev:shadow-cljs release library",
     "build:bundle": "./scripts/build",
+    "build:lib": "NODE_ENV=production clojure -M:dev:shadow-cljs release library",
     "fmt": "cljfmt fix --parallel=true src/ test/",
     "check-fmt": "cljfmt check --parallel=true src/ test/",
-    "lint": "clj-kondo --parallel --lint src/",
-    "test": "node --test",
-    "watch:test": "node --test --watch",
+    "lint": "clj-kondo --parallel --lint src/ test/",
+    "build:test": "clojure -M:dev:shadow-cljs compile test",
+    "test": "pnpm run build:test && node --test 'test/**/*.test.js' target/tests/export-identity.js",
+    "watch:test": "node --test --watch 'test/**/*.test.js'",
     "watch": "pnpm run clear:shadow-cache && clojure -M:dev:shadow-cljs watch library"
   },
   "devDependencies": {

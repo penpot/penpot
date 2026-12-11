@@ -45,6 +45,39 @@ const writable = Writable.toWeb(output);
 await penpot.exportStream(context, writable);
 ```
 
+Shape creation methods initialize and validate each shape and throw a `BuilderError` when it fails the shape schema. This does not validate the whole file. Each stroke must have exactly one color source: `strokeColor`, `strokeColorGradient`, or `strokeImage`. To round both ends, use `strokeCapStart: "round"` and `strokeCapEnd: "round"` in the stroke; `strokeCapRound` is not supported.
+
+For shape schema errors, `BuilderError.explain` identifies fields within the shape; stroke errors appear under `strokes` at the corresponding index.
+
+When adding a shape, use an unused UUID on the current page or omit `id` to let the builder generate one. Adding a shape with an occupied ID or the reserved root UUID throws a `BuilderError` with type `validation` and code `duplicate-shape-id` before changing the builder state. This includes boards and groups. Export checks that each page object key is a UUID and matches the shape's `id`; it rejects with `binfile-invalid-shape-identity` before writing the ZIP. This is not a full file validation.
+
+`closeGroup()` requires at least one existing child, including for masked groups. Closing an empty group now throws a `BuilderError` with type `validation` and code `empty-children`, including in release builds. The builder state and parent stack remain unchanged, so callers can add a child and retry. This is a compatibility change for callers that previously closed empty groups. A masked group uses its first child as the mask.
+
+This check only guards `closeGroup()`: catching the error and exporting without fixing the group can still include the open, empty group in the archive. Export does not validate all builder state.
+
+`addPage()` accepts an optional `flows` value. Pass a plain JavaScript object keyed by UUID, with a plain object as each value. Both the outer object and its entries must have `Object.prototype` as their immediate prototype.
+
+Each entry's key must match its `id`, and each `startingFrame` must refer to a different board on that page. Generate the board IDs before adding the page, then use those IDs when adding the boards:
+
+```js
+const boardId = context.genId();
+const flowId = context.genId();
+
+context.addPage({
+  name: "Prototype",
+  flows: {
+    [flowId]: {id: flowId, name: "Start", startingFrame: boardId},
+  },
+});
+context.addBoard({id: boardId, name: "Home", x: 0, y: 0, width: 400, height: 300});
+context.closeBoard();
+context.closePage();
+```
+
+Older versions ignored `flows`. If you previously passed an array or `null`, omit `flows` or pass a valid object instead. `addPage()` now throws a `BuilderError` for invalid flow input before changing builder state.
+
+The export methods check that each flow starts on a different board on its own page before writing the archive, even if the page is still open. If that check fails, they reject with a `BuilderError`. This is not a full validation of the file.
+
 ## Developer Guide
 
 ### How to publish
@@ -77,4 +110,3 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 Copyright (c) KALEIDOS SUBSIDIARY SL
 ```
-

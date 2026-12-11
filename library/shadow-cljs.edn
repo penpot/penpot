@@ -42,4 +42,12 @@
      :source-map true
      :elide-asserts true
      :anon-fn-naming-policy :off
-     :source-map-detail-level :all}}}}}
+     :source-map-detail-level :all}}}
+
+   :test
+   {:target :esm
+    :runtime :node
+    :output-dir "target/tests"
+    :js-options {:js-provider :import}
+    :modules
+    {:export-identity {:init-fn library-tests.export-identity-test/register-tests}}}}}
