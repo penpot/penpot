@@ -43,8 +43,9 @@
   attributes and the token forms:
 
     - colors: hex strings (alpha as `#rrggbbaa`)
-    - `rem` values: pixels (16px root font size), `%` values: fractions
-    - other numbers with unit: the number
+    - `rem` values: pixels (16px root font size)
+    - other numbers with unit: the number (`120%` is 120; the types that
+      take a fraction convert it with `fraction->value`)
     - structured tokens (typography, shadows): maps with keyword keys and
       vectors
     - null: nil"
@@ -62,10 +63,7 @@
       (sym/dictionary? v) (entries->map (sym/value v))
       (sym/color? v) (color->hex-string v)
       (sym/number-with-unit? v) (let [n (sym/value v)]
-                                  (case (:unit v)
-                                    "rem" (* n 16)
-                                    "%" (/ n 100)
-                                    n))
+                                  (if (= "rem" (:unit v)) (* n 16) n))
       (sym/symbol? v) (sym/value v)
       :else v)))
 
@@ -103,6 +101,29 @@
 (def ^:private text-decoration->value
   (partial keyword->value cto/text-decoration-values))
 
+(defn- percent?
+  [s]
+  (and (sym/number-with-unit? s) (= "%" (:unit s))))
+
+(defn- fraction->value
+  "Opacities and line heights are fractions: `50%` is `0.5`. The other
+  types take the number of a percentage, `120%` is a font size of 120.
+  Unlike Style Dictionary, tokenscript computes a percentage multiplied
+  or divided by a number as a factor: `50% * 3` is 1.5 in every type,
+  not 150."
+  [s]
+  (if (percent? s)
+    (/ (sym/value s) 100)
+    (symbol->value s)))
+
+(defn- letter-spacing->value
+  "Letter spacing has no percentages: `10%` is an error, as with Style
+  Dictionary."
+  [s]
+  (if (percent? s)
+    {:error (wte/error-with-value :error.style-dictionary/value-with-percent (sym/to-string s))}
+    {:value (symbol->value s)}))
+
 (defn- line-height->ratio
   "Line heights in pixels are stored relative to the font size. Returns
   the ratio or an error when the font size is not available."
@@ -111,7 +132,7 @@
     (if (number? font-size)
       {:value (/ (sym/value line-height) font-size)}
       {:error (wte/error-with-value :error.style-dictionary/composite-line-height-needs-font-size font-size)})
-    {:value (symbol->value line-height)}))
+    {:value (fraction->value line-height)}))
 
 (defn- typography->value
   "Converts a resolved typography composite, adjusting the fields the
@@ -121,19 +142,21 @@
   (let [value (symbol->value s)]
     (if-not (map? value)
       {:value value}
-      (let [value       (cond-> value
-                          (contains? value :font-family) (update :font-family font-family->vector)
-                          (contains? value :font-weight) (update :font-weight words->string)
-                          (contains? value :text-case) (update :text-case text-case->value)
-                          (contains? value :text-decoration) (update :text-decoration text-decoration->value))
-            line-height (when (and line-height-ratio (sym/token? s))
-                          (get (sym/value s) "line-height"))]
-        (if (some? line-height)
-          (let [{ratio :value error :error} (line-height->ratio line-height (:font-size value))]
-            (if error
-              {:error error}
-              {:value (assoc value :line-height ratio)}))
-          {:value value})))))
+      (let [value         (cond-> value
+                            (contains? value :font-family) (update :font-family font-family->vector)
+                            (contains? value :font-weight) (update :font-weight words->string)
+                            (contains? value :text-case) (update :text-case text-case->value)
+                            (contains? value :text-decoration) (update :text-decoration text-decoration->value))
+            fields        (when (sym/token? s) (sym/value s))
+            spacing-error (some-> (get fields "letter-spacing") letter-spacing->value :error)
+            line-height   (when-let [line-height (get fields "line-height")]
+                            (if line-height-ratio
+                              (line-height->ratio line-height (:font-size value))
+                              {:value (fraction->value line-height)}))]
+        (if-let [error (or spacing-error (:error line-height))]
+          {:error error}
+          {:value (cond-> value
+                    (some? line-height) (assoc :line-height (:value line-height)))})))))
 
 (defn- convert-value
   "Converts the resolved symbol of a token to the value shape expected by
@@ -149,6 +172,8 @@
      :font-weight     {:value (words->string (symbol->value s))}
      :text-case       {:value (text-case->value (symbol->value s))}
      :text-decoration {:value (text-decoration->value (symbol->value s))}
+     :opacity         {:value (fraction->value s)}
+     :letter-spacing  (letter-spacing->value s)
      {:value (symbol->value s)})))
 
 (defn- convert-token-value

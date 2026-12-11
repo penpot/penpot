@@ -218,6 +218,107 @@
           "an invalid keyword is reported as written")
     (t/is (= {:text-case "capitalize" :text-decoration "underline"} (value "typo")))))
 
+;; A percentage is a fraction only where the attribute is one (opacity,
+;; typography line heights); the other types take its number, as with
+;; Style Dictionary (#13538). Arithmetic with percentages is not as with
+;; Style Dictionary: see `percent-math-unlike-style-dictionary-test`.
+(t/deftest resolve-tokens-percent-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "font.size" :value "120%" :type :font-size}
+                              {:name "font.ref" :value "{font.size}" :type :font-size}
+                              {:name "size" :value "50%" :type :sizing}
+                              {:name "sum" :value "{size} + 50%" :type :sizing}
+                              {:name "radius" :value "50%" :type :border-radius}
+                              {:name "opacity" :value "50%" :type :opacity}
+                              {:name "spacing" :value "10%" :type :letter-spacing}
+                              {:name "typo" :type :typography
+                               :value {:font-size "{font.size}" :line-height "150%"}}
+                              {:name "typo-px" :type :typography
+                               :value {:font-size "200%" :line-height "300px"}}
+                              {:name "typo-spacing" :type :typography
+                               :value {:font-size "16" :letter-spacing "10%"}}))
+        value (fn [name] (get-in resolved [name :resolved-value]))
+        code  (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/is (= 120 (value "font.size")))
+    (t/is (= 120 (value "font.ref")))
+    (t/is (= 50 (value "size")))
+    (t/is (= 100 (value "sum")) "percentages add up to a percentage")
+    (t/is (= 50 (value "radius")))
+    (t/is (= 0.5 (value "opacity")))
+    (t/is (= {:font-size 120 :line-height 1.5} (value "typo")))
+    (t/is (= {:font-size 200 :line-height 1.5} (value "typo-px")))
+    (t/is (= :error.style-dictionary/value-with-percent (code "spacing"))
+          "letter spacing has no percentages")
+    (t/is (= :error.style-dictionary/value-with-percent (code "typo-spacing"))))
+  (t/testing "the plugin value takes a percentage font size as its number and a percentage line height as a fraction"
+    (let [resolved (ts/resolve-tokens
+                    (tokens-map {:name "typo" :type :typography
+                                 :value {:font-size "120%" :line-height "150%"}}))]
+      (t/is (= {:font-size 120 :line-height 1.5} (ts/plugin-value (get resolved "typo")))))))
+
+;; BREAKING CHANGE from Style Dictionary: arithmetic with percentages.
+;;
+;; Tokenscript computes these token values differently, so a file whose
+;; tokens do math with percentages resolves to other numbers than it did
+;; with Style Dictionary. Each row is `[type value tokenscript
+;; style-dictionary]`; the test below checks both resolvers. In the
+;; rows, `pct` is `50%`, `base` is `16px` and `o` is an opacity of `25%`.
+(def ^:private percent-math-unlike-style-dictionary
+  (let [invalid :error.style-dictionary/invalid-token-value]
+    [;; A percentage multiplied or divided by a number is a factor, where
+     ;; Style Dictionary kept it a percentage.
+     [:font-size "50% * 3" 1.5 150]
+     [:font-size "3 * 50%" 1.5 150]
+     [:sizing "{pct} / 2" 0.25 25]
+     [:sizing "(50% + 50%) * 2" 2 200]
+
+     ;; A number or a length times a percentage is that share of it,
+     ;; where Style Dictionary multiplied the two numbers.
+     [:font-size "16 * 150%" 24 2400]
+     [:font-size "{base} * 150%" 24 2400]
+
+     ;; Style Dictionary rejects these; tokenscript computes them.
+     [:font-size "16 + 50%" 24 invalid]
+     [:font-size "{base} + 50%" 24 invalid]
+     [:sizing "100 / 50%" 200 invalid]
+     [:sizing "50% * 50%" 2500 invalid]
+     [:sizing "50% / 25%" 2 invalid]
+     [:number "50% * 3" 1.5 invalid]
+
+     ;; Opacities add up as percentages, where Style Dictionary added a
+     ;; fraction and a percentage.
+     [:opacity "{o} + 25%" 0.5 0.0025]]))
+
+(t/deftest percent-math-unlike-style-dictionary-test
+  (t/async
+    done
+    (let [rows        percent-math-unlike-style-dictionary
+          case-name   #(str "case." %)
+          tokens      (apply tokens-map
+                             {:name "pct" :value "50%" :type :sizing}
+                             {:name "base" :value "16px" :type :font-size}
+                             {:name "o" :value "25%" :type :opacity}
+                             (map-indexed (fn [index [token-type value]]
+                                            {:name (case-name index) :value value :type token-type})
+                                          rows))
+          outcome     (fn [resolved index]
+                        (let [token (get resolved (case-name index))]
+                          (or (get-in token [:errors 0 :error/code])
+                              (:resolved-value token))))
+          tokenscript (ts/resolve-tokens tokens)]
+      (->> (sd/resolve-tokens tokens)
+           (rx/subs!
+            (fn [style-dictionary]
+              (doseq [[index [token-type value with-tokenscript with-style-dictionary]] (map-indexed vector rows)]
+                (t/is (= with-tokenscript (outcome tokenscript index))
+                      (str (name token-type) " " value " with tokenscript"))
+                (t/is (= with-style-dictionary (outcome style-dictionary index))
+                      (str (name token-type) " " value " with Style Dictionary")))
+              (done))
+            (fn [cause]
+              (t/is (nil? cause))
+              (done)))))))
+
 (t/deftest resolve-draft-test
   (let [sets [[:core (tokens-map {:name "a" :value "8px" :type :border-radius})]]
         resolved (ts/resolve-draft sets {:name "b" :value "{a} * 2" :type :border-radius})]
