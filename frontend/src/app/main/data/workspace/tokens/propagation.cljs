@@ -70,8 +70,10 @@
        (fn [acc [k v]]
          (let [resolved-token (get resolved-tokens v)
                resolved-value (get resolved-token :resolved-value)
+               ;; A token that resolves to an error has no value: the
+               ;; shape keeps the last valid one
                skip? (or
-                      (not (get resolved-tokens v))
+                      (nil? resolved-value)
                       (and filter-existing-values? (= (get shape k) resolved-value)))]
            (if skip?
              acc
