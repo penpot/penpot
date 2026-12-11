@@ -9,10 +9,14 @@
   (:require
    [app.common.transit :as tr]
    [app.common.uuid :as uuid]
+   [app.main.data.workspace.media :as media]
    [app.main.data.workspace.svg-upload :as svg]
+   [app.main.repo :as rp]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.helpers.http :as http]))
+   [frontend-tests.helpers.async :as a]
+   [frontend-tests.helpers.http :as http]
+   [frontend-tests.helpers.mock :as mock]))
 
 (defn- image-node
   [href]
@@ -61,3 +65,47 @@
                   (t/is (not (contains? params :width)))
                   (t/is (not (contains? params :height))))
                 (done))))))))
+
+(t/deftest ^:async malformed-svg-image-url-is-not-uploaded
+  (let [requests (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! requests conj [cmd params])
+                             (rx/of :uploaded)))}
+       (let [href "https://tile.openstreetmap.org/17/76512 / 36485.png"
+             result (atom nil)
+             data {:tag :svg :attrs {} :content [(image-node href)]}
+             stream (svg/upload-images data (uuid/next))]
+         (await (a/observe stream :on-next #(reset! result %)))
+         (t/is (= {} @result))
+         (t/is (empty? @requests)))))))
+
+(t/deftest ^:async malformed-plugin-media-url-rejects
+  (let [requests (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! requests conj [cmd params])
+                             (rx/of :uploaded)))}
+       (let [error (atom nil)
+             stream (media/upload-media-url "image" (uuid/next)
+                                            "https://tile.openstreetmap.org/17/76512 / 36485.png")]
+         (await (a/observe stream :on-error #(reset! error %)))
+         (t/is (= :invalid-url (:code (ex-data @error))))
+         (t/is (empty? @requests)))))))
+
+(t/deftest encoded-media-url-is-valid
+  (t/is (svg/valid-media-url? "https://example.com/a%20b.png?x=1&y=2")))
+
+(t/deftest invalid-percent-escape-is-rejected
+  (t/is (not (svg/valid-media-url? "https://example.com/a%2.png"))))
+
+(t/deftest invalid-host-is-rejected
+  (t/is (not (svg/valid-media-url? "https://[invalid]/image.png"))))
+
+(t/deftest non-http-media-url-is-rejected
+  (t/is (not (svg/valid-media-url? "file:///tmp/image.png"))))
+
+(t/deftest incomplete-http-url-is-rejected
+  (t/is (not (svg/valid-media-url? "https:example.com/image.png"))))
