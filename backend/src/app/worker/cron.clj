@@ -9,12 +9,10 @@
   submits a system job (no profile_id, no user ledger) for it to the
   dedicated `:cron` queue. Execution happens via the standard
   dispatcher -> runner path, and so with the same lease, orphan
-  detection, retries and telemetry as for every other job. To keep the
-  no-overlap semantics (one entry is not re-fired while the previous
-  instance lives), the scheduler only submits when there is no active
-  instance (`new`/`scheduled`/`running`/`retry` with the same `name`,
-  `queue` and `label` of the entry). The `FOR UPDATE SKIP LOCKED` claim on the
-  scheduled_task row already serializes the tick between nodes."
+  detection, retries and telemetry as for every other job. Entries default
+  to exclusive submission across live states; entries opting into dedupe
+  only suppress another `new` job. The `FOR UPDATE SKIP LOCKED` claim on
+  the scheduled_task row serializes the tick between nodes, not execution."
   (:require
    [app.common.data :as d]
    [app.common.logging :as l]
@@ -58,16 +56,15 @@
 (defn submit-cron-job
   "Submit the system job for the entry to the `:cron` queue. Uses the
   entry id as the job label (stable per entry) and returns the created
-  job-id, or nil when an active instance (`new`/`scheduled`/`running`/
-  `retry` with the same name, queue and label) already exists."
-  [cfg {:keys [job props id]}]
+  job-id, or nil when the selected submission policy suppresses it."
+  [cfg {:keys [job props id] :as entry}]
   (jobs/submit
    cfg
    {::jobs/name         job
     ::jobs/params       (or props {})  ;; entries don't carry props; default to empty map
     ::jobs/queue        :cron
     ::jobs/label        (name id)
-    ::jobs/skip-if-active true}))
+    (if (::jobs/dedupe entry) ::jobs/dedupe ::jobs/skip-if-active) true}))
 
 (declare ^:private schedule-cron-task)
 
@@ -90,14 +87,8 @@
                                         {:id id}
                                         {::db/return-keys false})
 
-                            ;; The no-overlap check lives in the submit itself
-                            ;; (`::jobs/skip-if-active`): the partial unique
-                            ;; index decides on the insert, so there is no
-                            ;; check racing it. The only residual race is a
-                            ;; live job going terminal right before the insert,
-                            ;; which the next tick covers. The FOR UPDATE SKIP
-                            ;; LOCKED on the scheduled_task row prevents races
-                            ;; between nodes.
+                            ;; The selected submit policy is enforced by its
+                            ;; partial unique index, not the task row lock.
                             (if-let [job-id (submit-cron-job cfg entry)]
                               (let [elapsed (ct/format-duration (tpoint))]
                                 (db/after-commit #(metrics/record-cron cfg :submitted :none))
@@ -157,6 +148,7 @@
        [:cron [:fn cron/cron-expr?]]
        [:job :keyword]
        [:props {:optional true} :map]
+       [::jobs/dedupe {:optional true} :boolean]
        [:id {:optional true} :keyword]]]]]
    ::jobs/defs
    ::db/pool

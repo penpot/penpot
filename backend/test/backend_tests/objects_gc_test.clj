@@ -10,12 +10,16 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
+   [app.features.deletion-order :as orders]
    [app.features.file-changes :as fchanges]
+   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.rpc :as-alias rpc]
    [app.storage :as sto]
    [app.tasks.delete-object :as dobj]
    [app.tasks.objects-gc :as ogc]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [mockery.core :refer [with-mocks]])
@@ -62,6 +66,36 @@
   [id]
   (th/db-get :file {:id id} {::db/remove-deleted false}))
 
+(defn- purge-profile-chunk
+  [profile-id]
+  (#'ogc/delete-profiles-chunk (assoc th/*system* ::ogc/threshold (ct/now)) [profile-id]))
+
+(defn- run-purge-job
+  [name]
+  (let [row (first (th/db-query :job {:name name :status "new"}))]
+    (t/is (some? row))
+    (:result (#'runner/execute-job th/*system* row))))
+
+(defn- purge-handed-off-team
+  [profile has-file]
+  (let [team-id (:default-team-id profile)
+        project-id (:default-project-id profile)
+        generation (:generation (th/db-get :profile-purge-target {:team-id team-id}))]
+    (t/is (= {:admitted 1} (th/run-task! :team-purge-scheduler {})))
+    (t/is (:waiting (run-purge-job "purge-team")))
+    (if has-file
+      (do
+        (t/is (:waiting (run-purge-job "purge-project")))
+        (t/is (= {:deleted true} (run-purge-job "purge-file")))
+        (jobs/submit th/*system* {::jobs/name :purge-project ::jobs/queue :purge
+                                  ::jobs/params {:team-id team-id :project-id project-id
+                                                 :generation generation}})
+        (t/is (= {:deleted true} (run-purge-job "purge-project"))))
+      (t/is (= {:deleted true} (run-purge-job "purge-project"))))
+    (jobs/submit th/*system* {::jobs/name :purge-team ::jobs/queue :purge
+                              ::jobs/params {:team-id team-id :generation generation}})
+    (t/is (= {:deleted true} (run-purge-job "purge-team")))))
+
 (t/deftest deletes-the-pending-files
   (let [profile (th/create-profile* 1)
         file    (create-deleted-file! profile 1 (ct/in-past "10m"))
@@ -69,6 +103,222 @@
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (find-file (:id file))))))
+
+(t/deftest root-only-file-is-deferred-while-legacy-file-is-purged
+  (let [profile (th/create-profile* 1)
+        root    (create-deleted-file! profile 1 (ct/in-past "10m"))
+        legacy  (create-deleted-file! profile 2 (ct/in-past "10m"))]
+    (deletion-model/record th/*system* :file (:id root))
+    (with-redefs [cf/flags (disj cf/flags :root-only-deletion)]
+      (th/run-legacy-objects-gc {}))
+    (t/is (some? (find-file (:id root))))
+    (t/is (nil? (find-file (:id legacy))))
+    (t/is (deletion-model/registered? th/*system* :file (:id root)))))
+
+(t/deftest root-only-project-protects-its-marked-file
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        old     (ct/in-past "10m")]
+    (th/db-update! :project {:deleted-at old} {:id (:id project)})
+    (th/db-update! :file {:deleted-at old} {:id (:id file)})
+    (deletion-model/record th/*system* :project (:id project))
+    (th/run-legacy-objects-gc {})
+    (t/is (some? (find-file (:id file))))
+    (t/is (some? (th/db-get :project {:id (:id project)} {::db/remove-deleted false})))))
+
+(t/deftest marker-retirement-shares-the-delete-transaction
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        id      (:id file)]
+    (deletion-model/record th/*system* :file id)
+    (t/is (thrown? Exception
+                   (db/tx-run! th/*system*
+                               (fn [cfg]
+                                 (orders/forget-orders cfg :file [id])
+                                 (throw (ex-info "rollback" {}))))))
+    (t/is (deletion-model/registered? th/*system* :file id))
+    (db/tx-run! th/*system* #(orders/forget-orders % :file [id]))
+    (t/is (not (deletion-model/registered? th/*system* :file id)))))
+
+(t/deftest root-only-profile-is-not-handed-off-by-legacy-gc
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)]
+    (th/db-update! :profile {:deleted-at (ct/in-past "10m")} {:id id})
+    (deletion-model/record th/*system* :profile id)
+    (t/is (zero? (purge-profile-chunk id)))
+    (t/is (some? (th/db-get :profile {:id id} {::db/remove-deleted false})))
+    (t/is (nil? (:deleted-at (th/db-get :team {:id (:default-team-id profile)}
+                                        {::db/remove-deleted false}))))))
+
+(t/deftest root-only-profile-protects-owned-team-descendants
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        id      (:id profile)]
+    (th/db-update! :profile {:deleted-at (ct/in-past "10m")} {:id id})
+    (th/db-update! :file {:deleted-at (ct/in-past "10m")} {:id (:id file)})
+    (deletion-model/record th/*system* :profile id)
+    (th/run-legacy-objects-gc {})
+    (t/is (some? (find-file (:id file))))
+    (t/is (deletion-model/registered? th/*system* :profile id))))
+
+(t/deftest independently-expired-file-can-commit-after-profile-marker
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        file-id  (:id file)
+        at       (ct/in-past "1h")
+        selected (promise)
+        release  (CountDownLatch. 1)
+        original @#'ogc/get-unblocked-rows
+        cfg      (assoc th/*system* ::ogc/threshold (ct/now))
+        task     (atom nil)]
+    (th/db-update! :file {:deleted-at at} {:id file-id})
+    (let [deadline (:deleted-at (find-file file-id))]
+      (try
+        (with-redefs-fn
+          {#'ogc/get-unblocked-rows
+           (fn [cfg object id-fn rows]
+             (let [result (original cfg object id-fn rows)]
+               (when (and (= :file object) (= :id id-fn))
+                 (deliver selected (mapv :id result))
+                 (when-not (.await release 10 TimeUnit/SECONDS)
+                   (throw (ex-info "collector release timed out" {}))))
+               result))}
+          (fn []
+            (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+              (reset! task (future (#'ogc/delete-files-chunk cfg [file-id])))
+              (let [ids (deref selected 10000 ::timeout)]
+                (t/is (= [file-id] ids) "collector must select the expired file")
+                (when (= [file-id] ids)
+                  (let [response (th/command! {::th/type :delete-profile
+                                               ::rpc/profile-id (:id profile)})]
+                    (t/is (nil? (:error response)))
+                    (t/is (deletion-model/registered? th/*system* :profile (:id profile)))
+                    (t/is (= deadline (:deleted-at (find-file file-id)))
+                          "profile deletion must not clear the file's expired mark")
+                    (t/is (some? (find-file file-id)) "collector has not committed")))))))
+        (finally
+          (.countDown release)
+          (when-let [collector @task]
+            (let [result (deref collector 10000 ::timeout)]
+              (when (= ::timeout result) (future-cancel collector))
+              (t/is (= 1 result) "collector must commit after the marker")))))
+      (t/is (nil? (find-file file-id))))))
+
+(t/deftest committed-profile-marker-defers-an-expired-file
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        file-id (:id file)]
+    (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id file-id})
+    (let [deadline (:deleted-at (find-file file-id))]
+      (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+        (t/is (nil? (:error (th/command! {::th/type :delete-profile
+                                          ::rpc/profile-id (:id profile)}))))
+        (t/is (deletion-model/registered? th/*system* :profile (:id profile)))
+        (t/is (= deadline (:deleted-at (find-file file-id))))
+        (t/is (zero? (#'ogc/delete-files-chunk
+                      (assoc th/*system* ::ogc/threshold (ct/now)) [file-id])))
+        (t/is (= deadline (:deleted-at (find-file file-id))))))))
+
+(t/deftest root-only-expired-file-protects-undated-retained-revision
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        file-id  (:id file)
+        revision (uuid/next)]
+    (th/db-insert! :file-change {:id revision :file-id file-id
+                                 :kind fchanges/revision-kind})
+    (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id file-id})
+    (deletion-model/record th/*system* :file file-id)
+    (th/run-legacy-objects-gc {})
+    (t/is (some? (find-file file-id)))
+    (t/is (some? (th/db-get :file-change {:id revision :file-id file-id}
+                            {::db/remove-deleted false})))))
+
+(t/deftest root-only-expired-file-allows-independent-legacy-revision-expiry
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        file-id  (:id file)
+        revision (uuid/next)]
+    (th/db-insert! :file-change {:id revision :file-id file-id
+                                 :kind fchanges/revision-kind
+                                 :deleted-at (ct/in-past "2h")})
+    (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id file-id})
+    (deletion-model/record th/*system* :file file-id)
+    (th/run-legacy-objects-gc {})
+    (t/is (nil? (th/db-get :file-change {:id revision :file-id file-id}
+                           {::db/remove-deleted false})))
+    (t/is (some? (find-file file-id)))))
+
+(t/deftest root-only-expired-file-protects-revision-with-matching-deadline
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        file-id  (:id file)
+        revision (uuid/next)
+        deadline (ct/in-past "1h")]
+    (th/db-insert! :file-change {:id revision :file-id file-id
+                                 :kind fchanges/revision-kind :deleted-at deadline})
+    (th/db-update! :file {:deleted-at deadline} {:id file-id})
+    (deletion-model/record th/*system* :file file-id)
+    (th/run-legacy-objects-gc {})
+    (t/is (some? (th/db-get :file-change {:id revision :file-id file-id}
+                            {::db/remove-deleted false})))))
+
+(defn- check-legacy-linked-library-purge
+  []
+  (let [profile  (th/create-profile* 1)
+        library  (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        file-id  (:id library)
+        fragment (uuid/next)
+        link     {:file-id (:id consumer) :library-file-id file-id}
+        before   (dissoc (find-file (:id consumer)) :features)]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id file-id})
+    (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id file-id})
+    (th/db-insert! :file-data {:id fragment :file-id file-id :type "fragment"
+                               :deleted-at (ct/in-past "1h")})
+    (t/is (zero? (#'ogc/delete-file-data-chunk
+                  (assoc th/*system* ::ogc/threshold (ct/now))
+                  [{:id fragment :file-id file-id}])))
+    (t/is (some? (th/db-get :file-data {:id fragment :file-id file-id}
+                            {::db/remove-deleted false})))
+    (th/run-legacy-objects-gc {})
+    (t/is (nil? (find-file file-id)))
+    (t/is (nil? (th/db-get :file-library-rel link)))
+    (t/is (nil? (th/db-get :file-library-sync link)))
+    (t/is (= before (dissoc (find-file (:id consumer)) :features)))))
+
+(t/deftest default-collector-preserves-linked-payload-until-file-delete
+  (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries :file-purge-jobs)]
+    (check-legacy-linked-library-purge)))
+
+(t/deftest preservation-without-file-jobs-does-not-orphan-a-marked-file
+  (with-redefs [cf/flags (-> cf/flags
+                             (conj :preserve-deleted-libraries)
+                             (disj :file-purge-jobs))]
+    (check-legacy-linked-library-purge)))
+
+(t/deftest file-gc-defers-a-library-before-its-project-cascade-reaches-it
+  (let [profile    (th/create-profile* 1)
+        project-id (:id (th/create-project* 1 {:profile-id (:id profile)
+                                               :team-id (:default-team-id profile)}))
+        library-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                            :project-id project-id
+                                            :is-shared true}))]
+    (th/db-update! :project {:deleted-at (ct/now)} {:id project-id})
+    (with-redefs [cf/flags (conj cf/flags :preserve-deleted-libraries)]
+      (t/is (false? (th/run-legacy-file-gc {:file-id library-id})))
+      (t/is (false? (:has-media-trimmed (find-file library-id)))))))
 
 (t/deftest deletes-the-pending-file-changes
   ;; The pending file changes are locked per file, with a constant `file_id`,
@@ -195,7 +445,221 @@
 
     (t/testing "the owned team keeps the deletion date of the profile"
       (t/is (= deleted-at (:deleted-at (th/db-get :team {:id (:default-team-id profile)}
-                                                  {::db/remove-deleted false})))))))
+                                                  {::db/remove-deleted false})))))
+
+    (t/testing "its handoff survives loss of the profile and its memberships"
+      (let [team-id (:default-team-id profile)
+            handoff (th/db-get :profile-purge-target {:profile-id (:id profile) :team-id team-id})
+            order   (orders/get-deletion-order th/*system* :team team-id)]
+        (t/is (= (:default-project-id profile) (:default-project-id handoff)))
+        (t/is (= (:id profile) (:root-id order)))
+        (t/is (= (:generation order) (:generation handoff)))
+        (t/is (uuid? (:generation handoff)))
+        (t/is (empty? (th/db-query :team-profile-rel {:profile-id (:id profile)})))
+        (th/run-legacy-objects-gc {})
+        (t/is (some? (th/db-get :team {:id team-id} {::db/remove-deleted false})))
+        (purge-handed-off-team profile false)
+        (t/is (nil? (th/db-get :team {:id team-id} {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :profile-purge-target {:team-id team-id})))))))
+
+(t/deftest pending-personal-defaults-do-not-lose-descendants
+  (let [profile    (th/create-profile* 1)
+        outsider   (th/create-profile* 2)
+        project-id (:default-project-id profile)
+        team-id    (:default-team-id profile)
+        at         (ct/in-past "30m")
+        file       (create-deleted-file! profile 1 at)
+        unrelated  (create-deleted-file! outsider 2 at)
+        media      (block-file! file)
+        font-id    (uuid/next)
+        revision   (uuid/next)]
+    (th/db-update! :file-media-object {:deleted-at at} {:id (:id media)})
+    (th/db-insert! :team-font-variant {:id font-id
+                                       :team-id team-id
+                                       :profile-id (:id profile)
+                                       :font-id (uuid/next)
+                                       :font-family "Test font"
+                                       :font-weight 400
+                                       :font-style "normal"
+                                       :deleted-at at})
+    (th/db-insert! :file-change {:id revision :file-id (:id file)
+                                 :kind fchanges/revision-kind :deleted-at at})
+    (th/db-update! :project {:deleted-at at} {:id project-id})
+    (th/db-update! :team {:deleted-at at} {:id team-id})
+    (th/run-legacy-objects-gc {})
+    (t/is (some? (find-file (:id file))))
+    (t/is (nil? (find-file (:id unrelated))))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :file-media-object {:id (:id media)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team-font-variant {:id font-id} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :file-change {:id revision :file-id (:id file)} {::db/remove-deleted false})))
+    (t/is (= project-id (:default-project-id (th/db-get :profile {:id (:id profile)}))))
+    (t/is (= team-id (:default-team-id (th/db-get :profile {:id (:id profile)}))))))
+
+(t/deftest a-terminal-job-survives-the-account-handoff-and-session-purge
+  (let [profile   (th/create-profile* 1)
+        file      (create-deleted-file! profile 1 (ct/in-past "30m"))
+        id        (:id profile)
+        job-id    (th/create-job* :export-binfile {:profile-id id})
+        session   (th/command! {::th/type :create-upload-session
+                                ::rpc/profile-id id
+                                :total-chunks 1})
+        session-id (get-in session [:result :session-id])
+        at        (ct/in-past "30m")
+        delete    db/delete!]
+    (t/is (nil? (:error session)))
+    (th/db-update! :job {:status "completed"} {:id job-id})
+    (th/db-update! :team {:deleted-at at} {:id (:default-team-id profile)})
+    (th/db-update! :profile {:deleted-at at} {:id id})
+    (t/testing "a failed profile deletion rolls back the handoff and session purge"
+      (with-redefs [db/delete! (fn [cfg table where & opts]
+                                 (if (and (= :profile table) (= {:id id} where))
+                                   (throw (java.sql.SQLException. "profile still referenced" "23503"))
+                                   (apply delete cfg table where opts)))]
+        (t/is (zero? (purge-profile-chunk id))))
+      (t/is (some? (th/db-get :profile {:id id} {::db/remove-deleted false})))
+      (t/is (some? (find-file (:id file))))
+      (t/is (some? (th/db-get :upload-session {:id session-id})))
+      (t/is (empty? (th/db-query :profile-purge-target {:profile-id id})))
+      (t/is (= id (:profile-id (th/db-get :job {:id job-id})))))
+    (t/testing "the profile is deleted with its session and a verified handoff"
+      (t/is (= 2 (purge-profile-chunk id)))
+      (t/is (nil? (th/db-get :profile {:id id} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :upload-session {:id session-id})))
+      (t/is (some? (find-file (:id file))))
+      (let [team-id (:default-team-id profile)
+            handoff (th/db-get :profile-purge-target {:profile-id id :team-id team-id})
+            order   (orders/get-deletion-order th/*system* :team team-id)
+            job     (th/db-get :job {:id job-id})]
+        (t/is (= (:default-project-id profile) (:default-project-id handoff)))
+        (t/is (= id (:root-id order)))
+        (t/is (uuid? (:generation handoff)))
+        (t/is (= (:generation order) (:generation handoff)))
+        (t/is (= "completed" (:status job)))
+        (t/is (nil? (:profile-id job)))
+        (t/is (true? (:is-user-job job)))))
+    (t/testing "the handoff authorizes descendant cleanup"
+      (th/run-legacy-objects-gc {})
+      (t/is (some? (find-file (:id file))))
+      (purge-handed-off-team profile true)
+      (t/is (nil? (find-file (:id file))))
+      (t/is (nil? (th/db-get :project {:id (:default-project-id profile)} {::db/remove-deleted false})))
+      (t/is (nil? (th/db-get :team {:id (:default-team-id profile)} {::db/remove-deleted false})))
+      (t/is (empty? (th/db-query :profile-purge-target {:profile-id id})))
+      (t/is (= "completed" (:status (th/db-get :job {:id job-id})))))))
+
+(t/deftest a-changed-default-team-owner-blocks-the-account-handoff
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)
+        team-id (:default-team-id profile)]
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id id})
+    (th/db-update! :team-profile-rel {:is-owner false} {:team-id team-id :profile-id id})
+    (t/is (zero? (purge-profile-chunk id)))
+    (t/is (some? (th/db-get :profile {:id id} {::db/remove-deleted false})))
+    (t/is (nil? (:deleted-at (th/db-get :team {:id team-id}))))
+    (t/is (empty? (th/db-query :profile-purge-target {:profile-id id})))))
+
+(t/deftest a-profile-handoff-holds-the-verified-ownership-until-the-delete
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)
+        team-id (:default-team-id profile)
+        delete  db/delete!
+        state   (atom nil)]
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id id})
+    (with-redefs [db/delete! (fn [cfg table where & opts]
+                               (when (and (= :profile table) (= {:id id} where))
+                                 (reset! state
+                                         (try (db/tx-run! th/*system*
+                                                          (fn [other]
+                                                            (db/exec-one! other ["SET LOCAL lock_timeout = '100ms'"])
+                                                            (db/update! other :team-profile-rel {:is-owner false}
+                                                                        {:team-id team-id :profile-id id})))
+                                              (catch java.sql.SQLException cause
+                                                (.getSQLState cause)))))
+                               (apply delete cfg table where opts))]
+      (t/is (= 1 (purge-profile-chunk id))))
+    (t/is (= "55P03" @state))
+    (t/is (some? (th/db-get :profile-purge-target {:team-id team-id :profile-id id})))))
+
+(t/deftest a-profile-delete-failure-rolls-back-the-handoff-and-session-reclamation
+  (let [profile    (th/create-profile* 1)
+        id         (:id profile)
+        team-id    (:default-team-id profile)
+        session-id (get-in (th/command! {::th/type :create-upload-session
+                                         ::rpc/profile-id id
+                                         :total-chunks 1})
+                           [:result :session-id])
+        delete     db/delete!
+        existed    (atom false)]
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id id})
+    (with-redefs [db/delete! (fn [cfg table where & opts]
+                               (if (and (= :profile table) (= {:id id} where))
+                                 (do (reset! existed (some? (db/get* cfg :profile-purge-target {:team-id team-id})))
+                                     (throw (java.sql.SQLException. "profile still referenced" "23503")))
+                                 (apply delete cfg table where opts)))]
+      (t/is (zero? (purge-profile-chunk id))))
+    (t/is (true? @existed))
+    (t/is (some? (th/db-get :profile {:id id} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :upload-session {:id session-id})))
+    (t/is (nil? (:deleted-at (th/db-get :team {:id team-id}))))
+    (t/is (empty? (th/db-query :profile-purge-target {:profile-id id})))))
+
+(t/deftest a-legacy-handoff-keeps-a-verified-owned-teams-earlier-deadline
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)
+        team-id (:id (th/create-team* 2 {:profile-id id}))]
+    (th/db-update! :team {:deleted-at (ct/in-past "48h")} {:id team-id})
+    (th/db-update! :profile {:deleted-at (ct/in-past "1h")} {:id id})
+    (let [at (:deleted-at (th/db-get :team {:id team-id} {::db/remove-deleted false}))]
+      (t/is (= 1 (purge-profile-chunk id)))
+      (t/is (= at (:deleted-at (th/db-get :team {:id team-id} {::db/remove-deleted false}))))
+      (t/is (some? (th/db-get :profile-purge-target {:team-id team-id :profile-id id}))))))
+
+(t/deftest a-generated-handoff-preserves-the-current-generation
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)
+        team-id (:default-team-id profile)
+        at      (ct/in-past "1h")]
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (let [order (db/tx-run! th/*system*
+                              (fn [cfg]
+                                (db/update! cfg :profile {:deleted-at at} {:id id})
+                                (orders/admit-delete cfg :profile id at)))]
+        (t/is (zero? (purge-profile-chunk id)))
+        (jobs/submit th/*system* {::jobs/name :purge-profile ::jobs/queue :purge
+                                  ::jobs/params {:profile-id id :generation (:generation order)}})
+        (t/is (= {:deleted true} (run-purge-job "purge-profile")))
+        (t/is (= (:generation order)
+                 (:generation (th/db-get :profile-purge-target {:team-id team-id :profile-id id}))))
+        (t/is (nil? (orders/get-deletion-order th/*system* :profile id)))
+        (th/run-legacy-objects-gc {})
+        (t/is (some? (th/db-get :team {:id team-id} {::db/remove-deleted false})))
+        (purge-handed-off-team profile false)
+        (t/is (nil? (th/db-get :team {:id team-id} {::db/remove-deleted false})))))))
+
+(t/deftest absence-of-a-profile-does-not-prove-a-handoff
+  (let [profile (th/create-profile* 1)
+        team-id (:id (th/create-team* 2 {:profile-id (:id profile)}))
+        project (:id (th/create-project* 2 {:profile-id (:id profile) :team-id team-id}))
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project}))
+        at      (ct/in-past "30m")]
+    (th/db-update! :file {:deleted-at at} {:id file-id})
+    (th/db-update! :team {:deleted-at at} {:id team-id})
+    (orders/record-order th/*system* :team team-id {:root-type :profile
+                                                    :root-id (uuid/next)
+                                                    :generation (uuid/next)})
+    (th/run-legacy-objects-gc {})
+    (t/is (some? (find-file file-id)))
+    (t/is (some? (th/db-get :team {:id team-id} {::db/remove-deleted false})))))
+
+(t/deftest an-organization-style-default-without-a-profile-reference-is-not-blocked
+  (let [profile (th/create-profile* 1)
+        team-id (:id (th/create-team* 2 {:profile-id (:id profile)}))
+        at      (ct/in-past "30m")]
+    (th/db-update! :team {:is-default true} {:id team-id})
+    (th/run-task! :delete-object {:object :team :id team-id :deleted-at at})
+    (th/run-legacy-objects-gc {})
+    (t/is (nil? (th/db-get :team {:id team-id} {::db/remove-deleted false})))))
 
 (t/deftest an-unmarked-child-does-not-block-file-deletion
   ;; A child left without a deletion mark used to abort the chunk. The file
@@ -302,14 +766,12 @@
     (th/with-audit-config (conj cf/flags :nexus)
       (let [profile (th/create-profile* 1 {:is-active true})
             team    (th/create-team* 71 {:profile-id (:id profile)})]
-        (th/command! {::th/type :delete-team
-                      ::rpc/profile-id (:id profile)
-                      :id (:id team)})
-        ;; Run the queued cascade so the default project is marked deleted too,
-        ;; then purge everything the way production does.
-        (th/run-pending-jobs)
+        ;; An old mark without an order remains owned by objects-gc.
+        (th/db-update! :team {:deleted-at (ct/in-past "1h")} {:id (:id team)})
+        (th/db-update! :project {:deleted-at (ct/in-past "1h")}
+                       {:id (:default-project-id team)})
         (th/reset-mock! audit-mock)
-        (th/run-legacy-objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {})
         (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :team-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -329,12 +791,9 @@
             team    (th/create-team* 72 {:profile-id (:id profile)})
             project (th/create-project* 72 {:profile-id (:id profile)
                                             :team-id (:id team)})]
-        (th/command! {::th/type :delete-project
-                      ::rpc/profile-id (:id profile)
-                      :id (:id project)})
-        (th/run-pending-jobs)
+        (th/db-update! :project {:deleted-at (ct/in-past "1h")} {:id (:id project)})
         (th/reset-mock! audit-mock)
-        (th/run-legacy-objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {})
         (t/is (nil? (th/db-get :project {:id (:id project)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :project-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -354,12 +813,9 @@
                                             :team-id (:id team)})
             file    (th/create-file* 73 {:profile-id (:id profile)
                                          :project-id (:id project)})]
-        (th/command! {::th/type :delete-file
-                      ::rpc/profile-id (:id profile)
-                      :id (:id file)})
-        (th/run-pending-jobs)
+        (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
         (th/reset-mock! audit-mock)
-        (th/run-legacy-objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {})
         (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :file-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -376,12 +832,11 @@
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
     (let [profile (th/create-profile* 1 {:is-active true})
           team    (th/create-team* 74 {:profile-id (:id profile)})]
-      (th/command! {::th/type :delete-team
-                    ::rpc/profile-id (:id profile)
-                    :id (:id team)})
-      (th/run-pending-jobs)
+      (th/db-update! :team {:deleted-at (ct/in-past "1h")} {:id (:id team)})
+      (th/db-update! :project {:deleted-at (ct/in-past "1h")}
+                     {:id (:default-project-id team)})
       (th/reset-mock! audit-mock)
-      (th/run-legacy-objects-gc {:skip-delay true})
+      (th/run-legacy-objects-gc {})
       (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
       (t/is (empty? (:call-args-list @audit-mock))))))
 

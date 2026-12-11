@@ -189,9 +189,14 @@
                    :status (:status edata))
             {:status "interrupted"})
 
-          (and (< (:retry-num job)
-                  (:max-retries job))
-               (= ::wrk/retry (:type edata)))
+          (true? (::wrk/non-retryable edata))
+          {:status "failed" :error cause}
+
+          (and (= ::wrk/retry (:type edata))
+               (or (and (= :job-owner-busy (:code edata))
+                        (= ::wrk/noop (:strategy edata))
+                        (contains? #{"import-binfile" "export-binfile"} (:name job)))
+                   (< (:retry-num job) (:max-retries job))))
           (cond-> {:status "retry" :error cause}
             (ct/duration? (:delay edata))
             (assoc :delay-ms (inst-ms (:delay edata)))

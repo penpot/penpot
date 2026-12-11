@@ -131,6 +131,11 @@ test("[Taiga #10630] [INSPECT] Style assets not being displayed on info tab", as
   );
 
   await workspacePage.mockRPC(
+    "get-file-libraries?file-id=*",
+    "workspace/get-file-libraries-library.json",
+  );
+
+  await workspacePage.mockRPC(
     "get-team-shared-files?team-id=*",
     "workspace/get-team-shared-libraries-non-empty.json",
   );

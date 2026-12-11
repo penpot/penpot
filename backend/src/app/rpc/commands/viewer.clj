@@ -20,6 +20,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as-alias cond]
    [app.rpc.doc :as-alias doc]
+   [app.rpc.helpers :as rph]
    [app.rpc.permissions :as perms]
    [app.util.services :as sv]
    [cuerdas.core :as str]))
@@ -156,6 +157,30 @@
               (recur (if live? (conj seen comp-id) seen)
                      (into pending' extra)))))))))
 
+(defn get-share-link-scope
+  "Filter file and libraries to the content exposed by a share-link bundle.
+  The caller must authorize the source and supply its current dependencies.
+  Realization can cross excluded pages to resolve component references."
+  [cfg file libs pages]
+  (let [realized (fdata/realize-pointers cfg file)
+        file     (-> file
+                     (update :data remove-not-allowed-pages pages)
+                     (assoc-in [:data :components]
+                               (select-keys (get-in realized [:data :components])
+                                            (referenced-component-ids realized pages)))
+                     (update :data select-keys view-only-data-keys))
+        allowed  (-> realized
+                     (update :data remove-not-allowed-pages pages)
+                     (assoc-in [:data :components] (get-in file [:data :components])))
+        libs     (mapv (fn [lib]
+                         (update-in (fdata/realize-pointers cfg lib)
+                                    [:data :components]
+                                    #(into {} (remove (comp :deleted val)) %)))
+                       libs)
+        used     (collect-used-library-components (:data allowed) (d/index-by :id libs))]
+    {:file file
+     :libraries (mapv #(trim-library-data used %) libs)}))
+
 (defn obfuscate-email
   "Obfuscate the `email` for share-link members so the viewer only sees a
    partially redacted address. Accepts any string shape (including nil,
@@ -184,10 +209,10 @@
       (assoc :can-read true)))
 
 (defn- get-view-only-bundle
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id file-id share-id ::perms] :as params}]
+  [{:keys [::db/conn] :as cfg} {:keys [profile-id file-id share-id include-deleted-libraries ::perms] :as params}]
   (let [;; The storage pointer is internal bookkeeping: this bundle is an RPC
         ;; response and must not expose it.
-        file    (-> (bfc/get-file cfg file-id)
+        file    (-> (bfc/get-file cfg file-id :read-only? include-deleted-libraries)
                     (bfc/file->response))
 
         project (db/get conn :project
@@ -209,31 +234,18 @@
                     (cfeat/check-client-features! (:features params))
                     (cfeat/check-file-features! (:features file)))
 
-        ;; The share-link bundle carries the primary file's components
-        ;; too: reuse the realization the library trim already needs and
-        ;; keep the emitted map inline. The walk may cross onto excluded
-        ;; pages (a retained component's subtree can live there), so the
-        ;; whole file is realized on each share-link bundle request.
-        ;; Pointer-map is operator-enabled and not active in production;
-        ;; revisit if it ships.
-        realized-data
-        (when (= :share-link (:type perms))
-          (fdata/realize-pointers cfg file))
-
-        file    (cond-> file
-                  (= :share-link (:type perms))
-                  (-> (update :data remove-not-allowed-pages (:pages perms))
-                      (assoc-in [:data :components]
-                                (select-keys (:components (:data realized-data))
-                                             (referenced-component-ids realized-data (:pages perms)))))
-
-                  :always
-                  (update :data select-keys view-only-data-keys))
-
-        libs    (->> (bfc/get-file-libraries conn file-id)
+        libs    (->> (if include-deleted-libraries
+                       (bfc/get-file-library-dependencies conn file-id)
+                       (bfc/get-legacy-viewer-libraries conn file-id))
                      (mapv (fn [{:keys [id] :as lib}]
-                             (-> (merge lib (bfc/get-file cfg id))
-                                 (bfc/file->response)))))
+                             (cond-> (merge lib (bfc/get-file cfg id
+                                                              :read-only? include-deleted-libraries
+                                                              :include-deleted? include-deleted-libraries))
+                               include-deleted-libraries
+                               (assoc :deleted-at (:deleted-at lib))
+
+                               :always
+                               (bfc/file->response)))))
 
         ;; A share link never grants pages of a linked library, so trim
         ;; each library to the components the emitted bundle references:
@@ -242,16 +254,12 @@
         ;; references. The pages must come from the realized file, not
         ;; from `file`: lazy pointer-mapped pages only load in their own
         ;; loader. Membership bundles keep the full libraries.
-        libs    (if (= :share-link (:type perms))
-                  (let [allowed-data (-> realized-data
-                                         (update :data remove-not-allowed-pages (:pages perms))
-                                         (assoc-in [:data :components]
-                                                   (get-in file [:data :components])))
-                        libs'        (mapv #(fdata/realize-pointers cfg %) libs)
-                        libs-by-id   (d/index-by :id libs')
-                        used         (collect-used-library-components (:data allowed-data) libs-by-id)]
-                    (mapv #(trim-library-data used %) libs'))
-                  libs)
+        scope   (if (= :share-link (:type perms))
+                  (get-share-link-scope cfg file libs (:pages perms))
+                  {:file (update file :data select-keys view-only-data-keys)
+                   :libraries libs})
+        file    (:file scope)
+        libs    (:libraries scope)
 
         decode-link
         (fn [row]
@@ -293,25 +301,37 @@
   [:map {:title "get-view-only-bundle"}
    [:file-id ::sm/uuid]
    [:share-id {:optional true} ::sm/uuid]
+   [:include-deleted-libraries {:optional true} ::sm/boolean]
    [:features {:optional true} ::cfeat/features]])
+
+(defn- run-legacy-viewer-read
+  [cfg f]
+  (db/tx-run! cfg
+              (fn [cfg]
+                (db/exec-one! cfg ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"])
+                (f (assoc cfg ::bfc/legacy-viewer-read true)))))
 
 (sv/defmethod ::get-view-only-bundle
   {::rpc/auth false
    ::doc/added "1.17"
    ::sm/params schema:get-view-only-bundle}
-  [system {:keys [::rpc/profile-id file-id share-id] :as params}]
-  (db/run! system
-           (fn [system]
-             (let [perms  (perms/get-file-read-permissions system profile-id file-id share-id)
-                   params (-> params
-                              (assoc ::perms perms)
-                              (assoc :profile-id profile-id))]
+  [system {:keys [::rpc/profile-id file-id share-id include-deleted-libraries] :as params}]
+  (let [run-read (if include-deleted-libraries bfc/run-linked-library-read run-legacy-viewer-read)]
+    (run-read system
+              (fn [system]
+                (let [perms  (perms/get-file-read-permissions system profile-id file-id share-id)
+                      params (assoc params ::perms perms :profile-id profile-id)]
 
-               ;; When we have neither profile nor share, we just return a not
-               ;; found response to the user.
-               (when-not perms
-                 (ex/raise :type :not-found
-                           :code :object-not-found
-                           :hint "object not found"))
+                  ;; A share link cannot read a file with a deleted
+                  ;; ancestor. The membership check already requires
+                  ;; a live hierarchy.
+                  (when (or (not perms)
+                            (and (= :share-link (:type perms))
+                                 (not (perms/resolve-team-id system {:file-id file-id}))))
+                    (ex/raise :type :not-found
+                              :code :object-not-found
+                              :hint "object not found"))
 
-               (get-view-only-bundle system params)))))
+                  (cond-> (get-view-only-bundle system params)
+                    include-deleted-libraries
+                    (rph/with-header "cache-control" "no-store")))))))

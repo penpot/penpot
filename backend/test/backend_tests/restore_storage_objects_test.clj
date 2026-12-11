@@ -121,7 +121,7 @@
                     :font-family "somefont"
                     :font-weight 400
                     :font-style "normal"
-                    :deleted-at (ct/in-past {:days 1})
+                    :deleted-at (ct/in-future {:days 1})
                     :woff1-file-id sobject})
     (mark-object! sobject)
 

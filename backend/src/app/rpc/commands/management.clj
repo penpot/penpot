@@ -18,6 +18,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.file-lifecycle :as lifecycle]
+   [app.features.library-purge :as libraries]
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
@@ -37,6 +38,43 @@
    java.sql.SQLTransientException))
 
 ;; --- COMMAND: Duplicate File
+
+(def ^:private sql:get-live-library-path
+  "SELECT f.id, p.team_id
+       FROM file AS f
+       JOIN project AS p ON p.id = f.project_id
+       JOIN team AS t ON t.id = p.team_id
+      WHERE f.id = ? AND f.is_shared = true
+        AND f.deleted_at IS NULL AND p.deleted_at IS NULL AND t.deleted_at IS NULL")
+
+(defn- get-locked-library-path
+  [conn id]
+  (let [path (lifecycle/lock-rows db/exec-one! conn
+                                  [(str sql:get-live-library-path
+                                        " FOR SHARE OF f, p, t NOWAIT") id])]
+    (when (and path (not= path (db/exec-one! conn [sql:get-live-library-path id])))
+      (throw (SQLTransientException. "Library path changed while locking")))
+    path))
+
+(defn- duplicate-file-relations
+  [{:keys [::db/conn ::bfc/timestamp] :as cfg}]
+  (doseq [params (:pending-relations @bfc/*state*)]
+    (let [params  (-> params
+                      (bfc/remap-id :file-id)
+                      (bfc/remap-id :library-file-id)
+                      (assoc :created-at timestamp))
+          file-id (:file-id params)
+          libr-id (:library-file-id params)
+          file    (lifecycle/lock-live-file-path conn file-id)
+          library (get-locked-library-path conn libr-id)]
+      (when (and library (= (:team-id file) (:team-id library)))
+        (libraries/lock-team-graph conn (:team-id file))
+        (when (= :ok (bfc/library-link-status cfg file-id libr-id))
+          (let [rel (dissoc params :synced-at)]
+            (db/insert! conn :file-library-rel rel ::db/return-keys false)
+            (bfc/upsert-file-library-sync!
+             conn {:file-id file-id :library-file-id libr-id
+                   :synced-at (or (:synced-at params) timestamp)})))))))
 
 (defn duplicate-file
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} {:keys [profile-id file-id name reset-shared-flag] :as params}]
@@ -74,17 +112,7 @@
                      :can-edit true}
                     {::db/return-keys false}))
 
-      (doseq [params (sequence (comp
-                                (map #(bfc/remap-id % :file-id))
-                                (map #(bfc/remap-id % :library-file-id))
-                                (map #(assoc % :created-at timestamp)))
-                               flibs)]
-        (let [rel-params (dissoc params :synced-at)]
-          (db/insert! conn :file-library-rel rel-params ::db/return-keys false)
-          (bfc/upsert-file-library-sync! conn {:file-id (:file-id rel-params)
-                                               :library-file-id (:library-file-id rel-params)
-                                               :synced-at (or (:synced-at params)
-                                                              timestamp)})))
+      (vswap! bfc/*state* update :pending-relations (fnil into []) flibs)
 
       (doseq [params (sequence (comp
                                 (map #(bfc/remap-id % :id))
@@ -113,12 +141,15 @@
                     (db/exec-one! conn ["SET CONSTRAINTS ALL DEFERRED"])
 
                     (binding [bfc/*state* (volatile! {:index {file-id (uuid/next)}})]
-                      (-> (duplicate-file (assoc cfg ::bfc/timestamp (ct/now))
-                                          (-> params
-                                              (assoc :profile-id profile-id)
-                                              (assoc :reset-shared-flag true)))
-                          ;; Clients only need the metadata, don't send the full file contents.
-                          (dissoc :data))))))
+                      (let [cfg (assoc cfg ::bfc/timestamp (ct/now))
+                            file (duplicate-file cfg
+                                                 (-> params
+                                                     (assoc :profile-id profile-id)
+                                                     (assoc :reset-shared-flag true)))]
+                        (duplicate-file-relations cfg)
+                        (-> file
+                            ;; Clients only need the metadata, don't send the full file contents.
+                            (dissoc :data)))))))
 
 ;; --- COMMAND: Duplicate Project
 
@@ -174,6 +205,7 @@
                                         :modified-at (:modified-at file)
                                         :revn (:revn file)})))
 
+        (duplicate-file-relations cfg)
         project))))
 
 (def ^:private
@@ -279,6 +311,7 @@
                          (assoc :reset-shared-flag false))]
           (duplicate-file cfg params)))
 
+      (duplicate-file-relations cfg)
       team)))
 
 ;; --- COMMAND: Move file
@@ -362,6 +395,7 @@
           (cfeat/check-file-features! features (:features file))))
 
       ;; move all files to the project
+      (libraries/lock-team-graphs conn [(:id orig-team) (:id dest-team)])
       (db/exec-one! conn [sql:move-files project-id fids])
 
       ;; delete possible broken relations on moved files
@@ -455,6 +489,7 @@
           (cfeat/check-file-features! features (:features file)))))
 
     ;; move project to the destination team
+    (libraries/lock-team-graphs conn [(:team-id project) team-id])
     (db/update! conn :project
                 {:team-id team-id}
                 {:id project-id})

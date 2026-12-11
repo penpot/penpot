@@ -14,11 +14,16 @@
    [app.common.time :as ct]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.features.fdata :as feat.fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-snapshots :as fsnap]
+   [app.features.library-purge :as libraries]
    [app.jobs :as jobs]
    [app.storage :as sto]
-   [integrant.core :as ig]))
+   [integrant.core :as ig])
+  (:import
+   java.sql.SQLTransientException))
 
 (declare get-file)
 
@@ -57,22 +62,37 @@
 
     file))
 
+(def ^:private sql:get-live-parent-path
+  "SELECT p.id AS project_id, t.id AS team_id
+     FROM project AS p
+     JOIN team AS t ON t.id = p.team_id
+    WHERE p.id = ? AND p.deleted_at IS NULL AND t.deleted_at IS NULL")
+
 (defn get-file
   [cfg {:keys [file-id revn]}]
   ;; NOTE: deliberately NOT realized: `process-file!` binds the fragment
   ;; loader and works on PointerMaps directly, so unchanged pages keep
   ;; their fragment ids (see `reattach-unchanged`). Realizing here would
   ;; force every page to be re-persisted under a new id on every pass.
-  (let [file (bfc/get-file cfg file-id
-                           :realize? false
-                           :skip-locked? true
-                           :lock-for-update? true)]
-
-    ;; We should ensure that the scheduled file and the procesing file
-    ;; has not changed since schedule, for this reason we check the
-    ;; revn from props with the revn from retrieved file from database
-    (when (or (nil? revn) (= revn (:revn file)))
-      file)))
+  (let [conn (::db/conn cfg)
+        row  (db/exec-one! conn ["SELECT id, project_id, revn FROM file
+                                   WHERE id = ? AND deleted_at IS NULL
+                                   FOR UPDATE SKIP LOCKED" file-id])]
+    (when (and row (or (nil? revn) (= revn (:revn row))))
+      (let [query [sql:get-live-parent-path (:project-id row)]
+            path  (lifecycle/lock-rows db/exec-one! conn
+                                       [(str sql:get-live-parent-path " FOR SHARE OF p NOWAIT FOR UPDATE OF t NOWAIT")
+                                        (:project-id row)])]
+        (when path
+          (when-not (= path (db/exec-one! conn query))
+            (throw (SQLTransientException. "Resource hierarchy changed while locking")))
+          (deletion-model/lock-team-visibility conn (:team-id path))
+          (when-not (deletion-model/profile-root-hidden-team? conn (:team-id path))
+            (libraries/lock-team-graph conn (:team-id path))
+            (bfc/get-file cfg file-id
+                          :realize? false
+                          :skip-locked? true
+                          :lock-for-update? true)))))))
 
 ;; FIXME: we should skip files that does not match the revn on the
 ;; props and add proper schema for this task props

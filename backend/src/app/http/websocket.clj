@@ -629,6 +629,45 @@
             (vswap! closed inc)))))
     @closed))
 
+(defn- get-team-file-ids
+  [cfg team-ids file-ids]
+  (if (and (seq team-ids) (seq file-ids))
+    (db/run! cfg
+             (fn [{:keys [::db/conn]}]
+               (into #{}
+                     (map :id)
+                     (db/exec! conn ["SELECT f.id FROM file AS f
+                                       JOIN project AS p ON p.id = f.project_id
+                                      WHERE f.id = ANY(?) AND p.team_id = ANY(?)"
+                                     (db/create-array conn "uuid" file-ids)
+                                     (db/create-array conn "uuid" team-ids)]))))
+    #{}))
+
+(defn- revalidate-profile-root-teams
+  "Recheck only local subscriptions to these teams and their current files.
+   Membership is not an index: an organization owner can read without it."
+  [cfg team-ids]
+  (when (seq team-ids)
+    (let [team-ids (set team-ids)
+          connections (mapv (fn [wsp] [wsp (some-> wsp ::ws/state deref)])
+                            (vals (:connections @state)))
+          file-ids (into #{} (keep (comp :file-id ::file-subscription second)) connections)
+          affected-files (get-team-file-ids cfg team-ids file-ids)
+          closed (volatile! 0)]
+      (doseq [[wsp subs] connections]
+        (let [profile-id (::profile-id wsp)
+              file-id (-> subs ::file-subscription :file-id)
+              team-id (-> subs ::team-subscription :team-id)]
+          (when (and (contains? affected-files file-id)
+                     (not (file-readable? cfg profile-id file-id)))
+            (close-file-subscription cfg wsp file-id)
+            (vswap! closed inc))
+          (when (and (contains? team-ids team-id)
+                     (not (team-readable? cfg profile-id team-id)))
+            (close-team-subscription cfg wsp team-id)
+            (vswap! closed inc))))
+      @closed)))
+
 (defn- watch-revocations
   "Consumes revocation events and applies them to the connections this
   instance owns. Returns the subscription channel, which `ig/halt-key!`
@@ -639,7 +678,7 @@
                :topic notifications/internal-revocation-topic
                :chan ch)
     (sp/go-loop []
-      (when-let [{:keys [type profile-id team-id]} (sp/take! ch)]
+      (when-let [{:keys [type profile-id team-id team-ids]} (sp/take! ch)]
         (try
           (cond
             (= :profile-permissions-changed type)
@@ -655,7 +694,10 @@
               (when (pos? revoked)
                 (l/debug :hint "revoked websocket subscriptions"
                          :team-id team-id
-                         :count revoked))))
+                         :count revoked)))
+
+            (= :profile-root-teams-changed type)
+            (revalidate-profile-root-teams cfg team-ids))
           (catch Throwable cause
             (l/error :hint "cannot revalidate websocket subscriptions"
                      :profile-id profile-id

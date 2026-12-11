@@ -189,7 +189,7 @@
     (watch [_ _ stream]
       (let [stopper-s (rx/filter (ptk/type? ::finalize-workspace) stream)]
         (->> (rx/concat
-              (->> (rp/cmd! :get-file-libraries {:file-id file-id})
+              (->> (dwl/get-library-dependencies file-id)
                    (rx/mapcat
                     (fn [libraries]
                       (rx/concat
@@ -197,24 +197,21 @@
                        (rx/merge
                         (->> (rx/from libraries)
                              (rx/merge-map
-                              (fn [{:keys [id synced-at is-indirect] :as library}]
-                                (->> (rp/cmd! :get-file {:id id :features features})
+                              (fn [{:keys [is-indirect] :as library}]
+                                (->> (dwl/get-library-file file-id library features)
                                      (rx/map (fn [file]
-                                               (-> file
-                                                   (assoc :synced-at synced-at)
-                                                   (assoc :library-of file-id)
-                                                   (assoc :is-indirect is-indirect))))
-                                     (rx/mapcat resolve-file)
+                                               (assoc file
+                                                      :library-of file-id
+                                                      :is-indirect is-indirect)))
                                      (rx/map library-resolved)
                                      ;; A broken library must not break the whole file
                                      (rx/catch (fn [cause]
-                                                 (if (dwl/broken-library-error? cause)
+                                                 (if (or (dwl/marked-library-unavailable? library cause)
+                                                         (dwl/broken-library-error? cause))
                                                    (rx/of (dwl/library-load-failed file-id library cause))
                                                    (rx/throw cause))))))))
                         (->> (rx/from libraries)
-                             (rx/map :id)
-                             (rx/mapcat (fn [file-id]
-                                          (rp/cmd! :get-file-object-thumbnails {:file-id file-id :tag "component"})))
+                             (rx/mapcat dwl/get-library-thumbnails)
                              (rx/map dwl/library-thumbnails-fetched)))
                        (rx/of (check-libraries-synchronization file-id libraries))))))
 
@@ -713,6 +710,7 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
+      (cf/set-current-media-file-id :workspace file-id)
       (let [name (dm/str "workspace-" file-id)]
         (unchecked-set ug/global "name" name)))))
 
@@ -749,7 +747,10 @@
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
                (modal/hide)
-               (ntf/hide))))))
+               (ntf/hide))))
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (cf/clear-current-media-file-id :workspace file-id))))
 
 (defn- reload-current-file
   []

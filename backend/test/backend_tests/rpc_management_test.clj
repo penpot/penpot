@@ -107,6 +107,72 @@
     (t/is (some? (th/db-get :project {:id project})))
     (t/is (= 1 (count (th/db-query :file {:project-id project :name "late copy"}))))))
 
+(t/deftest duplicate-file-serializes-library-unpublish
+  (let [profile (th/create-profile* 1)
+        project (:default-project-id profile)
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id project})
+        library (th/create-file* 2 {:profile-id (:id profile) :project-id project
+                                    :is-shared true})
+        sync    bfc/upsert-file-library-sync!
+        blocked (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (let [out (with-redefs [bfc/upsert-file-library-sync!
+                            (fn [conn params]
+                              (try
+                                (db/tx-run! th/*system*
+                                            (fn [cfg]
+                                              (db/exec-one! cfg ["SET LOCAL lock_timeout = '250ms'"])
+                                              (db/update! cfg :file {:is-shared false} {:id (:id library)})))
+                                (catch java.sql.SQLException cause
+                                  (if (= "55P03" (.getSQLState cause))
+                                    (reset! blocked true)
+                                    (throw cause))))
+                              (sync conn params))]
+                (th/command! {::th/type :duplicate-file
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)}))
+          id  (get-in out [:result :id])]
+      (t/is (nil? (:error out)))
+      (t/is @blocked)
+      (t/is (some? (th/db-get :file-library-rel {:file-id id :library-file-id (:id library)})))
+      (t/is (some? (th/db-get :file-library-sync {:file-id id :library-file-id (:id library)}))))))
+
+(t/deftest duplicate-file-skips-private-library-target
+  (let [profile (th/create-profile* 1)
+        project (:default-project-id profile)
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id project})
+        library (th/create-file* 2 {:profile-id (:id profile) :project-id project
+                                    :is-shared false})]
+    (th/db-insert! :file-library-rel {:file-id (:id file) :library-file-id (:id library)})
+    (let [out (th/command! {::th/type :duplicate-file
+                            ::rpc/profile-id (:id profile)
+                            :file-id (:id file)})
+          id  (get-in out [:result :id])]
+      (t/is (nil? (:error out)))
+      (t/is (empty? (th/db-query :file-library-rel {:file-id id})))
+      (t/is (empty? (th/db-query :file-library-sync {:file-id id}))))))
+
+(t/deftest duplicate-project-links-a-library-copied-after-its-consumer
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)
+                                    :name "Consumer"})
+        library (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)
+                                    :is-shared true :name "Library"})]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (let [out   (with-redefs [bfc/get-project-files (fn [_ _] [(:id file) (:id library)])]
+                  (th/command! {::th/type :duplicate-project
+                                ::rpc/profile-id (:id profile)
+                                :project-id (:id project)}))
+          files (th/db-query :file {:project-id (get-in out [:result :id])})
+          by-name (into {} (map (juxt :name identity)) files)
+          source-id (:id (get by-name "Consumer"))
+          target-id (:id (get by-name "Library"))]
+      (t/is (nil? (:error out)))
+      (t/is (some? (th/db-get :file-library-rel {:file-id source-id :library-file-id target-id})))
+      (t/is (some? (th/db-get :file-library-sync {:file-id source-id :library-file-id target-id}))))))
+
 (t/deftest duplicate-file-rejects-a-deleted-project
   (let [profile (th/create-profile* 1)
         project (:default-project-id profile)

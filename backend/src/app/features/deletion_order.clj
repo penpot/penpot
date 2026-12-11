@@ -34,8 +34,10 @@
    ON CONFLICT (object_type, object_id)
    DO UPDATE SET generation = EXCLUDED.generation,
                  root_type = EXCLUDED.root_type,
-                 root_id = EXCLUDED.root_id,
-                 propagated_at = NULL")
+                  root_id = EXCLUDED.root_id,
+                  propagated_at = NULL,
+                  purge_checked_at = NULL,
+                  purge_scan_file_id = NULL")
 
 (defn record-order
   "Record an order for an entity already locked for writing."
@@ -60,10 +62,16 @@
           (db/exec! conn [sql (name object) (db/create-array conn "uuid" ids)]))))
 
 (defn forget-orders
-  "Retire orders only after deleting their objects in the same transaction."
+  "Retire orders and root-only markers after deleting their objects in the same transaction."
   [{:keys [::db/conn]} object ids]
-  (db/exec-one! conn ["DELETE FROM object_deletion_order WHERE object_type = ? AND object_id = ANY(?)"
-                      (name object) (db/create-array conn "uuid" ids)]))
+  (let [ids (db/create-array conn "uuid" ids)]
+    (when (contains? #{:project :team} object)
+      (db/exec-one! conn ["DELETE FROM purge_scan_cursor WHERE parent_type = ? AND parent_id = ANY(?)"
+                          (name object) ids]))
+    (db/exec-one! conn ["DELETE FROM object_deletion_order WHERE object_type = ? AND object_id = ANY(?)"
+                        (name object) ids])
+    (db/exec-one! conn ["DELETE FROM root_only_deletion_marker WHERE object_type = ? AND object_id = ANY(?)"
+                        (name object) ids])))
 
 (defn admit-delete
   "Build job params for a new deletion whose mark the caller already wrote.

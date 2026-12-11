@@ -12,6 +12,7 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.features.deletion-order :as deletion-order]
    [app.jobs :as jobs]
    [integrant.core :as ig]))
@@ -36,8 +37,7 @@
    ::jobs/validator (sm/validator schema:demo-purge-params)})
 
 (defn execute-demo-purge
-  "Plain job handler: mark the demo profile as deleted and submit the
-  corresponding delete-object job."
+  "Mark the demo profile for deletion using its selected deletion model."
   [cfg params]
   (let [profile-id (:profile-id params)
         now        (ct/now)]
@@ -45,8 +45,15 @@
 
     (db/tx-run! cfg
                 (fn [{:keys [::db/conn] :as cfg}]
-                  (db/update! conn :profile
-                              {:deleted-at now}
-                              {:id profile-id}
-                              {::db/return-keys false})
-                  (deletion-order/submit-delete cfg :profile profile-id now)))))
+                  (when-let [profile (db/get* conn :profile {:id profile-id}
+                                              {::db/for-update true ::db/remove-deleted false})]
+                    (let [deleted-at (or (:deleted-at profile) now)]
+                      (db/update! conn :profile
+                                  {:deleted-at deleted-at}
+                                  {:id profile-id}
+                                  {::db/return-keys false})
+                      (cond
+                        (and (:deleted-at profile) (deletion-model/registered? cfg :profile profile-id)) nil
+                        (nil? (:deleted-at profile))
+                        (deletion-model/record cfg :profile profile-id)
+                        :else (deletion-order/submit-delete cfg :profile profile-id deleted-at))))))))

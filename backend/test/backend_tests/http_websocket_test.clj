@@ -16,6 +16,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.http.session :as-alias session]
    [app.http.websocket :as ws]
    [app.msgbus :as mbus]
@@ -284,6 +285,50 @@
 
 (defn- subscribed-file [conn] (-> @(:state conn) ::ws/file-subscription :file-id))
 (defn- subscribed-team [conn] (-> @(:state conn) ::ws/team-subscription :team-id))
+
+(t/deftest root-only-profile-deletion-rejects-new-subscriptions
+  (let [owner (th/create-profile* 1 {:is-active true})
+        file (th/create-file* 1 {:profile-id (:id owner)
+                                 :project-id (:default-project-id owner)})
+        conn (open-registered-connection (:id owner))]
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+      (t/is (th/success? (th/command! {::th/type :delete-profile
+                                       ::rpc/profile-id (:id owner)}))))
+    (t/is (thrown? clojure.lang.ExceptionInfo
+                   (subscribe conn :subscribe-file {:file-id (:id file)})))
+    (t/is (thrown? clojure.lang.ExceptionInfo
+                   (subscribe conn :subscribe-team {:team-id (:default-team-id owner)})))))
+
+(t/deftest root-only-profile-deletion-revalidates-existing-subscriptions
+  (let [owner (th/create-profile* 1 {:is-active true})
+        file (th/create-file* 1 {:profile-id (:id owner)
+                                 :project-id (:default-project-id owner)})
+        conn (-> (open-registered-connection (:id owner))
+                 (subscribe :subscribe-file {:file-id (:id file)})
+                 (subscribe :subscribe-team {:team-id (:default-team-id owner)}))]
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+      (t/is (th/success? (th/command! {::th/type :delete-profile
+                                       ::rpc/profile-id (:id owner)}))))
+    (ws/revalidate-profile-subscriptions th/*system* (:id owner))
+    (t/is (nil? (subscribed-file conn)))
+    (t/is (nil? (subscribed-team conn)))))
+
+(t/deftest root-only-profile-deletion-preserves-unrelated-shared-team
+  (let [owner (th/create-profile* 1 {:is-active true})
+        member (th/create-profile* 2 {:is-active true})
+        team (th/create-team* 1 {:profile-id (:id owner)})
+        _ (th/create-team-role* {:team-id (:id team) :profile-id (:id member) :role :editor})
+        project (th/create-project* 1 {:profile-id (:id owner) :team-id (:id team)})
+        file (th/create-file* 1 {:profile-id (:id owner) :project-id (:id project)})
+        conn (-> (open-registered-connection (:id owner))
+                 (subscribe :subscribe-file {:file-id (:id file)})
+                 (subscribe :subscribe-team {:team-id (:id team)}))]
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+      (t/is (th/success? (th/command! {::th/type :delete-profile
+                                       ::rpc/profile-id (:id member)}))))
+    (t/is (zero? (ws/revalidate-profile-subscriptions th/*system* (:id owner))))
+    (t/is (= (:id file) (subscribed-file conn)))
+    (t/is (= (:id team) (subscribed-team conn)))))
 
 (defn- publisher!
   "Returns a fn that publishes `message` on `topic` through the system
@@ -1225,6 +1270,158 @@
   [events profile-id]
   (first (filter #(= profile-id (:profile-id %)) events)))
 
+(t/deftest root-only-profile-deletion-announces-revalidation
+  (let [owner (th/create-profile* 1 {:is-active true})
+        visible (atom [])
+        events (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+                 (captured-events
+                  #(let [publish mbus/pub!]
+                     (with-redefs [mbus/pub! (fn [bus & {:keys [message] :as opts}]
+                                               (when (= :profile-root-teams-changed (:type message))
+                                                 (swap! visible conj (deletion-model/registered?
+                                                                      th/*pool* :profile (:id owner))))
+                                               (apply publish bus (mapcat identity opts)))]
+                       (t/is (th/success? (th/command! {::th/type :delete-profile
+                                                        ::rpc/profile-id (:id owner)})))))))]
+    (t/is (some #(and (= :profile-root-teams-changed (:type %))
+                      (contains? (set (:team-ids %)) (:default-team-id owner)))
+                events))
+    (t/is (= [true] @visible))))
+
+(defn- mark-root-only-profile
+  [profile-id]
+  (db/tx-run! th/*system*
+              (fn [{:keys [::db/conn]}]
+                (db/get* conn :profile {:id profile-id} {::db/for-update true})
+                (db/update! conn :profile {:deleted-at (ct/now)} {:id profile-id})
+                (deletion-model/record conn :profile profile-id))))
+
+(defn- subscription-closed
+  [state key]
+  (let [closed (promise)]
+    (add-watch state key
+               (fn [_ _ _ current]
+                 (when (and (nil? (::ws/file-subscription current))
+                            (nil? (::ws/team-subscription current)))
+                   (deliver closed true))))
+    closed))
+
+(t/deftest deleting-root-only-profile-announces-to-nonmember-organization-owner
+  (let [owner (th/create-profile* 1 {:is-active true})
+        visitor (th/create-profile* 2 {:is-active true})
+        team-id (:default-team-id owner)
+        file (th/create-file* 1 {:profile-id (:id owner)
+                                 :project-id (:default-project-id owner)})]
+    (with-redefs [nitrate/organization-owner-of-team? (fn [_ pid tid]
+                                                        (and (= pid (:id visitor))
+                                                             (= tid team-id)))]
+      (let [conn (-> (open-registered-connection (:id visitor))
+                     (subscribe :subscribe-file {:file-id (:id file)})
+                     (subscribe :subscribe-team {:team-id team-id}))
+            closed (subscription-closed (:state conn) ::producer-closed)
+            channel (with-redefs [mbus/sub! (fn [& _])]
+                      (#'ws/watch-revocations th/*system*))
+            publish mbus/pub!]
+        (try
+          (with-redefs [cf/flags (conj cf/flags :root-only-deletion)
+                        mbus/pub! (fn [bus & {:keys [topic message] :as opts}]
+                                    (if (and (= topic ntf/internal-revocation-topic)
+                                             (= :profile-root-teams-changed (:type message)))
+                                      (sp/put! channel message)
+                                      (apply publish bus (mapcat identity opts))))]
+            (t/is (th/success? (th/command! {::th/type :delete-profile
+                                             ::rpc/profile-id (:id owner)})))
+            (t/is (= true (deref closed 3000 false)))
+            (t/is (nil? (subscribed-file conn)))
+            (t/is (nil? (subscribed-team conn))))
+          (finally (sp/close! channel)))))))
+
+(t/deftest profile-root-event-closes-nonmember-organization-owner-subscriptions
+  (let [owner (th/create-profile* 1 {:is-active true})
+        visitor (th/create-profile* 2 {:is-active true})
+        other (th/create-profile* 3 {:is-active true})
+        file (th/create-file* 1 {:profile-id (:id owner)
+                                 :project-id (:default-project-id owner)})
+        other-file (th/create-file* 2 {:profile-id (:id other)
+                                       :project-id (:default-project-id other)})
+        team-id (:default-team-id owner)]
+    (with-redefs [nitrate/organization-owner-of-team? (fn [_ pid tid]
+                                                        (and (= pid (:id visitor))
+                                                             (= tid team-id)))]
+      (let [conn (-> (open-registered-connection (:id visitor))
+                     (subscribe :subscribe-file {:file-id (:id file)})
+                     (subscribe :subscribe-team {:team-id team-id}))
+            unrelated (-> (open-registered-connection (:id other))
+                          (subscribe :subscribe-file {:file-id (:id other-file)})
+                          (subscribe :subscribe-team {:team-id (:default-team-id other)}))
+            closed (subscription-closed (:state conn) ::closed)
+            checked (atom [])
+            check-file files/has-read-permissions?
+            check-team teams/has-read-permissions?
+            channel (with-redefs [mbus/sub! (fn [& _])]
+                      (#'ws/watch-revocations th/*system*))]
+        (try
+          (mark-root-only-profile (:id owner))
+          (with-redefs [files/has-read-permissions? (fn [cfg profile-id file-id]
+                                                      (swap! checked conj profile-id)
+                                                      (check-file cfg profile-id file-id))
+                        teams/has-read-permissions? (fn [cfg profile-id team-id]
+                                                      (swap! checked conj profile-id)
+                                                      (check-team cfg profile-id team-id))]
+            (sp/put! channel {:type :profile-root-teams-changed :team-ids [team-id]})
+            (t/is (= true (deref closed 3000 false)))
+            (t/is (nil? (subscribed-file conn)))
+            (t/is (nil? (subscribed-team conn)))
+            (t/is (= (:id other-file) (subscribed-file unrelated)))
+            (t/is (= (:default-team-id other) (subscribed-team unrelated)))
+            (t/is (not (some #{(:id other)} @checked))))
+          (finally (sp/close! channel)))))))
+
+(t/deftest profile-root-periodic-revalidation-closes-nonmember-owner
+  (let [owner (th/create-profile* 1 {:is-active true})
+        visitor (th/create-profile* 2 {:is-active true})
+        team-id (:default-team-id owner)
+        file (th/create-file* 1 {:profile-id (:id owner)
+                                 :project-id (:default-project-id owner)})]
+    (with-redefs [nitrate/organization-owner-of-team? (fn [_ pid tid]
+                                                        (and (= pid (:id visitor))
+                                                             (= tid team-id)))
+                  ws/revalidation-interval (constantly (ct/duration {:millis 50}))]
+      (let [conn (-> (open-registered-connection (:id visitor))
+                     (subscribe :subscribe-file {:file-id (:id file)})
+                     (subscribe :subscribe-team {:team-id team-id}))
+            closed (subscription-closed (:state conn) ::periodic-closed)]
+        (mark-root-only-profile (:id owner))
+        (t/is (= true (deref closed 3000 false)))))))
+
+(t/deftest profile-root-event-preserves-shared-team
+  (let [owner (th/create-profile* 1 {:is-active true})
+        member (th/create-profile* 2 {:is-active true})
+        team-id (:default-team-id owner)
+        file (th/create-file* 1 {:profile-id (:id owner)
+                                 :project-id (:default-project-id owner)})
+        _ (th/create-team-role* {:team-id team-id :profile-id (:id member) :role :editor})
+        conn (-> (open-registered-connection (:id member))
+                 (subscribe :subscribe-file {:file-id (:id file)})
+                 (subscribe :subscribe-team {:team-id team-id}))
+        channel (with-redefs [mbus/sub! (fn [& _])]
+                  (#'ws/watch-revocations th/*system*))
+        done (promise)
+        revalidate ws/revalidate-profile-subscriptions]
+    (mark-root-only-profile (:id owner))
+    (try
+      (with-redefs [ws/revalidate-profile-subscriptions
+                    (fn [cfg profile-id]
+                      (let [result (revalidate cfg profile-id)]
+                        (deliver done true)
+                        result))]
+        (sp/put! channel {:type :profile-root-teams-changed :team-ids [team-id]})
+        (sp/put! channel {:type :profile-permissions-changed :profile-id (uuid/next)})
+        (t/is (= true (deref done 3000 false)))
+        (t/is (= (:id file) (subscribed-file conn)))
+        (t/is (= team-id (subscribed-team conn))))
+      (finally (sp/close! channel)))))
+
 (t/deftest removing-a-member-announces-the-revocation
   (let [owner  (th/create-profile* 1 {:is-active true})
         editor (th/create-profile* 2 {:is-active true})
@@ -1777,9 +1974,8 @@
       (with-redefs [nitrate/organization-owner-of-team? (fn [& _] true)]
         ;; Access is taken away the way an external change would take
         ;; it: a direct row soft-delete fires no command and publishes no
-        ;; announcement. Membership SQL grants nothing through a deleted
-        ;; file, but the org-owner fallback does not look at deleted_at,
-        ;; so only the existence gate can close the subscription.
+        ;; announcement. Both membership and the org-owner fallback
+        ;; reject a deleted file.
         (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id file)})
 
         (t/testing "revalidation closes the subscription although Nitrate still grants read-only"
@@ -1794,8 +1990,7 @@
     (let [conn (-> (open-registered-connection (:id editor))
                    (subscribe :subscribe-team {:team-id (:id team)}))]
 
-      ;; Same shape as the file case: the org-owner fallback grants
-      ;; read-only access without looking at the team's deleted_at.
+      ;; The org-owner fallback also checks the team's deleted_at.
       (with-redefs [nitrate/organization-owner-of-team? (fn [& _] true)]
         (db/update! th/*system* :team {:deleted-at (ct/now)} {:id (:id team)})
 
@@ -1815,10 +2010,8 @@
       ;; this; stand in for an organization owner expelled from the team.
       (with-redefs [nitrate/organization-owner-of-team? (fn [& _] true)]
         ;; A direct row soft-delete fires no command and publishes no
-        ;; announcement. Membership SQL denies through a deleted project,
-        ;; but the org-owner fallback resolves the team without any
-        ;; deleted_at filter, so only the root fix can close the file
-        ;; subscription.
+        ;; announcement. Membership and the org-owner fallback both
+        ;; reject a deleted project.
         (db/update! th/*system* :project {:deleted-at (ct/now)}
                     {:id (:project-id file)})
 
@@ -1835,9 +2028,7 @@
                    (subscribe :subscribe-file {:file-id (:id file)}))]
 
       ;; Same shape with the ancestor unavailable at the team level:
-      ;; membership denies (t.deleted_at is null), the org-owner
-      ;; fallback grants, and only resolve-team-id's team-row check
-      ;; can close the file subscription.
+      ;; membership and resolve-team-id both reject the deleted team.
       (with-redefs [nitrate/organization-owner-of-team? (fn [& _] true)]
         (db/update! th/*system* :team {:deleted-at (ct/now)} {:id (:id team)})
 
@@ -2062,11 +2253,16 @@
                   yws/open? (constantly true)
                   yws/send (fn [_ frame] (deliver replied (decode frame)))
                   yws/close (fn [& _])
-                  mbus/pub! (fn [_ & {:keys [message]}]
-                              (swap! published conj message)
-                              (deliver delivered true))]
+                  mbus/pub! (fn [_ & {:keys [topic message]}]
+                              (when (= topic file-id)
+                                (swap! published conj message)
+                                (deliver delivered true)))]
       ((:on-open listener) :channel)
       (try
+        ;; Another subscription may publish while this listener is active.
+        (mbus/pub! (::mbus/msgbus th/*system*)
+                   :topic (uuid/next)
+                   :message {:type :leave-file :file-id (uuid/next)})
         ((:on-message listener) :channel invalid)
         (t/is (= {:type "error"
                   :error {:type "validation" :code "invalid-websocket-message"}

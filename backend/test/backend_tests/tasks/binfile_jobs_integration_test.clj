@@ -351,6 +351,61 @@
       (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload-id}
                                            {::db/remove-deleted false})))))))
 
+(t/deftest locked-owner-does-not-consume-upload
+  (let [profile (th/create-profile* 1)
+        upload  (upload-chunked! profile)
+        job-id  (submit-upload-import profile upload)
+        context (jobs/make-context (jobs/get-job th/*system* job-id))]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (db/exec-one! cfg ["SELECT id FROM profile WHERE id = ? FOR UPDATE" (:id profile)])
+                  (let [error (try
+                                (import-binfile/execute-import
+                                 th/*system* context
+                                 {:project-id (:default-project-id profile)
+                                  :team-id (:default-team-id profile)
+                                  :upload-id upload :name "imported"})
+                                nil
+                                (catch Throwable cause cause))]
+                    (t/is (= ::wrk/retry (:type (ex-data error))))
+                    (t/is (= :job-owner-busy (:code (ex-data error))))
+                    (t/is (nil? (:deleted-at (th/db-get :upload-session {:id upload})))))))))
+
+(t/deftest upload-preparation-holds-owner-lock-through-import
+  (let [profile    (th/create-profile* 1)
+        upload     (upload-chunked! profile)
+        job-id     (submit-upload-import profile upload)
+        manifest   v3/get-manifest
+        import     v3/import-files!
+        lock-errors (atom [])
+        check-lock (fn []
+                     (swap! lock-errors conj
+                            (try
+                              (db/tx-run! th/*system*
+                                          (fn [tx-cfg]
+                                            (db/exec-one! tx-cfg
+                                                          ["SELECT id FROM profile WHERE id = ? FOR UPDATE NOWAIT"
+                                                           (:id profile)])))
+                              nil
+                              (catch java.sql.SQLException cause cause))))
+        consumed   (atom false)]
+    (with-redefs [v3/get-manifest
+                  (fn [cfg path]
+                    (reset! consumed
+                            (some? (:deleted-at (th/db-get :upload-session {:id upload}
+                                                           {::db/remove-deleted false}))))
+                    (check-lock)
+                    (manifest cfg path))
+                  v3/import-files! (fn [cfg]
+                                     (check-lock)
+                                     (import cfg))]
+      (wdisp/run-batch (dispatcher-cfg))
+      (run-one (runner-cfg "binfile")))
+    (t/is @consumed)
+    (t/is (= ["55P03" "55P03"] (mapv #(some-> ^java.sql.SQLException % .getSQLState) @lock-errors)))
+    (t/is (= "completed" (:status (job-row job-id))))
+    (t/is (seq (project-files (:default-project-id profile))))))
+
 (t/deftest legacy-resource-backed-import-still-runs
   (let [profile  (th/create-profile* 1)
         resource (js/put-resource th/*system* (:id profile)
@@ -836,6 +891,7 @@
       (let [cfg (bfc/export-cfg th/*system*
                                 {:file-ids    #{file-id}
                                  :export-type :detach-libraries
+                                 :profile-id  (:id profile)
                                  :output      (tmp/tempfile* :suffix ".penpot")})
             context (jobs/make-context (jobs/get-job th/*system* job-id))]
         (bfj/check-active cfg context)

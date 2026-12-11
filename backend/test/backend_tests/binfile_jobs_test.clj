@@ -12,20 +12,35 @@
    [app.binfile.jobs :as bfj]
    [app.binfile.v1 :as v1]
    [app.binfile.v3 :as v3]
+   [app.common.features :as cfeat]
+   [app.common.files.changes-builder :as pcb]
    [app.common.time :as ct]
+   [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
+   [app.http.debug :as debug]
+   [app.http.session :as session]
    [app.jobs :as jobs]
    [app.jobs.storage :as js]
+   [app.main :as main]
+   [app.nitrate :as nitrate]
+   [app.rpc :as-alias rpc]
+   [app.rpc.commands.binfile :as binfile]
    [app.rpc.commands.teams :as teams]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.util.events :as events]
    [backend-tests.helpers :as th]
    [clojure.java.io :as jio]
+   [clojure.string :as str]
    [clojure.test :as t]
    [datoteka.fs :as fs]
-   [datoteka.io :as io]))
+   [datoteka.io :as io]
+   [integrant.core :as ig]
+   [yetti.response :as yres])
+  (:import
+   java.util.zip.ZipFile))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -50,9 +65,7 @@
       (v3/import-files!)))
 
 (defn- job-cfg
-  "The system cfg as the runner hands it to a handler. The job id is NOT
-  bound here: the adapter takes it from the context, because the progress
-  bridge runs on a thread of its own."
+  "The system cfg used to construct a handler's business configuration."
   []
   th/*system*)
 
@@ -60,12 +73,80 @@
   [job-id]
   (jobs/make-context (jobs/get-job th/*system* job-id)))
 
+(defn- update-tokens
+  [profile file changes]
+  (let [out (th/command! {::th/type :update-file
+                          ::rpc/profile-id (:id profile)
+                          :id (:id file)
+                          :session-id (uuid/random)
+                          :revn 0
+                          :vern 0
+                          :features cfeat/supported-features
+                          :changes changes})]
+    (t/is (nil? (:error out)))))
+
+(defn- prepare-unlinked-tokens
+  [profile source-owner]
+  (let [file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        source  (th/create-file* 2 {:profile-id (:id source-owner)
+                                    :project-id (:default-project-id source-owner)
+                                    :is-shared true})
+        set-id  (uuid/next)
+        tokens  (-> (ctob/make-tokens-lib)
+                    (ctob/add-set (ctob/make-token-set :id set-id :name "private"))
+                    (ctob/add-token set-id (ctob/make-token :id (uuid/next)
+                                                            :name "secret"
+                                                            :type :opacity
+                                                            :value 0.7)))]
+    (update-tokens source-owner source
+                   (-> (pcb/empty-changes nil)
+                       (pcb/with-library-data (:data source))
+                       (pcb/set-tokens-lib tokens)
+                       :redo-changes))
+    (update-tokens profile file
+                   (-> (pcb/empty-changes nil)
+                       (pcb/with-library-data (:data file))
+                       (pcb/set-tokens-source (:id source))
+                       :redo-changes))
+    {:file file :source source}))
+
+(defn- invoke-job
+  [job-id params]
+  (jobs/invoke (assoc th/*system*
+                      ::jobs/name :export-binfile
+                      ::jobs/params params
+                      ::jobs/context (job-context job-id))))
+
+(defn- invoke-export
+  ([job-id file-id]
+   (invoke-export job-id file-id :include-libraries))
+  ([job-id file-id export-type]
+   (invoke-job job-id {:file-ids #{file-id}
+                       :export-type export-type})))
+
+(defn- assert-package-has-tokens
+  [file input]
+  (with-open [zip (ZipFile. (.toFile ^java.nio.file.Path input))]
+    (let [entry (.getEntry zip (str "files/" (:id file) "/tokens.json"))]
+      (t/is (some? entry))
+      (when entry
+        (t/is (re-find #"secret" (slurp (.getInputStream zip entry))))))))
+
+(defn- assert-export-has-tokens
+  [profile file result]
+  (assert-package-has-tokens
+   file
+   (js/load-input th/*system* {:profile-id (:id profile)
+                               :resource-id (:resource-id result)})))
+
 (defn- run-export!
   "Run an export through the adapter, as the job handler does: the
   frozen cfg in, the progress out as job events."
   [cfg context file-ids export-type output]
   (let [cfg (bfc/export-cfg cfg {:file-ids    file-ids
                                  :export-type export-type
+                                 :profile-id  (:profile-id context)
                                  :output      output})]
     (bfj/check-active cfg context)
     (bfj/run cfg context v3/export-files!)))
@@ -75,8 +156,9 @@
   frozen cfg in, the progress out as job events. The project touch
   stays in the handler, covered by its own tests."
   [cfg context {:keys [profile-id project-id team name input version]}]
-  (bfj/check-active cfg context)
-  (let [cfg (bfc/import-cfg cfg {:profile-id profile-id
+  (let [cfg cfg
+        _   (bfj/check-active cfg context)
+        cfg (bfc/import-cfg cfg {:profile-id profile-id
                                  :project-id project-id
                                  :team       team
                                  :name       name
@@ -327,14 +409,15 @@
   (let [profile (th/create-profile* 1)
         file-id (first (:file-ids (import-fixture! profile)))
         job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
-        context (job-context job-id)]
+        context (job-context job-id)
+        cfg     th/*system*]
 
     (t/testing "a running job is active, and answers with the cfg to thread it"
-      (t/is (identical? th/*system* (bfj/check-active th/*system* context))))
+      (t/is (identical? cfg (bfj/check-active cfg context))))
 
     (t/testing "a cancelled job is not"
       (th/db-update! :job {:status "cancelled"} {:id job-id})
-      (let [cause (try (bfj/check-active th/*system* context) nil
+      (let [cause (try (bfj/check-active cfg context) nil
                        (catch Throwable raised raised))]
         (t/is (= :interrupt (th/ex-type cause)))
         (t/is (= "cancelled" (:status (ex-data cause))))))
@@ -351,13 +434,13 @@
 
     (t/testing "a job that already completed is not active either"
       (th/db-update! :job {:status "completed"} {:id job-id})
-      (let [cause (try (bfj/check-active th/*system* context) nil
+      (let [cause (try (bfj/check-active cfg context) nil
                        (catch Throwable raised raised))]
         (t/is (= :interrupt (th/ex-type cause)))))
 
     (t/testing "and neither is a job row that is gone"
       (th/db-force-delete :job {:id job-id})
-      (let [cause (try (bfj/check-active th/*system* context) nil
+      (let [cause (try (bfj/check-active cfg context) nil
                        (catch Throwable raised raised))]
         (t/is (= :interrupt (th/ex-type cause)))
         (t/is (= "gone" (:status (ex-data cause))))))))
@@ -416,11 +499,8 @@
   (let [profile (th/create-profile* 1)
         file-id (first (:file-ids (import-fixture! profile)))
         job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
-        result  (jobs/invoke (-> th/*system*
-                                 (assoc ::jobs/name :export-binfile)
-                                 (assoc ::jobs/params {:file-ids    #{file-id}
-                                                       :export-type :detach-libraries})
-                                 (assoc ::jobs/context (job-context job-id))))]
+        result  (invoke-job job-id {:file-ids #{file-id}
+                                    :export-type :detach-libraries})]
 
     (t/testing "the handler answers with the completion envelope of the job"
       (t/is (uuid? (:resource-id result)))
@@ -428,6 +508,271 @@
 
     (t/testing "the handler reported progress without knowing the job id"
       (t/is (pos? (count (progress-events job-id)))))))
+
+(t/deftest export-handler-rechecks-membership-in-export-snapshot
+  (let [owner      (th/create-profile* 1)
+        reader     (th/create-profile* 2)
+        file       (th/create-file* 1 {:profile-id (:id owner)
+                                       :project-id (:default-project-id owner)})
+        membership {:team-id (:default-team-id owner) :profile-id (:id reader)}
+        job-id     (th/create-job* :export-binfile {:profile-id (:id reader)})
+        export     v3/export-files!
+        put        js/put-resource
+        published  (atom false)]
+    (th/db-insert! :team-profile-rel (assoc membership :can-edit false))
+    (let [error (with-redefs [v3/export-files! (fn [cfg]
+                                                 (th/db-delete! :team-profile-rel membership)
+                                                 (export cfg))
+                              js/put-resource (fn [& args]
+                                                (reset! published true)
+                                                (apply put args))]
+                  (try
+                    (invoke-export job-id (:id file))
+                    nil
+                    (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (= :not-found (:type (ex-data error))))
+      (t/is (= :object-not-found (:code (ex-data error))))
+      (t/is (false? @published)))))
+
+(t/deftest export-handler-rechecks-deletion-in-export-snapshot
+  (let [owner     (th/create-profile* 1)
+        file      (th/create-file* 1 {:profile-id (:id owner)
+                                      :project-id (:default-project-id owner)})
+        job-id    (th/create-job* :export-binfile {:profile-id (:id owner)})
+        export    v3/export-files!
+        put       js/put-resource
+        published (atom false)]
+    (let [error (with-redefs [v3/export-files! (fn [cfg]
+                                                 (th/db-update! :file {:deleted-at (ct/now)}
+                                                                {:id (:id file)})
+                                                 (export cfg))
+                              js/put-resource (fn [& args]
+                                                (reset! published true)
+                                                (apply put args))]
+                  (try
+                    (invoke-export job-id (:id file))
+                    nil
+                    (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (= :not-found (:type (ex-data error))))
+      (t/is (= :object-not-found (:code (ex-data error))))
+      (t/is (false? @published)))))
+
+(t/deftest export-handler-rejects-all-roots-when-one-loses-access
+  (let [owner      (th/create-profile* 1)
+        reader     (th/create-profile* 2)
+        accessible (th/create-file* 1 {:profile-id (:id reader)
+                                       :project-id (:default-project-id reader)})
+        revoked    (th/create-file* 2 {:profile-id (:id owner)
+                                       :project-id (:default-project-id owner)})
+        membership {:team-id (:default-team-id owner) :profile-id (:id reader)}
+        job-id     (th/create-job* :export-binfile {:profile-id (:id reader)})
+        export     v3/export-files!
+        put        js/put-resource
+        published  (atom false)]
+    (th/db-insert! :team-profile-rel (assoc membership :can-edit false))
+    (let [error (with-redefs [v3/export-files! (fn [cfg]
+                                                 (th/db-delete! :team-profile-rel membership)
+                                                 (export cfg))
+                              js/put-resource (fn [& args]
+                                                (reset! published true)
+                                                (apply put args))]
+                  (try
+                    (invoke-job job-id {:file-ids #{(:id accessible) (:id revoked)}
+                                        :export-type :include-libraries})
+                    nil
+                    (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (= :not-found (:type (ex-data error))))
+      (t/is (= :object-not-found (:code (ex-data error))))
+      (t/is (false? @published)))))
+
+(t/deftest export-handler-allows-a-current-reader
+  (let [owner      (th/create-profile* 1)
+        reader     (th/create-profile* 2)
+        file       (th/create-file* 1 {:profile-id (:id owner)
+                                       :project-id (:default-project-id owner)})
+        membership {:team-id (:default-team-id owner) :profile-id (:id reader)}
+        job-id     (th/create-job* :export-binfile {:profile-id (:id reader)})]
+    (th/db-insert! :team-profile-rel (assoc membership :can-edit false))
+    (t/is (uuid? (:resource-id (invoke-export job-id (:id file)))))))
+
+(t/deftest export-handler-allows-organization-owner-to-read-a-live-root
+  (let [owner  (th/create-profile* 1)
+        reader (th/create-profile* 2)
+        file   (th/create-file* 1 {:profile-id (:id owner)
+                                   :project-id (:default-project-id owner)})
+        job-id (th/create-job* :export-binfile {:profile-id (:id reader)})
+        result (with-redefs [nitrate/organization-owner-of-team?
+                             (fn [_ profile-id team-id]
+                               (and (= profile-id (:id reader))
+                                    (= team-id (:default-team-id owner))))]
+                 (invoke-export job-id (:id file)))]
+    (t/is (uuid? (:resource-id result)))))
+
+(t/deftest export-with-an-explicit-nil-profile-is-denied
+  (let [owner  (th/create-profile* 1)
+        file   (th/create-file* 1 {:profile-id (:id owner)
+                                   :project-id (:default-project-id owner)})
+        cfg    (bfc/export-cfg th/*system* {:file-ids #{(:id file)}
+                                            :export-type :detach-libraries
+                                            :profile-id nil
+                                            :output (tmp/tempfile* :suffix ".penpot")})
+        error  (try
+                 (v3/export-files! cfg)
+                 nil
+                 (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= :not-found (:type (ex-data error))))
+    (t/is (= :object-not-found (:code (ex-data error))))))
+
+(t/deftest legacy-export-rechecks-the-root-before-publishing
+  (let [owner     (th/create-profile* 1)
+        file      (th/create-file* 1 {:profile-id (:id owner)
+                                      :project-id (:default-project-id owner)})
+        export    v3/export-files!
+        published (atom false)
+        error     (with-redefs [v3/export-files! (fn [cfg]
+                                                   (th/db-update! :file {:deleted-at (ct/now)}
+                                                                  {:id (:id file)})
+                                                   (export cfg))
+                                sto/put-object! (fn [& _] (reset! published true))]
+                    (try
+                      (#'binfile/export-binfile th/*system*
+                                                {::rpc/profile-id (:id owner)
+                                                 :file-id (:id file)
+                                                 :type :detach-libraries})
+                      nil
+                      (catch clojure.lang.ExceptionInfo cause cause)))]
+    (t/is (= :not-found (:type (ex-data error))))
+    (t/is (= :object-not-found (:code (ex-data error))))
+    (t/is (false? @published))))
+
+(t/deftest export-handler-absorbs-an-authorized-unlinked-tokens-source
+  (let [profile        (th/create-profile* 1)
+        {:keys [file]} (prepare-unlinked-tokens profile profile)
+        job-id         (th/create-job* :export-binfile {:profile-id (:id profile)})
+        result         (invoke-export job-id (:id file))]
+    (t/is (uuid? (:resource-id result)))
+    (assert-export-has-tokens profile file result)))
+
+(t/deftest merge-libraries-absorbs-an-authorized-unlinked-tokens-source
+  (let [profile        (th/create-profile* 1)
+        {:keys [file]} (prepare-unlinked-tokens profile profile)
+        job-id         (th/create-job* :export-binfile {:profile-id (:id profile)})
+        result         (invoke-export job-id (:id file) :merge-libraries)]
+    (t/is (uuid? (:resource-id result)))
+    (assert-export-has-tokens profile file result)))
+
+(t/deftest merge-libraries-rejects-an-inaccessible-unlinked-tokens-source
+  (let [profile        (th/create-profile* 1)
+        other          (th/create-profile* 2)
+        {:keys [file]} (prepare-unlinked-tokens profile other)
+        job-id         (th/create-job* :export-binfile {:profile-id (:id profile)})
+        error          (try
+                         (invoke-export job-id (:id file) :merge-libraries)
+                         nil
+                         (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= :not-found (:type (ex-data error))))))
+
+(t/deftest debug-export-route-uses-nitrate-organization-owner-access
+  (let [profile        (th/create-profile* 1)
+        other          (th/create-profile* 2)
+        {:keys [file]} (prepare-unlinked-tokens profile other)
+        calls          (atom [])
+        client         {:get-team-organization
+                        (fn [params]
+                          (swap! calls conj params)
+                          {:organization {:owner-id (:id profile)}})}
+        system         (assoc th/*system* ::nitrate/client client)
+        route-config   (get main/system-config ::debug/routes)
+        cfg            (into {} (map (fn [[k ref]] [k (get system (:key ref))])) route-config)
+        routes         (ig/init-key ::debug/routes cfg)
+        route          (some #(when (and (vector? %) (= "/file-export" (first %))) %)
+                             (tree-seq coll? seq routes))
+        handler        (:handler (second route))
+        output         (tmp/tempfile :suffix ".penpot")]
+    (t/is (= (ig/ref ::nitrate/client) (::nitrate/client route-config)))
+    (with-redefs [cf/flags (conj cf/flags :admin-console)
+                  cf/config (assoc cf/config :admin-console-uri "http://nitrate.test")]
+      (let [response (handler {::session/profile-id (:id profile)
+                               :params {:file-ids [(str (:id file))]
+                                        :includelibs "on"}})]
+        (t/is (= 200 (::yres/status response)))
+        (with-open [input (::yres/body response)]
+          (jio/copy input (jio/file (str output))))
+        (assert-package-has-tokens file output)))
+    (t/is (= [{:team-id (:default-team-id other)}] @calls))))
+
+(t/deftest export-handler-rejects-a-revoked-unlinked-tokens-source
+  (let [profile             (th/create-profile* 1)
+        other               (th/create-profile* 2)
+        {:keys [file]}      (prepare-unlinked-tokens profile other)
+        job-id              (th/create-job* :export-binfile {:profile-id (:id profile)})
+        membership          {:team-id (:default-team-id other) :profile-id (:id profile)}]
+    (th/db-insert! :team-profile-rel (assoc membership :can-edit true))
+    (th/db-delete! :team-profile-rel membership)
+    (let [published (atom false)
+          error     (with-redefs [js/put-resource (fn [& _] (reset! published true))]
+                      (try
+                        (invoke-export job-id (:id file))
+                        nil
+                        (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (= :not-found (:type (ex-data error))))
+      (t/is (false? @published)))))
+
+(t/deftest export-handler-allows-organization-owner-to-read-live-tokens-source
+  (let [profile        (th/create-profile* 1)
+        other          (th/create-profile* 2)
+        {:keys [file]} (prepare-unlinked-tokens profile other)
+        job-id         (th/create-job* :export-binfile {:profile-id (:id profile)})
+        result         (with-redefs [nitrate/organization-owner-of-team?
+                                     (fn [_ profile-id team-id]
+                                       (and (= profile-id (:id profile))
+                                            (= team-id (:default-team-id other))))]
+                         (invoke-export job-id (:id file)))]
+    (t/is (uuid? (:resource-id result)))
+    (assert-export-has-tokens profile file result)))
+
+(t/deftest export-handler-denies-organization-owner-a-deleted-tokens-source
+  (let [profile             (th/create-profile* 1)
+        other               (th/create-profile* 2)
+        {:keys [file source]} (prepare-unlinked-tokens profile other)
+        job-id              (th/create-job* :export-binfile {:profile-id (:id profile)})]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id source)})
+    (let [published (atom false)
+          error     (with-redefs [nitrate/organization-owner-of-team? (fn [& _] true)
+                                  js/put-resource (fn [& _] (reset! published true))]
+                      (try
+                        (invoke-export job-id (:id file))
+                        nil
+                        (catch clojure.lang.ExceptionInfo cause cause)))]
+      (t/is (= :not-found (:type (ex-data error))))
+      (t/is (false? @published)))))
+
+(t/deftest legacy-export-helper-propagates-profile-to-unlinked-tokens-source
+  (let [profile        (th/create-profile* 1)
+        {:keys [file]} (prepare-unlinked-tokens profile profile)
+        uri            (#'binfile/export-binfile th/*system*
+                                                 {::rpc/profile-id (:id profile)
+                                                  :file-id (:id file)
+                                                  :type :include-libraries})
+        resource-id    (java.util.UUID/fromString (last (str/split (str uri) #"/")))
+        storage        (sto/resolve th/*system*)
+        object         (sto/get-object storage resource-id)
+        input          (tmp/tempfile-from (sto/get-object-data storage object))]
+    (t/is (some? object))
+    (assert-package-has-tokens file input)))
+
+(t/deftest legacy-export-helper-rejects-inaccessible-unlinked-tokens-source
+  (let [profile        (th/create-profile* 1)
+        other          (th/create-profile* 2)
+        {:keys [file]} (prepare-unlinked-tokens profile other)
+        error          (try
+                         (#'binfile/export-binfile th/*system*
+                                                   {::rpc/profile-id (:id profile)
+                                                    :file-id (:id file)
+                                                    :type :include-libraries})
+                         nil
+                         (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (= :not-found (:type (ex-data error))))))
 
 (t/deftest the-import-handler-runs-through-the-registry
   (let [profile  (th/create-profile* 1)

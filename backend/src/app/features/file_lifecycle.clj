@@ -12,7 +12,8 @@
    java.sql.SQLException
    java.sql.SQLTransientException))
 
-(defn- lock-rows
+(defn lock-rows
+  "Execute a NOWAIT row lock query and classify contention as retryable."
   [execute conn query]
   (try
     (execute conn query)

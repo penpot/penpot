@@ -9,6 +9,7 @@
 - `objects-gc` touches blobs when it purges their domain references. Keep the read-only scan separate from chunk write transactions, and copy row values before buffering (`mem:backend/core`). `storage-gc-deleted` instead locks and deletes in short keyset chunks. Advance past failed or locked rows in the current sweep so one chunk cannot stall the rest; later sweeps retry. Physical deletion must tolerate a missing blob: rollback of a chunk does not restore bytes already removed.
 - A valid, unmarked upload object without an `upload_session_chunk` mapping is a leak signal **only for the `upload-session` bucket**. Other buckets have different references. Keep poison metadata rows from blocking an entire touched-object chunk; see the deferral path in `app.storage.gc-touched`.
 - `touch-object!` writes `touched_at` even when metadata cannot be decoded for its metric; the bucket label falls back to `unknown`, and the metadata stays unchanged. Keep the SQL update outside that fallback so database errors still abort the caller's transaction.
+- `app.tasks.purge-storage/touch-released` locks storage rows in ascending UUID order and reuses the transaction that releases their references. `:purge-file` and `:purge-team-font-variant` use it for the deleted file or variant; `:purge-team` uses it for the photo only in the final delete. The profile purge touches released upload chunks together with the profile photo after removing chunk mappings. Physical cleanup still belongs to storage GC.
 
 ## Buckets, deduplication and access
 

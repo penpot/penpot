@@ -12,9 +12,12 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
+   [app.features.deletion-order :as deletion-order]
    [app.features.file-snapshots :as fsnap]
    [app.jobs :as jobs]
    [app.rpc :as-alias rpc]
+   [app.srepl.cli :as cli]
    [app.srepl.main :as srepl]
    [app.system :as sys]
    [backend-tests.helpers :as th]
@@ -321,9 +324,10 @@
   ;; props is what makes the row attributable. Both insert and cascade are
   ;; mocked, so this has no side effects.
   (with-mocks [audit-mock {:target 'app.loggers.audit/insert :return nil}
-               wrk-mock {:target 'app.jobs/invoke :return nil}]
+               wrk-mock {:target 'app.tasks.delete-object/execute-delete-object :return nil}]
     (let [profile (th/create-profile* 1 {:is-active true})]
-      (srepl/delete-profile! (str (:id profile)))
+      (with-redefs [sys/system th/*system*]
+        (srepl/delete-profile! (str (:id profile))))
       (let [events (->> (:call-args-list @audit-mock)
                         (map second))]
         (t/is (= 1 (count events)))
@@ -339,7 +343,7 @@
   ;; The SREPL event must carry its team, so a consumer can key on it
   ;; without joining production tables.
   (with-mocks [audit-mock {:target 'app.loggers.audit/insert :return nil}
-               wrk-mock {:target 'app.jobs/invoke :return nil}]
+               wrk-mock {:target 'app.tasks.delete-object/execute-delete-object :return nil}]
     (let [profile (th/create-profile* 1 {:is-active true})
           team-id (:default-team-id profile)
           proj    (th/create-project* 1 {:profile-id (:id profile) :team-id team-id})
@@ -375,12 +379,83 @@
                   cf/flags (conj cf/flags :deletion-generations)]
       (srepl/delete-file! (:id icons))
       (let [marked (:deleted-at (get-row (:id icons)))]
-        (srepl/delete-project! (:id project))
-        (t/is (some? (:deleted-at (get-row (:id cover)))))
+        (t/is (nil? (:error (th/command! {::th/type :delete-project
+                                          ::rpc/profile-id (:id profile)
+                                          :id (:id project)}))))
+        (th/run-pending-jobs)
+        (t/is (nil? (:deleted-at (get-row (:id cover)))))
         (t/is (= :restored (srepl/restore-project! (:id project))))
         (t/is (nil? (:deleted-at (get-row (:id cover)))))
         (t/is (some? marked))
         (t/is (= marked (:deleted-at (get-row (:id icons)))))))))
+
+(t/deftest administrative-file-restore-is-blocked-by-an-expired-team
+  (let [profile    (th/create-profile* 1)
+        team-id    (:default-team-id profile)
+        project-id (:default-project-id profile)
+        file-id    (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project-id}))
+        at         (ct/now)]
+    (th/db-update! :team {:deleted-at at} {:id team-id})
+    (th/db-update! :file {:deleted-at (ct/in-future "1h")} {:id file-id})
+    (with-redefs [sys/system th/*system*]
+      (t/is (th/ex-of-code? (try (srepl/restore-file! file-id)
+                                 (catch clojure.lang.ExceptionInfo cause cause))
+                            :restore-deadline-expired)))
+    (t/is (some? (:deleted-at (th/db-get :file {:id file-id} {::db/remove-deleted false}))))))
+
+(t/deftest administrative-team-restore-checks-each-teams-deadline
+  (let [profile     (th/create-profile* 1)
+        owner-id    (:id profile)
+        team-id     (:default-team-id profile)
+        independent (:id (th/create-team* 2 {:profile-id owner-id}))
+        at          (ct/now)]
+    (th/db-update! :profile {:deleted-at at} {:id owner-id})
+    (th/db-update! :team {:deleted-at at} {:id team-id})
+    (th/db-update! :team {:deleted-at (ct/in-future "1h")} {:id independent})
+    (with-redefs [sys/system th/*system*]
+      (t/is (th/ex-of-code? (try (srepl/restore-team! team-id)
+                                 (catch clojure.lang.ExceptionInfo cause cause))
+                            :restore-deadline-expired))
+      (t/is (= :restored (srepl/restore-team! independent))))
+    (t/is (some? (:deleted-at (th/db-get :team {:id team-id} {::db/remove-deleted false}))))))
+
+(t/deftest administrative-project-restore-rejects-its-own-expired-deadline
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        at         (ct/now)]
+    (th/db-update! :project {:deleted-at at} {:id project-id})
+    (with-redefs [sys/system th/*system*]
+      (t/is (th/ex-of-code? (try (srepl/restore-project! project-id)
+                                 (catch clojure.lang.ExceptionInfo cause cause))
+                            :restore-deadline-expired)))
+    (t/is (some? (:deleted-at (th/db-get :project {:id project-id} {::db/remove-deleted false}))))))
+
+(t/deftest legacy-project-cascade-and-restore-do-not-reopen-an-expired-file
+  (let [profile    (th/create-profile* 1)
+        project-id (:id (th/create-project* 1 {:profile-id (:id profile)
+                                               :team-id (:default-team-id profile)}))
+        file-id    (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project-id}))
+        expired    (ct/truncate (ct/in-past "1h") :micros)]
+    (th/db-update! :file {:deleted-at expired} {:id file-id})
+    (th/run-task! :delete-object {:object :project :id project-id :deleted-at (ct/in-future "1h")})
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :restored (srepl/restore-project! project-id))))
+    (t/is (some? (th/db-get :project {:id project-id})))
+    (t/is (= expired (:deleted-at (th/db-get :file {:id file-id} {::db/remove-deleted false}))))))
+
+(t/deftest administrative-profile-restore-rejects-an-expired-profile
+  (let [profile (th/create-profile* 1)
+        owner-id (:id profile)
+        team-id (:default-team-id profile)
+        at      (ct/now)]
+    (th/db-update! :profile {:deleted-at at} {:id owner-id})
+    (th/db-update! :team {:deleted-at at} {:id team-id})
+    (with-redefs [sys/system th/*system*]
+      (t/is (th/ex-of-code? (try (srepl/restore-profile! owner-id)
+                                 (catch clojure.lang.ExceptionInfo cause cause))
+                            :restore-deadline-expired)))
+    (t/is (some? (:deleted-at (th/db-get :profile {:id owner-id} {::db/remove-deleted false}))))
+    (t/is (some? (:deleted-at (th/db-get :team {:id team-id} {::db/remove-deleted false}))))))
 
 (t/deftest restore-team-carries-its-team
   (with-mocks [audit-mock {:target 'app.loggers.audit/insert :return nil}]
@@ -394,10 +469,11 @@
 
 (t/deftest delete-team-emits-identifiable-audit-event
   (with-mocks [audit-mock {:target 'app.loggers.audit/insert :return nil}
-               wrk-mock {:target 'app.jobs/invoke :return nil}]
+               wrk-mock {:target 'app.tasks.delete-object/execute-delete-object :return nil}]
     (let [profile (th/create-profile* 1 {:is-active true})
           team    (th/create-team* 95 {:profile-id (:id profile)})]
-      (srepl/delete-team! (str (:id team)))
+      (with-redefs [sys/system th/*system*]
+        (srepl/delete-team! (str (:id team))))
       (let [events (->> (:call-args-list @audit-mock)
                         (map second))]
         (t/is (= 1 (count events)))
@@ -418,7 +494,7 @@
         ;; The restore path only runs for a soft-deleted profile; a direct
         ;; stamp is enough here, the cascade has its own test below.
         (th/db-exec! ["UPDATE profile SET deleted_at = ? WHERE id = ?"
-                      (ct/now) (:id profile)])
+                      (ct/in-future "1h") (:id profile)])
         (t/is (= :restored (srepl/restore-profile! (str (:id profile)))))
         (let [events (->> (:call-args-list @audit-mock)
                           (map second))]
@@ -469,7 +545,7 @@
       ;; The real cascade marks the profile and its live owned teams.
       (th/run-task! :delete-object {:object :profile
                                     :id (:id profile)
-                                    :deleted-at (ct/now)})
+                                    :deleted-at (ct/in-future "1h")})
       (t/is (some? (:deleted-at (th/db-get :profile {:id (:id profile)}
                                            {::db/remove-deleted false}))))
       (t/is (some? (:deleted-at (th/db-get :team {:id owned}
@@ -586,3 +662,270 @@
           (t/is (= "clear-email-complaint-reports" (:name event)))
           (t/is (= email (get-in event [:props :email])))
           (t/is (nil? (get-in event [:props :id]))))))))
+
+(defn- get-deleted-at
+  [table id]
+  (:deleted-at (th/db-get table {:id id} {::db/remove-deleted false})))
+
+(defn- mark-root-only
+  [object id deadline]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (db/update! cfg object {:deleted-at deadline} {:id id})
+                (deletion-model/record cfg object id))))
+
+(t/deftest legacy-project-restore-keeps-root-only-file
+  (let [profile  (th/create-profile* 1)
+        project  (:default-project-id profile)
+        opts     {:profile-id (:id profile) :project-id project}
+        child    (:id (th/create-file* 1 opts))
+        sibling  (:id (th/create-file* 2 opts))
+        deadline (ct/truncate (ct/in-future "1h") :micros)]
+    (th/db-update! :project {:deleted-at deadline} {:id project})
+    (th/db-update! :file {:deleted-at deadline} {:id sibling})
+    (mark-root-only :file child deadline)
+    (with-redefs [sys/system th/*system*
+                  cf/flags (-> cf/flags (conj :root-only-deletion) (disj :deletion-generations))]
+      (t/is (= :restored (srepl/restore-project! project))))
+    (t/is (nil? (get-deleted-at :project project)))
+    (t/is (nil? (get-deleted-at :file sibling)))
+    (t/is (= deadline (get-deleted-at :file child)))
+    (t/is (deletion-model/registered? th/*system* :file child))))
+
+(t/deftest legacy-team-restore-keeps-root-only-project
+  (let [profile  (th/create-profile* 1)
+        team     (:default-team-id profile)
+        child    (:default-project-id profile)
+        sibling  (:id (th/create-project* 2 {:profile-id (:id profile) :team-id team}))
+        deadline (ct/truncate (ct/in-future "1h") :micros)]
+    (th/db-update! :team {:deleted-at deadline} {:id team})
+    (th/db-update! :project {:deleted-at deadline} {:id sibling})
+    (mark-root-only :project child deadline)
+    (with-redefs [sys/system th/*system*
+                  cf/flags (disj cf/flags :root-only-deletion :deletion-generations)]
+      (t/is (= :restored (srepl/restore-team! team))))
+    (t/is (nil? (get-deleted-at :team team)))
+    (t/is (nil? (get-deleted-at :project sibling)))
+    (t/is (= deadline (get-deleted-at :project child)))
+    (t/is (deletion-model/registered? th/*system* :project child))))
+
+(t/deftest legacy-profile-restore-keeps-root-only-team-out-of-audit
+  (let [profile  (th/create-profile* 1)
+        id       (:id profile)
+        child    (:default-team-id profile)
+        sibling  (:id (th/create-team* 2 {:profile-id id}))
+        deadline (ct/truncate (ct/in-future "1h") :micros)]
+    (th/db-update! :profile {:deleted-at deadline} {:id id})
+    (th/db-update! :team {:deleted-at deadline} {:id sibling})
+    (mark-root-only :team child deadline)
+    (with-mocks [audit-mock {:target 'app.loggers.audit/insert :return nil}]
+      (with-redefs [sys/system th/*system*
+                    cf/flags (-> cf/flags (conj :root-only-deletion) (disj :deletion-generations))]
+        (t/is (= :restored (srepl/restore-profile! id))))
+      (t/is (= [sibling] (get-in (second (first (:call-args-list @audit-mock)))
+                                 [:props :team-ids]))))
+    (t/is (nil? (get-deleted-at :profile id)))
+    (t/is (nil? (get-deleted-at :team sibling)))
+    (t/is (= deadline (get-deleted-at :team child)))
+    (t/is (deletion-model/registered? th/*system* :team child))))
+
+(t/deftest generation-project-restore-keeps-root-only-file-with-old-order
+  (let [profile    (th/create-profile* 1)
+        project    (:default-project-id profile)
+        file       (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project}))
+        deadline   (ct/truncate (ct/in-future "1h") :micros)
+        order      {:generation (uuid/next) :root-type :project :root-id project}]
+    (th/db-update! :project {:deleted-at deadline} {:id project})
+    (mark-root-only :file file deadline)
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (deletion-order/record-order cfg :project project order)
+                  (deletion-order/record-order cfg :file file order)))
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :deletion-generations :root-only-deletion)]
+      (t/is (= :restored (srepl/restore-project! project))))
+    (t/is (= deadline (get-deleted-at :file file)))
+    (t/is (deletion-model/registered? th/*system* :file file))))
+
+(t/deftest root-only-profile-restore-audits-no-teams
+  (let [profile  (th/create-profile* 1)
+        id       (:id profile)
+        team     (:default-team-id profile)
+        deadline (ct/truncate (ct/in-future "1h") :micros)]
+    (th/db-update! :team {:deleted-at deadline} {:id team})
+    (mark-root-only :profile id deadline)
+    (with-mocks [audit-mock {:target 'app.loggers.audit/insert :return nil}]
+      (with-redefs [sys/system th/*system*
+                    cf/flags (conj cf/flags :root-only-deletion)]
+        (t/is (= :restored (srepl/restore-profile! id))))
+      (t/is (= [] (get-in (second (first (:call-args-list @audit-mock)))
+                          [:props :team-ids]))))
+    (t/is (= deadline (get-deleted-at :team team)))
+    (t/is (not (deletion-model/registered? th/*system* :profile id)))))
+
+(defn- check-root-only
+  [object id restore child child-id]
+  (let [child-deadline (ct/truncate (ct/in-future "2h") :micros)
+        deadline       (ct/in-future "1h")]
+    (th/db-update! child {:deleted-at child-deadline} {:id child-id})
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :root-only-deletion)]
+      (#'srepl/delete-now th/*system* object id deadline)
+      (t/is (deletion-model/registered? th/*system* object id))
+      (t/is (= child-deadline (get-deleted-at child child-id)))
+      (t/is (= {:found 0 :submitted 0}
+               (#'srepl/submit-deleted-cascade th/*system*
+                                               {:table (name object) :object object
+                                                :ids [id] :dry-run? true}))))
+    (with-redefs [sys/system th/*system*
+                  cf/flags (disj cf/flags :root-only-deletion)]
+      (t/is (= :restored (restore id)))
+      (t/is (nil? (get-deleted-at object id)))
+      (t/is (= child-deadline (get-deleted-at child child-id)))
+      (t/is (not (deletion-model/registered? th/*system* object id))))))
+
+(t/deftest root-only-project-restore-keeps-file-mark
+  (let [profile (th/create-profile* 1)
+        project (:default-project-id profile)
+        file    (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project}))]
+    (check-root-only :project project srepl/restore-project! :file file)))
+
+(t/deftest root-only-team-restore-keeps-project-mark
+  (let [profile (th/create-profile* 1)]
+    (check-root-only :team (:default-team-id profile) srepl/restore-team!
+                     :project (:default-project-id profile))))
+
+(t/deftest root-only-profile-restore-keeps-team-mark
+  (let [profile (th/create-profile* 1)]
+    (check-root-only :profile (:id profile) srepl/restore-profile!
+                     :team (:default-team-id profile))))
+
+(t/deftest root-only-file-restore-clears-marker
+  (let [profile (th/create-profile* 1)
+        file    (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))]
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :root-only-deletion)]
+      (#'srepl/delete-now th/*system* :file file (ct/in-future "1h"))
+      (t/is (deletion-model/registered? th/*system* :file file)))
+    (with-redefs [sys/system th/*system*
+                  cf/flags (disj cf/flags :root-only-deletion)]
+      (t/is (= :restored (srepl/restore-file! file)))
+      (t/is (nil? (get-deleted-at :file file)))
+      (t/is (not (deletion-model/registered? th/*system* :file file))))))
+
+(t/deftest legacy-mark-is-not-converted-on-redelete
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)]
+    (th/db-update! :profile {:deleted-at (ct/in-future "2h")} {:id id})
+    (with-redefs [cf/flags (-> cf/flags (conj :root-only-deletion) (disj :deletion-generations))
+                  app.tasks.delete-object/execute-delete-object (fn [_ _])]
+      (#'srepl/delete-now th/*system* :profile id (ct/in-future "1h")))
+    (t/is (not (deletion-model/registered? th/*system* :profile id)))))
+
+(t/deftest legacy-redelete-with-generations-keeps-earlier-deadline
+  (let [profile  (th/create-profile* 1)
+        id       (:id profile)
+        deadline (ct/truncate (ct/in-future "1h") :micros)]
+    (th/db-update! :profile {:deleted-at deadline} {:id id})
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)
+                  app.tasks.delete-object/execute-delete-object (fn [_ _])]
+      (#'srepl/delete-now th/*system* :profile id (ct/in-future "2h")))
+    (t/is (= deadline (get-deleted-at :profile id)))
+    (t/is (not (deletion-model/registered? th/*system* :profile id)))))
+
+(t/deftest root-only-mark-rolls-back-with-transaction
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)]
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+      (t/is (thrown? Exception
+                     (db/tx-run! th/*system*
+                                 (fn [cfg]
+                                   (#'srepl/delete-now cfg :profile id (ct/in-future "1h"))
+                                   (throw (ex-info "rollback" {})))))))
+    (t/is (nil? (get-deleted-at :profile id)))
+    (t/is (not (deletion-model/registered? th/*system* :profile id)))))
+
+(t/deftest root-only-redelete-keeps-earlier-deadline-and-never-replays
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)
+        first-at (ct/truncate (ct/in-future "1h") :micros)]
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+      (#'srepl/delete-now th/*system* :profile id first-at)
+      (#'srepl/delete-now th/*system* :profile id (ct/in-future "2h")))
+    (with-redefs [cf/flags (disj cf/flags :root-only-deletion)]
+      (#'srepl/delete-now th/*system* :profile id (ct/in-future "3h"))
+      (t/is (= first-at (get-deleted-at :profile id)))
+      (t/is (empty? (capture-submissions!
+                     #(#'srepl/submit-deleted-cascade
+                       th/*system* {:table "profile" :object :profile :ids [id]})))))))
+
+(t/deftest root-only-restore-rolls-back-and-readmits-after-restore
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)]
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :root-only-deletion)]
+      (#'srepl/delete-now th/*system* :profile id (ct/in-future "1h"))
+      (t/is (thrown? Exception
+                     (db/tx-run! th/*system*
+                                 (fn [cfg]
+                                   (with-redefs [sys/system cfg]
+                                     (srepl/restore-profile! id))
+                                   (throw (ex-info "rollback" {}))))))
+      (t/is (some? (get-deleted-at :profile id)))
+      (t/is (deletion-model/registered? th/*system* :profile id))
+      (t/is (= :restored (srepl/restore-profile! id)))
+      (#'srepl/delete-now th/*system* :profile id (ct/in-future "1h"))
+      (t/is (deletion-model/registered? th/*system* :profile id)))))
+
+(t/deftest new-deletion-is-root-only-without-the-old-flag
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)]
+    (with-redefs [cf/flags (disj cf/flags :root-only-deletion :deletion-generations)]
+      (#'srepl/delete-now th/*system* :profile id (ct/in-future "1h")))
+    (t/is (nil? (get-deleted-at :team (:default-team-id profile))))
+    (t/is (deletion-model/registered? th/*system* :profile id))))
+
+(t/deftest bulk-email-deletion-records-root
+  (let [profile (th/create-profile* 1)]
+    (with-redefs [sys/system th/*system*
+                  cf/flags (conj cf/flags :root-only-deletion)]
+      (t/is (= [(:id profile)] (:deleted (srepl/delete-profiles-by-email! (:email profile)))))
+      (t/is (deletion-model/registered? th/*system* :profile (:id profile)))
+      (t/is (nil? (get-deleted-at :team (:default-team-id profile)))))))
+
+(t/deftest bulk-file-deletion-records-root
+  (let [profile (th/create-profile* 1)
+        file    (java.io.File/createTempFile "srepl-profiles-" ".txt")]
+    (try
+      (spit file (str (:email profile) "\n"))
+      (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+        (t/is (= {:deleted 1 :total 1}
+                 (srepl/delete-profiles-in-bulk! th/*system* (.getPath file))))
+        (t/is (deletion-model/registered? th/*system* :profile (:id profile)))
+        (t/is (nil? (get-deleted-at :team (:default-team-id profile)))))
+      (finally
+        (.delete file)))))
+
+(t/deftest cli-soft-delete-records-only-a-new-root
+  (let [profile (th/create-profile* 1)]
+    (with-redefs-fn {#'cli/get-current-system (constantly th/*system*)
+                     #'cf/flags (conj cf/flags :root-only-deletion)}
+      (fn []
+        (t/is (true? (cli/exec {:cmd "delete-profile" :params {:email (:email profile) :soft true}})))
+        (t/is (deletion-model/registered? th/*system* :profile (:id profile)))
+        (t/is (nil? (get-deleted-at :team (:default-team-id profile))))
+        (t/is (false? (cli/exec {:cmd "delete-profile" :params {:email (:email profile) :soft true}})))))))
+
+(t/deftest cli-hard-delete-retires-root-marker
+  (let [profile (th/create-profile* 1)
+        id      (:id profile)]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (db/exec-one! cfg ["SET LOCAL rules.deletion_protection TO off"])
+                  (deletion-model/record cfg :profile id)
+                  (with-redefs-fn {#'cli/get-current-system (constantly cfg)}
+                    (fn []
+                      (t/is (true? (cli/exec {:cmd "delete-profile" :params {:email (:email profile)}})))))
+                  (t/is (not (deletion-model/registered? cfg :profile id)))
+                  (t/is (nil? (db/get* cfg :profile {:id id} {::db/remove-deleted false})))))))

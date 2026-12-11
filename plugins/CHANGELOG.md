@@ -4,6 +4,7 @@
 
 ### 🩹 Fixes
 
+- **plugin-types:** Setting `ProjectFile.shared` to `false` disconnects consumers without copying assets and can affect designs that use them. The setter does not ask for confirmation.
 - **plugins-runtime:** `Shape.remove()` and `penpot.ungroup()` on the root shape of a page (`page.root`, also returned by `page.findShapes()`) now raise a validation error. It used to delete the root and every shape in the page; the next save then failed, or the page was saved without a root and could no longer be edited. To clear a page, remove the children of its root (`page.root.children.forEach((shape) => shape.remove())`); a loop over `findShapes()` now stops at the root when `throwValidationErrors` is on. Closes #13416.
 - **plugins-runtime:** `File.saveVersion()` returns the existing manual version when the file has not changed since that version was saved. It keeps the original label. If the snapshot for that revision cannot be reused, the promise rejects.
 

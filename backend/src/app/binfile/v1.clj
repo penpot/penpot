@@ -22,6 +22,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.library-purge :as libraries]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
@@ -330,18 +331,20 @@
 
 (defmethod write-section :v1/metadata
   [{:keys [::output ::bfc/file-ids ::bfc/include-libraries] :as cfg}]
-  (if-let [fids (get-files cfg file-ids)]
-    (let [lids (when include-libraries
-                 (bfc/get-libraries cfg file-ids))
-          file-ids (into fids lids)]
+  (if (= file-ids (set (get-files cfg file-ids)))
+    (let [graph (when include-libraries
+                  (bfc/get-export-graph cfg file-ids))
+          ;; Keep legacy repeated entries when a root is also a library.
+          file-ids (into (vec (sort file-ids))
+                         (sort (into #{} (map :library-file-id) (:relations graph))))]
       (write-obj! output {:version cf/version :files file-ids})
-      (vswap! bfc/*state* assoc :files file-ids))
+      (vswap! bfc/*state* assoc :files file-ids :relations (:relations graph)))
     (ex/raise :type :not-found
               :code :files-not-found
               :hint "unable to retrieve files for export")))
 
 (defmethod write-section :v1/files
-  [{:keys [::output ::bfc/embed-assets ::bfc/include-libraries] :as cfg}]
+  [{:keys [::output ::bfc/file-ids ::bfc/embed-assets ::bfc/include-libraries] :as cfg}]
 
   ;; Initialize SIDS with empty vector
   (vswap! bfc/*state* assoc :sids [])
@@ -351,7 +354,9 @@
           thumbnails (->> (bfc/get-file-object-thumbnails cfg file-id)
                           (mapv #(dissoc % :file-id)))
 
-          file       (cond-> (bfc/get-file cfg file-id :realize? true)
+          file       (cond-> (bfc/get-file cfg file-id :realize? true
+                                           :include-deleted? (not (contains? file-ids file-id))
+                                           :lock-for-update? true)
                        detach?
                        (-> (ctf/detach-external-references file-id)
                            (dissoc :libraries))
@@ -389,16 +394,15 @@
 
 (defmethod write-section :v1/rels
   [{:keys [::output ::bfc/include-libraries] :as cfg}]
-  (let [ids  (-> bfc/*state* deref :files set)
-        rels (when include-libraries
-               (bfc/get-files-rels cfg ids))]
+  (let [rels (when include-libraries
+               (-> bfc/*state* deref :relations))]
     (l/dbg :hint "found rels" :total (count rels) ::l/sync? true)
     (write-obj! output rels)))
 
 (defmethod write-section :v1/sobjects
   [{:keys [::output] :as cfg}]
   (let [sids    (-> bfc/*state* deref :sids)
-        storage (sto/resolve cfg)]
+        storage (sto/resolve cfg ::db/reuse-conn true)]
 
     (l/dbg :hint "found sobjects"
            :items (count sids)
@@ -568,7 +572,7 @@
                            (cond-> (and (= idx 0) (some? name))
                              (assoc :name name))
                            (assoc :project-id project-id)
-                           (dissoc :thumbnails))
+                           (dissoc :thumbnails :deleted-at))
                   file (bfc/process-file system file)]
 
               ;; All features that are enabled and requires explicit migration
@@ -589,37 +593,41 @@
                   (sort-by (fn [{:keys [file-id library-file-id]}]
                              [(str file-id) (str library-file-id)])))
         ids  (into #{} (-> bfc/*state* deref :files))]
-    (doseq [{:keys [library-file-id] :as rel} rels]
+    (doseq [{:keys [file-id library-file-id] :as rel} rels]
       (let [rel (-> rel
                     (update :file-id bfc/lookup-index)
                     (update :library-file-id bfc/lookup-index))]
 
-        (if (contains? ids library-file-id)
-          (case (bfc/library-link-status cfg (:file-id rel) (:library-file-id rel))
-            :self-link
-            (l/warn :hint "ignoring self-referencing library link"
-                    :file-id (:file-id rel)
-                    :lib-id (:library-file-id rel)
-                    ::l/sync? true)
+        (if (and (contains? ids file-id)
+                 (contains? ids library-file-id)
+                 (true? (:is-shared (db/get* conn :file {:id (:library-file-id rel)}))))
+          (do
+            (libraries/lock-file-graphs conn [(:file-id rel) (:library-file-id rel)])
+            (case (bfc/library-link-status cfg (:file-id rel) (:library-file-id rel))
+              :self-link
+              (l/warn :hint "ignoring self-referencing library link"
+                      :file-id (:file-id rel)
+                      :lib-id (:library-file-id rel)
+                      ::l/sync? true)
 
-            :circular
-            (l/warn :hint "ignoring circular library link"
-                    :file-id (:file-id rel)
-                    :lib-id (:library-file-id rel)
-                    ::l/sync? true)
+              :circular
+              (l/warn :hint "ignoring circular library link"
+                      :file-id (:file-id rel)
+                      :lib-id (:library-file-id rel)
+                      ::l/sync? true)
 
-            :ok
-            (do
-              (l/dbg :hint "create file library link"
-                     :file-id (:file-id rel)
-                     :lib-id (:library-file-id rel)
-                     ::l/sync? true)
-              (let [rel-params (dissoc rel :synced-at)]
-                (db/insert! conn :file-library-rel rel-params)
-                (bfc/upsert-file-library-sync! conn {:file-id (:file-id rel-params)
-                                                     :library-file-id (:library-file-id rel-params)
-                                                     :synced-at (or (:synced-at rel)
-                                                                    timestamp)}))))
+              :ok
+              (do
+                (l/dbg :hint "create file library link"
+                       :file-id (:file-id rel)
+                       :lib-id (:library-file-id rel)
+                       ::l/sync? true)
+                (let [rel-params (dissoc rel :synced-at)]
+                  (db/insert! conn :file-library-rel rel-params)
+                  (bfc/upsert-file-library-sync! conn {:file-id (:file-id rel-params)
+                                                       :library-file-id (:library-file-id rel-params)
+                                                       :synced-at (or (:synced-at rel)
+                                                                      timestamp)})))))
 
           (l/warn :hint "ignoring file library link"
                   :file-id (:file-id rel)
@@ -688,6 +696,7 @@
           (l/warn :hint "ignoring file media object" :file-id (str file-id) ::l/sync? true)
           (db/insert! conn :file-media-object
                       (-> item
+                          (dissoc :deleted-at)
                           (assoc :file-id file-id)
                           (d/update-when :media-id bfc/lookup-index)
                           (d/update-when :thumbnail-id bfc/lookup-index))))))
@@ -735,12 +744,16 @@
       (l/info :hint "start exportation" :export-id (str id))
       (pu/with-open [output (io/output-stream output)]
         (binding [*position* (atom 0)]
-          (write-export! (assoc cfg ::output output))))
+          (db/tx-run! (db/own-transaction cfg)
+                      (fn [cfg]
+                        (db/exec-one! cfg ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"])
+                        (bfc/set-transaction-idle-timeout cfg)
+                        (write-export! (assoc cfg ::output output))))))
 
-      (catch java.io.IOException _cause
-        ;; Do nothing, EOF means client closes connection abruptly
+      (catch java.io.IOException cause
         (vreset! ab true)
-        nil)
+        (vreset! cs cause)
+        (throw cause))
 
       (catch Throwable cause
         (vreset! cs cause)

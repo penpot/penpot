@@ -11,6 +11,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.jobs :as jobs]
    [app.metrics :as mtx]
    [app.metrics.definition :as-alias mdef]
    [app.rpc :as-alias rpc]
@@ -21,6 +22,7 @@
    [app.storage.impl :as impl]
    [app.storage.s3 :as-alias sto.s3]
    [app.storage.schema :as stsch]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -428,16 +430,33 @@
       (t/is (= 0 (:delete res)))
 
       (let [result-1 (:result out1)
-            result-2 (:result out2)]
+            result-2 (:result out2)
+            future-id (uuid/next)]
 
         (th/db-update! :team-font-variant
-                       {:deleted-at (ct/now)}
+                       {:deleted-at (ct/in-past "1h")}
                        {:id (:id result-2)})
+        (th/db-insert! :team-font-variant
+                       {:id future-id :team-id team-id :font-id (uuid/next)
+                        :font-family "Future" :font-weight 400 :font-style "normal"
+                        :deleted-at (ct/in-future "1h")})
 
-        ;; run the objects gc task for permanent deletion
-        ;; (processed = 2: the consumed upload session plus the font variant)
-        (let [res (th/run-legacy-objects-gc {})]
-          (t/is (= 2 (:processed res))))
+        ;; The session is deleted immediately; the variant requires its job.
+        (let [res     (th/run-legacy-objects-gc {})
+              queued  (th/db-query :job {:name "purge-team-font-variant" :status "new"})
+              job     (first queued)
+              job-def (jobs/get-job-def (jobs/get-defs th/*system*) :purge-team-font-variant)]
+          (t/is (= 1 (:processed res)))
+          (t/is (= 1 (count queued)))
+          (t/is (some? (th/db-get :team-font-variant {:id (:id result-2)}
+                                  {::db/remove-deleted false})))
+          (when job
+            (t/is (= {:team-id team-id :font-variant-id (:id result-2)
+                      :reason {:version 1 :root {:type :font-variant :id (:id result-2)}}}
+                     (jobs/decode-params job-def (:params job))))
+            (t/is (= {:deleted true} (:result (#'runner/execute-job th/*system* job)))))
+          (t/is (some? (th/db-get :team-font-variant {:id future-id}
+                                  {::db/remove-deleted false}))))
 
         ;; revert touched state to all storage objects
 
@@ -456,6 +475,40 @@
         ;; now check that all objects are marked to be deleted
         (let [res (th/db-exec-one! ["select count(*) from storage_object where deleted_at is not null"])]
           (t/is (= 4 (:count res))))))))
+
+(t/deftest font-purge-keeps-shared-storage
+  (let [profile   (th/create-profile* 1)
+        team-id   (:default-team-id profile)
+        blob      (sto/put-object! (::sto/storage th/*system*)
+                                   {::sto/content (sto/content "shared font")
+                                    :content-type "application/octet-stream"
+                                    :bucket "team-font-variant"})
+        expired   (uuid/next)
+        survivor  (uuid/next)]
+    (th/db-insert! :team-font-variant
+                   {:id expired :team-id team-id :font-id (uuid/next)
+                    :font-family "Expired" :font-weight 400 :font-style "normal"
+                    :ttf-file-id (:id blob) :deleted-at (ct/in-past "1h")})
+    (th/db-insert! :team-font-variant
+                   {:id survivor :team-id team-id :font-id (uuid/next)
+                    :font-family "Survivor" :font-weight 400 :font-style "normal"
+                    :ttf-file-id (:id blob)})
+    (th/run-legacy-objects-gc {})
+    (let [queued (th/db-query :job {:name "purge-team-font-variant" :status "new"})
+          job    (first queued)]
+      (t/is (= 1 (count queued)))
+      (when job
+        (t/is (= {:deleted true} (:result (#'runner/execute-job th/*system* job))))))
+    (t/is (nil? (th/db-get :team-font-variant {:id expired} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team-font-variant {:id survivor})))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id blob)}))))
+    (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
+                (th/run-task! :storage-gc-touched {}))]
+      (t/is (= 1 (:freeze res)))
+      (t/is (= 0 (:delete res))))
+    (let [object (th/db-get :storage-object {:id (:id blob)} {::db/remove-deleted false})]
+      (t/is (some? object))
+      (t/is (nil? (:deleted-at object))))))
 
 (t/deftest touched-gc-task-3
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -764,12 +817,10 @@
         (finally
           (alter-var-root #'gcd/process-chunk-deletion (constantly orig)))))))
 
-(t/deftest objects-gc-task-skip-delay
+(t/deftest objects-gc-old-skip-delay-payload-still-respects-the-deadline
   (let [storage (-> (:app.storage/storage th/*system*)
                     (configure-storage-backend))
         prof    (th/create-profile* 1)
-        proj    (th/create-project* 1 {:profile-id (:id prof)
-                                       :team-id (:default-team-id prof)})
         file    (th/create-file* 1 {:profile-id (:id prof)
                                     :project-id (:default-project-id prof)
                                     :is-shared false})
@@ -789,22 +840,16 @@
     (t/is (nil? (:error out1)))
     (t/is (nil? (:error out2)))
 
-    (let [result-1 (:result out1)
-          result-2 (:result out2)]
-
-      ;; mark as deleted but in the future (not yet eligible)
-      (th/db-update! :file-media-object
-                     {:deleted-at (ct/in-future {:days 1})}
-                     {:id (:id result-1)})
-
-      ;; without skip-delay the future deleted row is not processed
-      (let [res (th/run-legacy-objects-gc {})]
-        (t/is (= 0 (:processed res))))
-
-      ;; with skip-delay the future deleted row IS processed immediately
-      (let [res (th/run-legacy-objects-gc {:skip-delay true})]
-        (t/is (= 1 (:processed res)))
-        (t/is (nil? (th/db-get :file-media-object {:id (:id result-1)})))))))
+    (let [media-id (:id (:result out1))
+          deadline (ct/inst "2026-10-31T00:00:00Z")]
+      (th/run-task! :delete-object {:object :file :id (:id file) :deleted-at deadline})
+      (binding [ct/*clock* (ct/fixed-clock (ct/minus deadline (ct/duration "1s")))]
+        (t/is (zero? (:processed (th/run-legacy-objects-gc {:skip-delay true}))))
+        (t/is (some? (th/db-get :file-media-object {:id media-id} {::db/remove-deleted false}))))
+      (binding [ct/*clock* (ct/fixed-clock deadline)]
+        (t/is (pos? (:processed (th/run-legacy-objects-gc {}))))
+        (t/is (nil? (th/db-get :file-media-object {:id media-id} {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))))))
 
 (t/deftest put-object-write-failure-leaves-pending-row
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -1426,9 +1471,8 @@
                                          session-id]))))))
 
 (t/deftest upload-session-profile-purge
-  ;; Sessions owned by a profile pending purge are drained first, so the
-  ;; profile delete (which cascades to its sessions) never hits the chunk
-  ;; RESTRICT foreign keys.
+  ;; Account-caused sessions and their mappings are reclaimed in the
+  ;; same transaction as the profile delete, before their FKs can block it.
   (let [prof       (th/create-profile* 1)
         mfile      {:filename "chunk"
                     :path (th/tempfile "backend_tests/test_files/sample.jpg")

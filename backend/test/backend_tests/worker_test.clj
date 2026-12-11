@@ -113,6 +113,13 @@
       (t/is (contains? cfg ::mtx/metrics))
       (t/is (contains? cfg ::db/pool)))))
 
+(t/deftest the-purge-runner-has-its-own-queue-and-no-cron-producer
+  (let [cfg (get main/worker-config [:app.main/purge ::wrk/runner])]
+    (t/is (= :purge (::wrk/queue cfg)))
+    (t/is (= (cf/get :worker-purge-parallelism 1) (::wrk/parallelism cfg)))
+    (t/is (contains? (::jobs/defs main/system-config) :preview-file-purge))
+    (t/is (not-any? #(= :preview-file-purge (:job %)) (main/worker-cron-entries)))))
+
 (t/deftest the-audit-consumers-are-wired
   ;; Each consumer is a loop in a thread: the test system drops the three
   ;; components by name, so a rename that leaves `helpers.clj` behind would

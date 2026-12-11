@@ -25,12 +25,15 @@
    [app.common.weak :as weak]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.features.fdata :as fdata]
    [app.features.file-lifecycle :as lifecycle]
    [app.features.file-migrations :as fmigr]
+   [app.features.library-purge :as libraries]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
+   [app.nitrate :as nitrate]
    [app.storage :as sto]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -511,10 +514,29 @@
                     file-id profile-id
                     file-id profile-id])))
 
+(def ^:private sql:live-share-link
+  "select sl.*
+     from share_link as sl
+     join file as f on f.id = sl.file_id
+     join project as p on p.id = f.project_id
+     join team as t on t.id = p.team_id
+    where sl.id = ?
+      and sl.file_id = ?
+      and f.deleted_at is null
+      and p.deleted_at is null
+      and t.deleted_at is null")
+
+(defn- profile-root-hidden-file?
+  [conn file-id]
+  (let [row (db/exec-one! conn ["select p.team_id from file as f
+                                 join project as p on p.id = f.project_id
+                                where f.id = ?" file-id])]
+    (and row (deletion-model/profile-root-hidden-team? conn (:team-id row)))))
+
 (defn get-file-permissions
   ([conn profile-id file-id]
    (let [rows (get-file-permissions* conn profile-id file-id)]
-     (when (seq rows)
+     (when (and (seq rows) (not (profile-root-hidden-file? conn file-id)))
        (assoc (ctt/derive-role-flags rows)
               :type :membership
               :can-read true
@@ -522,7 +544,7 @@
 
   ([conn profile-id file-id share-id]
    (let [perms  (get-file-permissions conn profile-id file-id)
-         ldata  (some-> (db/get* conn :share-link {:id share-id :file-id file-id})
+         ldata  (some-> (db/exec-one! conn [sql:live-share-link share-id file-id])
                         (dissoc :flags)
                         (update :pages db/decode-pgarray #{}))]
 
@@ -532,12 +554,13 @@
      ;; this flags to the frontend.
      (cond
        (some? perms) perms
-       (some? ldata) {:type :share-link
-                      :can-read true
-                      :pages (:pages ldata)
-                      :is-logged (some? profile-id)
-                      :who-comment (:who-comment ldata)
-                      :who-inspect (:who-inspect ldata)}))))
+       (and (some? ldata) (not (profile-root-hidden-file? conn file-id)))
+       {:type :share-link
+        :can-read true
+        :pages (:pages ldata)
+        :is-logged (some? profile-id)
+        :who-comment (:who-comment ldata)
+        :who-inspect (:who-inspect ldata)}))))
 
 
 (defn get-project
@@ -570,6 +593,38 @@
                  (let [ids (db/create-array conn "uuid" ids)]
                    (db/exec! conn [sql:get-files-rels ids])))))
 
+(def ^:private sql:get-export-rels
+  "SELECT flr.*, fls.synced_at
+     FROM file_library_rel AS flr
+     JOIN file AS f ON f.id = flr.file_id
+     JOIN project AS fp ON fp.id = f.project_id
+     JOIN file AS l ON l.id = flr.library_file_id AND l.is_shared = true
+     JOIN project AS lp ON lp.id = l.project_id AND lp.team_id = fp.team_id
+     LEFT JOIN file_library_sync AS fls
+       ON fls.file_id = flr.file_id AND fls.library_file_id = flr.library_file_id
+    WHERE flr.file_id = ANY(?) AND flr.file_id <> flr.library_file_id
+    ORDER BY flr.file_id, flr.library_file_id")
+
+(defn get-export-rels
+  "Read valid edges, including marked destinations, in the export snapshot."
+  [cfg ids]
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (db/exec! conn [sql:get-export-rels
+                                 (db/create-array conn "uuid" ids)]))))
+
+(defn get-export-graph
+  "Return the valid transitive file set and edges reachable from roots."
+  [cfg roots]
+  (loop [pending roots
+         visited #{}
+         rels    []]
+    (if (empty? pending)
+      {:file-ids visited :relations rels}
+      (let [edges   (get-export-rels cfg pending)
+            visited (into visited pending)
+            next    (set/difference (into #{} (map :library-file-id) edges) visited)]
+        (recur next visited (into rels edges))))))
+
 (def ^:private sql:upsert-file-library-sync
   "INSERT INTO file_library_sync (file_id, library_file_id, synced_at)
    VALUES (?::uuid, ?::uuid, ?::timestamptz)
@@ -578,7 +633,9 @@
 
 (defn upsert-file-library-sync!
   [conn {:keys [file-id library-file-id synced-at]}]
-  (db/exec-one! conn [sql:upsert-file-library-sync file-id library-file-id synced-at]))
+  (libraries/lock-file-graphs conn [file-id library-file-id])
+  (when (db/get* conn :file-library-rel {:file-id file-id :library-file-id library-file-id})
+    (db/exec-one! conn [sql:upsert-file-library-sync file-id library-file-id synced-at])))
 
 (def ^:private sql:get-libraries
   "WITH RECURSIVE libs AS (
@@ -761,26 +818,44 @@
              colors
              colors))
 
+(def ^:private sql:readable-tokens-source
+  "SELECT t.id AS team_id,
+          f.deleted_at IS NULL AND p.deleted_at IS NULL AS live,
+          EXISTS (SELECT 1 FROM team_profile_rel AS r
+                   WHERE r.team_id = t.id AND r.profile_id = ?) AS member
+     FROM file AS f
+     JOIN project AS p ON p.id = f.project_id
+     JOIN team AS t ON t.id = p.team_id AND t.deleted_at IS NULL
+    WHERE f.id = ?")
+
 (defn absorb-unlinked-tokens-source
   "Make the file its own tokens source when its tokens source is not one
   of the given library-ids, as happens when the library was deleted. The
   tokens lib of the source is copied while the library still exists, even
-  if deleted; otherwise the tokens source is removed and the file gets back
-  the tokens status kept aside for its own tokens lib, if any."
-  [cfg data library-ids]
+  if deleted, provided the exporting profile can read its team."
+  [{:keys [::db/conn ::profile-id] :as cfg} data library-ids]
   (let [source-id (cfo/get-tokens-source data)]
     (if (and (some? source-id)
              (not (contains? library-ids source-id)))
-      (if-let [library (get-file cfg source-id
-                                 :include-deleted? true
-                                 :throw-if-not-exists? false)]
-        (cfo/absorb-tokens-lib data (:data library))
-        (cfo/detach-tokens-source data))
+      (let [{:keys [team-id live member]}
+            (when profile-id
+              (db/exec-one! conn [sql:readable-tokens-source profile-id source-id]))]
+        (when-not (and (or member
+                           (and live (nitrate/organization-owner-of-team? cfg profile-id team-id)))
+                       (not (deletion-model/profile-root-hidden-team? conn team-id)))
+          (ex/raise :type :not-found :code :object-not-found :hint "not found"))
+        (if-let [library (get-file cfg source-id
+                                   :include-deleted? true
+                                   :throw-if-not-exists? false)]
+          (cfo/absorb-tokens-lib data (:data library))
+          (ex/raise :type :not-found :code :object-not-found :hint "not found")))
       data)))
 
 (defn embed-assets
   [cfg data file-id]
-  (let [library-ids (get-libraries cfg [file-id])
+  (let [valid-ids   (:file-ids (get-export-graph cfg #{file-id}))
+        data        (absorb-unlinked-tokens-source cfg data valid-ids)
+        library-ids (disj valid-ids file-id)
         data        (reduce (fn [data library-id]
                               (if-let [library (get-file cfg library-id :include-deleted? true)]
                                 ;; The library is read without `:realize?`, so its
@@ -794,7 +869,7 @@
                                 data))
                             data
                             library-ids)]
-    (absorb-unlinked-tokens-source cfg data library-ids)))
+    data))
 
 (def transaction-idle-timeout-ms
   "Idle-in-transaction guard for the long binfile transactions: 30
@@ -1093,6 +1168,101 @@
         (map decode-row-features)
         (db/exec! conn [sql:get-file-libraries file-id file-id file-id])))
 
+(def ^:private sql:legacy-viewer-libraries
+  "WITH RECURSIVE source AS (
+     SELECT f.id, p.team_id
+       FROM file AS f
+       JOIN project AS p ON p.id = f.project_id
+      WHERE f.id = ?
+   ), reachable AS (
+     SELECT l.id
+       FROM source AS s
+       JOIN file_library_rel AS r ON r.file_id = s.id
+       JOIN file AS l ON l.id = r.library_file_id
+       JOIN project AS p ON p.id = l.project_id AND p.team_id = s.team_id
+     UNION
+     SELECT l.id
+       FROM reachable AS parent
+       CROSS JOIN source AS s
+       JOIN file_library_rel AS r ON r.file_id = parent.id
+       JOIN file AS l ON l.id = r.library_file_id
+       JOIN project AS p ON p.id = l.project_id AND p.team_id = s.team_id
+   )
+   SELECT l.id, sync.synced_at, (direct.file_id IS NULL) AS is_indirect
+     FROM reachable AS r
+     JOIN file AS l ON l.id = r.id
+     CROSS JOIN source AS s
+     LEFT JOIN file_library_rel AS direct ON direct.file_id = s.id AND direct.library_file_id = l.id
+     LEFT JOIN file_library_sync AS sync ON sync.file_id = s.id AND sync.library_file_id = l.id
+    WHERE l.deleted_at IS NULL")
+
+(defn get-legacy-viewer-libraries
+  "Read same-team viewer dependencies using legacy file-deletion filtering."
+  [conn file-id]
+  (db/exec! conn [sql:legacy-viewer-libraries file-id]))
+
+(def ^:private sql:get-library-dependencies
+  "WITH RECURSIVE source AS (
+     SELECT f.id, p.team_id
+       FROM file AS f
+       JOIN project AS p ON (p.id = f.project_id)
+       JOIN team AS t ON (t.id = p.team_id)
+      WHERE f.id = ?
+        AND t.deleted_at IS NULL
+        AND (? OR (f.deleted_at IS NULL AND p.deleted_at IS NULL))
+   ), reachable AS (
+     SELECT id, team_id FROM source
+     UNION
+     SELECT flr.library_file_id, r.team_id
+       FROM reachable AS r
+       JOIN file_library_rel AS flr ON (flr.file_id = r.id)
+       JOIN file AS l ON (l.id = flr.library_file_id)
+       JOIN project AS p ON (p.id = l.project_id AND p.team_id = r.team_id)
+   )
+   SELECT l.id, l.features, l.project_id, r.team_id, l.created_at, l.modified_at,
+          coalesce(l.deleted_at, p.deleted_at) AS deleted_at,
+          l.name, l.revn, l.vern, l.is_shared, l.version, fls.synced_at,
+          (direct.file_id IS NULL) AS is_indirect
+     FROM reachable AS r
+     CROSS JOIN source AS s
+     JOIN file AS l ON (l.id = r.id)
+     JOIN project AS p ON (p.id = l.project_id)
+     LEFT JOIN file_library_rel AS direct ON (direct.file_id = s.id AND direct.library_file_id = l.id)
+     LEFT JOIN file_library_sync AS fls ON (fls.file_id = s.id AND fls.library_file_id = l.id)
+    WHERE r.id <> s.id
+      AND (?::uuid IS NULL OR r.id = ?::uuid)
+    ORDER BY l.id")
+
+(defn- get-library-dependencies
+  [cfg file-id library-id allow-deleted-source]
+  (into []
+        (map decode-row-features)
+        (db/exec! cfg [sql:get-library-dependencies file-id allow-deleted-source
+                       library-id library-id])))
+
+(defn get-file-library-dependencies
+  "Read dependencies of an authorized live source, including marked files
+  and projects. Traverse only links within its live team; UNION visits each
+  file once even if old links form a cycle or a diamond. This is not a
+  catalog of active libraries. The caller must authorize the source."
+  [cfg file-id]
+  (get-library-dependencies cfg file-id nil false))
+
+(defn get-file-library-dependency
+  "Get one dependency of an authorized live source or answer not found."
+  [cfg file-id library-id]
+  (or (first (get-library-dependencies cfg file-id library-id false))
+      (ex/raise :type :not-found :code :object-not-found :hint "not found")))
+
+(defn run-linked-library-read
+  "Keep permission, link traversal and data reads in the same snapshot.
+  Only use at a request boundary, before the first query of the transaction."
+  [cfg f]
+  (db/tx-run! (assoc cfg ::db/read-only true ::linked-library-read true)
+              (fn [cfg]
+                (db/exec-one! cfg ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"])
+                (f cfg))))
+
 (defn get-resolved-file-libraries
   "Get all file libraries including itself. Returns an instance of
   LoadableWeakValueMap that allows do not have strong references to
@@ -1105,12 +1275,22 @@
   the metadata, so it resolves itself; the consumer must have a
   fragment loader bound (`fdata/with-pointers`) while it walks the
   data."
-  [{:keys [::db/conn] :as cfg} {:keys [id] :as file}]
-  (let [library-ids (->> (get-file-libraries conn (:id file))
-                         (map :id)
-                         (cons (:id file)))
+  [{:keys [::db/conn ::linked-library-read ::legacy-viewer-read] :as cfg} {:keys [id] :as file}]
+  (let [libraries   (cond
+                      linked-library-read
+                      ;; A scoped read may itself be migrating a deleted
+                      ;; dependency. Follow its links within the same team.
+                      (get-library-dependencies conn id nil true)
+                      legacy-viewer-read
+                      (get-legacy-viewer-libraries conn id)
+                      :else
+                      (get-file-libraries conn id))
+        library-ids (cons id (map :id libraries))
         load-fn     (fn [library-id]
-                      (get-file cfg library-id :migrate? false))]
+                      (get-file cfg library-id
+                                :migrate? false
+                                :read-only? linked-library-read
+                                :include-deleted? linked-library-read))]
     (weak/loadable-weak-value-map library-ids load-fn {id file})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1248,10 +1428,11 @@
 (defn export-cfg
   "The domain cfg of an export: the frozen set of files, how their
   libraries are handled, and where the package is written."
-  [cfg {:keys [file-ids export-type output]}]
+  [cfg {:keys [file-ids export-type output profile-id]}]
   (-> cfg
       (assoc ::file-ids file-ids)
       (assoc ::export-type export-type)
+      (assoc ::profile-id profile-id)
       (assoc ::output output)))
 
 (defn import-cfg

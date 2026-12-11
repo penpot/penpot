@@ -13,11 +13,13 @@
    [app.email :as eml]
    [app.email.blacklist :as email.blacklist]
    [app.email.whitelist :as email.whitelist]
+   [app.features.deletion-model :as model]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.profile :as profile]
    [app.rpc.commands.teams-invitations :as teams-invitations]
    [app.tokens :as tokens]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [clojure.string :as cstring]
@@ -31,6 +33,16 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(defn- start-profile-purge
+  [profile-id]
+  (th/db-update! :profile {:deleted-at (ct/in-past "1h")} {:id profile-id})
+  (t/is (= {:admitted 1} (th/run-task! :profile-purge-scheduler {})))
+  (let [job (first (th/db-query :job {:name "purge-profile" :status "new"}))]
+    (t/is (some? job))
+    (when job
+      (t/is (= {:deleted false :waiting true}
+               (:result (#'runner/execute-job th/*system* job)))))))
 
 
 (t/deftest clean-email
@@ -187,24 +199,31 @@
                   :project-id (:default-project-id prof)}
           out    (th/command! params)]
       ;; (th/print-result! out)
-      (t/is (nil? (:error out)))
-      (t/is (= 1 (count (:result out)))))
+      (t/is (= :object-not-found (:code (ex-data (:error out))))))
 
-    (th/run-pending-jobs)
+    (t/is (model/registered? th/*system* :profile (:id prof)))
+    (start-profile-purge (:id prof))
+    (t/is (= 1 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
     (let [row (th/db-get :team
                          {:id (:default-team-id prof)}
                          {::db/remove-deleted false})]
-      (t/is (ct/inst? (:deleted-at row))))
+      (t/is (nil? (:deleted-at row))))
 
-    ;; execute permanent deletion task
+    (t/is (seq (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
+
+    ;; The legacy collector defers the registered root and its descendants.
     (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 6 (:processed result))))
+      (t/is (= 0 (:processed result))))
+
+    (t/is (some? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-change {:file-id (:id file)} {::db/remove-deleted false})))
 
     (let [row (th/db-get :team
                          {:id (:default-team-id prof)}
                          {::db/remove-deleted false})]
-      (t/is (nil? row)))
+      (t/is (some? row)))
 
     ;; query profile after delete
     (let [params {::th/type :get-profile
@@ -354,19 +373,28 @@
                   :project-id (:default-project-id prof1)}
           out    (th/command! params)]
       ;; (th/print-result! out)
-      (t/is (nil? (:error out)))
-      (t/is (= 1 (count (:result out)))))
+      (t/is (= :object-not-found (:code (ex-data (:error out))))))
 
-    (th/run-pending-jobs)
+    (t/is (model/registered? th/*system* :profile (:id prof1)))
+    (start-profile-purge (:id prof1))
+    (t/is (= 1 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
-    ;; execute permanent deletion task
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+
+    ;; The legacy collector defers the registered root and its descendants.
     (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 6 (:processed result))))
+      (t/is (= 0 (:processed result))))
+
+    (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-change {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team1)})))
+    (t/is (some? (th/db-get :profile {:id (:id prof3)})))
 
     (let [row (th/db-get :team
                          {:id (:default-team-id prof1)}
                          {::db/remove-deleted false})]
-      (t/is (nil? row)))
+      (t/is (some? row)))
 
     ;; query profile after delete
     (let [params {::th/type :get-profile
@@ -393,14 +421,25 @@
       (t/is (nil? (:result out)))
       (t/is (nil? (:error out))))
 
-    (th/run-pending-jobs)
+    (t/is (model/registered? th/*system* :profile (:id prof1)))
+    (start-profile-purge (:id prof1))
+    (t/is (= 3 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
     (let [rows (th/db-exec! ["select id,name,deleted_at from team where deleted_at is not null"])]
-      (t/is (= 3 (count rows))))
+      (t/is (empty? rows)))
 
-    ;; execute permanent deletion task
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+
+    ;; The legacy collector defers the registered root and its descendants.
     (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 10 (:processed result))))))
+      (t/is (= 0 (:processed result))))
+    (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-change {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :profile {:id (:id prof1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:default-team-id prof1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team2)} {::db/remove-deleted false})))))
 
 (t/deftest profile-deletion-invalidates-all-sessions
   (let [prof (th/create-profile* 1)
@@ -442,6 +481,7 @@
                    {:deleted-at deleted-at}
                    {:id (:id prof)})
 
+    (t/is (not (model/registered? th/*system* :profile (:id prof))))
     (let [team-before (th/db-get :team {:id team-id} {::db/remove-deleted false})]
       (t/is (nil? (:deleted-at team-before))))
 
@@ -452,13 +492,14 @@
       (t/is (nil? profile-after)))
 
     (let [team-after (th/db-get :team {:id team-id} {::db/remove-deleted false})]
-      (t/is (nil? team-after)))
+      (t/is (ct/inst? (:deleted-at team-after))))
 
     (let [project-after (th/db-get :project {:id project-id} {::db/remove-deleted false})]
-      (t/is (nil? project-after)))
+      (t/is (ct/inst? (:deleted-at project-after))))
 
     (let [file-after (th/db-get :file {:id file-id} {::db/remove-deleted false})]
-      (t/is (nil? file-after)))))
+      (t/is (ct/inst? (:deleted-at file-after))))
+    (t/is (some? (th/db-get :profile-purge-target {:profile-id (:id prof) :team-id team-id})))))
 
 (t/deftest email-blacklist-1
   (t/is (false? (email.blacklist/enabled? th/*system*)))

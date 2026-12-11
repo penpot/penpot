@@ -13,16 +13,21 @@
    [app.common.time :as ct]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.features.deletion-order :as orders]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
+   [app.features.library-purge :as libraries]
+   [app.features.profile-purge :as profile-purge]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
-   [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
-   [app.tasks.delete-object :as dobj]
+   [app.tasks.file-purge-data :as purge-data]
+   [app.tasks.profile-purge-data :as profile-data]
+   [app.tasks.purge-queue :as purge-queue]
    [integrant.core :as ig]))
 
-;; Each proc below streams its pending keys with `db/plan`, a server-side
+;; The deletion procs below stream their pending keys with `db/plan`, a server-side
 ;; cursor, inside a read-only transaction of its own, and deletes them chunk
 ;; by chunk, each chunk in a transaction of its own, unrelated to the plan
 ;; one. A chunk that fails is rolled back on its own, reported with `l/err`
@@ -32,26 +37,11 @@
 ;; A plan row is a view over the open result set, valid only while the
 ;; reduction is running, so the key is read inside the reducing function:
 ;; buffering the row itself yields nil columns.
+;; Font discovery instead reads keyset pages before submitting purge jobs.
 ;;
 ;; Every proc beats its job (`jobs/heartbeat`) after each processed chunk,
 ;; through the pool and never through the chunk transaction, so a long backlog
 ;; in a single proc cannot outrun the orphan lease.
-
-(defn- submit-hard-delete-event
-  "Emits one hard-delete audit event for the batch of rows just purged
-  by this task, so a projection of the audit stream can drop its local
-  rows. Each GC section purges in its own chunk transactions, so each
-  chunk carries only its own entity key (`:team-ids`, `:project-ids`
-  or `:file-ids`); a single event spanning sections could never share
-  their transactions. Runs inside the caller transaction, next to the
-  deletes: if the purge aborts, the event aborts with it."
-  [cfg ids-key ids]
-  (when cf/audit-persist?
-    (audit/submit cfg
-                  {:name "hard-delete-objects"
-                   :type "command"
-                   :props {:objects {ids-key (vec ids)}}
-                   :context {:triggered-by "objects-gc"}})))
 
 (def ^:private sql:get-upload-sessions
   "SELECT us.id
@@ -60,11 +50,6 @@
            AND us.deleted_at <= ?)
        OR (us.deleted_at IS NULL
            AND us.created_at <= ?)
-       OR EXISTS (SELECT 1
-                    FROM profile AS p
-                   WHERE p.id = us.profile_id
-                     AND p.deleted_at IS NOT NULL
-                     AND p.deleted_at <= ?)
     ORDER BY us.created_at ASC")
 
 (def ^:private sql:lock-upload-sessions
@@ -74,44 +59,23 @@
       AND ((us.deleted_at IS NOT NULL
             AND us.deleted_at <= ?)
         OR (us.deleted_at IS NULL
-            AND us.created_at <= ?)
-        OR EXISTS (SELECT 1
-                     FROM profile AS p
-                    WHERE p.id = us.profile_id
-                      AND p.deleted_at IS NOT NULL
-                      AND p.deleted_at <= ?))
+            AND us.created_at <= ?))
       FOR UPDATE OF us
      SKIP LOCKED")
 
-(def ^:private sql:delete-session-chunks
-  "DELETE FROM upload_session_chunk
-    WHERE session_id = ?
-    RETURNING object_id")
-
 (defn- delete-upload-sessions-chunk
   "Purges one chunk of consumed upload sessions (marked by assemble-chunks),
-  stalled sessions (never assembled within max-age) and sessions owned by
-  profiles pending purge. Referenced storage objects are touched so the
-  storage GC reclaims them with its usual delay; chunk mappings are removed
-  before the session row (NO ACTION foreign keys)."
+  or stalled sessions (never assembled within max-age)."
   [cfg ids]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
+                (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (let [stalled-threshold (ct/minus threshold {:hours 1})
                         ids (db/create-array conn "uuid" ids)]
-                    (->> (db/exec! conn [sql:lock-upload-sessions ids threshold stalled-threshold threshold])
+                    (->> (db/exec! conn [sql:lock-upload-sessions ids threshold stalled-threshold])
                          (reduce (fn [total {:keys [id]}]
                                    (l/trc :obj "upload-session" :id (str id))
-
-                                   ;; Remove the chunk mappings, marking as touched all
-                                   ;; related storage objects in a single round-trip.
-                                   (doseq [{:keys [object-id]} (db/exec! conn [sql:delete-session-chunks id])]
-                                     (some->> object-id (sto/touch-object! storage)))
-
-                                   (let [affected (-> (db/delete! conn :upload-session {:id id})
-                                                      (db/get-update-count))]
-                                     (+ total affected)))
+                                   (+ total (profile-data/purge-upload-session cfg id)))
                                  0)))))
     (catch Throwable cause
       (l/err :obj "upload-session"
@@ -131,7 +95,7 @@
     (db/tx-run! (assoc cfg ::db/read-only true)
                 (fn [{:keys [::db/conn]}]
                   (transduce (comp (map :id) (partition-all chunk-size)) rf 0
-                             (db/plan conn [sql:get-upload-sessions threshold stalled-threshold threshold]
+                             (db/plan conn [sql:get-upload-sessions threshold stalled-threshold]
                                       {:fetch-size 5}))))))
 
 (def ^:private sql:get-profiles
@@ -141,55 +105,133 @@
     ORDER BY deleted_at ASC")
 
 (def ^:private sql:lock-profiles
-  "SELECT id, photo_id, deleted_at FROM profile
+  "SELECT id, photo_id, deleted_at, default_team_id, default_project_id FROM profile
     WHERE id = ANY(?::uuid[])
       AND deleted_at IS NOT NULL
       AND deleted_at <= ?
       FOR UPDATE
      SKIP LOCKED")
 
-(defn- prepare-deleted-profile
-  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at]}]
-  (if (orders/enabled?)
-    (do
-      (when-let [{:keys [generation]} (orders/get-deletion-order conn :profile id)]
-        (dobj/execute-delete-object cfg {:object :profile :id id :generation generation}))
-      ;; An old collector cannot grant a new order to still-live teams
-      ;; solely because a marked profile owns them at this moment.
-      (if (seq (profile/get-owned-teams conn id))
-        (do (l/wrn :hint "deferring profile purge with live teams" :profile-id id) false)
-        true))
-    (do
-      (dobj/delete-object cfg {:object :profile :id id :deleted-at deleted-at})
-      true)))
+(defn- defer-profile
+  [profile-id reason]
+  (l/wrn :hint "deferring profile purge" :profile-id profile-id :reason reason)
+  nil)
 
 (defn- get-propagated-rows
   [cfg object rows]
-  (if (and (orders/enabled?) (seq rows))
+  (if (seq rows)
     (let [pending (orders/get-pending-ids cfg object (mapv :id rows))]
       (remove #(contains? pending (:id %)) rows))
     rows))
+
+(defn- get-marked-file-ids
+  [{:keys [::db/conn]} ids]
+  (when (seq ids)
+    (into #{} (map :id)
+          (db/exec! conn ["SELECT f.id FROM file f
+                             JOIN project p ON p.id = f.project_id
+                             JOIN team t ON t.id = p.team_id
+                            WHERE f.id = ANY(?)
+                              AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL OR t.deleted_at IS NOT NULL)"
+                          (db/create-array conn "uuid" ids)]))))
+
+(defn- get-root-only-protected-ids
+  [{:keys [::db/conn]} object ids]
+  (when (seq ids)
+    (let [path (case object
+                 :file "file f JOIN project p ON p.id = f.project_id JOIN team t ON t.id = p.team_id"
+                 :project "project p JOIN team t ON t.id = p.team_id"
+                 :team "team t")
+          id   (case object :file "f.id" :project "p.id" :team "t.id")
+          file-check (if (= object :file)
+                       "OR (m.object_type = 'file' AND m.object_id = f.id)" "")
+          project-check (if (#{:file :project} object)
+                          "OR (m.object_type = 'project' AND m.object_id = p.id)" "")
+          ids  (db/create-array conn "uuid" ids)
+          sql  (str "SELECT " id " AS id FROM " path
+                    " WHERE " id " = ANY(?) AND EXISTS (
+                       SELECT 1 FROM root_only_deletion_marker m WHERE
+                         (m.object_type = 'team' AND m.object_id = t.id) "
+                    file-check " " project-check "
+                         OR (m.object_type = 'profile' AND EXISTS (
+                           SELECT 1 FROM team_profile_rel r JOIN profile owner ON owner.id = r.profile_id
+                            WHERE r.team_id = t.id AND r.profile_id = m.object_id
+                              AND r.is_owner AND owner.deleted_at IS NOT NULL
+                              AND NOT EXISTS (SELECT 1 FROM team_profile_rel member
+                                               WHERE member.team_id = t.id
+                                                 AND member.profile_id <> r.profile_id))))")]
+      ;; An exclusive team lock blocks the FK key-share lock used by a new
+      ;; membership. Existing memberships also need locks to prevent removal
+      ;; after the visibility check. Both locks are non-waiting: other paths
+      ;; can lock these rows in a different order. A concurrent profile marker
+      ;; remains subject to the documented independent-expiry race.
+      (db/exec! conn [(str "SELECT t.id FROM " path
+                           " WHERE " id " = ANY(?)
+                            ORDER BY t.id FOR UPDATE OF t NOWAIT")
+                      ids])
+      (db/exec! conn [(str "SELECT member.team_id, member.profile_id FROM " path
+                           " JOIN team_profile_rel member ON member.team_id = t.id
+                            WHERE " id " = ANY(?)
+                            ORDER BY member.team_id, member.profile_id FOR SHARE OF member NOWAIT")
+                      ids])
+      (into #{} (map :id) (db/exec! conn [sql ids])))))
+
+(defn- get-unblocked-rows
+  [cfg object id-fn rows]
+  (let [allowed   (profile-purge/get-unblocked-ids cfg object (into #{} (map id-fn) rows))
+        root-only (get-root-only-protected-ids cfg object allowed)
+        protected (case object
+                    :file (if (= id-fn :id)
+                            (when (libraries/file-jobs-enabled?)
+                              (libraries/get-marked-files cfg allowed))
+                            (get-marked-file-ids cfg allowed))
+                    :project (libraries/get-owned-projects cfg allowed)
+                    :team (libraries/get-owned-teams cfg allowed)
+                    nil)]
+    (filterv (fn [row]
+               (let [id (id-fn row)]
+                 (and (contains? allowed id)
+                      (not (contains? protected id))
+                      (not (contains? root-only id)))))
+             rows)))
+
+(defn- get-unblocked-font-rows
+  [{:keys [::db/conn] :as cfg} rows]
+  (let [allowed   (profile-purge/get-unblocked-ids cfg :team (into #{} (map :team-id) rows))
+        owned     (libraries/get-owned-teams cfg allowed)
+        protected (get-root-only-protected-ids cfg :team allowed)
+        live      (when (seq protected)
+                    (into #{} (map :id)
+                          (db/exec! conn ["SELECT t.id FROM team t WHERE t.id = ANY(?)
+                                           AND t.deleted_at IS NULL AND NOT EXISTS (
+                                             SELECT 1 FROM root_only_deletion_marker m
+                                              WHERE m.object_type = 'team' AND m.object_id = t.id)"
+                                          (db/create-array conn "uuid" protected)])))
+        hidden    (deletion-model/get-profile-root-hidden-team-ids conn live)]
+    ;; This is only discovery: the worker locks and rechecks visibility.
+    (filterv (fn [{:keys [team-id]}]
+               (and (contains? allowed team-id)
+                    (not (contains? owned team-id))
+                    (or (not (contains? protected team-id))
+                        (and (contains? live team-id) (not (contains? hidden team-id))))))
+             rows)))
 
 (defn- delete-profiles-chunk
   [cfg ids]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage] :as cfg}]
+                (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [ids (db/create-array conn "uuid" ids)]
                     (->> (db/exec! conn [sql:lock-profiles ids threshold])
-                         (reduce (fn [total {:keys [id photo-id deleted-at] :as row}]
+                         (reduce (fn [total {:keys [id] :as row}]
                                    (l/trc :obj "profile" :id (str id))
-
-                                   (if (prepare-deleted-profile cfg row)
-                                     (do
-                                       (some->> photo-id (sto/touch-object! storage))
-                                       (let [affected (-> (db/delete! conn :profile {:id id})
-                                                          (db/get-update-count))]
-                                         (when (pos? affected)
-                                           (orders/forget-orders cfg :profile [id]))
-                                         (+ total affected)))
-                                     total))
+                                   (let [{:keys [generation] :as order} (orders/get-deletion-order conn :profile id)]
+                                     (if (and (profile-purge/jobs-enabled?) (profile-data/own-order? id generation order))
+                                       total
+                                       (if-let [blocked (profile-data/prepare-deleted-profile cfg row order)]
+                                         (do (defer-profile id blocked) total)
+                                         (+ total (profile-data/delete-profile cfg row))))))
                                  0)))))
     (catch Throwable cause
       (l/err :obj "profile"
@@ -235,6 +277,7 @@
                         [total deleted-ids]
                         (->> (db/exec! conn [sql:lock-teams ids threshold])
                              (get-propagated-rows cfg :team)
+                             (get-unblocked-rows cfg :team :id)
                              (reduce (fn [[total deleted-ids] {:keys [id photo-id deleted-at]}]
                                        (l/trc :obj "team"
                                               :id (str id)
@@ -251,7 +294,7 @@
                                      [0 []]))]
                     (when (seq deleted-ids)
                       (orders/forget-orders cfg :team deleted-ids)
-                      (submit-hard-delete-event cfg :team-ids deleted-ids))
+                      (audit/submit-hard-delete-event cfg "objects-gc" :team-ids deleted-ids))
                     total)))
     (catch Throwable cause
       (l/err :obj "team"
@@ -275,12 +318,12 @@
 
 (def ^:private sql:get-fonts
   "SELECT id FROM team_font_variant
-    WHERE deleted_at IS NOT NULL
-      AND deleted_at <= ?
-    ORDER BY deleted_at ASC")
+    WHERE deleted_at IS NOT NULL AND deleted_at <= ?
+      AND (?::uuid IS NULL OR id > ?::uuid)
+    ORDER BY id LIMIT ?")
 
 (def ^:private sql:lock-fonts
-  "SELECT id, team_id, deleted_at, woff1_file_id, woff2_file_id, otf_file_id, ttf_file_id
+  "SELECT id, team_id, deleted_at
      FROM team_font_variant
     WHERE id = ANY(?::uuid[])
       AND deleted_at IS NOT NULL
@@ -288,49 +331,56 @@
       FOR UPDATE
      SKIP LOCKED")
 
-(defn- delete-fonts-chunk
-  [cfg ids]
+(defn- schedule-fonts-chunk
+  [cfg budget]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
-                  (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
-                  (let [ids (db/create-array conn "uuid" ids)]
-                    (->> (db/exec! conn [sql:lock-fonts ids threshold])
-                         (reduce (fn [total {:keys [id team-id deleted-at] :as font}]
-                                   (l/trc :obj "font-variant"
-                                          :id (str id)
-                                          :team-id (str team-id)
-                                          :deleted-at (ct/format-inst deleted-at))
-
-                                   ;; Mark as deleted the all related storage objects
-                                   (some->> (:woff1-file-id font) (sto/touch-object! storage))
-                                   (some->> (:woff2-file-id font) (sto/touch-object! storage))
-                                   (some->> (:otf-file-id font)   (sto/touch-object! storage))
-                                   (some->> (:ttf-file-id font)   (sto/touch-object! storage))
-
-                                   (let [affected (-> (db/delete! conn :team-font-variant {:id id})
-                                                      (db/get-update-count))]
-                                     (+ total affected)))
-                                 0)))))
+                (fn [{:keys [::db/conn ::threshold ::chunk-size] :as cfg}]
+                  (let [tenant (cf/get :tenant)
+                        free   (purge-queue/get-free-slots conn tenant)]
+                    (if (pos? (or free 0))
+                      (let [key   (str "objects-gc-font-variant:" tenant)
+                            _     (db/exec-one! conn ["INSERT INTO purge_discovery_cursor (object_type)
+                                                       VALUES (?) ON CONFLICT DO NOTHING" key])
+                            after (:after-id (db/exec-one! conn ["SELECT after_id FROM purge_discovery_cursor
+                                                                  WHERE object_type = ? FOR UPDATE" key]))
+                            limit (min (max 1 chunk-size) free budget)
+                            page  (db/exec! conn [sql:get-fonts threshold after after limit])
+                            ids   (mapv :id page)
+                            rows  (when (seq ids)
+                                    (->> (db/exec! conn [sql:lock-fonts (db/create-array conn "uuid" ids) threshold])
+                                         (get-unblocked-font-rows cfg)))
+                            more  (= limit (count ids))
+                            last-id (when more (peek ids))]
+                        (doseq [{:keys [id team-id]} rows]
+                          (purge-queue/submit-hierarchy
+                           cfg :team-font-variant id
+                           {:team-id team-id :font-variant-id id
+                            :reason {:version 1 :root {:type :font-variant :id id}}}))
+                        (db/exec-one! conn ["UPDATE purge_discovery_cursor SET after_at = ?, after_id = ?
+                                             WHERE object_type = ?"
+                                            (when last-id (ct/now)) last-id key])
+                        {:more more :scanned (count ids)})
+                      nil))))
     (catch Throwable cause
       (l/err :obj "font-variant"
-             :hint "error on chunk deletion, skipping it"
-             :chunk ids
+             :hint "error on chunk admission, retrying on the next run"
              :cause cause)
-      0)))
+      nil)))
 
-(defn- delete-fonts
-  [{:keys [::threshold ::chunk-size] :as cfg}]
-  (let [rf (fn ([total] total)
-             ([total chunk]
-              (let [deleted (delete-fonts-chunk cfg chunk)]
-                (jobs/heartbeat cfg)
-                (+ total deleted))))]
-    (db/tx-run! (assoc cfg ::db/read-only true)
-                (fn [{:keys [::db/conn]}]
-                  (transduce (comp (map :id) (partition-all chunk-size)) rf 0
-                             (db/plan conn [sql:get-fonts threshold]
-                                      {:fetch-size 5}))))))
+(defn- schedule-fonts
+  [cfg]
+  ;; Cursor and admission commit together. Scan at most 128 rows per run and
+  ;; stop at the end or when capacity is exhausted. Later sweeps retry skipped
+  ;; locks and failed jobs.
+  (loop [budget 128]
+    (let [{:keys [more scanned]} (schedule-fonts-chunk cfg budget)
+          remaining (- budget (or scanned 0))]
+      (jobs/heartbeat cfg)
+      (when (and more (pos? remaining))
+        (recur remaining))))
+  ;; Admission is not a physical deletion and does not count as processed.
+  0)
 
 (def ^:private sql:get-projects
   "SELECT id FROM project
@@ -356,6 +406,7 @@
                         [total deleted-ids]
                         (->> (db/exec! conn [sql:lock-projects ids threshold])
                              (get-propagated-rows cfg :project)
+                             (get-unblocked-rows cfg :project :id)
                              (reduce (fn [[total deleted-ids] {:keys [id team-id deleted-at]}]
                                        (l/trc :obj "project"
                                               :id (str id)
@@ -369,7 +420,7 @@
                                      [0 []]))]
                     (when (seq deleted-ids)
                       (orders/forget-orders cfg :project deleted-ids)
-                      (submit-hard-delete-event cfg :project-ids deleted-ids))
+                      (audit/submit-hard-delete-event cfg "objects-gc" :project-ids deleted-ids))
                     total)))
     (catch Throwable cause
       (l/err :obj "project"
@@ -405,44 +456,6 @@
       FOR UPDATE
      SKIP LOCKED")
 
-(def ^:private sql:delete-file-changes-of-files
-  "DELETE FROM file_change WHERE file_id = ANY(?::uuid[])")
-
-(def ^:private sql:delete-file-data-of-files
-  "DELETE FROM file_data WHERE file_id = ANY(?::uuid[])
-     RETURNING storage_object_id")
-
-(def ^:private sql:delete-file-media-objects-of-files
-  "DELETE FROM file_media_object WHERE file_id = ANY(?::uuid[])
-     RETURNING media_id, thumbnail_id")
-
-(def ^:private sql:delete-file-thumbnails-of-files
-  "DELETE FROM file_thumbnail WHERE file_id = ANY(?::uuid[])
-     RETURNING media_id")
-
-(def ^:private sql:delete-file-tagged-object-thumbnails-of-files
-  "DELETE FROM file_tagged_object_thumbnail WHERE file_id = ANY(?::uuid[])
-     RETURNING media_id")
-
-(def ^:private sql:lock-storage-objects
-  "SELECT id FROM storage_object
-    WHERE id = ANY(?::uuid[])
-    ORDER BY id
-      FOR UPDATE")
-
-(defn- storage-refs
-  [rows]
-  (into #{} (comp (mapcat (juxt :media-id :thumbnail-id :storage-object-id))
-                  (remove nil?))
-        rows))
-
-(defn- touch-storage-ref
-  [cfg {:keys [media-id thumbnail-id storage-object-id]}]
-  (let [storage (sto/resolve cfg ::db/reuse-conn true)]
-    (some->> media-id (sto/touch-object! storage))
-    (some->> thumbnail-id (sto/touch-object! storage))
-    (some->> storage-object-id (sto/touch-object! storage))))
-
 (defn- delete-files-chunk
   [cfg ids]
   (try
@@ -450,38 +463,17 @@
                 (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [ids    (db/create-array conn "uuid" ids)
-                        rows   (get-propagated-rows cfg :file (db/exec! conn [sql:lock-files ids threshold]))
-                        doomed (when (seq rows)
-                                 (db/create-array conn "uuid" (mapv :id rows)))
+                        rows   (->> (db/exec! conn [sql:lock-files ids threshold])
+                                    (get-propagated-rows cfg :file)
+                                    (get-unblocked-rows cfg :file :id))
                         ;; The file row wins over its descendants. Every child
                         ;; still pointing at a doomed file goes now, even if its
                         ;; own date was not reached or its mark was missed: a
                         ;; stale child must not roll back the whole chunk.
-                        _          (when (some? doomed)
-                                     (db/exec-one! conn [sql:delete-file-changes-of-files doomed]))
-                        data-rows  (when (some? doomed)
-                                     (db/exec! conn [sql:delete-file-data-of-files doomed]))
-                        media-rows (when (some? doomed)
-                                     (db/exec! conn [sql:delete-file-media-objects-of-files doomed]))
-                        thumb-rows (when (some? doomed)
-                                     (db/exec! conn [sql:delete-file-thumbnails-of-files doomed]))
-                        tagged-rows (when (some? doomed)
-                                      (db/exec! conn
-                                                [sql:delete-file-tagged-object-thumbnails-of-files doomed]))
-                        storage-ids (storage-refs (concat data-rows media-rows
-                                                          thumb-rows tagged-rows))
-                        ;; storage-gc-touched locks candidates by ascending id.
-                        ;; Take the same order before touching, in this same
-                        ;; transaction, so the two jobs cannot invert locks.
-                        _          (when (seq storage-ids)
-                                     (db/exec! conn [sql:lock-storage-objects
-                                                     (db/create-array conn "uuid"
-                                                                      (vec storage-ids))]))
-                        _          (when (some? doomed)
-                                     (run! (partial touch-storage-ref cfg) data-rows)
-                                     (run! (partial touch-storage-ref cfg) media-rows)
-                                     (run! (partial touch-storage-ref cfg) thumb-rows)
-                                     (run! (partial touch-storage-ref cfg) tagged-rows))
+                        _      (when (seq rows)
+                                 (let [ids (mapv :id rows)]
+                                   (libraries/lock-file-graphs conn ids)
+                                   (purge-data/delete-descendants cfg (db/create-array conn "uuid" ids))))
                         [total deleted-ids]
                         (->> rows
                              (reduce (fn [[total deleted-ids] {:keys [id deleted-at project-id]}]
@@ -490,6 +482,8 @@
                                               :project-id (str project-id)
                                               :deleted-at (ct/format-inst deleted-at))
 
+                                       (db/delete! conn :file-library-sync {:file-id id})
+                                       (db/delete! conn :file-library-sync {:library-file-id id})
                                        (let [affected (-> (db/delete! conn :file {:id id})
                                                           (db/get-update-count))]
                                          [(+ total affected)
@@ -497,7 +491,7 @@
                                      [0 []]))]
                     (when (seq deleted-ids)
                       (orders/forget-orders cfg :file deleted-ids)
-                      (submit-hard-delete-event cfg :file-ids deleted-ids))
+                      (audit/submit-hard-delete-event cfg "objects-gc" :file-ids deleted-ids))
                     total)))
     (catch Throwable cause
       (l/err :obj "file"
@@ -543,11 +537,12 @@
   [cfg rows]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
+                (fn [{:keys [::db/conn ::threshold ::sto/storage] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [file-ids (db/create-array conn "uuid" (map :file-id rows))
                         revns    (db/create-array conn "int8" (map :revn rows))]
                     (->> (db/exec! conn [sql:lock-file-thumbnails file-ids revns threshold])
+                         (get-unblocked-rows cfg :file :file-id)
                          (reduce (fn [total {:keys [file-id revn media-id deleted-at]}]
                                    (l/trc :obj "file-thumbnail"
                                           :file-id (str file-id)
@@ -602,11 +597,12 @@
   [cfg rows]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
+                (fn [{:keys [::db/conn ::threshold ::sto/storage] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [file-ids   (db/create-array conn "uuid" (map :file-id rows))
                         object-ids (db/create-array conn "text" (map :object-id rows))]
                     (->> (db/exec! conn [sql:lock-file-object-thumbnails file-ids object-ids threshold])
+                         (get-unblocked-rows cfg :file :file-id)
                          (reduce (fn [total {:keys [file-id object-id media-id deleted-at]}]
                                    (l/trc :obj "file-object-thumbnail"
                                           :file-id (str file-id)
@@ -666,10 +662,11 @@
   [cfg ids]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold ::sto/storage]}]
+                (fn [{:keys [::db/conn ::threshold ::sto/storage] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   (let [ids (db/create-array conn "uuid" ids)]
                     (->> (db/exec! conn [sql:lock-file-media-objects ids threshold])
+                         (get-unblocked-rows cfg :file :file-id)
                          (reduce (fn [total {:keys [id file-id deleted-at] :as fmo}]
                                    (l/trc :obj "file-media-object"
                                           :id (str id)
@@ -742,6 +739,7 @@
                     ;; to children; those dates must not bypass its lock.
                     (->> (db/exec! conn [sql:lock-file-data file-ids threshold
                                          file-ids ids threshold])
+                         (get-unblocked-rows cfg :file :file-id)
                          (reduce (fn [total {:keys [file-id id type deleted-at backend storage-object-id]}]
 
                                    (some->> storage-object-id
@@ -797,7 +795,10 @@
         AND deleted_at <= ?
         FOR UPDATE SKIP LOCKED
    )
-   SELECT fc.file_id, fc.id, fc.deleted_at FROM file_change AS fc
+   SELECT fc.file_id, fc.id, fc.deleted_at, fc.label, fc.kind,
+          (fc.deleted_at <= ? AND fc.deleted_at IS DISTINCT FROM
+           (SELECT f.deleted_at FROM file AS f WHERE f.id = fc.file_id)) AS independent_expiry
+     FROM file_change AS fc
     WHERE fc.file_id = ?
       AND fc.id = ANY(?::uuid[])
       AND (fc.file_id IN (SELECT id FROM expired_file)
@@ -806,11 +807,23 @@
                    (SELECT f.deleted_at FROM file AS f WHERE f.id = fc.file_id)))
       FOR UPDATE SKIP LOCKED")
 
+(defn- independent-revision?
+  [{:keys [label kind independent-expiry]}]
+  (and independent-expiry (nil? label) (= fchanges/revision-kind kind)))
+
+(defn- get-unblocked-file-changes
+  [cfg rows]
+  ;; Only a revision's own due expiry bypasses the hierarchy guard. Retained
+  ;; revisions and dates inherited from trash still follow the file.
+  (let [owned (into [] (remove independent-revision?) rows)
+        independent (filter independent-revision? rows)]
+    (into (get-unblocked-rows cfg :file :file-id owned) independent)))
+
 (defn- delete-file-changes-chunk
   [cfg rows]
   (try
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn ::threshold]}]
+                (fn [{:keys [::db/conn ::threshold] :as cfg}]
                   (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                   ;; The rows are locked per file, with a constant `file_id`,
                   ;; so the planner prunes to the partition that holds each
@@ -818,8 +831,9 @@
                   (->> (group-by :file-id rows)
                        (mapcat (fn [[file-id file-rows]]
                                  (let [ids (db/create-array conn "uuid" (map :id file-rows))]
-                                   (db/exec! conn [sql:lock-file-change file-id threshold
+                                   (db/exec! conn [sql:lock-file-change file-id threshold threshold
                                                    file-id ids threshold]))))
+                       (get-unblocked-file-changes cfg)
                        (reduce (fn [total {:keys [id file-id deleted-at]}]
                                  (l/trc :obj "file-change"
                                         :id (str id)
@@ -864,7 +878,8 @@
   {k (assoc v ::chunk-size 100)})
 
 (def schema:objects-gc-params
-  "Accept the old job params so queued jobs can finish while paused."
+  "Accept old job params while paused. The explicit collector does not let
+  :skip-delay bypass the deletion deadline."
   [:map {:closed true}
    [:skip-delay {:optional true} :boolean]
    [:chunk-size {:optional true} :int]])
@@ -882,26 +897,22 @@
   "Run the legacy physical purge. The paused worker job does not call it."
   ([cfg] (execute-objects-gc cfg {}))
   ([cfg params]
-   (let [threshold (if (:skip-delay params)
-                     (ct/in-future {:days 3650})
-                     (ct/now))
-         cfg       (assoc cfg
-                          ::threshold threshold
-                          ::chunk-size (or (:chunk-size params)
-                                           (::chunk-size cfg)))
+   (let [cfg   (assoc cfg
+                      ::threshold (ct/now)
+                      ::chunk-size (or (:chunk-size params)
+                                       (::chunk-size cfg)))
 
-         ;; NOTE: upload sessions go first: deleting a profile cascades to its
-         ;; sessions, which would hit the upload_session_chunk NO ACTION foreign
-         ;; key while mappings still exist.
-         total     (+ (delete-upload-sessions cfg)
-                      (delete-profiles cfg)
-                      (delete-file-media-objects cfg)
-                      (delete-file-object-thumbnails cfg)
-                      (delete-file-thumbnails cfg)
-                      (delete-file-data cfg)
-                      (delete-file-changes cfg)
-                      (delete-files cfg)
-                      (delete-projects cfg)
-                      (delete-fonts cfg)
-                      (delete-teams cfg))]
+         ;; The separate session pass owns only independent expiration.
+         ;; Account-caused sessions are reclaimed in the profile transaction.
+         total (+ (delete-upload-sessions cfg)
+                  (delete-profiles cfg)
+                  (delete-file-media-objects cfg)
+                  (delete-file-object-thumbnails cfg)
+                  (delete-file-thumbnails cfg)
+                  (delete-file-data cfg)
+                  (delete-file-changes cfg)
+                  (delete-files cfg)
+                  (delete-projects cfg)
+                  (schedule-fonts cfg)
+                  (delete-teams cfg))]
      {:processed total})))

@@ -12,7 +12,8 @@
    [app.main.worker :as main-worker]
    [app.util.worker :as uw]
    [app.worker.impl :as worker]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [clojure.string :as str]))
 
 (def ^:private apply-devenv-defaults @#'cf/apply-devenv-defaults)
 (def ^:private resolve-public-uri @#'cf/resolve-public-uri)
@@ -85,6 +86,27 @@
         (t/is (= cf/public-uri (get-in @message* [:config :public-uri]))))
       (finally
         (set! main-worker/instance old-instance)))))
+
+(t/deftest media-url-carries-and-clears-consumer-context
+  (let [file-id #uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        other-id #uuid "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        media-id #uuid "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        share-id #uuid "dddddddd-dddd-dddd-dddd-dddddddddddd"]
+    (try
+      (cf/set-current-media-file-id :workspace file-id)
+      (cf/set-current-share-id! share-id)
+      (let [url (cf/resolve-file-media {:id media-id} true)]
+        (t/is (str/includes? url (str media-id "/thumbnail")))
+        (t/is (str/includes? url (str "file-id=" file-id)))
+        (t/is (str/includes? url (str "share-id=" share-id))))
+      (cf/clear-current-media-file-id :viewer file-id)
+      (cf/clear-current-media-file-id :workspace other-id)
+      (t/is (str/includes? (cf/resolve-file-media {:id media-id}) (str "file-id=" file-id)))
+      (cf/clear-current-media-file-id :workspace file-id)
+      (t/is (not (str/includes? (cf/resolve-file-media {:id media-id}) "file-id=")))
+      (finally
+        (cf/set-current-share-id! nil)
+        (cf/clear-current-media-file-id :workspace file-id)))))
 
 (t/deftest public-uri-uses-only-a-configured-alternate-origin
   (let [base    "https://primary.example:8443/penpot"

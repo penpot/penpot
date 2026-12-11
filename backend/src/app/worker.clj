@@ -11,8 +11,9 @@
   `{:type ::retry}` in ex-data (optionally `:delay` with a duration or
   milliseconds, and `:strategy ::noop` to retry without counting the
   attempt); the runner will schedule the job for retry (respecting
-  max-retries) with exponential backoff. The public submit/invoke API
-  lives in `app.jobs`."
+  max-retries) with exponential backoff. A permanent business rejection
+  can set `::non-retryable true` to fail the job without retrying.
+  The public submit/invoke API lives in `app.jobs`."
   (:require
    [app.common.data :as d]))
 

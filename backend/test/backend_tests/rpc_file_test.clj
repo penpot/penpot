@@ -23,18 +23,22 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
+   [app.features.deletion-model :as deletion-model]
    [app.features.deletion-order :as deletion-order]
    [app.features.fdata :as fdata]
+   [app.features.library-purge :as libraries]
    [app.http :as http]
-   [app.jobs :as-alias jobs]
+   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.quotes :as quotes]
    [app.storage :as sto]
+   [app.tasks.purge-continuation :as continuation]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -42,6 +46,101 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(defn- purge-root
+  [object id]
+  (th/db-update! object {:deleted-at (ct/in-past "1h")} {:id id})
+  (t/is (= {:admitted 1} (th/run-task! (keyword (str (name object) "-purge-scheduler")) {})))
+  (loop [remaining 12]
+    (when (pos? remaining)
+      (doseq [row (th/db-exec! ["SELECT * FROM job WHERE status = 'new' AND queue = 'purge' ORDER BY created_at"])]
+        (t/is (= "completed" (:status (#'runner/execute-job th/*system* row)))))
+      (th/db-exec! ["UPDATE purge_continuation SET next_attempt_at = clock_timestamp() - interval '1 second'"])
+      (continuation/run-pass th/*system*)
+      (when (or (seq (th/db-query :job {:status "new" :queue "purge"}))
+                (seq (th/db-exec! ["SELECT 1 FROM purge_continuation LIMIT 1"])))
+        (recur (dec remaining))))))
+
+(t/deftest get-file-info-returns-a-live-file
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        result  (th/command! {::th/type :get-file-info :id (:id file)})]
+    (t/is (nil? (:error result)))
+    (t/is (= (:id file) (get-in result [:result :id])))))
+
+(t/deftest get-file-info-hides-a-file-in-a-deleted-project
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (th/db-update! :project {:deleted-at (ct/in-future "24h")} {:id (:default-project-id profile)})
+    (let [result (th/command! {::th/type :get-file-info :id (:id file)})]
+      (t/is (th/ex-of-type? (:error result) :not-found)))))
+
+(t/deftest get-file-info-hides-a-file-in-a-deleted-team
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (th/db-update! :team {:deleted-at (ct/in-future "24h")} {:id (:default-team-id profile)})
+    (let [result (th/command! {::th/type :get-file-info :id (:id file)})]
+      (t/is (th/ex-of-type? (:error result) :not-found)))))
+
+(t/deftest get-file-info-hides-a-file-in-a-root-only-profile-team
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id profile)})
+    (deletion-model/record th/*system* :profile (:id profile))
+    (let [result (th/command! {::th/type :get-file-info :id (:id file)})]
+      (t/is (th/ex-of-type? (:error result) :not-found)))))
+
+(t/deftest get-file-info-keeps-shared-team-visible-after-owner-deletion
+  (let [profile (th/create-profile* 1)
+        member  (th/create-profile* 2)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (th/db-insert! :team-profile-rel {:team-id (:default-team-id profile)
+                                      :profile-id (:id member)
+                                      :is-owner false
+                                      :is-admin false
+                                      :can-edit true})
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id profile)})
+    (deletion-model/record th/*system* :profile (:id profile))
+    (let [result (th/command! {::th/type :get-file-info :id (:id file)})]
+      (t/is (nil? (:error result)))
+      (t/is (= (:id file) (get-in result [:result :id]))))))
+
+(t/deftest library-references-include-a-consumer-in-a-restorable-project
+  (let [profile  (th/create-profile* 1)
+        project  (th/create-project* 1 {:profile-id (:id profile)
+                                        :team-id (:default-team-id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)})]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (th/db-update! :project {:deleted-at (ct/in-future "24h")} {:id (:id project)})
+    (let [out (th/command! {::th/type :get-library-file-references
+                            ::rpc/profile-id (:id profile)
+                            :file-id (:id library)})]
+      (t/is (nil? (:error out)))
+      (t/is (some #(= (:id consumer) (:id %)) (:result out))))))
+
+(t/deftest library-references-exclude-a-consumer-in-an-expired-project
+  (let [profile  (th/create-profile* 1)
+        project  (th/create-project* 1 {:profile-id (:id profile)
+                                        :team-id (:default-team-id profile)})
+        library  (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})
+        consumer (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)})]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (th/db-update! :project {:deleted-at (ct/in-past "1h")} {:id (:id project)})
+    (let [out (th/command! {::th/type :get-library-file-references
+                            ::rpc/profile-id (:id profile)
+                            :file-id (:id library)})]
+      (t/is (nil? (:error out)))
+      (t/is (not-any? #(= (:id consumer) (:id %)) (:result out))))))
 
 (defn- update-file!
   [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
@@ -936,10 +1035,7 @@
       (t/is (nil? (:error out)))
       (t/is (false? (-> out :result :is-shared))))))
 
-(t/deftest unsharing-a-library-touches-the-consumer-storage-object
-  ;; Regression: the absorption used to build a partial file map that dropped
-  ;; `:storage-object-id`, so the offloaded blob of the consumer was never
-  ;; touched and the storage GC could not reclaim it.
+(t/deftest unsharing-a-library-preserves-the-consumer-storage-object
   (let [profile  (th/create-profile* 1 {:is-active true})
         library  (th/create-file* 1 {:profile-id (:id profile)
                                      :project-id (:default-project-id profile)
@@ -965,12 +1061,86 @@
                               :is-shared false})]
         (t/is (nil? (:error out)))
 
-        (t/testing "the absorbed file rewrites its data and touches the old object"
+        (t/testing "the consumer's offloaded data remains unchanged"
           (let [row (th/db-get :file-data {:file-id (:id consumer) :id (:id consumer)})]
-            (t/is (= "db" (:backend row)))
-            (t/is (nil? (:storage-object-id row)))
-            (t/is (some? (:touched-at (th/db-get :storage-object {:id sobject}
-                                                 {::db/remove-deleted false}))))))))))
+            (t/is (= sobject (:storage-object-id row)))
+            (t/is (nil? (:touched-at (th/db-get :storage-object {:id sobject}
+                                                {::db/remove-deleted false}))))))))))
+
+(t/deftest unpublish-removes-incoming-links-and-sync-but-keeps-outgoing-links
+  (let [profile  (th/create-profile* 1)
+        opts     {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        upstream (th/create-file* 1 (assoc opts :is-shared true))
+        library  (th/create-file* 2 (assoc opts :is-shared true))
+        consumer (th/create-file* 3 opts)
+        incoming {:file-id (:id consumer) :library-file-id (:id library)}
+        outgoing {:file-id (:id library) :library-file-id (:id upstream)}
+        command  {::th/type :set-file-shared ::rpc/profile-id (:id profile)
+                  :id (:id library) :is-shared false}]
+    (th/link-file-to-library* {:file-id (:id consumer) :library-id (:id library)})
+    (th/link-file-to-library* {:file-id (:id library) :library-id (:id upstream)})
+    (let [before (th/db-get :file {:id (:id consumer)})]
+      (t/is (nil? (:error (th/command! command))))
+      (t/is (= (dissoc before :features)
+               (dissoc (th/db-get :file {:id (:id consumer)}) :features)))
+      (t/is (nil? (th/db-get :file-library-rel incoming)))
+      (t/is (nil? (th/db-get :file-library-sync incoming)))
+      (t/is (some? (th/db-get :file-library-rel outgoing)))
+      (t/is (some? (th/db-get :file-library-sync outgoing)))
+      (t/is (nil? (:error (th/command! command)))))))
+
+(t/deftest link-requires-a-published-library
+  (let [profile (th/create-profile* 1)
+        opts    {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        library (th/create-file* 1 opts)
+        file    (th/create-file* 2 opts)
+        link    {:file-id (:id file) :library-file-id (:id library)}
+        command {::th/type :link-file-to-library ::rpc/profile-id (:id profile)
+                 :file-id (:id file) :library-id (:id library)}]
+    (t/is (some? (:error (th/command! command))))
+    (t/is (nil? (th/db-get :file-library-rel link)))
+    (t/is (nil? (th/db-get :file-library-sync link)))
+    (t/is (nil? (:error (th/command! {::th/type :set-file-shared
+                                      ::rpc/profile-id (:id profile)
+                                      :id (:id library) :is-shared true}))))
+    (t/is (nil? (:error (th/command! command))))
+    (t/is (some? (th/db-get :file-library-rel link)))))
+
+(t/deftest unpublish-cleans-up-legacy-links-to-a-private-library
+  (let [profile (th/create-profile* 1)
+        opts    {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        library (th/create-file* 1 (assoc opts :is-shared true))
+        file    (th/create-file* 2 opts)
+        link    {:file-id (:id file) :library-file-id (:id library)}]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/db-update! :file {:is-shared false} {:id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/in-future "1h")} {:id (:id file)})
+    (let [before (th/db-get :file {:id (:id file)} {::db/remove-deleted false})]
+      (t/is (nil? (:error (th/command! {::th/type :set-file-shared
+                                        ::rpc/profile-id (:id profile)
+                                        :id (:id library) :is-shared false}))))
+      (t/is (nil? (th/db-get :file-library-rel link)))
+      (t/is (nil? (th/db-get :file-library-sync link)))
+      (t/is (= (dissoc before :features)
+               (dissoc (th/db-get :file {:id (:id file)} {::db/remove-deleted false}) :features))))))
+
+(t/deftest link-rejects-a-library-in-a-deleted-project
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        library (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:id project)
+                                    :is-shared true})
+        file    (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        link    {:file-id (:id file) :library-file-id (:id library)}]
+    (th/db-update! :project {:deleted-at (ct/in-future "1h")} {:id (:id project)})
+    (t/is (some? (:error (th/command! {::th/type :link-file-to-library
+                                       ::rpc/profile-id (:id profile)
+                                       :file-id (:id file)
+                                       :library-id (:id library)}))))
+    (t/is (nil? (th/db-get :file-library-rel link)))
+    (t/is (nil? (th/db-get :file-library-sync link)))))
 
 (t/deftest get-file-does-not-expose-the-storage-pointer
   (let [profile (th/create-profile* 1)
@@ -1078,6 +1248,238 @@
       (t/is (th/ex-info? error))
       (t/is (th/ex-of-type? error :not-found)))))
 
+(t/deftest unlink-marked-library-removes-direct-link-and-sync
+  (let [profile  (th/create-profile* 1)
+        library  (th/create-file* 1 {:project-id (:default-project-id profile)
+                                     :profile-id (:id profile) :is-shared true})
+        file     (th/create-file* 2 {:project-id (:default-project-id profile)
+                                     :profile-id (:id profile)})
+        link     {:file-id (:id file) :library-file-id (:id library)}]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (nil? (:error out)))
+        (t/is (nil? (th/db-get :file-library-rel link)))
+        (t/is (nil? (th/db-get :file-library-sync link)))))))
+
+(t/deftest unlink-library-in-marked-project
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        library (th/create-file* 1 {:project-id (:id project)
+                                    :profile-id (:id profile) :is-shared true})
+        file    (th/create-file* 2 {:project-id (:default-project-id profile)
+                                    :profile-id (:id profile)})
+        link    {:file-id (:id file) :library-file-id (:id library)}]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id project)})
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (nil? (:error out)))
+        (t/is (nil? (th/db-get :file-library-rel link)))
+        (t/is (nil? (th/db-get :file-library-sync link)))))))
+
+(t/deftest unlink-marked-library-requires-direct-link
+  (let [profile (th/create-profile* 1)
+        params  {:project-id (:default-project-id profile) :profile-id (:id profile)}
+        library (th/create-file* 1 (assoc params :is-shared true))
+        bridge  (th/create-file* 2 (assoc params :is-shared true))
+        file    (th/create-file* 3 params)
+        link    {:file-id (:id bridge) :library-file-id (:id library)}]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id bridge)})
+    (th/link-file-to-library* {:file-id (:id bridge) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (th/ex-of-type? (:error out) :not-found))
+        (t/is (some? (th/db-get :file-library-rel link)))
+        (t/is (some? (th/db-get :file-library-sync link)))))))
+
+(t/deftest unlink-marked-library-requires-consumer-permission
+  (let [owner   (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        params  {:project-id (:default-project-id owner) :profile-id (:id owner)}
+        library (th/create-file* 1 (assoc params :is-shared true))
+        file    (th/create-file* 2 params)
+        link    {:file-id (:id file) :library-file-id (:id library)}]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id other)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (th/ex-of-type? (:error out) :not-found))
+        (t/is (some? (th/db-get :file-library-rel link)))
+        (t/is (some? (th/db-get :file-library-sync link)))))))
+
+(defn- prepare-unlink-file-editor
+  []
+  (let [owner   (th/create-profile* 1)
+        editor  (th/create-profile* 2)
+        params  {:project-id (:default-project-id owner) :profile-id (:id owner)}
+        library (th/create-file* 1 (assoc params :is-shared true))
+        file    (th/create-file* 2 params)]
+    (th/db-insert! :team-profile-rel {:team-id (:default-team-id owner)
+                                      :profile-id (:id editor)
+                                      :is-owner false :is-admin false :can-edit false})
+    (th/db-insert! :file-profile-rel {:file-id (:id file) :profile-id (:id editor)
+                                      :is-owner false :is-admin false :can-edit true})
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    {:owner owner :editor editor :file file :library library}))
+
+(t/deftest consumer-editor-can-unlink-marked-library-without-library-edit-permission
+  (let [{:keys [editor file library]} (prepare-unlink-file-editor)]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id editor)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (nil? (:error out)))
+        (t/is (nil? (th/db-get :file-library-rel {:file-id (:id file)
+                                                  :library-file-id (:id library)})))))))
+
+(t/deftest consumer-editor-still-needs-edit-permission-for-active-library
+  (let [{:keys [editor file library]} (prepare-unlink-file-editor)
+        link {:file-id (:id file) :library-file-id (:id library)}]
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id editor)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (th/ex-of-type? (:error out) :not-found))
+        (t/is (some? (th/db-get :file-library-rel link)))
+        (t/is (some? (th/db-get :file-library-sync link)))))))
+
+(t/deftest unlink-marked-library-keeps-indirect-dependency
+  (let [profile (th/create-profile* 1)
+        params  {:project-id (:default-project-id profile) :profile-id (:id profile)}
+        library (th/create-file* 1 (assoc params :is-shared true))
+        bridge  (th/create-file* 2 (assoc params :is-shared true))
+        file    (th/create-file* 3 params)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id bridge)})
+    (th/link-file-to-library* {:file-id (:id bridge) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (conj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file) :library-id (:id library)})
+            inventory (th/command! {::th/type :get-file-libraries
+                                    ::rpc/profile-id (:id profile)
+                                    :file-id (:id file)
+                                    :include-deleted-libraries true})
+            found (some #(when (= (:id %) (:id library)) %) (:result inventory))]
+        (t/is (nil? (:error out)))
+        (t/is (nil? (:error inventory)))
+        (t/is (true? (:is-indirect found)))))))
+
+(t/deftest unlink-marked-library-rejects-cross-team-link
+  (let [owner   (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        library (th/create-file* 1 {:project-id (:default-project-id other)
+                                    :profile-id (:id other) :is-shared true})
+        file    (th/create-file* 2 {:project-id (:default-project-id owner)
+                                    :profile-id (:id owner)})
+        link    {:file-id (:id file) :library-file-id (:id library)}]
+    (th/db-insert! :file-library-rel link)
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id owner)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (th/ex-of-type? (:error out) :not-found))
+        (t/is (some? (th/db-get :file-library-rel link)))))))
+
+(t/deftest unlink-marked-library-rechecks-a-removed-link
+  (let [profile (th/create-profile* 1)
+        params  {:project-id (:default-project-id profile) :profile-id (:id profile)}
+        library (th/create-file* 1 (assoc params :is-shared true))
+        file    (th/create-file* 2 params)
+        link    {:file-id (:id file) :library-file-id (:id library)}
+        lock-graphs libraries/lock-file-graphs
+        changed (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (conj cf/flags :preserve-deleted-libraries)
+                  libraries/lock-file-graphs
+                  (fn [conn ids]
+                    (when (compare-and-set! changed false true)
+                      (db/tx-run! th/*system*
+                                  (fn [cfg]
+                                    (lock-graphs (::db/conn cfg) ids)
+                                    (db/delete! cfg :file-library-rel link))))
+                    (lock-graphs conn ids))]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is @changed)
+        (t/is (th/ex-of-type? (:error out) :not-found))
+        (t/is (some? (th/db-get :file-library-sync link)))))))
+
+(t/deftest unlink-marked-library-retries-graph-contention
+  (let [profile (th/create-profile* 1)
+        params  {:project-id (:default-project-id profile) :profile-id (:id profile)}
+        library (th/create-file* 1 (assoc params :is-shared true))
+        file    (th/create-file* 2 params)
+        link    {:file-id (:id file) :library-file-id (:id library)}]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (with-redefs [cf/flags (conj cf/flags :preserve-deleted-libraries)]
+      (db/tx-run! th/*system*
+                  (fn [{:keys [::db/conn]}]
+                    (libraries/lock-team-graph conn (:default-team-id profile))
+                    (let [out (th/command! {::th/type :unlink-file-from-library
+                                            ::rpc/profile-id (:id profile)
+                                            :file-id (:id file) :library-id (:id library)})]
+                      (t/is (instance? java.sql.SQLTransientException (:error out)))
+                      (t/is (some? (th/db-get :file-library-rel link)))))))))
+
+(t/deftest file-graph-lock-serializes-with-preservation-disabled
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:project-id (:default-project-id profile)
+                                    :profile-id (:id profile)})]
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (db/tx-run! th/*system*
+                  (fn [{:keys [::db/conn]}]
+                    (libraries/lock-team-graph conn (:default-team-id profile))
+                    (t/is (thrown? java.sql.SQLTransientException
+                                   (db/tx-run! th/*system*
+                                               (fn [{:keys [::db/conn]}]
+                                                 (libraries/lock-file-graphs conn [(:id file)]))))))))))
+
+(t/deftest team-graph-locks-serialize-with-preservation-disabled
+  (let [profile (th/create-profile* 1)
+        team-id (:default-team-id profile)]
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (db/tx-run! th/*system*
+                  (fn [{:keys [::db/conn]}]
+                    (libraries/lock-team-graph conn team-id)
+                    (t/is (thrown? java.sql.SQLTransientException
+                                   (db/tx-run! th/*system*
+                                               (fn [{:keys [::db/conn]}]
+                                                 (libraries/lock-team-graphs conn [team-id]))))))))))
+
+(t/deftest consumer-editor-can-unlink-library-in-marked-project
+  (let [{:keys [owner editor file library]} (prepare-unlink-file-editor)
+        link {:file-id (:id file) :library-file-id (:id library)}
+        project (th/create-project* 1 {:profile-id (:id owner)
+                                       :team-id (:default-team-id owner)})]
+    (th/db-update! :file {:project-id (:id project)} {:id (:id library)})
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id project)})
+    (with-redefs [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (let [out (th/command! {::th/type :unlink-file-from-library
+                              ::rpc/profile-id (:id editor)
+                              :file-id (:id file) :library-id (:id library)})]
+        (t/is (nil? (:error out)))
+        (t/is (nil? (th/db-get :file-library-rel link)))
+        (t/is (nil? (th/db-get :file-library-sync link)))))))
+
 
 (t/deftest permissions-checks-update-file-library-status
   (let [profile1 (th/create-profile* 1)
@@ -1180,7 +1582,7 @@
     (t/is (some? after))
     (t/is (pos? (compare (:synced-at after) (:synced-at before))))))
 
-(t/deftest update-file-library-sync-status-without-link-creates-sync-row
+(t/deftest update-file-library-sync-status-without-link-does-not-create-sync-row
   (let [profile (th/create-profile* 1)
         file1   (th/create-file* 1 {:project-id (:default-project-id profile)
                                     :profile-id (:id profile)
@@ -1195,9 +1597,8 @@
         sync    (th/db-get :file-library-sync {:file-id (:id file2)
                                                :library-file-id (:id file1)})]
 
-    (t/is (nil? (:error out)))
-    (t/is (some? sync))
-    (t/is (some? (:synced-at sync)))))
+    (t/is (some? (:error out)))
+    (t/is (nil? sync))))
 
 
 (t/deftest deletion
@@ -1253,10 +1654,9 @@
     (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
-    ;; run permanent deletion
-    (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-legacy-objects-gc {})]
-        (t/is (= 3 (:processed result)))))
+    ;; Advance the deadline and run the registered root through the purge queue.
+    (purge-root :file (:id file))
+    (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
 
     ;; query the list of file libraries of a after hard deletion
     (let [data {::th/type :get-file-libraries
@@ -2038,7 +2438,7 @@
 
 
 
-(t/deftest file-gc-with-media-assets-and-absorb-library
+(t/deftest file-gc-with-media-assets-and-deleted-library
   (let [storage (:app.storage/storage th/*system*)
         profile (th/create-profile* 1)
 
@@ -2154,33 +2554,29 @@
     (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-1)})))
     (t/is (true? (th/run-legacy-file-gc {:file-id (:id file-2)})))
 
-    ;; Now proceed to delete file and absorb it
+    ;; Deleting the library keeps its media until the file is purged.
     (let [data {::th/type :delete-file
                 ::rpc/profile-id (:id profile)
                 :id (:id file-1)}
           out  (th/command! data)]
       (t/is (th/success? out)))
 
-    (th/run-pending-jobs)
-
-    ;; Check that file media object references are marked all for deletion
     (let [rows (th/db-exec! ["SELECT * FROM file_media_object ORDER BY created_at ASC"])]
       ;; (pp/pprint rows)
       (t/is (= 2 (count rows)))
 
       (t/is (= (:id file-1) (:file-id (get rows 0))))
-      (t/is (some? (:deleted-at (get rows 0))))
+      (t/is (nil? (:deleted-at (get rows 0))))
 
       (t/is (= (:id file-2) (:file-id (get rows 1))))
       (t/is (nil? (:deleted-at (get rows 1)))))
 
-    (th/run-legacy-objects-gc {:skip-delay true})
+    (purge-root :file (:id file-1))
 
     (let [rows (th/db-exec! ["SELECT * FROM file_media_object ORDER BY created_at ASC"])]
       (t/is (= 1 (count rows)))
-
       (t/is (= (:id file-2) (:file-id (get rows 0))))
-      (t/is (nil? (:deleted-at (get rows 0)))))))
+      (t/is (every? (comp nil? :deleted-at) rows)))))
 
 (t/deftest delete-shared-library-with-storage-file-data
   (binding [cf/config (assoc cf/config :file-data-backend "storage")]
@@ -2202,8 +2598,7 @@
         (th/link-file-to-library* {:file-id (:id file)
                                    :library-id (:id library)})
 
-        ;; Add a component to the library and an instance of it to the
-        ;; referencing file, so absorption has something to move.
+        ;; Add a component and an instance referencing the library.
         (update-file!
          :file-id (:id library)
          :profile-id (:id profile)
@@ -2273,25 +2668,19 @@
                                            :id (:id library)})))
           (th/run-pending-jobs)
 
-          ;; The task swallows absorption errors, so verify the persisted result.
-          ;; Absorption runs inside the job, and the job only gets the
-          ;; components of its own cfg, so this also needs
-          ;; `:app.tasks.delete-object/job-def` to carry `::sto/storage`.
           (let [deleted (db/get* th/*pool* :file {:id (:id library)}
                                  {::db/remove-deleted false})
                 out     (th/command! {::th/type :get-file
                                       ::rpc/profile-id (:id profile)
                                       :id (:id file)})]
             (t/is (some? (:deleted-at deleted)))
-            (t/is (false? (:is-shared deleted)))
+            (t/is (true? (:is-shared deleted)))
             (t/is (th/success? out))
-            (t/is (= (inc baseline) (get-in out [:result :revn])))
+            (t/is (= baseline (get-in out [:result :revn])))
             (t/is (= (:id file) (get-in out [:result :data :id])))
 
-            ;; The component must be absorbed into the file local library
-            ;; and the instance must point to the local copy.
-            (t/is (some? (get-in out [:result :data :components c-id])))
-            (t/is (= (:id file)
+            (t/is (nil? (get-in out [:result :data :components c-id])))
+            (t/is (= (:id library)
                      (get-in out [:result :data :pages-index f-page
                                   :objects inst-id :component-file])))))))))
 
@@ -2340,60 +2729,24 @@
 
     {:library library :file file :other other :tokens-lib tokens-lib}))
 
-(defn- check-tokens-absorbed
-  "The file is its own tokens source, with a copy of the tokens lib, and
-  keeps its tokens status; the other file is not changed."
-  [{:keys [file other tokens-lib]}]
-  (let [file-data  (:data (bfc/get-file th/*system* (:id file)))
-        other-data (:data (bfc/get-file th/*system* (:id other)))]
-    (t/is (nil? (cfo/get-tokens-source file-data)))
-    (t/is (= (ctob/export-dtcg-json tokens-lib)
-             (ctob/export-dtcg-json (cfo/get-tokens-lib file-data))))
-    (t/is (= {:active-themes #{"/test-theme"}
-              :active-sets #{"test-set"}}
-             (cfo/ids->names (cfo/get-tokens-status file-data)
-                             (cfo/get-tokens-lib file-data))))
-    (t/is (nil? (cfo/get-tokens-lib other-data)))))
-
-(t/deftest delete-shared-library-absorbs-its-tokens-lib
+(t/deftest delete-shared-library-preserves-its-tokens-link
   (let [profile (th/create-profile* 1)
-        {:keys [library file] :as prepared} (prepare-tokens-library profile)
+        {:keys [library file]} (prepare-tokens-library profile)
         out     (th/command! {::th/type :delete-file
                               ::rpc/profile-id (:id profile)
                               :id (:id library)})]
     (t/is (nil? (:error out)))
 
-    ;; The relations stay until the deletion task runs: the job
-    ;; captures the dependents, removes the relations and absorbs
-    ;; them there.
     (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
     (t/is (= (:id library)
              (cfo/get-tokens-source (:data (bfc/get-file th/*system* (:id file))))))
 
     (th/run-pending-jobs)
-    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))
-    (check-tokens-absorbed prepared)))
+    (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
+    (t/is (= (:id library)
+             (cfo/get-tokens-source (:data (bfc/get-file th/*system* (:id file))))))))
 
-(t/deftest delete-shared-library-absorb-failure-keeps-cascade-going
-  ;; If the absorb blows up, the savepoint rolls it back and the
-  ;; cascade goes on: the file is still marked deleted and the job
-  ;; succeeds. The relations are dropped before the absorb runs, so
-  ;; they do not survive a failed absorb; the dependents keep the data
-  ;; they had before the absorb was attempted.
-  (let [profile (th/create-profile* 1)
-        {:keys [library]} (prepare-tokens-library profile)
-        out     (th/command! {::th/type :delete-file
-                              ::rpc/profile-id (:id profile)
-                              :id (:id library)})]
-    (t/is (nil? (:error out)))
-    (with-redefs [files/absorb-library (fn [& _] (throw (ex-info "boom" {})))]
-      (th/run-pending-jobs))
-    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))
-    (t/is (some? (:deleted-at (th/db-get :file {:id (:id library)} {::db/remove-deleted false}))))))
-
-(t/deftest delete-shared-library-queues-job-without-file-ids
-  ;; The cascade captures the dependents itself: the RPC no longer
-  ;; snapshots them into the job params.
+(t/deftest delete-shared-library-registers-root-without-cascade-job
   (let [profile (th/create-profile* 1)
         {:keys [library]} (prepare-tokens-library profile)
         submitted (atom nil)]
@@ -2402,8 +2755,9 @@
                               ::rpc/profile-id (:id profile)
                               :id (:id library)})]
         (t/is (nil? (:error out)))))
-    (t/is (= :delete-object (::jobs/name @submitted)))
-    (t/is (not (contains? (::jobs/params @submitted) :file-ids)))))
+    (t/is (nil? @submitted))
+    (t/is (deletion-model/registered? th/*system* :file (:id library)))
+    (t/is (seq (th/db-query :file-library-rel {:library-file-id (:id library)})))))
 
 (t/deftest delete-project-skips-absorb-for-files-dying-together
   ;; When the whole project dies, absorbing the shared library into
@@ -2430,15 +2784,12 @@
     (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
     (t/is (= revn (:revn (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
     ;; The hard delete cascades the relations away with their files.
-    (th/run-legacy-objects-gc {:skip-delay true})
+    (purge-root :project (:id proj))
     (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
     (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))))
 
-(t/deftest delete-object-absorbs-with-deprecated-file-ids
-  ;; Deploy window: a job queued by the previous release carries the
-  ;; dependents in :file-ids and its RPC already deleted the relations.
-  ;; The live lookup finds nothing, so the worker must trust the
-  ;; snapshot instead of skipping the absorb silently.
+(t/deftest delete-object-accepts-deprecated-file-ids-without-copying
+  ;; A legacy job can carry dependents after an old RPC removed the links.
   (let [profile   (th/create-profile* 6 {:is-active true})
         team-id   (:default-team-id profile)
         proj      (th/create-project* 6 {:profile-id (:id profile) :team-id team-id})
@@ -2458,13 +2809,11 @@
                                   :id (:id library)
                                   :deleted-at deadline
                                   :file-ids [(:id dependent)]})
-    (t/is (> (:revn (th/db-get :file {:id (:id dependent)} {::db/remove-deleted false}))
+    (t/is (= (:revn (th/db-get :file {:id (:id dependent)} {::db/remove-deleted false}))
              revn))))
 
-(t/deftest delete-project-absorbs-into-surviving-dependent
-  ;; The doomed-set only skips files that die in the same cascade: a
-  ;; dependent in another project of the team survives, so the library
-  ;; must be absorbed into it (and only into it).
+(t/deftest delete-project-preserves-links-to-surviving-dependent
+  ;; A dependent in another project keeps its link without a payload rewrite.
   (let [profile  (th/create-profile* 5 {:is-active true})
         team-id  (:default-team-id profile)
         proj-a   (th/create-project* 5 {:profile-id (:id profile) :team-id team-id})
@@ -2485,17 +2834,13 @@
                             :id (:id proj-a)})]
       (t/is (nil? (:error out))))
     (th/run-pending-jobs)
-    ;; The survivor absorbed the library; its relation is gone.
-    (t/is (> (:revn (th/db-get :file {:id (:id survivor)} {::db/remove-deleted false}))
+    (t/is (= (:revn (th/db-get :file {:id (:id survivor)} {::db/remove-deleted false}))
              revn-sur))
-    (t/is (empty? (th/db-query :file-library-rel {:file-id (:id survivor)})))
-    ;; The doomed file did not absorb anything.
+    (t/is (not (empty? (th/db-query :file-library-rel {:file-id (:id survivor)}))))
     (t/is (= revn-doom (:revn (th/db-get :file {:id (:id doomed)} {::db/remove-deleted false}))))))
 
 (t/deftest delete-team-skips-absorb-for-files-dying-together
-  ;; Team deletions skip absorb entirely (*team-deletion*): a library
-  ;; in project A used from project B dies with the team, so absorb
-  ;; never runs and the relations stay until the hard delete.
+  ;; Links between projects stay until the hard delete.
   (let [profile (th/create-profile* 4 {:is-active true})
         team    (th/create-team* 4 {:profile-id (:id profile)})
         proj-a  (th/create-project* 4 {:profile-id (:id profile) :team-id (:id team)})
@@ -2507,35 +2852,32 @@
                                     :project-id (:id proj-b)})
         _       (th/link-file-to-library* {:file-id (:id file)
                                            :library-id (:id library)})
-        revn    (:revn (th/db-get :file {:id (:id file)}))
-        calls   (atom 0)]
+        revn    (:revn (th/db-get :file {:id (:id file)}))]
     (let [out (th/command! {::th/type :delete-team
                             ::rpc/profile-id (:id profile)
                             :id (:id team)})]
       (t/is (nil? (:error out))))
-    (with-redefs [files/absorb-library (fn [& _] (swap! calls inc) nil)]
-      (th/run-pending-jobs))
-    (t/is (zero? @calls))
+    (th/run-pending-jobs)
     (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
     (t/is (= revn (:revn (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
     ;; The hard delete cascades the relations away with their files.
-    (th/run-legacy-objects-gc {:skip-delay true})
+    (purge-root :team (:id team))
     (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
     (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))))
 
-(t/deftest unpublish-shared-library-absorbs-its-tokens-lib
+(t/deftest unpublish-shared-library-does-not-copy-its-tokens-lib
   (let [profile (th/create-profile* 1)
-        {:keys [library] :as prepared} (prepare-tokens-library profile)
+        {:keys [library file]} (prepare-tokens-library profile)
         out     (th/command! {::th/type :set-file-shared
                               ::rpc/profile-id (:id profile)
                               :id (:id library)
                               :is-shared false})]
     (t/is (nil? (:error out)))
-    (check-tokens-absorbed prepared)))
+    (t/is (= (:id library)
+             (cfo/get-tokens-source (:data (bfc/get-file th/*system* (:id file))))))))
 
 (t/deftest unpublishing-a-library-keeps-its-consumers-readable
-  ;; The test helpers enable all supported features, so these files use
-  ;; fdata/pointer-map and the absorbed page is stored as a fragment
+  ;; The test helpers enable fdata/pointer-map for these files.
   (let [profile  (th/create-profile* 1 {:is-active true})
         library  (th/create-file* 1 {:profile-id (:id profile)
                                      :project-id (:default-project-id profile)
@@ -2577,16 +2919,14 @@
                             :is-shared false})]
       (t/is (nil? (:error out))))
 
-    ;; The absorption changed the page of the shape: the consumer reads
-    ;; it back, with the fill now linked to its own color
     (let [out  (th/command! {::th/type :get-file
                              ::rpc/profile-id (:id profile)
                              :id (:id consumer)})
           data (-> out :result :data)
           fill (get-in data [:pages-index page-id :objects shape-id :fills 0])]
       (t/is (nil? (:error out)))
-      (t/is (contains? (:colors data) color-id))
-      (t/is (= (:id consumer) (:fill-color-ref-file fill))))))
+      (t/is (not (contains? (:colors data) color-id)))
+      (t/is (= (:id library) (:fill-color-ref-file fill))))))
 
 (t/deftest deleted-files-permanently-delete
   (let [prof    (th/create-profile* 1 {:is-active true})
@@ -2829,6 +3169,17 @@
       (t/is (= :end event))
       result)))
 
+(defn- check-restore-expired
+  [profile ids]
+  (let [out    (th/command! {::th/type :restore-deleted-team-files
+                             ::rpc/profile-id (:id profile)
+                             :team-id (:default-team-id profile)
+                             :ids ids})
+        frames (th/consume-sse (:result out))]
+    (t/is (th/success? out))
+    (t/is (= [:error] (mapv first frames)))
+    (t/is (= :restore-deadline-expired (get-in frames [0 1 :code])))))
+
 (defn- get-deletion-date
   [table where]
   (:deleted-at (th/db-get table where {::db/remove-deleted false})))
@@ -2856,7 +3207,7 @@
       (t/is (some? (deletion-order/get-deletion-order th/*system* :project (:id project))))
       (t/is (some? (deletion-order/get-deletion-order th/*system* :file (:id file)))))))
 
-(t/deftest durable-restore-excludes-expired-files-after-locking
+(t/deftest durable-restore-rejects-expired-files-after-locking
   (let [profile  (th/create-profile* 1)
         project  (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
         file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
@@ -2866,8 +3217,12 @@
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
       (let [selection (db/tx-run! th/*system* #'files/get-restore-scope team-id #{(:id file)})]
         (binding [ct/*clock* (ct/fixed-clock deadline)]
-          (t/is (= #{} (db/tx-run! th/*system* files/apply-restore-order (uuid/next)
-                                   {:profile-id (:id profile) :team-id team-id :selection selection}))))
+          (let [error (try
+                        (db/tx-run! th/*system* files/apply-restore-order (uuid/next)
+                                    {:profile-id (:id profile) :team-id team-id :selection selection})
+                        nil
+                        (catch clojure.lang.ExceptionInfo cause cause))]
+            (t/is (= :restore-deadline-expired (:code (ex-data error))))))
         (t/is (= deadline (get-deletion-date :project {:id (:id project)})))
         (t/is (nil? (get-deletion-date :file {:id (:id file)})))))))
 
@@ -2896,6 +3251,30 @@
         (t/is (= later (get-deletion-date :file {:id (:id sibling)})))
         (t/is (= generation (:generation (deletion-order/get-deletion-order
                                           th/*system* :file (:id sibling)))))))))
+
+(t/deftest synchronous-partial-restore-preserves-independent-sibling
+  (let [profile    (th/create-profile* 1)
+        project    (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+        options    {:profile-id (:id profile) :project-id (:id project)}
+        selected   (th/create-file* 1 options)
+        sibling    (th/create-file* 2 options)
+        unmarked   (th/create-file* 3 options)
+        now        (ct/inst "2026-10-31T00:00:00Z")
+        deadline   (ct/plus now (ct/duration {:days 1}))
+        later      (ct/plus deadline (ct/duration {:days 1}))
+        generation (uuid/next)]
+    (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
+    (th/db-update! :file {:deleted-at later} {:id (:id sibling)})
+    (db/tx-run! th/*system* deletion-order/record-order :file (:id sibling)
+                {:generation generation :root-type :file :root-id (:id sibling)})
+    (with-redefs [cf/flags (disj cf/flags :deletion-generations)]
+      (binding [ct/*clock* (ct/fixed-clock now)]
+        (t/is (= #{(:id selected)}
+                 (run-trash-command :restore-deleted-team-files profile #{(:id selected)})))))
+    (t/is (= later (get-deletion-date :file {:id (:id sibling)})))
+    (t/is (= generation (:generation (deletion-order/get-deletion-order
+                                      th/*system* :file (:id sibling)))))
+    (t/is (= deadline (get-deletion-date :file {:id (:id unmarked)})))))
 
 (t/deftest permanently-deleting-a-project-purges-history-of-unlisted-files
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -2928,7 +3307,7 @@
       (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id version)}
                              {::db/remove-deleted false}))))))
 
-(t/deftest restore-before-project-cascade-keeps-unrequested-files-in-trash
+(t/deftest restore-root-only-project-reopens-unmarked-siblings
   (let [profile (th/create-profile* 1 {:is-active true})
         project (th/create-project* 1 {:profile-id (:id profile)
                                        :team-id (:default-team-id profile)})
@@ -2944,12 +3323,12 @@
       (t/is (= {first-id deadline other-id deadline} (get-trash-deadlines profile)))
 
       (t/is (= #{first-id} (run-trash-command :restore-deleted-team-files profile #{first-id})))
-      (t/is (= {other-id deadline} (get-trash-deadlines profile)))
+      (t/is (empty? (get-trash-deadlines profile)))
       (th/run-pending-jobs)
       (t/is (nil? (get-deletion-date :project {:id (:id project)})))
       (t/is (nil? (get-deletion-date :file {:id first-id})))
       (t/is (nil? (get-deletion-date :file-data {:file-id first-id :id first-id})))
-      (t/is (= deadline (get-deletion-date :file {:id other-id})))
+      (t/is (nil? (get-deletion-date :file {:id other-id})))
       (t/is (nil? (get-deletion-date :file-data {:file-id other-id :id other-id}))))))
 
 (t/deftest expired-project-prevents-restore-even-with-a-later-file-deadline
@@ -2967,23 +3346,23 @@
       (th/db-update! :file {:deleted-at later} {:id later-id})
       (t/is (= {first-id deadline later-id deadline} (get-trash-deadlines profile)))
       (binding [ct/*clock* (ct/fixed-clock deadline)]
-        (t/testing "at the deadline, before the project job"
+        (t/testing "at the deadline"
           (t/is (empty? (get-trash-deadlines profile)))
-          (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{first-id later-id})))
+          (check-restore-expired profile #{first-id later-id})
           (t/is (= deadline (get-deletion-date :project {:id (:id project)})))
           (t/is (= later (get-deletion-date :file {:id later-id}))))
         (t/testing "repeating a deletion does not reopen the restore window"
-          (t/is (th/success? (th/command! {::th/type :delete-project
-                                           ::rpc/profile-id (:id profile)
-                                           :id (:id project)})))
+          (t/is (some? (:error (th/command! {::th/type :delete-project
+                                             ::rpc/profile-id (:id profile)
+                                             :id (:id project)}))))
           (t/is (= deadline (get-deletion-date :project {:id (:id project)})))
           (t/is (empty? (get-trash-deadlines profile))))
-        (th/run-pending-jobs)
-        (t/testing "at the deadline, after the project job"
+        (th/run-task! :delete-object {:object :project :id (:id project) :deleted-at deadline})
+        (t/testing "a legacy cascade cannot change the registered project"
           (t/is (empty? (get-trash-deadlines profile)))
-          (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{first-id later-id})))
+          (check-restore-expired profile #{first-id later-id})
           (t/is (= deadline (get-deletion-date :project {:id (:id project)})))
-          (t/is (= deadline (get-deletion-date :file {:id later-id})))
+          (t/is (= later (get-deletion-date :file {:id later-id})))
           (t/is (nil? (get-deletion-date :file-data {:file-id later-id :id later-id}))))))))
 
 (t/deftest live-project-deadline-does-not-extend-expired-or-purged-files
@@ -2998,19 +3377,18 @@
         earlier   (ct/minus now (ct/duration {:days 1}))]
     (th/db-update! :file {:deleted-at earlier} {:id expired})
     (binding [ct/*clock* (ct/fixed-clock now)]
-      (t/is (th/success? (th/command! {::th/type :delete-project
-                                       ::rpc/profile-id (:id profile)
-                                       :id (:id project)})))
+      ;; Simulate a legacy project mark without a root-only marker.
+      (th/db-update! :project {:deleted-at (ct/in-future "48h")} {:id (:id project)})
       (t/is (= #{purged} (run-trash-command :permanently-delete-team-files profile #{purged})))
       (let [deadline (get-deletion-date :project {:id (:id project)})]
         (t/testing "before the cascade"
           (t/is (= {available deadline} (get-trash-deadlines profile)))
-          (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{expired purged})))
+          (check-restore-expired profile #{expired purged})
           (t/is (= deadline (get-deletion-date :project {:id (:id project)}))))
-        (th/run-pending-jobs)
+        (th/run-task! :delete-object {:object :project :id (:id project) :deleted-at deadline})
         (t/testing "after the cascade"
           (t/is (= {available deadline} (get-trash-deadlines profile)))
-          (t/is (= #{} (run-trash-command :restore-deleted-team-files profile #{expired purged})))
+          (check-restore-expired profile #{expired purged})
           (t/is (= earlier (get-deletion-date :file {:id expired})))
           (t/is (= now (get-deletion-date :file {:id purged})))
           (t/is (nil? (get-deletion-date :file-data {:file-id purged :id purged})))
@@ -3586,6 +3964,173 @@
         (t/is (nil? (:error out)))
         (t/is (contains? (:result out) :data))
         (t/is (not (contains? (:result out) :storage-object-id)))))))
+
+(defn- create-linked-library
+  []
+  (let [profile (th/create-profile* 1)
+        params  {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        source  (th/create-file* 1 params)
+        library (th/create-file* 2 (assoc params :is-shared true))]
+    (th/link-file-to-library* {:file-id (:id source) :library-id (:id library)})
+    {:profile profile :source source :library library}))
+
+(t/deftest deleted-library-inventory-requires-opt-in
+  (let [{:keys [profile source library]} (create-linked-library)
+        query {::th/type :get-file-libraries
+               ::rpc/profile-id (:id profile)
+               :file-id (:id source)}
+        at    (ct/now)]
+    (th/db-update! :file {:deleted-at at} {:id (:id library)})
+    (t/is (= [] (:result (th/command! query))))
+    (let [{:keys [result error]} (th/command! (assoc query :include-deleted-libraries true))]
+      (t/is (nil? error))
+      (t/is (= [(:id library)] (mapv :id result)))
+      (t/is (some? (:deleted-at (first result))))
+      (t/is (false? (:is-indirect (first result)))))))
+
+(t/deftest scoped-library-resolution-can-load-deleted-dependencies-of-a-deleted-library
+  (let [{:keys [profile source library]} (create-linked-library)
+        nested (th/create-file* 3 {:profile-id (:id profile)
+                                   :project-id (:default-project-id profile)
+                                   :is-shared true})]
+    (th/link-file-to-library* {:file-id (:id library) :library-id (:id nested)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id nested)})
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [libs (bfc/get-resolved-file-libraries cfg source)]
+                    (t/is (nil? (get libs (:id library))))
+                    (t/is (nil? (get libs (:id nested)))))))
+    (bfc/run-linked-library-read
+     th/*system*
+     (fn [cfg]
+       (let [libs   (bfc/get-resolved-file-libraries cfg source)
+             parent (get libs (:id library))
+             deps   (bfc/get-resolved-file-libraries cfg parent)
+             child  (get deps (:id nested))]
+         (t/is (= (:id library) (:id parent)))
+         (t/is (= (:id nested) (:id child)))
+         (t/is (pmap/pointer-map? (get-in child [:data :pages-index (first (get-in child [:data :pages]))]))))))))
+
+(t/deftest get-linked-library-keeps-direct-file-access-restricted
+  (let [{:keys [profile source library]} (create-linked-library)
+        fragment (first (th/db-query :file-data {:file-id (:id library) :type "fragment"}))
+        params   {::rpc/profile-id (:id profile)
+                  :file-id (:id source)
+                  :library-id (:id library)}
+        at       (ct/now)]
+    (th/run-task! :offload-file-data {:file-id (:id library)})
+    (th/db-update! :file {:deleted-at at} {:id (:id library)})
+    (th/db-update! :file-data {:deleted-at at} {:file-id (:id library)})
+    (let [file (th/command-raw! (assoc params ::th/type :get-linked-library))
+          page (th/command-raw! (assoc params
+                                       ::th/type :get-linked-library-fragment
+                                       :fragment-id (:id fragment)))]
+      (t/is (= (:id library) (:id file)))
+      (t/is (= [(:id fragment)] (vec (fdata/get-used-pointer-ids (:data file)))))
+      (t/is (not (contains? file :storage-object-id)))
+      (t/is (= #{:id :file-id :created-at :data} (set (keys page))))
+      (t/is (= (:id library) (:file-id page)))
+      (t/is (map? (:data page)))
+      (t/is (= "no-store" (get-in (meta file) [::http/headers "cache-control"])))
+      (t/is (= "no-store" (get-in (meta page) [::http/headers "cache-control"]))))
+    (let [out (th/command! {::th/type :get-file
+                            ::rpc/profile-id (:id profile)
+                            :id (:id library)})]
+      (t/is (th/ex-of-type? (:error out) :not-found)))
+    (let [out (th/command! {::th/type :get-file-fragment
+                            ::rpc/profile-id (:id profile)
+                            :file-id (:id library)
+                            :fragment-id (:id fragment)})]
+      (t/is (th/ex-of-type? (:error out) :not-found)))))
+
+(t/deftest linked-library-fragment-rejects-pointers-outside-the-current-library
+  (let [{:keys [profile source library]} (create-linked-library)
+        old-page (first (th/db-query :file-data {:file-id (:id library) :type "fragment"}))
+        page-id  (first (get-in library [:data :pages]))
+        other    (first (th/db-query :file-data {:file-id (:id source) :type "fragment"}))
+        query    {::th/type :get-linked-library-fragment
+                  ::rpc/profile-id (:id profile)
+                  :file-id (:id source)
+                  :library-id (:id library)}]
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id library)
+                  :changes [{:type :mod-page :id page-id :name "Changed"}])
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (t/is (some? (th/db-get :file-data {:file-id (:id library) :id (:id old-page)})))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query :fragment-id (:id old-page)))) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query :fragment-id (:id other)))) :not-found))))
+
+(t/deftest linked-library-fragment-rechecks-origin-access
+  (let [{:keys [profile source library]} (create-linked-library)
+        fragment (first (th/db-query :file-data {:file-id (:id library) :type "fragment"}))
+        viewer   (th/create-profile* 2)
+        member   {:profile-id (:id viewer) :team-id (:default-team-id profile)}
+        query    {::th/type :get-linked-library-fragment
+                  ::rpc/profile-id (:id viewer)
+                  :file-id (:id source)
+                  :library-id (:id library)
+                  :fragment-id (:id fragment)}]
+    (th/db-insert! :team-profile-rel member)
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (t/is (= (:id fragment) (get-in (th/command! query) [:result :id])))
+    (db/delete! th/*system* :team-profile-rel member)
+    (t/is (th/ex-of-type? (:error (th/command! query)) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! (-> query
+                                                   (assoc ::th/type :get-linked-library)
+                                                   (dissoc :fragment-id))))
+                          :not-found))))
+
+(t/deftest linked-library-dependency-cannot-cross-a-team-and-return
+  (let [{:keys [profile source library]} (create-linked-library)
+        outsider (th/create-profile* 2)
+        bridge   (th/create-file* 3 {:profile-id (:id outsider)
+                                     :project-id (:default-project-id outsider)
+                                     :is-shared true})
+        query    {::rpc/profile-id (:id profile)
+                  :file-id (:id source)}]
+    (db/delete! th/*system* :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id bridge)})
+    (th/db-insert! :file-library-rel {:file-id (:id bridge) :library-file-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (t/is (= [] (:result (th/command! (assoc query
+                                             ::th/type :get-file-libraries
+                                             :include-deleted-libraries true)))))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query
+                                                      ::th/type :get-linked-library
+                                                      :library-id (:id library))))
+                          :not-found))))
+
+(t/deftest linked-library-fragment-follows-the-last-valid-path
+  (let [{:keys [profile source library]} (create-linked-library)
+        project  (th/create-project* 2 {:profile-id (:id profile)
+                                        :team-id (:default-team-id profile)})
+        bridge   (th/create-file* 3 {:profile-id (:id profile)
+                                     :project-id (:id project)
+                                     :is-shared true})
+        fragment (first (th/db-query :file-data {:file-id (:id library) :type "fragment"}))
+        direct   {:file-id (:id source) :library-file-id (:id library)}
+        query    {::th/type :get-linked-library-fragment
+                  ::rpc/profile-id (:id profile)
+                  :file-id (:id source)
+                  :library-id (:id library)
+                  :fragment-id (:id fragment)}]
+    (th/link-file-to-library* {:file-id (:id source) :library-id (:id bridge)})
+    (th/link-file-to-library* {:file-id (:id bridge) :library-id (:id library)})
+    (th/db-insert! :file-library-rel {:file-id (:id library) :library-file-id (:id source)})
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id project)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (db/delete! th/*system* :file-library-rel direct)
+    (let [query' (-> query
+                     (select-keys [::rpc/profile-id :file-id])
+                     (assoc ::th/type :get-file-libraries :include-deleted-libraries true))
+          libs   (into {} (map (juxt :id identity)) (:result (th/command! query')))]
+      (t/is (= #{(:id bridge) (:id library)} (set (keys libs))))
+      (t/is (some? (:deleted-at (get libs (:id bridge)))))
+      (t/is (true? (:is-indirect (get libs (:id library))))))
+    (t/is (= (:id fragment) (get-in (th/command! query) [:result :id])))
+    (db/delete! th/*system* :file-library-rel {:file-id (:id source) :library-file-id (:id bridge)})
+    (t/is (th/ex-of-type? (:error (th/command! query)) :not-found))))
 
 (t/deftest share-link-fragment-access-denied
   (let [owner   (th/create-profile* 1 {:is-active true})

@@ -11,10 +11,13 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.features.deletion-order :as deletion-order]
    [app.jobs :as jobs]
    [app.rpc :as-alias rpc]
+   [app.storage :as sto]
    [app.tasks.delete-object :as delete-object]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [mockery.core :refer [with-mocks]]))
@@ -67,24 +70,23 @@
         params  {:object :snapshot :id (uuid/next) :generation (uuid/next)}]
     (t/is (false? ((::jobs/validator job-def) params)))))
 
-(t/deftest generated-deletion-is-not-executed-by-the-legacy-handler
+(t/deftest generated-deletion-requires-a-matching-order-without-the-flag
   (let [profile  (th/create-profile* 1)
-        file     (th/create-file* 1 {:profile-id (:id profile)
-                                     :project-id (:default-project-id profile)
-                                     :is-shared true})
-        file-id  (:id file)
-        params   {:object :file :id file-id :generation (uuid/next)}
-        error    (try (th/run-task! :delete-object params)
-                      (catch Throwable cause cause))]
-    (t/is (th/ex-of-code? error :deletion-generation-not-enabled))
-    (t/is (true? (:is-shared (th/db-get :file {:id file-id}))))))
+        project  (th/create-project* 1 {:profile-id (:id profile)
+                                        :team-id (:default-team-id profile)})
+        file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        params   {:object :project :id (:id project) :generation (uuid/next)}]
+    (th/db-update! :project {:deleted-at (ct/in-future "1h")} {:id (:id project)})
+    (with-redefs [cf/flags (disj cf/flags :deletion-generations)]
+      (th/run-task! :delete-object params))
+    (t/is (nil? (:deleted-at (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))))
 
 (t/deftest deletion-order-reads-persisted-lineage-without-inferring-it
   (let [profile    (th/create-profile* 1)
         project-id (:default-project-id profile)
         team-id    (:default-team-id profile)
         generation (uuid/next)]
-    (th/run-task! :delete-object {:object :project :id project-id :deleted-at (ct/now)})
+    (th/db-update! :project {:deleted-at (ct/now)} {:id project-id})
     (t/is (nil? (deletion-order/get-deletion-order th/*system* :project project-id)))
     (th/db-insert! :object-deletion-order {:object-type "project"
                                            :object-id project-id
@@ -127,32 +129,301 @@
     (run-restore (get-pending-restore))
     (t/is (= [:end file-ids] (last (th/consume-sse (:result out)))))))
 
-(t/deftest deleting-a-file-enqueues-the-recorded-generation
+(defn- get-deletion-mark
+  [object id]
+  (:deleted-at (th/db-get object {:id id} {::db/remove-deleted false})))
+
+(defn- submit-generated-deletion
+  [object id]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (let [at (ct/in-future "48h")]
+                  (db/update! cfg object {:deleted-at at} {:id id})
+                  (deletion-order/submit-delete cfg object id at)))))
+
+(t/deftest trash-uses-the-earliest-file-or-project-deadline
+  (let [profile    (th/create-profile* 1)
+        team-id    (:default-team-id profile)
+        project-id (:id (th/create-project* 1 {:profile-id (:id profile) :team-id team-id}))
+        opts       {:profile-id (:id profile) :project-id project-id}
+        file-id    (:id (th/create-file* 1 opts))
+        sibling-id (:id (th/create-file* 2 opts))
+        deadline   (ct/inst "2026-10-31T00:00:00Z")
+        later      (ct/plus deadline (ct/duration "1h"))
+        get-trash  #(-> (th/command! {::th/type :get-team-deleted-files
+                                      ::rpc/profile-id (:id profile)
+                                      :team-id team-id})
+                        :result)]
+    (th/db-update! :project {:deleted-at deadline} {:id project-id})
+    (th/db-update! :file {:deleted-at later} {:id file-id})
+    (binding [ct/*clock* (ct/fixed-clock (ct/minus deadline (ct/duration "1s")))]
+      (t/is (= {file-id deadline sibling-id deadline}
+               (into {} (map (juxt :id :will-be-deleted-at)) (get-trash)))))
+    (binding [ct/*clock* (ct/fixed-clock deadline)]
+      (t/is (empty? (get-trash))))))
+
+(t/deftest a-stale-legacy-cascade-cannot-extend-an-expired-file-deadline
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))
+        expired (ct/truncate (ct/in-past "1h") :micros)]
+    (th/db-update! :file {:deleted-at expired} {:id file-id})
+    (th/run-task! :delete-object {:object :file :id file-id :deleted-at (ct/in-future "48h")})
+    (t/is (= expired (get-deletion-mark :file file-id)))))
+
+(t/deftest permanent-delete-keeps-an-earlier-deadline
+  (let [profile    (th/create-profile* 1)
+        team-id    (:default-team-id profile)
+        project-id (:id (th/create-project* 1 {:profile-id (:id profile) :team-id team-id}))
+        file-id    (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project-id}))
+        expired    (ct/truncate (ct/in-past "1h") :micros)]
+    (th/db-update! :file {:deleted-at expired} {:id file-id})
+    (th/db-update! :project {:deleted-at expired} {:id project-id})
+    (let [out (th/command! {::th/type :permanently-delete-team-files
+                            ::rpc/profile-id (:id profile)
+                            :team-id team-id
+                            :ids #{file-id}
+                            :project-ids #{project-id}})]
+      (t/is (= [:end #{file-id}] (last (th/consume-sse (:result out)))))
+      (t/is (= expired (get-deletion-mark :file file-id)))
+      (t/is (= expired (get-deletion-mark :project project-id))))))
+
+(t/deftest legacy-restore-rejects-the-whole-selection-when-a-file-expires
+  (let [profile   (th/create-profile* 1)
+        opts      {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        restorable (:id (th/create-file* 1 opts))
+        expired   (:id (th/create-file* 2 opts))]
+    (th/db-update! :file {:deleted-at (ct/in-future "1h")} {:id restorable})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id expired})
+    (let [out    (submit-restore-in-trash profile #{restorable expired})
+          frames (th/consume-sse (:result out))]
+      (t/is (= [:error] (mapv first frames)))
+      (t/is (= :restore-deadline-expired (get-in frames [0 1 :code])))
+      (t/is (some? (get-deletion-mark :file expired)))
+      (t/is (some? (get-deletion-mark :file restorable))))
+    (let [out (submit-restore-in-trash profile #{restorable})]
+      (t/is (= [:end #{restorable}] (last (th/consume-sse (:result out))))))))
+
+(t/deftest permanent-delete-does-not-advance-the-personal-default-project
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        future     (ct/in-future "48h")]
+    (th/db-update! :project {:deleted-at future} {:id project-id})
+    (let [before (get-deletion-mark :project project-id)
+          out    (th/command! {::th/type :permanently-delete-team-files
+                               ::rpc/profile-id (:id profile)
+                               :team-id (:default-team-id profile)
+                               :ids #{}
+                               :project-ids #{project-id}})]
+      (t/is (nil? (:error out)))
+      (t/is (= [:end #{}] (last (th/consume-sse (:result out)))))
+      (t/is (= before (get-deletion-mark :project project-id)))
+      (t/is (empty? (get-pending-deletes))))))
+
+(t/deftest a-direct-delete-job-cannot-mark-the-personal-default
+  (let [profile (th/create-profile* 1)
+        id      (:default-team-id profile)
+        result  (try (th/run-task! :delete-object {:object :team :id id :deleted-at (ct/now)})
+                     (catch clojure.lang.ExceptionInfo cause cause))]
+    (t/is (th/ex-of-code? result :personal-default-deletion))
+    (t/is (nil? (get-deletion-mark :team id)))
+    (t/is (nil? (get-deletion-mark :project (:default-project-id profile))))))
+
+(t/deftest restore-retries-a-locked-file-before-its-deadline
+  (let [profile (th/create-profile* 1)
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)}))]
+    (th/db-update! :file {:deleted-at (ct/in-future "1h")} {:id file-id})
+    (db/tx-run! (assoc th/*system* ::db/rollback true)
+                (fn [cfg]
+                  (db/get cfg :file {:id file-id} {::db/remove-deleted false ::db/for-update true})
+                  (let [out (submit-restore-in-trash profile #{file-id})]
+                    (t/is (= [:error] (mapv first (th/consume-sse (:result out)))))
+                    (t/is (some? (get-deletion-mark :file file-id))))))
+    (let [out (submit-restore-in-trash profile #{file-id})]
+      (t/is (= [:end #{file-id}] (last (th/consume-sse (:result out))))))))
+
+(t/deftest queued-restore-rechecks-the-project-deadline-at-execution
+  (let [profile    (th/create-profile* 1)
+        project-id (:id (th/create-project* 1 {:profile-id (:id profile)
+                                               :team-id (:default-team-id profile)}))
+        file-id    (:id (th/create-file* 1 {:profile-id (:id profile)
+                                            :project-id project-id}))
+        sibling-id (:id (th/create-file* 2 {:profile-id (:id profile)
+                                            :project-id project-id}))
+        deadline   (ct/inst "2026-10-31T00:00:00Z")]
+    (th/db-update! :project {:deleted-at deadline} {:id project-id})
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (let [out (binding [ct/*clock* (ct/fixed-clock (ct/minus deadline (ct/duration "1s")))]
+                  (submit-restore-in-trash profile #{file-id}))]
+        (t/is (nil? (:error out)))
+        (let [job-id (:id (get-pending-restore))
+              _      (th/db-update! :job {:status "scheduled"} {:id job-id})
+              job    (th/db-get :job {:id job-id})
+              result (binding [ct/*clock* (ct/fixed-clock deadline)]
+                       (#'runner/execute-job th/*system* job))]
+          (t/is (= "failed" (:status result)))
+          (t/is (th/ex-of-code? (:error result) :restore-deadline-expired))
+          (when (= "failed" (:status result))
+            (jobs/fail th/*system* job-id (#'runner/error-report (:error result)))
+            (t/is (= :restore-deadline-expired (get-in (th/consume-sse (:result out)) [0 1 :code])))))
+        (t/is (some? (get-deletion-mark :project project-id)))
+        (t/is (nil? (get-deletion-mark :file sibling-id)))
+        (t/is (empty? (th/db-query :job {:name "propagate-restore-file-deletions"})))))))
+
+(t/deftest queued-generated-deletion-runs-without-the-generations-flag
   (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+    (let [profile (th/create-profile* 1)
+          project (th/create-project* 1 {:profile-id (:id profile) :team-id (:default-team-id profile)})
+          file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})]
+      (submit-generated-deletion :project (:id project))
+      (let [[params] (vals (get-pending-deletes))]
+        (with-redefs [cf/flags (disj cf/flags :deletion-generations :root-only-deletion)]
+          (th/run-task! :delete-object params))
+        (t/is (some? (get-deletion-mark :file (:id file))))
+        (t/is (= (:generation params)
+                 (:generation (deletion-order/get-deletion-order th/*system* :file (:id file)))))
+        (t/is (some? (:propagated-at (deletion-order/get-deletion-order th/*system* :project (:id project)))))))))
+
+(t/deftest root-only-file-deletion-records-a-marker-without-enqueuing-a-cascade
+  (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
     (let [profile (th/create-profile* 1)
           file    (th/create-file* 1 {:profile-id (:id profile)
                                       :project-id (:default-project-id profile)})
-          out     (th/command! {::th/type :delete-file
+          result  (th/command! {::th/type :delete-file
                                 ::rpc/profile-id (:id profile)
-                                :id (:id file)})
-          [params] (vals (get-pending-deletes))
-          order   (deletion-order/get-deletion-order th/*system* :file (:id file))]
-      (t/is (nil? (:error out)))
-      (t/is (some? (:deleted-at (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
-      (t/is (uuid? (:generation order)))
-      (t/is (= {:object :file :id (:id file) :generation (:generation order)} params))
-      (t/is (= [:file (:id file)] ((juxt :root-type :root-id) order))))))
+                                :id (:id file)})]
+      (t/is (nil? (:error result)))
+      (t/is (some? (get-deletion-mark :file (:id file))))
+      (t/is (true? (deletion-model/registered? th/*system* :file (:id file))))
+      (t/is (empty? (get-pending-deletes))))))
 
-(t/deftest a-failed-delete-submission-rolls-back-the-new-generation
+(t/deftest root-only-file-marker-and-delete-rollback-together
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)
+                  deletion-model/record (fn [& _] (throw (ex-info "Marker failed" {:type :internal})))]
+      (let [result (th/command! {::th/type :delete-file
+                                 ::rpc/profile-id (:id profile)
+                                 :id (:id file)})]
+        (t/is (th/ex-of-type? (:error result) :internal))))
+    (t/is (nil? (get-deletion-mark :file (:id file))))
+    (t/is (false? (deletion-model/registered? th/*system* :file (:id file))))))
+
+(t/deftest restoring-a-root-only-project-keeps-independently-deleted-files
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        sibling (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)})
+        live    (th/create-file* 3 {:profile-id (:id profile) :project-id (:id project)})
+        deadline (ct/in-future "24h")]
+    (th/db-update! :project {:deleted-at deadline} {:id (:id project)})
+    (th/db-update! :file {:deleted-at deadline} {:id (:id sibling)})
+    (deletion-model/record th/*system* :project (:id project))
+    (deletion-model/record th/*system* :file (:id sibling))
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (restore-files-in-trash profile #{(:id file)}))
+    (t/is (nil? (get-deletion-mark :project (:id project))))
+    (t/is (nil? (get-deletion-mark :file (:id file))))
+    (t/is (nil? (get-deletion-mark :file (:id live))))
+    (t/is (some? (get-deletion-mark :file (:id sibling))))
+    (t/is (false? (deletion-model/registered? th/*system* :project (:id project))))
+    (t/is (true? (deletion-model/registered? th/*system* :file (:id sibling))))))
+
+(t/deftest restoring-a-root-only-file-keeps-independently-deleted-media
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        storage (::sto/storage th/*system*)
+        object  (sto/put-object! storage {::sto/content (sto/content "media")
+                                          :bucket "file-media-object"
+                                          :content-type "image/png"})
+        media   (th/create-file-media-object* {:file-id (:id file) :media-id (:id object)})
+        at      (ct/in-future "24h")]
+    (th/db-update! :file {:deleted-at at} {:id (:id file)})
+    (th/db-update! :file-media-object {:deleted-at at} {:id (:id media)})
+    (deletion-model/record th/*system* :file (:id file))
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (restore-files-in-trash profile #{(:id file)}))
+    (t/is (nil? (get-deletion-mark :file (:id file))))
+    (t/is (false? (deletion-model/registered? th/*system* :file (:id file))))
+    (t/is (some? (:deleted-at (th/db-get :file-media-object {:id (:id media)}
+                                         {::db/remove-deleted false}))))))
+
+(t/deftest synchronous-restore-removes-the-root-only-file-marker
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (th/db-update! :file {:deleted-at (ct/in-future "24h")} {:id (:id file)})
+    (deletion-model/record th/*system* :file (:id file))
+    (with-redefs [cf/flags (disj cf/flags :deletion-generations :root-only-deletion)]
+      (let [out (submit-restore-in-trash profile #{(:id file)})]
+        (t/is (nil? (:error out)))
+        (t/is (= [:end #{(:id file)}] (last (th/consume-sse (:result out)))))))
+    (t/is (nil? (get-deletion-mark :file (:id file))))
+    (t/is (false? (deletion-model/registered? th/*system* :file (:id file))))))
+
+(t/deftest restoring-a-root-only-project-does-not-report-a-marked-file-as-restored
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        at      (ct/in-future "24h")]
+    (th/db-update! :project {:deleted-at at} {:id (:id project)})
+    (th/db-update! :file {:deleted-at at} {:id (:id file)})
+    (deletion-model/record th/*system* :project (:id project))
+    (deletion-model/record th/*system* :file (:id file))
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (let [out (submit-restore-in-trash profile #{(:id file)})]
+        (t/is (nil? (:error out)))
+        (run-restore (get-pending-restore))
+        (t/is (= [:end #{}] (last (th/consume-sse (:result out)))))))
+    (t/is (nil? (get-deletion-mark :project (:id project))))
+    (t/is (some? (get-deletion-mark :file (:id file))))
+    (t/is (true? (deletion-model/registered? th/*system* :file (:id file))))))
+
+(t/deftest restoring-a-root-only-project-ignores-an-expired-independent-file
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})]
+    (th/db-update! :project {:deleted-at (ct/in-future "24h")} {:id (:id project)})
+    (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
+    (deletion-model/record th/*system* :project (:id project))
+    (deletion-model/record th/*system* :file (:id file))
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (let [out (submit-restore-in-trash profile #{(:id file)})]
+        (t/is (nil? (:error out)))
+        (run-restore (get-pending-restore))
+        (t/is (= [:end #{}] (last (th/consume-sse (:result out)))))))
+    (t/is (nil? (get-deletion-mark :project (:id project))))
+    (t/is (some? (get-deletion-mark :file (:id file))))))
+
+(t/deftest permanent-delete-keeps-the-existing-root-only-file-model
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (th/db-update! :file {:deleted-at (ct/in-future "24h")} {:id (:id file)})
+    (deletion-model/record th/*system* :file (:id file))
+    (let [result (th/command! {::th/type :permanently-delete-team-files
+                               ::rpc/profile-id (:id profile)
+                               :team-id (:default-team-id profile)
+                               :ids #{(:id file)}})]
+      (t/is (nil? (:error result)))
+      (th/consume-sse (:result result)))
+    (t/is (true? (deletion-model/registered? th/*system* :file (:id file))))
+    (t/is (not (ct/is-after? (get-deletion-mark :file (:id file)) (ct/now))))
+    (t/is (empty? (get-pending-deletes)))))
+
+(t/deftest a-failed-legacy-delete-submission-rolls-back-the-new-generation
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})]
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)
                   jobs/submit (fn [& _] (throw (ex-info "Submission failed" {:type :internal})))]
-      (let [out (th/command! {::th/type :delete-file
-                              ::rpc/profile-id (:id profile)
-                              :id (:id file)})]
-        (t/is (th/ex-of-type? (:error out) :internal))))
+      (t/is (thrown? Exception (submit-generated-deletion :file (:id file)))))
     (t/is (nil? (:deleted-at (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
     (t/is (nil? (deletion-order/get-deletion-order th/*system* :file (:id file))))
     (t/is (empty? (get-pending-deletes)))))
@@ -164,11 +435,8 @@
             project    (th/create-project* 1 {:profile-id (:id profile)
                                               :team-id (:default-team-id profile)})
             file       (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
-            out        (th/command! {::th/type :delete-project
-                                     ::rpc/profile-id (:id profile)
-                                     :id (:id project)})
+            _          (submit-generated-deletion :project (:id project))
             [params]   (vals (get-pending-deletes))]
-        (t/is (nil? (:error out)))
         (th/run-task! :delete-object params)
         (th/run-task! :delete-object params)
         (let [order (deletion-order/get-deletion-order th/*system* :file (:id file))]
@@ -177,16 +445,173 @@
           (t/is (some? (:propagated-at order))))
         (t/is (= 1 (count (cascade-events audit-mock))))))))
 
-(t/deftest a-matching-deadline-does-not-prove-legacy-authority
+(t/deftest pending-legacy-cascade-executes-with-generations-enabled
   (let [profile    (th/create-profile* 1)
-        project-id (:default-project-id profile)
+        project-id (:id (th/create-project* 1 {:profile-id (:id profile)
+                                               :team-id (:default-team-id profile)}))
         file-id    (:id (th/create-file* 1 {:profile-id (:id profile) :project-id project-id}))
         at         (ct/inst "2026-10-31T00:00:00.123456Z")]
     (th/db-update! :project {:deleted-at at} {:id project-id})
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
       (th/run-task! :delete-object {:object :project :id project-id :deleted-at at}))
-    (t/is (nil? (:deleted-at (th/db-get :file {:id file-id} {::db/remove-deleted false}))))
+    (t/is (some? (:deleted-at (th/db-get :file {:id file-id} {::db/remove-deleted false}))))
     (t/is (nil? (deletion-order/get-deletion-order th/*system* :project project-id)))))
+
+(t/deftest root-only-transition-preserves-pending-legacy-cascades
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        at      (ct/in-future "24h")]
+    (th/db-update! :project {:deleted-at at} {:id (:id project)})
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations :root-only-deletion)]
+      (th/run-task! :delete-object {:object :project :id (:id project) :deleted-at at}))
+    (t/is (some? (get-deletion-mark :file (:id file))))
+    (t/is (false? (deletion-model/registered? th/*system* :project (:id project))))))
+
+(defn- create-marked-descendant-fixture
+  []
+  (let [profile  (th/create-profile* 1)
+        team     (th/create-team* 1 {:profile-id (:id profile)})
+        root     (th/create-project* 1 {:profile-id (:id profile) :team-id (:id team)})
+        project  (th/create-project* 2 {:profile-id (:id profile) :team-id (:id team)})
+        nested   (th/create-file* 1 {:profile-id (:id profile) :project-id (:id root)})
+        marked   (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)})
+        ordinary (th/create-file* 3 {:profile-id (:id profile) :project-id (:id project)})
+        snapshot (th/command! {::th/type :create-file-snapshot
+                               ::rpc/profile-id (:id profile)
+                               :file-id (:id marked)
+                               :label "Snapshot"})
+        at       (ct/truncate (ct/in-future "48h") :micros)]
+    (t/is (nil? (:error snapshot)))
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (doseq [[object id] [[:project (:id root)] [:file (:id marked)]]]
+                    (db/get* cfg object {:id id} {::db/for-update true})
+                    (db/update! cfg object {:deleted-at at} {:id id})
+                    (deletion-model/record cfg object id))))
+    {:team team :root root :project project :nested nested :marked marked
+     :ordinary ordinary :snapshot-id (get-in snapshot [:result :id]) :deadline at}))
+
+(defn- check-marked-descendant-fixture
+  [{:keys [root project nested marked ordinary snapshot-id deadline]} audit-mock]
+  (t/is (= deadline (get-deletion-mark :project (:id root))))
+  (t/is (= deadline (get-deletion-mark :file (:id marked))))
+  (t/is (nil? (get-deletion-mark :file (:id nested))))
+  (t/is (nil? (:deleted-at (th/db-get :file-change {:id snapshot-id} {::db/remove-deleted false}))))
+  (t/is (some? (get-deletion-mark :project (:id project))))
+  (t/is (some? (get-deletion-mark :file (:id ordinary))))
+  (let [objects (get-in (first (cascade-events audit-mock)) [:props :objects])]
+    (t/is (not (some #{(:id root)} (:project-ids objects))))
+    (t/is (not (some #{(:id marked) (:id nested)} (:file-ids objects))))
+    (t/is (some #{(:id ordinary)} (:file-ids objects)))))
+
+(t/deftest legacy-parent-job-skips-root-only-descendant-subtrees
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (let [{:keys [team deadline] :as fixture} (create-marked-descendant-fixture)]
+      (th/db-update! :team {:deleted-at deadline} {:id (:id team)})
+      (with-redefs [cf/flags (disj cf/flags :deletion-generations :root-only-deletion)]
+        (th/run-task! :delete-object {:object :team :id (:id team) :deleted-at deadline}))
+      (check-marked-descendant-fixture fixture audit-mock))))
+
+(t/deftest generated-parent-job-skips-root-only-descendants-with-stale-lineage
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (let [{:keys [team root marked] :as fixture} (create-marked-descendant-fixture)]
+      (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+        (submit-generated-deletion :team (:id team))
+        (let [params (first (vals (get-pending-deletes)))
+              order  {:generation (:generation params) :root-type :team :root-id (:id team)}]
+          (db/tx-run! th/*system*
+                      (fn [cfg]
+                        (doseq [[object id] [[:project (:id root)] [:file (:id marked)]]]
+                          (db/get* cfg object {:id id} {::db/for-update true ::db/remove-deleted false})
+                          (deletion-order/record-order cfg object id order))))
+          (with-redefs [cf/flags (disj cf/flags :deletion-generations :root-only-deletion)]
+            (th/run-task! :delete-object params))
+          (t/is (nil? (:propagated-at (deletion-order/get-deletion-order th/*system* :project (:id root)))))
+          (t/is (nil? (:propagated-at (deletion-order/get-deletion-order th/*system* :file (:id marked)))))
+          (check-marked-descendant-fixture fixture audit-mock))))))
+
+(t/deftest descendant-marker-registration-serializes-with-parent-cascade
+  (let [profile (th/create-profile* 1)
+        team    (th/create-team* 1 {:profile-id (:id profile)})
+        project (th/create-project* 1 {:profile-id (:id profile) :team-id (:id team)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        at      (ct/in-future "48h")
+        locked  (promise)
+        reached (promise)
+        release (promise)
+        get-row db/get*]
+    (th/db-update! :team {:deleted-at at} {:id (:id team)})
+    (let [writer (future
+                   (db/tx-run! th/*system*
+                               (fn [cfg]
+                                 (db/get* cfg :project {:id (:id project)} {::db/for-update true})
+                                 (db/update! cfg :project {:deleted-at at} {:id (:id project)})
+                                 (deletion-model/record cfg :project (:id project))
+                                 (deliver locked true)
+                                 @release)))]
+      (try
+        (t/is (= true (deref locked 10000 ::timeout)))
+        (with-redefs [db/get* (fn [cfg table params & opts]
+                                (when (and (= :project table) (= (:id project) (:id params))
+                                           (::db/for-update (first opts)))
+                                  (deliver reached true))
+                                (apply get-row cfg table params opts))]
+          (let [worker (future (th/run-task! :delete-object
+                                             {:object :team :id (:id team) :deleted-at at}))]
+            (t/is (= true (deref reached 10000 ::timeout)))
+            (deliver release true)
+            (t/is (not= ::timeout (deref writer 10000 ::timeout)))
+            (t/is (not= ::timeout (deref worker 10000 ::timeout)))))
+        (finally
+          (deliver release true)))
+      (t/is (deletion-model/registered? th/*system* :project (:id project)))
+      (t/is (nil? (get-deletion-mark :file (:id file)))))))
+
+(defn- restore-and-redelete-project
+  [profile project file]
+  (restore-files-in-trash profile #{(:id file)})
+  (t/is (nil? (:error (th/command! {::th/type :delete-project
+                                    ::rpc/profile-id (:id profile)
+                                    :id (:id project)}))))
+  (t/is (deletion-model/registered? th/*system* :project (:id project))))
+
+(t/deftest stale-legacy-job-cannot-cascade-a-root-only-redeletion
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        at      (ct/in-future "48h")]
+    (th/db-update! :project {:deleted-at at} {:id (:id project)})
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (restore-and-redelete-project profile project file)
+      (with-redefs [cf/flags (disj cf/flags :deletion-generations :root-only-deletion)]
+        (th/run-task! :delete-object {:object :project :id (:id project) :deleted-at at})))
+    (t/is (nil? (get-deletion-mark :file (:id file))))
+    (t/is (deletion-model/registered? th/*system* :project (:id project)))))
+
+(t/deftest stale-generated-job-cannot-cascade-a-root-only-redeletion
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})]
+    (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
+      (submit-generated-deletion :project (:id project))
+      (let [params (first (vals (get-pending-deletes)))]
+        (restore-and-redelete-project profile project file)
+        ;; A surviving order must not authorize a cascade on the new mark.
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (db/get* cfg :project {:id (:id project)} {::db/for-update true ::db/remove-deleted false})
+                      (deletion-order/record-order cfg :project (:id project)
+                                                   {:generation (:generation params)
+                                                    :root-type :project :root-id (:id project)})))
+        (with-redefs [cf/flags (disj cf/flags :deletion-generations :root-only-deletion)]
+          (th/run-task! :delete-object params))
+        (t/is (nil? (get-deletion-mark :file (:id file))))
+        (t/is (nil? (:propagated-at (deletion-order/get-deletion-order th/*system* :project (:id project)))))
+        (t/is (deletion-model/registered? th/*system* :project (:id project)))))))
 
 (t/deftest permanent-project-delete-advances-its-previously-marked-files
   (let [profile (th/create-profile* 1)
@@ -195,9 +620,7 @@
         cover   (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
         get-row #(th/db-get %1 {:id %2} {::db/remove-deleted false})]
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (nil? (:error (th/command! {::th/type :delete-project
-                                        ::rpc/profile-id (:id profile)
-                                        :id (:id project)}))))
+      (submit-generated-deletion :project (:id project))
       (let [[old-id old-params] (first (get-pending-deletes))]
         (th/run-task! :delete-object old-params)
         (let [before (:deleted-at (get-row :file (:id cover)))
@@ -216,7 +639,7 @@
               (t/is (= (:deleted-at (get-row :project (:id project))) after))
               (t/is (ct/is-before? after before)))))))))
 
-(t/deftest team-cascade-absorbs-into-a-file-with-an-independent-order
+(t/deftest team-deletion-preserves-a-library-link-to-an-independent-file
   (let [profile   (th/create-profile* 1)
         team      (th/create-team* 1 {:profile-id (:id profile)})
         project   (th/create-project* 1 {:profile-id (:id profile) :team-id (:id team)})
@@ -232,6 +655,7 @@
                                       (db/update! cfg :file {:deleted-at deadline} {:id (:id survivor)})
                                       (deletion-order/admit-delete cfg :file (:id survivor) deadline)))
             revision    (:revn (get-row (:id survivor)))
+            marked-at   (:deleted-at (get-row (:id survivor)))
             out         (th/command! {::th/type :delete-team
                                       ::rpc/profile-id (:id profile)
                                       :id (:id team)})
@@ -240,9 +664,10 @@
         (th/run-task! :delete-object params)
         (t/is (= (:generation independent)
                  (:generation (deletion-order/get-deletion-order th/*system* :file (:id survivor)))))
-        (t/is (> (:revn (get-row (:id survivor))) revision))
-        (t/is (empty? (th/db-query :file-library-rel {:file-id (:id survivor)
-                                                      :library-file-id (:id library)})))))))
+        (t/is (= marked-at (:deleted-at (get-row (:id survivor)))))
+        (t/is (= revision (:revn (get-row (:id survivor)))))
+        (t/is (some? (th/db-get :file-library-rel {:file-id (:id survivor)
+                                                   :library-file-id (:id library)})))))))
 
 (t/deftest collector-defers-a-file-that-still-needs-soft-cascade
   (let [profile (th/create-profile* 1)
@@ -259,19 +684,16 @@
         (t/is (some? (th/db-get :file {:id file-id} {::db/remove-deleted false})))
         (th/run-task! :delete-object params)
         (th/run-legacy-objects-gc {})
-        (t/is (nil? (db/get* th/*system* :file {:id file-id} {::db/remove-deleted false})))
-        (t/is (nil? (deletion-order/get-deletion-order th/*system* :file file-id)))))))
+        (t/is (some? (db/get* th/*system* :file {:id file-id} {::db/remove-deleted false})))
+        (t/is (some? (:propagated-at (deletion-order/get-deletion-order th/*system* :file file-id))))))))
 
 (t/deftest delayed-file-delete-does-not-undo-restore
   (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
     (let [profile (th/create-profile* 1)
           file    (th/create-file* 1 {:profile-id (:id profile)
                                       :project-id (:default-project-id profile)})
-          out     (th/command! {::th/type :delete-file
-                                ::rpc/profile-id (:id profile)
-                                :id (:id file)})
+          _       (submit-generated-deletion :file (:id file))
           params  (first (vals (get-pending-deletes)))]
-      (t/is (nil? (:error out)))
       (restore-files-in-trash profile #{(:id file)})
       (th/run-task! :delete-object params)
       (t/is (nil? (:deleted-at (th/db-get :file {:id (:id file)}
@@ -284,22 +706,19 @@
             file    (th/create-file* 1 {:profile-id (:id profile)
                                         :project-id (:default-project-id profile)
                                         :is-shared true})
-            request {::th/type :delete-file
-                     ::rpc/profile-id (:id profile)
-                     :id (:id file)}
             get-row #(th/db-get :file {:id (:id file)} {::db/remove-deleted false})]
-        (t/is (nil? (:error (th/command! request))))
+        (submit-generated-deletion :file (:id file))
         (let [[job-id old-params] (first (get-pending-deletes))]
           (restore-files-in-trash profile #{(:id file)})
-          (t/is (nil? (:error (th/command! request))))
+          (submit-generated-deletion :file (:id file))
           (let [current-params (first (vals (dissoc (get-pending-deletes) job-id)))]
             (t/is (not= (:generation old-params) (:generation current-params)))
             (th/run-task! :delete-object old-params)
             (t/is (true? (:is-shared (get-row))))
             (th/run-task! :delete-object current-params)
-            (t/is (false? (:is-shared (get-row))))))))))
+            (t/is (true? (:is-shared (get-row))))))))))
 
-(t/deftest partial-project-restore-keeps-unselected-files-deleted-before-the-job
+(t/deftest partial-project-restore-leaves-unmarked-files-live
   (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
     (let [profile (th/create-profile* 1)
           project (th/create-project* 1 {:profile-id (:id profile)
@@ -310,15 +729,13 @@
           out     (th/command! {::th/type :delete-project
                                 ::rpc/profile-id (:id profile)
                                 :id (:id project)})
-          params  (first (vals (get-pending-deletes)))
           get-row #(th/db-get %1 {:id %2} {::db/remove-deleted false})]
       (t/is (nil? (:error out)))
       (restore-files-in-trash profile #{(:id file)})
-      (t/is (some? (:deleted-at (get-row :file (:id sibling)))))
-      (th/run-task! :delete-object params)
+      (t/is (nil? (:deleted-at (get-row :file (:id sibling)))))
       (t/is (nil? (:deleted-at (get-row :project (:id project)))))
       (t/is (nil? (:deleted-at (get-row :file (:id file)))))
-      (t/is (some? (:deleted-at (get-row :file (:id sibling))))))))
+      (t/is (nil? (:deleted-at (get-row :file (:id sibling))))))))
 
 (t/deftest partial-restore-finishes-without-a-stream-and-preserves-legacy-trash
   (let [profile (th/create-profile* 1)
@@ -363,9 +780,7 @@
                                     :project-id (:default-project-id profile)})
         file-id (:id file)]
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (nil? (:error (th/command! {::th/type :delete-file
-                                        ::rpc/profile-id (:id profile)
-                                        :id file-id}))))
+      (submit-generated-deletion :file file-id)
       (t/is (nil? (:error (submit-restore-in-trash profile #{file-id}))))
       (let [job     (get-pending-restore)
             at      (:deleted-at (th/db-get :file {:id file-id} {::db/remove-deleted false}))
@@ -390,9 +805,7 @@
         cover   (th/create-file* 1 opts)
         icons   (th/create-file* 2 opts)]
     (with-redefs [cf/flags (conj cf/flags :deletion-generations)]
-      (t/is (nil? (:error (th/command! {::th/type :delete-project
-                                        ::rpc/profile-id (:id profile)
-                                        :id (:id project)}))))
+      (submit-generated-deletion :project (:id project))
       (let [out (submit-restore-in-trash profile #{(:id cover)})]
         (t/is (nil? (:error out)))
         (th/run-task! :delete-object (first (vals (get-pending-deletes))))
@@ -450,10 +863,13 @@
             project    (th/create-project* 92 {:profile-id (:id profile)
                                                :team-id (:id team)})
             file       (th/create-file* 92 {:profile-id (:id profile)
-                                            :project-id (:id project)})]
-        (t/is (th/success? (th/command! {::th/type :delete-file
-                                         ::rpc/profile-id (:id profile)
-                                         :id (:id file)})))
+                                            :project-id (:id project)})
+            deleted-at (ct/in-future "24h")]
+        (th/db-update! :file {:deleted-at deleted-at} {:id (:id file)})
+        (jobs/submit th/*system* {::jobs/name :delete-object
+                                  ::jobs/params {:object :file
+                                                 :id (:id file)
+                                                 :deleted-at deleted-at}})
         (th/run-pending-jobs)
         (let [events (cascade-events audit-mock)]
           (t/is (= 1 (count events)))
@@ -558,12 +974,12 @@
         (t/is (nil? (get-deadline :file-data revision)))
         (t/is (= snap-date (get-deadline :file-change snapshot))))
       (th/run-legacy-objects-gc {})
-      (t/testing "the collector takes the children with the expired file"
-        (t/is (nil? (th/db-get :file-change {:id (:id revision)} {::db/remove-deleted false})))
-        (t/is (nil? (th/db-get :file-data {:file-id file-id :id (:id revision)}
-                               {::db/remove-deleted false})))
-        (t/is (nil? (th/db-get :file-change {:id (:id manual)} {::db/remove-deleted false})))
-        (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false})))))))
+      (t/testing "the legacy collector defers the file protected by the project marker"
+        (t/is (some? (th/db-get :file-change {:id (:id revision)} {::db/remove-deleted false})))
+        (t/is (some? (th/db-get :file-data {:file-id file-id :id (:id revision)}
+                                {::db/remove-deleted false})))
+        (t/is (some? (th/db-get :file-change {:id (:id manual)} {::db/remove-deleted false})))
+        (t/is (some? (th/db-get :file {:id file-id} {::db/remove-deleted false})))))))
 
 (t/deftest delete-object-missing-row-emits-nothing
   ;; A cascade over an unknown id marks nothing, so there is nothing to report.

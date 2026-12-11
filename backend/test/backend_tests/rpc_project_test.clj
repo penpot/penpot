@@ -10,14 +10,38 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.http :as http]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.projects :as projects]
    [app.rpc.quotes :as quotes]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(t/deftest all-projects-hides-the-root-only-profile-team
+  (let [profile (th/create-profile* 1)
+        project-id (:default-project-id profile)]
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id profile)})
+    (deletion-model/record th/*system* :profile (:id profile))
+    (let [out (th/command! {::th/type :get-all-projects ::rpc/profile-id (:id profile)})]
+      (t/is (nil? (:error out)))
+      (t/is (not-any? #(= project-id (:id %)) (:result out))))))
+
+(t/deftest all-projects-keeps-a-shared-team-visible
+  (let [owner   (th/create-profile* 1)
+        member  (th/create-profile* 2)
+        team    (th/create-team* 1 {:profile-id (:id owner)})
+        project (th/create-project* 1 {:profile-id (:id owner) :team-id (:id team)})]
+    (th/create-team-role* {:team-id (:id team) :profile-id (:id member) :role :editor})
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id owner)})
+    (deletion-model/record th/*system* :profile (:id owner))
+    (let [out (th/command! {::th/type :get-all-projects ::rpc/profile-id (:id owner)})]
+      (t/is (nil? (:error out)))
+      (t/is (some #(= (:id project) (:id %)) (:result out))))))
 
 (t/deftest projects-simple-crud
   (let [profile    (th/create-profile* 1)
@@ -240,14 +264,14 @@
                 :project-id (:id project)}
           out  (th/command! data)]
       ;; (th/print-result! out)
-      (t/is (nil? (:error out)))
-      (let [result (:result out)]
-        (t/is (= 0 (count result)))))
+      (t/is (th/ex-of-type? (:error out) :not-found)))
 
     ;; run permanent deletion
-    (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-legacy-objects-gc {})]
-        (t/is (= 1 (:processed result)))))
+    (th/db-update! :project {:deleted-at (ct/in-past "1h")} {:id (:id project)})
+    (t/is (= {:admitted 1} (th/run-task! :project-purge-scheduler {})))
+    (let [row (first (th/db-query :job {:name "purge-project" :status "new"}))]
+      (t/is (= {:deleted true} (:result (#'runner/execute-job th/*system* row)))))
+    (t/is (nil? (th/db-get :project {:id (:id project)} {::db/remove-deleted false})))
 
     ;; query the list of files of a after hard deletion
     (let [data {::th/type :get-project-files
@@ -259,6 +283,74 @@
             error-data (ex-data error)]
         (t/is (th/ex-info? error))
         (t/is (= (:type error-data) :not-found))))))
+
+(defn- assert-marked-project-path-denied
+  [marked-table]
+  (let [profile     (th/create-profile* 1 {:is-active true})
+        team-id     (:default-team-id profile)
+        project-id  (:default-project-id profile)
+        file        (th/create-file* 1 {:profile-id (:id profile) :project-id project-id})
+        files-query {::th/type :get-project-files ::rpc/profile-id (:id profile) :project-id project-id}
+        fonts-query {::th/type :get-font-variants ::rpc/profile-id (:id profile) :project-id project-id}]
+    (t/is (some #(= (:id file) (:id %)) (:result (th/command! files-query))))
+    (t/is (nil? (:error (th/command! fonts-query))))
+    (th/db-update! marked-table {:deleted-at (ct/now)}
+                   {:id (if (= marked-table :team) team-id project-id)})
+    (t/is (th/ex-of-type? (:error (th/command! files-query)) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! fonts-query)) :not-found))))
+
+(t/deftest project-reads-reject-marked-project
+  (assert-marked-project-path-denied :project))
+
+(t/deftest project-reads-reject-marked-team
+  (assert-marked-project-path-denied :team))
+
+(defn- assert-profile-root-project-permissions
+  [shared?]
+  (let [owner      (th/create-profile* 1 {:is-active true})
+        member     (th/create-profile* 2 {:is-active true})
+        team-id    (:default-team-id owner)
+        project-id (:default-project-id owner)]
+    (when shared?
+      (th/create-team-role* {:team-id team-id :profile-id (:id member) :role :editor}))
+    (t/is (projects/has-read-permissions? th/*pool* (:id owner) project-id))
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id owner)})
+    (deletion-model/record th/*pool* :profile (:id owner))
+    (t/is (= shared? (boolean (projects/has-read-permissions? th/*pool* (:id owner) project-id))))))
+
+(t/deftest project-reads-reject-sole-owner-profile-root
+  (assert-profile-root-project-permissions false))
+
+(t/deftest project-reads-preserve-shared-team-after-profile-root
+  (assert-profile-root-project-permissions true))
+
+(t/deftest project-writes-reject-sole-owner-profile-root
+  (let [owner      (th/create-profile* 1 {:is-active true})
+        project    (th/create-project* 1 {:profile-id (:id owner)
+                                          :team-id (:default-team-id owner)})
+        rename     {::th/type :rename-project ::rpc/profile-id (:id owner)
+                    :id (:id project) :name "Before deletion"}
+        delete     {::th/type :delete-project ::rpc/profile-id (:id owner)
+                    :id (:id project)}]
+    (t/is (th/success? (th/command! rename)))
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id owner)})
+    (deletion-model/record th/*pool* :profile (:id owner))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc rename :name "After deletion"))) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! delete)) :not-found))
+    (let [stored (th/db-get :project {:id (:id project)})]
+      (t/is (= "Before deletion" (:name stored)))
+      (t/is (nil? (:deleted-at stored))))))
+
+(t/deftest project-writes-preserve-shared-team-after-profile-root
+  (let [owner   (th/create-profile* 1 {:is-active true})
+        member  (th/create-profile* 2 {:is-active true})
+        team-id (:default-team-id owner)
+        project (th/create-project* 1 {:profile-id (:id owner) :team-id team-id})]
+    (th/create-team-role* {:team-id team-id :profile-id (:id member) :role :editor})
+    (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id owner)})
+    (deletion-model/record th/*pool* :profile (:id owner))
+    (t/is (projects/has-edit-permissions? th/*pool* (:id owner) (:id project)))
+    (t/is (projects/has-delete-permissions? th/*pool* (:id owner) (:id project)))))
 
 (t/deftest get-project-nonexistent
   (let [prof (th/create-profile* 1 {:is-active true})

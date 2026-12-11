@@ -46,12 +46,13 @@
    [:embed-assets {:optional true} ::sm/boolean]])
 
 (defn- export-binfile
-  [{:keys [::sto/storage] :as cfg} {:keys [file-id] :as params}]
+  [{:keys [::sto/storage] :as cfg} {:keys [file-id ::rpc/profile-id] :as params}]
   (let [output (tmp/tempfile*)]
 
     (try
       (-> (bfc/export-cfg cfg {:file-ids    #{file-id}
                                :export-type (bfc/resolve-export-type params)
+                               :profile-id  profile-id
                                :output      output})
           (bf.v3/export-files!))
 

@@ -198,6 +198,7 @@
    [frontend-tests.ui.copy-button-test]
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-linking-test]
+   [frontend-tests.ui.delete-shared-test]
    [frontend-tests.ui.drawarea-test]
    [frontend-tests.ui.ds-combobox-disabled-reason-test]
    [frontend-tests.ui.ds-controls-numeric-input-test]
@@ -531,6 +532,7 @@
    'frontend-tests.ui.truncated-text-test
    'frontend-tests.ui.viewport-texts-html-test
    'frontend-tests.ui.viewport-top-bar-test
+   'frontend-tests.ui.delete-shared-test
    'frontend-tests.ui.workspace-libraries-test
    'frontend-tests.ui.workspace-version-preview-test
    'frontend-tests.util-clipboard-test

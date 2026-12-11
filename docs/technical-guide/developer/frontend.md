@@ -472,7 +472,7 @@ export class FooPage extends BasePage {
 }
 ```
 
-> ❗️ **IMPORTANT:** The <code class="language-bash">mockRPC</code> method is meant to intercept calls to Penpot's RPC API, and already prefixes the path you provide with <code class="language-bash">/api/rpc/command/</code>. So, if you need to intercept <code class="language-bash">/api/rpc/command/get-profile</code> you would just need to call <code class="language-bash">mockRPC("get-profile", "json-data.json")</code>.
+> ❗️ **IMPORTANT:** `mockRPC` adds `/api/main/methods/` before the method name. To intercept `/api/main/methods/get-profile`, call `mockRPC("get-profile", "json-data.json")`.
 
 ##### WebSockets
 

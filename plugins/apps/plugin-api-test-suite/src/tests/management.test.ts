@@ -473,6 +473,57 @@ describe('Management', () => {
   });
 
   describe.skipIfMocked('Shared libraries', () => {
+    test('unpublishing disconnects consumers without copying assets or confirmation', async (ctx) => {
+      const library = await temporaryFile(ctx, 'Unpublished library');
+      const consumer = await temporaryFile(ctx, 'Library consumer');
+      let colorId = '';
+      let shapeId = '';
+
+      await inFile(ctx, library, async () => {
+        const color = ctx.penpot.library.local.createColor();
+        color.name = 'unpublished-color';
+        color.color = '#123456';
+        colorId = color.id;
+        await ctx.penpot.waitForSave();
+      });
+
+      library.shared = true;
+      await waitFor(() => library.shared, { timeout: 5000 });
+      expect(library.shared).toBe(true);
+
+      await inFile(ctx, consumer, async () => {
+        const connected = await ctx.penpot.library.connectLibrary(library.id);
+        const color = connected.colors.find((item) => item.id === colorId);
+        expect(color).toBeDefined();
+        const rect = ctx.penpot.createRectangle();
+        rect.fills = [color!.asFill()];
+        shapeId = rect.id;
+        await ctx.penpot.waitForSave();
+      });
+
+      library.shared = false;
+      await waitFor(() => !library.shared, { timeout: 5000 });
+      expect(library.shared).toBe(false);
+
+      await inFile(ctx, consumer, () => {
+        expect(
+          ctx.penpot.library.connected.some((item) => item.id === library.id),
+        ).toBe(false);
+        expect(
+          ctx.penpot.library.local.colors.some(
+            (item) => item.id === colorId || item.name === 'unpublished-color',
+          ),
+        ).toBe(false);
+        const shape = ctx.penpot.currentPage?.getShapeById(shapeId);
+        expect(shape).toBeDefined();
+        if (!shape || shape.type !== 'rectangle') {
+          throw new Error('Consumer rectangle not found');
+        }
+        expect(shape.fills[0]?.fillColorRefId).toBe(colorId);
+        expect(shape.fills[0]?.fillColorRefFile).toBe(library.id);
+      });
+    });
+
     test('assigning shared publishes and unpublishes a library', async (ctx) => {
       const file = await temporaryFile(ctx, 'Publishing');
       const isListed = async () =>

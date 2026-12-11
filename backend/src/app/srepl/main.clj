@@ -23,6 +23,8 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.deletion-deadline :as deadlines]
+   [app.features.deletion-model :as deletion-model]
    [app.features.deletion-order :as deletion-order]
    [app.features.fdata :as fdata]
    [app.features.file-lifecycle :as lifecycle]
@@ -276,16 +278,29 @@
 
 (defn- delete-now
   [system object id deleted-at]
-  (if (deletion-order/enabled?)
-    (db/tx-run! system
-                (fn [cfg]
-                  (when (db/update! cfg object {:deleted-at deleted-at} {:id id}
-                                    {::db/return-keys [:id]})
-                    (delete-object/execute-delete-object
-                     cfg (deletion-order/admit-delete cfg object id deleted-at)))))
-    (jobs/invoke (-> system
-                     (assoc ::jobs/name :delete-object)
-                     (assoc ::jobs/params {:object object :deleted-at deleted-at :id id})))))
+  (db/tx-run! system
+              (fn [cfg]
+                (when-let [row (db/get* cfg object {:id id}
+                                        {::db/remove-deleted false ::db/for-update true})]
+                  (if (or (deletion-model/registered? cfg object id)
+                          (nil? (:deleted-at row)))
+                    (do
+                      (db/update! cfg object
+                                  {:deleted-at (if (and (:deleted-at row)
+                                                        (ct/is-before? (:deleted-at row) deleted-at))
+                                                 (:deleted-at row)
+                                                 deleted-at)}
+                                  {:id id})
+                      (deletion-model/record cfg object id))
+                    (if (deletion-order/enabled?)
+                      (let [deleted-at (if (ct/is-before? (:deleted-at row) deleted-at)
+                                         (:deleted-at row)
+                                         deleted-at)]
+                        (db/update! cfg object {:deleted-at deleted-at} {:id id})
+                        (delete-object/execute-delete-object
+                         cfg (deletion-order/admit-delete cfg object id deleted-at)))
+                      (delete-object/execute-delete-object
+                       cfg {:object object :deleted-at deleted-at :id id})))))))
 
 (defn- delete-profile-by-email*
   [system email deleted-at cause]
@@ -791,23 +806,29 @@
                                            {:id file-id}
                                            {::db/remove-deleted false
                                             ::db/for-update true
-                                            ::sql/columns [:id :name :project-id]})]
-                    (when (deletion-order/enabled?)
-                      ;; This entry restores only the file, unlike the
-                      ;; product restore that also reopens its project.
-                      (lifecycle/lock-live-project-path conn (:project-id file)))
-                    (let [team-id (first (audit/get-team-ids
-                                          system
-                                          {:project-ids [(:project-id file)]}))]
+                                            ::sql/columns [:id :name :project-id :deleted-at]})]
+                    (let [project (db/get system :project {:id (:project-id file)}
+                                          {::db/remove-deleted false :suffix "FOR SHARE NOWAIT"})
+                          team-id (:team-id project)
+                          team    (db/get system :team {:id team-id}
+                                          {::db/remove-deleted false :suffix "FOR SHARE NOWAIT"})]
+                      (deadlines/check-restore-deadlines (ct/now) (map :deleted-at [file project team]))
+                      (when (deletion-order/enabled?)
+                        ;; Unlike the product restore, this call does not
+                        ;; reopen a deleted project.
+                        (lifecycle/lock-live-project-path conn (:id project)))
                       (audit/insert system
                                     {:name "restore-file"
                                      :type "action"
-                                     :props (cond-> file
-                                              (some? team-id) (assoc :team-id team-id))
+                                     :props (assoc (dissoc file :deleted-at) :team-id team-id)
                                      :context {:triggered-by "srepl"
-                                               :cause "explicit call to restore-file!"}}))
+                                               :cause "explicit call to restore-file!"}})
 
-                    (#'files/restore-files conn [file-id])
+                      (if (deletion-model/registered? system :file file-id)
+                        (do
+                          (db/update! conn :file {:deleted-at nil} {:id file-id})
+                          (deletion-model/forget system :file file-id))
+                        (#'files/restore-files conn [file-id])))
                     :restored)))))
 
 (defn delete-project!
@@ -831,24 +852,41 @@
   [cfg parent parent-id child parent-col]
   (if (deletion-order/enabled?)
     (when-let [{:keys [generation root-type root-id]} (deletion-order/get-deletion-order cfg parent parent-id)]
-      (let [sql (str "SELECT c.id FROM " (name child) " AS c"
+      (let [sql (str "SELECT c.id, c.deleted_at FROM " (name child) " AS c"
                      " JOIN object_deletion_order AS d ON d.object_id = c.id"
                      " WHERE c." parent-col " = ? AND c.deleted_at IS NOT NULL"
                      " AND d.object_type = ? AND d.generation = ? AND d.root_type = ? AND d.root_id = ?"
-                     " ORDER BY c.id FOR UPDATE OF c")]
+                     " ORDER BY c.id FOR UPDATE OF c NOWAIT")]
         (db/exec! cfg [sql parent-id (name child) generation (name root-type) root-id])))
-    (db/query cfg child {(keyword (str/replace parent-col "_" "-")) parent-id} {::sql/columns [:id]})))
+    (let [sql (str "SELECT id, deleted_at FROM " (name child)
+                   " WHERE " parent-col " = ? AND (deleted_at IS NULL OR deleted_at > ?)"
+                   " ORDER BY id FOR UPDATE NOWAIT")]
+      (db/exec! cfg [sql parent-id (ct/now)]))))
+
+(defn- get-unregistered-children
+  [{:keys [::db/conn]} object children]
+  ;; The caller has locked the selected rows before checking their markers.
+  (when (seq children)
+    (let [ids        (db/create-array conn "uuid" (mapv :id children))
+          registered (into #{} (map :object-id)
+                           (db/exec! conn ["SELECT object_id FROM root_only_deletion_marker
+                                             WHERE object_type = ? AND object_id = ANY(?)"
+                                           (name object) ids]))]
+      (filterv #(not (contains? registered (:id %))) children))))
 
 (defn- restore-project*
-  [{:keys [::db/conn] :as cfg} project-id]
-  (db/update! conn :project
-              {:deleted-at nil}
-              {:id project-id})
-
-  (doseq [{:keys [id]} (get-restore-children cfg :project project-id :file "project_id")]
-    (#'files/restore-files conn [id]))
-
-  :restored)
+  [{:keys [::db/conn] :as cfg} {project-id :id :as project}]
+  (let [root-only? (deletion-model/registered? cfg :project project-id)
+        files      (when-not root-only?
+                     (get-unregistered-children
+                      cfg :file (get-restore-children cfg :project project-id :file "project_id")))]
+    (deadlines/check-restore-deadlines (ct/now) (map :deleted-at (cons project files)))
+    (db/update! conn :project {:deleted-at nil} {:id project-id})
+    (when root-only?
+      (deletion-model/forget cfg :project project-id))
+    (doseq [{:keys [id]} files]
+      (#'files/restore-files conn [id]))
+    :restored))
 
 (defn restore-project!
   "Mark a project and all related objects as not deleted"
@@ -859,6 +897,9 @@
                   (when-let [project (db/get* system :project
                                               {:id project-id}
                                               {::db/remove-deleted false ::db/for-update true})]
+                    (let [team (db/get system :team {:id (:team-id project)}
+                                       {::db/remove-deleted false :suffix "FOR SHARE NOWAIT"})]
+                      (deadlines/check-restore-deadlines (ct/now) [(:deleted-at team)]))
                     (when (deletion-order/enabled?)
                       (lifecycle/lock-live-team system (:team-id project)))
                     (audit/insert system
@@ -868,7 +909,7 @@
                                    :context {:triggered-by "srepl"
                                              :cause "explicit call to restore-team!"}})
 
-                    (restore-project* system project-id))))))
+                    (restore-project* system project))))))
 
 (defn delete-team!
   "Mark a team for deletion"
@@ -897,22 +938,20 @@
                     AND deleted_at IS NULL)")
 
 (defn- restore-team*
-  [{:keys [::db/conn] :as cfg} team-id]
-  (db/update! conn :team
-              {:deleted-at nil}
-              {:id team-id})
-
-  (db/update! conn :team-font-variant
-              {:deleted-at nil}
-              {:team-id team-id})
-
-  ;; Same as in `restore-files`: the font objects of the variants we just
-  ;; brought back must stop being marked for deletion, or the storage GC will
-  ;; skip them forever (those foreign keys are `NO ACTION`).
-  (db/exec-one! conn [sql:restore-font-file-objects team-id])
-
-  (doseq [{:keys [id]} (get-restore-children cfg :team team-id :project "team_id")]
-    (restore-project* cfg id))
+  [{:keys [::db/conn] :as cfg} {team-id :id :keys [deleted-at]}]
+  (let [now        (ct/now)
+        root-only? (deletion-model/registered? cfg :team team-id)]
+    (deadlines/check-restore-deadlines now [deleted-at])
+    (db/update! conn :team {:deleted-at nil} {:id team-id})
+    (if root-only?
+      (deletion-model/forget cfg :team team-id)
+      (do
+        (db/exec-one! conn ["UPDATE team_font_variant SET deleted_at = NULL
+                              WHERE team_id = ? AND deleted_at > ?" team-id now])
+        (db/exec-one! conn [sql:restore-font-file-objects team-id])
+        (doseq [project (get-unregistered-children
+                         cfg :project (get-restore-children cfg :team team-id :project "team_id"))]
+          (restore-project* cfg project)))))
 
   :restored)
 
@@ -933,7 +972,7 @@
                                    :context {:triggered-by "srepl"
                                              :cause "explicit call to restore-team!"}})
 
-                    (restore-team* system team-id))))))
+                    (restore-team* system team))))))
 
 (defn delete-profile!
   "Mark a profile for deletion."
@@ -956,14 +995,17 @@
   [cfg {:keys [id deleted-at]}]
   (if (deletion-order/enabled?)
     (when-let [{:keys [generation]} (deletion-order/get-deletion-order cfg :profile id)]
-      (db/exec! cfg ["SELECT t.id FROM team AS t
+      (db/exec! cfg ["SELECT t.id, t.deleted_at FROM team AS t
                         JOIN team_profile_rel AS tpr ON tpr.team_id = t.id
                         JOIN object_deletion_order AS d ON d.object_type = 'team' AND d.object_id = t.id
                        WHERE tpr.profile_id = ? AND tpr.is_owner IS TRUE
                          AND t.deleted_at IS NOT NULL
                          AND d.root_type = 'profile' AND d.root_id = ? AND d.generation = ?
-                       ORDER BY t.id FOR UPDATE OF t" id id generation]))
-    (profile/get-owned-teams cfg id :deleted-at deleted-at)))
+                       ORDER BY t.id FOR UPDATE OF t NOWAIT FOR SHARE OF tpr NOWAIT" id id generation]))
+    (db/exec! cfg ["SELECT t.id, t.deleted_at FROM team AS t
+                      JOIN team_profile_rel AS tpr ON tpr.team_id = t.id
+                     WHERE tpr.profile_id = ? AND tpr.is_owner IS TRUE AND t.deleted_at = ?
+                     ORDER BY t.id FOR UPDATE OF t NOWAIT FOR SHARE OF tpr NOWAIT" id deleted-at])))
 
 (defn restore-profile!
   "Mark a profile and the teams its deletion cascade soft-deleted as not
@@ -978,29 +1020,34 @@
                                                       {:id profile-id}
                                                       {::db/remove-deleted false ::db/for-update true})
                                              (profile/decode-row))]
+                    (deadlines/check-restore-deadlines (ct/now) [(:deleted-at profile)])
                     (if (nil? (:deleted-at profile))
                       :already-active
-                      (do
+                      (let [root-only? (deletion-model/registered? system :profile profile-id)
+                            teams      (when-not root-only?
+                                         (get-unregistered-children
+                                          system :team (get-profile-teams-to-restore system profile)))]
                         (db/update! system :profile
                                     {:deleted-at nil}
                                     {:id profile-id}
                                     {::db/return-keys false})
+                        (when root-only?
+                          (deletion-model/forget system :profile profile-id))
 
                         ;; Restore only teams of this order. The legacy path
                         ;; still uses the historical timestamp filter.
-                        (let [team-ids (mapv :id (get-profile-teams-to-restore system profile))]
-                          (doseq [id team-ids]
-                            (restore-team* system id))
+                        (doseq [team teams]
+                          (restore-team* system team))
 
-                          ;; The event carries the restored teams explicitly,
-                          ;; so a consumer never joins production tables.
-                          (audit/insert system
-                                        {:name "restore-profile"
-                                         :type "action"
-                                         :props (assoc (audit/profile->props profile)
-                                                       :team-ids team-ids)
-                                         :context {:triggered-by "srepl"
-                                                   :cause "explicit call to restore-profile!"}}))
+                        ;; The event carries the restored teams explicitly,
+                        ;; so a consumer never joins production tables.
+                        (audit/insert system
+                                      {:name "restore-profile"
+                                       :type "action"
+                                       :props (assoc (audit/profile->props profile)
+                                                     :team-ids (mapv :id teams))
+                                       :context {:triggered-by "srepl"
+                                                 :cause "explicit call to restore-profile!"}})
 
                         :restored)))))))
 
@@ -1050,7 +1097,9 @@
   Note: the submissions are given the outer `system` (with the pool) on
   purpose; handing them the read-only transaction cfg would write on it."
   [system {:keys [table object limit ids dry-run?]}]
-  (let [clauses (cond-> ["deleted_at is not null"]
+  (let [clauses (cond-> ["deleted_at is not null"
+                         (str "not exists (select 1 from root_only_deletion_marker m where m.object_type = '"
+                              (name object) "' and m.object_id = " table ".id)")]
                   (seq ids) (conj "id = any(?)"))
         sql     (str "select id, deleted_at from " table
                      " where " (str/join " and " clauses)

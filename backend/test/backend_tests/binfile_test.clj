@@ -25,11 +25,13 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.library-purge :as libraries]
    [app.http.errors :as http-errors]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.binfile :as binfile]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
+   [app.tasks.file-purge-data :as purge-data]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :as stt]
    [clojure.data.json :as json]
@@ -52,6 +54,55 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(t/deftest sync-does-not-recreate-an-unlinked-relation-with-default-flags
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        edge    {:file-id (:id file) :library-file-id (:id library)}]
+    (binding [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (db/tx-run! th/*system*
+                  (fn [{:keys [::db/conn]}]
+                    (bfc/upsert-file-library-sync! conn (assoc edge :synced-at (ct/now)))))
+      (t/is (nil? (th/db-get :file-library-sync edge)))
+      (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+      (t/is (some? (th/db-get :file-library-sync edge)))
+      (db/delete! th/*system* :file-library-sync edge)
+      (db/delete! th/*system* :file-library-rel edge)
+      (db/tx-run! th/*system*
+                  (fn [{:keys [::db/conn]}]
+                    (bfc/upsert-file-library-sync! conn (assoc edge :synced-at (ct/now)))))
+      (t/is (nil? (th/db-get :file-library-sync edge))))))
+
+(t/deftest sync-contending-with-unlink-cannot-create-an-orphan
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        edge    {:file-id (:id file) :library-file-id (:id library)}
+        blocked (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (binding [cf/flags (disj cf/flags :preserve-deleted-libraries)]
+      (db/tx-run! th/*system*
+                  (fn [{:keys [::db/conn]}]
+                    (libraries/lock-team-graph conn (:default-team-id profile))
+                    (db/delete! conn :file-library-sync edge)
+                    (db/delete! conn :file-library-rel edge)
+                    (try
+                      (db/tx-run! th/*system*
+                                  (fn [{:keys [::db/conn]}]
+                                    (bfc/upsert-file-library-sync!
+                                     conn (assoc edge :synced-at (ct/now)))))
+                      (catch java.sql.SQLTransientException _
+                        (reset! blocked true))))))
+    (t/is @blocked)
+    (t/is (nil? (th/db-get :file-library-rel edge)))
+    (t/is (nil? (th/db-get :file-library-sync edge)))))
 
 (defn- update-file!
   [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
@@ -624,6 +675,7 @@
         file    (prepare-simple-file profile)
         config  (assoc cf/config :public-uri "https://example.com/penpot")
         params  {:file-id (:id file)
+                 ::rpc/profile-id (:id profile)
                  ::bfc/export-type :detach-libraries}
         uri     (binding [cf/config config]
                   (#'binfile/export-binfile th/*system* params))]
@@ -1055,40 +1107,44 @@
       (t/is (= #{"token-radius" "token-opacity"}
                (set (keys (cfo/get-tokens-in-active-sets file-status library-lib))))))))
 
-(t/deftest export-file-with-deleted-tokens-library-embeds-its-tokens
+(t/deftest export-file-preserves-tokens-from-an-unlinked-library
   (let [profile    (th/create-profile* 1)
         {:keys [library file]} (prepare-file-with-tokens-lib profile)
-        tokens-lib (-> (bfc/get-file th/*system* (:id library))
-                       (:data)
-                       (cfo/get-tokens-lib))
+        project    (th/create-project* 2 {:profile-id (:id profile)
+                                          :team-id (:default-team-id profile)})
         output     (tmp/tempfile :suffix ".zip")]
 
-    ;; The state left by deleting the library: in the trash and unlinked,
-    ;; but still the tokens source of the file.
+    ;; The source and its project are in the trash and unlinked, but the
+    ;; source still belongs to a live team accessible to the profile.
+    (th/db-update! :file {:project-id (:id project)} {:id (:id library)})
     (th/db-update! :file {:deleted-at (ct/in-future {:days 7})} {:id (:id library)})
+    (th/db-update! :project {:deleted-at (ct/in-future {:days 7})} {:id (:id project)})
     (th/db-delete! :file-library-rel {:library-file-id (:id library)})
 
     (v3/export-files!
      (assoc th/*system*
             ::bfc/file-ids #{(:id file)}
+            ::bfc/profile-id (:id profile)
             ::bfc/export-type :include-libraries
             ::bfc/output (io/output-stream output)))
 
     (t/is (contains? (zip-entry-names output)
                      (str "files/" (:id file) "/tokens.json")))
+    (let [manifest (v3/get-manifest th/*system* output)]
+      (t/is (= #{(:id file)} (set (map :id (:files manifest)))))
+      (t/is (empty? (:relations manifest))))
 
     (let [files     (import-output profile output)
           file-data (:data (get files (:name file)))]
       (t/is (= 1 (count files)))
       (t/is (nil? (cfo/get-tokens-source file-data)))
-      (t/is (= (ctob/export-dtcg-json tokens-lib)
+      (t/is (= (ctob/export-dtcg-json (cfo/get-tokens-lib (:data (bfc/get-file th/*system* (:id library) :include-deleted? true))))
                (ctob/export-dtcg-json (cfo/get-tokens-lib file-data))))
-      (t/is (= {:active-themes #{"/test-theme"}
-                :active-sets #{"test-token-set"}}
+      (t/is (= {:active-themes #{"/test-theme"} :active-sets #{"test-token-set"}}
                (cfo/ids->names (cfo/get-tokens-status file-data)
                                (cfo/get-tokens-lib file-data)))))))
 
-(t/deftest export-file-with-missing-tokens-library-removes-tokens-source
+(t/deftest export-file-with-missing-tokens-library-is-rejected
   (let [profile (th/create-profile* 1)
         {:keys [library file]} (prepare-file-with-tokens-lib profile)
         output  (tmp/tempfile :suffix ".zip")]
@@ -1104,18 +1160,43 @@
          (pcb/set-tokens-source (uuid/next))
          (:redo-changes)))
 
-    (v3/export-files!
-     (assoc th/*system*
-            ::bfc/file-ids #{(:id file)}
-            ::bfc/export-type :include-libraries
-            ::bfc/output (io/output-stream output)))
+    (let [error (try
+                  (v3/export-files!
+                   (assoc th/*system*
+                          ::bfc/file-ids #{(:id file)}
+                          ::bfc/profile-id (:id profile)
+                          ::bfc/export-type :include-libraries
+                          ::bfc/output (io/output-stream output)))
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+      (t/is (= :not-found (:type (ex-data error)))))))
 
-    (let [files     (import-output profile output)
-          file-data (:data (get files (:name file)))]
-      (t/is (= 1 (count files)))
-      (t/is (nil? (cfo/get-tokens-source file-data)))
-      (t/is (nil? (cfo/get-tokens-status file-data)))
-      (t/is (nil? (cfo/get-tokens-lib file-data))))))
+(t/deftest export-file-with-inaccessible-tokens-library-is-rejected
+  (let [profile (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        library (th/create-file* 2 {:profile-id (:id other)
+                                    :project-id (:default-project-id other)})
+        output  (tmp/tempfile :suffix ".zip")]
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :changes
+     (-> (pcb/empty-changes nil)
+         (pcb/with-library-data (:data file))
+         (pcb/set-tokens-source (:id library))
+         (:redo-changes)))
+    (let [error (try
+                  (v3/export-files!
+                   (assoc th/*system*
+                          ::bfc/file-ids #{(:id file)}
+                          ::bfc/profile-id (:id profile)
+                          ::bfc/export-type :link-later
+                          ::bfc/output (io/output-stream output)))
+                  nil
+                  (catch clojure.lang.ExceptionInfo cause cause))]
+      (t/is (= :not-found (:type (ex-data error)))))))
 
 (t/deftest import-auto-links-single-candidate
   (let [profile (th/create-profile* 1)
@@ -1180,6 +1261,92 @@
         (let [rels (db/query th/*system* :file-library-rel
                              {:library-file-id (:id library2)})]
           (t/is (= 1 (count rels))))))))
+
+(t/deftest link-later-serializes-with-library-unpublish
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true :name "Linkable"})
+        output  (tmp/tempfile :suffix ".zip")
+        perms   bfc/get-file-permissions
+        blocked (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :link-later
+                             ::bfc/output (io/output-stream output)))
+    (let [result (with-redefs [bfc/get-file-permissions
+                               (fn [conn profile-id file-id]
+                                 (when (= file-id (:id library))
+                                   (try
+                                     (db/tx-run! th/*system*
+                                                 (fn [cfg]
+                                                   (db/exec-one! cfg ["SET LOCAL lock_timeout = '250ms'"])
+                                                   (db/update! cfg :file {:is-shared false} {:id file-id})))
+                                     (catch java.sql.SQLException cause
+                                       (if (= "55P03" (.getSQLState cause))
+                                         (reset! blocked true)
+                                         (throw cause)))))
+                                 (perms conn profile-id file-id))]
+                   (v3/import-files! (assoc th/*system*
+                                            ::bfc/project-id (:default-project-id profile)
+                                            ::bfc/team-id (:default-team-id profile)
+                                            ::bfc/profile-id (:id profile)
+                                            ::bfc/input output)))
+          id     (first (:file-ids result))]
+      (t/is @blocked)
+      (t/is (= (:id library) (get-in result [:resolution id :done 0 :linked-to])))
+      (t/is (some? (th/db-get :file-library-rel {:file-id id :library-file-id (:id library)})))
+      (t/is (some? (th/db-get :file-library-sync {:file-id id :library-file-id (:id library)}))))))
+
+(t/deftest link-later-does-not-link-unpublished-candidate
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true :name "Linkable"})
+        output  (tmp/tempfile :suffix ".zip")]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :link-later
+                             ::bfc/output (io/output-stream output)))
+    (db/update! th/*system* :file {:is-shared false} {:id (:id library)})
+    (let [result (v3/import-files! (assoc th/*system*
+                                          ::bfc/project-id (:default-project-id profile)
+                                          ::bfc/team-id (:default-team-id profile)
+                                          ::bfc/profile-id (:id profile)
+                                          ::bfc/input output))
+          id     (first (:file-ids result))]
+      (t/is (= {} (:resolution result)))
+      (t/is (empty? (th/db-query :file-library-rel {:file-id id})))
+      (t/is (empty? (th/db-query :file-library-sync {:file-id id}))))))
+
+(t/deftest link-later-lists-but-does-not-link-a-marked-library
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true :name "Marked Library"})
+        output  (tmp/tempfile :suffix ".zip")]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id library)})
+    (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :link-later
+                             ::bfc/output (io/output-stream output)))
+    (t/is (= (:id library)
+             (get-in (v3/get-manifest th/*system* output) [:external-libraries 0 :id])))
+    (let [result (v3/import-files! (assoc th/*system*
+                                          ::bfc/project-id (:default-project-id profile)
+                                          ::bfc/team-id (:default-team-id profile)
+                                          ::bfc/profile-id (:id profile)
+                                          ::bfc/input output))
+          id     (first (:file-ids result))]
+      (t/is (= {} (:resolution result)))
+      (t/is (empty? (th/db-query :file-library-rel {:file-id id})))
+      (t/is (empty? (th/db-query :file-library-sync {:file-id id}))))))
 
 (t/deftest import-no-auto-link-no-match
   (let [profile (th/create-profile* 1)
@@ -1535,6 +1702,52 @@
       ;; Verify file-library-rel was created
       (let [rels (db/query th/*system* :file-library-rel {:file-id new-file-id})]
         (t/is (pos? (count rels)))))))
+
+(t/deftest link-later-preserves-internal-and-external-relations
+  (let [profile                 (th/create-profile* 1)
+        {:keys [file library]}  (prepare-file-with-tokens-lib profile)
+        external                (th/create-file* 3 {:profile-id (:id profile)
+                                                    :project-id (:default-project-id profile)
+                                                    :is-shared true
+                                                    :name "External Library"})
+        output                  (tmp/tempfile :suffix ".zip")]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id external)})
+    (v3/export-files!
+     (assoc th/*system*
+            ::bfc/file-ids #{(:id file) (:id library)}
+            ::bfc/export-type :link-later
+            ::bfc/output (io/output-stream output)))
+    (let [manifest (v3/get-manifest th/*system* output)]
+      (t/is (= #{[(:id file) (:id library)]} (set (:relations manifest))))
+      (t/is (= #{(:id external)} (set (map :id (:external-libraries manifest)))))
+      (t/is (= [(:id file)] (:used-by (first (:external-libraries manifest))))))
+    (let [result   (v3/import-files!
+                    (assoc th/*system*
+                           ::bfc/project-id (:default-project-id profile)
+                           ::bfc/team-id (:default-team-id profile)
+                           ::bfc/profile-id (:id profile)
+                           ::bfc/input output))
+          files    (into {} (map (fn [id]
+                                   (let [f (bfc/get-file th/*system* id)]
+                                     [(:name f) f])))
+                         (:file-ids result))
+          file'    (get files (:name file))
+          library' (get files (:name library))
+          internal {:file-id (:id file') :library-file-id (:id library')}
+          external-edge {:file-id (:id file') :library-file-id (:id external)}
+          status   (cfo/get-tokens-status (:data file'))
+          tokens   (cfo/get-tokens-lib (:data library'))]
+      (t/is (= 2 (count files)))
+      (t/is (not= (:id library) (:id library')))
+      (t/is (= (:id library') (cfo/get-tokens-source (:data file'))))
+      (t/is (= {:active-themes #{"/test-theme"} :active-sets #{"test-token-set"}}
+               (cfo/ids->names status tokens)))
+      (t/is (some? (th/db-get :file-library-rel internal)))
+      (t/is (some? (th/db-get :file-library-sync internal)))
+      (t/is (some? (th/db-get :file-library-rel external-edge)))
+      (t/is (some? (th/db-get :file-library-sync external-edge)))
+      (t/is (= #{(:id external)}
+               (set (map :linked-to (get-in result [:resolution (:id file') :done]))))))))
 
 (t/deftest link-later-same-team-idempotent
   (let [{:keys [profile file-id team-id]} (import-sample-file)
@@ -3404,7 +3617,8 @@
         file    (th/create-file* n {:profile-id (:id profile)
                                     :project-id (:id project)})
         library (th/create-file* (inc n) {:profile-id (:id profile)
-                                          :project-id (:id project)})]
+                                          :project-id (:id project)
+                                          :is-shared true})]
     [profile file library]))
 
 (t/deftest import-v3-ignores-foreign-file-id
@@ -3447,7 +3661,8 @@
   (let [profile  (th/create-profile* 1)
         file     (prepare-simple-file profile)
         library  (th/create-file* 2 {:profile-id (:id profile)
-                                     :project-id (:default-project-id profile)})]
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})]
     (th/link-file-to-library* {:file-id (:id file)
                                :library-id (:id library)})
     (let [bundle   (export-file file :include-libraries true)
@@ -3654,6 +3869,370 @@
           (t/is (not (contains? (bfc/get-libraries th/*system* [file-id])
                                 file-id))))))))
 
+(defn- prepare-marked-library-chain
+  []
+  (let [profile (th/create-profile* 1)
+        project (th/create-project* 1 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file    (prepare-simple-file profile)
+        direct  (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true :name "Direct"})
+        trans   (th/create-file* 3 {:profile-id (:id profile)
+                                    :project-id (:id project)
+                                    :is-shared true :name "Transitive"})]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id direct)})
+    (th/link-file-to-library* {:file-id (:id direct) :library-id (:id trans)})
+    (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id direct)})
+    (db/update! th/*system* :project {:deleted-at (ct/now)} {:id (:id project)})
+    {:profile profile :file file}))
+
+(defn- assert-imported-library-chain
+  [ids]
+  (let [files (mapv #(bfc/get-file th/*system* %) ids)
+        rels  (mapcat #(db/query th/*system* :file-library-rel {:file-id %}) ids)
+        syncs (mapcat #(db/query th/*system* :file-library-sync {:file-id %}) ids)
+        by-id (into {} (map (juxt :id identity)) files)]
+    (t/is (= 3 (count files)))
+    (t/is (= 2 (count rels)))
+    (t/is (= (set (map (juxt :file-id :library-file-id) rels))
+             (set (map (juxt :file-id :library-file-id) syncs))))
+    (t/is (every? #(true? (:is-shared (get by-id (:library-file-id %)))) rels))
+    (t/is (every? #(nil? (:deleted-at %)) files))))
+
+(t/deftest v1-roundtrip-includes-marked-library-chain
+  (let [{:keys [profile file]} (prepare-marked-library-chain)
+        output (tmp/tempfile :suffix ".penpot")]
+    (v1/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/include-libraries true)
+                      (io/output-stream output))
+    (assert-imported-library-chain
+     (:file-ids (v1/import-files! (assoc th/*system*
+                                         ::bfc/profile-id (:id profile)
+                                         ::bfc/project-id (:default-project-id profile)
+                                         ::bfc/input output))))))
+
+(t/deftest v1-roundtrip-restores-marked-library-media
+  (let [profile (th/create-profile* 1)
+        library (prepare-file-with-media profile)
+        file    (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :name "Consumer"})
+        media   (th/db-get :file-media-object {:file-id (:id library)})
+        output  (tmp/tempfile :suffix ".penpot")]
+    (db/update! th/*system* :file {:is-shared true} {:id (:id library)})
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (db/update! th/*system* :file-media-object {:deleted-at (ct/now)} {:id (:id media)})
+    (db/update! th/*system* :file {:deleted-at (ct/now)} {:id (:id library)})
+
+    (v1/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/include-libraries true)
+                      (io/output-stream output))
+    (let [ids       (:file-ids (v1/import-files! (assoc th/*system*
+                                                        ::bfc/profile-id (:id profile)
+                                                        ::bfc/project-id (:default-project-id profile)
+                                                        ::bfc/input output)))
+          files     (mapv #(bfc/get-file th/*system* % :realize? true) ids)
+          copy      (some #(when (:is-shared %) %) files)
+          rel       (th/db-get :file-library-rel {:library-file-id (:id copy)})
+          copied    (th/db-get :file-media-object {:file-id (:id copy)})
+          referenced (bfc/get-file-media th/*system* copy)
+          storage   (sto/resolve th/*system*)
+          object    (sto/get-object storage (:media-id copied))]
+      (t/is (= 2 (count ids)))
+      (t/is (nil? (:deleted-at copy)))
+      (t/is (some? rel))
+      (t/is (some? copied))
+      (t/is (nil? (:deleted-at copied)))
+      (t/is (not= (:id media) (:id copied)))
+      (t/is (= [(:id copied)] (mapv :id referenced)))
+      (t/is (some? object))
+      (with-open [input (sto/get-object-data storage object)]
+        (t/is (str/includes? (slurp input) "<svg"))))))
+
+(t/deftest v3-roundtrip-includes-marked-library-chain
+  (let [{:keys [profile file]} (prepare-marked-library-chain)
+        output (tmp/tempfile :suffix ".zip")]
+    (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :include-libraries
+                             ::bfc/output (io/output-stream output)))
+    (assert-imported-library-chain (import-bundle profile output))))
+
+(t/deftest export-does-not-traverse-private-library-targets
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        private (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        shared  (th/create-file* 3 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        output  (tmp/tempfile :suffix ".zip")]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id file) :library-file-id (:id private)})
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id private) :library-file-id (:id shared)})
+    (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :include-libraries
+                             ::bfc/output (io/output-stream output)))
+    (let [manifest (read-manifest output)]
+      (t/is (= #{(str (:id file))} (set (map #(get % "id") (get manifest "files")))))
+      (t/is (empty? (get manifest "relations"))))))
+
+(t/deftest export-omits-a-historical-self-link
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        output  (tmp/tempfile :suffix ".zip")]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id file) :library-file-id (:id file)})
+    (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                             ::bfc/export-type :include-libraries
+                             ::bfc/output (io/output-stream output)))
+    (let [manifest (read-manifest output)]
+      (t/is (= 1 (count (get manifest "files"))))
+      (t/is (empty? (get manifest "relations"))))))
+
+(t/deftest export-snapshot-stays-coherent-when-a-link-is-removed
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        output  (tmp/tempfile :suffix ".zip")
+        get-rels bfc/get-export-rels
+        removed (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (with-redefs [bfc/get-export-rels
+                  (fn [cfg ids]
+                    (let [rels (get-rels cfg ids)]
+                      (when (compare-and-set! removed false true)
+                        (db/delete! th/*system* :file-library-rel
+                                    {:file-id (:id file) :library-file-id (:id library)}))
+                      rels))]
+      (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                               ::bfc/export-type :include-libraries
+                               ::bfc/output (io/output-stream output))))
+    (let [manifest (read-manifest output)]
+      (t/is @removed)
+      (t/is (= #{(str (:id file)) (str (:id library))}
+               (set (map #(get % "id") (get manifest "files")))))
+      (t/is (= [[(str (:id file)) (str (:id library))]]
+               (get manifest "relations")))
+      (t/is (nil? (th/db-get :file-library-rel
+                             {:file-id (:id file) :library-file-id (:id library)}))))))
+
+(defn- export-after-library-change
+  [change]
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-simple-file profile)
+        library  (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})
+        output   (tmp/tempfile :suffix ".zip")
+        get-rels bfc/get-export-rels
+        changed  (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (let [failure
+          (try
+            (with-redefs [bfc/get-export-rels
+                          (fn [cfg ids]
+                            (let [rels (get-rels cfg ids)]
+                              (when-not @changed
+                                (change (:id library))
+                                (reset! changed true))
+                              rels))]
+              (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                                       ::bfc/export-type :include-libraries
+                                       ::bfc/output (io/output-stream output))))
+            nil
+            (catch Throwable cause cause))]
+      (t/is @changed)
+      (t/is (some? failure)))))
+
+(defn- unpublish-library
+  [id]
+  (db/tx-run! th/*system*
+              (fn [{:keys [::db/conn]}]
+                (db/exec-one! conn ["SELECT id FROM file WHERE id = ? FOR UPDATE" id])
+                (libraries/lock-file-graphs conn [id])
+                (db/delete! conn :file-library-sync {:library-file-id id})
+                (db/delete! conn :file-library-rel {:library-file-id id})
+                (db/update! conn :file {:is-shared false} {:id id}))))
+
+(t/deftest export-fails-when-library-is-unpublished-after-graph-read
+  (export-after-library-change unpublish-library))
+
+(defn- hard-delete-library
+  [id]
+  (db/tx-run! th/*system*
+              (fn [{:keys [::db/conn] :as cfg}]
+                (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
+                (db/exec-one! conn ["SELECT id FROM file WHERE id = ? FOR UPDATE" id])
+                (libraries/lock-file-graphs conn [id])
+                (purge-data/delete-descendants cfg id)
+                (db/delete! conn :file-library-sync {:file-id id})
+                (db/delete! conn :file-library-sync {:library-file-id id})
+                (db/delete! conn :file {:id id}))))
+
+(t/deftest export-fails-when-library-is-deleted-after-graph-read
+  (export-after-library-change hard-delete-library))
+
+(t/deftest v1-export-snapshot-stays-coherent-when-a-link-is-removed
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-simple-file profile)
+        library  (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})
+        edge     {:file-id (:id file) :library-file-id (:id library)}
+        output   (tmp/tempfile :suffix ".penpot")
+        get-rels bfc/get-export-rels
+        removed  (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (with-redefs [bfc/get-export-rels
+                  (fn [cfg ids]
+                    (let [rels (get-rels cfg ids)]
+                      (when (compare-and-set! removed false true)
+                        (db/tx-run! th/*system*
+                                    (fn [{:keys [::db/conn]}]
+                                      (libraries/lock-file-graphs conn [(:id file) (:id library)])
+                                      (db/delete! conn :file-library-sync edge)
+                                      (db/delete! conn :file-library-rel edge))))
+                      rels))]
+      (v1/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                               ::bfc/include-libraries true)
+                        (io/output-stream output)))
+    (let [ids   (:file-ids (v1/import-files! (assoc th/*system*
+                                                    ::bfc/profile-id (:id profile)
+                                                    ::bfc/project-id (:default-project-id profile)
+                                                    ::bfc/input output)))
+          files (mapv #(bfc/get-file th/*system* %) ids)
+          copy  (some #(when (:is-shared %) %) files)
+          rels  (mapcat #(th/db-query :file-library-rel {:file-id %}) ids)]
+      (t/is @removed)
+      (t/is (nil? (th/db-get :file-library-rel edge)))
+      (t/is (= 2 (count files)))
+      (t/is (= 1 (count rels)))
+      (t/is (= (:id copy) (:library-file-id (first rels)))))))
+
+(defn- v1-export-after-library-change
+  [change]
+  (let [profile  (th/create-profile* 1)
+        file     (prepare-simple-file profile)
+        library  (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)
+                                     :is-shared true})
+        output   (tmp/tempfile :suffix ".penpot")
+        get-rels bfc/get-export-rels
+        changed  (atom false)]
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id library)})
+    (let [failure (try
+                    (with-redefs [bfc/get-export-rels
+                                  (fn [cfg ids]
+                                    (let [rels (get-rels cfg ids)]
+                                      (when-not @changed
+                                        (change (:id library))
+                                        (reset! changed true))
+                                      rels))]
+                      (v1/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                                               ::bfc/include-libraries true)
+                                        (io/output-stream output)))
+                    nil
+                    (catch java.sql.SQLException cause cause))]
+      (t/is @changed)
+      (t/is (some? failure))
+      (t/is (= "40001" (some-> failure .getSQLState))))))
+
+(t/deftest v1-export-fails-when-library-is-unpublished-after-graph-read
+  (v1-export-after-library-change unpublish-library))
+
+(t/deftest v1-export-fails-when-library-is-deleted-after-graph-read
+  (v1-export-after-library-change hard-delete-library))
+
+(t/deftest v1-export-propagates-io-failures
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        output  (tmp/tempfile :suffix ".penpot")]
+    (with-redefs [bfc/get-file-media (fn [& _] (throw (java.io.IOException. "unavailable")))]
+      (t/is (thrown? java.io.IOException
+                     (v1/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)})
+                                       (io/output-stream output)))))))
+
+(t/deftest v3-export-propagates-io-failures
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        output  (tmp/tempfile :suffix ".zip")]
+    (with-redefs [bfc/get-file-media (fn [& _] (throw (java.io.IOException. "unavailable")))]
+      (t/is (thrown? java.io.IOException
+                     (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                                              ::bfc/output (io/output-stream output))))))))
+
+(t/deftest v3-export-propagates-interruption
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        output  (tmp/tempfile :suffix ".zip")]
+    (with-redefs [bfc/get-file-media (fn [& _] (throw (ex-info "interrupted" {:type :interrupt})))]
+      (t/is (thrown? clojure.lang.ExceptionInfo
+                     (v3/export-files! (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                                              ::bfc/output (io/output-stream output))))))))
+
+(t/deftest import-v1-skips-private-library-target
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        output  (tmp/tempfile :suffix ".penpot")]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id file) :library-file-id (:id library)})
+    ;; Build a legacy package with an invalid edge, which current exports
+    ;; no longer emit.
+    (let [get-graph bfc/get-export-graph]
+      (with-redefs [bfc/get-export-graph
+                    (fn [cfg roots]
+                      (-> (get-graph cfg roots)
+                          (update :file-ids conj (:id library))
+                          (update :relations conj {:file-id (:id file)
+                                                   :library-file-id (:id library)})))]
+        (v1/export-files!
+         (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                ::bfc/include-libraries true)
+         (io/output-stream output))))
+    (let [ids (:file-ids (v1/import-files!
+                          (assoc th/*system*
+                                 ::bfc/project-id (:default-project-id profile)
+                                 ::bfc/profile-id (:id profile)
+                                 ::bfc/input output)))]
+      (t/is (= 2 (count ids)))
+      (t/is (empty? (mapcat #(db/query th/*system* :file-library-rel {:file-id %}) ids)))
+      (t/is (empty? (mapcat #(db/query th/*system* :file-library-sync {:file-id %}) ids))))))
+
+(t/deftest import-v3-skips-private-library-target
+  (let [profile (th/create-profile* 1)
+        file    (prepare-simple-file profile)
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        output  (tmp/tempfile :suffix ".zip")]
+    (db/insert! th/*system* :file-library-rel
+                {:file-id (:id file) :library-file-id (:id library)})
+    (let [get-graph bfc/get-export-graph]
+      (with-redefs [bfc/get-export-graph
+                    (fn [cfg roots]
+                      (-> (get-graph cfg roots)
+                          (update :file-ids conj (:id library))
+                          (update :relations conj {:file-id (:id file)
+                                                   :library-file-id (:id library)})))]
+        (v3/export-files!
+         (assoc th/*system* ::bfc/file-ids #{(:id file)}
+                ::bfc/export-type :include-libraries
+                ::bfc/output (io/output-stream output)))))
+    (let [ids (import-bundle profile output)]
+      (t/is (= 2 (count ids)))
+      (t/is (empty? (mapcat #(db/query th/*system* :file-library-rel {:file-id %}) ids)))
+      (t/is (empty? (mapcat #(db/query th/*system* :file-library-sync {:file-id %}) ids))))))
+
 (t/deftest import-v1-tolerates-repeated-file-entries
   ;; Old v1 exports could list the same file twice in the package metadata:
   ;; the exporter unioned the requested files with their libraries without
@@ -3709,7 +4288,8 @@
   (let [profile          (th/create-profile* 1)
         file             (prepare-simple-file profile)
         library          (th/create-file* 2 {:profile-id (:id profile)
-                                             :project-id (:default-project-id profile)})
+                                             :project-id (:default-project-id profile)
+                                             :is-shared true})
         [_ other-file other-library] (prepare-other-team 3)
         _                (th/link-file-to-library* {:file-id (:id file)
                                                     :library-id (:id library)})
@@ -3727,7 +4307,7 @@
     (let [rels (set (map vec (get (read-manifest output) "relations")))]
       (t/is (contains? rels [(str (:id file)) (str (:id library))]))
       (t/is (contains? rels [(str (:id other-file)) (str (:id other-library))]))
-      (t/is (contains? rels [(str (:id file)) (str (:id other-library))])))))
+      (t/is (not (contains? rels [(str (:id file)) (str (:id other-library))]))))))
 
 ;; --- Forbidden library relations cleanup (migration candidate)
 ;;
@@ -3772,7 +4352,8 @@
   (let [profile    (th/create-profile* 1)
         file       (prepare-simple-file profile)
         library    (th/create-file* 2 {:profile-id (:id profile)
-                                       :project-id (:default-project-id profile)})
+                                       :project-id (:default-project-id profile)
+                                       :is-shared true})
         [_ victim] (prepare-victim-file 3)
         _          (th/link-file-to-library* {:file-id (:id file)
                                               :library-id (:id library)})

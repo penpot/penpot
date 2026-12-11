@@ -7,32 +7,22 @@
 (ns app.tasks.delete-object
   "A generic task for object deletion cascade handling"
   (:require
-   [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.deletion-model :as deletion-model]
    [app.features.deletion-order :as orders]
+   [app.features.profile-purge :as profile-purge]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
-   [app.rpc.commands.files :as files]
    [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
    [integrant.core :as ig]))
 
-(def ^:dynamic *team-deletion* false)
-
 (def ^:dynamic *order* nil)
-
-(def ^:dynamic *deleting-file-ids*
-  "Ids of the files the running cascade is going to delete. Bound by
-  the `:project` method with its own files so `:file` only absorbs the
-  dependents that survive: absorbing into files that die in the same
-  run is wasted work. Legacy team deletions skip absorption entirely;
-  generation-backed cascades must still consider independent survivors."
-  nil)
 
 (def ^:dynamic *cascade*
   "Accumulates the ids marked deleted by the current cascade execution,
@@ -45,16 +35,6 @@
   (when (some? *cascade*)
     (swap! *cascade* update kind conj id)))
 
-(defn- top-exists?
-  "Skip missing team and profile rows before the cascade reports them.
-  File and project handlers check existence when they lock the row."
-  [{:keys [::db/conn]} {:keys [object id]}]
-  (if (contains? #{:team :profile} object)
-    (some? (db/get* conn object {:id id}
-                    {::db/remove-deleted false
-                     ::sql/columns [:id]}))
-    true))
-
 (defn- earliest-deadline
   [deadline inherited]
   (if (and (some? inherited) (ct/is-before? inherited deadline))
@@ -64,36 +44,32 @@
 (defmulti delete-object
   (fn [_ props] (:object props)))
 
-(defn- eligible-child?
-  [conn object {:keys [id deleted-at]}]
-  (or (nil? *order*)
-      (nil? deleted-at)
-      (= (select-keys *order* [:root-type :root-id])
-         (select-keys (orders/get-deletion-order conn object id) [:root-type :root-id]))))
-
 (defn- cascade-child
   [{:keys [::db/conn] :as cfg} object id deleted-at membership]
-  (let [params {:object object :id id :deleted-at deleted-at}]
-    (if (nil? *order*)
-      (delete-object cfg params)
-      (let [profile-id (:owner-profile-id membership)
-            where      (-> membership
-                           (dissoc :owner-profile-id)
-                           (assoc :id id))]
-        ;; Match the current parent under the child lock. An explicit new
-        ;; order can bring forward a verified descendant of the same root,
-        ;; but cannot take over independent or unverified deletion marks.
-        (when-let [child (db/get* conn object where {::db/for-update true
-                                                     ::db/remove-deleted false
-                                                     ::sql/columns [:id :deleted-at]})]
-          (when (and (eligible-child? conn object child)
-                     (or (nil? profile-id)
-                         (db/get* conn :team-profile-rel
-                                  {:profile-id profile-id :team-id id :is-owner true}
-                                  {::db/for-update true ::sql/columns [:profile-id]})))
-            (orders/record-order conn object id *order*)
+  (let [profile-id (:owner-profile-id membership)
+        where      (-> membership
+                       (dissoc :owner-profile-id)
+                       (assoc :id id))]
+    ;; Match the current parent under the child lock. A generated order
+    ;; cannot take over independent or unverified deletion marks.
+    (when-let [child (db/get* conn object where {::db/for-update true
+                                                 ::db/remove-deleted false
+                                                 ::sql/columns [:id :deleted-at]})]
+      (when-not (deletion-model/registered? conn object id)
+        (let [current (:deleted-at child)
+              params  {:object object :id id :deleted-at (earliest-deadline deleted-at current)}]
+          (if (nil? *order*)
             (delete-object cfg params)
-            (orders/record-propagation conn object id (:generation *order*))))))))
+            (when (and (or (nil? current)
+                           (= (select-keys *order* [:root-type :root-id])
+                              (select-keys (orders/get-deletion-order conn object id) [:root-type :root-id])))
+                       (or (nil? profile-id)
+                           (db/get* conn :team-profile-rel
+                                    {:profile-id profile-id :team-id id :is-owner true}
+                                    {::db/for-update true ::sql/columns [:profile-id]})))
+              (orders/record-order conn object id *order*)
+              (delete-object cfg params)
+              (orders/record-propagation conn object id (:generation *order*)))))))))
 
 (defmethod delete-object :snapshot
   [{:keys [::db/conn] :as cfg} {:keys [id file-id deleted-at]}]
@@ -112,77 +88,16 @@
               {::db/return-keys false}))
 
 (defn- delete-file
-  [{:keys [::db/conn] :as cfg} file deleted-at {:keys [file-ids]}]
-  (let [{:keys [id is-shared]} file
-        deleted-at (earliest-deadline deleted-at (:deleted-at file))]
-
-    (l/trc :obj "file" :id (str id)
-           :deleted-at (ct/format-inst deleted-at))
-
-    (db/update! conn :file
-                {:deleted-at deleted-at
-                 :is-shared false}
-                {:id id}
-                {::db/return-keys false})
-
-    (when (and is-shared
-               ;; Legacy team deletions skip absorption: their files die
-               ;; together. Independent orders can survive a guarded cascade.
-               (not *team-deletion*))
-      ;; NOTE: we don't prevent file deletion on absorb operation failure.
-      ;; Only live dependents outside this cascade matter: if the whole
-      ;; closure dies together there is nothing to absorb and the
-      ;; relations die with their files (both FKs are ON DELETE CASCADE).
-      ;; DEPRECATED `:file-ids`: jobs queued by the previous release
-      ;; already deleted the relations in the RPC, so the live lookup
-      ;; finds nothing. Trust their snapshot for one release; new jobs
-      ;; never carry the key.
-      (let [doomed     (or *deleting-file-ids* #{})
-            dependents (if (seq file-ids)
-                         (into [] (remove doomed) file-ids)
-                         (into [] (remove doomed)
-                               (files/get-referenced-files conn id)))]
-        (when (seq dependents)
-          ;; The relations are dropped unconditionally, before the absorb
-          ;; runs: they are dead weight once the library is being
-          ;; deleted, regardless of whether the absorb succeeds. A
-          ;; failure here fails the job instead of being swallowed,
-          ;; like every other write in the cascade.
-          (db/delete! conn :file-library-rel {:library-file-id id})
-          ;; Runs in the caller transaction: a nested transaction here
-          ;; would join it anyway, so the call goes directly. The
-          ;; savepoint contains an absorb failure: it rolls back the
-          ;; whole absorb and the cascade goes on.
-          ;; Nothing retries the absorb itself: the job succeeds and the
-          ;; dependents keep the data they had before the absorb ran.
-          (let [sp (db/savepoint conn "absorb-library")]
-            (try
-              (files/absorb-library cfg id :file-ids dependents)
-              (catch Throwable cause
-                (db/rollback! conn sp)
-                (l/warn :hint "error on absorbing library"
-                        :file-id id
-                        :cause cause))
-              (finally
-                (db/release! conn sp)))))))
-
-    ;; Mark file media objects to be deleted
-    (db/update! conn :file-media-object
-                {:deleted-at deleted-at}
-                {:file-id id}
-                {::db/return-keys false})
-
-    ;; Mark thumbnails to be deleted
-    (db/update! conn :file-thumbnail
-                {:deleted-at deleted-at}
-                {:file-id id}
-                {::db/return-keys false})
-
-    (db/update! conn :file-tagged-object-thumbnail
-                {:deleted-at deleted-at}
-                {:file-id id}
-                {::db/return-keys false})
-
+  [{:keys [::db/conn]} {:keys [id deleted-at]} deadline _params]
+  (let [deadline (earliest-deadline deadline deleted-at)]
+    (db/update! conn :file {:deleted-at deadline} {:id id} {::db/return-keys false})
+    (when (nil? *order*)
+      (db/update! conn :file-media-object {:deleted-at deadline}
+                  {:file-id id} {::db/return-keys false})
+      (db/update! conn :file-thumbnail {:deleted-at deadline}
+                  {:file-id id} {::db/return-keys false})
+      (db/update! conn :file-tagged-object-thumbnail {:deleted-at deadline}
+                  {:file-id id} {::db/return-keys false}))
     (record :files id)))
 
 (def ^:private sql:lock-file-for-deletion
@@ -227,13 +142,8 @@
                     {:id id}
                     {::db/return-keys false})
 
-        (let [files (db/exec! conn [sql:lock-project-files id])]
-          ;; Independent orders survive this cascade and may need absorption.
-          (binding [*deleting-file-ids* (into #{} (comp (filter #(eligible-child? conn :file %))
-                                                        d/xf:map-id)
-                                              files)]
-            (doseq [file files]
-              (cascade-child cfg :file (:id file) deleted-at {:project-id id}))))
+        (doseq [file (db/exec! conn [sql:lock-project-files id])]
+          (cascade-child cfg :file (:id file) deleted-at {:project-id id}))
 
         (record :projects id)))))
 
@@ -246,22 +156,19 @@
               {:id id}
               {::db/return-keys false})
 
-  (db/update! conn :team-font-variant
-              {:deleted-at deleted-at}
-              {:team-id id}
-              {::db/return-keys false})
+  (db/exec-one! conn ["UPDATE team_font_variant SET deleted_at = LEAST(deleted_at, ?)
+                        WHERE team_id = ?" deleted-at id])
 
-  (binding [*team-deletion* (nil? *order*)]
-    (doseq [project (db/query conn :project
-                              {:team-id id}
-                              {::sql/columns [:id]
-                               ::sql/order-by [:id]})]
-      (cascade-child cfg :project (:id project) deleted-at {:team-id id})))
+  (doseq [project (db/query conn :project
+                            {:team-id id}
+                            {::sql/columns [:id :deleted-at]
+                             ::sql/order-by [:id]})]
+    (cascade-child cfg :project (:id project) deleted-at {:team-id id}))
 
   (record :teams id))
 
 (defmethod delete-object :profile
-  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at]}]
+  [{:keys [::db/conn] :as cfg} {:keys [id deleted-at ::target-team-ids]}]
   (l/trc :obj "profile" :id (str id)
          :deleted-at (ct/format-inst deleted-at))
 
@@ -270,9 +177,9 @@
               {:id id}
               {::db/return-keys false})
 
-  (doseq [team (profile/get-owned-teams conn id)]
+  (doseq [team-id (or target-team-ids (map :id (profile/get-owned-teams conn id)))]
     (jobs/heartbeat cfg)
-    (cascade-child cfg :team (:id team) deleted-at {:owner-profile-id id})))
+    (cascade-child cfg :team team-id deleted-at {:owner-profile-id id})))
 
 (defmethod delete-object :default
   [_cfg props]
@@ -309,34 +216,34 @@
    [:generated schema:generated-delete-object-params]])
 
 (defn- get-current-params
-  [cfg {:keys [object id generation] :as params}]
+  [cfg {:keys [object id generation deleted-at] :as params}]
   (cond
     (generated-order? params)
-    (if-not (orders/enabled?)
-      (ex/raise :type :restriction
-                :code :deletion-generation-not-enabled
-                :hint "deletion generations are not enabled")
-      (when (and (uuid? generation) (contains? #{:team :project :profile :file} object))
-        (when-let [target (db/get* cfg object {:id id}
-                                   {::db/for-update true ::db/remove-deleted false
-                                    ::sql/columns [:id :deleted-at]})]
-          (let [order (orders/get-deletion-order cfg object id)]
-            (when (and (some? (:deleted-at target))
-                       (= generation (:generation order))
-                       (= object (:root-type order))
-                       (= id (:root-id order))
-                       (nil? (:propagated-at order)))
-              (assoc params :deleted-at (:deleted-at target) ::order order))))))
+    (when (and (uuid? generation) (contains? #{:team :project :profile :file} object))
+      (when-let [target (db/get* cfg object {:id id}
+                                 {::db/for-update true ::db/remove-deleted false
+                                  ::sql/columns [:id :deleted-at]})]
+        (let [order (orders/get-deletion-order cfg object id)]
+          (when (and (some? (:deleted-at target))
+                     (not (deletion-model/registered? cfg object id))
+                     (= generation (:generation order))
+                     (= object (:root-type order))
+                     (= id (:root-id order))
+                     (nil? (:propagated-at order)))
+            (assoc params :deleted-at (:deleted-at target) ::order order)))))
 
-    (and (orders/enabled?) (not= object :snapshot))
-    ;; The old payload has no durable proof of its generation. A matching
-    ;; deletion deadline alone must not authorize it.
-    (do
-      (l/wrn :hint "skipping deletion cascade without a verified generation"
-             :obj object :id id)
-      nil)
+    (contains? #{:team :project :file :profile} object)
+    (when-let [target (db/get* cfg object {:id id}
+                               {::db/for-update true ::db/remove-deleted false
+                                ::sql/columns [:id :deleted-at]})]
+      ;; The target lock serializes this check with restore and re-deletion.
+      (when-not (deletion-model/registered? cfg object id)
+        ;; A replay can still propagate, but cannot reopen the restore window.
+        (if (and (::queued params) (contains? #{:file :project} object))
+          params
+          (assoc params :deleted-at (earliest-deadline deleted-at (:deleted-at target))))))
 
-    (top-exists? cfg params)
+    :else
     params))
 
 (defn execute-delete-object
@@ -346,6 +253,17 @@
   handler opens it with `tx-run!`)."
   [cfg params]
   (when-let [params (get-current-params cfg params)]
+    (let [{:keys [object id]} params]
+      (when (contains? #{:file :project :team} object)
+        ;; get-current-params already holds the write lock on the target.
+        (when (and (not= :file object) (profile-purge/default-reference? cfg object id))
+          (ex/raise :type :restriction
+                    :code :personal-default-deletion
+                    :hint "a personal default can only be deleted with its account"))
+        (when-not (contains? (profile-purge/get-unblocked-ids cfg object [id]) id)
+          (ex/raise :type :restriction
+                    :code :deletion-scope-blocked
+                    :hint "the deletion scope is busy or its account must be purged first"))))
     (binding [*cascade* (atom {:teams [] :projects [] :files []})
               *order* (::order params)]
       (delete-object cfg params)

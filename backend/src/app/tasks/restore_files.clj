@@ -10,10 +10,10 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.db :as db]
-   [app.features.deletion-order :as orders]
    [app.jobs :as jobs]
    [app.rpc.commands.files :as files]
    [app.tasks.delete-object :as delete-object]
+   [app.worker :as-alias wrk]
    [integrant.core :as ig]))
 
 (def ^:private schema:params
@@ -28,16 +28,11 @@
       [:file-deleted-at {:optional true} [:maybe ::ct/inst]]
       [:project-deleted-at {:optional true} [:maybe ::ct/inst]]
       [:file-generation {:optional true} [:maybe ::sm/uuid]]
-      [:project-generation {:optional true} [:maybe ::sm/uuid]]]]]])
+      [:project-generation {:optional true} [:maybe ::sm/uuid]]
+      [:file-marker-id [:maybe ::sm/uuid]]
+      [:project-marker-id [:maybe ::sm/uuid]]]]]])
 
 (def ^:private schema:result [::sm/set ::sm/uuid])
-
-(defn- check-enabled
-  []
-  (when-not (orders/enabled?)
-    (ex/raise :type :restriction
-              :code :deletion-generation-not-enabled
-              :hint "deletion generations are not enabled")))
 
 (defmethod ig/init-key ::job-def
   [_ cfg]
@@ -48,12 +43,17 @@
    ::jobs/result-schema schema:result
    ::jobs/handler
    (fn [{job-id :id} params]
-     (check-enabled)
-     (db/tx-run! cfg
-                 (fn [cfg]
-                   (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
-                   (let [result (files/apply-restore-order cfg job-id params)]
-                     (jobs/complete-with-write cfg job-id result)))))})
+     (try
+       (db/tx-run! cfg
+                   (fn [cfg]
+                     (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
+                     (let [result (files/apply-restore-order cfg job-id params)]
+                       (jobs/complete-with-write cfg job-id result))))
+       (catch clojure.lang.ExceptionInfo cause
+         (let [{:keys [code] :as data} (ex-data cause)]
+           (if (= :restore-deadline-expired code)
+             (throw (ex-info (ex-message cause) (assoc data ::wrk/non-retryable true) cause))
+             (throw cause))))))})
 
 (def ^:private schema:propagation-params
   [:map {:closed true}
@@ -84,5 +84,4 @@
    ::jobs/validator (sm/validator schema:propagation-params)
    ::jobs/handler
    (fn [_ {:keys [generation]}]
-     (check-enabled)
      (propagate-file-deletions cfg generation))})

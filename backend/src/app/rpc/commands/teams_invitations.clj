@@ -21,6 +21,8 @@
    [app.db :as db]
    [app.email :as eml]
    [app.email.blacklist :as email.blacklist]
+   [app.features.deletion-model :as deletion-model]
+   [app.features.file-lifecycle :as lifecycle]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
    [app.nitrate :as nitrate]
@@ -30,11 +32,14 @@
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
    [app.rpc.nitrate.organization-helper :as noh]
+   [app.rpc.permissions :as perms]
    [app.rpc.quotes :as quotes]
    [app.setup :as-alias setup]
    [app.tokens :as tokens]
    [app.util.services :as sv]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str])
+  (:import
+   java.sql.SQLTransientException))
 
 ;; --- Mutation: Create Team Invitation
 
@@ -868,6 +873,24 @@
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg}
    {:keys [::rpc/profile-id file-id team-id is-viewer] :as params}]
+
+  (let [resolved-team (when team-id (perms/resolve-team-id conn {:team-id team-id}))
+        file-team     (when file-id (perms/resolve-team-id conn {:file-id file-id}))]
+    (when (or (and team-id (nil? resolved-team))
+              (and file-id (nil? file-team))
+              (and team-id file-id (not= resolved-team file-team)))
+      (ex/raise :type :not-found
+                :code :object-not-found
+                :hint "not found"))
+    (let [target-team (or resolved-team file-team)]
+      (when-not (deletion-model/lock-team-visibility conn target-team)
+        (ex/raise :type :not-found :code :object-not-found :hint "not found"))
+      (when file-id
+        (let [path (lifecycle/lock-live-file-path conn file-id)]
+          (when-not (= target-team (:team-id path))
+            (throw (SQLTransientException. "Resource hierarchy changed while locking")))))
+      (when-not (perms/resolve-team-id conn {:team-id target-team})
+        (ex/raise :type :not-found :code :object-not-found :hint "not found"))))
 
   (let [requester  (profile/get-profile conn profile-id)
         team       (if team-id
