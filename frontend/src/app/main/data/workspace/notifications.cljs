@@ -373,7 +373,9 @@
                            :save-undo? false
                            :source :remote
                            :redo-changes (vec changes)
-                           :undo-changes []}))
+                           :undo-changes []})
+              ;; A peer may have removed the shape being edited here
+              (dwe/clear-removed-edition))
        (if (:repaired msg)
          (rx/of (dps/notify-repaired))
          (rx/empty))))))

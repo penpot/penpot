@@ -66,7 +66,6 @@ on:
       - '.github/workflows/tests-e2e.yml'
 
     types:
-      - labeled
       - synchronize
       - ready_for_review
 
@@ -83,14 +82,7 @@ on:
       - '.github/workflows/tests-e2e.yml'
 
 concurrency:
-  # A label other than ci:run starts a run whose jobs all skip. Giving that
-  # run a group of its own keeps it from cancelling the tests in progress.
-  group: >-
-    ${{
-      (github.event.action == 'labeled' && github.event.label.name != 'ci:run')
-      && format('{0}-skip-{1}', github.workflow, github.run_id)
-      || format('{0}-{1}', github.workflow, github.event.pull_request.number || inputs.gh_ref || github.ref)
-    }}
+  group: ${{ format('{0}-{1}', github.workflow, github.event.pull_request.number || inputs.gh_ref || github.ref) }}
   cancel-in-progress: true
 
 permissions:
@@ -104,8 +96,7 @@ jobs:
         !github.event.pull_request.draft &&
         (github.event_name == 'push' ||
          github.event_name == 'workflow_dispatch' ||
-         contains(github.event.pull_request.labels.*.name, 'ci:run')) &&
-        (github.event.action != 'labeled' || github.event.label.name == 'ci:run')
+         contains(github.event.pull_request.labels.*.name, 'ci:run'))
       }}
     name: "Build Integration Bundle"
     runs-on: penpot-extended-runner
@@ -163,8 +154,7 @@ jobs:
         !github.event.pull_request.draft &&
         (github.event_name == 'push' ||
          github.event_name == 'workflow_dispatch' ||
-         contains(github.event.pull_request.labels.*.name, 'ci:run')) &&
-        (github.event.action != 'labeled' || github.event.label.name == 'ci:run')
+         contains(github.event.pull_request.labels.*.name, 'ci:run'))
       }}
     name: "Integration Tests (${{ matrix.shard }})"
     runs-on: penpot-extended-runner
