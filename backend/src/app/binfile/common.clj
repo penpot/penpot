@@ -230,6 +230,13 @@
     INNER JOIN project AS p ON (p.id = f.project_id)
     WHERE f.id = ?")
 
+(defn get-shared-page-ids
+  "Read the UUIDs claimed by share links, including links to missing pages."
+  [cfg file-id]
+  (into #{} (keep :page-id)
+        (db/exec! cfg ["SELECT DISTINCT unnest(pages) AS page_id FROM share_link WHERE file_id = ?"
+                       file-id])))
+
 (defn- migrate-file
   "Apply the pending migrations to the file.
 
@@ -239,19 +246,24 @@
   migration did not change keep their pointers and their fragment ids, plus
   the `:storage-object-id` of the row the write left, so a caller that
   persists again touches the current object. Without `persist-after-migration?`
-  the realized map is returned, which is what a read-only context can do.
-  `get-file*` realizes the result when the caller asks for it."
+  the migrated map is returned without pointers. `get-file*` fully realizes the
+  result when the caller asks for it."
   [cfg file {:keys [persist-after-migration?]}]
   (fdata/with-tracked-pointers cfg
     (let [libs                (delay (get-resolved-file-libraries cfg file))
-          ;; Capture the pointer layout before realizing: the migration
-          ;; runs on plain data, and unchanged positions must keep their
-          ;; original fragment ids instead of being re-wrapped with new
-          ;; ones on persist.
+          reserved-page-ids   (delay (get-shared-page-ids cfg (:id file)))
+          ;; Capture the pointer layout before resolving fragments so
+          ;; unchanged entries can keep their original fragment IDs.
           original            (fdata/original-pointers (:data file))
           objects-map-before? (contains? (:features file) "fdata/objects-map")
-          realized            (-> (fdata/realize cfg file)
-                                  (fmg/migrate-file libs))
+          ;; Inspecting page IDs does not need to decode every shape.
+          realize             (if (fmg/page-id-repair-only? file)
+                                fdata/realize-pointers
+                                fdata/realize)
+          realized            (-> (realize cfg file)
+                                  (fmg/migrate-file libs
+                                                    :skip-noop-repair-validation true
+                                                    :reserved-page-ids reserved-page-ids))
           objects-map-added?  (and (not objects-map-before?)
                                    (contains? (:features realized) "fdata/objects-map"))]
 

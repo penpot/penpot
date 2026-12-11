@@ -329,6 +329,9 @@ export class WorkspacePage extends BaseWebSocketPage {
   }
 
   async setupFileWithComments() {
+    // The board fragment carries a page id of its own: load the matching
+    // file data so the page order and the indexed page agree.
+    await this.mockGetFile("workspace/get-file-with-comments.json");
     await this.mockRPCs({
       "get-comment-threads?file-id=*":
         "workspace/get-comment-threads-unread.json",

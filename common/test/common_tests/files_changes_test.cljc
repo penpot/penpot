@@ -32,6 +32,100 @@
   (binding [ffeat/*current* #{"components/v2"}]
     (ctf/make-file-data file-id page-id)))
 
+(t/deftest add-page-requires-a-resolved-page-id
+  (let [data (make-file-data (uuid/next) (uuid/next))]
+    (t/is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+                            #"page id"
+                            (ch/process-changes data [{:type :add-page :id (uuid/next)}])))))
+
+(t/deftest add-page-rejects-a-full-page-without-an-id
+  (let [data (make-file-data (uuid/next) (uuid/next))]
+    (t/is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+                            #"page id"
+                            (ch/process-changes data [{:type :add-page :page {:name "Missing ID"}}])))))
+
+(t/deftest add-page-uses-the-full-page-id-without-an-external-id
+  (let [id     (uuid/next)
+        data   (make-file-data (uuid/next) id)
+        page   (get-in data [:pages-index id])
+        result (ch/process-changes data [{:type :add-page :page (assoc page :name "Renamed")}])]
+    (t/is (= [id] (:pages result)))
+    (t/is (= "Renamed" (get-in result [:pages-index id :name])))))
+
+(t/deftest unvalidated-move-cannot-insert-a-nil-page-id
+  (let [data (make-file-data (uuid/next) (uuid/next))]
+    (t/is (identical? data (ch/process-changes data [{:type :mov-page :id nil :index 0}] false)))))
+
+(t/deftest moving-a-deleted-page-does-not-restore-its-reference
+  (let [data (make-file-data (uuid/next) (uuid/next))]
+    (t/is (identical? data (ch/process-changes data [{:type :mov-page :id (uuid/next) :index 0}])))))
+
+(t/deftest a-page-must-be-ordered-and-indexed-to-move
+  (let [id      (uuid/next)
+        other   (uuid/next)
+        data    (make-file-data (uuid/next) id)
+        change  {:type :mov-page :id id :index 1}]
+    (t/testing "a page missing from the order"
+      (let [data (assoc data :pages [other])]
+        (t/is (identical? data (ch/process-changes data [change])))))
+    (t/testing "a page missing from the index"
+      (let [data (assoc data :pages-index {})]
+        (t/is (identical? data (ch/process-changes data [change])))))))
+
+(t/deftest moving-an-existing-page-keeps-the-insertion-contract
+  (let [a      (uuid/next)
+        b      (uuid/next)
+        base   (make-file-data (uuid/next) a)
+        data   (ch/process-changes base [{:type :add-page :id b :name "Second"}])
+        result (ch/process-changes data [{:type :mov-page :id a :index 2}])]
+    (t/is (= [b a] (:pages result)))
+    (t/is (= (:pages-index data) (:pages-index result)))))
+
+(t/deftest unvalidated-delete-does-not-remove-a-nil-index-entry
+  (let [data (-> (make-file-data (uuid/next) (uuid/next))
+                 (update :pages conj nil)
+                 (assoc-in [:pages-index nil] {}))]
+    (t/is (identical? data (ch/process-changes data [{:type :del-page :id nil}] false)))))
+
+(t/deftest deleting-the-last-page-is-a-no-op
+  (let [id     (uuid/next)
+        data   (make-file-data (uuid/next) id)
+        change {:type :del-page :id id}]
+    (t/is (identical? data (ch/process-changes data [change])))))
+
+(t/deftest a-hole-is-not-a-second-page-when-deleting
+  (let [id     (uuid/next)
+        data   (update (make-file-data (uuid/next) id) :pages conj nil)
+        change {:type :del-page :id id}]
+    (t/is (identical? data (ch/process-changes data [change] false)))))
+
+(t/deftest consecutive-deletes-leave-the-last-valid-page
+  (let [a      (uuid/next)
+        b      (uuid/next)
+        base   (make-file-data (uuid/next) a)
+        data   (ch/process-changes base [{:type :add-page :id b :name "Second"}])
+        result (ch/process-changes data [{:type :del-page :id a} {:type :del-page :id b}])]
+    (t/is (= [b] (:pages result)))
+    (t/is (= {b (get-in data [:pages-index b])} (:pages-index result)))))
+
+(t/deftest undo-of-a-page-delete-does-not-replace-a-surviving-page
+  (let [id      (uuid/next)
+        data    (make-file-data (uuid/next) id)
+        page    (get-in data [:pages-index id])
+        changes (pcb/del-page (pcb/empty-changes nil) (assoc page :index 0))
+        edited  (assoc-in data [:pages-index id :name] "Remote edit")]
+    (t/is (identical? edited (ch/process-changes edited (vec (:undo-changes changes)))))))
+
+(t/deftest undo-of-a-page-delete-restores-a-missing-page-and-its-position
+  (let [a       (uuid/next)
+        b       (uuid/next)
+        base    (make-file-data (uuid/next) a)
+        data    (ch/process-changes base [{:type :add-page :id b :name "Second"}])
+        page    (get-in data [:pages-index a])
+        changes (pcb/del-page (pcb/empty-changes nil) (assoc page :index 0))
+        deleted (ch/process-changes data (:redo-changes changes))]
+    (t/is (= data (ch/process-changes deleted (vec (:undo-changes changes)))))))
+
 (defn- without-modified-at
   [data]
   (walk/prewalk
@@ -47,6 +141,30 @@
          (dissoc value :modified-at)
          value)))
    data))
+
+(t/deftest preparing-page-changes-keeps-the-shared-touched-pass
+  (let [file-id (uuid/next)
+        page-id (uuid/next)
+        comp-id (uuid/next)
+        main-id (uuid/next)
+        shape   (cts/setup-shape {:id main-id :type :frame :name "Main"
+                                  :parent-id uuid/zero :frame-id uuid/zero
+                                  :component-file file-id :component-id comp-id
+                                  :component-root true :main-instance true})
+        data    (-> (make-file-data file-id page-id)
+                    (assoc-in [:pages-index page-id :objects main-id] shape)
+                    (assoc-in [:components comp-id] {:id comp-id :name "Main"}))
+        edit    {:type :mod-obj :id main-id :page-id page-id
+                 :operations [{:type :set :attr :name :val "Renamed"}]}
+        restore {:type :add-page :if-absent true :page (get-in data [:pages-index page-id])}
+        skip    (volatile! [])
+        now     (ct/inst 1234)]
+    (with-redefs [ct/now (constantly now)]
+      (let [result (ch/process-changes data [restore edit] false #(vswap! skip conj %)
+                                       (fn [_ change] (when-not (= restore change) change)))]
+        (t/is (= (ch/process-changes data [edit] false) result))
+        (t/is (= now (get-in result [:components comp-id :modified-at])))
+        (t/is (empty? @skip) "A change omitted by prepare never reaches the page guard")))))
 
 (defn- assert-idempotent
   [data changes]

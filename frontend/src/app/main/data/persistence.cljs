@@ -20,11 +20,13 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence.commits :as pcm]
    [app.main.data.persistence.lock :as plk]
+   [app.main.data.persistence.page-replay :as pr]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.edition :as dwe]
    [app.main.data.workspace.path.state :as path.state]
    [app.main.data.workspace.undo :as dwu]
    [app.main.errors :as errors]
+   [app.main.features.pointer-map :as fpmap]
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.store :as st]
@@ -306,7 +308,13 @@
     ptk/UpdateEvent
     (update [_ state]
       (log/dbg :hint "update-file-revn" :file-id (dm/str file-id) :revn revn)
-      (dsh/update-file state file-id #(update % :revn max revn)))
+      (let [file (dsh/lookup-file state file-id)]
+        (cond-> (dsh/update-file state file-id #(update % :revn max revn))
+          (and (:data file) (nil? (get-in state [:persistence :page-base-revn file-id])))
+          ;; The revision in an HTTP answer can be ahead of actually
+          ;; applied websocket data. Preserve the last applied revision.
+          (assoc-in [:persistence :page-base-revn file-id]
+                    (select-keys file [:revn :vern])))))
 
     ptk/EffectEvent
     (effect [_ _ _]
@@ -316,22 +324,24 @@
   "Numbers a remote commit, keeps the highest revision received per file
   (`:remote-revn`) and, while `file-id` has pending commits, keeps its
   changes for a rollback to apply again."
-  [file-id revn changes]
+  [file-id vern revn changes]
   (ptk/reify ::record-remote-changes
     IDeref
     (-deref [_] {:file-id file-id :revn revn})
 
     ptk/UpdateEvent
     (update [_ state]
-      (update state :persistence
-              (fn [pstate]
-                (let [number (inc (:remote-seq pstate 0))]
-                  (cond-> (-> pstate
-                              (assoc :remote-seq number)
-                              (update-in [:remote-revn file-id] (fnil max revn) revn))
-                    (seq (pcm/pending-commits pstate file-id))
-                    (update-in [:remote-changes file-id] (fnil conj [])
-                               {:seq number :changes changes}))))))))
+      (let [confirmed (get-in state [:persistence :page-confirmed file-id])
+            integrated? (and (= vern (:vern confirmed)) (<= revn (or (:revn confirmed) -1)))]
+        (update state :persistence
+                (fn [pstate]
+                  (let [number (inc (:remote-seq pstate 0))]
+                    (cond-> (-> pstate
+                                (assoc :remote-seq number)
+                                (update-in [:remote-revn file-id] (fnil max revn) revn))
+                      (and (not integrated?) (seq (pcm/pending-commits pstate file-id)))
+                      (update-in [:remote-changes file-id] (fnil conj [])
+                                 {:seq number :changes changes})))))))))
 
 (defn- stale-commit?
   "True when `commit` was made on another version of its file than the
@@ -358,31 +368,172 @@
                  nil
                  lagged))))
 
+(defn- own-revision
+  "The accepted row of this attempt, not a previous write by this session.
+  The response's revision is the one before the write; an intervening
+  repair can take the next revision."
+  [session-id before lagged]
+  (let [row (last (sort-by :revn lagged))]
+    (when (and (some? row)
+               (= session-id (:session-id row))
+               (< before (:revn row) (+ before 3)))
+      row)))
+
+(declare ^:private acknowledge-page-replay)
+
+(defn- wait-for-page-base
+  [commit result]
+  (ptk/reify ::wait-for-page-base
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (if (= (:file-id commit) (:current-file-id state))
+        (->> (rx/merge (rx/timer unseen-changes-timeout-ms)
+                       (rx/filter (ptk/type? ::dw/finalize-workspace) stream)
+                       (->> stream
+                            (rx/filter (ptk/type? ::record-remote-changes))
+                            (rx/filter #(= (:file-id commit) (:file-id @%)))))
+             (rx/take 1)
+             (rx/map (fn [_] (acknowledge-page-replay commit result))))
+        (rx/of (acknowledge-page-replay commit result))))))
+
+(defn- acknowledge-page-replay
+  [commit {:keys [lagged own matched] :as result} & [fetched]]
+  (let [outcome (volatile! nil)]
+    (ptk/reify ::acknowledge-page-replay
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [{:keys [id file-id file-vern]} commit
+              pstate    (:persistence state)
+              entry     (get-in pstate [:index id])
+              old-data  (dsh/lookup-file-data state file-id)
+              base      (when old-data (get-in pstate [:page-replays file-id]))]
+          (cond
+            (or (nil? entry) (::acknowledged entry) (:page-reconciled entry)
+                (stale-commit? state commit))
+            state
+
+            (and fetched (or (not= file-id (:current-file-id state))
+                             (not= file-id (:id fetched))
+                             (not= (::request-id commit) (::request-id entry))))
+            (do (vreset! outcome ::retry-page-base) state)
+
+            (and fetched own (int? (:vern fetched)) (not= file-vern (:vern fetched))
+                 (int? (:revn fetched)) (< (:revn own) (:revn fetched)))
+            (do
+              ;; A restore chooses a new vern token, not a greater one.
+              ;; The revision proves this read follows the accepted write.
+              ;; Invalidate old pending changes before the queue moves on.
+              (vreset! outcome ::restored-file)
+              (-> state
+                  (assoc-in [:files file-id] fetched)
+                  (dissoc :workspace-ready)
+                  (update :persistence
+                          (fn [pstate]
+                            (-> pstate
+                                (pcm/without-other-versions file-id (:vern fetched))
+                                (update :page-replays dissoc file-id)
+                                (update :page-confirmed dissoc file-id)
+                                (update :page-base-revn dissoc file-id))))
+                  (assoc-in [:persistence :index id ::acknowledged] true)))
+
+            (and fetched (not= file-vern (:vern fetched)))
+            (do (vreset! outcome ::retry-page-base) state)
+
+            :else
+            (let [base      (if (and base fetched (>= (:revn fetched) (:revn base)))
+                              (assoc base :data (:data fetched) :revn (:revn fetched)
+                                     :rows (into (sorted-map)
+                                                 (filter #(< (:revn fetched) (key %))) (:rows base)))
+                              base)
+                  base      (some-> base (pr/with-rows lagged))
+                  accepted  (:commits entry)]
+              (if (and base own (or (< (:revn base) (:revn own)) (seq (:rows base))))
+                (do (vreset! outcome ::missing-page-base) state)
+                (let [base (if (or (nil? base) own fetched (empty? accepted))
+                             base
+                             (assoc base :data (pr/project (assoc base :rows {}) accepted)))
+                      effective (d/index-by :id (:commits matched))
+                      state (-> state
+                                (update :persistence pcm/trim-dependent-restores entry (:pairs matched))
+                                (assoc-in [:persistence :index id :page-reconciled] true)
+                                (assoc-in [:persistence :index id ::acknowledged] true)
+                                (cond-> matched
+                                  (update-in [:persistence :index id :commits]
+                                             #(mapv (fn [commit] (get effective (:id commit) commit)) %))))]
+                  (if base
+                    (do
+                      (vreset! outcome old-data)
+                      (dch/project-pages state file-id base (pcm/pending-commits (:persistence state) file-id)))
+                    state)))))))
+
+      ptk/WatchEvent
+      (watch [_ state stream]
+        (let [{:keys [file-id]} commit]
+          (cond
+            (or (= ::retry-page-base @outcome)
+                (and fetched (= ::missing-page-base @outcome)))
+            (rx/of (wait-for-page-base commit result))
+
+            (and (= ::missing-page-base @outcome)
+                 (= file-id (:current-file-id state)))
+            (->> (rp/cmd! :get-file {:id file-id :features (:features commit)})
+                 (rx/mapcat (fn [file]
+                              (->> (fpmap/resolve-file file)
+                                   (rx/map #(acknowledge-page-replay commit result %)))))
+                 (rx/take 1)
+                 (rx/take-until (rx/filter (ptk/type? ::dw/finalize-workspace) stream))
+                 (rx/timeout unseen-changes-timeout-ms (rx/empty))
+                 (rx/if-empty (wait-for-page-base commit result))
+                 (rx/catch (fn [_] (rx/of (wait-for-page-base commit result)))))
+
+            (= ::missing-page-base @outcome)
+            (rx/of (commit-persisted commit))
+
+            (= ::restored-file @outcome)
+            (rx/of (ptk/event ::dw/reload-current-file) (commit-persisted commit))
+
+            (map? @outcome)
+            (rx/of (dch/sync-page-projection file-id @outcome) (commit-persisted commit))
+
+            :else (rx/of (commit-persisted commit))))))))
+
 (defn- settle-saved-commit
   "Acknowledges the saved `commit` once this tab received every change the
   server stored before it (from `lagged`, the save answer's rows), such as
   the repair of a damaged file. Until then its commits stay pending, so a
   late change is applied under them, in the server's order. A change that
-  does not arrive in time reloads the file."
-  [commit lagged]
-  (let [needed (volatile! nil)]
+  does not arrive in time reloads the file. For a file with a speculative
+  page projection, incorporate the actual saved row before acknowledging."
+  [commit {:keys [lagged own] :as result} & [timed-out]]
+  (let [needed  (volatile! nil)
+        replay? (volatile! false)]
     (ptk/reify ::settle-saved-commit
       ptk/UpdateEvent
       (update [_ state]
         (let [file-id (:file-id commit)
+              active? (and (= file-id (:current-file-id state))
+                           (not (stale-commit? state commit)))
+              replay  (get-in state [:persistence :page-replays file-id])
+              page?   (or replay (some pr/guarded? (mapcat :redo-changes (:commits commit))))
               seen    (dm/get-in state [:persistence :remote-revn file-id] -1)
-              revn    (when (and (= file-id (:current-file-id state))
-                                 (not (stale-commit? state commit)))
+              revn    (when (and active? (not page?) (not timed-out))
                         (last-unseen-revn lagged (:session-id state) seen))]
+          (vreset! replay? (and page? (not (stale-commit? state commit))))
           (vreset! needed revn)
           (cond-> state
-            (some? revn)
-            (d/update-in-when [:persistence :index (:id commit)] assoc ::awaiting revn))))
+            (or page? (some? revn))
+            (d/update-in-when [:persistence :index (:id commit)] assoc ::awaiting
+                              (or revn (:revn replay) true)))))
 
       ptk/WatchEvent
       (watch [_ _ stream]
-        (if-let [revn @needed]
-          (let [file-id   (:file-id commit)
+        (cond
+          @replay?
+          (rx/of (acknowledge-page-replay commit result))
+
+          (some? @needed)
+          (let [revn      @needed
+                file-id   (:file-id commit)
                 arrived-s (->> stream
                                (rx/filter (ptk/type? ::record-remote-changes))
                                (rx/map deref)
@@ -396,13 +547,29 @@
                                (rx/map (constantly ::timeout)))]
             (->> (rx/merge arrived-s left-s timeout-s)
                  (rx/take 1)
-                 (rx/mapcat (fn [outcome]
-                              (rx/concat
-                               (rx/of (commit-persisted commit))
-                               (if (= ::timeout outcome)
-                                 (rx/of (ptk/event ::dw/reload-current-file))
-                                 (rx/empty)))))))
-          (rx/of (commit-persisted commit)))))))
+                 (rx/map (fn [outcome]
+                           ;; A guarded page edit may have started a
+                           ;; projection while this ordinary save waited.
+                           (case outcome
+                             ::arrived (settle-saved-commit commit result)
+                             ::timeout (settle-saved-commit commit result true)
+                             ::left (commit-persisted commit))))))
+
+          timed-out
+          (rx/of (commit-persisted commit) (ptk/event ::dw/reload-current-file))
+
+          :else
+          (rx/of (commit-persisted (cond-> commit
+                                     own (assoc :applied-revn (:revn own))))))))))
+
+(defn- finish-page-replay
+  [pstate file-id]
+  (let [base (get-in pstate [:page-replays file-id])]
+    (if (and base (empty? (:rows base)) (empty? (pcm/pending-commits pstate file-id)))
+      (-> pstate
+          (update :page-replays dissoc file-id)
+          (assoc-in [:page-confirmed file-id] (select-keys base [:vern :revn])))
+      pstate)))
 
 (defn- discard-commit
   [commit-id]
@@ -418,6 +585,7 @@
                                        (update :index dissoc commit-id)
                                        (pcm/keep-saved-commits (get-in pstate [:index commit-id]))
                                        (pcm/prune-remote-changes (get-in pstate [:index commit-id :file-id]))
+                                       (finish-page-replay (get-in pstate [:index commit-id :file-id]))
                                        (assoc :last-progress-at (inst-ms (ct/now)))
                                        (dissoc :stall-reported :failing-since :recovering
                                                :slow-failures :attempts :retry-token
@@ -609,6 +777,8 @@
                              :retry-for commit-id
                              :last-progress-at (inst-ms (ct/now)))
                       (update :failing-since d/nilv (inst-ms (ct/now)))
+                      (cond-> (not (busy-server-error? (ex-data cause)))
+                        (d/update-in-when [:index commit-id] assoc ::unconfirmed-attempt true))
                       (cond-> (>= elapsed-ms slow-failure-ms)
                         (update :slow-failures (fnil inc 0)))
                       (dissoc :stall-reported))))))
@@ -650,8 +820,11 @@
     ptk/UpdateEvent
     (update [_ state]
       ;; Keep the acknowledgment even if the queue runner has stopped.
-      (d/update-in-when state [:persistence :index (:id commit)]
-                        assoc ::acknowledged true))))
+      (cond-> (d/update-in-when state [:persistence :index (:id commit)]
+                                assoc ::acknowledged true)
+        (and (:applied-revn commit) (not (stale-commit? state commit)))
+        (update-in [:persistence :page-base-revn (:file-id commit)]
+                   pr/applied-revision (:file-vern commit) (:applied-revn commit))))))
 
 (def rejected-tag
   "Tag of the notice that changes to the open file were rejected."
@@ -856,7 +1029,7 @@
   of its file and the rest of their undo groups. Pending commits are undone
   and dropped, saved ones undone by a new commit; the groups leave the undo
   history and the user gets a warning."
-  [{:keys [file-id] :as entry} rejected]
+  [{:keys [file-id] :as entry} rejected accepted]
   (let [plan (volatile! nil)]
     (ptk/reify ::rollback-rejected
       ptk/UpdateEvent
@@ -865,7 +1038,19 @@
         ;; holds none of it, so there is nothing to revert
         (if (stale-commit? state entry)
           state
-          (let [plan' (pcm/rollback-plan (:persistence state) entry rejected)]
+          (let [plan' (pcm/rollback-plan (:persistence state) entry rejected)
+                plan' (cond-> plan'
+                        (some? accepted)
+                        (update :compensate
+                                (fn [commits]
+                                  (let [effective (d/index-by :id accepted)]
+                                    (into []
+                                          (keep (fn [{:keys [id] :as commit}]
+                                                  (if-let [result (get effective id)]
+                                                    (when (seq (:redo-changes result))
+                                                      (merge commit result))
+                                                    commit)))
+                                          commits)))))]
             (vreset! plan plan')
             (update state :persistence pcm/without-rolled-back entry plan'))))
 
@@ -984,13 +1169,21 @@
          (rx/if-empty nil)
          (rx/mapcat (fn [{:keys [revn rejected lagged]}]
                       (if (and (int? revn) (<= 0 revn))
-                        (rx/concat
-                         (rx/of (update-file-revn file-id revn))
-                         ;; Reverts the rejected commits before the queue moves on
-                         (if (some? rejected)
-                           (rx/of (rollback-rejected commit rejected))
-                           (rx/empty))
-                         (rx/of (settle-saved-commit commit lagged)))
+                        (let [own      (own-revision session-id revn lagged)
+                              rejected-ids (set (:commit-ids rejected))
+                              accepted (into [] (remove (comp rejected-ids :id)) (:commits commit))
+                              ;; Correlate the reply before rollback trims the
+                              ;; entry. A retry cannot settle an earlier attempt.
+                              matched  (when (and own (not (::unconfirmed-attempt commit)))
+                                         (pr/reconcile accepted (:changes own)))
+                              result   {:lagged lagged :own own :matched matched}]
+                          (rx/concat
+                           (rx/of (update-file-revn file-id revn))
+                           ;; Reverts the rejected commits before the queue moves on.
+                           (if (some? rejected)
+                             (rx/of (rollback-rejected commit rejected (:commits matched)))
+                             (rx/empty))
+                           (rx/of (settle-saved-commit commit result))))
                         (rx/throw (ex-info "The save response has no valid revision"
                                            {:type :persistence
                                             :code :invalid-save-response
@@ -1124,7 +1317,7 @@
       (update state :persistence
               #(-> %
                    (assoc :suspended true)
-                   (dissoc :retry-token))))))
+                   (dissoc :retry-token :page-replays :page-confirmed :page-base-revn))))))
 
 (defn- restore-retries
   "Lets failed saves be retried again once a file is opened."
@@ -1198,8 +1391,8 @@
                      (nothing-to-save? pstate))
                 (assoc :status :saved))))))
 
-(defn pending-file-changes
-  "Queued and buffered edits to restore into a freshly loaded file, oldest
+(defn pending-file-commits
+  "Queued and buffered commits to restore into a freshly loaded file, oldest
   first. Only edits of the loaded version belong in its data. A
   permanently failed file is excluded because recovery releases its edits."
   [{:keys [persistence]} {:keys [id vern]}]
@@ -1214,12 +1407,14 @@
       (-> []
           (into (comp (map #(get index %))
                       (filter of-file?)
-                      (mapcat :commits)
-                      (mapcat :redo-changes))
+                      (remove :page-reconciled)
+                      (mapcat :commits))
                 queue)
-          (into (comp (filter of-file?)
-                      (mapcat :redo-changes))
-                buffer)))))
+          (into (filter of-file?) buffer)))))
+
+(defn pending-file-changes
+  [state file]
+  (into [] (mapcat :redo-changes) (pending-file-commits state file)))
 
 (defn- initialize-persistence-state
   "Brings persistence to a coherent starting shape when the workspace
@@ -1495,7 +1690,7 @@
               (rx/filter dch/commit?)
               (rx/map deref)
               (rx/filter #(= :remote (:source %)))
-              (rx/mapcat (fn [{:keys [file-id file-revn redo-changes]}]
-                           (rx/of (record-remote-changes file-id file-revn redo-changes)
+              (rx/mapcat (fn [{:keys [file-id file-revn file-vern redo-changes]}]
+                           (rx/of (record-remote-changes file-id file-vern file-revn redo-changes)
                                   (update-file-revn file-id file-revn))))
               (rx/take-until stoper-s)))))))

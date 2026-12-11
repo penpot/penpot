@@ -8,7 +8,8 @@
   "Pure functions over the commits of the persistence state: buffered,
   queued and saved ones, and the plan to roll some of them back."
   (:require
-   [app.common.data :as d]))
+   [app.common.data :as d]
+   [app.main.data.persistence.page-replay :as pr]))
 
 (def ^:private entry-keys
   "Keys a queue entry keeps of the first commit merged into it."
@@ -34,10 +35,42 @@
   (let [file?     #(= file-id (:file-id %))
         xf:queued (comp (map #(get-in pstate [:index %]))
                         (filter file?)
+                        (remove :page-reconciled)
                         (mapcat :commits))]
     (-> []
         (into xf:queued (:queue pstate))
         (into (filter file?) (:buffer pstate)))))
+
+(defn trim-dependent-restores
+  "Remove only the unsent inverses of page deletions the server omitted."
+  [pstate {:keys [id file-id file-vern]} omitted-pairs]
+  (if (empty? omitted-pairs)
+    pstate
+    (let [same-file? #(and (= file-id (:file-id %)) (= file-vern (:file-vern %)))
+          trim       (fn [[pairs kept] commit]
+                       (let [[pairs trimmed] (pr/without-dependent-restores pairs commit)]
+                         [pairs (cond-> kept
+                                  (or (identical? commit trimmed) (seq (:redo-changes trimmed)))
+                                  (conj trimmed))]))
+          [pairs pstate]
+          (reduce (fn [[pairs pstate] entry-id]
+                    (let [entry (get-in pstate [:index entry-id])]
+                      (if (and (not= id entry-id) (same-file? entry) (seq pairs))
+                        (let [[pairs kept] (reduce trim [pairs []] (:commits entry))]
+                          [pairs (if (seq kept)
+                                   (assoc-in pstate [:index entry-id :commits] kept)
+                                   (-> pstate
+                                       (update :index dissoc entry-id)
+                                       (update :queue #(into (empty %) (remove #{entry-id}) %))))])
+                        [pairs pstate])))
+                  [omitted-pairs pstate] (:queue pstate))
+          [_ buffer]
+          (reduce (fn [[pairs kept :as acc] commit]
+                    (if (and (same-file? commit) (seq pairs))
+                      (trim acc commit)
+                      [pairs (conj kept commit)]))
+                  [pairs []] (:buffer pstate))]
+      (assoc pstate :buffer buffer))))
 
 (defn- pending-files
   "Files with unsaved commits."

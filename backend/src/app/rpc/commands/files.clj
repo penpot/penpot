@@ -272,7 +272,9 @@
   Only the fragments of the link's pages are authorized: root-level pointers
   (such as the file's components) never pass."
   [cfg file-id fragment-id pages]
-  (let [fdata (-> (bfc/get-file cfg file-id :read-only? true)
+  ;; Scope access to the persisted pointers. In-memory data migrations
+  ;; materialize them and would hide fragments from an existing viewer.
+  (let [fdata (-> (bfc/get-file cfg file-id :read-only? true :migrate? false)
                   (get :data)
                   (select-keys [:pages-index])
                   (update :pages-index select-keys pages))]

@@ -333,8 +333,9 @@
           params   (assoc params :changes changes)
           file     (dissoc file ::changes ::rejected)
 
-          ;; A request whose first commit is rejected leaves the file as is
-          saved?   (or (nil? rejected) (seq changes))
+          ;; An accepted prefix can contain only no-ops. Acknowledge it
+          ;; with an empty delta so the client can reconcile its replay.
+          saved?   (some? changes)
           snapshot (when saved? (::snapshot file))
 
           deleted-at
@@ -553,7 +554,10 @@
         file
         (if need-migration?
           (fdata/with-untracked
-            (fmg/migrate-file file libs))
+            (fmg/migrate-file (fdata/realize-pointers cfg file)
+                              libs
+                              :skip-noop-repair-validation true
+                              :reserved-page-ids (delay (bfc/get-shared-page-ids cfg id))))
           file)
 
         file
@@ -656,6 +660,18 @@
       "stack-overflow" (throw (StackOverflowError. message))
       (ex/raise :type :validation :code :unknown-debug-fault :hint fault))))
 
+(defn- apply-file-changes
+  [file changes]
+  (let [skipped (volatile! #{})
+        data    (cpc/process-changes (:data file) changes true #(vswap! skipped conj %))]
+    ;; Older clients do not know these guards. Record only effective page
+    ;; changes so replay cannot perform a deletion or restore we skipped.
+    (assoc file
+           :data (d/without-nils data)
+           ::changes (if (seq @skipped)
+                       (into [] (keep-indexed #(when-not (contains? @skipped %1) %2)) changes)
+                       changes))))
+
 (defn- apply-changes
   "Applies and validates `changes`. With the `debug-save-faults` flag, a
   debug marker in them makes this fail with the error it names."
@@ -663,11 +679,8 @@
   (when (contains? cf/flags :debug-save-faults)
     (some-> (get-debug-fault changes) (raise-debug-fault)))
   (let [file (with-validation-timing cfg :process-changes-ms "process-changes"
-               (update file :data (fn [data]
-                                    (-> data
-                                        (cpc/process-changes changes)
-                                        (d/without-nils)))))]
-    (validate-file cfg file libs changes skip-validate)
+               (apply-file-changes file changes))]
+    (validate-file cfg file libs (::changes file) skip-validate)
     file))
 
 (defn- decode-objects
@@ -746,7 +759,7 @@
   (let [changes (into [] (comp (take n) (mapcat :changes)) commits)]
     (try
       (let [file (apply-changes cfg file libs changes skip-validate)]
-        {:file    (assoc file ::changes changes)
+        {:file    file
          :tracked @pmap/*tracked*
          :refs    @state})
       (catch Throwable cause
@@ -793,7 +806,7 @@
                      :preexisting-damage damaged
                      :elapsed (ct/format-duration (tpoint))
                      :cause cause)
-            (assoc (:file accepted (assoc file ::changes []))
+            (assoc (:file accepted file)
                    ::rejected (rejection rejected cause damaged))))))))
 
 (defn- fail-repair
@@ -840,12 +853,8 @@
           (reset! cpc/*state* {})
 
           (let [repaired (with-validation-timing cfg :reprocess-changes-ms "reprocess-changes"
-                           (update (:file result) :data
-                                   (fn [data]
-                                     (-> data
-                                         (cpc/process-changes changes)
-                                         (d/without-nils)))))
-                scope    (into repair-changes changes)]
+                           (apply-file-changes (:file result) changes))
+                scope    (into repair-changes (::changes repaired))]
 
             (fdata/with-untracked
               (val/validate-file-affected! repaired libs scope)
@@ -856,7 +865,6 @@
 
             (-> repaired
                 (assoc :revn (+ (:revn original) 2))
-                (assoc ::changes changes)
                 (assoc ::repair {:changes repair-changes
                                  :errors  pre-errors
                                  :revn    (inc (:revn original))
@@ -951,8 +959,7 @@
           (when (and (next commits) schema-check?)
             (decode-objects file changes))
           (try
-            (-> (apply-changes cfg file libs changes skip-validate)
-                (assoc ::changes changes))
+            (apply-changes cfg file libs changes skip-validate)
             (catch Throwable cause
               (repair-or-reject cfg original file libs changes commits
                                 skip-validate tracked cause))))]

@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
+   [app.common.files.changes-builder :as-alias pcb]
    [app.common.logging :as log]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
@@ -18,6 +19,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.commits :as pcm]
    [app.main.data.persistence.lock :as plk]
+   [app.main.data.persistence.page-replay :as pr]
    [app.main.data.workspace :as-alias dw]
    [app.main.features :as features]
    [app.main.worker :as mw]
@@ -50,14 +52,19 @@
 (defn- update-indexes
   "Given a commit, send the changes to the worker for updating the
   indexes."
-  [commit attr]
+  [file-id commit attr]
   (ptk/reify ::update-indexes
     ptk/WatchEvent
-    (watch [_ _ _]
-      (let [changes (->> (get commit attr)
-                         (map fix-page-id)
-                         (filter :page-id)
-                         (group-by :page-id))]
+    (watch [_ state _]
+      (let [pages-index (:pages-index (dsh/lookup-file-data state file-id))
+            changes     (->> (get commit attr)
+                             ;; The worker only knows indexed pages, not the
+                             ;; file order or the outcome of replay.
+                             (remove #(and (= :del-page (:type %))
+                                           (contains? pages-index (:id %))))
+                             (map fix-page-id)
+                             (filter :page-id)
+                             (group-by :page-id))]
 
         (->> (rx/from changes)
              (rx/merge-map (fn [[page-id changes]]
@@ -102,58 +109,167 @@
           (wasm.api/process-objects shapes)
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
-(defn- apply-changes-localy
-  [{:keys [file-id redo-changes ignore-wasm?] :as commit} pending]
-  (ptk/reify ::apply-changes-localy
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [undo-changes
-            (if pending
-              (->> pending
-                   (map :undo-changes)
-                   (reverse)
-                   (mapcat identity)
-                   (vec))
-              nil)
+(defn- sync-replayed-indexes
+  [before after active-page]
+  (->> (into (set (keys before)) (keys after))
+       (rx/from)
+       (rx/merge-map
+        (fn [id]
+          (let [old  (get before id)
+                page (get after id)]
+            (cond
+              (nil? page)
+              (mw/ask! {:cmd :index/update :page-id id :changes [{:type :del-page :id id}]})
 
-            redo-changes
-            (if pending
-              (into redo-changes
-                    (mapcat :redo-changes)
-                    pending)
-              redo-changes)
+              (and (= id active-page)
+                   (uuid? id)
+                   (not= (select-keys old [:objects :guides]) (select-keys page [:objects :guides])))
+              (mw/ask! {:cmd :index/initialize :page page})
 
-            apply-changes
-            (fn [fdata]
-              (let [fdata (cpc/process-changes fdata undo-changes false)
-                    fdata (cpc/process-changes fdata redo-changes false)
-                    pids (into #{} xf:map-page-id redo-changes)]
-                (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
+              :else (rx/empty)))))
+       (rx/catch (fn [cause]
+                   (log/warn :hint "unable to update replayed page indexes" :cause cause)
+                   (rx/empty)))
+       (rx/ignore)))
 
-        (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
-          ;; Update the wasm model
-          (let [shape-changes (js/Map.)
+(defn project-pages
+  [state file-id base pending]
+  (-> state
+      (assoc-in [:persistence :page-replays file-id] base)
+      (assoc-in [:files file-id :data] (pr/project base pending))))
 
-                state
-                (binding [cts/*shape-changes* shape-changes]
-                  (update-in state [:files file-id :data] apply-changes))]
-
-            (let [objects (dm/get-in state [:files file-id :data :pages-index (:current-page-id state) :objects])]
-              (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes))))
-
-            state)
-
-          ;; wasm renderer deactivated
-          (update-in state [:files file-id :data] apply-changes))))
-
+(defn sync-page-projection
+  "Synchronize indexes with the installed projection, never with skipped changes."
+  [file-id previous]
+  (ptk/reify ::sync-page-projection
     ptk/WatchEvent
     (watch [_ state _]
-      ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
-      ;; Emit only for structural commits, after file data is in state.
-      (when (and (not ignore-wasm?)
+      (let [current (dsh/lookup-file-data state file-id)]
+        (sync-replayed-indexes (:pages-index previous) (:pages-index current)
+                               (:current-page-id state))))
+    ptk/EffectEvent
+    (effect [_ state _]
+      (when (and (= file-id (:current-file-id state))
                  (features/active-feature? state "render-wasm/v1")
-                 (redo-changes-need-wasm-object-sync? redo-changes))
-        (rx/of (sync-wasm-structural-changes {:redo-changes redo-changes}))))))
+                 (wasm.api/initialized?))
+        (let [page-id (:current-page-id state)
+              before  (get-in previous [:pages-index page-id :objects])
+              after   (get-in state [:files file-id :data :pages-index page-id :objects])
+              changed (when-not (identical? before after)
+                        (into [] (keep (fn [[id shape]]
+                                         (when (not= shape (get before id)) shape))) after))]
+          (when (seq changed)
+            (wasm.api/process-objects changed)
+            (wasm.api/request-render "reconcile-page-projection")))))))
+
+(defn integrated-remote?
+  [state {:keys [file-id file-vern file-revn]}]
+  (let [base (or (get-in state [:persistence :page-replays file-id])
+                 (get-in state [:persistence :page-confirmed file-id]))]
+    (and base (= (:vern base) file-vern) (<= file-revn (:revn base)))))
+
+(defn- replay-page-changes
+  [state {:keys [id file-id file-revn file-vern source redo-changes]}]
+  (let [data    (dsh/lookup-file-data state file-id)
+        pstate  (:persistence state)
+        base    (get-in pstate [:page-replays file-id])]
+    (when (and data (or base (and (= source :local) (some pr/guarded? redo-changes))))
+      (let [pending (pcm/pending-commits pstate file-id)]
+        (if (= :remote source)
+          (project-pages state file-id (pr/with-rows base [{:revn file-revn :changes redo-changes}]) pending)
+          (let [queued  (some #(= id (:id %)) pending)
+                pending (into [] (remove #(= id (:id %))) pending)
+                revn    (or (not-empty
+                             (into []
+                                   (comp (filter #(= file-vern (:vern %))) (keep :revn))
+                                   [(get-in pstate [:page-base-revn file-id])
+                                    (get-in pstate [:page-confirmed file-id])]))
+                            [(or (get-in state [:files file-id :revn]) 0)])
+                base    (or base (pr/start data (reduce max revn) file-vern pending
+                                           (get-in pstate [:remote-changes file-id])))]
+            ;; Depending on subscriber order, persistence may already have
+            ;; buffered this event. Project it once in either case.
+            (project-pages state file-id base
+                           (conj pending (or queued {:id id :redo-changes redo-changes})))))))))
+
+(defn- apply-changes-localy
+  [{:keys [file-id file-revn file-vern source redo-changes ignore-wasm? replay-pending] :as commit} pending]
+  (let [replayed (volatile! nil)]
+    (ptk/reify ::apply-changes-localy
+      IDeref
+      (-deref [_] @replayed)
+
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [undo-changes
+              (if pending
+                (->> pending
+                     (map :undo-changes)
+                     (reverse)
+                     (mapcat identity)
+                     (vec))
+                nil)
+
+              redo-changes
+              (if pending
+                (into redo-changes
+                      (mapcat :redo-changes)
+                      pending)
+                redo-changes)
+
+              apply-changes
+              (fn [state]
+                (let [before (dsh/lookup-file-data state file-id)
+                      base   (get-in state [:persistence :page-replays file-id])
+                      next   (if (some? replay-pending)
+                               (when base (project-pages state file-id base replay-pending))
+                               (replay-page-changes state commit))
+                      pids   (into #{} xf:map-page-id redo-changes)
+                      index  #(reduce ctst/update-object-indices % pids)]
+                  (if next
+                    (do
+                      (vreset! replayed [(:pages-index before)
+                                         (:pages-index (dsh/lookup-file-data next file-id))])
+                      next)
+                    (cond-> (update-in state [:files file-id :data]
+                                       (fn [data]
+                                         (-> data
+                                             (cpc/process-changes undo-changes false)
+                                             (cpc/process-changes redo-changes false)
+                                             (index))))
+                      (and (= :remote source) before)
+                      (update-in [:persistence :page-base-revn file-id]
+                                 pr/applied-revision file-vern file-revn)))))]
+
+          (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
+            ;; Update the wasm model
+            (let [shape-changes (js/Map.)
+
+                  state
+                  (binding [cts/*shape-changes* shape-changes]
+                    (apply-changes state))]
+
+              (let [objects (dm/get-in state [:files file-id :data :pages-index (:current-page-id state) :objects])]
+                (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes))))
+
+              state)
+
+            ;; wasm renderer deactivated
+            (apply-changes state))))
+
+      ptk/WatchEvent
+      (watch [_ state _]
+        ;; `:add-obj` / `:mov-objects` are not tracked via `*shape-changes*`.
+        ;; Emit only for structural commits, after file data is in state.
+        (rx/merge
+         (if-let [[before after] @replayed]
+           (sync-replayed-indexes before after (:current-page-id state))
+           (rx/empty))
+         (if (and (not ignore-wasm?)
+                  (features/active-feature? state "render-wasm/v1")
+                  (redo-changes-need-wasm-object-sync? redo-changes))
+           (rx/of (sync-wasm-structural-changes {:redo-changes redo-changes}))
+           (rx/empty)))))))
 
 (defn commit
   "Create a commit event instance"
@@ -199,17 +315,24 @@
       ptk/WatchEvent
       (watch [_ state _]
         (let [pending (when-not local?
-                        (not-empty (pcm/pending-commits (:persistence state) file-id)))]
-          (rx/concat
-           (rx/of (apply-changes-localy commit pending))
-           (if pending
-             (rx/concat
-              (->> (rx/from (reverse pending))
-                   (rx/map (fn [commit] (update-indexes commit :undo-changes))))
-              (rx/of (update-indexes commit :redo-changes))
-              (->> (rx/from pending)
-                   (rx/map (fn [commit] (update-indexes commit :redo-changes)))))
-             (rx/of (update-indexes commit :redo-changes)))))))))
+                        (not-empty (pcm/pending-commits (:persistence state) file-id)))
+              apply   (apply-changes-localy commit pending)]
+          (if (and (not local?) (integrated-remote? state commit))
+            (rx/empty)
+            (rx/concat
+             (rx/of apply)
+             (rx/defer
+              (fn []
+                (cond
+                  @apply (rx/empty)
+                  pending
+                  (rx/concat
+                   (->> (rx/from (reverse pending))
+                        (rx/map (fn [commit] (update-indexes file-id commit :undo-changes))))
+                   (rx/of (update-indexes file-id commit :redo-changes))
+                   (->> (rx/from pending)
+                        (rx/map (fn [commit] (update-indexes file-id commit :redo-changes)))))
+                  :else (rx/of (update-indexes file-id commit :redo-changes))))))))))))
 
 (defn rebase-commits
   "Undoes `undo`, applies `remote` and redoes `redo` on the local data of
@@ -221,6 +344,7 @@
   reloads instead)."
   [file-id {:keys [undo remote redo]}]
   (let [commit  {:file-id file-id
+                 :replay-pending (vec redo)
                  :redo-changes (-> []
                                    (into (mapcat :undo-changes) (reverse undo))
                                    (into remote)
@@ -254,7 +378,9 @@
           (dsh/lookup-file-data state file-id)
           (rx/merge
            (or (ptk/watch event state stream) (rx/empty))
-           (rx/of (update-indexes commit :redo-changes)))
+           (if @event
+             (rx/empty)
+             (rx/of (update-indexes file-id commit :redo-changes))))
 
           :else
           (rx/empty))))))
@@ -279,6 +405,24 @@
                (some? index)
                (>= index 0))
       (dm/get-in items [index :undo-group]))))
+
+(defn- omit-present-page-restores
+  [data redo-changes undo-changes]
+  (let [pair-id (comp ::pcb/page-delete-id meta)
+        [_ redo skipped]
+        (reduce (fn [[data kept skipped] {:keys [type if-absent] :as change}]
+                  (let [result (cond-> data
+                                 (#{:add-page :del-page} type)
+                                 (cpc/process-change change))]
+                    (if-let [pair (when (and (= :add-page type) if-absent (identical? data result))
+                                    (pair-id change))]
+                      [result kept (conj skipped pair)]
+                      [result (conj kept change) skipped])))
+                [data [] #{}]
+                redo-changes)]
+    ;; Leave the other changes of an undo group alone, even another deletion
+    ;; of the same UUID. Only the skipped restore's own inverse is unsafe.
+    [redo (filterv #(not (contains? skipped (pair-id %))) undo-changes)]))
 
 (defn commit-changes
   "Schedules a list of changes to execute now, and add the corresponding undo changes to
@@ -308,8 +452,10 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-id     (or file-id (:current-file-id state))
-            uchg        (vec undo-changes)
-            rchg        (vec redo-changes)
+            [rchg uchg] (if (some :if-absent redo-changes)
+                          (omit-present-page-restores (dsh/lookup-file-data state file-id)
+                                                      redo-changes undo-changes)
+                          [(vec redo-changes) (vec undo-changes)])
             features    (get state :features)
             permissions (get state :permissions)]
 
@@ -318,7 +464,8 @@
         ;; While saves fail, a user edit would queue behind the failed save.
         ;; Refusals answer with an empty stream (never nil) so callers can
         ;; uniformly subscribe and observe termination.
-        (if (and (:can-edit permissions)
+        (if (and (or (empty? redo-changes) (seq rchg))
+                 (:can-edit permissions)
                  (not (dm/get-in state [:workspace-global :preview-id]))
                  (or ignore-save-lock (not (plk/locked? state))))
           (do

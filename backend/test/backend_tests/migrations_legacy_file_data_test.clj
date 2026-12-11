@@ -50,9 +50,11 @@
         ;; timestamps and a deletion date.
         snap-id     (uuid/next)
         snap-data   (blob/encode {:snapshot 1})
-        created-at  (ct/in-past "2h")
-        updated-at  (ct/in-past "1h")
-        deleted-at  (ct/in-past "30m")
+        ;; Use millisecond instants: timestamptz keeps microseconds and can
+        ;; round a sub-millisecond value into the next millisecond.
+        created-at  (ct/inst (inst-ms (ct/in-past "2h")))
+        updated-at  (ct/inst (inst-ms (ct/in-past "1h")))
+        deleted-at  (ct/inst (inst-ms (ct/in-past "30m")))
         _           (th/db-insert! :file-change
                                    {:id snap-id
                                     :file-id fid

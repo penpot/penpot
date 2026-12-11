@@ -260,6 +260,7 @@
      [:type [:= :add-page]]
      [:id {:optional true} ::sm/uuid]
      [:name {:optional true} :string]
+     [:if-absent {:optional true} :boolean]
      [:page {:optional true} ::sm/any]]]
 
    [:mod-page
@@ -516,17 +517,39 @@
         data))))
 
 (defn process-changes
+  "Apply changes and optionally report the positions of page changes that do nothing.
+  The observer arities accept a vector. `prepare` can replace or omit a change
+  against the state at its position without splitting the touched pass."
   ([data items]
    (process-changes data items true))
 
   ([data items verify?]
+   (process-changes data items verify? nil))
+
+  ([data items verify? on-page-noop]
+   (process-changes data items verify? on-page-noop nil))
+
+  ([data items verify? on-page-noop prepare]
    ;; When verify? false we spec the schema validation. Currently used
    ;; to make just 1 validation even if the changes are applied twice
    (when verify?
      (check-changes items))
 
    (binding [*touched-changes* (volatile! #{})]
-     (let [result (reduce #(or (process-change %1 %2) %1) data items)]
+     (let [result (if (or on-page-noop prepare)
+                    (reduce-kv (fn [data pos change]
+                                 (let [change (if prepare (prepare data change) change)
+                                       result (if change (or (process-change data change) data) data)]
+                                   (when (and on-page-noop
+                                              (identical? result data)
+                                              (or (#{:mov-page :del-page} (:type change))
+                                                  (and (= :add-page (:type change))
+                                                       (:if-absent change))))
+                                     (on-page-noop pos))
+                                   result))
+                               data
+                               items)
+                    (reduce #(or (process-change %1 %2) %1) data items))]
        (reduce process-touched-change result @*touched-changes*)))))
 
 (defn- get-frame-descendant-ids
@@ -962,21 +985,26 @@
       (d/update-in-when data [:components component-id :objects] move-objects))))
 
 (defmethod process-change :add-page
-  [data {:keys [id name page]}]
+  [data {:keys [id name page if-absent]}]
   (when (and id name page)
     (ex/raise :type :conflict
               :hint "id+name or page should be provided, never both"))
 
-  ;; NOTE: we only perform hard validation on backend. The page arrives
-  ;; whole (duplicate page, undo of a page deletion), as the client holds
-  ;; it, so each of its shapes is validated as `:add-obj` validates one.
-  #?(:clj (doseq [shape (vals (:objects page))]
-            (validate-shape shape (:id page))))
-
   (let [page (if (and (string? name) (uuid? id))
                (ctp/make-empty-page {:id id :name name})
                page)]
-    (ctpl/add-page data page)))
+    (when-not (uuid? (:id page))
+      (ex/raise :type :validation
+                :code :invalid-page-id
+                :hint "the resolved page id must be a UUID"))
+
+    (if (and if-absent (contains? (:pages-index data) (:id page)))
+      data
+      (do
+        ;; Whole pages sent by the client carry shapes, just like :add-obj.
+        #?(:clj (doseq [shape (vals (:objects page))]
+                  (validate-shape shape (:id page))))
+        (ctpl/add-page data page)))))
 
 (defmethod process-change :mod-page
   [data {:keys [id] :as params}]
@@ -1042,12 +1070,19 @@
       (d/update-in-when data [:components object-id] update-fn))))
 
 (defmethod process-change :del-page
-  [data {:keys [id]}]
-  (ctpl/delete-page data id))
+  [{:keys [pages pages-index] :as data} {:keys [id]}]
+  (if (and (uuid? id)
+           (contains? pages-index id)
+           (some #(and (not= id %) (ctpl/page-id-matches? pages-index %)) pages))
+    (ctpl/delete-page data id)
+    data))
 
 (defmethod process-change :mov-page
-  [data {:keys [id index]}]
-  (update data :pages d/insert-at-index index [id]))
+  [{:keys [pages pages-index] :as data} {:keys [id index]}]
+  (if (and (ctpl/page-id-matches? pages-index id)
+           (some #{id} pages))
+    (update data :pages d/insert-at-index index [id])
+    data))
 
 (defmethod process-change :add-color
   [data {:keys [color]}]

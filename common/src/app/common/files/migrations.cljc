@@ -13,6 +13,7 @@
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.defaults :as cfd]
    [app.common.files.helpers :as cfh]
+   [app.common.files.page-id-repair :as page-id-repair]
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.geom.matrix :as gmt]
@@ -69,31 +70,7 @@
 (def xf:map-name
   (map :name))
 
-(defn migrate
-  [{:keys [id] :as file} libs]
-
-  (let [diff
-        (set/difference available-migrations (:migrations file))
-
-        data (-> (:data file)
-                 (assoc :libs libs))
-
-        data
-        (reduce migrate-data data diff)
-
-        data
-        (-> data
-            (assoc :id id)
-            (dissoc :version)
-            (dissoc :libs)
-            (ctf/check-file-data))]
-
-    (-> file
-        (assoc :data data)
-        ;; `:migrations` is an ordered set everywhere; keep it that way
-        ;; even if a caller hands a plain set.
-        (update :migrations #(into (d/ordered-set) (set/union % diff)))
-        (vary-meta assoc ::migrated (not-empty diff)))))
+(def ^:private nil-page-repair-id "0041-repair-nil-page-ids")
 
 (defn generate-migrations-from-version
   "A function that generates new format migration from the old,
@@ -106,34 +83,79 @@
         result (transduce xform conj (d/ordered-set) (range 1 (inc cfd/version)))]
     result))
 
-(defn migrate-file
-  [file libs]
-  (binding [cfeat/*new* (atom #{})]
-    (let [version
-          (or (:version file) (-> file :data :version))
+(defn- get-applied-migrations
+  [file]
+  (or (not-empty (:migrations file))
+      (generate-migrations-from-version (or (:version file) (get-in file [:data :version])))))
 
-          migrations
-          (not-empty (get file :migrations))
+(defn- get-pending-migrations
+  [applied]
+  (set/difference available-migrations applied))
+
+(defn- only-page-id-repair?
+  [pending]
+  (= #{nil-page-repair-id} pending))
+
+(defn page-id-repair-only?
+  "Whether `migrate-file` would apply only the page ID repair. Use a decoded file
+   so its data version can supply the legacy history if needed."
+  [file]
+  (only-page-id-repair? (get-pending-migrations (get-applied-migrations file))))
+
+(defn migrate
+  [{:keys [id] :as file} libs & {:keys [skip-noop-repair-validation reserved-page-ids]}]
+
+  (let [diff
+        (get-pending-migrations (:migrations file))
+
+        original (-> (:data file)
+                     (assoc :libs libs ::file-id id ::reserved-page-ids reserved-page-ids))
+
+        data
+        (reduce migrate-data original diff)
+
+        ;; Register a no-op without turning an unrelated, previously
+        ;; readable schema defect into an error on open. A repair that
+        ;; changed data, or any other migration, still validates normally.
+        check-data
+        (not (and skip-noop-repair-validation
+                  (only-page-id-repair? diff)
+                  (identical? original data)))
+
+        data
+        (cond-> (-> data
+                    (assoc :id id)
+                    (dissoc :version :libs ::file-id ::reserved-page-ids))
+          check-data (ctf/check-file-data))]
+
+    (-> file
+        (assoc :data data)
+        ;; `:migrations` is an ordered set everywhere; keep it that way
+        ;; even if a caller hands a plain set.
+        (update :migrations #(into (d/ordered-set) (set/union % diff)))
+        (vary-meta assoc ::migrated (not-empty diff)))))
+
+(defn migrate-file
+  [file libs & {:as options}]
+  (binding [cfeat/*new* (atom #{})]
+    (let [recorded-migrations?
+          (boolean (seq (:migrations file)))
 
           file
           (-> file
-              (assoc :version cfd/version)
-              (assoc :migrations
-                     (if migrations
-                       migrations
-                       (generate-migrations-from-version version)))
+              (assoc :version cfd/version :migrations (get-applied-migrations file))
               ;; NOTE: in some future we can consider to apply a
               ;; migration to the whole database and remove this code
               ;; from this function that executes on each file
               ;; migration operation
               (update :features cfeat/migrate-legacy-features)
-              (migrate libs)
+              (migrate libs options)
               (update :features (fnil into #{}) (deref cfeat/*new*)))]
 
       ;; NOTE: When we have no previous migrations, we report all
       ;; migrations as migrated in order to correctly persist them all
       ;; and not only the really applied migrations
-      (if (not migrations)
+      (if (not recorded-migrations?)
         (vary-meta file assoc ::migrated (:migrations file))
         file))))
 
@@ -2522,9 +2544,16 @@
                 (cond-> page
                   (seq ids) (assoc :objects objects)))))))
 
+(defmethod migrate-data nil-page-repair-id
+  [data _]
+  (page-id-repair/repair data (or (::file-id data) (:id data)) (::reserved-page-ids data)))
+
 (def available-migrations
   (into (d/ordered-set)
-        ["legacy-2"
+        ;; Recover the stored data before pending legacy migrations can
+        ;; normalize the empty forms or discard pages and objects under nil.
+        [nil-page-repair-id
+         "legacy-2"
          "legacy-3"
          "legacy-5"
          "legacy-6"

@@ -24,6 +24,7 @@
    [app.common.transit :as t]
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
+   [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.variant :as ctv]
@@ -38,6 +39,7 @@
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
+   [app.main.data.persistence.page-replay :as pr]
    [app.main.data.plugins :as dp]
    [app.main.data.profile :as du]
    [app.main.data.project :as dpj]
@@ -77,6 +79,7 @@
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
+   [app.main.worker :as mw]
    [app.render-wasm :as wasm]
    [app.render-wasm.api :as wasm.api]
    [app.util.dom :as dom]
@@ -322,36 +325,56 @@
                                 :team-id team-id
                                 :renderer (features/get-active-renderer state))))))))
 
-(defn- restore-pending-changes
-  "Applies the edits still waiting to be saved to a freshly loaded `file`.
-  An edit that no longer applies to the loaded data leaves the file as the
-  server sent it; the save queue keeps the edits either way."
-  [state file]
-  (let [changes (dps/pending-file-changes state file)]
-    (if (empty? changes)
-      file
-      (try
-        (update file :data cpc/process-changes changes false)
-        (catch :default cause
-          (log/wrn :hint "unable to restore pending changes"
-                   :file-id (dm/str (:id file))
-                   :cause cause)
-          file)))))
+(defn- install-loaded-file
+  "Install a fetched file and replay the pending changes for its version.
+  If the replay fails, keep the server data and leave the queue intact."
+  [state file-id file]
+  (let [lookup  (assoc file :id file-id)
+        pending (dps/pending-file-commits state lookup)
+        changes (into [] (mapcat :redo-changes) pending)
+        state   (-> state
+                    (assoc-in [:files file-id] file)
+                    (d/update-in-when [:persistence :page-replays] dissoc file-id)
+                    (d/update-in-when [:persistence :page-confirmed] dissoc file-id)
+                    (d/update-in-when [:persistence :page-base-revn] dissoc file-id))]
+    (try
+      (cond
+        (some pr/guarded? changes)
+        (dch/project-pages state file-id (pr/start (:data file) (:revn file) (:vern file) [] nil) pending)
+
+        (seq changes)
+        (update-in state [:files file-id :data] cpc/process-changes changes false)
+
+        :else state)
+      (catch :default cause
+        (log/wrn :hint "unable to restore pending changes"
+                 :file-id (dm/str file-id)
+                 :cause cause)
+        state))))
 
 (defn- bundle-fetched
   [{:keys [file file-id thumbnails] :as bundle}]
-  (ptk/reify ::bundle-fetched
-    IDeref
-    (-deref [_] bundle)
+  (let [reload? (volatile! false)]
+    (ptk/reify ::bundle-fetched
+      IDeref
+      (-deref [_] bundle)
 
-
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [file (restore-pending-changes state file)]
+      ptk/UpdateEvent
+      (update [_ state]
+        (vreset! reload? (some? (dsh/lookup-file-data state file-id)))
         (-> state
             (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-            (update :files assoc file-id file)
-            (dps/forget-other-versions file))))))
+            (install-loaded-file file-id file)
+            (dps/forget-other-versions (assoc file :id file-id))))
+
+      ptk/WatchEvent
+      (watch [_ state _]
+        (let [page-id (:current-page-id state)
+              page    (when (and @reload? (= file-id (:current-file-id state)) (uuid? page-id))
+                        (dsh/lookup-page state file-id page-id))]
+          (if (and page (= page-id (:id page)))
+            (->> (mw/ask! {:cmd :index/initialize :page page}) (rx/ignore))
+            (rx/empty)))))))
 
 (defn zoom-to-frame
   []
@@ -1057,16 +1080,25 @@
 ;; --- Change Page Order (D&D Ordering)
 
 (defn relocate-page
-  [id index]
+  [source-id target-id target-index insert-index]
   (ptk/reify ::relocate-page
     ptk/WatchEvent
     (watch [it state _]
-      (let [prev-index (-> (dsh/lookup-file-data state)
-                           (get :pages)
-                           (d/index-of id))
-            changes    (-> (pcb/empty-changes it)
-                           (pcb/move-page id index prev-index))]
-        (rx/of (dch/commit-changes changes))))))
+      (let [{:keys [pages pages-index]} (dsh/lookup-file-data state)
+            prev-index (d/index-of pages source-id)
+            page-count (count pages)]
+        (if (and (some? prev-index)
+                 (integer? target-index)
+                 (<= 0 target-index (dec page-count))
+                 (= target-id (nth pages target-index))
+                 (integer? insert-index)
+                 (<= 0 insert-index page-count)
+                 (every? #(ctpl/page-id-matches? pages-index %) pages)
+                 (= page-count (count (set pages))))
+          (let [changes (-> (pcb/empty-changes it)
+                            (pcb/move-page source-id insert-index prev-index))]
+            (rx/of (dch/commit-changes changes)))
+          (rx/empty))))))
 
 ;; --- Shape / Selection Alignment and Distribution
 
