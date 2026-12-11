@@ -117,3 +117,50 @@
        (fn [new-state]
          (t/is (empty? (page-flows new-state))
                "non flow-origin interactions do not create a flow"))))))
+
+;; ---------------------------------------------------------------------------
+;; A shape outside any board has no root frame, so it cannot start a flow:
+;; adding an interaction to it must not send a flow without starting frame.
+;; ---------------------------------------------------------------------------
+
+(defn- make-file-with-loose-rect
+  "A file with a board and a rect at the page root, outside any board."
+  []
+  (-> (make-file)
+      (ctho/add-rect :rect1 :name "Loose rect")))
+
+(t/deftest add-interaction-outside-board-does-not-create-flow
+  (t/async
+    done
+    (let [file        (make-file-with-loose-rect)
+          rect-id     (:id (cths/get-shape file :rect1))
+          board1-id   (:id (cths/get-shape file :board1))
+          page-id     (cthf/current-page-id file)
+          interaction (navigate-interaction rect-id board1-id)
+          store       (ths/setup-store file)
+          events      [(dwi/add-interaction page-id rect-id interaction)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (t/is (= 1 (count (:interactions (cths/get-shape (ths/get-file-from-state new-state) :rect1))))
+               "the interaction is added to the loose shape")
+         (t/is (empty? (page-flows new-state))
+               "no flow is created for a shape outside any board"))))))
+
+(t/deftest add-new-interaction-outside-board-does-not-create-flow
+  (t/async
+    done
+    (let [file      (make-file-with-loose-rect)
+          rect      (cths/get-shape file :rect1)
+          board1-id (:id (cths/get-shape file :board1))
+          store     (ths/setup-store file)
+          events    [(dwi/add-new-interaction rect board1-id)]]
+
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (t/is (= 1 (count (:interactions (cths/get-shape (ths/get-file-from-state new-state) :rect1))))
+               "the interaction is added to the loose shape")
+         (t/is (empty? (page-flows new-state))
+               "no flow is created for a shape outside any board"))))))
