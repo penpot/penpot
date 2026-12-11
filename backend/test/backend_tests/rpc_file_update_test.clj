@@ -130,6 +130,35 @@
         (t/is (= 1 (count file-changes)))
         (t/is (= (:changes commit1) (:changes (first file-changes))))))))
 
+(t/deftest stores-but-does-not-broadcast-the-validate-shapes-change
+  ;; The frontend-only :validate-shapes change is stored with the revision
+  ;; but stripped from the peer broadcast, where another session would run it
+  ;; against its own libraries and could drop the remote change.
+  (let [{:keys [page-id] :as ctx} (create-file)
+        shape-a  (uuid/next)
+        edit     (th/add-rect-change page-id shape-a)
+        validate {:type :validate-shapes
+                  :page-id page-id
+                  :shape-ids []
+                  :context "test"}
+        commit   (commit edit validate)
+
+        {:keys [out messages]}
+        (capture-messages
+         #(update-file ctx {:changes-with-metadata [commit]}))]
+
+    (t/is (nil? (:error out)))
+
+    (t/testing "the change log keeps the marker"
+      (let [rows (get-file-changes ctx)]
+        (t/is (= 1 (count rows)))
+        (t/is (= [edit validate] (:changes (first rows))))))
+
+    (t/testing "peers get the change without the marker"
+      (let [file-changes (filter #(= :file-change (:type %)) messages)]
+        (t/is (= 1 (count file-changes)))
+        (t/is (= [edit] (:changes (first file-changes))))))))
+
 (t/deftest saves-nothing-when-the-first-commit-is-invalid
   (let [{:keys [page-id] :as ctx} (create-file)
         shape-a (uuid/next)

@@ -1899,6 +1899,12 @@ msgstr ""
 "Your profile settings are too large to save. Remove some plugins and try "
 "again."
 
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr ""
+"The change was not applied because it would leave the file in an invalid "
+"state."
+
 #: src/app/main/data/auth.cljs:340, src/app/main/ui/auth/register.cljs:96
 msgid "errors.registration-disabled"
 msgstr "The registration is currently disabled."

@@ -1420,6 +1420,30 @@
          (t/is (= "A" (thp/shape-name store file-id page-id shape-id))
                "the library edit is not replayed on this file"))))))
 
+;; Scenario: an old tab still sends the frontend-only :validate-shapes change
+;; inside a peer commit, and the local file is in a state that validation
+;; would reject. Proves: a remote replay does not run the validation, so the
+;; remote change is applied instead of dropped.
+(t/deftest ^:async a-remote-commit-does-not-replay-validate-shapes
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id store]}]
+       (let [page-id  (uuid/next)
+             shape-id (uuid/next)
+             ;; The root lists a child that does not exist, so validating it
+             ;; reports :child-not-found.
+             broken   (update-in (thp/file-data page-id shape-id "Original")
+                                 [:pages-index page-id :objects uuid/zero :shapes]
+                                 conj (uuid/next))
+             validate {:type :validate-shapes
+                       :page-id page-id
+                       :shape-ids [uuid/zero]
+                       :context "remote"}]
+         (ptk/emit! store (thp/open-file file-id page-id broken))
+         (ptk/emit! store (thp/remote-commit file-id 1 [(thp/rename page-id shape-id "Remote") validate]))
+         (await (async/settle))
+         (t/is (= "Remote" (thp/shape-name store file-id page-id shape-id))))))))
+
 ;; Changes the server stored before a save.
 
 (def ^:private repair-session-id
@@ -1594,6 +1618,68 @@
          (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the save lands")))))))
+
+;; Scenario: an edit carries the frontend-only :validate-shapes change. The
+;; backend stores it and strips it from the peer broadcast; the save must
+;; send it as usual. Proves: the save keeps it in the request.
+(t/deftest ^:async a-save-keeps-validate-shapes-changes
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id response answers requests requests$ store]}]
+       (let [page-id  (uuid/next)
+             edit     {:type :mod-page :id page-id :name "Edited"}
+             validate {:type :validate-shapes
+                       :page-id page-id
+                       :shape-ids []
+                       :context "test"}
+             commit   (ptk/data-event ::dch/commit
+                                      {:id (uuid/next)
+                                       :file-id file-id
+                                       :file-revn 0
+                                       :file-vern 0
+                                       :source :local
+                                       :features #{}
+                                       :redo-changes [edit validate]
+                                       :undo-changes []})]
+         (ptk/emit! store commit ::dps/force-persist)
+         (await (async/wait-for #(= 1 (count @requests)) "the edit is sent" {:signal requests$}))
+         (t/is (= [edit validate] (get-in (first @requests) [1 :changes-with-metadata 0 :changes])))
+         (await (thp/answer! response answers {:revn 1}))
+         (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                      "the save lands")))))))
+
+;; Scenario: a local edit carries the frontend-only :validate-shapes change
+;; and the validation rejects it. Proves: the commit is never emitted, so it
+;; is not buffered and nothing reaches the request stream.
+(t/deftest ^:async a-locally-rejected-commit-is-not-queued
+  (let [errors (atom [])]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests store]}]
+         (let [page-id  (uuid/next)
+               shape-id (uuid/next)
+               ;; The root lists a child that does not exist, so the
+               ;; :validate-shapes change reports :child-not-found.
+               broken   (-> (thp/file-data page-id shape-id "Original")
+                            (assoc :id file-id)
+                            (update-in [:pages-index page-id :objects uuid/zero :shapes]
+                                       conj (uuid/next)))]
+           (ptk/emit! store (thp/open-file file-id page-id broken))
+           (ptk/emit! store (dch/commit-changes
+                             {:file-id file-id
+                              :redo-changes [{:type :mod-page :id page-id :name "Edited"}
+                                             {:type :validate-shapes
+                                              :page-id page-id
+                                              :shape-ids [uuid/zero]
+                                              :context "test"}]
+                              :undo-changes []}))
+           (await (async/settle))
+           (t/is (empty? @requests) "the rejected commit is not sent")
+           (t/is (not (seq (get-in @store [:persistence :buffer])))
+                 "the rejected commit is not buffered")
+           (t/is (= :referential-integrity (some-> (first @errors) ex-data :code)))))
+       nil
+       #(swap! errors conj %)))))
 
 ;; Scenario: a save is in flight while a later edit waits in the buffer, and
 ;; something waits for the edits to be saved (as a library sync does before

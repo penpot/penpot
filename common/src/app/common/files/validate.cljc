@@ -6,9 +6,11 @@
 
 (ns app.common.files.validate
   (:require
+   #?(:cljs [app.common.types.pages-list :as ctpl])
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
+   [app.common.files.changes :as cfc]
    [app.common.files.helpers :as cfh]
    [app.common.files.variant :as cfv]
    [app.common.path-names :as cpn]
@@ -651,11 +653,13 @@
         clean-path     (if (str/blank? clean-path)
                          "(empty)" ;; this may occur if the name contains only separators
                          clean-path)]
+
     (when-not (= container-name clean-path)
       (report-error :variant-container-bad-name
                     (str/ffmt "Variant container % has a bad name %" shape-id container-name)
                     shape file page
                     :clean-name clean-path))
+
     (run! (fn [child-id]
             (when-let [child (get objects child-id)]
               (cond
@@ -1241,17 +1245,6 @@
   [file]
   (update file :data ctf/check-file-data))
 
-(def ^:private file-level-change-types
-  "Change types that leave every page as it was."
-  #{:del-page :mov-page
-    :add-color :mod-color :del-color
-    :add-media :mod-media :del-media
-    :add-component :mod-component :del-component :restore-component :purge-component
-    :add-typography :mod-typography :del-typography
-    :set-tokens-lib :set-token :set-token-set :set-token-theme :set-tokens-status
-    :rename-token-set-group :move-token-set :move-token-set-group
-    :set-base-font-size :set-tokens-source})
-
 (defn- touched-page-ids
   "Ids of the pages `changes` modify, or nil if a change has a type not
   known here."
@@ -1274,7 +1267,7 @@
                 :shape (cond-> page-ids (some? page-id) (conj page-id))
                 page-ids)
 
-              (if (contains? file-level-change-types type)
+              (if (contains? cfc/file-level-change-types type)
                 page-ids
                 (reduced nil))))
           #{}
@@ -1304,3 +1297,29 @@
               :hint "error on validating file referential integrity"
               :file-id (:id file)
               :details errors)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; CHANGE PROCESSING
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;; `:validate-shapes` changes run only on the frontend, when a commit is
+;; applied. The method lives here, next to the validator, so that
+;; `app.common.files.changes` does not depend on this namespace. The
+;; backend method is a no-op, defined in `app.common.files.changes`.
+#?(:cljs
+   (defmethod cfc/process-change :validate-shapes
+     [data {:keys [page-id shape-ids context]} libraries]
+     (when libraries
+       (when-let [page (ctpl/get-page data page-id)]
+         (let [file   {:id (:id data) :data data}
+               errors (binding [*errors* (volatile! [])
+                                *ref-shape-cache* (volatile! {})
+                                *children-sets* (build-children-sets (:objects page))]
+                        (run! #(check-shape % file page libraries) shape-ids)
+                        (deref *errors*))]
+           (when (seq errors)
+             (ex/raise :type :validation
+                       :code :referential-integrity
+                       :hint (str "error on validating shapes: " context)
+                       :details errors)))))
+     data))

@@ -52,8 +52,12 @@
   the `:answers` atom lists the answers already delivered to the pipeline:
   await each effect — via `wait-for` — before asserting it, and wait on
   `:answers` right after a push when the test must tell a lost answer from
-  a hung save."
-  [f & [respond]]
+  a hung save.
+
+  A third `on-error` function captures the errors the store would report
+  (defaulting to failing the test); pass it when the test expects a
+  rejected event."
+  [f & [respond on-error]]
   (let [file-id   (uuid/next)
         response  (rx/subject)
         answers   (atom [])
@@ -64,7 +68,7 @@
         store     (ptk/store {:state {:current-file-id file-id
                                       :permissions {:can-edit true}
                                       :files {file-id {:id file-id :revn 0}}}
-                              :on-error #(t/is false (str %))})]
+                              :on-error (or on-error #(t/is false (str %)))})]
     (mock/with-mocks*
       {rp/cmd!          (mock/stub (fn [cmd params]
                                      (let [entry [cmd params]]

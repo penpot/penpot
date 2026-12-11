@@ -1005,6 +1005,18 @@
       (st/async-emit! (rt/assign-exception (assoc error :type :sso-error)))
       (st/async-emit! (rt/assign-exception error)))
 
+    (= code :referential-integrity)
+    ;; A rejected local change: validating the shapes of the commit found
+    ;; referential integrity errors, so applying it locally aborted. Keep the
+    ;; app running and tell the user; the edit was not applied. Report it as
+    ;; unhandled too, so the validation details reach the internal reports.
+    (let [message (tr "errors.referential-integrity")]
+      (flash :cause (get error ::instance)
+             :type :unhandled
+             :hint message
+             :timeout nil
+             :report-link? true))
+
     :else
     (st/async-emit! (rt/assign-exception error))))
 

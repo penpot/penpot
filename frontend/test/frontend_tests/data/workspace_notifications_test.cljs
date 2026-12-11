@@ -61,7 +61,7 @@
 (t/deftest ^:async repaired-file-change-applies-and-notifies
   (let [events (await (watch-file-change (file-change-msg {:repaired true})))
         notice (await (shown-notice (second events) {}))]
-    (t/is (= [::dch/commit ::dps/notify-repaired] (mapv ptk/type events)))
+    (t/is (= [::dch/apply-changes-locally ::dps/notify-repaired] (mapv ptk/type events)))
     (t/is (= :info (:level notice)))
     (t/is (nil? (:timeout notice)) "the toast stays until the user closes it")
     (t/is (= dps/file-repaired-tag (:tag notice)))
@@ -85,7 +85,7 @@
 
 (t/deftest ^:async ordinary-file-change-does-not-notify
   (let [events (await (watch-file-change (file-change-msg {})))]
-    (t/is (= [::dch/commit] (mapv ptk/type events)))))
+    (t/is (= [::dch/apply-changes-locally] (mapv ptk/type events)))))
 
 (defn- restored-events
   "Events the watch of `handle-file-restored` emits for `msg` on `state`."
