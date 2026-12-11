@@ -141,7 +141,7 @@
         (t/is (th/success? out)))
 
       ;; Only the explicitly deleted thumbnail row is purged.
-      (let [result (th/run-task! :objects-gc {})]
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 1 (:processed result))))
 
       ;; check if row2 related thumbnail row still exists
@@ -253,13 +253,13 @@
           (t/is (th/success? out)))
         (th/run-pending-jobs)
 
-        (t/is (zero? (:processed (th/run-task! :objects-gc {}))))
+        (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
         (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
           (t/is (= #{2 3} (into #{} (map :revn) rows)))
           (t/is (every? :deleted-at rows)))
 
         (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-          (th/run-task! :objects-gc {}))
+          (th/run-legacy-objects-gc {}))
         (t/is (empty? (th/db-query :file-thumbnail {:file-id (:id file)})))
         (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
 

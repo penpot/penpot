@@ -769,29 +769,23 @@
   [k v]
   {k (assoc v ::chunk-size 100)})
 
-(declare execute-objects-gc)
-
 (def schema:objects-gc-params
-  "Optional :skip-delay processes everything immediately, ignoring
-  deleted-at schedules (operator/repl escape hatch, mirrors
-  storage-gc-touched). Optional :chunk-size overrides the per-proc batch
-  size from config."
+  "Accept the old job params so queued jobs can finish while paused."
   [:map {:closed true}
    [:skip-delay {:optional true} :boolean]
    [:chunk-size {:optional true} :int]])
 
 (defmethod ig/init-key ::job-def
-  [_ cfg]
+  [_ _]
   {::jobs/name      :objects-gc
    ::jobs/schema    schema:objects-gc-params
-   ::jobs/handler
-   (fn [_context params]
-     (execute-objects-gc cfg params))
+   ;; Keep queued jobs drainable without running the legacy physical purge.
+   ::jobs/handler   (constantly nil)
    ::jobs/decoder   (sm/decoder schema:objects-gc-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:objects-gc-params)})
 
 (defn execute-objects-gc
-  "Plain job handler: garbage collect orphan storage objects."
+  "Run the legacy physical purge. The paused worker job does not call it."
   ([cfg] (execute-objects-gc cfg {}))
   ([cfg params]
    (let [threshold (if (:skip-delay params)

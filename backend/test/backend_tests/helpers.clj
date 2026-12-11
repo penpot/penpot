@@ -40,6 +40,7 @@
    [app.rpc.helpers :as rph]
    [app.storage.tmp :as tmp]
    [app.tasks.file-gc :as fgc]
+   [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
    [app.util.services :as sv]
    [app.worker.runner]
@@ -755,6 +756,11 @@
   "Exercise the cleanup implementation without invoking the paused worker job."
   [params]
   (fgc/execute-file-gc *system* params))
+
+(defn run-legacy-objects-gc
+  "Exercise the physical purge implementation without invoking the paused job."
+  [params]
+  (ogc/execute-objects-gc (assoc *system* ::ogc/chunk-size 100) params))
 
 (def sql:pending-jobs
   "select * from job

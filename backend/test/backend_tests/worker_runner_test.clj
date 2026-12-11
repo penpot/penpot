@@ -185,12 +185,13 @@
 ;; TESTS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(t/deftest runner-completes-paused-legacy-file-gc-jobs-without-retry
+(t/deftest runner-completes-paused-legacy-gc-jobs-without-retry
   (let [scheduled-at (ct/truncate (ct/now) :millisecond)
         cfg          (mk-cfg {:defs (::jobs/defs th/*system*)})]
     (try
       (doseq [[name params] [["file-gc-scheduler" {:min-age "1h"}]
-                             ["file-gc" {:file-id (uuid/next) :revn 0}]]]
+                             ["file-gc" {:file-id (uuid/next) :revn 0}]
+                             ["objects-gc" {:skip-delay true}]]]
         (t/testing name
           (let [job-id (mk-job {:name name :params params
                                 :status "scheduled" :scheduled-at scheduled-at})]

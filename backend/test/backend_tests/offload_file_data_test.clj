@@ -634,11 +634,11 @@
       (th/run-pending-jobs)
 
       (t/testing "the retention deadline still protects the file and its blobs in trash"
-        (t/is (zero? (:processed (th/run-task! :objects-gc {}))))
+        (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
         (t/is (every? some? (map #(sto/get-object storage %) ref-ids))))
 
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-                  (th/run-task! :objects-gc {}))]
+                  (th/run-legacy-objects-gc {}))]
         (t/is (pos? (:processed res))))
 
       (t/testing "every file data row is gone"

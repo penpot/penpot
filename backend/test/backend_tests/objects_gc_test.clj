@@ -70,7 +70,7 @@
 (t/deftest deletes-the-pending-files
   (let [profile (th/create-profile* 1)
         file    (create-deleted-file! profile 1 (ct/in-past "10m"))
-        result  (th/run-task! :objects-gc {})]
+        result  (th/run-legacy-objects-gc {})]
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (find-file (:id file))))))
@@ -87,7 +87,7 @@
                                 :kind fchanges/revision-kind
                                 :deleted-at (ct/in-past "10m")})
 
-        result  (th/run-task! :objects-gc {})]
+        result  (th/run-legacy-objects-gc {})]
 
     (t/is (pos? (:processed result)))
     (t/is (nil? (th/db-get :file-change {:file-id (:id file)}
@@ -108,7 +108,7 @@
                                :type "revision"
                                :backend "db"})
     (th/db-update! :file {:deleted-at (ct/in-past "10m")} {:id (:id file)})
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (pos? (:processed result)))
       (t/is (nil? (th/db-get :file-change {:id rev-id} {::db/remove-deleted false})))
       (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id rev-id}
@@ -124,7 +124,7 @@
     (th/db-update! :file-data {:deleted-at (ct/in-past "10m")}
                    {:file-id (:id file) :id (:id file)})
 
-    (th/run-task! :objects-gc {})
+    (th/run-legacy-objects-gc {})
 
     (t/testing "the file content is still there"
       (t/is (some? (th/db-get :file-data {:file-id (:id file) :id (:id file)}
@@ -146,7 +146,7 @@
                                   :revn revn
                                   :kind fchanges/revision-kind
                                   :deleted-at (ct/in-past "10m")}))
-        result  (th/run-task! :objects-gc {:chunk-size 2})]
+        result  (th/run-legacy-objects-gc {:chunk-size 2})]
 
     (t/is (pos? (:processed result)))
     (t/is (empty? (th/db-query :file-change {:file-id (:id file)}
@@ -171,7 +171,7 @@
                                     :deleted-at (ct/in-past "10m")})))
 
         ;; one chunk holds the rows of both files
-        result  (th/run-task! :objects-gc {:chunk-size 4})]
+        result  (th/run-legacy-objects-gc {:chunk-size 4})]
 
     (t/is (pos? (:processed result)))
     (doseq [file files]
@@ -216,7 +216,7 @@
         _       (add-watch l/log-record ::capture
                            (fn [_ _ _ record] (swap! records conj record)))
         result  (try
-                  (th/run-task! :objects-gc {:chunk-size 1})
+                  (th/run-legacy-objects-gc {:chunk-size 1})
                   (finally
                     (remove-watch l/log-record ::capture)))]
 
@@ -256,7 +256,7 @@
         ;; then purge everything the way production does.
         (th/run-pending-jobs)
         (th/reset-mock! audit-mock)
-        (th/run-task! :objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {:skip-delay true})
         (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :team-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -281,7 +281,7 @@
                       :id (:id project)})
         (th/run-pending-jobs)
         (th/reset-mock! audit-mock)
-        (th/run-task! :objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {:skip-delay true})
         (t/is (nil? (th/db-get :project {:id (:id project)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :project-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -306,7 +306,7 @@
                       :id (:id file)})
         (th/run-pending-jobs)
         (th/reset-mock! audit-mock)
-        (th/run-task! :objects-gc {:skip-delay true})
+        (th/run-legacy-objects-gc {:skip-delay true})
         (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
         (let [events (filter #(contains? (get-in % [:props :objects]) :file-ids)
                              (events-named audit-mock "hard-delete-objects"))]
@@ -328,7 +328,7 @@
                     :id (:id team)})
       (th/run-pending-jobs)
       (th/reset-mock! audit-mock)
-      (th/run-task! :objects-gc {:skip-delay true})
+      (th/run-legacy-objects-gc {:skip-delay true})
       (t/is (nil? (th/db-get :team {:id (:id team)} {::db/remove-deleted false})))
       (t/is (empty? (:call-args-list @audit-mock))))))
 
@@ -353,7 +353,7 @@
                     :deleted-at expiry}
                    {:file-id (:id file) :id (:id file)})
 
-    (th/run-task! :objects-gc {})
+    (th/run-legacy-objects-gc {})
 
     (t/testing "the row is purged"
       (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id file)}
@@ -371,7 +371,7 @@
             clean       (create-deleted-file! profile 3 (ct/in-past "10m"))]
         (block-file! blocked)
         (th/reset-mock! audit-mock)
-        (let [result (th/run-task! :objects-gc {:chunk-size 2})
+        (let [result (th/run-legacy-objects-gc {:chunk-size 2})
               events (filter #(contains? (get-in % [:props :objects]) :file-ids)
                              (events-named audit-mock "hard-delete-objects"))]
           (t/testing "the failed chunk keeps both files"

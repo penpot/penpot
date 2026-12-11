@@ -896,9 +896,6 @@
           :job :session-gc}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-          :job :objects-gc}
-
-         {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :storage-gc-deleted}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily

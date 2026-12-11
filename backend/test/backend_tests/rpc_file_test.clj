@@ -205,7 +205,7 @@
       (t/is (= 0 (count (filterv :deleted-at rows)))))
 
     ;; The objects-gc has nothing to remove.
-    (let [res (th/run-task! :objects-gc {})]
+    (let [res (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed res))))
 
     ;; Check the number of fragments
@@ -246,7 +246,7 @@
 
     ;; Only the replaced page fragment is marked; the live pages keep
     ;; their ids instead of being re-persisted.
-    (let [res (th/run-task! :objects-gc {})]
+    (let [res (th/run-legacy-objects-gc {})]
       (t/is (= 1 (:processed res))))
 
     ;; Check the number of fragments;
@@ -265,7 +265,7 @@
       (t/is (= 2 (count rows)))
       (t/is (= 2 (count (remove :deleted-at rows)))))
 
-    (let [res (th/run-task! :objects-gc {})]
+    (let [res (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed res))))
 
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
@@ -365,14 +365,14 @@
       ;; The deleted shape's fragment is pinned by the automatic
       ;; snapshot taken before the deletion, and its media is still
       ;; referenced there too: nothing is marked, nothing to purge.
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         (t/is (= 0 (:processed res))))
 
       ;; Delete all snapshots
       (th/db-exec! ["update file_data set deleted_at = now() where file_id = ? and type = 'snapshot'" (:id file)])
       (th/db-exec! ["update file_change set deleted_at = now() where file_id = ? and label is not null" (:id file)])
 
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; this will remove the file change and file data entries for two snapshots
         (t/is (= 4 (:processed res))))
 
@@ -390,7 +390,7 @@
 
         (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
         ;; Only the two orphaned page fragments are purged.
-        (t/is (= 2 (:processed (th/run-task! :objects-gc {}))))
+        (t/is (= 2 (:processed (th/run-legacy-objects-gc {}))))
 
         (let [rows (th/db-query :file-media-object {:file-id (:id file) :deleted-at nil})]
           (t/is (= #{(:id fmo1) (:id fmo2)} (into #{} (map :id) rows))))
@@ -509,7 +509,7 @@
       ;; run the task again
       (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; 0 (was 2, then 1): no churn orphans and every replaced page
         ;; fragment stays pinned by an automatic snapshot.
         (t/is (= 0 (:processed res))))
@@ -556,7 +556,7 @@
       ;; The deleted shapes' fragments stay pinned by the automatic
       ;; snapshots taken before the deletion, and the media is still
       ;; referenced there too: nothing is marked, nothing to purge.
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         (t/is (= 0 (:processed res))))
 
       ;; Drop the snapshots so only revision history names the media.
@@ -564,7 +564,7 @@
       (th/db-delete! :file-data {:file-id (:id file) :type "snapshot"})
 
       (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; The two orphaned page fragments are purged, not the media.
         (t/is (= 2 (:processed res))))
 
@@ -712,7 +712,7 @@
         (t/is (th/success? out)))
 
       ;; objects-gc still purges explicitly deleted thumbnails.
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         (t/is (= 1 (:processed res))))
 
       ;; The other thumbnail still references the shared storage object.
@@ -749,7 +749,7 @@
                               :object-id (thc/fmt-object-id file-id page-id frame-id-1 "frame")})]
         (t/is (th/success? out)))
 
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         (t/is (= 1 (:processed res))))
 
       ;; We still have th storage objects in the table
@@ -1160,7 +1160,7 @@
                                      :profile-id (:id profile1)})]
     ;; file is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; query the list of files
@@ -1204,12 +1204,12 @@
         (t/is (= (:type error-data) :not-found))))
 
     ;; run permanent deletion (should be noop)
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; run permanent deletion
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-task! :objects-gc {})]
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 3 (:processed result)))))
 
     ;; query the list of file libraries of a after hard deletion
@@ -1531,7 +1531,7 @@
     (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
 
     ;; Preventive objects-gc
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       ;; nothing to delete: without churn the preventive file-gc above
       ;; marked and created nothing.
       (t/is (= 0 (:processed result))))
@@ -1560,7 +1560,7 @@
 
     ;; Clean objects after file-gc: nothing to purge, the single
     ;; fragment was kept (no churn re-persist) and offloaded as is.
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; Check the number of fragments before adding the page
@@ -1634,7 +1634,7 @@
       (t/is (nil? (:deleted-at row2))))
 
     ;; The objects-gc has nothing to remove: no fragment was marked.
-    (let [res (th/run-task! :objects-gc {})]
+    (let [res (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed res))))
 
     (let [rows (th/db-query :file-data {:file-id (:id file) :type "fragment"})]
@@ -2128,7 +2128,7 @@
       (t/is (= (:id file-2) (:file-id (get rows 1))))
       (t/is (nil? (:deleted-at (get rows 1)))))
 
-    (th/run-task! :objects-gc {:skip-delay true})
+    (th/run-legacy-objects-gc {:skip-delay true})
 
     (let [rows (th/db-exec! ["SELECT * FROM file_media_object ORDER BY created_at ASC"])]
       (t/is (= 1 (count rows)))
@@ -2384,7 +2384,7 @@
     (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
     (t/is (= revn (:revn (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
     ;; The hard delete cascades the relations away with their files.
-    (th/run-task! :objects-gc {:skip-delay true})
+    (th/run-legacy-objects-gc {:skip-delay true})
     (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
     (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))))
 
@@ -2473,7 +2473,7 @@
     (t/is (not (empty? (th/db-query :file-library-rel {:library-file-id (:id library)}))))
     (t/is (= revn (:revn (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
     ;; The hard delete cascades the relations away with their files.
-    (th/run-task! :objects-gc {:skip-delay true})
+    (th/run-legacy-objects-gc {:skip-delay true})
     (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
     (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id library)})))))
 
@@ -2812,7 +2812,7 @@
     (t/testing "the purge leaves the version's own schedule alone"
       (t/is (= later (get-deletion-date :file-change version)))
       (t/is (= later (get-deletion-date :file-data version))))
-    (th/run-task! :objects-gc {})
+    (th/run-legacy-objects-gc {})
     (t/testing "the collector takes the version with the expired file"
       (t/is (nil? (th/db-get :file-change {:id (:id version)} {::db/remove-deleted false})))
       (t/is (nil? (th/db-get :file-data {:file-id (:id file) :id (:id version)}

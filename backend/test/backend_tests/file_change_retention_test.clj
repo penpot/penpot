@@ -222,7 +222,7 @@
       (t/is (nil? (find-file-data old-file-id expiring-id))
             "a legacy revision has no payload")
       (binding [ct/*clock* (ct/fixed-clock (ct/plus expires-at revision-lifetime))]
-        (th/run-task! :objects-gc {}))
+        (th/run-legacy-objects-gc {}))
       (t/is (nil? (find-change expiring-id)))
       (doseq [[file id] [[v1-file v1-id] [v2-file v2-id]]]
         (let [row     (find-change id)
@@ -283,7 +283,7 @@
                  (run-while-restore-holds-file-lock
                   profile file deadline
                   (fn []
-                    (th/run-task! :objects-gc {})
+                    (th/run-legacy-objects-gc {})
                     (t/is (some? (find-change revision-id)))
                     (t/is (some? (find-file-data file-id revision-id)))
                     (t/is (nil? (find-file-data control-id control-id))
@@ -313,13 +313,13 @@
       (th/db-update! :file-data {:deleted-at trash-at} {:file-id file-id})
       (th/db-update! :file-change {:deleted-at trash-at} {:file-id file-id})
       (binding [ct/*clock* (ct/fixed-clock (ct/minus trash-at (ct/duration {:millis 1})))]
-        (th/run-task! :objects-gc {}))
+        (th/run-legacy-objects-gc {}))
       (t/is (= #{file-id}
                (run-while-restore-holds-file-lock
                 profile file trash-at
-                #(th/run-task! :objects-gc {}))))
+                #(th/run-legacy-objects-gc {}))))
       (binding [ct/*clock* (ct/fixed-clock trash-at)]
-        (th/run-task! :objects-gc {}))
+        (th/run-legacy-objects-gc {}))
       (t/testing "the current document and the snapshot are still readable"
         (when (t/is (some? (find-file-data file-id file-id)))
           (t/is (= document (:data (bfc/get-file th/*system* file-id :realize? true)))))
@@ -356,7 +356,7 @@
                              (throw (ex-info "Timed out waiting for restore" {})))
                            (purge-files cfg ids))}
           (fn []
-            (let [collecting (future (th/run-task! :objects-gc {}))]
+            (let [collecting (future (th/run-legacy-objects-gc {}))]
               (try
                 (t/is (= true (deref rows-deleted 10000 ::timeout)))
                 (t/is (some? (find-file file-id)))
@@ -390,7 +390,7 @@
             (t/is (some? (:deleted-at (find-file file-id))))
             (t/is (nil? (:deleted-at (find-change revision-id))))
             (t/is (nil? (:deleted-at (find-file-data file-id revision-id)))))
-          (th/run-task! :objects-gc {})
+          (th/run-legacy-objects-gc {})
           (t/is (nil? (find-change revision-id)))
           (t/is (nil? (find-file-data file-id revision-id)))
           (t/is (nil? (find-file file-id)))
@@ -499,7 +499,7 @@
       (t/testing "restoring the file leaves it alone too"
         (t/is (= revision-at (:deleted-at (find-change revision-id)))))
 
-      (th/run-task! :objects-gc {})
+      (th/run-legacy-objects-gc {})
 
       (t/testing "so the collector takes it"
         (t/is (nil? (find-change revision-id)))))))

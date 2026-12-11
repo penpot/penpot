@@ -238,7 +238,7 @@
       (t/is (= 0 (:delete res))))
 
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; processed = 4: the 2 font variants plus the 2 consumed upload sessions
         (t/is (= 4 (:processed res)))))
 
@@ -307,7 +307,7 @@
       (t/is (= 0 (:delete res))))
 
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; processed = 3: the font plus the 2 consumed upload sessions
         (t/is (= 3 (:processed res)))))
 
@@ -357,7 +357,7 @@
 
     ;; objects-gc at days 8, then storage-gc-touched at days 8 + 3h
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; processed = 3: the font variant plus the 2 consumed upload sessions
         (t/is (= 3 (:processed res)))))
 

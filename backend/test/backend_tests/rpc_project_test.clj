@@ -179,7 +179,7 @@
 
     ;; project is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; query the list of projects
@@ -212,7 +212,7 @@
         (t/is (= 1 (count (remove :deleted-at result))))))
 
     ;; run permanent deletion (should be noop)
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; query the list of files of a after soft deletion
@@ -227,7 +227,7 @@
 
     ;; run permanent deletion
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-task! :objects-gc {})]
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 1 (:processed result)))))
 
     ;; query the list of files of a after hard deletion

@@ -171,7 +171,7 @@
         (t/is (nil? (get-deadline :file-change revision)))
         (t/is (nil? (get-deadline :file-data revision)))
         (t/is (= snap-date (get-deadline :file-change snapshot))))
-      (th/run-task! :objects-gc {})
+      (th/run-legacy-objects-gc {})
       (t/testing "the collector takes the children with the expired file"
         (t/is (nil? (th/db-get :file-change {:id (:id revision)} {::db/remove-deleted false})))
         (t/is (nil? (th/db-get :file-data {:file-id file-id :id (:id revision)}

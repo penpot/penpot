@@ -235,7 +235,7 @@
                                       :file-id file-id
                                       :deleted-at (ct/minus (ct/now) {:hours 1})}))
         (th/run-pending-jobs)
-        (t/is (pos? (:processed (th/run-task! :objects-gc {}))))
+        (t/is (pos? (:processed (th/run-legacy-objects-gc {}))))
 
         (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
         (let [row (first (filter #(= orphan (:id %)) (fragment-rows file-id)))]
@@ -584,7 +584,7 @@
           (t/is (= 1 (count marked)))
           (t/is (= orphan (:id (first marked)))))
         ;; objects-gc purges exactly the orphan row.
-        (t/is (= 1 (:processed (th/run-task! :objects-gc {}))))
+        (t/is (= 1 (:processed (th/run-legacy-objects-gc {}))))
         (let [rows (fragment-rows file-id)]
           (t/is (nil? (some #(= orphan (:id %)) rows)))
           (t/is (= #{id-1-after id-2-after} (live-fragment-ids file-id))))

@@ -274,7 +274,7 @@
                                     (fn [& args]
                                       ;; This read starts after both rows are locked.
                                       (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 2}))]
-                                        (reset! gc-result (th/run-task! :objects-gc {})))
+                                        (reset! gc-result (th/run-legacy-objects-gc {})))
                                       (apply load-snapshot args))]
                         (th/command! {::th/type :create-file-snapshot
                                       ::rpc/profile-id (:id profile)
@@ -548,7 +548,7 @@
         (th/run-pending-jobs)
 
         (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-          (let [res (th/run-task! :objects-gc {})]
+          (let [res (th/run-legacy-objects-gc {})]
             ;; delete 2 snapshots and 2 file data entries
             (t/is (= 4 (:processed res)))))))))
 
@@ -872,7 +872,7 @@
       ;; The racing pass marks nothing (the file is unchanged, so
       ;; reattach keeps every id), therefore there is nothing to purge;
       ;; the snapshot keeps resolving afterwards.
-      (t/is (zero? (:processed (th/run-task! :objects-gc {}))))
+      (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
       (t/is (true? (th/run-legacy-file-gc {:file-id file-id})))
       ;; The pinned snapshot (not an arbitrary autosnapshot: those may
       ;; reference fragments an earlier pass already marked) must keep
