@@ -786,6 +786,7 @@
    to a single `namespace`. Lets external tooling read metadata such as
    issue or commit references without downloading the whole file."
   {::doc/added "2.20"
+   ::rpc/id-type :file
    ::sm/params schema:get-file-plugin-data
    ::sm/result ctpg/schema:plugin-data
    ::db/transaction true}

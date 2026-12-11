@@ -140,6 +140,8 @@
   {::doc/added "2.20"
    ::webhooks/event? true
    ::sm/params schema:create-export-binfile-job
+   ::rpc/sso-refs (fn [_cfg {:keys [params]}]
+                    (map (fn [file-id] [:file file-id]) (:file-ids params)))
    ::sm/result schema:job-summary}
   [cfg {:keys [::rpc/profile-id] :as envelope}]
   (let [job-def   (resolve-job-def cfg :export :export-binfile)
@@ -188,6 +190,8 @@
   {::doc/added "2.20"
    ::webhooks/event? true
    ::sm/params schema:create-import-binfile-job
+   ::rpc/sso-refs (fn [_cfg {:keys [params]}]
+                    [[:project (:project-id params)]])
    ::sm/result schema:job-summary
    ::climit/id [[:create-import-binfile-job/by-profile ::rpc/profile-id]
                 [:create-import-binfile-job/global]]}

@@ -20,7 +20,7 @@
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
-   [app.rpc :as-alias rpc]
+   [app.rpc :as rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.projects :as proj]
    [app.rpc.commands.teams :as teams]
@@ -379,6 +379,10 @@
        cfg
        (keep (partial perms/get-team-id-for-project conn) source))
 
+      ;; The SSO passes cached for the moved files answer for the organization
+      ;; of the team they left.
+      (rpc/invalidate-organization-sso-cache-by-team (first source-teams))
+
       ;; Both teams travel explicitly in the event props so a consumer
       ;; never joins production tables.
       (rph/with-meta (rph/wrap)
@@ -396,6 +400,8 @@
   {::doc/added "1.16"
    ::doc/changes [["2.20" "Files from more than one source team are rejected with :cant-move-from-multiple-teams"]]
    ::webhooks/event? true
+   ::rpc/sso-refs (fn [_cfg {:keys [ids]}]
+                    (map (fn [id] [:file id]) ids))
    ::sm/params schema:move-files}
   [cfg {:keys [::rpc/profile-id] :as params}]
   (db/tx-run! cfg move-files (assoc params :profile-id profile-id)))
@@ -458,6 +464,10 @@
     ;; The project, and everything under it, leaves the source team. The
     ;; destination team only gains access, so it is not announced.
     (notify-team-access-changed cfg [(:team-id project)])
+
+    ;; The SSO passes cached for the project and its files answer for the
+    ;; organization of the team it left.
+    (rpc/invalidate-organization-sso-cache-by-team (:team-id project))
 
     ;; Both teams travel explicitly in the event props so a consumer
     ;; never joins production tables.

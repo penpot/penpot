@@ -274,6 +274,9 @@
 (sv/defmethod ::clone-file-media-object
   {::doc/added "1.17"
    ::sm/params schema:clone-file-media-object
+   ::rpc/sso-refs (fn [cfg {:keys [id]}]
+                    (when-let [mobj (db/get* cfg :file-media-object {:id id})]
+                      [[:file (:file-id mobj)]]))
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
   (files/check-edition-permissions! conn profile-id file-id)

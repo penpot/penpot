@@ -494,6 +494,7 @@
 
   ;; Api call to nitrate
   (nitrate/call cfg :remove-team-from-organization {:team-id team-id :organization-id organization-id})
+  (rpc/invalidate-organization-sso-cache-by-team team-id)
 
   ;; Notify connected users
   (notifications/notify-team-change cfg {:id team-id :organization {:name organization-name}} "dashboard.team-no-longer-belong-organization")
@@ -636,6 +637,7 @@
       (let [team (nitrate/call cfg :set-team-organization {:team-id team-id
                                                            :organization-id organization-id
                                                            :is-default false})]
+        (rpc/invalidate-organization-sso-cache-by-team team-id)
         ;; Notify connected users
         (notifications/notify-team-change cfg team "dashboard.team-belong-organization"))
 

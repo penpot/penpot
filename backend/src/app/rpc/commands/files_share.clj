@@ -70,6 +70,9 @@
   {::doc/added "1.18"
    ::doc/module ::files
    ::sm/params schema:delete-share-link
+   ::rpc/sso-refs (fn [cfg {:keys [id]}]
+                    (when-let [slink (db/get* cfg :share-link {:id id})]
+                      [[:file (:file-id slink)]]))
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
   (let [slink (db/get-by-id conn :share-link id)]

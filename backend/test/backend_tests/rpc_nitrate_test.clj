@@ -8,7 +8,9 @@
   (:require
    [app.auth.oidc :as oidc]
    [app.common.exceptions :as ex]
+   [app.common.geom.point :as gpt]
    [app.common.json :as json]
+   [app.common.thumbnails :as thc]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -23,6 +25,7 @@
    [app.rpc.commands.nitrate]
    [app.rpc.commands.teams :as teams]
    [app.rpc.helpers :as rph]
+   [app.storage :as sto]
    [backend-tests.helpers :as th]
    [buddy.core.codecs :as bc]
    [clojure.test :as t]
@@ -758,6 +761,490 @@
       (let [cause (try (gate th/*system* params) nil
                        (catch Throwable cause cause))]
         (t/is (= :nitrate-sso-required (:code (ex-data cause))))))))
+
+;; The organization of the team, project, or file a request reaches decides
+;; its SSO check, whatever organization id the client adds to the request.
+
+(defn- method-sso-gate
+  "Builds the SSO gate the way the registry builds it for the RPC method
+  `type`, around a handler that answers ::handler-called."
+  [type]
+  (let [[mdata _] (get-in th/*system* [:app.rpc/methods type])]
+    (binding [cf/flags (conj cf/flags :admin-console)]
+      (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called) mdata))))
+
+(defn- organization-sso-mock
+  "Nitrate where `team-sso` answers for the organization of `team-id`, and
+  `organizations` maps an organization id to its SSO. Any other team or
+  organization is unknown to it."
+  [team-id team-sso organizations]
+  (fn [_cfg method params]
+    (case method
+      :get-organization-sso-by-team (when (= team-id (:team-id params)) team-sso)
+      :get-organization-sso         (get organizations (:organization-id params))
+      nil)))
+
+(defn- active-sso
+  [organization-id]
+  {:active true
+   :issuer "https://idp.example.com"
+   :organization-id organization-id})
+
+(defn- sso-gate-call
+  "Runs `gate` for `profile-id` with `params`, from a session that holds no
+  organization SSO entry. Returns the exception it raises, or its result."
+  [gate profile-id params]
+  (try
+    (gate th/*system* (with-meta (assoc params ::rpc/profile-id profile-id)
+                        {::http/request {::session/session {:profile-id profile-id}}}))
+    (catch Throwable cause
+      cause)))
+
+(defn- organization-sso-fixture
+  "A profile whose default team belongs to an organization with active SSO,
+  with a file in that team and an organization without active SSO."
+  []
+  (let [profile                  (th/create-profile* 1 {:is-active true})
+        team-id                  (:default-team-id profile)
+        project-id               (:default-project-id profile)
+        file                     (th/create-file* 1 {:profile-id (:id profile)
+                                                     :project-id project-id})
+        organization-id          (uuid/random)
+        inactive-organization-id (uuid/random)]
+    {:profile-id               (:id profile)
+     :team-id                  team-id
+     :project-id               project-id
+     :file-id                  (:id file)
+     :page-id                  (get-in file [:data :pages 0])
+     :organization-id          organization-id
+     :inactive-organization-id inactive-organization-id
+     :nitrate-call             (organization-sso-mock team-id
+                                                      (active-sso organization-id)
+                                                      {organization-id          (active-sso organization-id)
+                                                       inactive-organization-id {:active false
+                                                                                 :organization-id inactive-organization-id}})}))
+
+(defn- sso-required-for-the-owning-organization?
+  "True when `type` with `params` plus `organization-id` is refused for the SSO
+  of the organization that owns the team of `fixture`."
+  [{:keys [profile-id team-id nitrate-call] :as fixture} type params organization-id]
+  (with-redefs [nitrate/call nitrate-call
+                audit/submit (constantly nil)]
+    (let [data (ex-data (sso-gate-call (method-sso-gate type) profile-id
+                                       (assoc params :organization-id organization-id)))]
+      (and (= :nitrate-sso-required (:code data))
+           (= (:organization-id fixture) (:organization-id data))
+           (= team-id (:team-id data))))))
+
+(t/deftest sso-gate-get-team-ignores-an-unknown-organization-id
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-team {:id team-id} (uuid/random)))))
+
+(t/deftest sso-gate-get-team-ignores-an-organization-without-active-sso
+  (let [{:keys [team-id inactive-organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-team {:id team-id} inactive-organization-id))))
+
+(t/deftest sso-gate-get-projects-ignores-an-unknown-organization-id
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-projects {:team-id team-id} (uuid/random)))))
+
+(t/deftest sso-gate-get-projects-ignores-an-organization-without-active-sso
+  (let [{:keys [team-id inactive-organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-projects {:team-id team-id} inactive-organization-id))))
+
+(t/deftest sso-gate-get-file-ignores-an-unknown-organization-id
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-file {:id file-id} (uuid/random)))))
+
+(t/deftest sso-gate-get-file-ignores-an-organization-without-active-sso
+  (let [{:keys [file-id inactive-organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-file {:id file-id} inactive-organization-id))))
+
+(t/deftest sso-gate-get-file-is-refused-for-the-owning-organization-id
+  (let [{:keys [file-id organization-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-owning-organization?
+           fixture :get-file {:id file-id} organization-id))))
+
+(t/deftest sso-gate-get-file-ignores-another-team-id
+  (let [{:keys [profile-id team-id file-id organization-id nitrate-call]} (organization-sso-fixture)
+        ;; A team of the same member outside any organization with SSO.
+        other-team                                                       (th/create-team* 1 {:profile-id profile-id})]
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :get-file) profile-id
+                                         {:id file-id :team-id (:id other-team)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= team-id (:team-id data)))))))
+
+(t/deftest sso-gate-get-file-ignores-a-project-of-another-team
+  (let [{:keys [profile-id team-id file-id organization-id nitrate-call]} (organization-sso-fixture)
+        other-team                                                       (th/create-team* 1 {:profile-id profile-id})
+        other-project                                                    (th/create-project* 1 {:profile-id profile-id
+                                                                                                :team-id (:id other-team)})]
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :get-file) profile-id
+                                         {:id file-id :project-id (:id other-project)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= team-id (:team-id data)))))))
+
+(t/deftest sso-gate-does-not-reuse-a-pass-cached-for-another-organization
+  (let [{:keys [profile-id team-id organization-id inactive-organization-id nitrate-call]} (organization-sso-fixture)
+        gate                                                                              (method-sso-gate :get-projects)]
+    (with-redefs [nitrate/call nitrate-call
+                  audit/submit (constantly nil)]
+      ;; A request for the organization alone passes and is cached.
+      (t/is (= ::handler-called
+               (sso-gate-call gate profile-id {:organization-id inactive-organization-id})))
+      (let [data (ex-data (sso-gate-call gate profile-id {:organization-id inactive-organization-id
+                                                          :team-id team-id}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))))))
+
+(t/deftest sso-gate-checks-the-organization-a-team-is-added-to
+  (let [profile                (th/create-profile* 1 {:is-active true})
+        team-id                (:default-team-id profile)
+        target-organization-id (uuid/random)]
+    ;; The team belongs to no organization; the organization it moves into
+    ;; has active SSO.
+    (with-redefs [nitrate/call (organization-sso-mock team-id nil
+                                                      {target-organization-id (active-sso target-organization-id)})
+                  audit/submit (constantly nil)]
+      (let [data (ex-data (sso-gate-call (method-sso-gate :add-team-to-organization) (:id profile)
+                                         {:team-id team-id
+                                          :organization-id target-organization-id}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= target-organization-id (:organization-id data)))
+        (t/is (= team-id (:team-id data)))))))
+
+(defn- other-team-fixture
+  "A team of the member of `fixture` outside any organization with SSO, with
+  a project and a file in it."
+  [{:keys [profile-id]}]
+  (let [team    (th/create-team* 2 {:profile-id profile-id})
+        project (th/create-project* 2 {:profile-id profile-id
+                                       :team-id (:id team)})
+        file    (th/create-file* 3 {:profile-id profile-id
+                                    :project-id (:id project)})]
+    {:project-id (:id project)
+     :file-id    (:id file)
+     :page-id    (get-in file [:data :pages 0])}))
+
+(defn- sso-required-for-the-fixture-team?
+  "True when `type` with `params` is refused for the SSO of the organization
+  that owns the team of `fixture`."
+  [{:keys [profile-id team-id organization-id nitrate-call]} type params]
+  (with-redefs [nitrate/call nitrate-call
+                audit/submit (constantly nil)]
+    (let [data (ex-data (sso-gate-call (method-sso-gate type) profile-id params))]
+      (and (= :nitrate-sso-required (:code data))
+           (= organization-id (:organization-id data))
+           (= team-id (:team-id data))))))
+
+(defn- reaches-the-handler?
+  "True when the gate lets `type` with `params` through for the member of
+  `fixture`."
+  [{:keys [profile-id nitrate-call]} type params]
+  (with-redefs [nitrate/call nitrate-call
+                audit/submit (constantly nil)]
+    (= ::handler-called (sso-gate-call (method-sso-gate type) profile-id params))))
+
+(t/deftest sso-gate-move-files-checks-the-files-it-moves
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)
+        other                         (other-team-fixture fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :move-files {:ids #{file-id} :project-id (:project-id other)}))))
+
+(t/deftest sso-gate-move-files-looks-up-each-team-once
+  (let [{:keys [profile-id team-id project-id file-id] :as fixture} (organization-sso-fixture)
+        second-file                                                (th/create-file* 2 {:profile-id profile-id
+                                                                                       :project-id project-id})
+        other                                                      (other-team-fixture fixture)
+        team-lookups                                               (atom 0)]
+    ;; The organization of the team has no active SSO, so every reference
+    ;; of the request is checked.
+    (with-redefs [nitrate/call (fn [_cfg method params]
+                                 (when (and (= method :get-organization-sso-by-team)
+                                            (= team-id (:team-id params)))
+                                   (swap! team-lookups inc)
+                                   {:active false}))
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called
+               (sso-gate-call (method-sso-gate :move-files) profile-id
+                              {:ids #{file-id (:id second-file)}
+                               :project-id (:project-id other)})))
+      (t/is (= 1 @team-lookups)))))
+
+(t/deftest move-files-drops-the-cached-sso-passes-of-the-files
+  (let [profile         (th/create-profile* 421 {:is-active true})
+        file            (th/create-file* 421 {:profile-id (:id profile)
+                                              :project-id (:default-project-id profile)})
+        sso-team        (th/create-team* 422 {:profile-id (:id profile)})
+        sso-project     (th/create-project* 422 {:profile-id (:id profile)
+                                                 :team-id (:id sso-team)})
+        organization-id (uuid/random)
+        gate            (method-sso-gate :get-file)]
+    (with-redefs [nitrate/call (organization-sso-mock (:id sso-team) (active-sso organization-id) {})
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (sso-gate-call gate (:id profile) {:id (:id file)})))
+      (t/is (th/success? (th/command! {::th/type :move-files
+                                       ::rpc/profile-id (:id profile)
+                                       :ids #{(:id file)}
+                                       :project-id (:id sso-project)})))
+      (let [data (ex-data (sso-gate-call gate (:id profile) {:id (:id file)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= (:id sso-team) (:team-id data)))))))
+
+(t/deftest move-project-drops-the-cached-sso-passes-of-the-project
+  (let [profile         (th/create-profile* 431 {:is-active true})
+        project         (th/create-project* 431 {:profile-id (:id profile)
+                                                 :team-id (:default-team-id profile)})
+        sso-team        (th/create-team* 432 {:profile-id (:id profile)})
+        organization-id (uuid/random)
+        gate            (method-sso-gate :get-project)]
+    (with-redefs [nitrate/call (organization-sso-mock (:id sso-team) (active-sso organization-id) {})
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (sso-gate-call gate (:id profile) {:id (:id project)})))
+      (t/is (th/success? (th/command! {::th/type :move-project
+                                       ::rpc/profile-id (:id profile)
+                                       :project-id (:id project)
+                                       :team-id (:id sso-team)})))
+      (let [data (ex-data (sso-gate-call gate (:id profile) {:id (:id project)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= (:id sso-team) (:team-id data)))))))
+
+(defn- object-id
+  [file-id]
+  (thc/fmt-object-id file-id (uuid/random) (uuid/random) "frame"))
+
+(t/deftest sso-gate-delete-file-object-thumbnails-checks-the-files-of-the-objects
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :delete-file-object-thumbnails {:object-ids [(object-id file-id)]}))))
+
+(t/deftest sso-gate-delete-file-object-thumbnails-checks-every-file
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)
+        other                         (other-team-fixture fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :delete-file-object-thumbnails {:object-ids [(object-id (:file-id other))
+                                                                (object-id file-id)]}))))
+
+(t/deftest sso-gate-delete-file-object-thumbnails-skips-a-malformed-object-id
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :delete-file-object-thumbnails {:object-ids ["not-an-object-id"
+                                                                (object-id file-id)]}))
+    ;; Left to the handler, which reports the malformed id itself.
+    (t/is (reaches-the-handler?
+           fixture :delete-file-object-thumbnails {:object-ids ["not-an-object-id"]}))))
+
+(defn- create-thread*
+  "Creates a comment thread on `file-id` and returns the command result: the
+  thread id as :id and its first comment as :comment-id."
+  [profile-id file-id page-id]
+  (:result (th/command! {::th/type :create-comment-thread
+                         ::rpc/profile-id profile-id
+                         :file-id file-id
+                         :page-id page-id
+                         :position (gpt/point 0)
+                         :content "hello world"
+                         :frame-id uuid/zero})))
+
+(defn- create-thread
+  [profile-id file-id page-id]
+  (:id (create-thread* profile-id file-id page-id)))
+
+(t/deftest sso-gate-mark-all-threads-as-read-checks-the-files-of-the-threads
+  (let [{:keys [profile-id file-id page-id] :as fixture} (organization-sso-fixture)
+        thread-id                                        (create-thread profile-id file-id page-id)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :mark-all-threads-as-read {:threads [thread-id]}))))
+
+(t/deftest sso-gate-mark-all-threads-as-read-checks-every-file
+  (let [{:keys [profile-id file-id page-id] :as fixture} (organization-sso-fixture)
+        other                                            (other-team-fixture fixture)
+        other-thread-id                                  (create-thread profile-id (:file-id other) (:page-id other))
+        thread-id                                        (create-thread profile-id file-id page-id)]
+    (t/is (sso-required-for-the-fixture-team?
+           fixture :mark-all-threads-as-read {:threads [other-thread-id thread-id]}))))
+
+(t/deftest sso-gate-mark-all-threads-as-read-leaves-no-threads-to-the-handler
+  (let [fixture (organization-sso-fixture)]
+    (t/is (reaches-the-handler? fixture :mark-all-threads-as-read {:threads []}))
+    (t/is (reaches-the-handler? fixture :mark-all-threads-as-read {:threads [(uuid/random)]}))))
+
+;; Every method that reaches a team through an id of its own is gated by
+;; the organization of that team.
+
+(t/deftest sso-gate-get-comments-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :get-comments {:thread-id thread-id}))))
+
+(t/deftest sso-gate-create-comment-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :create-comment {:thread-id thread-id :content "hi"}))))
+
+(t/deftest sso-gate-update-comment-thread-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread {:id thread-id :is-resolved true}))))
+
+(t/deftest sso-gate-update-comment-thread-status-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread-status {:id thread-id}))))
+
+(t/deftest sso-gate-update-comment-thread-position-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread-position {:id thread-id :position (gpt/point 10) :frame-id uuid/zero}))))
+
+(t/deftest sso-gate-update-comment-thread-frame-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment-thread-frame {:id thread-id :frame-id uuid/zero}))))
+
+(t/deftest sso-gate-delete-comment-thread-checks-the-file-of-the-thread
+  (let [fixture   (organization-sso-fixture)
+        thread-id (create-thread (:profile-id fixture) (:file-id fixture) (:page-id fixture))]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-comment-thread {:id thread-id}))))
+
+(t/deftest sso-gate-update-comment-checks-the-file-of-the-comment
+  (let [fixture    (organization-sso-fixture)
+        comment-id (:comment-id (create-thread* (:profile-id fixture) (:file-id fixture) (:page-id fixture)))]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-comment {:id comment-id :content "edited"}))))
+
+(t/deftest sso-gate-delete-comment-checks-the-file-of-the-comment
+  (let [fixture    (organization-sso-fixture)
+        comment-id (:comment-id (create-thread* (:profile-id fixture) (:file-id fixture) (:page-id fixture)))]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-comment {:id comment-id}))))
+
+(t/deftest sso-gate-get-comments-leaves-an-unknown-thread-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :get-comments {:thread-id (uuid/random)})))
+
+(t/deftest sso-gate-update-comment-leaves-an-unknown-comment-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :update-comment {:id (uuid/random) :content "edited"})))
+
+(t/deftest sso-gate-delete-webhook-leaves-an-unknown-webhook-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :delete-webhook {:id (uuid/random)})))
+
+(t/deftest sso-gate-delete-share-link-leaves-an-unknown-link-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :delete-share-link {:id (uuid/random)})))
+
+(t/deftest sso-gate-create-export-binfile-job-leaves-unknown-files-to-the-handler
+  (t/is (reaches-the-handler? (organization-sso-fixture) :create-export-binfile-job
+                              {:params {:file-ids #{(uuid/random)}
+                                        :export-type :all}})))
+
+(t/deftest sso-gate-refuses-an-unknown-reference-type
+  (let [{:keys [profile-id]} (organization-sso-fixture)
+        gate                 (binding [cf/flags (conj cf/flags :admin-console)]
+                               (#'rpc/wrap-nitrate-sso nil (fn [_cfg _params] ::handler-called)
+                                                       {::rpc/sso-refs (fn [_cfg _params]
+                                                                         [[:thread (uuid/random)]])}))
+        cause                (sso-gate-call gate profile-id {})]
+    (t/is (= :invalid-sso-ref (:code (ex-data cause))))))
+
+(t/deftest sso-gate-get-file-plugin-data-checks-the-file
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team? fixture :get-file-plugin-data {:id file-id}))))
+
+(t/deftest sso-gate-delete-share-link-checks-the-file-of-the-link
+  (let [{:keys [profile-id file-id] :as fixture} (organization-sso-fixture)
+        slink                                    (:result (th/command! {::th/type :create-share-link
+                                                                        ::rpc/profile-id profile-id
+                                                                        :file-id file-id
+                                                                        :pages #{}
+                                                                        :who-comment "team"
+                                                                        :who-inspect "all"}))]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-share-link {:id (:id slink)}))))
+
+(t/deftest sso-gate-update-webhook-checks-the-team-of-the-webhook
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        webhook                       (th/create-webhook* {:team-id team-id})]
+    (t/is (sso-required-for-the-fixture-team? fixture :update-webhook {:id (:id webhook)
+                                                                       :uri "http://example.com/other"
+                                                                       :mtype "application/json"
+                                                                       :is-active true}))))
+
+(t/deftest sso-gate-delete-webhook-checks-the-team-of-the-webhook
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        webhook                       (th/create-webhook* {:team-id team-id})]
+    (t/is (sso-required-for-the-fixture-team? fixture :delete-webhook {:id (:id webhook)}))))
+
+(defn- create-font-variant*
+  [team-id font-id]
+  (th/db-insert! :team-font-variant {:id (uuid/random)
+                                     :team-id team-id
+                                     :font-id font-id
+                                     :font-family "Sample"
+                                     :font-weight 400
+                                     :font-style "normal"}))
+
+(t/deftest sso-gate-download-font-checks-the-team-of-the-font
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        variant                       (create-font-variant* team-id (uuid/random))]
+    (t/is (sso-required-for-the-fixture-team? fixture :download-font {:id (:id variant)}))))
+
+(t/deftest sso-gate-download-font-family-checks-the-team-of-the-family
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        font-id                       (uuid/random)]
+    (create-font-variant* team-id font-id)
+    (t/is (sso-required-for-the-fixture-team? fixture :download-font-family {:font-id font-id}))))
+
+(t/deftest sso-gate-download-font-family-leaves-a-deleted-family-to-the-handler
+  (let [{:keys [team-id] :as fixture} (organization-sso-fixture)
+        font-id                       (uuid/random)
+        variant                       (create-font-variant* team-id font-id)]
+    (th/db-update! :team-font-variant {:deleted-at (ct/now)} {:id (:id variant)})
+    (t/is (reaches-the-handler? fixture :download-font-family {:font-id font-id}))))
+
+(t/deftest sso-gate-clone-file-media-object-checks-the-file-of-the-source
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)
+        other                         (other-team-fixture fixture)
+        storage                       (::sto/storage th/*system*)
+        sobject                       (sto/put-object! storage {::sto/content (sto/content "image data")
+                                                                :bucket "file-media-object"
+                                                                :content-type "text/plain"})
+        mobj                          (th/create-file-media-object* {:file-id file-id
+                                                                     :media-id (:id sobject)})]
+    (t/is (sso-required-for-the-fixture-team? fixture :clone-file-media-object {:id (:id mobj)
+                                                                                :file-id (:file-id other)
+                                                                                :is-local true}))))
+
+(t/deftest sso-gate-create-export-binfile-job-checks-its-files
+  (let [{:keys [file-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team? fixture :create-export-binfile-job
+                                              {:params {:file-ids #{file-id}
+                                                        :export-type :all}}))))
+
+(t/deftest sso-gate-create-import-binfile-job-checks-its-project
+  (let [{:keys [project-id] :as fixture} (organization-sso-fixture)]
+    (t/is (sso-required-for-the-fixture-team? fixture :create-import-binfile-job
+                                              {:params {:project-id project-id
+                                                        :name "imported"}
+                                               :upload-id (uuid/random)}))))
+
+(defn- team-sso-switch-mock
+  "Wraps `call-mock` so the SSO of the organization of a team is whatever
+  `team-sso` holds when the gate asks for it."
+  [call-mock team-sso]
+  (fn [cfg method params]
+    (if (= method :get-organization-sso-by-team)
+      @team-sso
+      (call-mock cfg method params))))
 
 (t/deftest leave-organization-happy-path-no-extra-teams
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
@@ -1979,6 +2466,42 @@
               :new-owner-id (:id org-owner)}
              (:props (first events))))))
 
+(t/deftest add-team-to-organization-drops-the-cached-sso-passes-of-the-team
+  (let [owner           (th/create-profile* 341 {:is-active true})
+        org-owner       (th/create-profile* 342 {:is-active true})
+        team            (th/create-team* 341 {:profile-id (:id owner)})
+        organization-id (uuid/random)
+        team-sso        (atom nil)
+        gate            (method-sso-gate :get-team)]
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (team-sso-switch-mock
+                                (add-team-to-organization-nitrate-mock
+                                 {:organization-id organization-id
+                                  :organization-summary {:id organization-id
+                                                         :name "Moringa"
+                                                         :owner-id (:id org-owner)
+                                                         :teams []}
+                                  :organization-perms {:owner-id (:id org-owner)
+                                                       :permissions {:create-teams "any"
+                                                                     :move-teams "always"
+                                                                     :new-team-members "anyone"}}
+                                  :owner-id (:id owner)
+                                  :team-id (:id team)
+                                  :sso-active? true})
+                                team-sso)
+                  audit/submit (constantly nil)
+                  teams/initialize-user-in-organization (fn [& _] nil)]
+      ;; Read while the team belongs to no organization: the pass is cached.
+      (t/is (= ::handler-called (sso-gate-call gate (:id owner) {:id (:id team)})))
+      (reset! team-sso (active-sso organization-id))
+      (t/is (th/success? (th/command! {::th/type :add-team-to-organization
+                                       ::rpc/profile-id (:id owner)
+                                       :team-id (:id team)
+                                       :organization-id organization-id})))
+      (let [data (ex-data (sso-gate-call gate (:id owner) {:id (:id team)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))))))
+
 (t/deftest add-team-to-organization-sends-sso-emails-to-new-members-and-invitees
   (let [owner      (th/create-profile* 301 {:is-active true
                                             :fullname "Owner"
@@ -2245,6 +2768,37 @@
               (t/is (= :not-allowed (th/ex-code (:error out)))))
             (t/is (= allowed?
                      (contains? (set @calls) :set-team-organization)))))))))
+
+(t/deftest remove-team-from-organization-drops-the-cached-sso-passes-of-the-team
+  (let [owner           (th/create-profile* 411 {:is-active true})
+        team            (th/create-team* 411 {:profile-id (:id owner)})
+        organization-id (uuid/random)
+        team-lookups    (atom 0)
+        gate            (method-sso-gate :get-team)
+        call-mock       (move-team-nitrate-mock
+                         {:owner-id (:id owner)
+                          :team-id (:id team)
+                          :perms-by-organization-id
+                          {organization-id {:owner-id (uuid/random)
+                                            :permissions {:move-teams "always"}}}
+                          :calls (atom [])})]
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (fn [cfg method params]
+                                 (if (= method :get-organization-sso-by-team)
+                                   (do (swap! team-lookups inc)
+                                       {:active false :organization-id organization-id})
+                                   (call-mock cfg method params)))
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (sso-gate-call gate (:id owner) {:id (:id team)})))
+      (t/is (th/success? (th/command! {::th/type :remove-team-from-organization
+                                       ::rpc/profile-id (:id owner)
+                                       :team-id (:id team)
+                                       :organization-id organization-id
+                                       :organization-name "Org"})))
+      ;; The pass cached before the team left is not reused.
+      (reset! team-lookups 0)
+      (t/is (= ::handler-called (sso-gate-call gate (:id owner) {:id (:id team)})))
+      (t/is (= 1 @team-lookups)))))
 
 (t/deftest remove-team-from-organization-follows-move-team-restriction
   (doseq [[i restrictions-met allowed?] [[431 {:move-teams false} false]
