@@ -18,6 +18,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.undo :as dwu]
    [beicon.v2.core :as rx]
@@ -203,11 +204,16 @@
             parents (into #{} (map :parent-id) shapes)]
         (when-not (empty? shapes)
           (let [[group changes]
-                (prepare-create-group (pcb/empty-changes it) id objects page-id shapes "Group" false)]
-            (rx/of (dch/commit-changes changes)
-                   (when change-selection?
-                     (dws/select-shapes (d/ordered-set (:id group))))
-                   (ptk/data-event :layout/update {:ids parents}))))))))
+                (prepare-create-group (pcb/empty-changes it) id objects page-id shapes "Group" false)
+
+                {:keys [changes layout-ids events]}
+                (dwmp/propagate-main-changes state changes page-id)]
+            (rx/concat
+             (rx/of (dch/commit-changes changes))
+             events
+             (rx/of (when change-selection?
+                      (dws/select-shapes (d/ordered-set (:id group))))
+                    (ptk/data-event :layout/update {:ids (into (vec parents) layout-ids)})))))))))
 
 (defn group-selected
   []

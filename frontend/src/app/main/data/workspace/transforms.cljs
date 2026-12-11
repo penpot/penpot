@@ -37,6 +37,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.lock :as plk]
    [app.main.data.workspace.collapse :as dwc]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
@@ -1548,6 +1549,9 @@
                          ids
                          :cell cell))
 
+            {:keys [changes layout-ids events]}
+            (dwmp/propagate-main-changes state changes page-id)
+
             add-component-to-variant? (and
                                        ;; Any of the shapes is a head
                                        (some (comp ctk/instance-head? objects) ids)
@@ -1573,14 +1577,16 @@
 
          ;; Shapes that already belong to the frame leave nothing to move
          (when (and (some? frame-id) (seq ids))
-           (let [layout-ids (into #{}
-                                  (filter (partial cfh/has-layout? objects))
-                                  (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))]
+           (let [all-layout-ids (-> #{}
+                                    (into (filter (partial cfh/has-layout? objects))
+                                          (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))
+                                    (into layout-ids))]
              (rx/concat
-              (rx/of (dch/commit-changes changes)
-                     (dwc/expand-collapse frame-id))
-              (when (seq layout-ids)
-                (rx/of (ptk/data-event :layout/update {:ids layout-ids}))))))
+              (rx/of (dch/commit-changes changes))
+              events
+              (rx/of (dwc/expand-collapse frame-id))
+              (when (seq all-layout-ids)
+                (rx/of (ptk/data-event :layout/update {:ids all-layout-ids}))))))
          (when add-component-to-variant?
            (rx/of (ev/event {::ev/name "add-component-to-variant"})))
          (when add-new-variant?

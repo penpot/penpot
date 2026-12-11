@@ -85,17 +85,41 @@
   (let [file (select-keys entry saved-keys)]
     (map #(merge % file) commits)))
 
+(defn- from-first-per-file
+  "`commits`, oldest first, from the first one of each file that matches
+  `pred` on, in their order."
+  [pred commits]
+  (let [started (volatile! #{})]
+    (into []
+          (filter (fn [{:keys [file-id] :as commit}]
+                    (or (contains? @started file-id)
+                        (when (pred commit)
+                          (vswap! started conj file-id)
+                          true))))
+          commits)))
+
+(defn- reached-saved-commits
+  "The `saved` commits a rollback of `groups` undoes: per file, from the
+  first one whose undo group is reached to the last. The groups of those
+  commits are reached too, so it repeats until nothing changes. Returns the
+  commits and the groups reached."
+  [groups saved]
+  (let [commits (from-first-per-file #(contains? groups (:undo-group %)) saved)
+        groups' (into groups (keep :undo-group) commits)]
+    (if (= groups groups')
+      [commits groups]
+      (recur groups' saved))))
+
 (defn keep-saved-commits
-  "Keeps the saved commits, `entry`'s included, whose undo group a pending
-  commit shares: if that commit is rejected they are undone too."
+  "Keeps the saved commits, `entry`'s included, that a rollback could undo:
+  per file, from the first one whose undo group a pending commit shares, or
+  one of a kept commit, to the last."
   [pstate {:keys [commits] :as entry}]
   (let [groups (into #{}
                      (keep :undo-group)
-                     (mapcat #(pending-commits pstate %) (pending-files pstate)))]
-    (assoc pstate :saved
-           (into []
-                 (filter #(contains? groups (:undo-group %)))
-                 (concat (:saved pstate) (saved-commits entry commits))))))
+                     (mapcat #(pending-commits pstate %) (pending-files pstate)))
+        saved  (concat (:saved pstate) (saved-commits entry commits))]
+    (assoc pstate :saved (first (reached-saved-commits groups saved)))))
 
 (defn- reverted-commits
   "Pending commits to revert per file: from the first one that is rejected
@@ -120,27 +144,26 @@
   Each file in `:files` undoes all its pending commits, applies again the
   remote changes that came after them and redoes the commits that stay, so
   a peer's later value for an attribute survives. Saved commits of a
-  reverted group go to `:compensate`, to be undone by a new commit.
-  `:undo-index` is the undo history index before the oldest undo or redo
-  commit it reverts, if any."
+  reverted group go to `:compensate`, to be undone by a new commit, and so
+  do the later saved commits of their file, whatever their group: they may
+  depend on the ones undone. The groups of all these commits are in
+  `:groups`. `:undo-index` is the undo history index before the oldest undo
+  or redo commit it reverts, if any."
   [pstate {:keys [file-id commits] :as entry} {:keys [commit-ids]}]
   (let [rejected  (set commit-ids)
         accepted  (into [] (remove #(contains? rejected (:id %))) commits)
         kept      (into #{} (map :id) accepted)
         pending   (into {} (map (juxt identity #(pending-commits pstate %))) (pending-files pstate))
-
-        [reverted groups]
-        (loop [groups #{}]
-          (let [reverted (reverted-commits pending file-id rejected kept groups)
-                groups'  (into groups (comp (mapcat val) (keep :undo-group)) reverted)]
-            (if (= groups groups')
-              [reverted groups]
-              (recur groups'))))
-
         saved     (into (vec (:saved pstate)) (saved-commits entry accepted))
 
-        compensate
-        (into [] (filter #(contains? groups (:undo-group %))) saved)
+        [reverted compensate groups]
+        (loop [groups #{}]
+          (let [reverted             (reverted-commits pending file-id rejected kept groups)
+                [compensate groups'] (reached-saved-commits groups saved)
+                groups''             (into groups' (comp (mapcat val) (keep :undo-group)) reverted)]
+            (if (= groups groups'')
+              [reverted compensate groups]
+              (recur groups''))))
 
         file-plan
         (fn [[fid commits]]
@@ -161,7 +184,9 @@
 
 (defn release-plan
   "How to roll back every pending commit of `file-id`, as if the server had
-  rejected them all, together with the rest of their undo groups."
+  rejected them all, together with the rest of their undo groups. Like
+  `rollback-plan`, it also compensates the later saved commits of each file,
+  whatever their group, because they may depend on the ones undone."
   [pstate file-id]
   (rollback-plan pstate
                  {:file-id file-id :commits []}

@@ -415,8 +415,9 @@
                       (clv/generate-keep-touched changes new-shape shape orig-shapes page libraries (:data file))
                       [changes nil])
 
+        changes (cll/generate-main-propagation changes (:id file) libraries)
 
-        file' (thf/apply-changes file changes :validate? (not propagate-fn))]
+        file' (thf/apply-changes file changes)]
     (when new-shape-label
       (thi/rm-id! (:id new-shape))
       (thi/set-id! new-shape-label (:id new-shape)))
