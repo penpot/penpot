@@ -218,6 +218,24 @@
           "an invalid keyword is reported as written")
     (t/is (= {:text-case "capitalize" :text-decoration "underline"} (value "typo")))))
 
+;; A resolved shadow has the fields a shape's shadow takes, as with Style
+;; Dictionary: a shadow saved without `:inset` is a drop shadow, and the
+;; color the token form used to save for its swatch is left out (#13657).
+(t/deftest resolve-tokens-shadow-fields-test
+  (let [resolved    (ts/resolve-tokens
+                     (tokens-map {:name "shadow.card" :type :shadow
+                                  :value [{:offset-x "4" :offset-y "4" :blur "4" :spread "0"
+                                           :color "#000000" :color-result "#000000"}]}
+                                 {:name "shadow.inner" :type :shadow
+                                  :value [{:offset-x "4" :offset-y "4" :blur "4" :spread "0"
+                                           :color "#000000" :inset true}]}
+                                 {:name "shadow.alias" :type :shadow :value "{shadow.card}"}))
+        drop-shadow {:offset-x 4 :offset-y 4 :blur 4 :spread 0 :color "#000000" :inset false}
+        value       (fn [name] (get-in resolved [name :resolved-value]))]
+    (t/is (= [drop-shadow] (value "shadow.card")))
+    (t/is (= [(assoc drop-shadow :inset true)] (value "shadow.inner")))
+    (t/is (= [drop-shadow] (value "shadow.alias")) "also for a reference to a shadow")))
+
 (t/deftest resolve-draft-test
   (let [sets [[:core (tokens-map {:name "a" :value "8px" :type :border-radius})]]
         resolved (ts/resolve-draft sets {:name "b" :value "{a} * 2" :type :border-radius})]

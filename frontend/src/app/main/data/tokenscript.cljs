@@ -135,6 +135,19 @@
               {:value (assoc value :line-height ratio)}))
           {:value value})))))
 
+(def ^:private shadow-fields
+  [:offset-x :offset-y :blur :spread :color :inset])
+
+(defn- shadow->value
+  "A resolved shadow holds the fields the shadow of a shape takes and no
+  others. A shadow that does not say whether it is an inner shadow is a
+  drop shadow."
+  [s]
+  (let [value (symbol->value s)]
+    (if (and (sequential? value) (every? map? value))
+      (mapv #(select-keys (merge {:inset false} %) shadow-fields) value)
+      value)))
+
 (defn- convert-value
   "Converts the resolved symbol of a token to the value shape expected by
   its type. Returns `{:value v}` or `{:error e}`. Options:
@@ -149,6 +162,7 @@
      :font-weight     {:value (words->string (symbol->value s))}
      :text-case       {:value (text-case->value (symbol->value s))}
      :text-decoration {:value (text-decoration->value (symbol->value s))}
+     :shadow          {:value (shadow->value s)}
      {:value (symbol->value s)})))
 
 (defn- convert-token-value

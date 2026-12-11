@@ -69,4 +69,7 @@
 
     (t/testing "several shadows show one after the other"
       (let [token (ctob/make-token :name "shadow.md" :type :shadow :value [shadow-1 shadow-2])]
-        (t/is (= (str lines-1 "\n" lines-2) (wtf/format-token-value (:value token))))))))
+        (t/is (= (str lines-1 "\n" lines-2) (wtf/format-token-value (:value token))))))
+
+    (t/testing "a field without a label is left out"
+      (t/is (= lines-1 (wtf/format-token-value [(assoc shadow-1 :color-result "#000000")]))))))

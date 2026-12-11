@@ -32,11 +32,13 @@
 (declare format-token-value)
 
 (defn- format-map-entries
-  "Formats a sequence of [k v] entries into a formatted string."
+  "Lists the fields of a composite token, one line each with its label.
+  A field without a label is left out."
   [entries]
   (->> entries
-       (map (fn [[k v]]
-              (str "- " (category-dictionary (keyword k)) ": " (format-token-value v))))
+       (keep (fn [[k v]]
+               (when-let [label (category-dictionary (keyword k))]
+                 (str "- " label ": " (format-token-value v)))))
        (str/join "\n")
        (str "\n")))
 
