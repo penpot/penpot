@@ -5,12 +5,19 @@
 #   test-repl test [ID ...]   run tests (all backend tests without ID);
 #                             ID is a namespace or a namespace/var
 #   test-repl eval [CODE]     evaluate CODE (or stdin) in the test JVM
+#   test-repl cancel          stop the running test run before its next
+#                             namespace
 #   test-repl start|stop|status
 #
 # `test` and `eval` start the JVM when nothing listens on the port, and
-# take turns through a lock, because they share one test database.
-# Exit status: 0 on success, 1 on failing tests, an evaluation error or
-# a timeout, 2 when the JVM cannot start.
+# take turns through a lock, because they share one test database. A
+# call waits up to the timeout for the lock and names the call holding it.
+# A test run starts no namespace after the timeout, and is interrupted
+# two minutes past it.
+# Exit status: 0 on success, 1 on failing tests or an evaluation error,
+# 2 when the JVM cannot start, 3 when reloading the changed namespaces
+# fails, 124 on a timeout, waiting for the lock or for the result, and
+# 130 when the run was cancelled.
 
 set -euo pipefail
 
@@ -22,6 +29,11 @@ PORT=${PENPOT_TEST_NREPL_PORT:-6067}
 TIMEOUT=${PENPOT_TEST_REPL_TIMEOUT:-1800}
 LOG=/tmp/penpot-test-repl-$PORT.log
 LOCK=/tmp/penpot-test-repl-$PORT.lock
+HOLDER=/tmp/penpot-test-repl-$PORT.holder
+DEPS_STAMP=/tmp/penpot-test-repl-$PORT.deps
+STOP_FILE=/tmp/penpot-test-repl-$PORT.stop
+STARTED=$(date +%s)
+GRACE=120
 
 listening() {
   (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
@@ -35,16 +47,45 @@ nrepl_eval() {
   if [ ! -d "$ROOT_DIR/node_modules/nrepl-client" ]; then
     (cd "$ROOT_DIR" && pnpm install --frozen-lockfile >&2)
   fi
-  node "$ROOT_DIR/scripts/nrepl-eval.mjs" -p "$PORT" -t "$((TIMEOUT * 1000))" "$@"
+  node "$ROOT_DIR/scripts/nrepl-eval.mjs" -p "$PORT" -t "${EVAL_TIMEOUT_MS:-$((TIMEOUT * 1000))}" "$@"
+}
+
+# The classpath is fixed when the JVM starts, so a JVM started before a
+# change to either deps.edn would run against stale dependencies.
+deps_stamp() {
+  cat "$BACKEND_DIR/deps.edn" "$ROOT_DIR/common/deps.edn" | cksum
+}
+
+stop_jvm() {
+  local pids
+  pids=$(jvm_pids)
+  [ -z "$pids" ] && return 0
+  kill $pids
+  for _ in $(seq 60); do
+    listening || return 0
+    sleep 0.5
+  done
+  kill -9 $pids 2>/dev/null || true
 }
 
 start_jvm() {
-  listening && return 0
+  if listening; then
+    if [ -f "$DEPS_STAMP" ] && [ "$(cat "$DEPS_STAMP")" != "$(deps_stamp)" ]; then
+      echo "[test-repl] deps.edn changed since the test JVM started; restarting it" >&2
+      stop_jvm
+    else
+      return 0
+    fi
+  fi
   echo "[test-repl] starting the test JVM on port $PORT (log: $LOG)" >&2
+  deps_stamp >"$DEPS_STAMP"
   # The JVM must not inherit the lock descriptor, or it keeps the lock.
+  # Without -Xmx the JVM sizes its heap from the host's memory and keeps
+  # what it grows to; the whole suite needs well under 2 GiB.
   (exec 9>&-
    cd "$BACKEND_DIR"
    PENPOT_FLAGS="enable-backend-asserts" nohup clojure \
+     -J-Xmx2g -J-XX:+ExitOnOutOfMemoryError \
      -J-Dlog4j2.configurationFile=log4j2-devenv-repl.xml \
      -M:dev -m nrepl.cmdline --bind 127.0.0.1 --port "$PORT" \
      >"$LOG" 2>&1 &)
@@ -59,20 +100,50 @@ start_jvm() {
   fi
   # Load every namespace now, so the first test run pays only for itself.
   # The list of reloaded namespaces is noise unless the load fails.
-  local out
-  if ! out=$(nrepl_eval "(let [r (clojure.tools.namespace.repl/refresh)] (when (instance? Throwable r) (throw r)) r)" 2>&1); then
+  local out rc=0
+  out=$(nrepl_eval "(let [r (clojure.tools.namespace.repl/refresh)] (when (instance? Throwable r) (throw r)) r)" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
     echo "$out" >&2
-    exit 1
+    [ "$rc" = 124 ] && exit 124
+    exit 3
   fi
 }
 
+holder() {
+  cat "$HOLDER" 2>/dev/null || echo "another call"
+}
+
+# with_lock DESCRIPTION COMMAND...: run COMMAND holding the lock, and
+# record DESCRIPTION so that a waiting call can say what it waits for.
 with_lock() {
+  local description="$1"; shift
   exec 9>"$LOCK"
   if ! flock -n 9; then
-    echo "[test-repl] waiting for another run to finish" >&2
-    flock 9
+    echo "[test-repl] waiting for $(holder)" >&2
+    if ! flock -w "$TIMEOUT" 9; then
+      echo "[test-repl] gave up after ${TIMEOUT} s waiting for $(holder)" >&2
+      exit 124
+    fi
   fi
+  echo "$description, pid $$, since $(date +%T)" >"$HOLDER"
   "$@"
+}
+
+# A test run or build as root leaves files under the test storage that
+# this user cannot write, and storage tests then fail on them. Give them
+# back with sudo where it needs no password, as in the devenv.
+repair_storage() {
+  local dirs=() dir bad
+  for dir in /tmp/penpot "$BACKEND_DIR/assets"; do
+    [ -e "$dir" ] && dirs+=("$dir")
+  done
+  [ "${#dirs[@]}" = 0 ] && return 0
+  bad=$(find "${dirs[@]}" -maxdepth 2 ! -writable -print -quit 2>/dev/null || true)
+  [ -z "$bad" ] && return 0
+  echo "[test-repl] $bad is not writable by $(id -un); handing the test storage back to it" >&2
+  if ! sudo -n chown -R "$(id -u):$(id -g)" "${dirs[@]}" 2>/dev/null; then
+    echo "[test-repl] could not; as root, run: chown -R $(id -un) ${dirs[*]}" >&2
+  fi
 }
 
 run_tests() {
@@ -85,7 +156,26 @@ run_tests() {
     targets+=" '$id"
   done
   start_jvm
-  nrepl_eval "(user/run-tests!$targets)"
+  repair_storage
+  rm -f "$STOP_FILE"
+  # run-tests! starts no namespace after the deadline; the namespace in
+  # flight then gets GRACE seconds before the client interrupts it.
+  local deadline_ms=$(( (STARTED + TIMEOUT) * 1000 ))
+  local EVAL_TIMEOUT_MS=$(( (STARTED + TIMEOUT + GRACE - $(date +%s)) * 1000 ))
+  local opts="{:stop-file \"$STOP_FILE\" :deadline-ms $deadline_ms}"
+  # Turn run-tests!'s verdict into the exit status: the catch prints why
+  # the run failed and returns the verdict as the form's value.
+  local out rc=0
+  out=$(nrepl_eval "(try (user/run-tests! $opts$targets) :passed (catch clojure.lang.ExceptionInfo e (println (ex-message e)) (or (:verdict (ex-data e)) (throw e))))") || rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" = 0 ] || exit "$rc"
+  case "$(tail -n 1 <<<"$out")" in
+    "=> :passed"*) exit 0 ;;
+    "=> :reload-failed"*) exit 3 ;;
+    "=> :deadline"*) exit 124 ;;
+    "=> :cancelled"*) exit 130 ;;
+    *) exit 1 ;;
+  esac
 }
 
 eval_code() {
@@ -96,29 +186,38 @@ eval_code() {
 case "${1:-}" in
   test)
     shift
-    with_lock run_tests "$@"
+    with_lock "test ${*:-(every backend test)}" run_tests "$@"
     ;;
   eval)
     shift
-    with_lock eval_code "$@"
+    with_lock "eval" eval_code "$@"
+    ;;
+  cancel)
+    if flock -n "$LOCK" true; then
+      echo "[test-repl] no test run in progress"
+    else
+      touch "$STOP_FILE"
+      echo "[test-repl] asked $(holder) to stop before its next namespace"
+    fi
     ;;
   start)
-    with_lock start_jvm
+    with_lock "start" start_jvm
     ;;
   stop)
-    pids=$(jvm_pids)
-    if [ -n "$pids" ]; then kill $pids; fi
+    stop_jvm
     ;;
   status)
-    if listening; then
-      echo "running on port $PORT"
-    else
+    if ! listening; then
       echo "not running"
       exit 1
+    elif [ -f "$DEPS_STAMP" ] && [ "$(cat "$DEPS_STAMP")" != "$(deps_stamp)" ]; then
+      echo "running on port $PORT; deps.edn changed since it started, so the next call restarts it"
+    else
+      echo "running on port $PORT"
     fi
     ;;
   *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^$/s/^# \{0,1\}//p' "$0"
     exit 1
     ;;
 esac

@@ -33,6 +33,9 @@ Full documentation: `mem:scripts/nrepl-eval` (file: `.serena/memories/scripts/nr
 | `-e, --last-error` | Evaluate `*e` to retrieve the last exception | — |
 | `-h, --help` | Show help message | — |
 
+The script exits 1 when the evaluation throws and 124 when it times out,
+after interrupting the evaluation on the server.
+
 ## Examples
 
 ```bash
