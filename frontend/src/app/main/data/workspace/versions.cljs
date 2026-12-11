@@ -16,6 +16,7 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dwp]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.fix-deleted-fonts :as fdf]
    [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.thumbnails :as th]
    [app.main.features :as features]
@@ -163,6 +164,9 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
+      ;; Restored snapshots must be scanned again; the page may still be
+      ;; marked scanned from before the restore.
+      (fdf/clear-fixed-pages-state)
       (th/clear-queue!))))
 
 (defn delete-version
