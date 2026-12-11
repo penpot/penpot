@@ -8,6 +8,7 @@
   (:require
    [app.binfile.common :as bfc]
    [app.common.features :as cfeat]
+   [app.common.files.changes :as cpc]
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
    [app.common.test-helpers.components :as thc]
@@ -15,24 +16,45 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
    [app.features.file-snapshots :as fsnap]
+   [app.http :as http]
+   [app.http.session :as session]
+   [app.loggers.audit :as audit]
    [app.metrics :as mtx]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files-update :as files-update]
    [app.srepl.procs.file-repair :as file-repair]
+   [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
-   [clojure.test :as t])
+   [clojure.test :as t]
+   [yetti.adapter :as yt])
   (:import
-   io.prometheus.client.CollectorRegistry))
+   io.prometheus.client.CollectorRegistry
+   io.undertow.Undertow
+   io.undertow.Undertow$ListenerInfo
+   java.net.http.HttpClient
+   java.net.http.HttpRequest
+   java.net.http.HttpRequest$BodyPublishers
+   java.net.http.HttpResponse$BodyHandlers
+   java.net.InetSocketAddress
+   java.net.URI
+   java.time.Duration
+   org.postgresql.util.PSQLException
+   org.postgresql.util.PSQLState))
 
-(t/use-fixtures :once th/state-init)
+(t/use-fixtures :once (t/compose-fixtures
+                       (partial th/init-config [:enable-telemetry])
+                       th/init-system))
 (t/use-fixtures :each th/database-reset)
 
 (defn- with-repair-flags
@@ -108,14 +130,6 @@
        (filter :label)
        (vec)))
 
-(defn- pointer-map-in?
-  [x]
-  (cond
-    (pmap/pointer-map? x) true
-    (map? x) (boolean (some pointer-map-in? (vals x)))
-    (sequential? x) (boolean (some pointer-map-in? x))
-    :else false))
-
 (defn- setup-file
   [& {:keys [is-shared] :or {is-shared false}}]
   (let [profile  (th/create-profile* 1 {:is-active true})
@@ -144,6 +158,788 @@
     (t/is (th/success? out))
     (stored-file file-id)))
 
+(defn- update-file-v2
+  [{:keys [profile file-id]} revn commits & {:as opts}]
+  (th/command! (merge {::th/type :update-file-v2
+                       ::rpc/profile-id (:id profile)
+                       :id file-id
+                       :session-id (uuid/next)
+                       :revn revn
+                       :vern 0
+                       :features cfeat/supported-features
+                       :commits commits}
+                      opts)))
+
+(defn- commit
+  [changes]
+  (th/editor-commit changes))
+
+(defn- get-payload
+  [{:keys [file-id id deleted-at created-at]}]
+  (let [row (th/db-get :file-data {:file-id file-id :id id :type "revision"}
+                       {::db/remove-deleted false})]
+    (t/is (= deleted-at (:deleted-at row)))
+    (t/is (= created-at (:created-at row)))
+    (blob/decode (:data row))))
+
+(defn- stored-commit
+  [{:keys [commit-id base-revn undo-group tags changes]}]
+  {:id commit-id :base-revn base-revn :undo-group undo-group :tags tags :redo-changes changes})
+
+(defn- assert-system-commit
+  [entry row tag changes]
+  (t/is (uuid? (:id entry)))
+  (t/is (not= (:id row) (:id entry)))
+  (t/is (= {:id (:id entry) :base-revn (dec (:revn row)) :undo-group nil
+            :tags [tag] :redo-changes changes}
+           entry)))
+
+(defn- flatten-payload
+  [payload]
+  (into [] (mapcat :redo-changes) (:commits payload)))
+
+(defn- create-image
+  [file-id]
+  (let [storage-id (uuid/next)]
+    (th/db-insert! :storage-object {:id storage-id :size 100 :backend "test"})
+    (th/create-file-media-object* {:file-id file-id :media-id storage-id :mtype "image/jpeg"})))
+
+(defn- image-fills
+  [image]
+  [{:fill-opacity 1 :fill-image (select-keys image [:id :width :height :mtype])}])
+
+(t/deftest v2-repair-stores-one-replayable-revision
+  (with-full-repair-flags
+    (fn []
+      (let [{:keys [file-id page-id shape-b] :as ctx} (setup-file :is-shared true)
+            broken      (break-frame ctx)
+            n           (:revn broken)
+            rename      (set-attr page-id shape-b :name "edited")
+            first-edit  (th/editor-commit [{:type :mod-page :id page-id :name "edited page"}] (dec n))
+            second-edit (assoc (th/editor-commit [rename] n)
+                               :tags [:derived/reflow] :undo-group (uuid/next))
+            redo        (into (:changes first-edit) (:changes second-edit))
+            predecessor (peek (change-rows file-id))
+            messages    (atom [])
+            audited     (atom nil)
+            session     (uuid/next)
+            out         (with-redefs [audit/submit (fn [_ event] (reset! audited event))
+                                      mbus/pub! (fn [_ & {:keys [message]}]
+                                                  (swap! messages conj message))]
+                          (binding [cf/flags (conj cf/flags :file-catch-up)]
+                            (update-file-v2 ctx (dec n) [first-edit second-edit] :session-id session)))
+            result      (:result out)
+            rows        (filterv #(> (:revn %) n) (change-rows file-id))
+            row         (first rows)
+            payload     (get-payload row)
+            fix         (first (:commits payload))
+            repair-redo (:redo-changes fix)
+            [file-msg lib-msg]
+            @messages]
+        (t/is (th/success? out))
+        (t/is (= n (:revn result)))
+        (t/is (= {:mode :wait :since (dec n) :until n
+                  :required [(select-keys predecessor [:id :revn])]}
+                 (:recovery result)))
+        (t/is (= 1 (count rows)))
+        (t/is (= (inc n) (:saved-revn result) (:revn (stored-file file-id))))
+        (t/is (= {:id (:id row) :revn (inc n) :changes repair-redo :position :before-edit}
+                 (:repair result)))
+        (t/is (= [{:id (:id row) :revn (inc n) :kind :edit}]
+                 (:written result)))
+        (t/is (= {:commits [fix (stored-commit first-edit) (stored-commit second-edit)]} payload))
+        (assert-system-commit fix row :derived/repair repair-redo)
+        (t/is (= (:id row) (get-in @audited [:props :file-change-id])))
+        (t/is (= 2 (count @messages)))
+        (t/is (= [:file-change :library-change] (mapv :type @messages)))
+        (t/is (= (into repair-redo redo) (:changes file-msg) (blob/decode (:changes row))))
+        (t/is (= (conj repair-redo rename) (:changes lib-msg)))
+        (t/is (= [(:id row)] (:revision-ids file-msg)))
+        (doseq [msg [file-msg lib-msg]]
+          (t/is (= {:revn (inc n) :repaired true :session-id session :vern 0}
+                   (select-keys msg [:revn :repair-base-revn :repaired :session-id :vern]))))))))
+
+(t/deftest a-confirmed-repair-is-not-eligible-for-catch-up
+  (with-repair-flags
+    (fn []
+      (binding [cf/flags (conj cf/flags :file-catch-up)]
+        (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+              n      (:revn (break-frame ctx))
+              saved  (:result (update-file-v2 ctx n [(commit [(set-attr page-id shape-b :name "repaired")])]))
+              next   (:result (update-file-v2 ctx (inc n) [(commit [(set-attr page-id shape-b :name "next")])]))
+              check  (fn [since saved]
+                       (:result (th/command! {::th/type :get-file-changes
+                                              ::rpc/profile-id (:id profile)
+                                              :file-id file-id :vern 0
+                                              :since since :until since
+                                              :confirm-revn (:saved-revn saved)
+                                              :confirm-id (-> saved :written first :id)})))]
+          (t/is (= (inc n) (:saved-revn saved)))
+          (t/is (= {:head (+ n 2) :vern 0 :reload true} (check n saved)))
+          (t/is (= (-> next :written first (select-keys [:id :revn]))
+                   (:confirmed-row (check (inc n) next)))))))))
+
+(t/deftest legacy-save-sees-one-foreign-revision-for-a-repaired-v2-save
+  (with-repair-flags
+    (fn []
+      (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+            broken  (break-frame ctx)
+            n       (:revn broken)
+            session (uuid/next)
+            saved   (:result (update-file-v2 ctx n [(commit [(set-attr page-id shape-b :name "repaired")])]
+                                             :session-id session))
+            data    (:data (stored-file file-id))
+            other   (uuid/next)
+            result  (:result (update-file (:id profile) file-id n
+                                          [(set-attr page-id shape-b :name "legacy")]
+                                          :session-id other))
+            [repair-edit own] (:lagged result)]
+        (t/is (= [(inc n) (+ n 2)] (mapv :revn (:lagged result))))
+        (t/is (= [session other] (mapv :session-id [repair-edit own])))
+        (t/is (= (-> saved :written first :id) (:id repair-edit)))
+        (t/is (= data (cpc/process-changes (:data broken) (:changes repair-edit))))))))
+
+(t/deftest failed-transaction-does-not-publish-or-keep-a-repair
+  (with-repair-flags
+    (fn []
+      (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+            source   (th/create-file* 2 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)})
+            image    (create-image (:id source))
+            broken   (break-frame ctx)
+            before   (set (map :id (change-rows file-id)))
+            labels   (set (map :id (label-rows file-id)))
+            payloads #(set (map (juxt :id :type)
+                                (th/db-query :file-data {:file-id file-id}
+                                             {::db/remove-deleted false})))
+            data-ids (payloads)
+            messages (atom [])
+            prepared (atom nil)
+            after    db/after-commit
+            fault    (ex-info "failure after notification registration" {})
+            out      (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                                               (swap! messages conj message))
+                                   db/after-commit (fn [callback]
+                                                     (after callback)
+                                                     (let [conn db/*after-commit-conn*]
+                                                       (reset! prepared
+                                                               [(:revn (db/get conn :file {:id file-id}))
+                                                                (count (db/query conn :file-change
+                                                                                 {:file-id file-id}
+                                                                                 {::db/remove-deleted false}))
+                                                                (count (db/query conn :file-data
+                                                                                 {:file-id file-id :type "revision"}
+                                                                                 {::db/remove-deleted false}))]))
+                                                     (throw fault))]
+                       (update-file-v2 ctx (:revn broken)
+                                       [(commit [(set-attr page-id shape-b :fills (image-fills image))])]))]
+        (t/is (identical? fault (:error out)))
+        (t/is (= [(inc (:revn broken)) (+ 2 (count before) (count labels)) (inc (count before))]
+                 @prepared))
+        (t/is (empty? @messages))
+        (t/is (= (select-keys broken [:revn :data])
+                 (select-keys (stored-file file-id) [:revn :data])))
+        (t/is (= before (set (map :id (change-rows file-id)))))
+        (t/is (= labels (set (map :id (label-rows file-id)))))
+        (t/is (= data-ids (payloads)))
+        (t/is (empty? (th/db-query :file-media-object {:file-id file-id})))))))
+
+(t/deftest repair-does-not-hide-infrastructure-failures
+  (with-repair-flags
+    (fn []
+      (let [{:keys [file-id page-id shape-b] :as ctx} (setup-file)
+            broken   (break-frame ctx)
+            n        (:revn broken)
+            edit     (commit [(set-attr page-id shape-b :name "edited")])
+            messages (atom [])]
+        (doseq [fault [(java.sql.SQLTransientException. "database unavailable")
+                       (java.io.IOException. "fragment stream interrupted")
+                       (InterruptedException. "interrupted")
+                       (ex-info "fragment not found" {:type :internal :code :fragment-not-found})
+                       (ex-info "fragment not found" {:type :not-found :code :object-not-found})]]
+          (let [out (with-redefs [cfr/repair-file-until-valid (fn [& _] (throw fault))
+                                  mbus/pub! (fn [_ & {:keys [message]}]
+                                              (swap! messages conj message))]
+                      (update-file-v2 ctx n [edit]))]
+            (t/is (identical? fault (:error out)))
+            (t/is (nil? (:result out)))))
+        (t/is (empty? @messages))
+        (t/is (empty? (filter #(> (:revn %) n) (change-rows file-id))))
+        (t/is (not-any? #(= (str "internal/repair/" n) (:label %)) (label-rows file-id)))
+        (t/is (= n (:revn (stored-file file-id))))))))
+
+(t/deftest does-not-repair-new-damage-next-to-preexisting-damage
+  (with-repair-flags
+    (fn []
+      (let [{:keys [file-id page-id shape-a shape-b] :as ctx} (setup-file)
+            broken   (break-frame ctx)
+            n        (:revn broken)
+            bad-edit (commit [(set-attr page-id shape-b :frame-id (uuid/next))])
+            page-2   (uuid/next)
+            good     (commit [{:type :add-page :id page-2 :name "valid prefix"}])
+            messages (atom [])]
+        (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                                  (swap! messages conj message))]
+          (t/testing "a rejected first commit leaves the preexisting damage and writes nothing"
+            (let [result (:result (update-file-v2 ctx n [bad-edit]))]
+              (t/is (= [(:commit-id bad-edit)] (get-in result [:rejected :commit-ids])))
+              (t/is (= {:revn n :vern 0 :written [] :recovery {:mode :none}}
+                       (dissoc result :rejected)))
+              (t/is (empty? @messages))
+              (t/is (empty? (filter #(> (:revn %) n) (change-rows file-id))))
+              (t/is (not-any? #(= (str "internal/repair/" n) (:label %)) (label-rows file-id)))))
+          (t/testing "only the valid prefix on another page is saved"
+            (let [result (:result (update-file-v2 ctx n [good bad-edit]))
+                  stored (stored-file file-id)
+                  row    (last (change-rows file-id))]
+              (t/is (= [(:commit-id bad-edit)] (get-in result [:rejected :commit-ids])))
+              (t/is (= (inc n) (:saved-revn result)))
+              (t/is (not (contains? result :repair)))
+              (t/is (= [{:id (:id row) :revn (inc n) :kind :edit}]
+                       (:written result)))
+              (t/is (= [[(:id row)]] (mapv :revision-ids @messages)))
+              (t/is (= "valid prefix" (get-in stored [:data :pages-index page-2 :name])))
+              (t/is (= [shape-a] (mapv :shape-id (cfv/validate-file stored {})))))))))))
+
+(t/deftest repairs-a-damaged-copy-before-moving-its-child
+  (thi/reset-idmap!)
+  (with-repair-flags
+    (fn []
+      (let [{:keys [file-id page-id] :as ctx} (setup-file)
+            broken   (-> (with-meta (stored-file file-id) {:current-page-id page-id})
+                         (tho/add-simple-component :component :main :child)
+                         (thc/instantiate-component :component :copy)
+                         (ths/update-shape :copy :component-id (uuid/next)))
+            copy-id  (thi/id :copy)
+            child-id (first (get-in broken [:data :pages-index page-id :objects copy-id :shapes]))
+            move     {:type :mov-objects :page-id page-id :parent-id uuid/zero :shapes [child-id]}
+            messages (atom [])]
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (fdata/with-tracked-pointers cfg
+                        (bfc/update-file! cfg broken))))
+        (t/is (some? child-id))
+        (t/is (= copy-id (get-in (cpc/process-changes (:data broken) [move])
+                                 [:pages-index page-id :objects child-id :parent-id])))
+        (let [broken (stored-file file-id)
+              n      (:revn broken)
+              orders (atom 0)
+              repair cfr/repair-file-until-valid
+              out    (with-redefs [cfr/repair-file-until-valid (fn [& args]
+                                                                 (swap! orders inc)
+                                                                 (apply repair args))
+                                   mbus/pub! (fn [_ & {:keys [message]}]
+                                               (swap! messages conj message))]
+                       (update-file-v2 ctx n [(commit [move])]))
+              result (:result out)
+              stored (stored-file file-id)]
+          (t/is (th/success? out))
+          (t/is (= 1 @orders) "only the original data is repaired")
+          (t/is (= (inc n) (:saved-revn result)))
+          (t/is (= :before-edit (get-in result [:repair :position])))
+          (t/is (= [[:edit (inc n)]]
+                   (mapv (juxt :kind :revn) (:written result))))
+          (t/is (= (mapv (comp vector :id) (:written result)) (mapv :revision-ids @messages)))
+          (t/is (= [true] (mapv :repaired @messages)))
+          (t/is (not= files-update/repair-session-id (:session-id (first @messages))))
+          (t/is (= uuid/zero (get-in stored [:data :pages-index page-id :objects child-id :parent-id])))
+          (let [fix (get-in result [:repair :changes])]
+            (t/is (= (:data stored)
+                     (reduce cpc/process-changes (:data broken) [fix [move]])
+                     (cpc/process-changes (:data broken) (:changes (first @messages))))))
+          (t/is (nil? (cfv/validate-file stored {}))))))))
+
+(t/deftest v2-repair-does-not-load-unaffected-pages
+  (with-redefs [cf/flags (-> cf/flags (conj :file-validation) (disj :auto-file-snapshot))]
+    (let [{:keys [profile file-id page-id shape-b revn] :as ctx} (setup-file)
+          unaffected (uuid/next)
+          _          (t/is (th/success? (update-file (:id profile) file-id revn
+                                                     [{:type :add-page :id unaffected :name "untouched"}])))
+          broken     (break-frame (update ctx :revn inc))
+          pages      (-> (bfc/get-file th/*system* file-id) :data :pages-index)
+          pointer    (get pages unaffected)
+          loads      (atom [])
+          load       fdata/load-pointer
+          out        (with-redefs [fdata/load-pointer (fn [cfg file-id fragment-id]
+                                                        (swap! loads conj fragment-id)
+                                                        (load cfg file-id fragment-id))]
+                       (update-file-v2 ctx (:revn broken) [(commit [(set-attr page-id shape-b :name "edited")])]))]
+      (t/is (pmap/pointer-map? pointer))
+      (t/is (some? (get-in out [:result :repair])))
+      (t/is (some #{(pmap/get-id (get pages page-id))} @loads))
+      (t/is (not-any? #{(pmap/get-id pointer)} @loads)))))
+
+(defn- make-session-token
+  [profile]
+  (let [cfg th/*system*]
+    (->> (session/create-session (::session/manager cfg) {:profile-id (:id profile)})
+         (#'session/assign-token cfg)
+         :token)))
+
+(defn- with-http-router
+  [f]
+  ;; DummyRequest has no Undertow query parser. Use a loopback listener
+  ;; so both the real GET query and the real Transit POST are decoded.
+  (let [handler (#'http/router-handler (::http/router th/*system*))
+        ^Undertow server (yt/start! (yt/server handler {:http/host "127.0.0.1" :http/port 0 :xnio/io-threads 1}))]
+    (try
+      (let [^Undertow$ListenerInfo listener (first (.getListenerInfo server))
+            ^InetSocketAddress addr (.getAddress listener)]
+        (f (str "http://127.0.0.1:" (.getPort addr))))
+      (finally
+        (yt/stop! server)))))
+
+(defn- http-file-request
+  [origin token file-id command params]
+  (let [uri      (URI/create (str origin "/api/main/methods/" (name command) "?id=" file-id))
+        request  (doto (HttpRequest/newBuilder uri)
+                   (.timeout (Duration/ofSeconds 10))
+                   (.header "Accept" "application/transit+json")
+                   (.header "Cookie" (str "auth-token=" token)))
+        request  (cond-> request
+                   params (.header "Content-Type" "application/transit+json")
+                   params (.POST (HttpRequest$BodyPublishers/ofString (transit/encode-str (assoc params :id file-id)))))]
+    (with-open [client (HttpClient/newHttpClient)]
+      (let [response (.send client (.build request) (HttpResponse$BodyHandlers/ofString))]
+        (t/is (= "application/transit+json" (-> response .headers (.firstValue "content-type") (.orElse nil))))
+        [(.statusCode response) (transit/decode-str (.body response))]))))
+
+(defn- assert-clean-params-error
+  [status error hint]
+  (t/is (= 400 status))
+  (t/is (= {:type :validation :code :params-validation :hint hint} error)))
+
+(t/deftest transit-v2-invalid-tag-returns-only-a-schema-field-hint
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id page-id revn]} (setup-file)
+            token  (make-session-token profile)
+            entry  (th/editor-commit [{:type :mod-page :id page-id :name "private redo marker"}] revn)
+            params {:session-id (uuid/next) :revn revn :vern 0 :features cfeat/supported-features}
+            [status error] (http-file-request origin token file-id :update-file-v2
+                                              (assoc params :commits [(assoc entry :tags [:private/tag-marker])]))
+            [saved result] (http-file-request origin token file-id :update-file-v2
+                                              (assoc params :commits [entry]))]
+        (assert-clean-params-error status error "invalid params for update-file-v2 (tags)")
+        (t/is (= 200 saved))
+        (t/is (= (inc revn) (:saved-revn result)))))))
+
+(t/deftest transit-v2-does-not-echo-unknown-keys-in-the-hint
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id page-id revn]} (setup-file)
+            token  (make-session-token profile)
+            entry  (th/editor-commit [{:type :mod-page :id page-id :name "private redo marker"}] revn)
+            params {:session-id (uuid/next) :revn revn :vern 0 :features cfeat/supported-features
+                    :commits [entry]}
+            [status error] (http-file-request origin token file-id :update-file-v2
+                                              (assoc params :private/top-level-marker true))
+            [nested-status nested-error] (http-file-request origin token file-id :update-file-v2
+                                                            (assoc-in params [:commits 0 :private/nested-marker] true))]
+        (assert-clean-params-error status error "invalid params for update-file-v2")
+        (assert-clean-params-error nested-status nested-error "invalid params for update-file-v2 (commits)")
+        (t/is (= revn (:revn (stored-file file-id))))))))
+
+(t/deftest transit-v1-still-explains-invalid-params
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id revn]} (setup-file)
+            params {:session-id (uuid/next) :revn revn :vern 0 :changes :invalid}
+            [status error] (http-file-request origin (make-session-token profile) file-id :update-file params)]
+        (t/is (= 400 status))
+        (t/is (= {:type :validation :code :params-validation
+                  :hint "invalid params for update-file (changes)"}
+                 (dissoc error :explain)))
+        (t/is (some? (:explain error)))))))
+
+(t/deftest snapshot-reuse-is-the-default-for-all-clients
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id]} (setup-file)
+            token (make-session-token profile)
+            args  {:file-id file-id :label "Named version"}
+            [created saved] (http-file-request origin token file-id :create-file-snapshot args)
+            fields [:id :label :revn :kind :created-by :profile-id :deleted-at :updated-at]
+            before (mapv #(select-keys % fields) (label-rows file-id))
+            [reused existing] (http-file-request origin token file-id :create-file-snapshot
+                                                 (assoc args :label "Another label"))
+            [legacy-status legacy] (http-file-request origin token file-id :create-file-snapshot
+                                                      (assoc args :reuse-existing true))
+            after (mapv #(select-keys % fields) (label-rows file-id))]
+        (t/is (= 200 created))
+        (t/is (= 200 reused legacy-status))
+        (t/is (= existing legacy))
+        (t/is (= {:id (:id saved) :label "Named version" :snapshot-result :existing}
+                 (select-keys existing [:id :label :snapshot-result])))
+        (t/is (= before after))))))
+
+(t/deftest transit-legacy-grouped-save-returns-intervening-and-own-changes
+  (with-http-router
+    (fn [origin]
+      (let [{:keys [profile file-id page-id shape-a shape-b revn]} (setup-file)
+            peer-session (uuid/next)
+            peer-changes [(set-attr page-id shape-a :name "peer edit")]
+            peer-id      (uuid/next)
+            peer-date    (ct/minus (ct/now) (ct/duration "1m"))
+            peer-bytes   (blob/encode peer-changes)
+            file         (stored-file file-id)
+            ;; Seed a revision from before revision payloads existed.
+            _            (db/tx-run! th/*system*
+                                     (fn [{:keys [::db/conn] :as cfg}]
+                                       (db/insert! conn :file-change
+                                                   {:file-id file-id :id peer-id :revn (inc revn)
+                                                    :kind fchanges/revision-kind :session-id peer-session
+                                                    :changes peer-bytes :created-at peer-date})
+                                       (fdata/with-tracked-pointers cfg
+                                         (bfc/update-file! cfg (-> file
+                                                                   (update :revn inc)
+                                                                   (update :data cpc/process-changes peer-changes))))))
+            session      (uuid/next)
+            first-edit   {:commit-id (uuid/next) :hint-origin :workspace/rename
+                          :changes [(set-attr page-id shape-b :name "first edit")]}
+            second-edit  {:commit-id (uuid/next)
+                          :changes [{:type :mod-page :id page-id :name "renamed page"}]}
+            changes      (into (:changes first-edit) (:changes second-edit))
+            params       {:session-id session :revn revn :vern 0
+                          :features cfeat/supported-features
+                          :origin :workspace/commit :created-at (ct/now)
+                          :commit-id (uuid/next)
+                          :changes-with-metadata [first-edit second-edit]}
+            [status result] (http-file-request origin (make-session-token profile) file-id :update-file params)
+            lagged       (:lagged result)
+            stored       (stored-file file-id)]
+        (t/is (= 200 status))
+        (t/is (= (inc revn) (:revn result)))
+        (t/is (not (contains? result :rejected)))
+        (t/is (vector? lagged))
+        (t/is (= [{:revn (inc revn) :session-id peer-session :changes peer-changes}
+                  {:revn (+ revn 2) :session-id session :changes changes}]
+                 (mapv #(select-keys % [:revn :session-id :changes]) lagged)))
+        (t/is (= [file-id file-id] (mapv :file-id lagged)))
+        (t/is (every? uuid? (map :id lagged)))
+        (t/is (= peer-id (:id (first lagged))))
+        (t/is (empty? (th/db-query :file-data {:file-id file-id :id peer-id})))
+        (t/is (= (vec peer-bytes)
+                 (vec (:changes (th/db-get :file-change {:file-id file-id :id peer-id})))))
+        (t/is (= (+ revn 2) (:revn stored)))
+        (t/is (= "peer edit" (get-in stored [:data :pages-index page-id :objects shape-a :name])))
+        (t/is (= "first edit" (get-in stored [:data :pages-index page-id :objects shape-b :name])))
+        (t/is (= "renamed page" (get-in stored [:data :pages-index page-id :name])))))))
+
+(t/deftest transit-v2-fallback-replays-relinked-media-without-touching-components
+  (thi/reset-idmap!)
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+             source    (th/create-file* 2 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)})
+             image     (create-image (:id source))
+             fills     (image-fills image)
+             component (-> (with-meta (stored-file file-id) {:current-page-id page-id})
+                           (tho/add-simple-component-with-copy :component :main :main-child :copy
+                                                               :main-child-params {:fills fills}))
+             main      (thi/id :main-child)
+             copy      (first (get-in component [:data :pages-index page-id :objects (thi/id :copy) :shapes]))
+             get-shape (fn [file id] (get-in file [:data :pages-index page-id :objects id]))
+             fill-id   (fn [file id] (get-in (get-shape file id) [:fills 0 :fill-image :id]))
+             _         (db/tx-run! th/*system*
+                                   (fn [cfg]
+                                     (fdata/with-tracked-pointers cfg
+                                       (bfc/update-file! cfg component))))
+             broken    (break-frame ctx)
+             n         (:revn broken)
+             redo      [(set-attr page-id shape-b :fills fills)
+                        (set-attr page-id copy :name "renamed copy")
+                        (set-attr page-id main :name (:name (get-shape broken main)))]
+             edit      (assoc (th/editor-commit redo n) :tags [:derived/component-sync])
+             token     (make-session-token profile)
+             session   (uuid/next)
+             params    {:session-id session :revn n :vern 0 :features cfeat/supported-features
+                        :commits [edit]}
+             [status result] (http-file-request origin token file-id :update-file-v2 params)
+             [get-status recovered] (http-file-request origin token file-id :get-file nil)
+             rows      (filterv #(> (:revn %) n) (change-rows file-id))
+             row       (first rows)
+             payload   (get-payload row)
+             [fix stored-edit relink] (:commits payload)
+             repair-redo (:redo-changes fix)
+             public-redo (blob/decode (:changes row))
+             refs      (th/db-query :file-media-object {:file-id file-id})
+             linked-id (:id (first refs))]
+         (t/is (= 200 status get-status))
+         (t/is (= {:revn n :vern 0 :saved-revn (inc n) :media-relinked true :recovery {:mode :none}
+                   :written [{:id (:id row) :revn (inc n) :kind :edit}]
+                   :repair {:id (:id row) :revn (inc n) :position :before-edit :changes repair-redo}}
+                  result))
+         (t/is (= [(inc n)] (mapv :revn rows)))
+         (t/is (= session (:session-id row)))
+         (t/is (= public-redo (flatten-payload payload)))
+         (t/is (= {:commits [fix stored-edit relink]} payload))
+         (t/is (= (stored-commit edit) stored-edit))
+         (assert-system-commit fix row :derived/repair repair-redo)
+         (assert-system-commit relink row :derived/media-relink (:redo-changes relink))
+         (t/is (= #{shape-b copy main} (into #{} (map :id) (:redo-changes relink))))
+         (t/is (= (:data (fdata/realize-objects th/*system* recovered))
+                  (cpc/process-changes (:data (fdata/realize-objects th/*system* broken)) public-redo)))
+         (t/is (= 1 (count refs)))
+         (t/is (not= (:id image) linked-id))
+         (t/is (= (:id image) (fill-id broken copy) (fill-id broken main)))
+         (t/is (= linked-id (fill-id recovered shape-b) (fill-id recovered copy) (fill-id recovered main)))
+         (t/is (= #{:name-group} (:touched (get-shape recovered copy))))
+         (t/is (= (get-in broken [:data :components]) (get-in recovered [:data :components]))))))))
+
+(t/deftest transit-v2-fallback-omits-media-marker-for-a-local-reference
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+             image  (create-image file-id)
+             broken (break-frame ctx)
+             n      (:revn broken)
+             redo   [(set-attr page-id shape-b :fills (image-fills image))]
+             commit (th/editor-commit redo n)
+             [status result] (http-file-request origin (make-session-token profile) file-id :update-file-v2
+                                                {:session-id (uuid/next) :revn n :vern 0
+                                                 :features cfeat/supported-features
+                                                 :commits [commit]})
+             edit     (last (change-rows file-id))
+             [fix :as commits] (:commits (get-payload edit))]
+         (t/is (= 200 status))
+         (t/is (= {:revn n :vern 0 :saved-revn (inc n) :recovery {:mode :none}
+                   :written [{:id (:id edit) :revn (inc n) :kind :edit}]
+                   :repair {:id (:id edit) :revn (inc n) :position :before-edit :changes (:redo-changes fix)}}
+                  result))
+         (t/is (= [fix (stored-commit commit)] commits))
+         (t/is (= (into (:redo-changes fix) redo) (blob/decode (:changes edit))))
+         (t/is (= [(:id image)] (mapv :id (th/db-query :file-media-object {:file-id file-id})))))))))
+
+(t/deftest transit-audit-timeout-returns-504-after-saving-and-publishing
+  (with-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file :is-shared true)
+             broken  (break-frame ctx)
+             n       (:revn broken)
+             token   (make-session-token profile)
+             redo    [(set-attr page-id shape-b :name "saved before timeout")]
+             events  (atom [])
+             cfg     th/*system*
+             publish mbus/pub!
+             params  {:session-id (uuid/next) :revn n :vern 0 :features cfeat/supported-features
+                      :commits [(commit redo)]}
+             [status result]
+             (with-redefs [audit/submit (fn [_ event]
+                                          (swap! events conj [:audit (get-in event [:props :revn])])
+                                          (throw (PSQLException. "audit query cancelled" PSQLState/QUERY_CANCELED)))
+                           mbus/pub! (fn [bus & {:keys [message] :as args}]
+                                       (apply publish bus (mapcat identity args))
+                                       (when (= file-id (:file-id message))
+                                         (swap! events conj [(:type message) (:revn message)
+                                                             (:revn (bfc/get-file cfg file-id))])))]
+               (http-file-request origin token file-id :update-file-v2 params))
+             [get-status recovered] (http-file-request origin token file-id :get-file nil)]
+         (t/is (= 504 status))
+         (t/is (= {:type :server-error :code :statement-timeout}
+                  (select-keys result [:type :code])))
+         (t/is (= 200 get-status))
+         (t/is (= (inc n) (:revn recovered)))
+         (t/is (= "saved before timeout" (get-in recovered [:data :pages-index page-id :objects shape-b :name])))
+         (t/is (= [(inc n)] (mapv :revn (filter #(> (:revn %) n) (change-rows file-id)))))
+         (t/is (= [[:file-change (inc n) (inc n)]
+                   [:library-change (inc n) (inc n)]
+                   [:audit (inc n)]]
+                  @events)))))))
+
+(t/deftest transit-audit-timeout-preserves-the-committed-partial-save-and-its-metrics
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-a shape-b revn]} (setup-file)
+             token          (make-session-token profile)
+             redo           [(set-attr page-id shape-a :name "Accepted")]
+             rejected       (commit [(set-attr page-id shape-b :frame-id (uuid/next))])
+             params         {:session-id (uuid/next) :revn revn :vern 0
+                             :features cfeat/supported-features
+                             :commits [(commit redo) rejected]}
+             cfg            th/*system*
+             seen           (atom [])
+             submit         audit/submit
+             ^CollectorRegistry registry (mtx/get-registry (::mtx/metrics cfg))
+             refused        "penpot_rpc_update_file_refused_total"
+             rejected-count "penpot_rpc_update_file_rejected_commits_total"
+             sample         (fn [^String name labels values]
+                              (or (.getSampleValue registry name
+                                                   (into-array String labels)
+                                                   (into-array String values))
+                                  0.0))
+             counts         #(vector (sample refused ["stage" "code" "outcome"]
+                                             ["referential" "referential-integrity" "partial"])
+                                     (sample rejected-count ["code"] ["referential-integrity"])
+                                     (th/get-counter-total refused)
+                                     (th/get-counter-total rejected-count))
+             before         (counts)
+             [status result]
+             (with-redefs [audit/submit
+                           (fn [audit-cfg event]
+                             (if (and (= "update-file" (:name event))
+                                      (= file-id (get-in event [:props :id])))
+                               (do
+                                 (swap! seen conj [(get-in event [:props :outcome])
+                                                   (:revn (bfc/get-file cfg file-id))])
+                                 (throw (PSQLException. "audit query cancelled" PSQLState/QUERY_CANCELED)))
+                               (submit audit-cfg event)))]
+               (http-file-request origin token file-id :update-file-v2 params))
+             after          (counts)
+             [get-status recovered] (http-file-request origin token file-id :get-file nil)
+             objects   (get-in recovered [:data :pages-index page-id :objects])
+             rows      (filterv #(> (:revn %) revn) (change-rows file-id))]
+         (t/is (= 504 status))
+         (t/is (= {:type :server-error :code :statement-timeout}
+                  (select-keys result [:type :code])))
+         (t/is (= [["partial" (inc revn)]] @seen))
+         (t/is (= 200 get-status))
+         (t/is (= (inc revn) (:revn recovered)))
+         (t/is (= "Accepted" (get-in objects [shape-a :name])))
+         (t/is (= uuid/zero (get-in objects [shape-b :frame-id])))
+         (t/is (= [[(inc revn) redo]]
+                  (mapv (fn [{:keys [revn changes]}] [revn (blob/decode changes)]) rows)))
+         (t/is (= (mapv inc before) after)))))))
+
+(t/deftest transit-v2-repair-replays-a-structural-save-with-several-repairs
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-b revn]} (setup-file)
+             frame-id (uuid/next)
+             damaged  (uuid/next)
+             board    (fn [id]
+                        (assoc (add-rect page-id id)
+                               :obj (cts/setup-shape {:id id :name "board" :type :frame
+                                                      :frame-id uuid/zero :parent-id uuid/zero})))
+             missing  [(uuid/next) (uuid/next) (uuid/next)]
+             _        (t/is (th/success?
+                             (update-file (:id profile) file-id revn
+                                          [(board frame-id) (board damaged)
+                                           (set-attr page-id damaged :shapes missing)]
+                                          :skip-validate true)))
+             broken   (stored-file file-id)
+             n        (:revn broken)
+             move     {:type :mov-objects :page-id page-id :parent-id frame-id :shapes [shape-b]}
+             redo     [move]
+             commit   (th/editor-commit redo n)
+             token    (make-session-token profile)
+             params   {:session-id (uuid/next) :revn n :vern 0
+                       :features cfeat/supported-features
+                       :commits [commit]}
+             [status result] (http-file-request origin token file-id :update-file-v2 params)
+             [get-status recovered] (http-file-request origin token file-id :get-file nil)
+             rows     (->> (change-rows file-id) (filter #(> (:revn %) n)) (sort-by :revn))
+             row      (first rows)
+             payload  (get-payload row)
+             fix      (first (:commits payload))
+             repair-redo (:redo-changes fix)]
+         (t/is (= 200 status get-status))
+         (t/is (= [(inc n)] (mapv :revn rows)))
+         (t/is (= (inc n) (:saved-revn result) (:revn recovered)))
+         (t/is (= (mapv :id rows) (mapv :id (:written result))))
+         (t/is (= {:id (:id row) :revn (inc n) :position :before-edit :changes repair-redo}
+                  (:repair result)))
+         (t/is (= {:commits [fix (stored-commit commit)]} payload))
+         (assert-system-commit fix row :derived/repair repair-redo)
+         (t/is (= (count missing) (count (get-in result [:repair :changes]))))
+         (t/is (= [] (get-in recovered [:data :pages-index page-id :objects damaged :shapes])))
+         (t/is (= frame-id (get-in recovered [:data :pages-index page-id :objects shape-b :parent-id])))
+         (t/is (= (:data (fdata/realize-objects th/*system* recovered))
+                  (cpc/process-changes (:data (fdata/realize-objects th/*system* broken))
+                                       (blob/decode (:changes row))))))))))
+
+(t/deftest transit-v2-reports-only-the-accepted-prefix
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-a shape-b revn]} (setup-file)
+             token    (make-session-token profile)
+             accepted (commit [(set-attr page-id shape-a :name "accepted")])
+             missing  (uuid/next)
+             rejected (commit [(set-attr page-id shape-b :frame-id missing)])
+             [status result] (http-file-request origin token file-id :update-file-v2
+                                                {:session-id (uuid/next) :revn revn :vern 0
+                                                 :features cfeat/supported-features
+                                                 :commits [accepted rejected]})
+             [get-status recovered] (http-file-request origin token file-id :get-file nil)
+             row     (last (change-rows file-id))]
+         (t/is (= 200 status get-status))
+         (t/is (= (inc revn) (:saved-revn result) (:revn recovered)))
+         (t/is (not (contains? result :repair)))
+         (t/is (not (contains? result :media-relinked)))
+         (t/is (= [(:commit-id rejected)] (get-in result [:rejected :commit-ids])))
+         (t/is (= [{:code :frame-not-found
+                    :hint (str "Frame " missing " not found")
+                    :file-id file-id
+                    :page-id page-id
+                    :shape-id shape-b}]
+                  (get-in result [:rejected :error :details])))
+         (t/is (= {:commits [(stored-commit accepted)]} (get-payload row)))
+         (t/is (= "accepted" (get-in recovered [:data :pages-index page-id :objects shape-a :name])))
+         (t/is (= uuid/zero (get-in recovered [:data :pages-index page-id :objects shape-b :frame-id]))))))))
+
+(t/deftest transit-v1-rejection-returns-public-validation-details
+  (with-full-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id revn]} (setup-file)
+             missing (uuid/next)
+             children (get-in (stored-file file-id) [:data :pages-index page-id :objects uuid/zero :shapes])
+             rejected {:commit-id (uuid/next)
+                       :changes [(set-attr page-id uuid/zero :shapes (conj children missing))]}
+             params {:session-id (uuid/next) :revn revn :vern 0
+                     :features cfeat/supported-features
+                     :changes-with-metadata [rejected]}
+             [status result] (http-file-request origin (make-session-token profile) file-id :update-file params)]
+         (t/is (= 200 status))
+         (t/is (= [(:commit-id rejected)] (get-in result [:rejected :commit-ids])))
+         (t/is (= [{:code :child-not-found
+                    :hint (str "Child " missing " not found in parent " uuid/zero)
+                    :file-id file-id
+                    :page-id page-id
+                    :shape-id uuid/zero}]
+                  (get-in result [:rejected :error :details]))))))))
+
+(t/deftest transit-v1-keeps-legacy-repair-order-when-relinking-media
+  (with-repair-flags
+    (partial
+     with-http-router
+     (fn [origin]
+       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
+             token  (make-session-token profile)
+             source (th/create-file* 2 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+             image  (create-image (:id source))]
+         (let [broken (break-frame ctx)
+               n      (:revn broken)
+               redo   [(set-attr page-id shape-b :fills (image-fills image))]
+               params {:session-id (uuid/next) :revn n :vern 0
+                       :features cfeat/supported-features :changes redo}
+               [status result] (http-file-request origin token file-id :update-file params)
+               rows   (filterv #(> (:revn %) n) (change-rows file-id))]
+           (t/is (= 200 status))
+           (t/is (= #{:revn :lagged} (set (keys result))))
+           (t/is (= [(inc n) (+ n 2)] (mapv :revn (:lagged result))))
+           (t/is (= redo (:changes (peek (:lagged result)))))
+           (t/is (= [files-update/repair-session-id (:session-id params)]
+                    (mapv :session-id (:lagged result))))
+           (t/is (= redo (blob/decode (:changes (peek rows)))))
+           (t/is (not= (:id image) (get-in (stored-file file-id)
+                                           [:data :pages-index page-id :objects shape-b :fills 0 :fill-image :id])))))))))
+
 (t/deftest repairs-preexisting-frame-not-found
   (with-repair-flags
     (fn []
@@ -162,6 +958,29 @@
                  (get-in stored [:data :pages-index page-id :objects shape-b :name])))
         (t/is (= 1.0 (- (repair-count :repaired) before)))))))
 
+(t/deftest a-repaired-save-retains-its-revision-and-payload
+  (with-repair-flags
+    (fn []
+      (let [{:keys [file-id page-id shape-b] :as ctx} (setup-file)
+            broken       (break-frame ctx)
+            redo-changes [(set-attr page-id shape-b :name "renamed")]
+            out          (update-file-v2 ctx (:revn broken) [(commit redo-changes)])
+            rows         (filterv #(> (:revn %) (:revn broken))
+                                  (change-rows file-id))
+            row          (first rows)
+            payload      (th/db-get :file-data {:file-id file-id :id (:id row) :type "revision"}
+                                    {::db/remove-deleted false})]
+        (t/is (th/success? out))
+        (t/is (= 1 (count rows)))
+        (t/is (not-any? #(= (str "internal/repair/" (:revn broken)) (:label %))
+                        (label-rows file-id)))
+        (t/is (some? payload))
+        (t/is (nil? (fdata/decode-metadata (:metadata payload))))
+        (t/is (nil? (:deleted-at row)))
+        (t/is (nil? (:deleted-at payload)))
+        (t/is (= (blob/decode (:changes row))
+                 (flatten-payload (blob/decode (:data payload)))))))))
+
 (t/deftest repairs-preexisting-frame-not-found-with-schema-validation
   (with-full-repair-flags
     (fn []
@@ -176,16 +995,14 @@
             shape            (get-in stored [:data :pages-index page-id :objects shape-a])
             frame            (get-in stored [:data :pages-index page-id :objects (:frame-id shape)])
             labels           (label-rows file-id)
-            repair           (filter #(= (str "internal/repair/" n) (:label %)) labels)
-            snap             (filter #(= (str "internal/snapshot/" n) (:label %)) labels)]
+            repair           (filter #(= (str "internal/repair/" n) (:label %)) labels)]
         (t/is (th/success? out))
         (t/is (nil? (cfv/validate-file stored {})))
         (t/is (some? frame))
         (t/is (= "renamed"
                  (get-in stored [:data :pages-index page-id :objects shape-b :name])))
         (t/is (= (+ n 2) (:revn stored)))
-        (t/is (= 1 (count repair)))
-        (t/is (zero? (count snap)))
+        (t/is (empty? repair))
         (t/is (= 1.0 (- (repair-count :repaired) before-repaired)))
         (t/is (= 0.0 (- (repair-count :unrepaired) before-unrepaired)))))))
 
@@ -337,7 +1154,7 @@
         (t/is (= 1 @calls))
         (t/is (= 1.0 (- (repair-count :unrepaired) before)))))))
 
-(t/deftest repair-writes-change-rows-and-reuses-snapshot
+(t/deftest repair-keeps-the-order-and-retention-of-change-rows
   (with-repair-flags
     (fn []
       (let [{:keys [profile file-id page-id shape-b] :as ctx} (setup-file)
@@ -355,7 +1172,6 @@
             new     (subvec rows before)
             labels  (label-rows file-id)
             repair  (filter #(= (str "internal/repair/" n) (:label %)) labels)
-            snap    (filter #(= (str "internal/snapshot/" n) (:label %)) labels)
             msgs    (filter #(= :file-change (:type (:message %))) @calls)
             stored  (stored-file file-id)]
         (t/is (th/success? out))
@@ -368,16 +1184,15 @@
         (t/is (= 2 (:kind (first new))))
         (t/is (nil? (:features (first new))))
         (t/is (some? (:changes (first new))))
-        (t/is (some? (:deleted-at (first new))))
+        (t/is (nil? (:deleted-at (first new))))
         (t/is (= (:created-at (first new)) (:updated-at (first new))))
         (t/is (= (+ n 2) (:revn (second new))))
         (t/is (= session (:session-id (second new))))
-        (t/is (some? (:deleted-at (second new))))
+        (t/is (nil? (:deleted-at (second new))))
         (t/is (= (:created-at (second new)) (:updated-at (second new))))
         (t/is (not (pos? (compare (:created-at (first new))
                                   (:created-at (second new))))))
-        (t/is (= 1 (count repair)))
-        (t/is (zero? (count snap)))
+        (t/is (empty? repair))
         (t/is (>= (count msgs) 2))
         (t/is (true? (get-in (first msgs) [:message :repaired])))
         (t/is (= files-update/repair-session-id
@@ -406,7 +1221,7 @@
           (t/is (not= files-update/repair-session-id
                       (get-in msg [:message :session-id]))))))))
 
-(t/deftest repair-snapshot-without-auto-snapshot
+(t/deftest repair-does-not-write-a-snapshot-when-periodic-snapshots-are-disabled
   (with-redefs [cf/flags (-> cf/flags
                              (conj :file-validation)
                              (disj :auto-file-snapshot))]
@@ -416,18 +1231,24 @@
           out    (update-file (:id profile) file-id n
                               [(set-attr page-id shape-b :name "renamed")])
           labels (label-rows file-id)
-          repair (filter #(= (str "internal/repair/" n) (:label %)) labels)
-          snaps  (filter #(re-find #"^internal/snapshot/" (str (:label %))) labels)
-          row    (first repair)
-          snap   (fsnap/get-snapshot th/*system* file-id (:id row))
-          sfile  {:id file-id
-                  :features (:features (stored-file file-id))
-                  :data (:data snap)}]
+          snaps  (filter #(= n (:revn %)) labels)]
       (t/is (th/success? out))
-      (t/is (= 1 (count repair)))
-      (t/is (zero? (count snaps)))
-      (t/is (false? (pointer-map-in? (:data snap))))
-      (t/is (some? (cfv/validate-file sfile {}))))))
+      (t/is (empty? snaps)))))
+
+(t/deftest v2-repair-keeps-the-periodic-snapshot-of-the-original-state
+  (with-redefs [cf/flags (conj cf/flags :file-validation :auto-file-snapshot)]
+    (let [{:keys [file-id page-id shape-b] :as ctx} (setup-file)
+          broken (break-frame ctx)
+          n      (:revn broken)
+          _      (th/db-update! :file {:modified-at (ct/in-past {:days 1})} {:id file-id})
+          out    (update-file-v2 ctx n [(commit [(set-attr page-id shape-b :name "renamed")])])
+          rows   (filter #(= n (:revn %)) (label-rows file-id))
+          snap   (fsnap/get-snapshot th/*system* file-id (:id (first rows)))]
+      (t/is (th/success? out))
+      (t/is (= (inc n) (get-in out [:result :saved-revn])))
+      (t/is (= [(str "internal/snapshot/" n)] (mapv :label rows)))
+      (t/is (= (:data broken)
+               (:data (fdata/realize th/*system* (assoc snap :id file-id))))))))
 
 (t/deftest srepl-repair-grows-revn-by-iterations
   (thi/reset-idmap!)

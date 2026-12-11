@@ -13,10 +13,15 @@
   (in-flight, stale token, online resume) prevent double-sends, and hung
   resends across governor windows still earn their own stall report."
   (:require
+   [app.common.files.changes :as cpc]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.persistence :as dps]
+   [app.main.data.persistence.order :as porder]
+   [app.main.data.workspace :as dw]
+   [app.main.data.workspace.notifications :as dwn]
    [app.main.errors :as errors]
    [app.main.repo :as rp]
    [app.main.router :as rt]
@@ -25,8 +30,9 @@
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.i18n :refer [tr-stub]]
    [frontend-tests.helpers.mock :as mock]
-   [frontend-tests.helpers.persistence :refer [local-commit with-persistence]]
+   [frontend-tests.helpers.persistence :as thp :refer [local-commit with-persistence]]
    [potok.v2.core :as ptk]))
 
 (defn- instant-backoff
@@ -36,6 +42,11 @@
   (if (= ms dps/slow-retry-delay-ms)
     (rx/subject)
     (rx/of :tick)))
+
+(defn- sent-commits
+  [requests]
+  (into [] (comp (filter #(= :update-file-v2 (first %)))
+                 (map (comp :commits second))) @requests))
 
 (defn- check-failed-save-response
   "Feeds `result` as the transport response and asserts the commit stays
@@ -73,6 +84,19 @@
 (t/deftest ^:async invalid-revision-save-response-preserves-the-queue-as-failed
   (await (check-failed-save-response (rx/of {:revn -1}))))
 
+(t/deftest ^:async a-save-acknowledgment-must-match-the-sent-vern
+  (await (check-failed-save-response (rx/of (thp/save-response 0 1)))))
+
+(t/deftest ^:async a-save-acknowledgment-must-have-consecutive-written-rows
+  (let [answer (-> (thp/save-response 0)
+                   (assoc :saved-revn 2)
+                   (assoc-in [:written 0 :revn] 2))]
+    (await (check-failed-save-response (rx/of answer)))))
+
+(t/deftest ^:async an-ordinary-save-acknowledgment-must-include-edit-equality
+  (let [answer (dissoc (thp/save-response 0) :edit-matches-request)]
+    (await (check-failed-save-response (rx/of answer)))))
+
 ;; Retry tests.
 ;;
 ;; Production contract under test: a transient save failure keeps the head
@@ -85,7 +109,7 @@
 ;; preceded by `wait-for` on its leading signal.
 
 ;; Scenario: the first send fails transiently, the retry succeeds. Both
-;; sends carry the same `:commit-id`; the save lands with an empty queue
+;; sends carry the same commits; the save lands with an empty queue
 ;; and the episode metadata is cleared. Proves: one transient failure
 ;; retries the same commit instead of erroring.
 (t/deftest ^:async transient-failure-retries-and-saves
@@ -96,21 +120,623 @@
          (await
           (mock/with-mocks*
             {rx/timer (mock/stub instant-backoff)}
-            (ptk/emit! store (local-commit file-id) ::dps/force-persist)
-            (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
-                                                     (empty? (get-in @store [:persistence :queue])))
-                                         "retry saves the file"))
+            (let [page-id (uuid/next)
+                  commit  (local-commit file-id {:redo-changes [{:type :mod-page :id page-id :name "Edited"}]
+                                                 :undo-changes [{:type :mod-page :id page-id :name "Original"}]})
+                  batch   [{:commit-id (:id @commit) :base-revn 0 :undo-group nil :tags []
+                            :changes (:redo-changes @commit)}]]
+              (ptk/emit! store commit ::dps/force-persist)
+              (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
+                                                       (empty? (get-in @store [:persistence :queue])))
+                                           "retry saves the file"))
+              (t/is (= [batch batch] (sent-commits requests))
+                    "the retry sends the same ID and forward changes"))
             (t/is (= :saved (get-in @store [:persistence :status])))
             (t/is (empty? (get-in @store [:persistence :queue])))
-            (t/is (= 2 (count @requests)) "failed send plus one retry")
-            (t/is (apply = (map (comp :commit-id second) @requests))
-                  "both sends carry the same commit id")
             (t/is (nil? (get-in @store [:persistence :attempts]))
                   "the episode metadata is cleared on success"))))
        (fn [_ _]
          (if (= 1 (swap! calls inc))
            (rx/throw (ex-info "offline" {:type :offline}))
-           (rx/of {:revn 1})))))))
+           (rx/of (thp/save-response 0))))))))
+
+(t/deftest ^:async a-retry-advances-the-send-cursor-without-changing-the-commits
+  (let [backoff (rx/subject)
+        calls   (atom 0)]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub (fn [ms] (if (= 2000 ms) backoff (rx/subject))))}
+            (let [page-id (uuid/next)
+                  shape-id (uuid/next)
+                  group   (uuid/next)
+                  cause   (uuid/next)
+                  rename  #(thp/rename page-id shape-id %)
+                  redo-1  [(rename "First edit")]
+                  redo-2  [(rename "Second edit")]]
+              (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "Original"))
+                         (dch/commit-changes {:redo-changes redo-1
+                                              :undo-changes [(rename "Original")]
+                                              :undo-group group
+                                              :revision-undo-group cause
+                                              :revision-tags #{:derived/reflow}}))
+              (await (async/wait-for-store store #(= "First edit" (thp/shape-name store file-id page-id shape-id))
+                                           "the first edit is applied"))
+              (ptk/emit! store (dch/commit-changes {:redo-changes redo-2
+                                                    :undo-changes [(rename "First edit")]
+                                                    :undo-group group}))
+              (await (async/wait-for-store store #(= 2 (count (get-in @store [:persistence :buffer])))
+                                           "both edits are buffered"))
+              (let [[id-1 id-2] (mapv :id (get-in @store [:persistence :buffer]))
+                    batch [{:commit-id id-1 :base-revn 0 :undo-group cause
+                            :tags [:derived/reflow] :changes redo-1}
+                           {:commit-id id-2 :base-revn 0 :undo-group group
+                            :tags [] :changes redo-2}]]
+                (ptk/emit! store ::dps/force-persist)
+                (await (async/wait-for-store store #(= :retrying (get-in @store [:persistence :status]))
+                                             "the first attempt arms a retry"))
+                (ptk/emit! store
+                           (dwn/handle-file-change
+                            {:type :file-change :file-id file-id :revn 1 :vern 0
+                             :session-id (uuid/next) :profile-id (uuid/next)
+                             :revision-ids [(uuid/next)]
+                             :changes [(thp/set-attr page-id shape-id :opacity 0.5)]}))
+                (await (async/wait-for-store store #(= 1 (get-in @store [:files file-id :revn]))
+                                             "the peer change rebases the queued edits"))
+                (t/is (= "Second edit" (thp/shape-name store file-id page-id shape-id)))
+                (t/is (= 0.5 (thp/shape-attr store file-id page-id shape-id :opacity)))
+                (rx/push! backoff :tick)
+                (await (async/wait-for #(= 2 (count (sent-commits requests))) "the queue resends the edits"
+                                       {:signal requests$}))
+                (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                             "the ACK for the new cursor settles the queue"))
+                (t/is (= [0 1] (mapv (comp :revn second) @requests)))
+                (t/is (= [batch batch] (sent-commits requests))))))))
+       (fn [cmd {:keys [revn vern]}]
+         (case cmd
+           :update-file-v2 (if (= 1 (swap! calls inc))
+                             (rx/throw (ex-info "rate limited" {:type :rate-limit}))
+                             (rx/of (thp/save-response revn vern)))
+           (rx/empty)))))))
+
+(defn- file-reads
+  [requests]
+  (into [] (comp (filter #(= :get-file (first %))) (map second)) @requests))
+
+(t/deftest ^:async a-rejected-retry-releases-the-next-file-after-its-own-read
+  (let [first-answer (rx/subject)
+        retry-answer (rx/subject)
+        next-answer  (rx/subject)
+        first-read   (rx/subject)
+        next-read    (rx/subject)
+        backoff      (rx/subject)
+        posts        (atom 0)
+        reads        (atom 0)]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub (fn [ms] (if (= 2000 ms) backoff (rx/subject))))}
+            (let [library (uuid/next)
+                  page    (uuid/next)
+                  shape   (uuid/next)
+                  asset   (uuid/next)
+                  bad     (thp/rename-commit file-id page shape "Original" "Edited")
+                  next    (thp/rename-commit library page asset "Saved" "Pending")
+                  saved   (thp/rename-commit library page asset "Original" "Saved")
+                  ids     #(into [] (comp (filter (comp #{:update-file-v2} first)) (map (comp :id second))) @requests)]
+              (ptk/emit! store (thp/open-file-with-library file-id library page
+                                                           (thp/file-data page shape "Edited")
+                                                           (thp/file-data page asset "Pending"))
+                         #(-> %
+                              (assoc-in [:files file-id :vern] 0)
+                              (assoc-in [:files library :vern] 0)
+                              (assoc-in [:persistence :saved] [(assoc @saved :undo-group (:undo-group @bad))]))
+                         bad next ::dps/force-persist)
+              (await (async/wait-for #(= [file-id] (ids)) "the original attempt is sent" {:signal requests$}))
+              (rx/error! first-answer (ex-info "SQL timeout" {:type :server-error :code :statement-timeout}))
+              (await (async/wait-for-store store #(= :retrying (get-in @store [:persistence :status]))
+                                           "the retry is scheduled"))
+              (rx/push! backoff :tick)
+              (await (async/wait-for #(= [file-id file-id] (ids)) "the retry is sent" {:signal requests$}))
+              (rx/push! retry-answer (thp/rejection (:id @bad)))
+              (await (async/wait-for #(= #{file-id library} (set (map :id (file-reads requests))))
+                                     "both GETs are pending" {:signal requests$}))
+              (let [read-for (zipmap (map :id (file-reads requests)) [first-read next-read])]
+                (rx/push! (get read-for file-id) {:id file-id :vern 0 :revn 0
+                                                  :data (thp/file-data page shape "Original")})
+                (await (async/wait-for-store store #(= (:id @next) (peek (get-in @store [:persistence :queue])))
+                                             "the library is now the head"))
+                (await (async/settle))
+                (t/is (= [file-id file-id] (ids)) "the library POST waits for its GET")
+                (rx/push! (get read-for library) {:id library :vern 0 :revn 0
+                                                  :data (thp/file-data page asset "Saved")}))
+              (await (async/wait-for #(= [file-id file-id library] (ids)) "the library save resumes"
+                                     {:signal requests$}))
+              (rx/push! next-answer (thp/save-response 0))
+              (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                           "both entries settle"))
+              (t/is (= [file-id file-id library] (ids)))
+              (t/is (= "Pending" (thp/shape-name store library page asset)))))))
+       (fn [cmd _]
+         (->> (case cmd
+                :update-file-v2 (case (swap! posts inc) 1 first-answer 2 retry-answer 3 next-answer (rx/empty))
+                :get-file (if (= 1 (swap! reads inc)) first-read next-read)
+                (rx/empty))
+              (rx/take 1)
+              (rx/observe-on :async)))))))
+
+(t/deftest ^:async an-unrelated-read-does-not-end-the-heads-active-backoff
+  (let [first-answer (rx/subject)
+        retry-answer (rx/subject)
+        read-answer  (rx/subject)
+        backoff      (rx/subject)
+        posts        (atom 0)]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub (fn [ms] (if (= 2000 ms) backoff (rx/subject))))}
+            (let [library (uuid/next)
+                  page    (uuid/next)
+                  data    (thp/file-data page (uuid/next) "Library")]
+              (ptk/emit! store #(assoc-in % [:files library] {:id library :vern 0 :revn 0 :data data})
+                         (local-commit file-id) ::dps/force-persist)
+              (await (async/wait-for #(= 1 (count (sent-commits requests))) "the head save is sent"
+                                     {:signal requests$}))
+              (rx/error! first-answer (ex-info "Connection lost" {:type :gateway-error}))
+              (await (async/wait-for-store store #(= :retrying (get-in @store [:persistence :status]))
+                                           "the head waits for backoff"))
+              (let [token (get-in @store [:persistence :retry-token])]
+                (ptk/emit! store (#'dps/reconcile-file library {:minimum 0}))
+                (await (async/wait-for #(= [library] (mapv :id (file-reads requests)))
+                                       "the library read starts" {:signal requests$}))
+                (rx/push! read-answer {:id library :vern 0 :revn 1 :data data})
+                (await (async/wait-for-store store #(= 1 (get-in @store [:files library :revn]))
+                                             "the read installs the library"))
+                (await (async/settle))
+                (t/is (= 1 @posts) "the read does not bypass backoff")
+                (t/is (= token (get-in @store [:persistence :retry-token]))))
+              (rx/push! backoff :tick)
+              (await (async/wait-for #(= 2 @posts) "the timer starts the retry"))
+              (rx/push! retry-answer (thp/save-response 0))
+              (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                           "the retry settles"))))))
+       (fn [cmd _]
+         (->> (case cmd
+                :update-file-v2 (if (= 1 (swap! posts inc)) first-answer retry-answer)
+                :get-file read-answer
+                (rx/empty))
+              (rx/take 1)
+              (rx/observe-on :async)))))))
+
+(t/deftest ^:async a-slow-recovery-read-is-not-cut-by-the-unseen-changes-timeout
+  (let [read-answer (rx/subject)
+        timeout     rx/timeout]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page (uuid/next)
+               data (thp/file-data page (uuid/next) "Slow")]
+           (mock/with-mocks*
+             {rx/timeout (mock/stub (fn [ms with ob]
+                                      (if (= @#'dps/unseen-changes-timeout-ms ms)
+                                        (rx/of nil)
+                                        (timeout ms with ob))))}
+             (ptk/emit! store
+                        #(assoc-in % [:files file-id :data]
+                                   (thp/file-data page (uuid/next) "Initial"))
+                        (#'dps/reconcile-file file-id {:minimum 0}))
+             (await (async/wait-for #(= [file-id] (mapv :id (file-reads requests)))
+                                    "the recovery read starts" {:signal requests$}))
+             (await (async/settle))
+             (t/is (= 0 (get-in @store [:files file-id :revn]))
+                   "the read stays pending instead of timing out")
+             (rx/push! read-answer {:id file-id :vern 0 :revn 1 :data data})
+             (await (async/wait-for-store store #(= 1 (get-in @store [:files file-id :revn]))
+                                          "the delayed read installs the state")))))
+       (fn [cmd _]
+         (->> (case cmd :get-file read-answer (rx/empty))
+              (rx/take 1)
+              (rx/observe-on :async)))))))
+
+(t/deftest ^:async a-workspace-replacing-read-error-drops-the-file-commits
+  (let [cause    (ex-info "gone" {:type :not-found})
+        captured (atom nil)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page (uuid/next)]
+           (ptk/emit! store
+                      #(assoc-in % [:files file-id :data]
+                                 (thp/file-data page (uuid/next) "Initial"))
+                      (thp/rename-commit file-id page (uuid/next) "A" "B")
+                      ::dps/force-persist
+                      (#'dps/reconcile-file file-id {:minimum 0}))
+           (await (async/wait-for #(= 1 (count (file-reads requests)))
+                                  "the recovery read starts" {:signal requests$}))
+           (await (async/wait-for-store store
+                                        #(nil? (get-in @store [:persistence :reconciliations file-id]))
+                                        "the reconciliation is abandoned"))
+           (t/is (= :not-found (:type (ex-data @captured))))
+           (t/is (empty? (get-in @store [:persistence :queue])))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw cause)
+           :update-file-v2 (rx/empty)
+           (rx/empty)))
+       #(reset! captured %)))))
+
+(t/deftest ^:async a-non-replacing-read-error-keeps-the-file-commits
+  (let [cause    (ex-info "forbidden" {:type :authorization})
+        captured (atom nil)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page (uuid/next)]
+           (ptk/emit! store
+                      #(assoc-in % [:files file-id :data]
+                                 (thp/file-data page (uuid/next) "Initial"))
+                      (thp/rename-commit file-id page (uuid/next) "A" "B")
+                      ::dps/force-persist
+                      (#'dps/reconcile-file file-id {:minimum 0}))
+           (await (async/wait-for #(= 1 (count (file-reads requests)))
+                                  "the recovery read starts" {:signal requests$}))
+           (await (async/wait-for-store store
+                                        #(nil? (get-in @store [:persistence :reconciliations file-id]))
+                                        "the reconciliation is abandoned"))
+           (await (async/settle))
+           (t/is (= :authorization (:type (ex-data @captured))))
+           (t/is (seq (get-in @store [:persistence :queue])))
+           (t/is (= :error (get-in @store [:persistence :status])))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw cause)
+           (rx/empty)))
+       #(reset! captured %)))))
+
+(t/deftest ^:async a-reconciliation-notice-names-and-retries-every-failed-file
+  (let [other (uuid/next)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (let [page       (uuid/next)
+               other-page (uuid/next)]
+           ;; The notice runs at emit time, so the stub must wrap the emit.
+           (with-redefs [i18n/tr tr-stub]
+             (ptk/emit! store
+                        #(-> %
+                             (assoc-in [:files file-id :data]
+                                       (thp/file-data page (uuid/next) "Current"))
+                             (assoc-in [:files file-id :name] "Current")
+                             (assoc-in [:files other :data]
+                                       (thp/file-data other-page (uuid/next) "Other"))
+                             (assoc-in [:files other :name] "Other")
+                             (assoc-in [:persistence :reconciliations file-id]
+                                       {:loading false :minimum 0 :vern 0})
+                             (assoc-in [:persistence :reconciliations other]
+                                       {:loading false :minimum 0 :vern 0}))
+                        (#'dps/refresh-reconciliation-notice)))
+           (await (async/wait-for-store store #(some? (get-in @store [:notification :links]))
+                                        "the notice is shown"))
+           (t/is (= "errors.save-reconciliation-failed-in-file(Other)"
+                    (get-in @store [:notification :content])))
+           (let [callback (-> @store :notification :links first :callback)]
+             ;; The link emits through `st/emit!`, which targets the global
+             ;; store; route it to the fixture's store instead.
+             (with-redefs [st/emit! (fn [& events] (apply ptk/emit! store events))]
+               (callback))
+             (await (async/wait-for #(= 2 (count (filter (comp #{:get-file} first)
+                                                         @requests)))
+                                    "both files are retried" {:signal requests$})))))
+       (fn [_ _] (rx/empty))))))
+
+(defn- library-save-state
+  "State where `library` is the linked, confirmed head of an open file and
+  its post-save read is pending for `entry`."
+  [file-id library entry page]
+  #(-> %
+       (assoc-in [:files file-id :data] (thp/file-data page (uuid/next) "Current"))
+       (assoc-in [:files library] {:id library :revn 0 :vern 0
+                                   :library-of file-id
+                                   :data (thp/file-data page (uuid/next) "Library")})
+       (assoc-in [:persistence :index entry] {:id entry :file-id library
+                                              :file-vern 0 :confirmed true})
+       (update-in [:persistence :queue] conj entry)
+       (assoc-in [:persistence :reconciliations library]
+                 {:loading false :library-consumer file-id
+                  :entry-id entry :vern 0})))
+
+(t/deftest ^:async a-library-read-with-a-typed-error-settles-without-error
+  (let [library (uuid/next)
+        entry   (uuid/next)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (ptk/emit! store
+                    (library-save-state file-id library entry (uuid/next))
+                    (#'dps/reconcile-file library {:minimum 0 :retry true}))
+         (await (async/wait-for #(= [library] (mapv :id (file-reads requests)))
+                                "the library read starts" {:signal requests$}))
+         (await (async/wait-for-store store
+                                      #(nil? (get-in @store [:persistence :reconciliations library]))
+                                      "the typed error settles the reconciliation"))
+         (await (async/settle))
+         ;; The save is acknowledged instead of halting the queue.
+         (t/is (true? (get-in @store [:persistence :index entry ::dps/acknowledged])))
+         (t/is (not= :error (get-in @store [:persistence :status]))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw (ex-info "gone" {:type :not-found}))
+           (rx/empty)))))))
+
+(t/deftest ^:async a-library-read-without-a-type-keeps-the-retry
+  (let [library (uuid/next)
+        entry   (uuid/next)]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id store requests requests$]}]
+         (ptk/emit! store
+                    (library-save-state file-id library entry (uuid/next))
+                    (#'dps/reconcile-file library {:minimum 0 :retry true}))
+         (await (async/wait-for #(= [library] (mapv :id (file-reads requests)))
+                                "the library read starts" {:signal requests$}))
+         (await (async/wait-for-store store
+                                      #(and (some? (get-in @store [:persistence :reconciliations library]))
+                                            (false? (get-in @store [:persistence :reconciliations library :loading])))
+                                      "the read stops loading"))
+         (await (async/settle))
+         ;; An untyped failure is not terminal: the read stays retryable.
+         (t/is (fn? (-> @store :notification :links first :callback)))
+         (t/is (not= :error (get-in @store [:persistence :status]))))
+       (fn [cmd _]
+         (case cmd
+           :get-file (rx/throw (ex-info "offline" {}))
+           (rx/empty)))))))
+
+(defn- ^:async check-head-read-and-backoff
+  [first]
+  (let [first-answer (rx/subject)
+        retry-answer (rx/subject)
+        first-read   (rx/subject)
+        next-read    (rx/subject)
+        backoff      (rx/subject)
+        posts        (atom 0)
+        reads        (atom 0)
+        timers       (atom [])]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub (fn [ms]
+                                   (swap! timers conj ms)
+                                   (if (= 2000 ms) backoff (rx/subject))))}
+            (let [page    (uuid/next)
+                  shape   (uuid/next)
+                  edit    (thp/rename-commit file-id page shape "Original" "Local")
+                  remote  {:type :file-change :file-id file-id :profile-id (uuid/next)
+                           :session-id (uuid/next) :vern 0 :revn 2
+                           :revision-ids [(uuid/next)] :changes [(thp/rename page shape "Peer")]}
+                  file    {:id file-id :vern 0 :revn 2 :data (thp/file-data page shape "Peer")}
+                  sent    #(count (sent-commits requests))]
+              (ptk/emit! store (thp/open-file file-id page (thp/file-data page shape "Local"))
+                         #(-> %
+                              (assoc-in [:files file-id :vern] 0)
+                              (assoc-in [:persistence :file-order file-id] (porder/loaded 0 0)))
+                         edit ::dps/force-persist)
+              (await (async/wait-for #(= 1 (sent)) "the first save is sent" {:signal requests$}))
+              (rx/error! first-answer (ex-info "Gateway timeout" {:type :gateway-error}))
+              (await (async/wait-for #(some #{2000} @timers) "the retry timer is armed"))
+              (ptk/emit! store (dwn/handle-file-change remote))
+              (await (async/wait-for #(= [file-id] (mapv :id (file-reads requests)))
+                                     "a revision gap starts a read of the head's file" {:signal requests$}))
+              (when (not= :read first)
+                (rx/push! backoff :tick)
+                (await (async/settle))
+                (t/is (= 1 (sent)) "the expired timer cannot send before the read"))
+              (when (= :failed-read first)
+                (do
+                  (rx/push! first-read nil)
+                  (await (async/wait-for-store store
+                                               #(false? (get-in @store [:persistence :reconciliations file-id :loading]))
+                                               "the failed read stays pending"))
+                  (t/is (= 1 (sent)))
+                  (ptk/emit! store (#'dps/reconcile-file file-id {:retry true}))
+                  (await (async/wait-for #(= 2 (count (file-reads requests)))
+                                         "the read is retried" {:signal requests$}))))
+              (if (= :replaced first)
+                (do
+                  (ptk/emit! store (#'dw/bundle-fetched
+                                    {:file-id file-id :thumbnails {}
+                                     :file (assoc file :vern 1 :data (thp/file-data page shape "Restored"))}))
+                  (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                               "the restored version retires the old queue entry"))
+                  (rx/push! first-read file)
+                  (await (async/settle))
+                  (t/is (= 1 (sent)) "a read of the replaced version cannot send the retry")
+                  (t/is (= "Restored" (thp/shape-name store file-id page shape))))
+                (do
+                  (rx/push! (if (= :failed-read first) next-read first-read) file)
+                  (await (async/wait-for-store store #(= 2 (get-in @store [:files file-id :revn]))
+                                               "the read installs the live base"))
+                  (when (= :read first)
+                    (await (async/settle))
+                    (t/is (= 1 (sent)) "the completed read cannot bypass an active backoff")
+                    (rx/push! backoff :tick))
+                  (await (async/wait-for #(= 2 (sent)) "exactly one retry is sent" {:signal requests$}))
+                  (t/is (apply = (sent-commits requests)) "the retry preserves the commits and their IDs")
+                  (t/is (= [2000] @timers) "the read does not restart the backoff budget")
+                  (t/is (= 1 (get-in @store [:persistence :attempts])))
+                  (rx/push! retry-answer (thp/save-response 2))
+                  (await (async/wait-for #(= (if (= :failed-read first) 3 2) (count (file-reads requests)))
+                                         "the uncertain save is read back" {:signal requests$}))
+                  (rx/push! next-read (assoc file :revn 3 :data (thp/file-data page shape "Local")))
+                  (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                               "the retry settles"))
+                  (t/is (= 2 (sent)))
+                  (t/is (= "Local" (thp/shape-name store file-id page shape)))))))))
+       (fn [cmd _]
+         (->> (case cmd
+                :update-file-v2 (if (= 1 (swap! posts inc)) first-answer retry-answer)
+                :get-file (if (= 1 (swap! reads inc)) first-read next-read)
+                (rx/empty))
+              (rx/take 1)
+              (rx/observe-on :async)))))))
+
+(t/deftest ^:async an-expired-retry-resumes-after-a-read-of-its-own-file
+  (await (check-head-read-and-backoff :timer)))
+
+(t/deftest ^:async a-read-of-the-head-does-not-bypass-an-active-backoff
+  (await (check-head-read-and-backoff :read)))
+
+(t/deftest ^:async a-failed-read-does-not-consume-the-expired-retry
+  (await (check-head-read-and-backoff :failed-read)))
+
+(t/deftest ^:async replacing-the-heads-version-retires-its-expired-retry
+  (await (check-head-read-and-backoff :replaced)))
+
+(defn- check-uncertain-retry
+  "Loses the first POST's answer, then delivers the retry's outcome and
+  the server snapshot independently. A late first write is held past
+  the GET instead of being included in that snapshot."
+  [outcome & [failure]]
+  (let [first-answer (rx/subject)
+        retry-answer (rx/subject)
+        read-answer  (rx/subject)
+        backoff      (rx/subject)
+        posts        (atom 0)]
+    (with-persistence
+      (^:async fn [{:keys [file-id session-id requests requests$ store failures]}]
+        (await
+         (mock/with-mocks*
+           {rx/timer (mock/stub (fn [ms] (if (= 2000 ms) backoff (rx/subject))))}
+           (let [page-id    (uuid/next)
+                 shape-id   (uuid/next)
+                 previous   (thp/rename-commit file-id page-id shape-id "Original" "Previously saved")
+                 first-edit (thp/rename-commit file-id page-id shape-id "Previously saved" "First edit")
+                 last-edit  (thp/rename-commit file-id page-id shape-id "First edit" "Second edit")
+                 group      (:undo-group @previous)
+                 grouped    #(ptk/data-event ::dch/commit (assoc @% :undo-group group))
+                 late?      (= outcome :late-first)
+                 server     (atom {:id file-id :vern 0 :revn 0
+                                   :data (thp/file-data page-id shape-id "Previously saved")})
+                 write-row  (fn [{:keys [changes]}]
+                              (swap! server #(-> %
+                                                 (update :revn inc)
+                                                 (update :data cpc/process-changes changes false))))
+                 row        (fn [revn changes]
+                              {:id (uuid/next) :file-id file-id :revn revn
+                               :session-id session-id :changes (vec changes)})
+                 already    (row 1 (concat (:redo-changes @first-edit) (:redo-changes @last-edit)))
+                 retried    (row (if late? 1 2)
+                                 (if (= outcome :partial)
+                                   (:redo-changes @first-edit)
+                                   (:changes already)))
+                 repair     (row 3 [(thp/rename page-id shape-id "Repaired")])
+                 recovery   (thp/recovery :wait 0 [already])
+                 answer     (case outcome
+                              :total (assoc (thp/rejection (:id @first-edit) (:id @last-edit))
+                                            :revn 1 :recovery recovery)
+                              :partial (assoc (thp/rejection (:id @last-edit))
+                                              :revn 1 :saved-revn 2 :recovery recovery
+                                              :written [(thp/written-row :edit retried)])
+                              :repaired {:revn 1 :vern 0 :saved-revn 3 :recovery recovery
+                                         :written [(thp/written-row :edit retried)
+                                                   (thp/written-row :repair repair)]
+                                         :repair (select-keys repair [:id :revn :changes])}
+                              :late-first (assoc (thp/save-response 0) :written [(thp/written-row :edit retried)])
+                              (assoc (thp/save-response 1) :written [(thp/written-row :edit retried)]
+                                     :recovery recovery))
+                 read-revn  (inc (or (:saved-revn answer) (:revn answer)))
+                 batch      (mapv (fn [edit]
+                                    {:commit-id (:id @edit) :base-revn 0 :undo-group group :tags []
+                                     :changes (:redo-changes @edit)})
+                                  [first-edit last-edit])]
+             (ptk/emit! store (thp/open-file file-id page-id (thp/file-data page-id shape-id "Second edit"))
+                        #(-> %
+                             (assoc-in [:files file-id :vern] 0)
+                             (assoc-in [:persistence :saved] [@previous]))
+                        (grouped first-edit) (grouped last-edit) ::dps/force-persist)
+             (await (async/wait-for #(= 1 (count (sent-commits requests))) "the first POST is sent"
+                                    {:signal requests$}))
+             (when-not late? (write-row already))
+             (rx/error! first-answer (ex-info "The first save answer failed" (or failure {:type :gateway-error})))
+             (await (async/wait-for-store store #(= :retrying (get-in @store [:persistence :status]))
+                                          "the first result is uncertain"))
+             (when failure
+               (t/is (true? (get-in @store [:persistence :index (:id @first-edit) ::dps/uncertain]))
+                     "a SQL timeout can reach the client after the save committed"))
+             (rx/push! backoff :tick)
+             (await (async/wait-for #(= 2 (count (sent-commits requests))) "the retry POST is sent"
+                                    {:signal requests$}))
+             (t/is (= [batch batch] (sent-commits requests)) "retry keeps each ID and its forward changes")
+
+             (t/is (= (:revn answer) (:revn @server)) "the retry reports the base it read")
+             (when (:saved-revn answer) (write-row retried))
+             (when (:repair answer) (write-row repair))
+             ;; This later peer value must win over every visible save and repair.
+             (write-row {:changes [(thp/rename page-id shape-id "Peer edit")]})
+             (rx/push! retry-answer answer)
+             (await (async/wait-for #(seq (file-reads requests)) "the retry result triggers a GET"
+                                    {:signal requests$}))
+             (t/is (= [file-id] (mapv :id (file-reads requests))))
+             (t/is (seq (get-in @store [:persistence :queue])) "the head waits for the GET")
+             (t/is (= "Second edit" (thp/shape-name store file-id page-id shape-id))
+                   "no absolute undo changes the view before the GET")
+
+             (rx/push! read-answer @server)
+             (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
+                                                      (empty? (get-in @store [:persistence :queue])))
+                                          "the reconciled snapshot settles the queue"))
+             (t/is (= "Peer edit" (thp/shape-name store file-id page-id shape-id)))
+             (t/is (= read-revn (get-in @store [:files file-id :revn])))
+             (when-let [kept ({:partial 2 :total 1} outcome)]
+               (t/is (= kept (some-> @failures first ex-data :kept-saved))
+                     "the rejection reports the saved changes that were not compensated"))
+
+             (when late?
+               (write-row already)
+               (t/is (= (inc read-revn) (:revn @server)) "the first POST can still write")
+               (t/is (= "Second edit" (get-in @server [:data :pages-index page-id :objects shape-id :name])))
+               (t/is (= "Peer edit" (thp/shape-name store file-id page-id shape-id))
+                     "the GET cannot install a write that had not happened yet"))
+             (t/is (empty? (get-in @store [:persistence :buffer])) "no compensation is buffered")
+             (ptk/emit! store ::dps/force-persist)
+             (await (async/settle))
+             (t/is (= [batch batch] (sent-commits requests)) "no compensation or other extra POST")
+             (t/is (= 1 (count (file-reads requests))) "no extra GET")))))
+      (fn [cmd _]
+        (let [answer (case cmd
+                       :update-file-v2 (case (swap! posts inc) 1 first-answer 2 retry-answer (rx/subject))
+                       :get-file read-answer
+                       (rx/of nil))]
+          (->> answer (rx/take 1) (rx/observe-on :async)))))))
+
+(t/deftest ^:async a-successful-retry-after-a-lost-answer-reconciles
+  (await (check-uncertain-retry :success)))
+
+(t/deftest ^:async a-repaired-retry-after-a-lost-answer-reconciles
+  (await (check-uncertain-retry :repaired)))
+
+(t/deftest ^:async a-partly-rejected-retry-reconciles-without-compensation
+  (await (check-uncertain-retry :partial)))
+
+(t/deftest ^:async a-wholly-rejected-retry-reconciles-without-compensation
+  (await (check-uncertain-retry :total)))
+
+(t/deftest ^:async a-wholly-rejected-retry-after-a-statement-timeout-reconciles
+  (await (check-uncertain-retry :total {:type :server-error :code :statement-timeout})))
+
+(t/deftest ^:async a-partly-rejected-retry-after-a-statement-timeout-reconciles
+  (await (check-uncertain-retry :partial {:type :server-error :code :statement-timeout})))
+
+(t/deftest ^:async reconciliation-cannot-see-a-first-attempt-that-commits-after-the-get
+  (await (check-uncertain-retry :late-first)))
 
 (defn- check-gateway-response-retries
   "Answers the first send with a proxy error page for `status`, built by the
@@ -135,7 +761,7 @@
                                :headers {"content-type" "text/html"}
                                :body "<html><body>Gateway Timeout</body></html>"
                                :uri "https://penpot.example.com/api/main/methods/update-file"})
-          (rx/of {:revn 1}))))))
+          (rx/of (thp/save-response 0)))))))
 
 ;; Variant: the proxy in front of the backend timed out.
 (t/deftest ^:async gateway-timeout-save-is-retried
@@ -166,7 +792,7 @@
       (fn [_ _]
         (if (= 1 (swap! calls inc))
           (rp/handle-response (assoc response :uri "https://penpot.example.com/api/main/methods/update-file"))
-          (rx/of {:revn 1}))))))
+          (rx/of (thp/save-response 0)))))))
 
 ;; Variant: the save waited too long for a concurrency slot (no body).
 (t/deftest ^:async concurrency-limit-save-is-retried
@@ -369,14 +995,17 @@
                                                      (empty? (get-in @store [:persistence :queue])))
                                          "both edits save"))
             (t/is (= 3 (count @requests)) "failed send, retry, then the new edit")
-            (let [[first-id retry-id edit-id] (map (comp :commit-id second) @requests)]
-              (t/is (= first-id retry-id) "the retry resends the head")
-              (t/is (not= retry-id edit-id) "the new edit is sent after the head"))
+            (let [[first-batch retry-batch edit-batch] (sent-commits requests)]
+              (t/is (every? #(uuid? (:commit-id (first %))) [first-batch retry-batch edit-batch]))
+              (t/is (= first-batch retry-batch) "the retry resends the head")
+              (t/is (not= (:commit-id (first retry-batch))
+                          (:commit-id (first edit-batch)))
+                    "the new edit is sent after the head"))
             (rx/end! timer-s))))
        (fn [_ _]
          (if (= 1 (swap! calls inc))
            (rx/throw (ex-info "offline" {:type :offline}))
-           (rx/of {:revn @calls})))))))
+           (rx/of (thp/save-response 0))))))))
 
 ;; Scenario: a transient failure raises the reconnect notice; the retry
 ;; then succeeds. The timer is driven by hand so the test observes the
@@ -411,7 +1040,7 @@
        (fn [_ _]
          (if (= 1 (swap! calls inc))
            (rx/throw (ex-info "offline" {:type :offline}))
-           (rx/of {:revn 1})))))))
+           (rx/of (thp/save-response 0))))))))
 
 ;; Scenario: every send fails transiently with instant timers. Exhaustion
 ;; takes the terminal path, which hides the reconnect notice explicitly
@@ -456,7 +1085,7 @@
             (t/is (= 2 (count @requests)))
             (t/is (= :retrying (get-in @store [:persistence :status])))
             (t/is (= 1 (get-in @store [:persistence :attempts])))
-            (rx/push! @second-s {:revn 1})
+            (rx/push! @second-s (thp/save-response 0))
             (await (async/wait-for-store store #(and (= :saved (get-in @store [:persistence :status]))
                                                      (empty? (get-in @store [:persistence :queue])))
                                          "resumed save lands"))
@@ -563,7 +1192,7 @@
          (t/is (= 1 (count @requests)))
          ;; Phase 2 — the save lands, resetting the stall clock; a new
          ;; edit stalls again, over a governor window later.
-         (rx/push! response {:revn 1})
+         (rx/push! response (thp/save-response 0))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "first save lands"))
          (ptk/emit! store (local-commit file-id) ::dps/force-persist)
@@ -605,13 +1234,13 @@
                                                      (empty? (get-in @store [:persistence :queue])))
                                          "the retry saves the file"))
             (t/is (= 2 (count @requests)) "hung send plus one retry")
-            (t/is (apply = (map (comp :commit-id second) @requests))
-                  "both sends carry the same commit id")
+            (t/is (apply = (sent-commits requests))
+                  "both sends carry the same commits")
             (t/is (= [420000 420000] @timeouts) "every send gets the 7 minute timeout"))))
        (fn [_ _]
          (if (= 1 (swap! calls inc))
            (rx/subject)
-           (rx/of {:revn 1})))))))
+           (rx/of (thp/save-response 0))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; slow cycle
@@ -670,8 +1299,8 @@
                                                      (empty? (get-in @store [:persistence :queue])))
                                          "the slow attempt saves"))
             (t/is (= 6 (count @requests)))
-            (t/is (apply = (map (comp :commit-id second) @requests))
-                  "every attempt carries the same commit id")
+            (t/is (apply = (sent-commits requests))
+                  "every attempt carries the same commits")
             (t/is (nil? (get-in @store [:persistence :recovering])))
             (t/is (nil? (get-in @store [:persistence :failing-since])))
             (t/is (nil? (get @store :notification))
@@ -679,7 +1308,7 @@
        (fn [_ _]
          (if (< (swap! calls inc) 6)
            (rx/throw (ex-info "offline" {:type :offline}))
-           (rx/of {:revn 1})))))))
+           (rx/of (thp/save-response 0))))))))
 
 ;; Scenario: the network stays down past the backoff, so the slow cycle
 ;; takes over. The workspace stays read-only through each slow attempt,
@@ -713,7 +1342,7 @@
             (t/is (some? (get-in @store [:workspace-global :persistence-lock]))
                   "a slow attempt in flight keeps the lock")
 
-            (rx/push! attempt-s {:revn 1})
+            (rx/push! attempt-s (thp/save-response 0))
             (await (async/wait-for-store store #(nil? (get-in @store [:workspace-global :persistence-lock]))
                                          "the landed save lifts the lock"))
             (t/is (false? (get-in @store [:workspace-global :read-only?]))))))
@@ -746,12 +1375,12 @@
                                                        (empty? (get-in @store [:persistence :queue])))
                                            (str status " recovers on the slow cycle")))
               (t/is (= 5 (count @requests)))
-              (t/is (apply = (map (comp :commit-id second) @requests))
+              (t/is (apply = (sent-commits requests))
                     "the slow cycle saves the held commit"))))
          (fn [_ _]
            (if (<= (swap! calls inc) 4)
              (rp/handle-response {:status status :body "<html>Gateway error</html>" :uri "/api"})
-             (rx/of {:revn 1}))))))))
+             (rx/of (thp/save-response 0)))))))))
 
 ;; Scenario: a save fails for a reason no attempt can get past. Proves: only
 ;; transport failures arm the slow cycle.
@@ -894,12 +1523,12 @@
                                                      (empty? (get-in @store [:persistence :queue])))
                                          "recovery saves the held edit"))
             (t/is (= 5 (count @requests)))
-            (t/is (apply = (map (comp :commit-id second) @requests))
+            (t/is (apply = (sent-commits requests))
                   "recovery sends the same commit, not a released queue"))))
        (fn [_ _]
          (if (< (swap! calls inc) 5)
            (rx/throw (ex-info "offline" {:type :offline}))
-           (rx/of {:revn 1})))))))
+           (rx/of (thp/save-response 0))))))))
 
 ;; Scenario: saves keep failing on a transport error, so the slow cycle
 ;; holds the edit, and the user is made a viewer; the role event comes again
@@ -965,13 +1594,13 @@
                                                      (empty? (get-in @store [:persistence :queue])))
                                          "opening a file saves the held edit"))
             (t/is (= 2 (count @requests)))
-            (t/is (apply = (map (comp :commit-id second) @requests))
+            (t/is (apply = (sent-commits requests))
                   "the same commit is sent again")
             (t/is (nil? (get-in @store [:persistence :suspended]))))))
        (fn [_ _]
          (if (= 1 (swap! calls inc))
            (rx/throw (ex-info "offline" {:type :offline}))
-           (rx/of {:revn 1})))))))
+           (rx/of (thp/save-response 0))))))))
 
 ;; Scenario: the user leaves the workspace while a save is in flight, and the
 ;; save then fails on a transport error. No backoff is scheduled, the online
@@ -1011,7 +1640,7 @@
        (fn [_ _]
          (if (= 1 (swap! calls inc))
            first-s
-           (rx/of {:revn 1})))))))
+           (rx/of (thp/save-response 0))))))))
 
 ;; Scenario: the last backoff attempt is in flight when the user leaves the
 ;; workspace, and it fails. The queue halts without arming the slow cycle,
@@ -1050,4 +1679,4 @@
            (cond
              (< n 4) (rx/throw (ex-info "offline" {:type :offline}))
              (= n 4) last-s
-             :else   (rx/of {:revn 1}))))))))
+             :else   (rx/of (thp/save-response 0)))))))))

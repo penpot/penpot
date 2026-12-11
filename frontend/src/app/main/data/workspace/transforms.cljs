@@ -1300,19 +1300,17 @@
                          (cfh/get-parent-frame objects shape))
 
              delta     (calculate-delta position bbox frame)
-             modifiers (dwm/create-modif-tree [id] (ctm/move-modifiers delta))]
+             modifiers (dwm/create-modif-tree [id] (ctm/move-modifiers delta))
+             apply-opts
+             (assoc (select-keys options [:revision-tags :revision-undo-group])
+                    :ignore-constraints false
+                    :ignore-touched (:ignore-touched options)
+                    :ignore-snap-pixel true)]
 
          (if (and (features/active-feature? state "render-wasm/v1") (not no-wasm?))
-           (rx/of (dwm/apply-wasm-modifiers modifiers
-                                            {:ignore-constraints false
-                                             :ignore-touched (:ignore-touched options)
-                                             :ignore-snap-pixel true}))
+           (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts))
 
-           (rx/of (dwm/apply-modifiers {:modifiers modifiers
-                                        :page-id page-id
-                                        :ignore-constraints false
-                                        :ignore-touched (:ignore-touched options)
-                                        :ignore-snap-pixel true}))))))))
+           (rx/of (dwm/apply-modifiers (assoc apply-opts :modifiers modifiers :page-id page-id)))))))))
 
 ;; -- Sidebar measures transform coalescing ----------------------------
 

@@ -7,7 +7,9 @@
 (ns backend-tests.file-gc-scheduler-test
   (:require
    [app.common.time :as ct]
+   [app.config :as cf]
    [app.jobs :as jobs]
+   [app.tasks.file-gc-scheduler :as fgc.scheduler]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -38,6 +40,31 @@
         (th/db-update! :file {:has-media-trimmed false
                               :modified-at (ct/in-past "2h")}
                        {:id (:id file)})))
-    (let [result (th/run-task! :file-gc-scheduler {:min-age "1h"})]
+    (let [result (fgc.scheduler/execute-file-gc-scheduler th/*system* {:min-age "1h"})]
       (t/is (= 3 (:processed result)))
       (t/is (= 3 (count (th/db-query :job {:name "file-gc"})))))))
+
+(t/deftest queued-scheduler-does-not-submit-file-gc-jobs-while-paused
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (th/db-update! :file {:has-media-trimmed false
+                          :modified-at (ct/in-past "2h")}
+                   {:id (:id file)})
+    (jobs/submit th/*system* {::jobs/name :file-gc-scheduler
+                              ::jobs/params {:min-age "1h"}})
+    (th/run-pending-jobs)
+    (t/is (empty? (th/db-query :job {:name "file-gc"})))))
+
+(t/deftest queued-file-gc-does-not-touch-the-file-or-schedule-offload-while-paused
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        file-id (:id file)]
+    (th/db-update! :file {:has-media-trimmed false} {:id file-id})
+    (jobs/submit th/*system* {::jobs/name :file-gc
+                              ::jobs/params {:file-id file-id :revn (:revn file)}})
+    (binding [cf/flags (conj cf/flags :tiered-file-data-storage)]
+      (th/run-pending-jobs))
+    (t/is (false? (:has-media-trimmed (th/db-get :file {:id file-id}))))
+    (t/is (empty? (th/db-query :job {:name "offload-file-data"})))))

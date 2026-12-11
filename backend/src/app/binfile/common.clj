@@ -879,6 +879,15 @@
       (dissoc :metadata)
       (dissoc :migrations)))
 
+(defn with-catch-up-boundary
+  "Returns `file` with the catch-up boundary stored in the main file-data
+  metadata. Replaces any inherited boundary, in either key form."
+  [file boundary]
+  (update file :metadata
+          (fn [metadata]
+            (assoc (dissoc metadata "catch-up-boundary" :catch-up-boundary)
+                   :catch-up-boundary boundary))))
+
 (defn file->response
   "Strip the internal keys of a file map before it leaves the backend in a
   response. The file data storage pointer is bookkeeping for the write path:
@@ -887,9 +896,13 @@
   the old pointer is stripped too: a row the migration does not backfill keeps
   it, and the metadata schema is open, so it would travel in the response."
   [file]
-  (-> file
-      (dissoc :storage-object-id)
-      (d/update-when :metadata #(dissoc % :storage-ref-id))))
+  (let [metadata (some-> (:metadata file)
+                         (dissoc :storage-ref-id
+                                 :catch-up-boundary
+                                 "catch-up-boundary"))]
+    (cond-> (dissoc file :storage-object-id)
+      (some? (:metadata file)) (assoc :metadata metadata)
+      (and (contains? file :metadata) (empty? metadata)) (dissoc :metadata))))
 
 (defn- file->file-data-params
   [{:keys [id] :as file}]
@@ -916,7 +929,11 @@
   (when (:migrations file)
     (fmigr/upsert-migrations! conn file))
 
-  (let [file (encode-file cfg file)]
+  (let [file (encode-file cfg (with-catch-up-boundary
+                                file
+                                {:kind "genesis"
+                                 :vern 0
+                                 :revn (long (or (:revn file) 0))}))]
     (try
       (db/insert! conn :file
                   (file->params file)

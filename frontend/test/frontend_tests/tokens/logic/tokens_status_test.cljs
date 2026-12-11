@@ -2,13 +2,16 @@
   (:require
    [app.common.files.helpers :as cfh]
    [app.common.test-helpers.compositions :as ctho]
+   [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as tho]
    [app.common.types.text :as txt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.main.data.persistence :as dps]
    [app.main.data.style-dictionary :as sd]
+   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
@@ -24,6 +27,7 @@
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
+   [frontend-tests.helpers.persistence :as thps]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.state :as tohs]
@@ -616,6 +620,75 @@
          (t/is (= 8 (child-x store)))))
       (ptk/emit! store (dwsl/finalize-shape-layout))
       (rx/dispose! store))))
+
+(defn- get-token-activation-post-commits
+  [requests]
+  (->> @requests
+       (keep (fn [[cmd params]]
+               (when (= :update-file-v2 cmd)
+                 (:commits params))))
+       (mapcat identity)
+       ;; The initial layout also produces commits, before the set is activated.
+       (drop-while #(not-any? (fn [change] (= :set-tokens-status (:type change)))
+                              (:changes %)))))
+
+(t/deftest ^:async test-token-padding-reflow-saves-its-cause-after-a-board-rename
+  (await
+   (thps/with-persistence
+     (^:async fn [{:keys [file-id store requests requests$]}]
+       (let [file           (-> (setup-file-with-padding)
+                                (assoc :id file-id)
+                                (assoc-in [:data :id] file-id))
+             release-layout (rx/subject)]
+         (await
+          (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
+            (try
+              (ptk/emit! store #(-> %
+                                    (assoc :current-page-id (cthf/current-page-id file)
+                                           :features (disj (:features file) "render-wasm/v1"))
+                                    (assoc-in [:files file-id] file)))
+              (await (start-layout-store store))
+
+              ;; Replace only the next layout watcher's timer with a manual gate.
+              (with-redefs [rx/buffer-time (mock/stub (fn [_ source]
+                                                        (rx/buffer-until release-layout source)))]
+                (st/emit! (dwsl/initialize-shape-layout)))
+              (st/emit! (dwtl/set-enabled-token-set (thi/id :set-desktop) true))
+              (await (async/wait-for-store store #(= 16 (padding-of store)) "padding committed"))
+              (st/emit! (rename :board-1 "Renamed board"))
+              (await (async/wait-for-store store #(= "Renamed board" (:name (shape-of store :board-1)))
+                                           "the same board is renamed"))
+              (t/is (= 8 (child-x store)) "the rename lands before the reflow")
+
+              (rx/push! release-layout :release)
+              (await (async/wait-for-store store #(= 16 (child-x store)) "the reflow moves the child"))
+              (await (wait-action-done store "the token action finishes"))
+              (st/emit! ::dps/force-persist)
+              (await (async/wait-for
+                      #(some (fn [commit] (= [:derived/reflow] (:tags commit)))
+                             (get-token-activation-post-commits requests))
+                      "the reflow is posted" {:signal requests$}))
+              (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                           "the save settles"))
+              (let [[activation padding rename reflow :as commits]
+                    (get-token-activation-post-commits requests)
+
+                    token-group  (:undo-group activation)
+                    rename-group (:undo-group rename)]
+                (t/is (= [[] [:derived/tokens] [] [:derived/reflow]] (mapv :tags commits)))
+                (t/is (uuid? token-group))
+                (t/is (= token-group (:undo-group padding)))
+                (t/is (uuid? rename-group))
+                (t/is (not= token-group rename-group))
+                (t/is (= token-group (:undo-group reflow))
+                      "the saved reflow belongs to the token activation, not the rename"))
+              (finally
+                (ptk/emit! store (dwsl/finalize-shape-layout) (ptk/data-event ::dw/finalize-workspace))
+                (rx/end! release-layout)))))))
+     (fn [cmd {:keys [revn vern]}]
+       (if (= :update-file-v2 cmd)
+         (rx/of (thps/save-response revn vern))
+         (rx/empty))))))
 
 (t/deftest ^:async test-edit-before-the-layout-reflow-stays-apart
   (t/testing "an edit made before the board is laid out again is its own entry"
