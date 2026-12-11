@@ -2241,7 +2241,7 @@
                               objects
                               objects))))
 
-(defmethod migrate-data "0033-normalize-main-instance-names-v2"
+(defmethod migrate-data "0033-normalize-main-instance-names-v3"
   [data _]
   ;; In penpot shape names always have "/" characters normalized with one space between and after,
   ;; to form paths. But this is not enforced and may be places that still admit names like
@@ -2254,7 +2254,17 @@
   ;; shape. They fail the shape schema and the uuid assert of get-shape, so the container is
   ;; repaired first (see `repair-container-children`). That repair is the reason for the `-v2`:
   ;; files that already applied the original migration need to run it again to get it.
-  (letfn [(update-shape [container shape-id]
+  ;; A container that lost its root can keep a stub of it with no `:id`; the walk then starts
+  ;; from the children of the stub. That, and the cycle guard below, are the reason for the
+  ;; `-v3`, so every file runs the walk again, including the ones that applied the `-v2`.
+  ;; The walk also keeps the ids it has visited: a shape listed inside its own subtree (a cycle
+  ;; in `:shapes`) made it recurse forever and fail with a StackOverflowError.
+  (letfn [(update-shape [[container visited :as state] shape-id]
+            (if (contains? visited shape-id)
+              state
+              (update-new-shape [container (conj visited shape-id)] shape-id)))
+
+          (update-new-shape [[container visited] shape-id]
             (let [shape     (ctn/get-shape container shape-id)
                   shape'    (cond
                               ;; Variant container must have a normalized name
@@ -2293,17 +2303,27 @@
               ;; ObjectsMap is not marked as modified, and the page is not
               ;; rewritten, when there is nothing to normalize.
               (reduce update-shape
-                      (if (identical? shape shape')
-                        container
-                        (ctt/set-shape container shape'))
+                      [(if (identical? shape shape')
+                         container
+                         (ctt/set-shape container shape'))
+                       visited]
                       (:shapes shape'))))
 
           (update-container
             [container]
             (let [container (repair-container-children container)
                   root      (ctn/get-container-root container)]
-              (if root
-                (update-shape container (:id root))
+              (cond
+                (uuid? (:id root))
+                (first (update-shape [container #{}] (:id root)))
+
+                ;; A container that lost its root can keep a stub of it
+                ;; made only of `:shapes`, with no `:id`. The stub is not
+                ;; a shape, but its children are, so walk them instead.
+                (some? root)
+                (first (reduce update-shape [container #{}] (:shapes root)))
+
+                :else
                 container)))]
 
     (-> data
@@ -2610,7 +2630,7 @@
          "0030-remove-stroke-per-side-attr"
          "0031-migrate-stroke-width-token-attr"
          "0032-fix-children-not-in-parent"
-         "0033-normalize-main-instance-names-v2"
+         "0033-normalize-main-instance-names-v3"
          "0034-fix-path-content-offset"
          "0035-fix-dangling-children"
          "0036-clear-nil-keys-in-objects"

@@ -716,7 +716,7 @@
           "path points repaired before schema validation")))
 
 (t/deftest migration-0033-normalize-main-instance-diff-from-component
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-simple-component :component1 :root1 :child1
                                                    :component-params {:path "Group / Subgroup"
@@ -747,7 +747,7 @@
     (t/is (= "Other Group/Other Subgroup  /  Other Name" (:name shape1')))))
 
 (t/deftest migration-0033-normalize-variant-instance-diff-from-container
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
                          (ths/update-shape :variant1 :name "Group / Subgroup / Component")
@@ -779,7 +779,7 @@
     (t/is (= "Group  /  Subgroup/Component" (:name copy2')))))
 
 (t/deftest migration-0033-normalize-variant-name-not-normalized
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
                          (ths/update-shape :variant1 :name "Group/Subgroup  /  Component")
@@ -813,7 +813,7 @@
 (t/deftest migration-0033-fixes-children-ids
   ;; Old files may list in :shapes child ids stored as strings, nil or
   ;; ids that point to no shape; strings become uuids, the rest goes.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1)
                          (tho/add-simple-component :component1 :root1 :child2))
@@ -835,7 +835,7 @@
 (t/deftest migration-0033-fixes-children-ids-outside-the-root-walk
   ;; A shape that the page root does not reach is not visited by the
   ;; walk of 0033, so its children must be repaired before it.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1)
                          (tho/add-frame :frame2))
@@ -852,7 +852,7 @@
 (t/deftest migration-0033-fixes-children-ids-in-legacy-components
   ;; Legacy components keep their own :objects, which the data schema
   ;; does not validate shape by shape.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         component-id (uuid/next)
         root-id      (uuid/next)
         child-id     (uuid/next)
@@ -867,7 +867,7 @@
     (t/is (= [child-id] (get-in data' [:components component-id :objects root-id :shapes])))))
 
 (t/deftest migration-0033-turns-shapes-lists-into-vectors
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         child1-id    (thi/id :child1)
@@ -881,7 +881,7 @@
 (t/deftest migration-0033-leaves-valid-objects-untouched
   ;; Nothing to repair: the objects map must be the same instance, so an
   ;; ObjectsMap is not marked as modified and its page is not rewritten.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         page-id      (thf/current-page-id file)
@@ -893,7 +893,7 @@
 
   ;; Same property through the objects-map wrapper the backend uses on the
   ;; unrealized save path, whose `assoc` marks the page as modified.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         page-id      (thf/current-page-id file)
@@ -904,10 +904,11 @@
     (t/is (omap/objects-map? objects) "wrapped in an ObjectsMap")
     (t/is (identical? objects (get-in data' [:pages-index page-id :objects])))))
 
-(t/deftest migration-0033-v2-runs-on-files-that-applied-the-original-id
-  ;; Files that applied the original migration before it repaired children
-  ;; never run it again, so the id moved to -v2. A file still carrying the
-  ;; old id must run the v2, and keeping the old id does no harm.
+(t/deftest migration-0033-v3-runs-on-files-that-applied-a-previous-id
+  ;; Files that applied a previous version of the migration never run it
+  ;; again, so the id moved to -v2 (children repair) and then to -v3 (stub
+  ;; root). A file still carrying the old ids must run the v3, and keeping
+  ;; the old ids does no harm.
   (let [file      (-> (thf/sample-file :file1)
                       (tho/add-frame-with-child :frame1 :child1))
         child1-id (thi/id :child1)
@@ -915,19 +916,22 @@
                       (ths/update-shape :frame1 :shapes [(str child1-id) nil])
                       (assoc :migrations
                              (conj (disj cfm/available-migrations
-                                         "0033-normalize-main-instance-names-v2")
-                                   "0033-normalize-main-instance-names")))
+                                         "0033-normalize-main-instance-names-v3")
+                                   "0033-normalize-main-instance-names"
+                                   "0033-normalize-main-instance-names-v2")))
         file'     (cfm/migrate-file file {})]
 
-    (t/is (not (cfm/need-migration? file')) "the v2 migration is recorded")
+    (t/is (not (cfm/need-migration? file')) "the v3 migration is recorded")
     (t/is (contains? (:migrations file') "0033-normalize-main-instance-names")
-          "the old id is kept")
+          "the original id is kept")
+    (t/is (contains? (:migrations file') "0033-normalize-main-instance-names-v2")
+          "the v2 id is kept")
     (t/is (= [child1-id] (:shapes (ths/get-shape file' :frame1))))))
 
 (t/deftest migrations-leave-shapes-without-the-shapes-key-untouched
   ;; Only containers have a :shapes key; other shapes come out of the
   ;; repair unchanged, without a :shapes key being added.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         child        (ths/get-shape file :child1)
@@ -940,7 +944,7 @@
 
 (t/deftest migration-0033-fixes-children-ids-through-file-migration
   ;; 0032 adds the uuid of a child listed as a string, so the child is
-  ;; listed twice before 0033; the file must still pass validation. The v2
+  ;; listed twice before 0033; the file must still pass validation. The v3
   ;; keeps the position of the original migration, so it parses the string
   ;; before 0035-fix-dangling-children drops the ids it cannot find.
   (let [file      (-> (thf/sample-file :file1)
@@ -951,7 +955,7 @@
                       (assoc :migrations
                              (disj cfm/available-migrations
                                    "0032-fix-children-not-in-parent"
-                                   "0033-normalize-main-instance-names-v2")))
+                                   "0033-normalize-main-instance-names-v3")))
         file'     (cfm/migrate-file file {})]
 
     (t/is (not (cfm/need-migration? file')) "new migrations recorded")
