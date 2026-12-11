@@ -181,6 +181,60 @@
     (t/is (= 16 (get-in resolved ["size.ok" :resolved-value])))
     (t/is (= 1.5 (get-in resolved ["number.ok" :resolved-value])))))
 
+;; Dimension tokens take px, rem and %, letter spacing px and rem, and
+;; line heights also a plain multiplier. Any other unit is an error.
+(t/deftest resolve-tokens-units-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "size.px" :value "8px" :type :sizing}
+                              {:name "size.rem" :value "2rem" :type :sizing}
+                              {:name "size.plain" :value "8" :type :dimensions}
+                              {:name "size.percent" :value "50%" :type :sizing}
+                              {:name "size.em" :value "2em" :type :sizing}
+                              {:name "size.vw" :value "10vw" :type :dimensions}
+                              {:name "radius.deg" :value "4deg" :type :border-radius}
+                              {:name "font.pt" :value "12pt" :type :font-size}
+                              {:name "spacing.em-ref" :value "{size.plain} * 1em" :type :spacing}
+                              {:name "stroke.em" :value "1em" :type :stroke-width}
+                              {:name "letter.rem" :value "0.1rem" :type :letter-spacing}
+                              {:name "letter.percent" :value "10%" :type :letter-spacing}))
+        code (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/testing "px and rem resolve to pixels, a plain number is pixels"
+      (t/is (= 8 (get-in resolved ["size.px" :resolved-value])))
+      (t/is (= 32 (get-in resolved ["size.rem" :resolved-value])))
+      (t/is (= 8 (get-in resolved ["size.plain" :resolved-value])))
+      (t/is (= 1.6 (get-in resolved ["letter.rem" :resolved-value]))))
+    (t/testing "a percentage is still taken"
+      (t/is (nil? (get-in resolved ["size.percent" :errors]))))
+    (t/testing "other units are invalid values"
+      (doseq [name ["size.em" "size.vw" "radius.deg" "font.pt" "spacing.em-ref" "stroke.em"]]
+        (t/is (nil? (get-in resolved [name :resolved-value])) name)
+        (t/is (= :error.style-dictionary/invalid-token-value (code name)) name))
+      (t/is (= "2em" (get-in resolved ["size.em" :errors 0 :error/value]))))
+    (t/testing "letter spacing takes no percentage"
+      (t/is (= :error.style-dictionary/value-with-percent (code "letter.percent"))))))
+
+(t/deftest resolve-tokens-composite-units-test
+  (let [typography (fn [fields] {:type :typography :value (merge {:font-size "16"} fields)})
+        resolved   (ts/resolve-tokens
+                    (tokens-map (assoc (typography {:line-height "150%"}) :name "lh.percent")
+                                (assoc (typography {:line-height "1.5"}) :name "lh.plain")
+                                (assoc (typography {:line-height "24px"}) :name "lh.px")
+                                (assoc (typography {:line-height "1.5rem"}) :name "lh.rem")
+                                (assoc (typography {:line-height "1.5em"}) :name "lh.em")
+                                (assoc (typography {:letter-spacing "10%"}) :name "ls.percent")
+                                {:name "shadow.em" :type :shadow
+                                 :value [{:offset-x "0" :offset-y "4" :blur "1em" :spread "0"
+                                          :color "#000" :inset false}]}))
+        code (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/testing "a line height is a percentage, a multiplier, or pixels and rems relative to the font size"
+      (doseq [name ["lh.percent" "lh.plain" "lh.px" "lh.rem"]]
+        (t/is (= 1.5 (get-in resolved [name :resolved-value :line-height])) name)))
+    (t/testing "a field in another unit fails its composite"
+      (t/is (= :error.style-dictionary/invalid-token-value-typography (code "lh.em")))
+      (t/is (= :error.style-dictionary/invalid-token-value-shadow (code "shadow.em"))))
+    (t/testing "a percentage letter spacing says so"
+      (t/is (= :error.style-dictionary/value-with-percent (code "ls.percent"))))))
+
 ;; A token with a `nil` value (e.g. a composite typography token saved via
 ;; the workspace form with no fields filled in) is tagged with an empty
 ;; input error and does not affect the other tokens.
