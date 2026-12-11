@@ -19,6 +19,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.commits :as pcm]
    [app.main.data.persistence.lock :as plk]
+   [app.main.data.persistence.replay :as replay]
    [app.main.data.workspace :as-alias dw]
    [app.main.features :as features]
    [app.main.worker :as mw]
@@ -104,7 +105,7 @@
           (wasm.api/request-render "sync-wasm-structural-changes"))))))
 
 (defn- apply-changes-localy
-  [{:keys [file-id redo-changes ignore-wasm?] :as commit} pending]
+  [{:keys [file-id redo-changes ignore-wasm? change-steps observe-step] :as commit} pending]
   (ptk/reify ::apply-changes-localy
     ptk/UpdateEvent
     (update [_ state]
@@ -126,9 +127,14 @@
 
             apply-changes
             (fn [fdata]
-              (let [fdata (cpc/process-changes fdata undo-changes false)
-                    fdata (cpc/process-changes fdata redo-changes false)
-                    pids (into #{} xf:map-page-id redo-changes)]
+              (let [steps (or change-steps [undo-changes redo-changes])
+                    fdata (reduce-kv (fn [data index changes]
+                                       (let [updated (cpc/process-changes data changes false)]
+                                         (when observe-step
+                                           (observe-step index data updated))
+                                         updated))
+                                     fdata steps)
+                    pids  (into #{} (comp cat xf:map-page-id) steps)]
                 (reduce #(ctst/update-object-indices %1 %2) fdata pids)))]
 
         (if (and (not ignore-wasm?) (features/active-feature? state "render-wasm/v1"))
@@ -159,8 +165,10 @@
 (defn commit
   "Create a commit event instance"
   [{:keys [commit-id redo-changes undo-changes origin save-undo? features
-           file-id file-revn file-vern undo-group tags stack-undo? source ignore-wasm?
-           selected-before translation? skip-component-sync? undo-index]}]
+           file-id file-revn base-revn file-vern undo-group tags revision-tags
+           stack-undo? source ignore-wasm? selected-before translation? skip-component-sync? undo-index]
+    :or {revision-tags #{}}
+    :as params}]
 
   (assert (cpc/check-changes redo-changes)
           "expect valid vector of changes for redo-changes")
@@ -179,31 +187,44 @@
         ;; redo and undo alike.
         redo-changes (mch/merge-reg-objects redo-changes)
         undo-changes (mch/merge-reg-objects undo-changes)
-        commit    {:id commit-id
-                   :created-at (ct/now)
-                   :source source
-                   :origin (ptk/type origin)
-                   :features features
-                   :file-id file-id
-                   :file-revn file-revn
-                   :file-vern file-vern
-                   :changes redo-changes
-                   :redo-changes redo-changes
-                   :undo-changes undo-changes
-                   :save-undo? save-undo?
-                   :undo-group undo-group
-                   :tags tags
-                   :stack-undo? stack-undo?
-                   :ignore-wasm? ignore-wasm?
-                   :selected-before selected-before
-                   :translation? translation?
-                   :skip-component-sync? skip-component-sync?
-                   ;; Undo history index an undo or redo commit moved away from
-                   :undo-index undo-index}]
+        commit    (cond-> {:id commit-id
+                           :created-at (ct/now)
+                           :source source
+                           :origin (ptk/type origin)
+                           :features features
+                           :file-id file-id
+                           :file-revn file-revn
+                           :base-revn base-revn
+                           :file-vern file-vern
+                           :changes redo-changes
+                           :redo-changes redo-changes
+                           :undo-changes undo-changes
+                           :save-undo? save-undo?
+                           :undo-group undo-group
+                           :tags tags
+                           :revision-tags revision-tags
+                           :stack-undo? stack-undo?
+                           :ignore-wasm? ignore-wasm?
+                           :selected-before selected-before
+                           :translation? translation?
+                           :skip-component-sync? skip-component-sync?
+                           ;; Undo history index an undo or redo commit moved away from
+                           :undo-index undo-index}
+                    (contains? params :revision-undo-group)
+                    (assoc :revision-undo-group (:revision-undo-group params)))
+        proof     (volatile! nil)]
 
     (ptk/reify ::commit
       cljs.core/IDeref
-      (-deref [_] commit)
+      (-deref [_] (merge commit @proof))
+
+      ptk/UpdateEvent
+      (update [_ state]
+        (when local?
+          (when-let [base (get-in state [:persistence :file-order file-id :base-id])]
+            (when-let [targets (replay/capture (dsh/lookup-file-data state file-id) commit)]
+              (vreset! proof {:replay-base base :replay-targets targets}))))
+        state)
 
       ptk/WatchEvent
       (watch [_ state _]
@@ -221,52 +242,72 @@
              (rx/of (update-indexes commit :redo-changes)))))))))
 
 (defn rebase-commits
-  "Undoes `undo`, applies `remote` and redoes `redo` on the local data of
-  `file-id`, commits oldest first. Nothing is saved or added to the undo
-  history; if the changes fail to apply, the file is reloaded.
-
-  Not a commit, so commit watchers miss it: once it has run, its deref
-  gives `{:file-id :changes :failed}` (`:failed` true when the file
-  reloads instead)."
-  [file-id {:keys [undo remote redo]}]
-  (let [commit  {:file-id file-id
-                 :redo-changes (-> []
-                                   (into (mapcat :undo-changes) (reverse undo))
-                                   (into remote)
-                                   (into (mapcat :redo-changes) redo))}
-        event   (apply-changes-localy commit nil)
-        failed? (volatile! false)]
+  "Undoes `undo`, applies `remote` and redoes `redo` without saving or
+  adding undo history. A guarded rebase can supply `prepare`, checked in
+  the model update itself, and `on-applied` to record success atomically.
+  `after` receives the final state and outcome instead of the default
+  reload on failure. `separate-steps` preserves touched passes and worker
+  ordering at the undo/remote/redo boundaries. An `observe-remote-step`
+  callback receives the data before and after each separate remote step;
+  publish any evidence it collects only in `on-applied`."
+  [file-id {:keys [prepare after on-skipped] :as plan}]
+  (let [applied (volatile! nil)
+        outcome (volatile! :skipped)]
     (ptk/reify ::rebase-commits
       IDeref
       (-deref [_]
         {:file-id file-id
-         :changes (:redo-changes commit)
-         :failed  @failed?})
+         :changes (:redo-changes @applied)
+         :failed  (= :failed @outcome)})
 
       ptk/UpdateEvent
       (update [_ state]
         (if (dsh/lookup-file-data state file-id)
-          (try
-            (ptk/update event state)
-            (catch :default cause
-              (log/error :hint "unable to rebase commits" :file-id (str file-id) :cause cause)
-              (vreset! failed? true)
-              state))
+          (if-let [{:keys [undo remote remote-steps redo on-applied separate-steps observe-remote-step]}
+                   (if prepare (prepare state) plan)]
+            (let [remote-steps (or remote-steps [(vec remote)])
+                  start        (count undo)
+                  end          (+ start (count remote-steps))
+                  steps  (if separate-steps
+                           (-> (mapv :undo-changes (reverse undo))
+                               (into remote-steps)
+                               (into (map :redo-changes) redo))
+                           [(into [] (mapcat :undo-changes) (reverse undo))
+                            (vec remote)
+                            (into [] (mapcat :redo-changes) redo)])
+                  commit (cond-> {:file-id file-id
+                                  :redo-changes (into [] cat steps)}
+                           separate-steps (assoc :change-steps steps)
+                           (and separate-steps observe-remote-step)
+                           (assoc :observe-step (fn [index before after]
+                                                  (when (<= start index (dec end))
+                                                    (observe-remote-step before after)))))]
+              (try
+                (let [updated (cond-> (ptk/update (apply-changes-localy commit nil) state)
+                                on-applied on-applied)]
+                  (vreset! applied commit)
+                  (vreset! outcome :applied)
+                  updated)
+                (catch :default cause
+                  (log/error :hint "unable to rebase commits" :file-id (str file-id) :cause cause)
+                  (vreset! outcome :failed)
+                  state)))
+            (if on-skipped (on-skipped state) state))
           state))
 
       ptk/WatchEvent
       (watch [_ state stream]
-        (cond
-          @failed?
-          (rx/of (ptk/event ::dw/reload-current-file))
-
-          (dsh/lookup-file-data state file-id)
-          (rx/merge
-           (or (ptk/watch event state stream) (rx/empty))
-           (rx/of (update-indexes commit :redo-changes)))
-
-          :else
-          (rx/empty))))))
+        (rx/concat
+         (if-let [commit @applied]
+           (rx/merge
+            (or (ptk/watch (apply-changes-localy commit nil) state stream) (rx/empty))
+            (->> (rx/from (or (:change-steps commit) [(:redo-changes commit)]))
+                 (rx/map #(update-indexes (assoc commit :redo-changes %) :redo-changes))))
+           (rx/empty))
+         (cond
+           after (after state @outcome)
+           (= :failed @outcome) (rx/of (ptk/event ::dw/reload-current-file))
+           :else (rx/empty)))))))
 
 (defn- resolve-file-revn
   [state file-id]
@@ -332,8 +373,13 @@
                  it, a `stack-undo?` commit that records undo takes the group of
                  the pending undo action it derives from (see
                  `action-undo-group`) or of the history entry it is added to, a
-                 commit made while an undo transaction is open joins the
-                 transaction's group, and any other gets a new one.
+                  commit made while an undo transaction is open joins the
+                  transaction's group, and any other gets a new one.
+   - revision-tags: set of editor tags for the saved revision, not local control tags.
+   - revision-undo-group: override the revision's undo group without changing local undo.
+                          An explicit nil means the causal group is not known.
+   - ::resolve-revision-undo-group: internal alternative to the override. Called
+     with the file ID and vern that the commit will carry.
    - ignore-save-lock: commit even while the save-failure lock holds. Only for
                  commits that are not user edits: the undo of rolled-back
                  commits and data derived from commits already made.
@@ -365,7 +411,10 @@
                  (or ignore-save-lock (not (plk/locked? state))))
           (do
             (log/trace :hint "commit-changes" :redo-changes redo-changes)
-            (let [selected   (dm/get-in state [:workspace-local :selected])
+            (let [file-revn  (resolve-file-revn state file-id)
+                  file-vern  (resolve-file-vern state file-id)
+                  get-group  (::resolve-revision-undo-group params)
+                  selected   (dm/get-in state [:workspace-local :selected])
                   tx         (dm/get-in state [:workspace-undo :transaction])
                   ;; A stacked commit that records undo belongs to the action
                   ;; of the entry it is added to, and so do the commits it
@@ -381,15 +430,17 @@
                                  (:undo-group tx)
                                  (:commit-group tx)
                                  (uuid/next))]
-              (rx/of (-> params
+              (rx/of (-> (dissoc params ::resolve-revision-undo-group)
+                         (cond-> get-group
+                           (assoc :revision-undo-group (get-group file-id file-vern)))
                          (assoc :undo-group undo-group)
                          (assoc :features features)
                          (assoc :tags tags)
                          (assoc :stack-undo? stack-undo?)
                          (assoc :save-undo? save-undo?)
                          (assoc :file-id file-id)
-                         (assoc :file-revn (resolve-file-revn state file-id))
-                         (assoc :file-vern (resolve-file-vern state file-id))
+                         (assoc :file-revn file-revn :base-revn file-revn)
+                         (assoc :file-vern file-vern)
                          (assoc :undo-changes uchg)
                          (assoc :redo-changes rchg)
                          (assoc :selected-before selected)

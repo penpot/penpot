@@ -182,7 +182,15 @@
 (defmethod impl/get-object-bytes :s3
   [backend object]
   (assert (valid-backend? backend) "expected a valid backend instance")
-  (p/await! (get-object-bytes backend object)))
+  (try
+    (p/await! (get-object-bytes backend object))
+    (catch Exception cause
+      (if (ex/instance? NoSuchKeyException cause)
+        (ex/raise :type :internal
+                  :code ::impl/object-bytes-not-found
+                  :hint "storage object bytes are missing"
+                  :cause cause)
+        (throw cause)))))
 
 (defmethod impl/get-object-url :s3
   [backend object options]

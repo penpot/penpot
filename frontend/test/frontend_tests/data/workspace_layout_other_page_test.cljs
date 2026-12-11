@@ -17,6 +17,8 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.types.modifiers :as ctm]
+   [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
@@ -169,6 +171,47 @@
                      "retry holds :layout-worker pending until the ask returns")
                (t/is (= 400 (:width child))
                      "the retried transforms are committed")))))
+        done))))
+
+(t/deftest layout-retry-binds-provenance-to-the-retried-objects
+  (t/async
+    done
+    (let [store     (ths/setup-store (setup-file))
+          page-id   (cthi/id :page-b)
+          child-id  (cthi/id :child)
+          board-id  (cthi/id :board)
+          requests  (atom [])
+          resolved  (atom [])
+          ask       (mock/stub
+                     (fn [message]
+                       (if (= :layout/propagate-modifiers (:cmd message))
+                         (do
+                           (swap! requests conj (:objects message))
+                           (when (= 1 (count @requests))
+                             (ptk/emit! store (bump-page-objects page-id)))
+                           (rx/of {:transforms {child-id (gmt/matrix 4 0 0 1 -150 0)}}))
+                         (rx/empty))))
+          event     (ptk/reify ::layout-with-provenance
+                      ptk/WatchEvent
+                      (watch [_ state _]
+                        (dwm/layout-other-page
+                         state page-id (dwm/create-modif-tree [board-id]
+                                                              (ctm/reflow-modifiers))
+                         {::dwm/resolve-reflow-group
+                          (fn [engine-objects _objects _redo]
+                            (swap! resolved conj engine-objects)
+                            nil)
+                          :revision-undo-group nil})))]
+      (mock/with-mocks
+        {mw/instance (js-obj)
+         mw/ask! ask}
+        (fn [inner-done]
+          (ths/run-store
+           store inner-done [event]
+           (fn [_]
+             (t/is (= 2 (count @requests)))
+             (t/is (= 1 (count @resolved)))
+             (t/is (identical? (second @requests) (first @resolved))))))
         done))))
 
 (defn- worker-layout-event

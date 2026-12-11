@@ -261,8 +261,8 @@ test.describe("Design tab", () => {
       "workspace/get-file-fragment-7760.json",
     );
     await workspace.mockRPC(
-      "update-file?id=*",
-      "workspace/update-file-create-rect.json",
+      "update-file-v2?id=*",
+      "workspace/update-file-empty.json",
     );
     await workspace.goToWorkspace({
       fileId: "cd90e028-326a-80b4-8004-7cdec16ffad5",
@@ -331,8 +331,8 @@ test.describe("Design tab", () => {
       "workspace/get-file-fragment-7760.json",
     );
     await workspace.mockRPC(
-      "update-file?id=*",
-      "workspace/update-file-create-rect.json",
+      "update-file-v2?id=*",
+      "workspace/update-file-empty.json",
     );
     await workspace.goToWorkspace({
       fileId: "cd90e028-326a-80b4-8004-7cdec16ffad5",
@@ -649,7 +649,7 @@ test.describe("Layers", () => {
     await workspace.setupEmptyFile();
     await workspace.mockRPC(/get\-file\?/, "workspace/get-file-9066.json");
     await workspace.mockRPC(
-      "update-file?id=*",
+      "update-file-v2?id=*",
       "workspace/update-file-empty.json",
     );
     await workspace.goToWorkspace({
@@ -824,8 +824,8 @@ test.describe("Left header", () => {
     await workspace.setupEmptyFile();
     await workspace.mockRPC(/get\-file\?/, "workspace/get-file-library.json");
     await workspace.mockRPC(
-      "update-file?id=*",
-      "workspace/update-file-create-rect.json",
+      "update-file-v2?id=*",
+      "workspace/update-file-empty.json",
     );
     await workspace.goToWorkspace({
       fileId: "c1249a66-fce0-8175-8004-7433fe4be8bc",
@@ -934,7 +934,7 @@ test.describe("Undo history", () => {
     const workspace = new WorkspacePage(page);
     await workspace.setupEmptyFile();
     await workspace.mockRPC(
-      "update-file?id=*",
+      "update-file-v2?id=*",
       "workspace/update-file-empty.json",
     );
     await workspace.mockRPC(
@@ -1603,10 +1603,6 @@ test.describe("Constraints selects", () => {
       "get-file-fragment?file-id=*",
       "design/get-file-fragment-multiple-constraints.json",
     );
-    await workspace.mockRPC(
-      "update-file?id=*",
-      "workspace/update-file-empty.json",
-    );
     await workspace.goToWorkspace({
       fileId: "03bff843-920f-81a1-8004-756365e1eb6a",
       pageId: "03bff843-920f-81a1-8004-756365e1eb6b",
@@ -1667,10 +1663,6 @@ test.describe("Shadow type select", () => {
     const workspace = new WorkspacePage(page);
     await workspace.setupEmptyFile();
     await workspace.mockRPC(/get\-file\?/, "workspace/get-file-not-empty.json");
-    await workspace.mockRPC(
-      "update-file?id=*",
-      "workspace/update-file-empty.json",
-    );
     await workspace.goToWorkspace({
       fileId: "6191cd35-bb1f-81f7-8004-7cc63d087374",
       pageId: "6191cd35-bb1f-81f7-8004-7cc63d087375",

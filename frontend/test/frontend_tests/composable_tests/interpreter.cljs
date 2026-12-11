@@ -42,6 +42,7 @@
    [app.common.test-helpers.shapes :as cths]
    [app.main.data.changes :as dch]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.thumbnails :as dwth]
    [app.main.data.workspace.transforms :as dwt]
@@ -393,7 +394,9 @@
   (ptk/reify ::watch-undo-stack
     ptk/WatchEvent
     (watch [_ _ stream]
-      (let [stopper-s (->> stream (rx/filter (ptk/type? ::watch-undo-stack)))]
+      (let [stopper-s (->> stream
+                           (rx/filter #(or (ptk/type? ::watch-undo-stack %)
+                                           (ptk/type? ::dwpg/finalize-page %))))]
         (->> stream
              (rx/filter dch/commit?)
              (rx/map deref)
@@ -475,7 +478,11 @@
        (let [variants (tm/enumerate operation)]
          (letfn [(run-next [vs]
                    (if (empty? vs)
-                     (inner-done)
+                     (do
+                       ;; Stop the final variant's watchers before the
+                       ;; thumbnail stub is restored by the test fixture.
+                       (st/emit! (ptk/data-event ::dwpg/finalize-page nil))
+                       (inner-done))
                      (run-variant
                       setup
                       ;; a variant is a composed operation; flatten to its ordered leaf

@@ -93,6 +93,19 @@
           (:transform shape (gmt/matrix))
           (:transform-inverse shape (gmt/matrix)))}}))))
 
+(defn get-text-revision-undo-group
+  "Read the cause of a measurement request without falling back to the last
+  local undo entry. An explicit nil means the cause is unknown."
+  [state id {:keys [undo-group undo-id save-undo?] :as opts}]
+  (if (contains? opts :revision-undo-group)
+    (:revision-undo-group opts)
+    (or undo-group
+        (when-not (false? save-undo?)
+          (let [{:keys [transactions-pending transaction]} (:workspace-undo state)]
+            (or (when (contains? transactions-pending undo-id)
+                  (or (:undo-group transaction) (:commit-group transaction)))
+                (dch/action-undo-group state #{id})))))))
+
 (defn resize-wasm-text
   "Resize a single text shape (auto-width/auto-height) by id.
   No-op if the id is not a text shape or is :fixed.
@@ -105,10 +118,13 @@
    (ptk/reify ::resize-wasm-text
      ptk/WatchEvent
      (watch [_ state _]
-       (let [objects (dsh/lookup-page-objects state)
-             shape   (get objects id)
+       (let [objects    (dsh/lookup-page-objects state)
+             shape      (get objects id)
              ;; Auto-grow size is derived from content; never mark geometry overrides.
-             apply-opts (assoc (or opts {}) :ignore-touched true)
+             apply-opts (assoc opts
+                               :ignore-touched true
+                               :revision-tags #{:derived/text-resize}
+                               :revision-undo-group (get-text-revision-undo-group state id opts))
              resize-stream
              (if (and (some? shape)
                       (cfh/text-shape? shape)
@@ -135,7 +151,8 @@
   (ptk/reify ::resize-wasm-text-debounce-commit
     ptk/WatchEvent
     (watch [_ state _]
-      (let [ids (get state ::resize-wasm-text-debounce-ids)
+      (let [ids             (get state ::resize-wasm-text-debounce-ids)
+            revision-groups (get state ::resize-wasm-text-debounce-revision-groups)
             {:keys [undo-group undo-id skip-component-sync? save-undo?]} (get state ::resize-wasm-text-debounce-opts)
             objects (dsh/lookup-page-objects state)
 
@@ -157,11 +174,23 @@
             extend-tx? (some? undo-id)
             ;; Auto-grow size is derived; hardcode here (debounce caller opts
             ;; whitelist does not forward :ignore-touched).
-            apply-opts (cond-> {:ignore-touched true}
+            apply-opts (cond-> {:ignore-touched true
+                                :revision-tags #{:derived/text-resize}}
                          (some? undo-group) (assoc :undo-group undo-group)
                          extend-tx? (assoc :undo-transation? false)
                          skip-component-sync? (assoc :skip-component-sync? true)
                          (false? save-undo?) (assoc :save-undo? false))
+
+            get-revision-group
+            (fn [modifiers]
+              ;; Requests with no effective resize cannot change the history
+              ;; group of the shapes whose geometry this commit updates.
+              (let [groups (into #{}
+                                 (comp (remove (fn [[_ {:keys [modifiers]}]] (ctm/empty? modifiers)))
+                                       (mapcat (fn [[id _]] (get revision-groups id))))
+                                 modifiers)]
+                (when (= 1 (count groups))
+                  (first groups))))
 
             ;; Texts changed by a pending undo action (a token theme switch)
             ;; are resized in its history entry, whatever was done since
@@ -176,11 +205,15 @@
                         (dwm/apply-wasm-modifiers modifiers
                                                   (assoc apply-opts
                                                          :undo-group action-group
-                                                         :undo-transation? false)))))
+                                                         :undo-transation? false
+                                                         :revision-undo-group (get-revision-group modifiers))))))
                   action-ids)
 
             modifiers
-            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))]
+            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))
+
+            apply-opts
+            (assoc apply-opts :revision-undo-group (get-revision-group modifiers))]
         (rx/concat
          (rx/from action-resizes)
          (cond
@@ -213,6 +246,8 @@
        (update [_ state]
          (-> state
              (update ::resize-wasm-text-debounce-ids (fnil conj []) id)
+             (update-in [::resize-wasm-text-debounce-revision-groups id] (fnil conj #{})
+                        (get-text-revision-undo-group state id opts))
              (update ::resize-wasm-text-reflow-tasks (fnil conj []) reflow-task)
              (update ::resize-wasm-text-debounce-opts merge-resize-debounce-opts opts)
              (cond-> (nil? (::resize-wasm-text-debounce-event state))
@@ -240,6 +275,7 @@
                        (wrf/finish-tasks! (::resize-wasm-text-reflow-tasks state))
                        (dissoc state
                                ::resize-wasm-text-debounce-ids
+                               ::resize-wasm-text-debounce-revision-groups
                                ::resize-wasm-text-reflow-tasks
                                ::resize-wasm-text-debounce-opts
                                ::resize-wasm-text-debounce-event)))))
@@ -252,7 +288,8 @@
    (ptk/reify ::resize-wasm-text-debounce
      ptk/WatchEvent
      (watch [_ state _]
-       (let [page-id (:current-page-id state)
+       (let [opts    (assoc opts :revision-undo-group (get-text-revision-undo-group state id opts))
+             page-id (:current-page-id state)
              objects (dsh/lookup-page-objects state page-id)
              content (dm/get-in objects [id :content])
              fonts   (wasm.fonts/get-content-fonts content)

@@ -1455,7 +1455,7 @@
 
     ;; team is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; query the list of teams
@@ -1489,7 +1489,7 @@
     (th/run-pending-jobs)
 
     ;; run permanent deletion (should be noop)
-    (let [result (th/run-task! :objects-gc {})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; query the list of projects after hard deletion
@@ -1504,7 +1504,7 @@
 
     ;; run permanent deletion
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-task! :objects-gc {})]
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 2 (:processed result)))))
 
     ;; query the list of projects of a after hard deletion
@@ -1561,7 +1561,7 @@
       (t/is (ct/inst? (:deleted-at (first rows)))))
 
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [result (th/run-task! :objects-gc {})]
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 7 (:processed result)))))))
 
 (t/deftest delete-team-audit-includes-organization-id

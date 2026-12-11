@@ -44,6 +44,7 @@
    [app.main.ui.workspace.tokens.sidebar :refer [tokens-sidebar-tab*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [okulary.core :as l]
    [rumext.v2 :as mf]))
 
 ;; --- Left Sidebar (Component)
@@ -234,6 +235,9 @@
 
 ;; --- Right Sidebar (Component)
 
+(def ^:private ref:version-to-reveal
+  (l/derived #(get-in % [:workspace-versions :reveal]) st/state))
+
 (defn- on-close-document-history
   []
   (st/emit! (dw/remove-layout-flag :document-history)))
@@ -247,6 +251,9 @@
 
         selected
         (deref selected*)
+
+        reveal
+        (mf/deref ref:version-to-reveal)
 
         menu-open
         (mf/deref menu-open-ref)
@@ -298,6 +305,10 @@
                              :aria-label (tr "labels.close")
                              :on-click on-close-document-history
                              :icon i/close}]))]
+
+    (mf/with-effect [reveal]
+      (when reveal
+        (reset! selected* "history")))
 
     [:div {:class (stl/css :history-content)
            :ref on-panel-ref

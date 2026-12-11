@@ -89,6 +89,13 @@
       (t/is (not (some #(= :audit-log-gc (:job %))
                        (main/worker-cron-entries)))))))
 
+(t/deftest cron-skips-paused-collectors-and-keeps-storage-gc
+  (let [jobs (into #{} (map :job) (main/worker-cron-entries))]
+    (t/is (not (contains? jobs :file-gc-scheduler)))
+    (t/is (not (contains? jobs :objects-gc)))
+    (t/is (contains? jobs :storage-gc-touched))
+    (t/is (contains? jobs :storage-gc-deleted))))
+
 (t/deftest the-binfile-runner-is-wired
   (let [cfg (get main/worker-config [:app.main/binfile ::wrk/runner])]
 

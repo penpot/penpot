@@ -3114,7 +3114,16 @@
     (f c)
     c))
 
+(defn- maybe-sync-components
+  [changes enabled? done? f]
+  (let [synced (maybe-sync changes enabled? done? f)]
+    (cond-> synced
+      (> (count (:redo-changes synced)) (count (:redo-changes changes)))
+      (vary-meta assoc ::component-sync true))))
+
 (defn generate-sync-file-changes
+  "Generate the sync changes, marking ::component-sync metadata when a
+   component phase adds redo."
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id]
    (generate-sync-file-changes changes undo-group asset-type file-id asset-id library-id libraries current-file-id false))
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id early-return?]
@@ -3124,11 +3133,11 @@
          done?              (fn [c] (and early-return? (seq (:redo-changes c))))]
      (-> (pcb/set-undo-group changes undo-group)
          ;; library-changes
-         (maybe-sync sync-components? done? #(generate-sync-library % file-id :components asset-id library-id libraries current-file-id early-return?))
+         (maybe-sync-components sync-components? done? #(generate-sync-library % file-id :components asset-id library-id libraries current-file-id early-return?))
          (maybe-sync sync-colors? done? #(generate-sync-library % file-id :colors asset-id library-id libraries current-file-id early-return?))
          (maybe-sync sync-typographies? done? #(generate-sync-library % file-id :typographies asset-id library-id libraries current-file-id early-return?))
          ;; file-changes
-         (maybe-sync sync-components? done? #(generate-sync-file % file-id :components asset-id library-id libraries current-file-id early-return?))
+         (maybe-sync-components sync-components? done? #(generate-sync-file % file-id :components asset-id library-id libraries current-file-id early-return?))
          (maybe-sync sync-colors? done? #(generate-sync-file % file-id :colors asset-id library-id libraries current-file-id early-return?))
          (maybe-sync sync-typographies? done? #(generate-sync-file % file-id :typographies asset-id library-id libraries current-file-id early-return?))))))
 

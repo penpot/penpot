@@ -127,14 +127,21 @@
         (t/is (= "image/jpeg" (:content-type mobject)))
         (t/is (= 7923 (:size sobject))))
 
-      ;; Run the File GC task that should remove unused file object
-      ;; thumbnails
-      (th/run-task! :file-gc {:file-id (:id file)})
+      (t/testing "file GC keeps both thumbnails, including the one without a frame"
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
+        (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)
+                                                               :deleted-at nil})]
+          (t/is (= #{(:object-id data1) (:object-id data2)}
+                   (into #{} (map :object-id) rows)))))
 
-      ;; Only the unused object-thumbnail row is purged: the replaced
-      ;; page fragment stays pinned by the automatic snapshot that shares
-      ;; it, and reattach means file-gc writes no churn fragments.
-      (let [result (th/run-task! :objects-gc {})]
+      (let [out (th/command! {::th/type :delete-file-object-thumbnail
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :object-id (:object-id data1)})]
+        (t/is (th/success? out)))
+
+      ;; Only the explicitly deleted thumbnail row is purged.
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 1 (:processed result))))
 
       ;; check if row2 related thumbnail row still exists
@@ -144,7 +151,7 @@
         (t/is (= 1 (count rows)))
         (t/is (= (:file-id data2) (:file-id row)))
         (t/is (= (:object-id data2) (:object-id row)))
-        (t/is (uuid? (:media-id row2))))
+        (t/is (= (:media-id row2) (:media-id row))))
 
       ;; Check if storage objects still exists after file-gc
       (t/is (some? (sto/get-object storage (:media-id row1))))
@@ -234,43 +241,41 @@
         (t/is (= "image/jpeg" (:content-type mobject)))
         (t/is (= 312043 (:size sobject))))
 
-      ;; Run the File GC task that should remove unused file object
-      ;; thumbnails
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/testing "file GC preserves older thumbnail revisions"
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
+        (let [rows (th/db-query :file-thumbnail {:file-id (:id file) :deleted-at nil})]
+          (t/is (= #{2 3} (into #{} (map :revn) rows)))))
 
-      ;; Only the superseded revn thumbnail row is purged: the file
-      ;; itself is unchanged, so it keeps its fragment ids (no-churn)
-      ;; and no fragment row is marked.
-      (let [result (th/run-task! :objects-gc {})]
-        (t/is (= 1 (:processed result))))
+      (t/testing "trash still makes every file thumbnail eligible for purge"
+        (let [out (th/command! {::th/type :delete-file
+                                ::rpc/profile-id (:id profile)
+                                :id (:id file)})]
+          (t/is (th/success? out)))
+        (th/run-pending-jobs)
 
-      ;; check if row1 related thumbnail row still exists
-      (let [[row :as rows] (th/db-query :file-thumbnail
-                                        {:file-id (:id file)}
-                                        {:order-by [[:created-at :asc]]})]
-        (t/is (= 1 (count rows)))
-        (t/is (= (:file-id data1) (:file-id row)))
-        (t/is (= (:object-id data1) (:object-id row)))
-        (t/is (uuid? (:media-id row1))))
+        (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
+        (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
+          (t/is (= #{2 3} (into #{} (map :revn) rows)))
+          (t/is (every? :deleted-at rows)))
 
-      (let [result (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
-                     (th/run-task! :storage-gc-touched {}))]
-        (t/is (= 1 (:delete result))))
+        (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
+          (th/run-legacy-objects-gc {}))
+        (t/is (empty? (th/db-query :file-thumbnail {:file-id (:id file)})))
+        (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
 
-      ;; Check if storage objects still exists after file-gc
-      (t/is (nil? (sto/get-object storage (:media-id row1))))
-      (t/is (some? (sto/get-object storage (:media-id row2))))
+        (let [result (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 9}))]
+                       (th/run-task! :storage-gc-touched {}))]
+          (t/is (= 2 (:delete result))))
+        (t/is (nil? (sto/get-object storage (:media-id row1))))
+        (t/is (nil? (sto/get-object storage (:media-id row2))))
 
-      (let [row (th/db-get :storage-object {:id (:media-id row1)} {::db/remove-deleted false})]
-        (t/is (some? (:deleted-at row))))
-
-      ;; Run the storage gc deleted task, it should permanently delete
-      ;; all storage objects related to the deleted thumbnails
-      (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-        (let [result (th/run-task! :storage-gc-deleted {})]
-          (t/is (= 1 (:deleted result)))))
-
-      (t/is (some? (sto/get-object storage (:media-id row2)))))))
+        (let [result (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 17}))]
+                       (th/run-task! :storage-gc-deleted {}))]
+          (t/is (= 2 (:deleted result))))
+        (t/is (nil? (th/db-get :storage-object {:id (:media-id row1)}
+                               {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :storage-object {:id (:media-id row2)}
+                               {::db/remove-deleted false})))))))
 
 (t/deftest create-file-object-thumbnail-sanitizes-svg
   (let [storage (::sto/storage th/*system*)

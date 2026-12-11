@@ -636,7 +636,12 @@
 
       (t/is (= 1 (count (:file-ids result))))
       (t/is (some? (get-in imported [:metadata :generated-by])))
-      (t/is (= "penpot" (get-in imported [:metadata :referer]))))))
+      (t/is (= "penpot" (get-in imported [:metadata :referer])))
+      (t/is (= "genesis"
+               (get-in (db/decode-json-pgobject
+                        (:metadata (th/db-get :file-data {:file-id (:id imported)
+                                                          :id (:id imported)})))
+                       [:catch-up-boundary :kind]))))))
 
 (t/deftest import-binfile-v3-without-file-version
   (let [profile (th/create-profile* 1)

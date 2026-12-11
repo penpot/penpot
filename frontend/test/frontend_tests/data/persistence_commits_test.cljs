@@ -17,6 +17,7 @@
   {:id (uuid/next)
    :file-id file-id
    :file-revn 0
+   :base-revn 0
    :file-vern 0
    :features #{}
    :source :local
@@ -41,6 +42,25 @@
     (t/is (not (contains? entry :redo-changes)))
     (t/is (= [(:id c1) (:id c2)] (mapv :id (:commits entry))))
     (t/is (not (contains? (first (:commits entry)) :source)))))
+
+(t/deftest a-queue-entry-drops-commits-without-redo-changes
+  (let [file-id (uuid/next)
+        empty-c (assoc (commit file-id nil) :redo-changes [])
+        c2      (commit file-id nil)
+        entry   (pcm/queue-entry [empty-c c2])]
+    (t/is (= (:id c2) (:id entry)))
+    (t/is (= [(:id c2)] (mapv :id (:commits entry))))))
+
+(t/deftest a-compensation-without-forward-changes-has-nothing-to-send
+  (let [file-id (uuid/next)
+        c       {:id (uuid/next)
+                 :file-id file-id
+                 :file-vern 0
+                 :compensation true
+                 :redo-changes []}
+        entry   (pcm/queue-entry [c])]
+    (t/is (= [] (:commits entry)))
+    (t/is (= (:id c) (:id entry)))))
 
 (t/deftest pending-commits-are-the-queued-then-the-buffered-of-one-file
   (let [file-id  (uuid/next)
@@ -101,6 +121,20 @@
     (t/is (= [(:id head)] (vec (:queue pstate'))) "the in-flight entry stays until it is discarded")
     (t/is (not (contains? (:index pstate') (:id lib))))))
 
+(t/deftest a-rollback-keeps-saved-edits-in-a-file-being-previewed
+  (let [file-id (uuid/next)
+        lib-id  (uuid/next)
+        group   (uuid/next)
+        saved   (commit file-id group)
+        bad     (commit lib-id group)
+        head    (pcm/queue-entry [bad])
+        pstate  (assoc (queued head) :saved [saved])
+        plan    (pcm/rollback-plan pstate head {:commit-ids [(:id bad)]
+                                                :preview-file-id file-id})]
+    (t/is (= #{file-id} (:reconcile plan)))
+    (t/is (= [saved] (:kept-saved plan)))
+    (t/is (empty? (:compensate plan)))))
+
 (t/deftest compensation-undoes-newest-first
   (let [c1 {:redo-changes [:r1] :undo-changes [:u1]}
         c2 {:redo-changes [:r2] :undo-changes [:u2]}]
@@ -122,16 +156,23 @@
 (t/deftest saved-commits-are-kept-while-a-pending-commit-shares-their-group
   (let [file-id (uuid/next)
         group   (uuid/next)
-        shared  (commit file-id group)
-        alone   (commit file-id (uuid/next))
+        shared  (assoc (commit file-id group)
+                       :base-revn 5 :file-revn 5
+                       :revision-tags #{:derived/reflow} :revision-undo-group nil)
+        alone   (assoc (commit file-id (uuid/next)) :base-revn 4 :file-revn 4)
         pending (commit file-id group)
         old     (commit file-id (uuid/next))
-        entry   (pcm/queue-entry [shared alone])
+        entry   (pcm/queue-entry [alone shared])
         pstate  (pcm/keep-saved-commits {:queue #queue [] :index {} :buffer [pending] :saved [old]}
                                         entry)]
     (t/is (= [(:id shared)] (mapv :id (:saved pstate))))
     (t/is (= file-id (:file-id (first (:saved pstate))))
-          "a saved commit carries the file it was saved to")))
+          "a saved commit carries the file it was saved to")
+    (t/is (= {:file-revn 4 :base-revn 5 :undo-group group
+              :revision-tags #{:derived/reflow} :revision-undo-group nil}
+             (select-keys (first (:saved pstate))
+                          [:file-revn :base-revn :undo-group :revision-tags :revision-undo-group]))
+          "the saved commit keeps its own provenance and the entry's send context")))
 
 (t/deftest remote-changes-older-than-the-oldest-pending-commit-are-forgotten
   (let [file-id (uuid/next)
@@ -160,8 +201,9 @@
           "the rest of the undo group goes too")))
 
 (t/deftest rollback-targets-name-the-files-pages-and-page-shapes-of-the-reverted-changes
-  (let [[f1 f2 p1 p2 p3 s1 s2 s3 s4 s5 c1] (repeatedly 11 uuid/next)
-        plan {:files      {f1 {:reverted [{:redo-changes [{:type :add-obj :page-id p1 :id s1}
+  (let [[f1 f2 p1 p2 p3 s1 s2 s3 s4 s5 c1 group] (repeatedly 12 uuid/next)
+        plan {:files      {f1 {:reverted [{:undo-group group
+                                           :redo-changes [{:type :add-obj :page-id p1 :id s1}
                                                           {:type :mov-objects :page-id p1 :shapes [s2 s3]}
                                                           {:type :mod-obj :component-id (uuid/next) :id s4}
                                                           {:type :mod-page :id p2}
@@ -169,6 +211,7 @@
                                                            :comment-thread-id c1}]}]}}
               :compensate [{:file-id f2 :redo-changes [{:type :del-obj :page-id p3 :id s5}]}]}]
     (t/is (= {:file-ids           #{f1 f2}
+              :undo-groups        #{group}
               :page-ids           #{p1 p2 p3}
               :shape-ids          #{s1 s2 s3 s5}
               :comment-thread-ids #{c1}}
