@@ -1,14 +1,11 @@
 services:
   main:
     environment:
-      - NVIDIA_DRIVER_CAPABILITIES=all
       - PENPOT_GPU=1
     deploy:
       resources:
         reservations:
           devices:
-            - driver: nvidia
-              count: all
+            - driver: cdi
+              device_ids: ["nvidia.com/gpu=all"]
               capabilities: [gpu]
-    volumes:
-      - /usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro
