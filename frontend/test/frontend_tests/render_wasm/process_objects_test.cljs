@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns frontend-tests.render-wasm.process-objects-test
-  "Unit tests for wasm.api/process-objects.
+  "Unit tests for wasm.api/process-objects and the shape setters it calls.
 
    The key invariant: process-objects must call set-object for every shape
    and forward ALL shapes to a single process-pending invocation.
@@ -128,3 +128,9 @@
     (t/is (= [[:call "_set_grid_rows"]
               [:call "_set_grid_columns"]]
              @calls))))
+
+(t/deftest blend-mode-is-skipped-when-the-module-is-not-loaded
+  ;; `internal-module` stays `#js {}` when render-wasm.js fails to load (#13692)
+  (with-redefs [wasm/internal-module          #js {}
+                wasm/context-initialized? false]
+    (t/is (nil? (wasm.api/set-shape-blend-mode :multiply)))))

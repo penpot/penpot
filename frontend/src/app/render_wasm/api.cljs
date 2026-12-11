@@ -1083,7 +1083,8 @@
   [blend-mode]
   ;; These values correspond to skia::BlendMode representation
   ;; https://rust-skia.github.io/doc/skia_safe/enum.BlendMode.html
-  (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode)))
+  (when (initialized?)
+    (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode))))
 
 (defn set-shape-opacity
   [opacity]
