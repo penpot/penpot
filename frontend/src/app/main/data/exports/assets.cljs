@@ -9,6 +9,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -383,7 +384,8 @@
                                                             :profile-id profile-id
                                                             :cmd :export-shapes
                                                             :wait true
-                                                            :is-wasm (wasm-export-enabled? state)})]
+                                                            :is-wasm (wasm-export-enabled? state)
+                                                            :tokenscript (contains? cf/flags :tokenscript)})]
             (rx/concat
              (dwp/force-persist-files-and-wait (export-file-ids [export]) save-wait-timeout-ms)
              (rx/of (warn-unsaved-changes (export-file-ids [export])
@@ -549,7 +551,8 @@
                           :cmd cmd
                           :profile-id profile-id
                           :force-multiple true
-                          :is-wasm (wasm-export-enabled? state)}
+                          :is-wasm (wasm-export-enabled? state)
+                          :tokenscript (contains? cf/flags :tokenscript)}
                           (some? name)
                           (assoc :name name))
 

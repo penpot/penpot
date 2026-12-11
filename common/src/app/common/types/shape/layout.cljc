@@ -1815,3 +1815,51 @@
       ;; change to fixed when ALL children are fill
       (and row? auto-height? (every? fill-height? all-children))
       (assoc :layout-item-v-sizing :fix))))
+
+(defn fix-parent-sizing
+  "Fixes the hug sizing of the layout `parent` that its children in
+  `ids-set`, merged with `changes`, would contradict."
+  [parent objects ids-set changes]
+  (let [auto-width?  (auto-width? parent)
+        auto-height? (auto-height? parent)
+        grid?        (grid-layout? parent)
+        col?         (and (not grid?) (col? parent))
+        row?         (and (not grid?) (row? parent))
+
+        all-children
+        (->> parent :shapes
+             (map (d/getf objects))
+             (map (fn [shape]
+                    (if (contains? ids-set (:id shape))
+                      (d/deep-merge shape changes)
+                      shape)))
+             (remove position-absolute?))]
+
+    (cond-> parent
+      ;; Grid layout and parent is hug if any children is fill on that axis
+      ;; change parent to fixed
+      (and grid? auto-width? (some fill-width? all-children))
+      (assoc :layout-item-h-sizing :fix)
+
+      (and grid? auto-height? (some fill-height? all-children))
+      (assoc :layout-item-v-sizing :fix)
+
+      ;; Col layout and parent is hug-width if all children are fill-width
+      ;; change parent to fixed
+      (and col? auto-width? (every? fill-width? all-children))
+      (assoc :layout-item-h-sizing :fix)
+
+      ;; Col layout and parent is hug-height if any children is fill-height
+      ;; change parent to fixed
+      (and col? auto-height? (some fill-height? all-children))
+      (assoc :layout-item-v-sizing :fix)
+
+      ;; Row layout and parent is hug-width if any children is fill-width
+      ;; change parent to fixed
+      (and row? auto-width? (some fill-width? all-children))
+      (assoc :layout-item-h-sizing :fix)
+
+      ;; Row layout and parent is hug-height if all children are fill-height
+      ;; change parent to fixed
+      (and row? auto-height? (every? fill-height? all-children))
+      (assoc :layout-item-v-sizing :fix))))

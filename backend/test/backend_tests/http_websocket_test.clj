@@ -163,6 +163,54 @@
                ((get-method ws/handle-message :pointer-update)
                 cfg empty-wsp msg)))))))
 
+(t/deftest presence-update-publishes-the-page
+  (let [profile   (th/create-profile* 1 {:is-active true})
+        file      (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)})
+        file-id   (:id file)
+        page-id   (uuid/next)
+        state     (atom {::ws/file-subscription {:file-id file-id
+                                                 :channel (sp/chan :buf (sp/dropping-buffer 64))
+                                                 :topic file-id
+                                                 :can-edit true}})
+        output-ch (sp/chan :buf (sp/dropping-buffer 64))
+        wsp       (make-wsp (:id profile) state output-ch)
+        published (atom [])]
+
+    (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! published conj message))]
+      (t/testing "keeps the page and tells the other sessions"
+        ((get-method ws/handle-message :presence-update)
+         th/*system* wsp {:type :presence-update :file-id file-id :page-id page-id})
+        (t/is (= page-id (-> @state ::ws/file-subscription :page-id)))
+        (t/is (= [{:type :presence
+                   :file-id file-id
+                   :session-id (::ws/session-id wsp)
+                   :profile-id (:id profile)
+                   :can-edit true
+                   :page-id page-id}]
+                 @published)))
+
+      (t/testing "ignores other files"
+        (reset! published [])
+        ((get-method ws/handle-message :presence-update)
+         th/*system* wsp {:type :presence-update :file-id (uuid/next) :page-id page-id})
+        (t/is (empty? @published))))))
+
+(t/deftest subscribe-file-knows-whether-the-session-can-edit
+  (let [profile1  (th/create-profile* 1 {:is-active true})
+        file      (th/create-file* 1 {:profile-id (:id profile1)
+                                      :project-id (:default-project-id profile1)})
+        state     (atom {})
+        output-ch (sp/chan :buf (sp/dropping-buffer 64))
+        wsp       (make-wsp (:id profile1) state output-ch)
+        published (atom [])]
+    (with-redefs [mbus/pub! (fn [_ & {:keys [message]}] (swap! published conj message))
+                  mbus/sub! (fn [& _] nil)]
+      ((get-method ws/handle-message :subscribe-file)
+       th/*system* wsp {:file-id (:id file)}))
+    (some-> @state ::ws/file-subscription :channel sp/close!)
+    (t/is (true? (-> @state ::ws/file-subscription :can-edit)))
+    (t/is (true? (:can-edit (first @published))))))
 ;; --- SUBSCRIPTION REVOCATION
 ;;
 ;; GHSA-m53j-2766-6jqw: a websocket subscription checks read permission
@@ -702,6 +750,115 @@
           (t/is (zero? (ws/revalidate-profile-subscriptions
                         th/*system* (:id editor))))
           (t/is (some? (subscribed-file conn))))))))
+
+(defn- set-team-member-can-edit!
+  "Changes the edit permission of `profile-id` in `team-id` with a direct
+  row update, which announces nothing."
+  [team-id profile-id can-edit]
+  (db/exec! th/*system*
+            ["update team_profile_rel set can_edit = ? where team_id = ? and profile_id = ?"
+             can-edit team-id profile-id]))
+
+(defn- editor-of-owner-file!
+  "Builds an owner and a team editor, and a project and file of the
+  owner in that team, so the editor edits it only through its team role."
+  [owner-i editor-i]
+  (let [owner  (th/create-profile* owner-i {:is-active true})
+        editor (th/create-profile* editor-i {:is-active true})
+        team   (th/create-team* owner-i {:profile-id (:id owner)})]
+    (th/create-team-role* {:team-id (:id team)
+                           :profile-id (:id editor)
+                           :role :editor})
+    (let [project (th/create-project* owner-i {:profile-id (:id owner)
+                                               :team-id (:id team)})
+          file    (th/create-file* owner-i {:profile-id (:id owner)
+                                            :project-id (:id project)})]
+      {:owner owner :editor editor :team team :file file})))
+
+(t/deftest revalidation-announces-a-changed-edit-permission
+  (let [{:keys [editor team file]} (editor-of-owner-file! 1 2)
+        file-id   (:id file)
+        page-id   (uuid/next)
+        published (atom [])
+        conn      (-> (open-registered-connection (:id editor))
+                      (subscribe :subscribe-file {:file-id file-id}))
+        session   (-> conn :wsp ::ws/session-id)]
+
+    (swap! (:state conn) assoc-in [::ws/file-subscription :page-id] page-id)
+
+    ;; Only the messages of this session count: relays left open by other
+    ;; tests may publish presence for the same profile and file ids
+    (with-redefs [mbus/pub! (fn [_ & {:keys [message]}]
+                              (when (= session (:session-id message))
+                                (swap! published conj message)))]
+      (t/testing "nothing is announced while the permission holds"
+        (t/is (zero? (ws/revalidate-profile-subscriptions th/*system* (:id editor))))
+        (t/is (empty? @published)))
+
+      (t/testing "losing edition updates the subscription and tells the file"
+        (set-team-member-can-edit! (:id team) (:id editor) false)
+        (t/is (zero? (ws/revalidate-profile-subscriptions th/*system* (:id editor))))
+        (t/is (= file-id (subscribed-file conn)))
+        (t/is (false? (-> @(:state conn) ::ws/file-subscription :can-edit)))
+        (t/is (= [{:type :presence
+                   :file-id file-id
+                   :session-id session
+                   :profile-id (:id editor)
+                   :can-edit false
+                   :page-id page-id}]
+                 @published)))
+
+      (t/testing "an unchanged permission is not announced again"
+        (reset! published [])
+        (ws/revalidate-profile-subscriptions th/*system* (:id editor))
+        (t/is (empty? @published)))
+
+      (t/testing "regaining edition is announced too"
+        (set-team-member-can-edit! (:id team) (:id editor) true)
+        (ws/revalidate-profile-subscriptions th/*system* (:id editor))
+        (t/is (true? (-> @(:state conn) ::ws/file-subscription :can-edit)))
+        (t/is (= [true] (map :can-edit @published)))))
+
+    (some-> @(:state conn) ::ws/file-subscription :channel sp/close!)))
+
+(t/deftest demoting-an-editor-tells-the-other-sessions-of-the-file
+  (let [{:keys [owner editor team file]} (editor-of-owner-file! 1 2)
+        file-id  (:id file)
+        received (atom [])
+        editor-c (-> (open-registered-connection (:id editor))
+                     (subscribe :subscribe-file {:file-id file-id}))
+        session  (-> editor-c :wsp ::ws/session-id)
+        owner-c  (-> (open-registered-connection (:id owner))
+                     (subscribe :subscribe-file {:file-id file-id}))
+        demoted? (fn []
+                   (some #(and (= :presence (:type %))
+                               (= session (:session-id %))
+                               (false? (:can-edit %)))
+                         @received))]
+
+    (sp/go-loop []
+      (when-let [msg (sp/take! (:output owner-c))]
+        (swap! received conj msg)
+        (recur)))
+
+    (t/testing "the editor is downgraded to viewer through the RPC"
+      (t/is (th/success? (th/command! {::th/type :update-team-member-role
+                                       ::rpc/profile-id (:id owner)
+                                       :team-id (:id team)
+                                       :member-id (:id editor)
+                                       :role :viewer}))))
+
+    (t/testing "the demoted session keeps its subscription without edition"
+      (t/is (wait-until #(false? (-> @(:state editor-c) ::ws/file-subscription :can-edit))
+                        3000))
+      (t/is (= file-id (subscribed-file editor-c))))
+
+    (t/testing "the other session hears that the demoted one cannot edit"
+      (t/is (wait-until demoted? 3000)))
+
+    (doseq [conn [editor-c owner-c]]
+      (some-> @(:state conn) ::ws/file-subscription :channel sp/close!))
+    (sp/close! (:output owner-c))))
 
 (t/deftest deleting-a-file-announces-to-the-whole-team
   (let [owner  (th/create-profile* 1 {:is-active true})
@@ -1344,7 +1501,9 @@
                   {:type :keepalive}
                   {:type :broadcast :payload {:file-id (str id)}}
                   {:type :pointer-update :file-id id :page-id page
-                   :position {:x 10 :y 20} :zoom 1}]]
+                   :position {:x 10 :y 20} :zoom 1}
+                  {:type :presence-update :file-id id :page-id page}
+                  {:type :presence-update :file-id id}]]
     (doseq [message messages]
       (t/is (= message (:message (ws/prepare-message :transit message))))
       (let [json-message (-> message
@@ -1359,6 +1518,8 @@
                      {:type :unsubscribe-file :file-id 42}
                      {:type :pointer-update :file-id id :page-id "invalid"}
                      {:type :pointer-update :file-id id}
+                     {:type :presence-update :page-id page}
+                     {:type :presence-update :file-id id :page-id "invalid"}
                      {:type "keepalive"}]]
       (t/is (= {:type :validation :code :invalid-websocket-message}
                (-> (ws/prepare-message :transit message) :error :error))

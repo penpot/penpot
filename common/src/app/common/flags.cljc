@@ -155,6 +155,9 @@
     :token-import-from-library
     :token-typography-row
     :token-lib-sync
+    ;; With the `token-values/v1` feature, sets the other pages in the
+    ;; background right after a change of the tokens
+    :lazy-token-propagation-drain
 
     ;; Only for developtment.
     :transit-readable-response
@@ -251,6 +254,7 @@
    :enable-token-combobox
    :enable-custom-shortcuts
    :enable-token-lib-sync
+   :enable-lazy-token-propagation-drain
    :enable-admin-console])
 
 (defn parse

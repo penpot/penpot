@@ -14,14 +14,20 @@
    [app.common.types.text :as txt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.common.uuid :as uuid]
+   [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.tokens.remapping :as remap]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.state :as ths]
+   [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.state :as tohs]
    [frontend-tests.tokens.helpers.tokens :as toht]))
 
 (t/use-fixtures :each
-  {:before cthi/reset-idmap!})
+  {:before (fn []
+             (cthi/reset-idmap!)
+             (thw/setup-wasm-mocks!))
+   :after  thw/teardown-wasm-mocks!})
 
 (def token-set-name "remap-test-set")
 (def token-theme-name "remap-test-theme")
@@ -377,3 +383,25 @@
 
 (t/deftest remap-typography-alias
   (define-remap-test :typography run-alias-remap-test!))
+
+;; Scenario: a token is renamed and its references remapped with the same
+;; undo group, as the edit form does. Proves: the history holds them as one
+;; undo step.
+(t/deftest ^:async a-rename-with-remap-is-one-undo-step
+  (let [{:keys [token] :as token-case} (fetch-token-case :border-radius)
+        file       (file-for-case token-case)
+        {:keys [set-id] {token-id :id} :token} (find-token-entry (tokens-lib file) (:name token))
+        store      (ths/setup-store file)
+        undo-group (uuid/next)
+        new-name   (str (:name token) "-renamed")
+        state      (await (tohs/run-store*
+                           store
+                           [(tohs/watch-undo-stack)
+                            (dwtl/update-token set-id token-id {:name new-name} :undo-group undo-group)
+                            (remap/remap-tokens (:name token) new-name :undo-group undo-group)]
+                           (tohs/stop-on-propagations-done store)))
+        items      (get-in state [:workspace-undo :items])]
+    (t/is (= new-name (get-in (cths/get-shape (ths/get-file-from-state state) :rect-shape)
+                              [:applied-tokens :r1])))
+    (t/is (seq items))
+    (t/is (every? #(= undo-group (:undo-group %)) items) "every entry is in the undo step")))

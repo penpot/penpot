@@ -25,6 +25,7 @@
 (s/def ::token ::us/string)
 (s/def ::filename ::us/string)
 (s/def ::is-wasm ::us/boolean)
+(s/def ::tokenscript ::us/boolean)
 (s/def ::job-id ::us/uuid)
 
 (s/def ::object
@@ -36,7 +37,7 @@
 
 (s/def ::render-params
   (s/keys :req-un [::file-id ::page-id ::scale ::token ::type ::objects]
-          :opt-un [::is-wasm ::job-id]))
+          :opt-un [::is-wasm ::job-id ::tokenscript]))
 
 (defn headless?
   "Whether `params` renders with render-wasm rather than a browser."

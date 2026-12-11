@@ -129,7 +129,8 @@
                                                    :save-undo? save-undo?
                                                    :skip-component-sync? skip-component-sync?
                                                    :undo-group undo-group
-                                                   :ignore-touched true))
+                                                   :ignore-touched true
+                                                   :derived? true))
 
                   worker?
                   ;; Async worker stream (not `rx/of` + nested event): otherwise
@@ -139,7 +140,8 @@
                                          :save-undo? save-undo?
                                          :skip-component-sync? skip-component-sync?
                                          :undo-group undo-group
-                                         :ignore-touched true)
+                                         :ignore-touched true
+                                         :derived? true)
 
                   :else
                   (rx/of (dwm/apply-modifiers {:page-id page-id
@@ -148,6 +150,7 @@
                                                :save-undo? save-undo?
                                                :skip-component-sync? skip-component-sync?
                                                :ignore-touched true
+                                               :derived? true
                                                :undo-group undo-group}))))
               (rx/empty))
 
@@ -640,52 +643,6 @@
                (ptk/data-event :layout/update {:ids ids})
                (dwu/commit-undo-transaction undo-id))))))
 
-(defn fix-parent-sizing
-  [parent objects ids-set changes]
-
-  (let [auto-width? (ctl/auto-width? parent)
-        auto-height? (ctl/auto-height? parent)
-        grid? (ctl/grid-layout? parent)
-        col? (and (not grid?) (ctl/col? parent))
-        row? (and (not grid?) (ctl/row? parent))
-
-        all-children
-        (->> parent :shapes
-             (map (d/getf objects))
-             (map (fn [shape]
-                    (if (contains? ids-set (:id shape))
-                      (d/deep-merge shape changes)
-                      shape)))
-             (remove ctl/position-absolute?))]
-
-    (cond-> parent
-      ;; Grid layout and parent is hug if any children is fill on that axis
-      ;; change parent to fixed
-      (and grid? auto-width? (some ctl/fill-width? all-children))
-      (assoc :layout-item-h-sizing :fix)
-
-      (and grid? auto-height? (some ctl/fill-height? all-children))
-      (assoc :layout-item-v-sizing :fix)
-
-      ;; Col layout and parent is hug-width if all children are fill-width
-      ;; change parent to fixed
-      (and col? auto-width? (every? ctl/fill-width? all-children))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; Col layout and parent is hug-height if any children is fill-height
-      ;; change parent to fixed
-      (and col? auto-height? (some ctl/fill-height? all-children))
-      (assoc :layout-item-v-sizing :fix)
-
-      ;; Row layout and parent is hug-width if any children is fill-width
-      ;; change parent to fixed
-      (and row? auto-width? (some ctl/fill-width? all-children))
-      (assoc :layout-item-h-sizing :fix)
-
-      ;; Row layout and parent is hug-height if all children are fill-height
-      ;; change parent to fixed
-      (and row? auto-height? (every? ctl/fill-height? all-children))
-      (assoc :layout-item-v-sizing :fix))))
 (defn update-layout-child
   ([ids attrs] (update-layout-child ids attrs nil))
   ([ids attrs options]
@@ -711,7 +668,7 @@
                  parent-ids
                  (fn [parent objects]
                    (-> parent
-                       (fix-parent-sizing objects (set ids) attrs)
+                       (ctl/fix-parent-sizing objects (set ids) attrs)
                        (cond-> (ctl/grid-layout? parent)
                          (ctl/assign-cells objects))))
                  (merge options {:with-objects? true}))

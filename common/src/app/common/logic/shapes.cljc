@@ -11,8 +11,10 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
+   [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.logic.variant-properties :as clvp]
+   [app.common.math :as mth]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.pages-list :as ctpl]
@@ -26,6 +28,18 @@
 
 (def text-typography-style-attrs (set ctt/text-typography-attrs))
 
+(defn- relative-position
+  "Position of `shape` on `axis` (`:x` or `:y`) relative to its parent board,
+  the one the position tokens give. `points` gives the points of a shape
+  (by default its own)."
+  ([objects shape axis]
+   (relative-position objects shape axis :points))
+  ([objects shape axis points]
+   (let [bbox  (-> (points shape) grc/points->rect)
+         frame (cfh/get-parent-frame objects shape)
+         fbox  (some-> (points frame) grc/points->rect)]
+     (- (get bbox axis) (get (or fbox frame) axis 0)))))
+
 (defn- generate-unapply-tokens
   "When updating attributes that have a token applied, we must unapply it, because the value
   of the attribute now has been given directly, and does not come from the token.
@@ -34,6 +48,19 @@
   (let [new-objects     (pcb/get-objects changes)
         mod-obj-changes (->> (:redo-changes changes)
                              (filter #(= (:type %) :mod-obj)))
+
+        ;; The points the changes set, which the objects of the builder lack
+        ;; when it skips applying them locally
+        new-points
+        (into {}
+              (for [change mod-obj-changes
+                    op     (:operations change)
+                    :when  (and (= :set (:type op)) (= :points (:attr op)))]
+                [(:id change) (:val op)]))
+
+        points-after
+        (fn [shape]
+          (get new-points (:id shape) (:points shape)))
 
         text-changed-attrs
         (fn [shape]
@@ -62,7 +89,15 @@
                                    (not (zero? changed-item-index))
                                    (= (first (get shape attr))
                                       (first (get (get new-objects shape-id) attr)))))
-                token-attrs (when-not later-item?
+                ;; Position tokens are relative to the parent board
+                same-place? (and (contains? #{:x :y} attr)
+                                 (if (contains? new-points shape-id)
+                                   (mth/close? (relative-position objects shape attr)
+                                               (relative-position objects shape attr points-after))
+                                   (when-let [new-shape (get new-objects shape-id)]
+                                     (mth/close? (relative-position objects shape attr)
+                                                 (relative-position new-objects new-shape attr)))))
+                token-attrs (when-not (or later-item? same-place?)
                               (if (and (cfh/text-shape? shape) (= attr :content))
                                 (text-changed-attrs shape)
                                 (cto/shape-attr->token-attrs attr changed-sub-attr)))]
@@ -85,13 +120,14 @@
     (reduce check-shape changes mod-obj-changes)))
 
 (defn generate-update-shapes
-  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment?]}]
+  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? derived?]}]
   (let [changes   (reduce
                    (fn [changes id]
                      (let [opts {:attrs attrs
                                  :ignore-geometry? (get ignore-tree id)
                                  :ignore-touched ignore-touched
-                                 :with-objects? with-objects?}]
+                                 :with-objects? with-objects?
+                                 :derived? derived?}]
                        (pcb/update-shapes changes [id] update-fn (d/without-nils opts))))
                    (cond-> changes
                      (some? objects) (pcb/with-objects objects))

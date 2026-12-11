@@ -8,6 +8,7 @@
   "A penpot notification service for file cooperative edition."
   (:require
    [app.binfile.common :as bfc]
+   [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.json :as json]
@@ -231,6 +232,34 @@
         (mbus/purge! msgbus [ch])
         (swap! state dissoc ::file-subscription)))))
 
+(defn- refresh-file-edit-permission
+  "Recomputes whether the session of `wsp` can edit `file-id`. When the
+  answer differs from the one stored in its file subscription, stores it
+  and publishes a `:presence` message so the other sessions of the file
+  stop (or start) counting on this one to save changes.
+
+  Returns true when it published a change."
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::ws/state ::session-id ::profile-id]} file-id]
+  (let [can-edit   (boolean (files/has-edit-permissions? cfg profile-id file-id))
+        [old _]    (swap-vals! state
+                               (fn [subs]
+                                 (if (= file-id (-> subs ::file-subscription :file-id))
+                                   (assoc-in subs [::file-subscription :can-edit] can-edit)
+                                   subs)))
+        fsub       (::file-subscription old)]
+    (when (and (= file-id (:file-id fsub))
+               (not= can-edit (:can-edit fsub)))
+      (mbus/pub! msgbus
+                 :topic file-id
+                 :message (d/without-nils
+                           {:type :presence
+                            :file-id file-id
+                            :session-id session-id
+                            :profile-id profile-id
+                            :can-edit can-edit
+                            :page-id (:page-id fsub)}))
+      true)))
+
 (defn close-team-subscription
   "Tears down the team subscription held by the connection `wsp`, if it
   is subscribed to `team-id`.
@@ -324,7 +353,10 @@
                                   [:zoom-inverse {:optional true} [:maybe number?]]
                                   [:vbox {:optional true} [:maybe :map]]
                                   [:vport {:optional true} [:maybe :map]]
-                                  [:position [:map [:x number?] [:y number?]]]])})
+                                  [:position [:map [:x number?] [:y number?]]]])
+   :presence-update (sm/validator [:map [:type [:= :presence-update]]
+                                   [:file-id :uuid]
+                                   [:page-id {:optional true} [:maybe :uuid]]])})
 
 (def ^:private json-message-types
   (into {} (map (fn [k] [(name k) k])) (keys message-schemas)))
@@ -343,7 +375,7 @@
                         id-keys (case type
                                   :subscribe-team [:team-id]
                                   (:subscribe-file :unsubscribe-file) [:file-id]
-                                  :pointer-update [:file-id :page-id]
+                                  (:pointer-update :presence-update) [:file-id :page-id]
                                   [])]
                     (reduce (fn [m k]
                               (if (string? (get m k))
@@ -461,11 +493,13 @@
   (l/trace :fn "handle-message" :event "subscribe-file" :file-id file-id :conn-id id)
   (bfc/check-file-exists cfg file-id)
   (files/check-read-permissions! cfg profile-id file-id)
-  (let [psub (::file-subscription @state)
-        fch  (sp/chan :buf (sp/dropping-buffer 64)
-                      :xf  (remove #(= (:session-id %) session-id)))]
+  (let [psub     (::file-subscription @state)
+        fch      (sp/chan :buf (sp/dropping-buffer 64)
+                          :xf  (remove #(= (:session-id %) session-id)))
+        ;; Tells the other sessions whether this one can save changes
+        can-edit (boolean (files/has-edit-permissions? cfg profile-id file-id))]
 
-    (let [subs {:file-id file-id :channel fch :topic file-id}]
+    (let [subs {:file-id file-id :channel fch :topic file-id :can-edit can-edit}]
       (swap! state assoc ::file-subscription subs))
 
     (start-relay wsp fch
@@ -477,10 +511,13 @@
                              (= :disconnect type))
                      (mbus/pub! (::mbus/msgbus cfg)
                                 :topic file-id
-                                :message {:type :presence
-                                          :file-id file-id
-                                          :session-id session-id
-                                          :profile-id profile-id}))))
+                                :message (d/without-nils
+                                          {:type :presence
+                                           :file-id file-id
+                                           :session-id session-id
+                                           :profile-id profile-id
+                                           :can-edit (-> @state ::file-subscription :can-edit)
+                                           :page-id (-> @state ::file-subscription :page-id)})))))
 
     ;; Close previous subscription if exists
     (when-let [ch (:channel psub)]
@@ -496,12 +533,28 @@
                :message {:type :join-file
                          :file-id file-id
                          :session-id session-id
-                         :profile-id profile-id})))
+                         :profile-id profile-id
+                         :can-edit can-edit})))
 
 (defmethod handle-message :unsubscribe-file
   [cfg {:keys [::ws/id] :as wsp} {:keys [file-id] :as params}]
   (l/trace :fn "handle-message" :event "unsubscribe-file" :file-id file-id :conn-id id)
   (close-file-subscription cfg wsp file-id))
+
+(defmethod handle-message :presence-update
+  [{:keys [::mbus/msgbus]} {:keys [::ws/state ::session-id ::profile-id]} {:keys [file-id page-id]}]
+  (let [subs (::file-subscription @state)]
+    (when (= file-id (:file-id subs))
+      (swap! state assoc-in [::file-subscription :page-id] page-id)
+      (mbus/pub! msgbus
+                 :topic file-id
+                 :message (d/without-nils
+                           {:type :presence
+                            :file-id file-id
+                            :session-id session-id
+                            :profile-id profile-id
+                            :can-edit (:can-edit subs)
+                            :page-id page-id})))))
 
 (defmethod handle-message :keepalive
   [_ _ _]
@@ -559,6 +612,9 @@
   non-member owner from being mistaken for revocations — but not a
   soft-deleted resource.
 
+  A file subscription that stays readable gets its edit permission
+  recomputed, and a change is announced to the other sessions.
+
   Returns the number of subscriptions it closed."
   [cfg profile-id]
   (let [closed (volatile! 0)]
@@ -567,11 +623,12 @@
         (let [subs (some-> wsp ::ws/state deref)
               fsub (get subs ::file-subscription)
               tsub (get subs ::team-subscription)]
-          (when (and fsub
-                     (not (file-readable? cfg profile-id
-                                          (:file-id fsub))))
-            (close-file-subscription cfg wsp (:file-id fsub))
-            (vswap! closed inc))
+          (when fsub
+            (if (file-readable? cfg profile-id (:file-id fsub))
+              (refresh-file-edit-permission cfg wsp (:file-id fsub))
+              (do
+                (close-file-subscription cfg wsp (:file-id fsub))
+                (vswap! closed inc))))
           (when (and tsub
                      (not (team-readable? cfg profile-id
                                           (:team-id tsub))))
