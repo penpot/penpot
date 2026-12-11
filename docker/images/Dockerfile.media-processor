@@ -58,7 +58,7 @@ WORKDIR /opt/penpot/media-processor
 # pnpm ships as a system binary (same tarball + SHA pin as
 # docker/devenv/Dockerfile); ./setup expects it on PATH.
 # Corepack is gone from Node 25+, so nothing here may use it.
-ARG PNPM_VERSION=12.23.0
+ARG PNPM_VERSION=12.29.0
 RUN set -eux; \
     apt-get -qq update; \
     apt-get -qqy --no-install-recommends install gzip; \
@@ -67,11 +67,11 @@ RUN set -eux; \
     case "${ARCH}" in \
        aarch64|arm64) \
          PNPM_ARCH='arm64'; \
-         PNPM_SHA256='dd03f7616625ff8f13d952f641f0864a2300d73d0a751a682737615bd9f9a7a2'; \
+         PNPM_SHA256='62da1af9a1f23233c9871b5501cfc5ba380d985f9e584018871314d7359780e2'; \
          ;; \
        amd64|x86_64) \
          PNPM_ARCH='x64'; \
-         PNPM_SHA256='b515e29f2ac1adc0fbe63173414a6682827baff24f17e7ad3476821bdef236ac'; \
+         PNPM_SHA256='a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf'; \
          ;; \
        *) \
          echo "Unsupported arch: ${ARCH}"; \
