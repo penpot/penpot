@@ -6,6 +6,7 @@
 
 (ns app.main.data.workspace.fix-deleted-fonts
   (:require
+   [app.common.files.fix-deleted-fonts :as cff]
    [app.main.data.changes :as dwc]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as-alias dw]
@@ -15,7 +16,6 @@
    [app.main.store :as st]
    [app.main.worker :as mw]
    [app.render-wasm.api :as-alias wasm.api]
-   [app.worker.fix-deleted-fonts :as wff]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -28,23 +28,27 @@
 ;;
 ;; With WASM, page scans run on the worker after the first paint
 ;; (`::wasm.api/page-painted`) so opening a large page does not block
-;; the switch by realizing ObjectsMap on the Window. Any resulting
-;; `:content` commit updates WASM the usual way. Without WASM, the
-;; worker scan starts as soon as the page is initialized. Library
-;; typographies stay on main.
+;; the switch by realizing ObjectsMap on the Window. The worker returns
+;; shape ids only; remaps are applied on the live page content so edits
+;; made during the scan are kept. Without WASM, the worker scan starts
+;; as soon as the page is initialized. Library typographies stay on main.
 ;;
 ;; Per workspace-open memo: each page is scanned at most once while the
 ;; file stays open. The memo is cleared when leaving or (re)opening a
-;; workspace file so a font uploaded after an empty first scan remaps on
-;; the next open. Pages waiting for paint or an in-flight ask are
-;; tracked as pending so a second init does not stack waiters.
+;; workspace file (and on version restore) so a font uploaded after an
+;; empty first scan, or a restored snapshot, remaps again. Pages waiting
+;; for paint or an in-flight ask are tracked as pending so a second init
+;; does not stack waiters.
+
+(def ^:private paint-fallback-ms 3000)
 
 (defonce ^:private scanned-pages-ref (atom #{}))
 (defonce ^:private pending-pages-ref (atom #{}))
 
 (defn clear-fixed-pages-state
   "Drop the memo of pages scanned or waiting for a deleted-font scan.
-  Called when leaving or (re)opening a workspace file, and from tests."
+  Called when leaving or (re)opening a workspace file, on version
+  restore, and from tests."
   []
   (reset! scanned-pages-ref #{})
   (reset! pending-pages-ref #{}))
@@ -71,7 +75,7 @@
 
 (defn- fonts-snapshot
   []
-  (wff/fonts-snapshot (deref fonts/fontsdb)))
+  (cff/fonts-snapshot (deref fonts/fontsdb)))
 
 (defn- commit-deleted-font-fixes
   [origin changes]
@@ -83,6 +87,17 @@
       :save-undo? false
       ;; After paint, push remapped text content into WASM normally.
       :ignore-wasm? false})))
+
+(defn- changes-from-worker-shape-ids
+  "Apply font remaps to the *current* page content for the worker's
+  shape ids. Uses a fresh fonts snapshot so families stay current."
+  [file-id page-id shape-ids]
+  (let [page (dsh/lookup-page @st/state file-id page-id)]
+    (when page
+      (cff/generate-page-changes-from-shape-ids
+       page
+       shape-ids
+       (fonts-snapshot)))))
 
 (defn- ask-worker-page-fixes
   [it file-id page-id]
@@ -97,9 +112,11 @@
            (rx/mapcat
             (fn [result]
               ;; Mark only after a successful reply (including empty
-              ;; changes) so a failed ask can retry later this session.
+              ;; shape-ids) so a failed ask can retry later this session.
               (mark-page-deleted-fonts-scanned file-id page-id)
-              (if-let [event (commit-deleted-font-fixes it (:changes result))]
+              (if-let [event (->> (:shape-ids result)
+                                  (changes-from-worker-shape-ids file-id page-id)
+                                  (commit-deleted-font-fixes it))]
                 (rx/of event)
                 (rx/empty))))
            (rx/catch
@@ -115,6 +132,18 @@
          (= ::dwpg/finalize-page (ptk/type event))))
    stream))
 
+(defn- wasm-scan-trigger
+  "Start the worker scan after the matching page-painted signal, or after
+  a short fallback if that signal never arrives (e.g. viewport-only
+  reloads / some version-restore paths)."
+  [stream page-id]
+  (->> (rx/merge
+        (->> stream
+             (rx/filter (ptk/type? ::wasm.api/page-painted))
+             (rx/filter #(= page-id (deref %))))
+        (rx/timer paint-fallback-ms))
+       (rx/take 1)))
+
 (defn fix-deleted-fonts-for-page
   "Ask the worker to scan the page for deleted fonts. With WASM, waits
   for the first paint so geometry upload/reveal is not contested."
@@ -128,10 +157,7 @@
               scan    (fn []
                         (ask-worker-page-fixes it file-id page-id))]
           (if (features/active-feature? state "render-wasm/v1")
-            (->> stream
-                 (rx/filter (ptk/type? ::wasm.api/page-painted))
-                 (rx/filter #(= page-id (deref %)))
-                 (rx/take 1)
+            (->> (wasm-scan-trigger stream page-id)
                  (rx/take-until stopper)
                  (rx/mapcat (fn [_] (scan)))
                  (rx/finalize
@@ -148,6 +174,6 @@
     ptk/WatchEvent
     (watch [it state _]
       (let [fdata   (dsh/lookup-file-data state file-id)
-            changes (wff/generate-library-changes fdata (deref fonts/fontsdb))]
+            changes (cff/generate-library-changes fdata (deref fonts/fontsdb))]
         (when-let [event (commit-deleted-font-fixes it changes)]
           (rx/of event))))))
