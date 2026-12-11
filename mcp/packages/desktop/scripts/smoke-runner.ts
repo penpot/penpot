@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { app, BrowserWindow, dialog, Menu } from "electron";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Native smoke test: run the production entry without an inspector, against a
@@ -105,7 +105,14 @@ async function run() {
         "--status-token",
         "first"
     );
-    const initialToolRequest = process.env.PENPOT_DESKTOP_SMOKE_INITIAL_MODE === "tool";
+    const initialMode = process.env.PENPOT_DESKTOP_SMOKE_INITIAL_MODE ?? "startup";
+    const initialToolRequest = initialMode.endsWith("tool");
+    const trayPreference = initialMode.startsWith("tray");
+    mkdirSync(app.getPath("userData"), { recursive: true });
+    const settingsPath = join(app.getPath("userData"), "settings.json");
+    if (trayPreference) {
+        writeFileSync(settingsPath, JSON.stringify({ startInTray: true }));
+    }
     if (initialToolRequest) {
         process.argv.push("--open-request-id", "initial");
     }
@@ -167,14 +174,33 @@ async function run() {
         assert.equal(exitCode, 0);
     };
     assert.equal(await page('sessionStorage.getItem("activation")'), "local");
-    assert.equal(window.isVisible(), true);
+    const expectedHidden = trayPreference && (process.platform === "win32" || process.platform === "darwin");
+    assert.equal(window.isVisible(), !expectedHidden);
+    if (expectedHidden && app.dock) {
+        assert.equal(app.dock.isVisible(), false);
+    }
+    const preference = Menu.getApplicationMenu()!.items[0].submenu!.items.find(
+        (item) => item.label === "Start in tray (if supported)"
+    )!;
+    assert.equal(preference.checked, trayPreference);
+    preference.click();
+    assert.equal(JSON.parse(readFileSync(settingsPath, "utf8")).startInTray, !trayPreference);
+    assert.equal(window.isVisible(), !expectedHidden, "Changing startup preference must not change current visibility");
     await page('changeStatus("login-required")');
     await waitFor(
         () => reports.some((item) => item.report.tabs[0]?.status?.authentication === "login-required"),
         "Login-required status was not delivered"
     );
     assert.equal(window.isVisible(), true);
+    if (app.dock) {
+        await waitFor(() => app.dock.isVisible(), "Login prompt did not restore the Dock icon");
+    }
     assert.equal(window.contentView.children.length, 1);
+    if (trayPreference) {
+        console.log("Tray startup preference and login reveal smoke passed");
+        finish(0);
+        return;
+    }
     if (!initialToolRequest) {
         assert.equal(
             reports.some((item) => item.report.requests?.length),

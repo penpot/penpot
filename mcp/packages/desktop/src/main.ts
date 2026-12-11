@@ -7,6 +7,7 @@ import { allowLocalSocket } from "./policy";
 import { DesktopTab } from "./DesktopTab";
 import { OpenTabRequests, LOGIN_REQUIRED } from "./OpenTabRequests";
 import { DesktopLogger, getLogUrl } from "./DesktopLogger";
+import { DesktopSettings } from "./DesktopSettings";
 import type { TabStripState } from "./TabStrip";
 
 app.setName("Penpot MCP Desktop");
@@ -19,6 +20,7 @@ if (!app.commandLine.hasSwitch("user-data-dir")) {
     app.setPath("userData", join(app.getPath("appData"), "PenpotMcpDesktop"));
 }
 const logger = new DesktopLogger();
+const settings = new DesktopSettings(app.getPath("userData"), logger);
 logger.info("process-started", { platform: process.platform, arch: process.arch, electron: process.versions.electron });
 process.on("uncaughtExceptionMonitor", (error) => logger.error("uncaught-exception", error));
 process.on("unhandledRejection", (error) => logger.error("unhandled-rejection", error));
@@ -221,6 +223,22 @@ function update(): void {
         { label: "New tab", accelerator: "CmdOrCtrl+T", enabled: tabs.length < 32, click: newUserTab },
         { label: "Close tab", accelerator: "CmdOrCtrl+W", enabled: !!tab, click: () => void tab?.close() },
     ];
+    const startupPreference: Electron.MenuItemConstructorOptions = {
+        label: "Start in tray (if supported)",
+        type: "checkbox",
+        checked: settings.startInTray,
+        click: (item) => {
+            try {
+                settings.setStartInTray(item.checked);
+                logger.info("startup-preference-changed", { startInTray: settings.startInTray });
+            } catch (error) {
+                logger.error("settings-save-failed", error);
+                showWindow();
+                dialog.showErrorBox("Could not save desktop settings", String(error));
+            }
+            update();
+        },
+    };
     const menu = Menu.buildFromTemplate([
         { label: label.slice(0, 100), enabled: false },
         { label: "Show Penpot", click: () => showWindow() },
@@ -231,6 +249,7 @@ function update(): void {
             submenu: tabMenu.map((item) => ({ ...item, accelerator: undefined })),
         },
         { type: "separator" },
+        { ...startupPreference },
         { label: "Quit Penpot Desktop", click: () => app.quit() },
     ]);
     tray?.setContextMenu(menu);
@@ -240,6 +259,7 @@ function update(): void {
                 label: "Penpot",
                 submenu: [
                     { label: "Minimize", click: () => window.minimize() },
+                    { ...startupPreference },
                     { label: "Quit", click: () => app.quit() },
                 ],
             },
@@ -365,10 +385,21 @@ if (!app.requestSingleInstanceLock({ config })) {
                 throw new Error("Desktop icons are missing. Rebuild the desktop app.");
             }
             app.dock?.setIcon(appIcon);
+            try {
+                tray = new Tray(trayIcon);
+                tray.on("click", () => showWindow());
+            } catch (error) {
+                logger.error("tray-create-failed", error);
+            }
+            const startInTray = settings.shouldStartInTray(process.platform, !!tray && !tray.isDestroyed());
+            logger.info("startup-visibility", { requestedTray: settings.startInTray, startInTray });
+            if (startInTray) {
+                app.dock?.hide();
+            }
             window = new BrowserWindow({
                 width: 1400,
                 height: 900,
-                show: true,
+                show: !startInTray,
                 skipTaskbar: false,
                 title: "Penpot MCP Desktop",
                 icon: appIcon,
@@ -407,7 +438,12 @@ if (!app.requestSingleInstanceLock({ config })) {
             void window
                 .loadFile(join(__dirname, "shell.html"))
                 .catch((error) => logger.error("tab-strip-load-failed", error));
-            window.on("show", () => logger.info("window-shown"));
+            window.on("show", () => {
+                logger.info("window-shown");
+                if (app.dock && !app.dock.isVisible()) {
+                    void app.dock.show().catch((error) => logger.error("dock-show-failed", error));
+                }
+            });
             window.on("minimize", () => logger.info("window-minimized"));
             window.on("restore", () => logger.info("window-restored"));
             logger.info("window-created", { visible: window.isVisible() });
@@ -418,8 +454,6 @@ if (!app.requestSingleInstanceLock({ config })) {
                     window.minimize();
                 }
             });
-            tray = new Tray(trayIcon);
-            tray.on("click", () => showWindow());
             createTab = () => {
                 let created: DesktopTab;
                 created = new DesktopTab(
@@ -447,7 +481,10 @@ if (!app.requestSingleInstanceLock({ config })) {
             } else {
                 // Fresh server/manual launches provide an initial editor for login and use.
                 // Reattachments go through second-instance and never reach this branch.
-                createTab().show();
+                const initialTab = createTab();
+                if (!startInTray) {
+                    initialTab.show();
+                }
             }
             for (const id of queuedOpens.splice(0)) {
                 openTab(id);

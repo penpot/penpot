@@ -3,7 +3,7 @@
 ## Purpose
 
 - Run the existing Penpot webapp in a persistent native browser host.
-  - Keep agent execution available while minimized, with a persistent taskbar/dock entry.
+  - Keep agent execution available while minimized or started in the tray, with a way to show the editor.
   - Retain normal editing, login and rendering.
 - Connect the integrated MCP plugin to the local server automatically.
   - No manual plugin installation or connection selection.
@@ -43,7 +43,7 @@ pnpm run bootstrap --desktop
   - Without the option: existing dependency installation, MCP build and server/plugin startup.
   - With `--desktop`: prepare the platform-specific Electron runtime, build the app and start the MCP server and desktop app.
   - After the status endpoint is listening, the server launches or reattaches Electron without waiting for login or a plugin connection.
-  - A fresh app opens one visible tab; an existing app keeps its tabs, selection and visibility, including an intentionally empty app.
+  - A fresh app opens one initial tab and follows the saved startup visibility preference; an existing app keeps its tabs, selection and visibility, including an intentionally empty app.
   - Startup errors appear in the server console and `desktop_status`; MCP remains available, and a later tab request retries the launch.
   - Runtime download happens before server startup, outside the tool connection timeout.
   - `PENPOT_MCP_DESKTOP=true` selects the same mode.
@@ -65,12 +65,27 @@ pnpm run bootstrap --desktop
 - Missing login immediately fails `desktop_open_tab` with `login_required` and reveals the app.
   - The agent asks the user to log in and notify it when finished, then retries `desktop_open_tab`.
   - The failed request never resumes after login; the retry creates a new tab using the shared authenticated profile.
-  - The app starts visibly, even before login status is known. Minimize it through the window or app/tray menu when desired.
+  - Login always reveals the app, including after tray-first startup. Minimize it through the window or app/tray menu when desired.
   - Window close minimizes and keeps the taskbar/dock entry. Explicit Quit ends the app and its execution state.
 - `pnpm run desktop:open` opens the native app directly for diagnosis.
   - It uses `PENPOT_MCP_DESKTOP_URL` and the same persistent profile.
   - If the app is already running, a manual launch restores its existing window and preserves its server callback.
   - A fresh manual launch has no status callback; server startup supplies it without adding a tab. A later `desktop_open_tab` request also supplies it and creates its requested tab.
+
+## Startup preference
+
+- **Start in tray (if supported)** is a checkbox in both the tray menu and the Penpot application menu.
+  - Disabled by default: a fresh app starts visibly.
+  - Changes are saved immediately and apply on the next launch; toggling does not hide or show the current window.
+  - On Windows and macOS, enabling it starts the editor hidden with a tray/menu-bar icon and no taskbar/Dock entry.
+  - Linux currently falls back to visible startup because Electron does not establish whether the desktop exposes a usable tray icon. Tray creation failure also falls back to visible startup.
+- **Show Penpot** in the tray reveals the editor; login and other required interactions still reveal it automatically.
+  - Showing the editor restores its normal taskbar/Dock presence.
+  - The preference does not change minimize or close behaviour; closing the window still minimizes it.
+- Preferences are app-wide and stored in `settings.json` under Electron's `userData` directory.
+  - Default directory: `%APPDATA%/PenpotMcpDesktop` on Windows, `~/Library/Application Support/PenpotMcpDesktop` on macOS, and `$XDG_CONFIG_HOME/PenpotMcpDesktop` (normally `~/.config/PenpotMcpDesktop`) on Linux.
+  - An explicit Electron `--user-data-dir` also relocates the settings.
+  - Missing or invalid settings use visible startup. Invalid settings and save failures are reported in the console; save failures also display an error dialog.
 
 ## Tabs
 

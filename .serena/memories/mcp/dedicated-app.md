@@ -4,7 +4,7 @@
 
 - Reliable agent operation without managing a browser tab
   - Prevent background-tab suspension from interrupting MCP activity.
-  - Keep Penpot available while minimized, with a persistent taskbar/dock entry so the user can always inspect it.
+  - Keep Penpot available while minimized or started in the tray, with a discoverable way to show the editor.
 - Automatic connection to the local MCP server
   - Launch or reuse the dedicated app when a client explicitly requests a new tab.
   - Eliminate manual plugin connection steps.
@@ -34,7 +34,7 @@
   - Continues to handle agent requests and local filesystem operations.
 - Electron hosts the regular Penpot webapp
   - Owns the browser profile, window, tray and process lifecycle.
-  - Starts visibly and keeps the existing execution environment alive while minimized.
+  - Starts visibly by default; an app-wide preference permits tray-first startup on supported platforms. Both modes retain the execution environment.
   - Shows the editor when requested or when interaction is necessary.
 - Webapp and integrated plugin support native-app integration
   - Accept a session-specific MCP target and automatic-connect request.
@@ -54,7 +54,7 @@
 ## Intended user experience
 
 - Server startup in desktop mode
-  - Launch a fresh app visibly with one initial tab for login and editing; connect automatically when authenticated.
+  - Launch a fresh app with one initial tab for login and editing, following its saved startup visibility preference; connect automatically when authenticated.
   - Reattach an existing app without creating tabs, changing selection or revealing its window, including if the user closed all tabs.
   - Startup does not assign a tab to an agent or wait for login/plugin readiness.
   - A launch failure leaves MCP available for diagnostics and a later tool retry.
@@ -129,7 +129,12 @@
   - Reuse the current connection-selection mechanism; do not make a single global active tab the routing target for agent requests.
 - Browser lifecycle and visibility
   - Host the existing editor in a controlled browser window.
-  - Start with a visible window; background operation must retain a discoverable taskbar/dock entry.
+  - Default to visible startup; the checkbox "Start in tray (if supported)" appears in both tray and Penpot menus.
+    - Persist the preference in `settings.json` under Electron `userData`; changes affect only subsequent launches.
+    - Tray-first startup currently supports Windows/macOS when tray creation succeeds. Linux falls back to visible startup because tray construction does not prove a usable desktop tray host.
+    - Restore the macOS Dock icon when revealing the window. Login and other intervention paths always reveal it.
+    - Keep minimize/close behaviour unchanged; the setting controls startup only.
+    - `DesktopSettings` owns persistence, validation and the startup support policy; see the desktop README for paths and fallback behaviour.
   - Manage tray, restore, minimize and explicit quit actions. A manual launch of an already running app restores its window without replacing the active server callback.
   - Detect page-load failures, unresponsive content and renderer crashes.
 - Persistent browser profile
@@ -312,7 +317,7 @@
 
 ### User intervention
 
-- Show the window initially and restore it when interaction is required
+- Follow the startup visibility preference and always restore the window when interaction is required
   - Initial authentication checks must not cause premature login prompts.
   - Network outages and MCP disconnections must not be classified as login failures.
 - Avoid repeated focus changes
