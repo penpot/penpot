@@ -185,3 +185,14 @@
     (t/is (= [] (await (rename-page-events store page-id name))))
     (t/is (= [:app.main.data.changes/commit-changes]
              (map ptk/type (await (rename-page-events store page-id "Renamed")))))))
+
+;; ---------------------------------------------------------------------------
+;; WASM skips the SVG-era file-media data-URI prefetch on page open.
+;; ---------------------------------------------------------------------------
+
+(t/deftest wasm-skips-page-file-media-prefetch
+  (let [file (cthf/sample-file :file1 :page-label :page1)
+        wasm (ths/setup-store file {:renderer :wasm})
+        svg  (ths/setup-store file {:renderer :svg})]
+    (t/is (false? (dwpg/prefetch-page-file-media? @wasm)))
+    (t/is (true? (dwpg/prefetch-page-file-media? @svg)))))
