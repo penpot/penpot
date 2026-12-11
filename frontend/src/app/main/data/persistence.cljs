@@ -9,7 +9,6 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
-   [app.common.files.changes :as cfc]
    [app.common.files.changes-merge :as mch]
    [app.common.logging :as log]
    [app.common.time :as ct]
@@ -931,15 +930,11 @@
 
 (defn- with-changes
   "Adds the changes of a queue entry to the save params, one group per
-  commit so the backend can reject them one by one. The frontend-only
-  `:validate-shapes` changes are stripped: the backend ignores them, but
-  they would otherwise be stored and broadcast to peers, who cannot run
-  them."
+  commit so the backend can reject them one by one."
   [params {:keys [commits]}]
   (assoc params :changes-with-metadata
          (mapv (fn [{:keys [id origin redo-changes]}]
-                 (cond-> {:commit-id id
-                          :changes (vec (cfc/skip-validate-changes redo-changes))}
+                 (cond-> {:commit-id id :changes (vec redo-changes)}
                    (keyword? origin)
                    (assoc :hint-origin origin)))
                commits)))

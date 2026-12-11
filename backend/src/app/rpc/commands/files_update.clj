@@ -989,9 +989,17 @@
        (mapv (fn [row]
                (update row :changes blob/decode)))))
 
+(defn- broadcast-changes
+  "The changes to send to peers. The frontend-only `:validate-shapes` change
+  is stored with the revision but must not reach other sessions: they would
+  run it against their own libraries and pending commits, and could drop the
+  remote change."
+  [changes]
+  (vec (cpc/skip-validate-changes changes)))
+
 (defn- send-repair-notifications
   [cfg {:keys [team session-id] :as params} file repair]
-  (let [changes  (:changes repair)
+  (let [changes  (broadcast-changes (:changes repair))
         lchanges (filter library-change? changes)
         msgbus   (::mbus/msgbus cfg)]
 
@@ -1019,7 +1027,8 @@
 
 (defn- send-notifications!
   [cfg {:keys [team changes session-id] :as params} file]
-  (let [lchanges (filter library-change? changes)
+  (let [changes  (broadcast-changes changes)
+        lchanges (filter library-change? changes)
         msgbus   (::mbus/msgbus cfg)]
 
     (mbus/pub! msgbus
