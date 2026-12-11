@@ -309,8 +309,10 @@
 
 (defn invalidate-organization-sso-cache-by-team
   "Invalidates the organization-SSO authorization cache entries reached through
-  the given team, so the next request is checked against the organization the
-  team belongs to now. Used when the team joins or leaves an organization."
+  the given team, so the next request this backend instance handles is checked
+  against the organization that owns what it reaches now. Used when the team
+  joins or leaves an organization, and when files or a project leave the team.
+  Other backend instances keep their entries until they expire."
   [team-id]
   (cache/invalidate-if organization-sso-auth-cache #(= (:team-id %) team-id)))
 
@@ -425,7 +427,9 @@
    cannot skip the SSO of the one that owns what the request reads. Each is
    checked with nitrate/sso-session-authorized?, and an authorized result is
    cached by [profile-id reference] for 15 minutes to avoid repeated lookups,
-   so a pass cached for one organization never authorizes another.
+   so a pass cached for one reference never authorizes another. The passes
+   cached through a team are dropped when it changes organization, or when
+   files or a project leave it (see invalidate-organization-sso-cache-by-team).
 
    Only activates when:
    - Nitrate flag is enabled
@@ -433,9 +437,11 @@
    - Endpoint is not marked with ::nitrate/organization-sso false
 
    Raises :nitrate-sso-required error if user is not authorized in one of those
-   organizations. The error carries that :organization-id and the request's
-   :team-id so the client can restart the SSO flow (via :check-nitrate-sso)
-   instead of reporting a plain permission failure."
+   organizations. The error carries that :organization-id and a :team-id, so
+   the client can restart the SSO flow (via :check-nitrate-sso) instead of
+   reporting a plain permission failure. The :team-id is the team of the
+   failing team, project, or file reference, or, for the :organization-id
+   param, the team of the request's first team, project, or file."
   [_ f mdata]
   (if (and (contains? cf/flags :admin-console)
            (::auth mdata true) ;; only for endpoints that needs auth

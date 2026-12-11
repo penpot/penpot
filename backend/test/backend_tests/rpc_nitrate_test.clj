@@ -983,6 +983,46 @@
                                :project-id (:project-id other)})))
       (t/is (= 1 @team-lookups)))))
 
+(t/deftest move-files-drops-the-cached-sso-passes-of-the-files
+  (let [profile         (th/create-profile* 421 {:is-active true})
+        file            (th/create-file* 421 {:profile-id (:id profile)
+                                              :project-id (:default-project-id profile)})
+        sso-team        (th/create-team* 422 {:profile-id (:id profile)})
+        sso-project     (th/create-project* 422 {:profile-id (:id profile)
+                                                 :team-id (:id sso-team)})
+        organization-id (uuid/random)
+        gate            (method-sso-gate :get-file)]
+    (with-redefs [nitrate/call (organization-sso-mock (:id sso-team) (active-sso organization-id) {})
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (sso-gate-call gate (:id profile) {:id (:id file)})))
+      (t/is (th/success? (th/command! {::th/type :move-files
+                                       ::rpc/profile-id (:id profile)
+                                       :ids #{(:id file)}
+                                       :project-id (:id sso-project)})))
+      (let [data (ex-data (sso-gate-call gate (:id profile) {:id (:id file)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= (:id sso-team) (:team-id data)))))))
+
+(t/deftest move-project-drops-the-cached-sso-passes-of-the-project
+  (let [profile         (th/create-profile* 431 {:is-active true})
+        project         (th/create-project* 431 {:profile-id (:id profile)
+                                                 :team-id (:default-team-id profile)})
+        sso-team        (th/create-team* 432 {:profile-id (:id profile)})
+        organization-id (uuid/random)
+        gate            (method-sso-gate :get-project)]
+    (with-redefs [nitrate/call (organization-sso-mock (:id sso-team) (active-sso organization-id) {})
+                  audit/submit (constantly nil)]
+      (t/is (= ::handler-called (sso-gate-call gate (:id profile) {:id (:id project)})))
+      (t/is (th/success? (th/command! {::th/type :move-project
+                                       ::rpc/profile-id (:id profile)
+                                       :project-id (:id project)
+                                       :team-id (:id sso-team)})))
+      (let [data (ex-data (sso-gate-call gate (:id profile) {:id (:id project)}))]
+        (t/is (= :nitrate-sso-required (:code data)))
+        (t/is (= organization-id (:organization-id data)))
+        (t/is (= (:id sso-team) (:team-id data)))))))
+
 (defn- object-id
   [file-id]
   (thc/fmt-object-id file-id (uuid/random) (uuid/random) "frame"))
