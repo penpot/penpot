@@ -1487,7 +1487,8 @@
     (t/testing "retry-job leaves the running job alone"
       (let [id (mk-running cfg)]
         (t/is (thrown-with-msg? Exception #"missing ::mtx/metrics"
-                                (jobs/retry-job bare id 1 (ct/in-past {:minutes 1})
+                                (jobs/retry-job bare id (:scheduled-at (jobs/get-job cfg id))
+                                                1 (ct/in-past {:minutes 1})
                                                 test-error :backoff)))
         (t/is (= "running" (state id)))
         (t/is (= ["start"] (get-kinds id)))))
@@ -1538,7 +1539,8 @@
 
     (t/testing "retry-job schedules the next attempt and stores the retry event"
       (let [job-id (mk-running cfg)]
-        (t/is (= 1 (rolled-back #(jobs/retry-job % job-id 1 (ct/now) test-error :backoff))))
+        (t/is (= 1 (rolled-back #(jobs/retry-job % job-id (:scheduled-at (jobs/get-job cfg job-id))
+                                                 1 (ct/now) test-error :backoff))))
         (t/is (= {:status "retry" :kinds ["start" "retry"]} (state job-id)))))
 
     (t/testing "complete stores the end event with its result"
@@ -1579,16 +1581,64 @@
     (t/testing "only the first claim left a start event"
       (t/is (= ["start"] (get-kinds job-id))))))
 
+(t/deftest replayed-retry-does-not-reschedule-a-later-claim
+  (let [cfg      (make-cfg (get-job-defs))
+        job-id   (mk-running cfg)
+        first-at (:scheduled-at (jobs/get-job cfg job-id))
+        next-at  (ct/in-future {:minutes 1})]
+    (t/is (= 1 (jobs/retry-job cfg job-id first-at 1 next-at test-error :backoff)))
+    (t/is (= 1 (jobs/claim cfg job-id (:scheduled-at (jobs/get-job cfg job-id)))))
+    (let [before (jobs/get-job cfg job-id)
+          events (get-events job-id)]
+      (t/is (zero? (jobs/retry-job cfg job-id first-at 1 next-at test-error :backoff)))
+      (t/is (= "running" (:status (jobs/get-job cfg job-id))))
+      (t/is (= (:scheduled-at before) (:scheduled-at (jobs/get-job cfg job-id))))
+      (t/is (= events (get-events job-id))))))
+
+(t/deftest retry-with-the-same-time-advances-the-schedule
+  (let [cfg    (make-cfg (get-job-defs))
+        job-id (mk-running cfg)
+        at     (:scheduled-at (jobs/get-job cfg job-id))]
+    (t/is (= 1 (jobs/retry-job cfg job-id at 0 at test-error :noop)))
+    (let [next-at (:scheduled-at (jobs/get-job cfg job-id))]
+      (t/is (ct/is-after? next-at at))
+      (t/is (= 1 (jobs/claim cfg job-id next-at)))
+      (t/is (zero? (jobs/retry-job cfg job-id at 0 at test-error :noop)))
+      (t/is (= "running" (:status (jobs/get-job cfg job-id)))))))
+
+(t/deftest replayed-retry-does-not-change-a-pending-retry
+  (let [cfg    (make-cfg (get-job-defs))
+        job-id (mk-running cfg)
+        at     (:scheduled-at (jobs/get-job cfg job-id))]
+    (t/is (= 1 (jobs/retry-job cfg job-id at 1 (ct/now) test-error :backoff)))
+    (let [before (jobs/get-job cfg job-id)
+          events (get-events job-id)]
+      (t/is (zero? (jobs/retry-job cfg job-id at 1 (ct/in-future {:minutes 1})
+                                   test-error :backoff)))
+      (t/is (= (:scheduled-at before) (:scheduled-at (jobs/get-job cfg job-id))))
+      (t/is (= events (get-events job-id))))))
+
+(t/deftest concurrent-retries-of-one-attempt-write-one-event
+  (let [cfg    (make-cfg (get-job-defs))
+        job-id (mk-running cfg)
+        at     (:scheduled-at (jobs/get-job cfg job-id))
+        retry  #(jobs/retry-job cfg job-id at 1 (ct/now) test-error :backoff)]
+    (t/is (= [0 1] (sort (race retry retry))))
+    (t/is (= "retry" (:status (jobs/get-job cfg job-id))))
+    (t/is (= ["start" "retry"] (get-kinds job-id)))))
+
 (t/deftest retry-job-records-a-retry-event-per-reason
   (let [cfg    (make-cfg (get-job-defs))
         job-id (mk-running cfg)]
     (t/testing "a backoff increments the counter and reports the new attempt"
-      (jobs/retry-job cfg job-id 1 (ct/now) test-error :backoff)
+      (jobs/retry-job cfg job-id (:scheduled-at (jobs/get-job cfg job-id)) 1 (ct/now) test-error :backoff)
       (t/is (= {:attempt 2 :reason "backoff"}
                (:payload (last (get-events job-id))))))
 
     (t/testing "a noop keeps the counter and re-reports the same attempt"
-      (jobs/retry-job cfg job-id 1 (ct/now) test-error :noop)
+      (let [at (:scheduled-at (jobs/get-job cfg job-id))]
+        (jobs/claim cfg job-id at)
+        (jobs/retry-job cfg job-id at 1 (ct/now) test-error :noop))
       (t/is (= {:attempt 2 :reason "noop"}
                (:payload (last (get-events job-id))))))
 
@@ -1597,8 +1647,9 @@
 
     (t/testing "a terminal job gets no retry and no event"
       (th/db-update! :job {:status "failed"} {:id job-id})
-      (t/is (= 0 (jobs/retry-job cfg job-id 2 (ct/now) test-error :backoff)))
-      (t/is (= ["start" "retry" "retry"] (get-kinds job-id))))))
+      (t/is (= 0 (jobs/retry-job cfg job-id (:scheduled-at (jobs/get-job cfg job-id))
+                                 2 (ct/now) test-error :backoff)))
+      (t/is (= ["start" "retry" "start" "retry"] (get-kinds job-id))))))
 
 (t/deftest complete-records-an-end-event
   (let [cfg    (make-cfg (get-job-defs))
@@ -1737,7 +1788,7 @@
                          :error  (db/json jobs/orphan-error)}
                    {:id job-id})
     (t/is (zero? (jobs/claim cfg job-id at)))
-    (t/is (zero? (jobs/retry-job cfg job-id 1 (ct/now) test-error :backoff)))
+    (t/is (zero? (jobs/retry-job cfg job-id at 1 (ct/now) test-error :backoff)))
     (t/is (zero? (jobs/complete cfg :job-id job-id :result {:v 1})))
     (t/is (zero? (jobs/fail cfg job-id test-error)))
     (t/is (zero? (jobs/cancel cfg job-id)))
@@ -1787,7 +1838,8 @@
             before (job-columns cfg job-id)]
         (with-failing-event
           #(t/is (thrown? Exception
-                          (jobs/retry-job cfg job-id 1 (ct/in-past {:minutes 1})
+                          (jobs/retry-job cfg job-id (:scheduled-at before)
+                                          1 (ct/in-past {:minutes 1})
                                           test-error :backoff))))
         (unchanged job-id before)
         (t/is (= ["start"] (get-kinds job-id)))))
