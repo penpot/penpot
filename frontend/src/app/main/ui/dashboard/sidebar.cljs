@@ -59,8 +59,8 @@
   {::mf/private true}
   [{:keys [item is-selected]}]
   (let [dstate           (mf/deref refs/dashboard-local)
-        selected-files   (:selected-files dstate)
-        selected-project (:selected-project dstate)
+        selected-files   (mf/deref refs/selected-files)
+        selected-project (mf/deref refs/selected-project)
         edit-id          (:project-for-edit dstate)
 
         local*           (mf/use-state
@@ -131,14 +131,14 @@
 
         on-drop
         (mf/use-fn
-         (mf/deps item selected-files)
+         (mf/deps item selected-files selected-project)
          (fn [_]
            (swap! local* assoc :dragging? false)
            ;; A drop can arrive with nothing selected (e.g. a drag
            ;; started in another tab); there is nothing to move then.
            (when (and (seq selected-files)
                       (not= selected-project (:id item)))
-             (let [data  {:ids selected-files
+             (let [data  {:ids (into #{} (keys selected-files))
                           :project-id (:id item)}
                    mdata {:on-success on-drop-success}]
                (st/emit! (dd/move-files (with-meta data mdata)))))))]
