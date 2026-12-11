@@ -1620,29 +1620,30 @@
                                       "the save lands")))))))
 
 ;; Scenario: an edit carries the frontend-only :validate-shapes change. The
-;; backend ignores it, so sending it would only store it and broadcast it to
-;; peers. Proves: the save strips it from the request.
-(t/deftest ^:async a-save-strips-validate-shapes-changes
+;; backend stores it and strips it from the peer broadcast; the save must
+;; send it as usual. Proves: the save keeps it in the request.
+(t/deftest ^:async a-save-keeps-validate-shapes-changes
   (await
    (with-persistence
      (^:async fn [{:keys [file-id response answers requests requests$ store]}]
-       (let [page-id (uuid/next)
-             edit    {:type :mod-page :id page-id :name "Edited"}
-             commit  (ptk/data-event ::dch/commit
-                                     {:id (uuid/next)
-                                      :file-id file-id
-                                      :file-revn 0
-                                      :file-vern 0
-                                      :source :local
-                                      :features #{}
-                                      :redo-changes [edit {:type :validate-shapes
-                                                           :page-id page-id
-                                                           :shape-ids []
-                                                           :context "test"}]
-                                      :undo-changes []})]
+       (let [page-id  (uuid/next)
+             edit     {:type :mod-page :id page-id :name "Edited"}
+             validate {:type :validate-shapes
+                       :page-id page-id
+                       :shape-ids []
+                       :context "test"}
+             commit   (ptk/data-event ::dch/commit
+                                      {:id (uuid/next)
+                                       :file-id file-id
+                                       :file-revn 0
+                                       :file-vern 0
+                                       :source :local
+                                       :features #{}
+                                       :redo-changes [edit validate]
+                                       :undo-changes []})]
          (ptk/emit! store commit ::dps/force-persist)
          (await (async/wait-for #(= 1 (count @requests)) "the edit is sent" {:signal requests$}))
-         (t/is (= [edit] (get-in (first @requests) [1 :changes-with-metadata 0 :changes])))
+         (t/is (= [edit validate] (get-in (first @requests) [1 :changes-with-metadata 0 :changes])))
          (await (thp/answer! response answers {:revn 1}))
          (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
                                       "the save lands")))))))
