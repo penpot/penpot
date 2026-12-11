@@ -664,9 +664,10 @@
     (some-> (get-debug-fault changes) (raise-debug-fault)))
   (let [file (with-validation-timing cfg :process-changes-ms "process-changes"
                (update file :data (fn [data]
-                                    (-> data
-                                        (cpc/process-changes changes)
-                                        (d/without-nils)))))]
+                                    (binding [cpc/*reject-invalid-moves* true]
+                                      (-> data
+                                          (cpc/process-changes changes)
+                                          (d/without-nils))))))]
     (validate-file cfg file libs changes skip-validate)
     file))
 
@@ -842,9 +843,10 @@
           (let [repaired (with-validation-timing cfg :reprocess-changes-ms "reprocess-changes"
                            (update (:file result) :data
                                    (fn [data]
-                                     (-> data
-                                         (cpc/process-changes changes)
-                                         (d/without-nils)))))
+                                     (binding [cpc/*reject-invalid-moves* true]
+                                       (-> data
+                                           (cpc/process-changes changes)
+                                           (d/without-nils))))))
                 scope    (into repair-changes changes)]
 
             (fdata/with-untracked

@@ -480,6 +480,13 @@
   to the processor backend."
   nil)
 
+(def ^:dynamic *reject-invalid-moves*
+  "When true, a `:mov-objects` change whose parent or moved shapes do not
+  exist raises `:invalid-move` instead of being skipped. Other refused
+  moves (see `valid-move?`) are still skipped. Bound by the backend save
+  path."
+  false)
+
 (defmulti process-change (fn [_ change] (:type change)))
 (defmulti process-operation (fn [_ op] (:type op)))
 
@@ -808,40 +815,44 @@
       (d/update-in-when data [:pages-index page-id :objects] reg-objects)
       (d/update-in-when data [:components component-id :objects] reg-objects))))
 
+(defn- calculate-invalid-targets
+  [objects shape-id]
+  (let [reduce-fn #(into %1 (calculate-invalid-targets objects %2))]
+    (->> (get-in objects [shape-id :shapes])
+         (reduce reduce-fn #{shape-id}))))
+
+(defn valid-move?
+  "True when `shape-id` can be moved into `parent-id` in `objects`: both
+  exist, the target is not the shape or one of its descendants, the move
+  creates no component nesting loop and, unless `allow-altering-copies`
+  (or the deprecated `syncing`) is set, neither the origin nor the target
+  is inside a component copy. The worker replays this on trimmed shapes:
+  see `app.worker.trim`."
+  [objects parent-id shape-id & {:keys [allow-altering-copies syncing]}]
+  (let [shape  (get objects shape-id)
+        parent (get objects parent-id)]
+    (and (some? shape)
+         (some? parent)
+         (not ((calculate-invalid-targets objects shape-id) parent-id))
+         (not (cfh/components-nesting-loop? objects shape-id parent-id))
+         (or
+          ;; In some cases (like a component swap) it's allowed to
+          ;; change the structure of a copy
+          allow-altering-copies
+
+          ;; DEPRECATED, remove once v2.12 released
+          syncing
+
+          (and
+           ;; We don't want to change the structure of component copies
+           (not (ctk/in-component-copy? (get objects (:parent-id shape))))
+           ;; We need to check the origin and target frames
+           (not (ctk/in-component-copy? parent)))))))
+
 (defmethod process-change :mov-objects
   ;; FIXME: ignore-touched is no longer used, so we can consider it deprecated
   [data {:keys [parent-id shapes index page-id component-id #_ignore-touched after-shape allow-altering-copies syncing]}]
-  (letfn [(calculate-invalid-targets [objects shape-id]
-            (let [reduce-fn #(into %1 (calculate-invalid-targets objects %2))]
-              (->> (get-in objects [shape-id :shapes])
-                   (reduce reduce-fn #{shape-id}))))
-
-          ;; Avoid placing a shape as a direct or indirect child of itself, or
-          ;; inside its main component if it's in a copy, or inside a copy, or
-          ;; from a copy
-          ;; The worker replays this on trimmed shapes: see `app.worker.trim`.
-          (is-valid-move? [objects shape-id]
-            (let [invalid-targets (calculate-invalid-targets objects shape-id)
-                  shape (get objects shape-id)]
-              (and shape
-                   (not (invalid-targets parent-id))
-                   (not (cfh/components-nesting-loop? objects shape-id parent-id))
-                   (or
-                    ;; In some cases (like a component
-                    ;; swap) it's allowed to change the
-                    ;; structure of a copy
-                    allow-altering-copies
-
-                    ;; DEPRECATED, remove once v2.12 released
-                    syncing
-
-                    (and
-                     ;; We don't want to change the structure of component copies
-                     (not (ctk/in-component-copy? (get objects (:parent-id shape))))
-                     ;; We need to check the origin and target frames
-                     (not (ctk/in-component-copy? (get objects parent-id))))))))
-
-          (insert-items [prev-shapes index shapes]
+  (letfn [(insert-items [prev-shapes index shapes]
             (let [prev-shapes (or prev-shapes [])]
               (if index
                 (d/insert-at-index prev-shapes index shapes)
@@ -890,12 +901,20 @@
                       (validate-shape shape page-id)))
             objects)
 
+          (invalid-shape-ids [objects]
+            (into []
+                  (remove #(valid-move? objects parent-id %
+                                        :allow-altering-copies allow-altering-copies
+                                        :syncing syncing))
+                  shapes))
+
           (move-objects [objects]
-            (let [parent (get objects parent-id)]
+            (let [parent      (get objects parent-id)
+                  invalid-ids (when (seq shapes) (invalid-shape-ids objects))]
               ;; Do not proceed with the move if parent does not
               ;; exists; this can happen on a race condition when an
               ;; inflight move operations lands when parent is deleted
-              (if (and (seq shapes) (every? (partial is-valid-move? objects) shapes) parent)
+              (if (and (seq shapes) (empty? invalid-ids))
                 (let [index    (or (some-> (d/index-of (:shapes parent) after-shape) inc) index)
                       frame-id (if (cfh/frame-shape? parent)
                                  (:id parent)
@@ -919,7 +938,24 @@
                     ;; Perform validation of the affected shapes
                     (reduce validate-shape $ shapes)))
 
-                objects)))]
+                (do
+                  (when (and *reject-invalid-moves* (seq shapes))
+                    (let [missing (into [] (remove #(contains? objects %)) shapes)
+                          reason  (cond
+                                    (nil? parent)   :parent-not-found
+                                    (seq missing)   :shape-not-found)]
+                      (when reason
+                        (ex/raise :type :validation
+                                  :code :invalid-move
+                                  :hint "move cannot be applied"
+                                  :details [{:code :invalid-move
+                                             :hint "move cannot be applied"
+                                             :page-id page-id
+                                             :component-id component-id
+                                             :parent-id parent-id
+                                             :shape-ids (if (= reason :parent-not-found) shapes missing)
+                                             :reason reason}]))))
+                  objects))))]
 
     (if page-id
       (d/update-in-when data [:pages-index page-id :objects] move-objects)

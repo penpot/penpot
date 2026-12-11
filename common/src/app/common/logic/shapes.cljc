@@ -8,6 +8,7 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
@@ -463,8 +464,8 @@
             #{}
             (remove #(= % excluded-parent-id) parent-ids))))
 
-(defn generate-relocate
-  [changes parent-id to-index ids & {:keys [cell ignore-parents?]}]
+(defn- generate-relocate-valid
+  [changes parent-id to-index ids {:keys [cell ignore-parents?]}]
   (let [objects     (pcb/get-objects changes)
         ids         (cfh/order-by-indexed-shapes objects ids)
         shapes      (map (d/getf objects) ids)
@@ -692,10 +693,19 @@
           (cond-> (seq empty-variant-cont)
             (#(second (generate-delete-shapes % empty-variant-cont {}))))))))
 
-(defn generate-move-shapes-into-frame
-  "Reparent `shapes` into `frame-id`, stripping variant records when a
-   variant main leaves its container. The builder must already have
-   objects and library data."
+(defn generate-relocate
+  "Move `ids` into `parent-id`, with the changes that keep components,
+   variants, layouts and constraints coherent. Shapes whose move
+   `cfc/valid-move?` refuses are left out; with none left, `changes` is
+   returned as is."
+  [changes parent-id to-index ids & {:as options}]
+  (let [objects (pcb/get-objects changes)
+        ids     (filterv #(cfc/valid-move? objects parent-id %) ids)]
+    (if (empty? ids)
+      changes
+      (generate-relocate-valid changes parent-id to-index ids options))))
+
+(defn- generate-move-shapes-into-frame-valid
   [changes frame-id shapes objects remove-layout-data?]
   (let [parent-id          (dm/get-in objects [frame-id :parent-id])
         ids                (remove #(= % parent-id) shapes)
@@ -714,6 +724,17 @@
           (cfsh/prepare-move-shapes-into-frame frame-id shapes objects remove-layout-data?)
           (cond-> (seq empty-variant-cont)
             (#(second (generate-delete-shapes % empty-variant-cont {}))))))))
+
+(defn generate-move-shapes-into-frame
+  "Reparent `shapes` into `frame-id`, stripping variant records when a
+   variant main leaves its container. Shapes whose move `cfc/valid-move?`
+   refuses are left out; with none left, `changes` is returned as is. The
+   builder must already have objects and library data."
+  [changes frame-id shapes objects remove-layout-data?]
+  (let [shapes (filterv #(cfc/valid-move? objects frame-id %) shapes)]
+    (if (empty? shapes)
+      changes
+      (generate-move-shapes-into-frame-valid changes frame-id shapes objects remove-layout-data?))))
 
 (defn change-show-in-viewer
   [shape hide?]
