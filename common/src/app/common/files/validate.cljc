@@ -510,6 +510,15 @@
                   "This shape has token values for attributes without a token"
                   shape file page)))
 
+(defn- valid-root-position?
+  "Whether the instance root has the numeric position needed to express a
+   shape in the root's frame. A corrupt file may lack it: the geometry
+   check reports the root, and the override check is skipped instead of
+   failing."
+  [root]
+  (d/num? (dm/get-in root [:selrect :x])
+          (dm/get-in root [:selrect :y])))
+
 (defn- check-touched-overrides
   "Validate that every synced attribute of a copy that differs from its main
    has its sync group marked in :touched. The main is located the same way
@@ -525,8 +534,11 @@
                        (find-ref-shape* file page libraries root-inst))
           shape-main (when (some? root-main)
                        (find-ref-shape* file page libraries shape))]
-      (when (and (some? shape) (some? shape-main)
-                 (some? root-inst) (some? root-main))
+      (when (and (some? shape-main)
+                 (some? root-inst)
+                 (some? root-main)
+                 (valid-root-position? root-inst)
+                 (valid-root-position? root-main))
         (when-let [groups (not-empty (ctk/find-missing-touched-groups
                                       shape shape-main root-inst root-main))]
           (report-error :missing-touched-groups
