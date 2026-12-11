@@ -29,7 +29,7 @@ permissions: {}
 
 concurrency:
   group: prs-checks-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   context:
