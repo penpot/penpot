@@ -1670,6 +1670,10 @@ msgstr ""
 "La API del portapapeles no está disponible. Sirve Penpot mediante HTTPS "
 "para activar el acceso al portapapeles."
 
+#: src/app/main/data/clipboard.cljs:26
+msgid "errors.clipboard-copy-failed"
+msgstr "No se ha podido copiar al portapapeles"
+
 #: src/app/main/data/workspace/clipboard.cljs:554
 msgid "errors.clipboard-not-implemented"
 msgstr "Tu navegador no puede realizar esta operación"
@@ -6762,6 +6766,10 @@ msgstr "Desagrupar"
 #: src/app/main/data/workspace/clipboard.cljs:1242
 msgid "workspace.clipboard.copying"
 msgstr "Copiando imagen…"
+
+#: src/app/main/data/workspace/clipboard.cljs:1222
+msgid "workspace.clipboard.id-copied"
+msgstr "ID copiado al portapapeles"
 
 #: src/app/main/data/workspace/clipboard.cljs:1264
 msgid "workspace.clipboard.image-copied"
