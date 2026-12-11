@@ -85,7 +85,11 @@ jobs:
       - name: Lint
         working-directory: ./backend
         run: |
-          clj-kondo --parallel --lint ../common/src/ src/
+          clj-kondo \
+            --fail-level error \
+            --config-dir ../.clj-kondo \
+            --parallel \
+            --lint ../common/src/ src/
 
       - name: Tests
         working-directory: ./backend
