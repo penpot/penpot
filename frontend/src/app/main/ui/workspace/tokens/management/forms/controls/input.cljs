@@ -184,6 +184,14 @@
                                    (first errors)
                                    (wte/error-with-value :error/unknown value))})))))))))
 
+(defn- value-resolver
+  "Resolves what is typed in a field of the token form: with tokenscript
+  against `token-sets`, otherwise with StyleDictionary against `tokens`."
+  [tokens token-sets token token-name]
+  (if (contains? cf/flags :tokenscript)
+    (partial resolve-value-tokenscript token-sets token token-name)
+    (partial resolve-value tokens token token-name)))
+
 (mf/defc input*
   [{:keys [name tokens token] :rest props}]
 
@@ -238,12 +246,9 @@
 
     (mf/with-effect [resolve-stream tokens token-sets token input-name token-name]
 
-      (let [resolve-value (if (contains? cf/flags :tokenscript)
-                            (partial resolve-value-tokenscript token-sets token token-name)
-                            (partial resolve-value tokens token token-name))
-            subs (->> resolve-stream
+      (let [subs (->> resolve-stream
                       (rx/debounce 300)
-                      (rx/mapcat resolve-value)
+                      (rx/mapcat (value-resolver tokens token-sets token token-name))
                       (rx/map (fn [result]
                                 (d/update-when result :error wte/resolve-error-message)))
                       (rx/subs! (fn [{:keys [error value]}]
@@ -272,6 +277,15 @@
           (rx/dispose! subs))))
 
     [:> ds/input* props]))
+
+(defn- field-cleared?
+  "Whether a field of a typography or shadow token is left empty, so its
+  value is taken out of the token. StyleDictionary reports an empty
+  field as an error without a value, tokenscript resolves it to an
+  empty value."
+  [input {:keys [error]}]
+  (or (and (string? input) (str/blank? input))
+      (and (some? error) (str/empty? (:error/value error)))))
 
 (defn- on-composite-input-change
   ([form field value]
@@ -319,6 +333,9 @@
             (rx/behavior-subject value)
             (rx/subject)))
 
+        token-sets
+        (csu/use-edit-token-sets (:name token))
+
         hint*
         (mf/use-state {})
 
@@ -353,17 +370,17 @@
                 (mf/spread-props props {:hint-formated true})
                 props)]
 
-    (mf/with-effect [resolve-stream tokens token input-name name token-name]
+    (mf/with-effect [resolve-stream tokens token-sets token input-name name token-name]
       (let [subs (->> resolve-stream
                       (rx/debounce 300)
-                      (rx/mapcat (partial resolve-value tokens token token-name))
+                      (rx/mapcat (value-resolver tokens token-sets token token-name))
                       (rx/map (fn [result]
                                 (d/update-when result :error wte/resolve-error-assoc-message)))
 
                       (rx/subs!
-                       (fn [{:keys [error value]}]
+                       (fn [{:keys [error value] :as result}]
                          (cond
-                           (and error (str/empty? (:error/value error)))
+                           (field-cleared? (get-in @form [:data :value input-name]) result)
                            (do
                              (swap! form update-in [:errors :value] dissoc input-name)
                              (swap! form update-in [:data :value] dissoc input-name)
@@ -456,6 +473,9 @@
             (rx/behavior-subject value)
             (rx/subject)))
 
+        token-sets
+        (csu/use-edit-token-sets (:name token))
+
         hint*
         (mf/use-state {})
 
@@ -488,17 +508,17 @@
           (mf/spread-props props {:hint-formated true})
           props)]
 
-    (mf/with-effect [resolve-stream tokens token input-name index value-subfield token-name]
+    (mf/with-effect [resolve-stream tokens token-sets token input-name index value-subfield token-name]
       (let [subs (->> resolve-stream
                       (rx/debounce 300)
-                      (rx/mapcat (partial resolve-value tokens token token-name))
+                      (rx/mapcat (value-resolver tokens token-sets token token-name))
                       (rx/map (fn [result]
                                 (d/update-when result :error wte/resolve-error-assoc-message)))
 
                       (rx/subs!
-                       (fn [{:keys [error value]}]
+                       (fn [{:keys [error value] :as result}]
                          (cond
-                           (and error (str/empty? (:error/value error)))
+                           (field-cleared? (get-in @form [:data :value value-subfield index input-name]) result)
                            (do
                              (swap! form update-in [:errors :value value-subfield index] dissoc input-name)
                              (swap! form update-in [:data :value value-subfield index] dissoc input-name)
