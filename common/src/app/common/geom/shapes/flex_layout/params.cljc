@@ -6,8 +6,9 @@
 
 (ns app.common.geom.shapes.flex-layout.params
   (:require
-   [app.common.data :as d]
+   [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gco]
    [app.common.math :as mth]
    [app.common.types.shape-tree :as ctt]))
@@ -53,33 +54,6 @@
                  (and (not (overlaps? (axis-range a m1 m2) (axis-range b m1 m2)))
                       (overlaps? (axis-range a c1 c2) (axis-range b c1 c2)))))))
 
-(defn- selrects-axis
-  "The axis all of `selrects` are laid out along: :column when they form
-  one chain from top to bottom, :row when they form one from left to
-  right, nil otherwise."
-  [selrects]
-  (when (> (count selrects) 1)
-    (cond
-      (chain-along? selrects :y1 :y2 :x1 :x2) :column
-      (chain-along? selrects :x1 :x2 :y1 :y2) :row)))
-
-(defn- direction-along
-  "The direction along `axis` that follows `vector`, so the shapes keep
-  their layer order: the first shape ends up at the start unless the
-  rest are before it."
-  [axis vector]
-  (case axis
-    :column (if (neg? (:y vector)) :column-reverse :column)
-    :row    (if (neg? (:x vector)) :row-reverse :row)))
-
-(defn- pick-direction
-  "How the shapes are laid out: the axis they are separated along when
-  their boxes make it clear, the way the centres are spread otherwise."
-  [selrects vector]
-  (if-let [axis (selrects-axis selrects)]
-    (direction-along axis vector)
-    (direction-from-vector vector)))
-
 (defn- coordinate-range
   "The lowest and highest coordinate of `selrects` between `k1` and `k2`."
   [selrects k1 k2]
@@ -95,6 +69,46 @@
         all-size (transduce (map size-key) + selrects)]
     (/ (- hi lo all-size)
        (dec (count selrects)))))
+
+(defn- fits-along?
+  "Whether `selrects` fit one after another along the axis given by `k1`
+  `k2` and `size-key` without overlapping."
+  [selrects k1 k2 size-key]
+  (not (neg? (spread-gap selrects k1 k2 size-key))))
+
+(defn- selrects-axis
+  "The axis all of `selrects` are laid out along: :column when they form
+  one chain from top to bottom, :row when they form one from left to
+  right. Without a chain, the only axis they fit along without
+  overlapping. Nil when neither tells."
+  [selrects]
+  (when (> (count selrects) 1)
+    (cond
+      (chain-along? selrects :y1 :y2 :x1 :x2) :column
+      (chain-along? selrects :x1 :x2 :y1 :y2) :row
+      :else
+      (let [column? (fits-along? selrects :y1 :y2 :height)
+            row?    (fits-along? selrects :x1 :x2 :width)]
+        (cond
+          (and column? (not row?)) :column
+          (and row? (not column?)) :row)))))
+
+(defn- direction-along
+  "The direction along `axis` that follows `vector`, so the shapes keep
+  their layer order: the first shape ends up at the start unless the
+  rest are before it."
+  [axis vector]
+  (case axis
+    :column (if (neg? (:y vector)) :column-reverse :column)
+    :row    (if (neg? (:x vector)) :row-reverse :row)))
+
+(defn- pick-direction
+  "How the shapes are laid out: the axis their boxes are laid out along
+  when they tell one, the way the centres are spread otherwise."
+  [selrects vector]
+  (if-let [axis (selrects-axis selrects)]
+    (direction-along axis vector)
+    (direction-from-vector vector)))
 
 (defn- layout-gap
   [selrects direction]
@@ -116,6 +130,23 @@
         p2 (max 0 (- min-x (:x1 parent-selrect)))]
     {:p1 p1 :p2 p2 :p3 p1 :p4 p2}))
 
+(defn- untransformed?
+  [shape]
+  (let [transform (:transform shape)]
+    (or (nil? transform) (gmt/unit? transform))))
+
+(defn- layout-rect
+  "The box `shape` covers along the axes of `parent`, rotation included,
+  or along the page axes when there is no parent."
+  [shape parent]
+  (if (and (untransformed? shape)
+           (or (nil? parent) (untransformed? parent)))
+    (:selrect shape)
+    (grc/points->rect
+     (cond-> (:points shape)
+       (some? parent)
+       (gco/transform-points (gco/shape->center parent) (:transform-inverse parent))))))
+
 (defn calculate-params
   "Given the shapes calculate its flex parameters (horizontal vs vertical, gaps, etc)"
   ([objects shapes]
@@ -124,16 +155,18 @@
   ([objects shapes parent]
    ;; hidden shapes take no part in the layout
    (when-let [shapes (seq (remove :hidden shapes))]
-     (let [points
+     (let [rects     (into {} (map (juxt :id #(layout-rect % parent))) shapes)
+
+           points
            (->> shapes
                 (map :id)
                 (ctt/sort-z-index objects)
-                (map (comp gco/shape->center (d/getf objects))))
+                (map (comp grc/rect->center rects)))
 
-           start (first points)
-           end (reduce (fn [acc p] (gpt/add acc (gpt/to-vec start p))) points)
+           start     (first points)
+           end       (reduce (fn [acc p] (gpt/add acc (gpt/to-vec start p))) points)
 
-           selrects  (mapv :selrect shapes)
+           selrects  (mapv (comp rects :id) shapes)
            direction (pick-direction selrects (gpt/to-vec start end))]
 
        (cond-> {:layout-flex-dir direction

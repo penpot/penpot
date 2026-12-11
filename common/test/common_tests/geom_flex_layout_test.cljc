@@ -8,10 +8,13 @@
   (:require
    [app.common.geom.modifiers]
    [app.common.geom.rect :as grc]
+   [app.common.geom.shapes :as gsh]
+   [app.common.geom.shapes.common :as gco]
    [app.common.geom.shapes.flex-layout.layout-data :as fld]
    [app.common.geom.shapes.flex-layout.params :as flparams]
    [app.common.geom.shapes.flex-layout.positions :as flp]
    [app.common.math :as mth]
+   [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
    [clojure.test :as t]))
@@ -290,6 +293,14 @@
   (t/is (= (row :row 490)
            (stack-params [[1000 100 10 10] [0 20 10 10] [0 0 10 10]]))))
 
+(t/deftest calculate-params-stack-with-an-item-out-of-line-is-a-column
+  ;; The third box sits 50 px right of the other two: they only fit
+  ;; one after another from top to bottom
+  (t/is (= (column :column-reverse 20)
+           (stack-params [[0 0 100 40] [0 60 100 40] [150 120 100 40]])))
+  (t/is (= (column :column 20)
+           (stack-params [[150 120 100 40] [0 60 100 40] [0 0 100 40]]))))
+
 (t/deftest calculate-params-early-disagreement-follows-the-centres
   ;; Two boxes side by side over a column of boxes: neither axis holds
   (t/is (= (column :column-reverse 10)
@@ -314,3 +325,79 @@
 (t/deftest calculate-params-single-shape-is-a-row
   (t/is (= {:direction :row :row-gap 0 :column-gap 0}
            (stack-params [[0 0 100 100]]))))
+
+;; ---- calculate-params with rotated and hidden shapes ----
+
+(defn- rotate
+  "`shape` rotated `angle` degrees around `center`."
+  [shape center angle]
+  (gsh/transform-shape shape (ctm/rotation-modifiers shape center angle)))
+
+(defn- rect-shape
+  "A rectangle at [x y width height] in `parent`, rotated around its own
+  centre by `rotation` degrees."
+  [parent [x y width height] & {:keys [rotation hidden]}]
+  (let [shape (cts/setup-shape {:type :rect :parent-id (:id parent) :frame-id (:id parent)
+                                :x x :y y :width width :height height})]
+    (cond-> shape
+      rotation (rotate (gco/shape->center shape) rotation)
+      hidden   (assoc :hidden true))))
+
+(defn- params-of
+  "What `calculate-params` returns for `shapes` in `parent`, bottom layer
+  first, with the gaps and paddings rounded to two decimals."
+  [parent shapes]
+  (let [parent  (assoc parent :shapes (mapv :id shapes))
+        objects (into {(:id parent) parent} (map (juxt :id identity)) shapes)
+        round   #(/ (mth/round (* % 100)) 100)]
+    (some-> (flparams/calculate-params objects shapes parent)
+            (update :layout-gap update-vals round)
+            (update :layout-padding update-vals round))))
+
+(defn- board
+  [x y width height]
+  (cts/setup-shape {:type :frame :x x :y y :width width :height height}))
+
+(t/deftest calculate-params-rotated-bars-side-by-side-are-a-row
+  ;; 100x20 bars rotated 90 degrees look 20x100: side by side, 10 px
+  ;; apart, the second 25 px lower. Unrotated they would be a column.
+  (let [parent (board 0 0 1000 1000)
+        params (params-of parent [(rect-shape parent [0 0 100 20] :rotation 90)
+                                  (rect-shape parent [30 25 100 20] :rotation 90)])]
+    (t/is (= :row-reverse (:layout-flex-dir params)))
+    (t/is (= {:row-gap 0 :column-gap 10} (:layout-gap params)))))
+
+(t/deftest calculate-params-rotated-tall-bar-beside-short-box-is-a-row
+  ;; A 300x40 bar rotated 90 degrees looks 40x300, like the tall box of
+  ;; calculate-params-tall-box-beside-short-box-is-a-row
+  (let [parent (board 0 0 1000 1000)
+        params (params-of parent [(rect-shape parent [-130 130 300 40] :rotation 90)
+                                  (rect-shape parent [50 0 40 50])])]
+    (t/is (= :row-reverse (:layout-flex-dir params)))
+    (t/is (= {:row-gap 0 :column-gap 10} (:layout-gap params)))))
+
+(t/deftest calculate-params-rotated-bars-keep-their-gap
+  (let [parent (board 0 0 1000 1000)
+        params (params-of parent [(rect-shape parent [160 130 300 40] :rotation 90)
+                                  (rect-shape parent [210 130 300 40] :rotation 90)])]
+    (t/is (= :row-reverse (:layout-flex-dir params)))
+    (t/is (= {:row-gap 0 :column-gap 10} (:layout-gap params)))))
+
+(t/deftest calculate-params-rotated-board-reads-its-children-along-its-axes
+  ;; The board and its children rotated together: the children still form
+  ;; a column along the board, with the board's padding
+  (let [parent   (board 0 0 400 200)
+        children [(rect-shape parent [20 30 300 40])
+                  (rect-shape parent [20 80 50 40])]
+        center   (gco/shape->center parent)
+        parent   (rotate parent center 90)
+        children (mapv #(rotate % center 90) children)
+        params   (params-of parent children)]
+    (t/is (= :column-reverse (:layout-flex-dir params)))
+    (t/is (= {:row-gap 10 :column-gap 0} (:layout-gap params)))
+    (t/is (= {:p1 30 :p2 20 :p3 30 :p4 20} (:layout-padding params)))))
+
+(t/deftest calculate-params-only-hidden-shapes-gives-nothing
+  (let [parent (board 0 0 1000 1000)]
+    (t/is (nil? (params-of parent [(rect-shape parent [0 0 100 40] :hidden true)
+                                   (rect-shape parent [0 60 100 40] :hidden true)])))))
