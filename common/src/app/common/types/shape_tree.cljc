@@ -368,6 +368,8 @@
                 (remove :hide-in-viewer))))))
 
 (defn start-page-index
+  "Eager frame index (realized vector in meta). Page open uses
+  `update-page-index` instead; keep this for intentional full rebuilds."
   [objects]
   (with-meta objects {::index-frames (into [] (get-frames objects {:ignore-index? true}))}))
 

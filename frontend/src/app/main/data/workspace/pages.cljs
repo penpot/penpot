@@ -70,7 +70,15 @@
   (ptk/reify ::initialize-page*
     ptk/UpdateEvent
     (update [_ state]
-      (let [state (dsh/update-page state file-id page-id #(update % :objects ctst/start-page-index))
+      ;; Prefer lazy `update-page-index` over eager `start-page-index`:
+      ;; open must not walk/decode every object up front (Window JS residual),
+      ;; but without an index `get-frames` re-walks on every invalidation.
+      ;; Lazy meta installs in O(1); the first `get-frames` realizes once.
+      ;; SVG/shape paint walks the tree from root and does not use this index;
+      ;; overlays that need a fresh walk pass `ignore-index?`. Commits still
+      ;; refresh via `update-object-indices`.
+      (let [state (dsh/update-page state file-id page-id
+                                   #(update % :objects ctst/update-page-index))
             page  (dsh/lookup-page state file-id page-id)
             local (or (get-page-cache state file-id page-id) default-workspace-local)]
 
