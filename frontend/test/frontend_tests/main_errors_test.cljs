@@ -234,7 +234,8 @@
 (t/deftest environment-error-classification
   (t/testing "environment failures are recognised"
     (doseq [type [:network :offline :bad-gateway :service-unavailable
-                  :gateway-error :nitrate-unavailable :nitrate-not-configured]]
+                  :gateway-error :nitrate-unavailable :nitrate-not-configured
+                  :module-load]]
       (t/is (true? (errors/environment-error? (error-cause :type type)))
             (str "expected environment error: " type))))
   (t/testing "application defects are not environment failures"

@@ -181,9 +181,10 @@
 (def environment-error-types
   "Error types produced by the environment rather than by an application
   defect: the shared transient transport set (`repo/retryable-types`) plus
-  the nitrate-specific failures."
+  the nitrate-specific failures and the lazy module download failure."
   (into rp/retryable-types #{:nitrate-unavailable
-                             :nitrate-not-configured}))
+                             :nitrate-not-configured
+                             :module-load}))
 
 (defn environment-error?
   [cause]
