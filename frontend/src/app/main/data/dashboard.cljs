@@ -222,7 +222,12 @@
         (if (or (nil? selected-project-id)
                 (= selected-project-id project-id))
           (-> state
-              (update :selected-files #(if (contains? % id) (disj % id) (conj % id)))
+              (update :selected-files
+                      (fn [selected]
+                        (let [selected (set selected)]
+                          (if (contains? selected id)
+                            (disj selected id)
+                            (conj selected id)))))
               (assoc :selected-project project-id))
           state)))))
 
@@ -619,7 +624,7 @@
 ;; --- EVENT: move-files
 
 (defn move-files
-  [{:keys [ids project-id] :as params}]
+  [{:keys [ids project-id origin-project] :as params}]
   (assert (uuid? project-id))
   (assert (sm/check-set-of-uuid ids))
 
@@ -631,7 +636,8 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (let [origin-project (get-in state [:files (first ids) :project-id])
+      (let [origin-project (or origin-project
+                               (get-in state [:files (first ids) :project-id]))
             update-project (fn [project delta op]
                              (-> project
                                  (update :count #(op % (count ids)))
@@ -648,6 +654,31 @@
         (->> (rp/cmd! :move-files {:ids ids :project-id project-id})
              (rx/tap on-success)
              (rx/catch on-error))))))
+
+(defn move-selected-files
+  "Move the files currently selected in the dashboard to `project-id`.
+
+  The destination project id travels in `params`; the callbacks
+  (`:on-success` and `:on-error`) travel in its metadata. The selection and
+  the origin project are read from the store snapshot that Potok passes to
+  the watch, so a drag that ends before the next React render still uses
+  the current state. Do nothing when there is no selection, the origin is
+  unknown or the destination is the origin: `move-files` updates projects
+  optimistically even with an empty id set."
+  [{:keys [project-id] :as params}]
+  (ptk/reify ::move-selected-files
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [ids            (set (get state :selected-files))
+            origin-project (:selected-project state)]
+        (if (and (seq ids)
+                 (some? origin-project)
+                 (not= origin-project project-id))
+          (rx/of (move-files (with-meta {:ids ids
+                                         :project-id project-id
+                                         :origin-project origin-project}
+                               (meta params))))
+          (rx/empty))))))
 
 ;; --- EVENT: clone-template
 
@@ -712,9 +743,9 @@
   (ptk/reify ::open-selected-file
     ptk/WatchEvent
     (watch [_ state _]
-      (let [[file-id :as files] (get state :selected-files)]
+      (let [files (get state :selected-files)]
         (if (= 1 (count files))
-          (rx/of (dcm/go-to-workspace :file-id file-id))
+          (rx/of (dcm/go-to-workspace :file-id (first files)))
           (rx/empty))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

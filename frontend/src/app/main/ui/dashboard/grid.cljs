@@ -26,6 +26,7 @@
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.components.color-bullet :as bc]
+   [app.main.ui.dashboard.drag :as drag]
    [app.main.ui.dashboard.file-menu :refer [file-menu* file-menu-items*]]
    [app.main.ui.dashboard.import :refer [use-import-file]]
    [app.main.ui.dashboard.inline-edition :refer [inline-edition]]
@@ -346,21 +347,26 @@
 
         on-drag-start
         (mf/use-fn
-         (mf/deps selected? selected-num)
+         (mf/deps file can-edit)
          (fn [event]
            (reset! menu-open* false)
            (when can-edit
-             (let [offset     (dom/get-offset-position (dom/event->native-event event))
-                   item-el    (mf/ref-val node-ref)
-                   counter-el (create-counter-element item-el
-                                                      (if (not selected?)
-                                                        1
-                                                        selected-num))]
+             (let [token         (drag/begin-drag)
+                   selected-ids  (set (get @st/state :selected-files))
+                   selected?     (contains? selected-ids file-id)
+                   selected-num  (count selected-ids)
+                   offset        (dom/get-offset-position (dom/event->native-event event))
+                   item-el       (mf/ref-val node-ref)
+                   counter-el    (create-counter-element item-el
+                                                         (if (not selected?)
+                                                           1
+                                                           selected-num))]
                (when (not selected?)
                  (st/emit! (dd/clear-selected-files))
                  (st/emit! (dd/toggle-file-select file)))
 
                (dnd/set-data! event "penpot/files" "dummy")
+               (drag/write-token event token)
                (dnd/set-allowed-effect! event "move")
 
                ;; set-drag-image requires that the element is rendered
@@ -374,6 +380,11 @@
                ;; counter-el is no longer a child — removeChild would throw.
                (ts/raf #(when (dom/child? counter-el item-el)
                           (dom/remove-child! item-el counter-el)))))))
+
+        on-drag-end
+        (mf/use-fn
+         (fn [_]
+           (drag/end-drag)))
 
         on-menu-click
         (mf/use-fn
@@ -480,6 +491,7 @@
                              :on-key-down on-key-down
                              :on-double-click on-navigate
                              :on-drag-start on-drag-start
+                             :on-drag-end on-drag-end
                              :on-context-menu on-context-menu}
 
                             (if ^boolean editing?
@@ -521,6 +533,7 @@
                                   :on-key-down on-key-down
                                   :on-double-click on-navigate
                                   :on-drag-start on-drag-start
+                                  :on-drag-end on-drag-end
                                   :on-context-menu on-context-menu}
 
                             (if ^boolean library-view?
@@ -693,7 +706,6 @@
         team-id          (:id team)
 
         selected-files   (mf/deref refs/selected-files)
-        selected-project (mf/deref refs/selected-project)
 
         on-finish-import
         (mf/use-fn
@@ -706,7 +718,7 @@
 
         on-drag-enter
         (mf/use-fn
-         (mf/deps selected-project can-edit)
+         (mf/deps project-id can-edit)
          (fn [e]
            (when can-edit
              (cond
@@ -715,7 +727,7 @@
                  (dom/prevent-default e)
                  (when-not (or (dnd/from-child? e)
                                (dnd/broken-event? e))
-                   (when (not= selected-project project-id)
+                   (when (not= (get @st/state :selected-project) project-id)
                      (reset! dragging? true))))
 
                (or (dnd/has-type? e "Files")
@@ -748,18 +760,18 @@
 
         on-drop
         (mf/use-fn
-         (mf/deps files selected-files can-edit)
+         (mf/deps project-id can-edit on-drop-success)
          (fn [e]
            (if can-edit
              (cond
                (dnd/has-type? e "penpot/files")
                (do
                  (reset! dragging? false)
-                 (when (not= selected-project project-id)
-                   (let [data  {:ids (into #{} (keys selected-files))
-                                :project-id project-id}
-                         mdata {:on-success on-drop-success}]
-                     (st/emit! (dd/move-files (with-meta data mdata))))))
+                 (when (drag/active-drag? (drag/read-token e))
+                   (drag/end-drag)
+                   (st/emit! (dd/move-selected-files
+                              (with-meta {:project-id project-id}
+                                {:on-success on-drop-success})))))
 
                (or (dnd/has-type? e "Files")
                    (dnd/has-type? e "application/x-moz-file"))
