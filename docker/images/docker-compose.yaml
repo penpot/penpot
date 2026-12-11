@@ -55,7 +55,7 @@ x-body-size: &penpot-http-body-size
 ##
 ## python3 -c "import secrets; print(secrets.token_urlsafe(64))"
 x-secret-key: &penpot-secret-key
-  PENPOT_SECRET_KEY: change-this-insecure-key
+  PENPOT_SECRET_KEY: ${PENPOT_SECRET_KEY}
 
 ## Single database configuration block, shared by backend and admin-console.
 ## Don't touch them unless you are using custom postgresql connection parameters.
