@@ -90,6 +90,19 @@
     (sequential? v) (vec (flatten v))
     :else v))
 
+(defn- keyword->value
+  "Text case and text decoration are keywords in any letter case:
+  `Capitalize` is `capitalize`. An unknown word is kept as written."
+  [keywords v]
+  (let [k (when (string? v) (str/lower (str/trim v)))]
+    (if (contains? keywords k) k v)))
+
+(def ^:private text-case->value
+  (partial keyword->value cto/text-case-values))
+
+(def ^:private text-decoration->value
+  (partial keyword->value cto/text-decoration-values))
+
 (defn- line-height->ratio
   "Line heights in pixels are stored relative to the font size. Returns
   the ratio or an error when the font size is not available."
@@ -110,7 +123,9 @@
       {:value value}
       (let [value       (cond-> value
                           (contains? value :font-family) (update :font-family font-family->vector)
-                          (contains? value :font-weight) (update :font-weight words->string))
+                          (contains? value :font-weight) (update :font-weight words->string)
+                          (contains? value :text-case) (update :text-case text-case->value)
+                          (contains? value :text-decoration) (update :text-decoration text-decoration->value))
             line-height (when (and line-height-ratio (sym/token? s))
                           (get (sym/value s) "line-height"))]
         (if (some? line-height)
@@ -129,9 +144,11 @@
   ([type s] (convert-value type s nil))
   ([type s {:keys [line-height-ratio] :or {line-height-ratio true}}]
    (case type
-     :typography  (typography->value s line-height-ratio)
-     :font-family {:value (font-family->vector (symbol->value s))}
-     :font-weight {:value (words->string (symbol->value s))}
+     :typography      (typography->value s line-height-ratio)
+     :font-family     {:value (font-family->vector (symbol->value s))}
+     :font-weight     {:value (words->string (symbol->value s))}
+     :text-case       {:value (text-case->value (symbol->value s))}
+     :text-decoration {:value (text-decoration->value (symbol->value s))}
      {:value (symbol->value s)})))
 
 (defn- convert-token-value

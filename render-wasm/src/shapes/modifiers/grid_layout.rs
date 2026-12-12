@@ -385,11 +385,13 @@ fn set_fr_value(
     let mut fr_value = if auto_layout {
         // If auto_layout we assign the max fr
         cur_fr_value
-    } else {
+    } else if tot_frs > 0.0 {
         fr_space / tot_frs
+    } else {
+        0.0
     };
 
-    if !auto_layout {
+    if !auto_layout && tot_frs > 0.0 {
         loop {
             // While there is still tracks that can take more size
             let mut pending = fr_space;
@@ -1070,5 +1072,26 @@ mod tests {
         assert!(tracks.iter().all(|t| t.size.is_finite()));
         assert_eq!(tracks[0].size, 24.0);
         assert_eq!(tracks[1].size, 24.0);
+    }
+
+    // With a fixed size and every flex track at 0fr, the fr unit was a
+    // division by zero and the loop that spreads free space never ended
+    // (#13441).
+    #[test]
+    fn fixed_layout_with_only_zero_fr_tracks_keeps_content_size() {
+        let mut tracks = vec![flex_track(0.0, 24.0)];
+
+        set_fr_value(false, &layout_data(), &mut tracks, 100.0, false);
+
+        assert_eq!(tracks[0].size, 24.0);
+    }
+
+    #[test]
+    fn fixed_layout_with_only_empty_zero_fr_tracks_ends() {
+        let mut tracks = vec![flex_track(0.0, 0.0), flex_track(0.0, 0.0)];
+
+        set_fr_value(false, &layout_data(), &mut tracks, 0.0, false);
+
+        assert!(tracks.iter().all(|t| t.size == 0.0));
     }
 }

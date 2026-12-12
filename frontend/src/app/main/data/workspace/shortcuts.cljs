@@ -136,7 +136,19 @@
                           :command (ds/c-mod "shift+v")
                           :subsections [:edit]
                           :section [:workspace]
-                          :fn #(emit-when-no-readonly (dw/paste-from-clipboard {:replace? true}))}
+                          :fn #(emit-when-no-readonly (dw/paste-from-clipboard {:replace? true :without-formatting true}))}
+
+   ;; Binds no key (empty command): the v3 text editor handles it while editing,
+   ;; and on the canvas :paste-replace pastes text without formatting.
+   :paste-without-formatting {:tooltip (ds/meta (ds/shift "V"))
+                              :label (fn [] (tr "shortcuts.paste-without-formatting"))
+                              :disabled true
+                              :command ""
+                              :show-command (ds/c-mod "shift+v")
+                              :subsections [:edit]
+                              :section [:workspace]
+                              :customizable false
+                              :fn (constantly nil)}
 
    :copy-props           {:tooltip (ds/meta (ds/alt "c"))
                           :label (fn [] (tr "shortcuts.copy-props"))

@@ -192,6 +192,32 @@
     (t/is (= :error.token/empty-input (get-in resolved ["typography.empty" :errors 0 :error/code])))
     (t/is (= 12 (get-in resolved ["borderRadius.sm" :resolved-value])))))
 
+;; Text case and text decoration values are keywords in any letter case;
+;; they resolve to the lower case keyword the text attributes use, as with
+;; Style Dictionary (#13543).
+(t/deftest resolve-tokens-keyword-case-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "case.capitalize" :value "Capitalize" :type :text-case}
+                              {:name "case.upper" :value "UPPERCASE" :type :text-case}
+                              {:name "case.spaces" :value " None " :type :text-case}
+                              {:name "case.ref" :value "{case.upper}" :type :text-case}
+                              {:name "decoration.underline" :value "Underline" :type :text-decoration}
+                              {:name "decoration.strike" :value "Strike-Through" :type :text-decoration}
+                              {:name "decoration.bad" :value "Wavy" :type :text-decoration}
+                              {:name "typo" :type :typography
+                               :value {:text-case "Capitalize" :text-decoration "{decoration.underline}"}}))
+        value (fn [name] (get-in resolved [name :resolved-value]))]
+    (t/is (= "capitalize" (value "case.capitalize")))
+    (t/is (= "uppercase" (value "case.upper")))
+    (t/is (= "none" (value "case.spaces")))
+    (t/is (= "uppercase" (value "case.ref")))
+    (t/is (= "underline" (value "decoration.underline")))
+    (t/is (= "strike-through" (value "decoration.strike")))
+    (t/is (= {:error/code :error.style-dictionary/invalid-token-value-text-decoration :error/value "Wavy"}
+             (select-keys (get-in resolved ["decoration.bad" :errors 0]) [:error/code :error/value]))
+          "an invalid keyword is reported as written")
+    (t/is (= {:text-case "capitalize" :text-decoration "underline"} (value "typo")))))
+
 (t/deftest resolve-draft-test
   (let [sets [[:core (tokens-map {:name "a" :value "8px" :type :border-radius})]]
         resolved (ts/resolve-draft sets {:name "b" :value "{a} * 2" :type :border-radius})]

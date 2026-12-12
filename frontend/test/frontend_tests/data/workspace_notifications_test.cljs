@@ -18,6 +18,7 @@
    [app.main.data.persistence :as dps]
    [app.main.data.websocket :as dws]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.edition :as dwe]
    [app.main.data.workspace.layout :as dwly]
    [app.main.data.workspace.notifications :as dwntf]
    [app.main.repo :as rp]
@@ -60,8 +61,9 @@
 
 (t/deftest ^:async repaired-file-change-applies-and-notifies
   (let [events (await (watch-file-change (file-change-msg {:repaired true})))
-        notice (await (shown-notice (second events) {}))]
-    (t/is (= [::dch/commit ::dps/notify-repaired] (mapv ptk/type events)))
+        notice (await (shown-notice (last events) {}))]
+    (t/is (= [::dch/commit ::dwe/clear-removed-edition ::dps/notify-repaired]
+             (mapv ptk/type events)))
     (t/is (= :info (:level notice)))
     (t/is (nil? (:timeout notice)) "the toast stays until the user closes it")
     (t/is (= dps/file-repaired-tag (:tag notice)))
@@ -85,7 +87,7 @@
 
 (t/deftest ^:async ordinary-file-change-does-not-notify
   (let [events (await (watch-file-change (file-change-msg {})))]
-    (t/is (= [::dch/commit] (mapv ptk/type events)))))
+    (t/is (= [::dch/commit ::dwe/clear-removed-edition] (mapv ptk/type events)))))
 
 (defn- restored-events
   "Events the watch of `handle-file-restored` emits for `msg` on `state`."

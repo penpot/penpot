@@ -93,7 +93,7 @@ The "Note:" line is required at the top. Adjust if this is a manual (non-AI) PR.
 
 - Follow `mem:workflow/creating-commits` for commits
 - Run the focused tests/lints appropriate to touched modules.
-- Do not force-push during review unless the maintainer workflow explicitly asks for it.
+- A PR or review request does not authorize a push. Handle a separate explicit push request under the rules in `AGENTS.md`, including the `--force-with-lease` requirement for a remote rewrite.
 - When the user says the code is already pushed, trust that — do not verify remote branch existence via `git ls-remote` or `git fetch`.
 
 ## Creating the PR
@@ -112,4 +112,4 @@ python3 scripts/gh.py create-pr \
 rm -f /tmp/pr-body.md
 ```
 
-Do not pre-check authentication, push state or an existing PR: the command and `gh` report those errors. Never push yourself; ask the user if the command reports that the branch was not pushed.
+Do not pre-check authentication, push state or an existing PR: the command and `gh` report those errors. If the command reports that the branch was not pushed, report that blocker. Do not infer authorization to push from the PR request.

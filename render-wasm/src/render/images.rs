@@ -62,6 +62,12 @@ pub fn get_source_rect(size: ISize, container: &MathRect, image_fill: &ImageFill
 enum StoredImage {
     Raw(Vec<u8>),
     Gpu(Image),
+    /// Scaled down by the browser to fit the GPU texture limit. Exports decode
+    /// `raw` to keep the original resolution.
+    Downscaled {
+        image: Image,
+        raw: Vec<u8>,
+    },
     Svg {
         dom: skia::svg::Dom,
         size: Size,
@@ -363,7 +369,8 @@ impl ImageStore {
 
     /// Creates a Skia image from an existing WebGL texture, avoiding re-decoding.
     /// This is much more efficient as it reuses the texture that was already
-    /// decoded and uploaded to GPU by the browser.
+    /// decoded and uploaded to GPU by the browser. `original` holds the encoded
+    /// bytes when the browser scaled the texture down to the GPU limit.
     pub fn add_image_from_gl_texture(
         &mut self,
         id: Uuid,
@@ -371,6 +378,7 @@ impl ImageStore {
         texture_id: u32,
         width: i32,
         height: i32,
+        original: Option<&[u8]>,
     ) -> Result<()> {
         let key = (id, is_thumbnail);
 
@@ -385,8 +393,18 @@ impl ImageStore {
             ));
         };
         let image = create_image_from_gl_texture(context, texture_id, width, height)?;
-        let bytes = (width as usize) * (height as usize) * 4;
-        self.insert_entry(key, StoredImage::Gpu(image), bytes);
+        let texture_bytes = (width as usize) * (height as usize) * 4;
+        match original {
+            Some(raw) => self.insert_entry(
+                key,
+                StoredImage::Downscaled {
+                    image,
+                    raw: raw.to_vec(),
+                },
+                texture_bytes + raw.len(),
+            ),
+            None => self.insert_entry(key, StoredImage::Gpu(image), texture_bytes),
+        }
 
         Ok(())
     }
@@ -406,6 +424,9 @@ impl ImageStore {
     }
 
     pub fn get_cpu_image(&mut self, id: &Uuid) -> Option<Image> {
+        if let Some(original) = self.get_original_image(id) {
+            return Some(original);
+        }
         // GPU path: promote to a texture, then copy to a CPU image.
         if self.context.is_some() {
             let gpu_image = self.get(id)?.clone();
@@ -419,6 +440,21 @@ impl ImageStore {
             .or_else(|| self.decode_raw_cpu_image(id, true))
     }
 
+    /// Full-resolution image of an entry whose GPU copy was scaled down.
+    fn get_original_image(&self, id: &Uuid) -> Option<Image> {
+        let entry = self
+            .images
+            .get(&(*id, false))
+            .or_else(|| self.images.get(&(*id, true)))?;
+        match &entry.image {
+            StoredImage::Downscaled { raw, .. } => {
+                entry.last_used.set(self.next_tick());
+                Image::from_encoded(skia::Data::new_copy(raw))
+            }
+            _ => None,
+        }
+    }
+
     fn decode_raw_cpu_image(&self, id: &Uuid, is_thumbnail: bool) -> Option<Image> {
         let entry = self.images.get(&(*id, is_thumbnail))?;
         entry.last_used.set(self.next_tick());
@@ -427,7 +463,7 @@ impl ImageStore {
                 let data = unsafe { skia::Data::new_bytes(raw_data) };
                 Image::from_encoded(&data)
             }
-            StoredImage::Gpu(img) => Some(img.clone()),
+            StoredImage::Gpu(img) | StoredImage::Downscaled { image: img, .. } => Some(img.clone()),
             StoredImage::Svg { dom, size, .. } => {
                 // No GPU context in the headless path: rasterize on a CPU
                 // surface instead of `rasterize_svg` (which needs one).
@@ -462,7 +498,9 @@ impl ImageStore {
             entry.last_used.set(tick);
             let image = &mut entry.image;
             match image {
-                StoredImage::Gpu(ref img) => Some(img),
+                StoredImage::Gpu(ref img) | StoredImage::Downscaled { image: ref img, .. } => {
+                    Some(img)
+                }
                 StoredImage::Raw(raw_data) => {
                     let context = self.context.as_mut()?;
                     let gpu_image = decode_image(context, raw_data)?;
@@ -495,5 +533,68 @@ impl ImageStore {
 
     pub(crate) fn source_url(&self, id: &Uuid) -> Option<&str> {
         self.source_urls.get(id).map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raster_image(width: i32, height: i32) -> Image {
+        let mut surface = skia::surfaces::raster_n32_premul((width, height)).unwrap();
+        surface.canvas().clear(skia::Color::RED);
+        surface.image_snapshot()
+    }
+
+    fn encoded_png(width: i32, height: i32) -> Vec<u8> {
+        raster_image(width, height)
+            .encode(
+                None::<&mut skia::gpu::DirectContext>,
+                skia::EncodedImageFormat::PNG,
+                None,
+            )
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn store_with(entry: StoredImage) -> (ImageStore, Uuid) {
+        let mut store = ImageStore::new_without_gpu();
+        let id = Uuid::new_v4();
+        store.insert_entry((id, false), entry, 0);
+        (store, id)
+    }
+
+    #[test]
+    fn exports_of_a_downscaled_image_use_the_original_size() {
+        let (mut store, id) = store_with(StoredImage::Downscaled {
+            image: raster_image(16, 8),
+            raw: encoded_png(64, 32),
+        });
+
+        let image = store.get_cpu_image(&id).unwrap();
+
+        assert_eq!(image.dimensions(), ISize::new(64, 32));
+    }
+
+    #[test]
+    fn drawing_a_downscaled_image_uses_the_scaled_copy() {
+        let (store, id) = store_with(StoredImage::Downscaled {
+            image: raster_image(16, 8),
+            raw: encoded_png(64, 32),
+        });
+
+        let image = store.decode_raw_cpu_image(&id, false).unwrap();
+
+        assert_eq!(image.dimensions(), ISize::new(16, 8));
+    }
+
+    #[test]
+    fn only_downscaled_images_have_an_original() {
+        let (gpu_store, gpu_id) = store_with(StoredImage::Gpu(raster_image(16, 8)));
+        let (raw_store, raw_id) = store_with(StoredImage::Raw(encoded_png(64, 32)));
+
+        assert!(gpu_store.get_original_image(&gpu_id).is_none());
+        assert!(raw_store.get_original_image(&raw_id).is_none());
     }
 }

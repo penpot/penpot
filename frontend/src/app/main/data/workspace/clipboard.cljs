@@ -34,6 +34,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.changes :as dch]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.data.exports.assets :as de]
    [app.main.data.exports.wasm :as wasm.exports]
@@ -92,6 +93,14 @@
             #(reduce (partial advance-copy file libraries page)
                      %
                      heads))))
+
+(defn- write-text
+  "Write `text` to the clipboard. The stream emits only the error toast,
+  when the write fails: the stream form of `dclp/copy-text`."
+  [text]
+  (->> (rx/from (clipboard/to-clipboard text))
+       (rx/ignore)
+       (rx/catch #(rx/of (dclp/copy-error %)))))
 
 (defn copy-selected
   []
@@ -181,19 +190,15 @@
                             selected
                             data))
 
-          (on-copy-error [error]
-            (js/console.error "clipboard blocked:" error)
-            (rx/empty))]
+          (on-copy-error [cause]
+            (rx/of (dclp/copy-error cause)))]
 
     (ptk/reify ::copy-selected
       ptk/WatchEvent
       (watch [_ state _]
         (let [text (wapi/get-current-selected-text)]
           (if-not (str/empty? text)
-            (try
-              (clipboard/to-clipboard text)
-              (catch :default e
-                (on-copy-error e)))
+            (write-text text)
 
             (let [objects  (dsh/lookup-page-objects state)
                   selected (->> (dsh/lookup-selected state)
@@ -241,8 +246,8 @@
                               (rx/map #(wapi/create-blob % "text/plain"))
                               (rx/subs! resolve reject))))]
                   (->> (rx/from (clipboard/to-clipboard-promise "text/plain" resolve-data-promise))
-                       (rx/catch on-copy-error)
-                       (rx/ignore)))
+                       (rx/ignore)
+                       (rx/catch on-copy-error)))
 
                 ;; FIXME: this is to support Firefox versions below 116 that don't support
                 ;; `ClipboardItem` after the version 116 is less common we could remove this.
@@ -253,9 +258,9 @@
                      (rx/map (partial sort-selected state))
                      (rx/map (partial advance-copies-from-state state selected))
                      (rx/map #(t/encode-str % {:type :json-verbose}))
-                     (rx/map clipboard/to-clipboard)
-                     (rx/catch on-copy-error)
-                     (rx/ignore))))))))))
+                     (rx/mapcat clipboard/to-clipboard)
+                     (rx/ignore)
+                     (rx/catch on-copy-error))))))))))
 
 (declare ^:private paste-transit-shapes)
 (declare ^:private paste-transit-props)
@@ -275,8 +280,17 @@
   #js {:decodeTransit t/decode-str
        :allowHTMLPaste (v3-html-paste? state)})
 
+(defn- html->text
+  "The words of clipboard `html`: those of the text copied in Penpot it carries,
+   else its visible text; nil when it has none."
+  [html]
+  (or (some-> (text-clipboard/html->payload html) :content txt/content->text)
+      (some-> (text-clipboard/html->fragment html) text-paste/fragment->text)))
+
 (defn- create-paste-from-blob
-  [in-viewport? replace?]
+  "Paste handler for a clipboard blob. With `without-formatting`, text is pasted
+   as a new text in the style new texts take."
+  [in-viewport? {:keys [replace? without-formatting]}]
   (fn [blob]
     (let [type (.-type blob)]
       (cond
@@ -286,6 +300,12 @@
 
         (some #(= type %) clipboard/image-types)
         (rx/of (paste-image blob))
+
+        (and (= type "text/html") without-formatting)
+        (->> (rx/from (.text blob))
+             (rx/mapcat #(if-let [text (html->text %)]
+                           (rx/of (paste-text text :without-formatting true))
+                           (rx/empty))))
 
         (= type "text/html")
         (->> (rx/from (.text blob))
@@ -310,7 +330,7 @@
 
         :else
         (->> (rx/from (.text blob))
-             (rx/map paste-text))))))
+             (rx/map #(paste-text % :without-formatting without-formatting)))))))
 
 (defn- on-clipboard-permission-error
   [cause]
@@ -331,15 +351,20 @@
        (some? (:shapes (get objects uuid/zero)))))
 
 (defn paste-from-clipboard
-  "Perform a `paste` operation using the Clipboard API."
+  "Paste from the Clipboard API. `replace?` swaps the selected shapes;
+   `without-formatting` gives pasted text the new-text style (v3 editor only)."
   ([] (paste-from-clipboard nil))
-  ([{:keys [replace?]}]
+  ([{:keys [replace? without-formatting]}]
    (ptk/reify ::paste-from-clipboard
      ptk/WatchEvent
      (watch [_ state _]
        (if (page-ready? (dsh/lookup-page-objects state))
          (->> (clipboard/from-navigator (clipboard-options state))
-              (rx/mapcat (create-paste-from-blob false (boolean replace?)))
+              (rx/mapcat (create-paste-from-blob
+                          false
+                          {:replace?           (boolean replace?)
+                           :without-formatting (and (boolean without-formatting)
+                                                    (features/active-feature? state "text-editor-wasm/v1"))}))
               (rx/take 1)
               (rx/catch on-clipboard-permission-error))
          (rx/empty))))))
@@ -360,7 +385,7 @@
         (if (or is-editing? (not (page-ready? objects)))
           (rx/empty)
           (->> (clipboard/from-synthetic-clipboard-event event (clipboard-options state))
-               (rx/mapcat (create-paste-from-blob in-viewport? false))))))))
+               (rx/mapcat (create-paste-from-blob in-viewport? nil))))))))
 
 (defn copy-selected-svg
   []
@@ -391,30 +416,30 @@
 (defn copy-selected-css
   []
   (ptk/reify ::copy-selected-css
-    ptk/EffectEvent
-    (effect [_ state _]
+    ptk/WatchEvent
+    (watch [_ state _]
       (let [objects (dsh/lookup-page-objects state)
             selected (->> (dsh/lookup-selected state) (mapv (d/getf objects)))
             css (css/generate-style objects selected selected {:with-prelude? false})]
-        (clipboard/to-clipboard css)))))
+        (write-text css)))))
 
 (defn copy-selected-css-nested
   []
   (ptk/reify ::copy-selected-css-nested
-    ptk/EffectEvent
-    (effect [_ state _]
+    ptk/WatchEvent
+    (watch [_ state _]
       (let [objects (dsh/lookup-page-objects state)
             selected (->> (dsh/lookup-selected state)
                           (cfh/selected-with-children objects)
                           (mapv (d/getf objects)))
             css (css/generate-style objects selected selected {:with-prelude? false})]
-        (clipboard/to-clipboard css)))))
+        (write-text css)))))
 
 (defn copy-selected-text
   []
   (ptk/reify ::copy-selected-text
-    ptk/EffectEvent
-    (effect [_ state _]
+    ptk/WatchEvent
+    (watch [_ state _]
       (let [selected (dsh/lookup-selected state)
             objects  (dsh/lookup-page-objects state)
 
@@ -439,7 +464,7 @@
                       (-> shape :content txt/content->text))))
                  (str/join "\n"))]
 
-        (clipboard/to-clipboard text)))))
+        (write-text text)))))
 
 (defn copy-selected-props
   []
@@ -468,9 +493,8 @@
                          (rx/map #(assoc data :images %)))
                     (rx/of data))))
 
-              (on-copy-error [error]
-                (js/console.error "clipboard blocked:" error)
-                (rx/empty))]
+              (on-copy-error [cause]
+                (rx/of (dclp/copy-error cause)))]
 
         (let [selected (dsh/lookup-selected state)]
           (if (> (count selected) 1)
@@ -509,16 +533,16 @@
                                   (rx/subs! resolve reject))))]
 
                       (->> (rx/from (clipboard/to-clipboard-promise "text/plain" resolve-data-promise))
-                           (rx/catch on-copy-error)
-                           (rx/ignore)))
+                           (rx/ignore)
+                           (rx/catch on-copy-error)))
                     ;; FIXME: this is to support Firefox versions below 116 that don't support
                     ;; `ClipboardItem` after the version 116 is less common we could remove this.
                     ;; https://caniuse.com/?search=ClipboardItem
                     (->> (rx/of copy-data)
                          (rx/mapcat resolve-images)
-                         (rx/map #(clipboard/to-clipboard (t/encode-str % {:type :json-verbose})))
-                         (rx/catch on-copy-error)
-                         (rx/ignore))))))))))))
+                         (rx/mapcat #(clipboard/to-clipboard (t/encode-str % {:type :json-verbose})))
+                         (rx/ignore)
+                         (rx/catch on-copy-error))))))))))))
 
 (defn paste-selected-props
   []
@@ -1060,11 +1084,12 @@
                         (ev/event {::ev/name "add-component-to-variant"})))))
             (rx/empty)))))))
 
-(defn- as-content [text]
+(defn- as-content
+  [text attrs]
   (let [paragraphs (->> (str/lines text)
                         (map str/trim)
                         (mapv #(hash-map :type "paragraph"
-                                         :children [(merge (txt/get-default-text-attrs) {:text %})])))]
+                                         :children [(merge attrs {:text %})])))]
     ;; if text is composed only by line breaks paragraphs is an empty list and should be nil
     (when (d/not-empty? paragraphs)
       {:type "root"
@@ -1127,12 +1152,17 @@
                (rx/of (dwu/commit-undo-transaction undo-id))))))))))
 
 (defn- paste-text
-  [text]
+  "Paste `text` as a new text shape, in the default text style, or with
+   `without-formatting` in the style new texts take."
+  [text & {:keys [without-formatting]}]
   (dm/assert! (string? text))
   (ptk/reify ::paste-text
     ptk/WatchEvent
     (watch [_ state _]
       (let [id            (uuid/next)
+            attrs         (if without-formatting
+                            (dwtxt/get-new-text-attrs state)
+                            (txt/get-default-text-attrs))
             width         (max 8 (min (* 7 (count text)) 700))
             height        16
             {:keys [x y]} (calculate-paste-position state)
@@ -1146,7 +1176,7 @@
                    :width width
                    :height height
                    :grow-type (if (> (count text) 100) :auto-height :auto-width)
-                   :content (as-content text)}
+                   :content (as-content text attrs)}
             undo-id (js/Symbol)]
 
         (rx/concat
@@ -1199,7 +1229,7 @@
                                             (-> (rt/get-params state)
                                                 (assoc :board-id (mapv str board-ids)))))
                           (rt/get-current-href))]
-        (clipboard/to-clipboard link)))))
+        (write-text link)))))
 
 (defn copy-id-to-clipboard
   [id]
@@ -1208,7 +1238,8 @@
     (watch [_ _ _]
       (->> (rx/from (clipboard/to-clipboard id))
            (rx/map (fn [_]
-                     (ntf/info "The id has been copied to the clipboard")))))))
+                     (ntf/info (tr "workspace.clipboard.id-copied"))))
+           (rx/catch #(rx/of (dclp/copy-error %)))))))
 
 (defn copy-as-image
   []

@@ -342,6 +342,21 @@ impl Fill {
     }
 }
 
+// Uses the stored image size, which can be smaller than the uploaded one
+// (thumbnails, images over the GPU texture limit).
+fn image_to_cover_matrix(image_size: skia::ISize, cover: &Rect) -> skia::Matrix {
+    let mut matrix = skia::Matrix::new_identity();
+    matrix.pre_translate((cover.left, cover.top));
+    matrix.pre_scale(
+        (
+            cover.width() / image_size.width as f32,
+            cover.height() / image_size.height as f32,
+        ),
+        None,
+    );
+    matrix
+}
+
 pub fn get_fill_shader(fill: &Fill, bounding_box: &Rect) -> Option<skia::Shader> {
     match fill {
         Fill::Solid(SolidColor(color)) => Some(skia::shaders::color(*color)),
@@ -358,11 +373,7 @@ pub fn get_fill_shader(fill: &Fill, bounding_box: &Rect) -> Option<skia::Shader>
                 // keep_aspect_ratio is not applied: the image always covers.
                 let tile_modes = (skia::TileMode::Clamp, skia::TileMode::Clamp);
                 let cover = image_fill.cover_rect(bounding_box);
-                let scale = cover.width() / image_fill.width as f32;
-
-                let mut matrix = skia::Matrix::new_identity();
-                matrix.pre_translate((cover.left, cover.top));
-                matrix.pre_scale((scale, scale), None);
+                let matrix = image_to_cover_matrix(image.dimensions(), &cover);
 
                 let opacity = image_fill.opacity();
                 let alpha_color = skia::Color4f::new(1.0, 1.0, 1.0, opacity as f32 / 255.0);
@@ -439,6 +450,15 @@ mod tests {
 
     fn image_fill(transform: Option<ImageFillTransform>) -> ImageFill {
         ImageFill::new_with_transform(Uuid::nil(), 255, 100, 50, true, transform)
+    }
+
+    #[test]
+    fn a_smaller_stored_image_still_maps_onto_the_whole_cover_rect() {
+        let cover = Rect::from_xywh(-40.0, 20.0, 200.0, 100.0);
+        // Uploaded as 20000x10000, stored scaled down to 8192x4096.
+        let matrix = image_to_cover_matrix(skia::ISize::new(8192, 4096), &cover);
+
+        assert_eq!(matrix.map_rect(Rect::from_wh(8192.0, 4096.0)).0, cover);
     }
 
     #[test]

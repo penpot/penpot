@@ -912,41 +912,93 @@
               (aget buffer 3))
       true)))
 
+;; Header of `_store_image_from_texture`: 32 bytes (2 UUIDs) + 4 bytes
+;; (thumbnail) + 4 bytes (texture ID) + 8 bytes (dimensions).
+(def ^:private texture-header-size 48)
+
+(defn- get-max-texture-size
+  [^js gl]
+  (.getParameter gl (.-MAX_TEXTURE_SIZE gl)))
+
+(defn- fits-texture?
+  [^js gl ^js img]
+  (let [max-size (get-max-texture-size gl)]
+    (and (<= (.-width img) max-size)
+         (<= (.-height img) max-size))))
+
+(defn- fit-to-max-side
+  "Returns `[width height]` scaled so the longest side is `max-side`."
+  [width height max-side]
+  (let [scale (/ max-side (max width height))
+        fit   (fn [side] (mth/clamp (mth/round (* side scale)) 1 max-side))]
+    [(fit width) (fit height)]))
+
 (defn- store-image-texture
   "Creates a WebGL texture from a decoded image and passes the texture ID to
-   WASM. This avoids decoding the image twice (once in browser, once in WASM)."
-  [shape-id image-id thumbnail? img]
-  (when-let [gl (webgl/get-webgl-context)]
-    (let [texture (webgl/create-webgl-texture-from-image gl img)
-          texture-id (get-texture-id-for-gl-object texture)
-          width  (.-width ^js img)
-          height (.-height ^js img)
-          ;; Header: 32 bytes (2 UUIDs) + 4 bytes (thumbnail)
-          ;;     + 4 bytes (texture ID) + 8 bytes (dimensions)
-          total-bytes 48
-          offset (mem/alloc->offset-32 total-bytes)
-          heap32 (mem/get-heap-u32)]
+   WASM. This avoids decoding the image twice (once in browser, once in WASM).
+   `original` holds the encoded bytes of an image scaled down to fit the GPU
+   texture limit, so exports keep the original resolution."
+  [^js gl shape-id image-id thumbnail? ^js img original]
+  (let [texture     (webgl/create-webgl-texture-from-image gl img)
+        texture-id  (get-texture-id-for-gl-object texture)
+        width       (.-width img)
+        height      (.-height img)
+        total-bytes (+ texture-header-size (if original (.-byteLength ^js original) 0))
+        offset      (mem/alloc->offset-32 total-bytes)
+        heap32      (mem/get-heap-u32)]
 
-      ;; 1. Set shape id (offset + 0 to offset + 3)
-      (mem.h32/write-uuid offset heap32 shape-id)
+    ;; 1. Set shape id (offset + 0 to offset + 3)
+    (mem.h32/write-uuid offset heap32 shape-id)
 
-      ;; 2. Set image id (offset + 4 to offset + 7)
-      (mem.h32/write-uuid (+ offset 4) heap32 image-id)
+    ;; 2. Set image id (offset + 4 to offset + 7)
+    (mem.h32/write-uuid (+ offset 4) heap32 image-id)
 
-      ;; 3. Set thumbnail flag as u32 (offset + 8)
-      (aset heap32 (+ offset 8) (if thumbnail? 1 0))
+    ;; 3. Set thumbnail flag as u32 (offset + 8)
+    (aset heap32 (+ offset 8) (if thumbnail? 1 0))
 
-      ;; 4. Set texture ID (offset + 9)
-      (aset heap32 (+ offset 9) texture-id)
+    ;; 4. Set texture ID (offset + 9)
+    (aset heap32 (+ offset 9) texture-id)
 
-      ;; 5. Set width (offset + 10)
-      (aset heap32 (+ offset 10) width)
+    ;; 5. Set width (offset + 10)
+    (aset heap32 (+ offset 10) width)
 
-      ;; 6. Set height (offset + 11)
-      (aset heap32 (+ offset 11) height)
+    ;; 6. Set height (offset + 11)
+    (aset heap32 (+ offset 11) height)
 
-      (h/call wasm/internal-module "_store_image_from_texture")
-      true)))
+    ;; 7. Append the encoded original, if any
+    (when original
+      (.set ^js (mem/get-heap-u8) original (+ (* offset 4) texture-header-size)))
+
+    (h/call wasm/internal-module "_store_image_from_texture")
+    true))
+
+(defn- store-downscaled-image
+  "Asks the browser to scale an image over the GPU texture limit down to it,
+   off the main thread, and shares the result as a texture together with the
+   original bytes. Browsers that ignore the resize options keep the thumbnail."
+  [^js gl shape-id image-id thumbnail? ^js blob ^js img]
+  (let [[width height] (fit-to-max-side (.-width img) (.-height img) (get-max-texture-size gl))]
+    (.close img)
+    (-> (p/all [(js/createImageBitmap blob #js {:resizeWidth   width
+                                                :resizeHeight  height
+                                                :resizeQuality "high"})
+                (.arrayBuffer blob)])
+        (p/then
+         (fn [[^js scaled buffer]]
+           ;; The renderer may have been torn down while the image scaled.
+           (if (and (wasm/live?) (fits-texture? gl scaled))
+             (store-image-texture gl shape-id image-id thumbnail? scaled (js/Uint8Array. buffer))
+             (.close scaled)))))))
+
+(defn- store-raster-image
+  "Shares a decoded image as a WebGL texture. Images over the GPU texture
+   limit are scaled down to it first."
+  [shape-id image-id thumbnail? ^js blob ^js img]
+  (if-let [gl (webgl/get-webgl-context)]
+    (if (fits-texture? gl img)
+      (store-image-texture gl shape-id image-id thumbnail? img nil)
+      (store-downscaled-image gl shape-id image-id thumbnail? blob img))
+    (.close img)))
 
 (defn- fetch-image
   "Loads an image and hands it to WASM. Raster images are decoded by the
@@ -967,7 +1019,7 @@
                 (if (svg-blob? blob)
                   (store-svg-image shape-id image-id thumbnail? blob)
                   (p/then (js/createImageBitmap blob)
-                          (partial store-image-texture shape-id image-id thumbnail?))))))
+                          (partial store-raster-image shape-id image-id thumbnail? blob))))))
             (rx/catch
              (fn [cause]
                (log/error :hint "Could not fetch image"
@@ -1083,7 +1135,8 @@
   [blend-mode]
   ;; These values correspond to skia::BlendMode representation
   ;; https://rust-skia.github.io/doc/skia_safe/enum.BlendMode.html
-  (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode)))
+  (when (initialized?)
+    (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode))))
 
 (defn set-shape-opacity
   [opacity]
