@@ -556,7 +556,36 @@
     :fn (mg/resource "app/migrations/sql/0162-mod-storage-object-fillfactor.sql")}
 
    {:name "0160-add-team-invitation-org-role"
-    :fn (mg/resource "app/migrations/sql/0160-add-team-invitation-org-role.sql")}])
+    :fn (mg/resource "app/migrations/sql/0160-add-team-invitation-org-role.sql")}
+
+   {:name "0160-ensure-file-change-kind-and-revision-uniqueness"
+    :fn (mg/resource "app/migrations/sql/0160-ensure-file-change-kind-and-revision-uniqueness.sql")}
+
+   {:name "0163-add-object-deletion-orders"
+    :fn (mg/resource "app/migrations/sql/0163-add-object-deletion-orders.sql")}
+
+   {:name "0164-add-deletion-order-propagated-at"
+    :fn (mg/resource "app/migrations/sql/0164-add-deletion-order-propagated-at.sql")}
+
+   {:name "0165-add-profile-purge-targets"
+    :fn (mg/resource "app/migrations/sql/0165-add-profile-purge-targets.sql")}
+
+   {:name "0166-add-purge-checked-at"
+    :fn (mg/resource "app/migrations/sql/0166-add-purge-checked-at.sql")}
+   {:name "0167-add-project-purge-scan"
+    :fn (mg/resource "app/migrations/sql/0167-add-project-purge-scan.sql")}
+   {:name "0168-add-purge-scan-cursors"
+    :fn (mg/resource "app/migrations/sql/0168-add-purge-scan-cursors.sql")}
+   {:name "0169-add-root-only-deletion-markers"
+    :fn (mg/resource "app/migrations/sql/0169-add-root-only-deletion-markers.sql")}
+   {:name "0170-add-purge-discovery-cursors"
+    :fn (mg/resource "app/migrations/sql/0170-add-purge-discovery-cursors.sql")}
+   {:name "0171-add-job-ownership"
+    :fn (mg/resource "app/migrations/sql/0171-add-job-ownership.sql")}
+   {:name "0172-add-purge-continuations"
+    :fn (mg/resource "app/migrations/sql/0172-add-purge-continuations.sql")}
+   {:name "0173-add-reason-purge-scan-cursors"
+    :fn (mg/resource "app/migrations/sql/0173-add-reason-purge-scan-cursors.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

@@ -56,6 +56,7 @@
                {:type :confirm
                 :title (tr "dashboard.delete-forever-confirmation.title")
                 :message (tr "dashboard.delete-project-forever-confirmation.description" (:name project))
+                :hint (tr "dashboard.delete-forever-confirmation.library-warning")
                 :accept-label (tr "dashboard.delete-forever-confirmation.title")
                 :on-accept accept-fn}))))
 
@@ -292,6 +293,7 @@
                (st/emit! (modal/show {:type :confirm
                                       :title (tr "dashboard.delete-forever-confirmation.title")
                                       :message (tr "dashboard.delete-all-forever-confirmation.description" (count ids))
+                                      :hint (tr "dashboard.delete-forever-confirmation.library-warning")
                                       :accept-label (tr "dashboard.delete-forever-confirmation.title")
                                       :on-accept on-accept}))))))
 

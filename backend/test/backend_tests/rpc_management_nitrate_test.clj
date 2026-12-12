@@ -13,6 +13,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.email :as eml]
+   [app.features.deletion-model :as model]
    [app.http :as-alias http]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
@@ -21,6 +22,7 @@
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.profile :as profile]
+   [app.rpc.management.nitrate :as nmgt]
    [app.storage :as sto]
    [app.util.ssrf :as ssrf]
    [backend-tests.helpers :as th]
@@ -628,6 +630,18 @@
       (t/is (th/success? out))
       (t/is (= [] (:result out))))))
 
+(t/deftest deleting-an-organization-does-not-extend-a-personal-projects-teams-deadline
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [profile (th/create-profile* 1)
+          team-id (:id (th/create-team* 1 {:profile-id (:id profile)}))
+          expired (ct/truncate (ct/in-past "1h") :micros)]
+      (th/db-update! :team {:deleted-at expired} {:id team-id})
+      (nmgt/manage-deleted-organization-teams th/*system*
+                                              {:organization-id (uuid/next)
+                                               :organization-name "Acme"
+                                               :teams [{:id team-id :is-your-penpot true}]})
+      (t/is (= expired (:deleted-at (th/db-get :team {:id team-id} {::db/remove-deleted false})))))))
+
 (t/deftest notify-organization-deletion-prefixes-teams-and-publishes-organization-deleted-event
   ;; --- Deferred organization-summary: nil during setup, filled before RPC ---
   (let [organization-summary-ref (atom nil)]
@@ -639,8 +653,6 @@
                                (if @organization-summary-ref
                                  @organization-summary-ref
                                  nil))}
-       ;; --- Worker mock: capture delete-task submission ---
-       wrk-mock    {:target 'app.jobs/submit :return nil}
        ;; --- Message bus mock: capture published events ---
        mbus-mock   {:target 'app.msgbus/pub! :return nil}]
 
@@ -692,10 +704,10 @@
         (t/is (str/starts-with? (:name updated-with-files) expected-start))
         (t/is (nil? (:deleted-at updated-with-files)))
 
-        ;; --- Verify: empty team is soft-deleted and a background delete task is enqueued ---
+        ;; --- Verify: empty team is marked as a root-only deletion ---
         (t/is (some? (:deleted-at updated-empty)))
-        (t/is (:called? @wrk-mock))
-        (t/is (= 1 (:call-count @wrk-mock)))
+        (t/is (model/registered? th/*system* :team (:id empty-team)))
+        (t/is (empty? (th/db-query :job {:name "delete-object"})))
 
         ;; --- Verify: exactly one organization-deleted event is published on the message bus ---
         (t/is (:called? @mbus-mock))
@@ -786,8 +798,6 @@
                                (case method
                                  :get-owned-organizations @owned-organizations-ref
                                  nil))}
-       ;; --- Worker mock: capture delete-task submissions ---
-       wrk-mock    {:target 'app.jobs/submit :return nil}
        ;; --- Message bus mock: capture published events ---
        mbus-mock   {:target 'app.msgbus/pub! :return nil}]
 
@@ -876,9 +886,10 @@
         ;; --- Verify: organization-2 empty team soft-deleted ---
         (t/is (some? (:deleted-at organization-2-updated-empty)))
 
-        ;; --- Verify: two delete tasks submitted (one per empty team) ---
-        (t/is (:called? @wrk-mock))
-        (t/is (= 2 (:call-count @wrk-mock)))
+        ;; --- Verify: each empty team has its own root-only marker ---
+        (t/is (model/registered? th/*system* :team (:id organization-1-team-empty)))
+        (t/is (model/registered? th/*system* :team (:id organization-2-team-empty)))
+        (t/is (empty? (th/db-query :job {:name "delete-object"})))
 
         ;; --- Verify: one organization-deleted event per organization, all on correct topic ---
         (t/is (= 2 (count msgs)))

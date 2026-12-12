@@ -23,9 +23,10 @@
    [app.config :as cf]
    [app.db :as db]
    [app.email :as eml]
+   [app.features.deletion-model :as deletion-model]
+   [app.features.deletion-order :as deletion-order]
    [app.http :as-alias http]
    [app.http.session :as session]
-   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.media.svg :as svg]
    [app.media.validation :as media.v]
@@ -379,10 +380,14 @@ RETURNING id, name;")
  GROUP BY p.team_id;")
 
 (def ^:private sql:soft-delete-teams
-  "UPDATE team
-      SET deleted_at = ?
-    WHERE id = ANY(?)
-RETURNING id, deleted_at;")
+  "WITH previous AS MATERIALIZED (
+     SELECT id, deleted_at FROM team WHERE id = ANY(?) ORDER BY id FOR UPDATE
+   )
+   UPDATE team AS t
+      SET deleted_at = LEAST(t.deleted_at, ?)
+     FROM previous AS p
+    WHERE t.id = p.id
+RETURNING t.id, t.deleted_at, p.deleted_at AS previous_deleted_at;")
 
 
 ;; ---- API: notify-organization-deletion
@@ -393,20 +398,20 @@ RETURNING id, deleted_at;")
 
 
 (defn- soft-delete-teams!
-  "Soft-delete the provided team ids and submit a delete task per team."
+  "Soft-delete the provided teams, preserving the model of existing marks."
   [{:keys [::db/conn] :as cfg} team-ids]
   (when (seq team-ids)
     (let [delay      (cf/get-deletion-delay)
           deleted-at (ct/in-future delay)
           updated    (db/exec! conn [sql:soft-delete-teams
-                                     deleted-at
-                                     (db/create-array conn "uuid" team-ids)])]
-      (doseq [{:keys [id deleted-at]} updated]
-        (jobs/submit cfg
-                     {::jobs/name :delete-object
-                      ::jobs/params {:object :team
-                                     :deleted-at deleted-at
-                                     :id id}}))))
+                                     (db/create-array conn "uuid" team-ids)
+                                     deleted-at])]
+      (doseq [{:keys [id deleted-at previous-deleted-at]} updated]
+        (cond
+          (and previous-deleted-at (deletion-model/registered? cfg :team id)) nil
+          (nil? previous-deleted-at)
+          (deletion-model/record cfg :team id)
+          :else (deletion-order/submit-delete cfg :team id deleted-at)))))
   nil)
 
 (defn manage-deleted-organization-teams

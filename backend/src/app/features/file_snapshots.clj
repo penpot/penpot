@@ -20,8 +20,8 @@
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
    [app.features.file-changes :as fchanges]
-   [app.jobs :as jobs]
    [app.storage :as sto]
+   [app.storage.impl :as-alias stimpl]
    [app.util.blob :as blob]
    [cuerdas.core :as str]))
 
@@ -97,18 +97,19 @@
    c.file_id")
 
 (def ^:private sql:snapshot-visible
-  "AND CASE WHEN c.created_by = 'user'
-            THEN c.deleted_at IS NULL
-            WHEN c.created_by = 'system'
-            THEN c.deleted_at IS NULL OR c.deleted_at >= ?::timestamptz
-        END")
+  "CASE WHEN c.created_by = 'user'
+        THEN c.deleted_at IS NULL
+        WHEN c.created_by = 'system'
+        THEN c.deleted_at IS NULL OR c.deleted_at >= ?::timestamptz
+   END")
 
 (def ^:private sql:get-snapshot-without-data
   (str "WITH snapshots AS (" sql:snapshots ")"
        "SELECT " sql:snapshot-columns
        " FROM snapshots AS c
          WHERE c.file_id = ?
-           AND c.id = ? " sql:snapshot-visible))
+           AND c.id = ?
+           AND " sql:snapshot-visible))
 
 (defn get-minimal-snapshot
   "Get the minimal snapshot info (without the data blob). The query filters
@@ -130,8 +131,20 @@
 (def ^:private sql:get-snapshot
   (str sql:snapshots
        " AND c.file_id = ?
-         AND c.id = ? "
-       sql:snapshot-visible))
+          AND c.id = ?
+          AND ((" sql:snapshot-visible ")
+                OR (? AND c.created_by = 'admin'
+                      AND (c.deleted_at IS NULL OR c.deleted_at >= ?::timestamptz)))"))
+
+(defn- load-snapshot
+  [cfg file-id snapshot-id now operator?]
+  (some->> (db/get-with-sql cfg [sql:get-snapshot file-id snapshot-id now operator? now]
+                            {::db/remove-deleted false
+                             ::db/throw-if-not-exists false})
+           (decode-snapshot)
+           (fdata/resolve-file-data cfg)
+           (fdata/decode-file-data cfg)
+           (bfc/file->response)))
 
 (defn get-snapshot
   "Get a fully decoded snapshot for read-only preview or restoration.
@@ -139,14 +152,7 @@
   no snapshot with that id. The internal storage pointer of the row is not
   part of the result."
   [cfg file-id snapshot-id]
-  (let [now (ct/now)]
-    (some->> (db/get-with-sql cfg [sql:get-snapshot file-id snapshot-id now]
-                              {::db/remove-deleted false
-                               ::db/throw-if-not-exists false})
-             (decode-snapshot)
-             (fdata/resolve-file-data cfg)
-             (fdata/decode-file-data cfg)
-             (bfc/file->response))))
+  (load-snapshot cfg file-id snapshot-id (ct/now) false))
 
 (def ^:private sql:get-visible-snapshots
   (str "WITH "
@@ -230,39 +236,23 @@
 
 (def ^:private schema:create-params
   [:map {:title "SnapshotCreateParams"}
-   [:profile-id ::sm/uuid]
-   [:created-by {:optional true} [:enum "user" "system"]]
+   [:profile-id {:optional true} [:maybe ::sm/uuid]]
+   [:created-by {:optional true} [:enum "user" "system" "admin"]]
    [:label {:optional true} ::sm/text]
    [:session-id {:optional true} ::sm/uuid]
    [:modified-at {:optional true} ::ct/inst]
-   [:deleted-at {:optional true} ::ct/inst]])
+   [:deleted-at {:optional true} ::ct/inst]
+   [:keep? {:optional true} ::sm/boolean]])
 
 (def ^:private check-create-params
   (sm/check-fn schema:create-params))
 
-(defn create!
-  "Create a file snapshot; expects a non-encoded file"
-  [cfg file & {:as params}]
-  (let [{:keys [label created-by deleted-at profile-id session-id]}
-        (check-create-params params)
-
-        file
-        (check-decoded-file file)
-
-        created-by
-        (or created-by "system")
-
-        snapshot-id
-        (uuid/next)
+(defn- insert-snapshot
+  [cfg file {:keys [label created-by deleted-at profile-id session-id]}]
+  (let [snapshot-id (uuid/next)
 
         created-at
         (ct/now)
-
-        deleted-at
-        (or deleted-at
-            (if (= created-by "system")
-              (ct/in-future (cf/get-deletion-delay))
-              nil))
 
         label
         (or label (generate-snapshot-label))
@@ -281,6 +271,9 @@
 
           deleted-at
           (assoc :deleted-at deleted-at)
+
+          profile-id
+          (assoc :profile-id profile-id)
 
           :always
           (check-snapshot))]
@@ -302,10 +295,159 @@
                     :type "snapshot"
                     :storage-object-id nil
                     :data (blob/encode (:data file))
-                    :created-at created-at
-                    :deleted-at deleted-at})
+                    :created-at created-at})
 
-    snapshot))
+    (assoc snapshot :snapshot-result :created)))
+
+(def ^:private sql:revision-snapshots
+  "SELECT id, kind, label
+     FROM file_change
+    WHERE file_id = ? AND revn = ?
+      AND (kind = 1 OR label IS NOT NULL)
+    ORDER BY id
+    LIMIT 2
+      FOR UPDATE")
+
+(def ^:private sql:lock-snapshot-payload
+  "SELECT deleted_at FROM file_data
+    WHERE file_id = ? AND id = ? AND type = 'snapshot'
+      FOR UPDATE")
+
+(defn- snapshot-migrations
+  [snapshot]
+  (or (:migrations snapshot)
+      (fmg/generate-migrations-from-version 67)))
+
+(defn- read-snapshot-candidate
+  [read]
+  (try
+    (read)
+    (catch clojure.lang.ExceptionInfo cause
+      (when-not (contains? #{:fragment-not-found :missing-storage-object ::stimpl/object-bytes-not-found}
+                           (:code (ex-data cause)))
+        (throw cause)))))
+
+(defn- get-equivalent-snapshot
+  [cfg file id now]
+  (let [file-id  (:id file)
+        snapshot (read-snapshot-candidate #(load-snapshot cfg file-id id now true))]
+    (when (and (map? (:data snapshot))
+               (= (:version file) (:version snapshot))
+               (= (:features file) (:features snapshot))
+               (= (seq (:migrations file)) (seq (snapshot-migrations snapshot))))
+      ;; A missing shared fragment must fail the live read, not be treated as
+      ;; a missing candidate fragment.
+      (let [live-data (:data (fdata/realize cfg file))
+            saved-data (read-snapshot-candidate
+                        #(:data (fdata/realize cfg (assoc snapshot :id file-id))))]
+        (when (and (some? saved-data) (= live-data saved-data))
+          snapshot)))))
+
+(defn- snapshot-conflict
+  [file]
+  (ex/raise :type :validation
+            :code :snapshot-version-conflict
+            :hint "the revision already has a snapshot that cannot be reused"
+            :file-id (:id file)
+            :revn (:revn file)))
+
+(defn- snapshot-info
+  [snapshot result]
+  (-> (select-keys snapshot [:id :file-id :revn :version :features :migrations
+                             :label :created-at :modified-at :created-by
+                             :profile-id :locked-by :deleted-at])
+      (assoc :snapshot-result result)))
+
+(defn- promote-snapshot
+  [cfg snapshot {:keys [label profile-id]}]
+  (let [where       (select-keys snapshot [:id :file-id])
+        modified-at (ct/now)
+        version     {:label (or label (generate-snapshot-label))
+                     :created-by "user"
+                     :profile-id profile-id
+                     :deleted-at nil}]
+    (db/update! cfg :file-change
+                (assoc version :updated-at modified-at)
+                where
+                {::db/return-keys false})
+    (db/update! cfg :file-data
+                {:deleted-at nil :modified-at modified-at}
+                (assoc where :type "snapshot")
+                {::db/return-keys false})
+    (snapshot-info (merge snapshot version {:modified-at modified-at}) :promoted)))
+
+(defn- operator-snapshot?
+  "A backup an operator can own: automatic (`system`) or a legacy
+  administrative row (`admin`)."
+  [{:keys [created-by]}]
+  (contains? #{"system" "admin"} created-by))
+
+(defn- deadline-covers?
+  [actual required]
+  (or (nil? actual)
+      (and required (ct/is-after-or-equal? actual required))))
+
+(defn- reuse-snapshot
+  [cfg file candidate {:keys [created-by label deleted-at profile-id check-quota]}]
+  (let [{:keys [id kind]} candidate
+        file-id (:id file)
+        now     (ct/now)]
+    (when-not (and (:label candidate) (or (nil? kind) (= fchanges/snapshot-kind kind)))
+      (snapshot-conflict file))
+    ;; Lock metadata before payload. Snapshot deletion takes the same order.
+    ;; A legacy snapshot can have its data in file_change and no payload row.
+    (let [payload  (db/exec-one! cfg [sql:lock-snapshot-payload file-id id])
+          snapshot (when (deadline-covers? (:deleted-at payload) now)
+                     (get-equivalent-snapshot cfg file id now))]
+      (cond
+        (nil? snapshot)
+        (snapshot-conflict file)
+
+        ;; A user version never changes owner or label.
+        (= "user" (:created-by snapshot))
+        (snapshot-info snapshot :existing)
+
+        (and (= "user" created-by) (operator-snapshot? snapshot))
+        (do (check-quota)
+            (promote-snapshot cfg snapshot {:label label
+                                            :profile-id profile-id}))
+
+        (and (= created-by (:created-by snapshot))
+             (or (nil? label) (= label (:label snapshot)))
+             (deadline-covers? (:deleted-at snapshot) deleted-at)
+             (deadline-covers? (:deleted-at payload) deleted-at))
+        (snapshot-info snapshot :existing)
+
+        :else
+        (snapshot-conflict file)))))
+
+(defn create!
+  "Save a snapshot of a decoded file, or reuse its existing snapshot.
+  Callers read the state under the file row lock in the same transaction."
+  [cfg file & {:keys [created-by skip-existing check-quota keep?]
+               :or {created-by "system" check-quota (constantly nil)}
+               :as params}]
+  (let [params (check-create-params
+                (cond-> (d/without-nils (assoc params :created-by created-by :check-quota check-quota))
+                  (and (= "system" created-by) (nil? (:deleted-at params)) (not keep?))
+                  (assoc :deleted-at (ct/in-future (cf/get-deletion-delay)))))
+        file   (check-decoded-file file)]
+    (db/tx-run! cfg
+                (fn [cfg]
+                  (let [[candidate extra] (db/exec! cfg [sql:revision-snapshots (:id file) (:revn file)])]
+                    (cond
+                      (nil? candidate)
+                      (do (check-quota)
+                          (insert-snapshot cfg file params))
+
+                      skip-existing
+                      nil
+
+                      extra
+                      (snapshot-conflict file)
+
+                      :else
+                      (reuse-snapshot cfg file candidate params)))))))
 
 (def ^:private schema:update-params
   [:map {:title "SnapshotUpdateParams"}
@@ -318,38 +460,38 @@
   (sm/check-fn schema:update-params))
 
 (defn update!
+  "Promote or rename a snapshot in the caller's transaction."
   [cfg params]
-
   (let [{:keys [id file-id label modified-at]}
         (check-update-params params)
 
         modified-at
-        (or modified-at (ct/now))]
+        (or modified-at (ct/now))
 
-    (db/update! cfg :file-data
-                {:deleted-at nil
-                 :modified-at modified-at}
-                {:file-id file-id
-                 :id id
-                 :type "snapshot"}
-                {::db/return-keys false})
-
-    (-> (db/update! cfg :file-change
-                    {:label label
-                     :created-by "user"
-                     ;; the partition runbook uses updated_at as the
-                     ;; watermark of its delta passes: a rename has to move
-                     ;; it, unlike file_data.modified_at above
-                     :updated-at (ct/now)
-                     :deleted-at nil}
-                    {:file-id file-id
-                     :id id}
-                    {::db/return-keys false})
-        (db/get-update-count)
-        (pos?))))
+        ;; Keep the metadata → payload lock order used by promotion and deletion.
+        updated? (-> (db/update! cfg :file-change
+                                 {:label label
+                                  :created-by "user"
+                                  ;; The partition runbook uses updated_at as a watermark.
+                                  :updated-at (ct/now)
+                                  :deleted-at nil}
+                                 {:file-id file-id
+                                  :id id}
+                                 {::db/return-keys false})
+                     (db/get-update-count)
+                     (pos?))]
+    (when updated?
+      (db/update! cfg :file-data
+                  {:deleted-at nil
+                   :modified-at modified-at}
+                  {:file-id file-id
+                   :id id
+                   :type "snapshot"}
+                  {::db/return-keys false}))
+    updated?))
 
 (defn restore!
-  [{:keys [::db/conn] :as cfg} file-id snapshot-id]
+  [{:keys [::db/conn] :as cfg} file-id snapshot-id & {:keys [operator expected-revn] :or {operator false}}]
   (let [lock-sql (str sql:get-minimal-file " FOR UPDATE OF f SKIP LOCKED")
         row      (db/exec-one! conn [lock-sql file-id])]
 
@@ -357,6 +499,16 @@
       (ex/raise :type :conflict
                 :code :file-locked
                 :hint "the file is currently locked by another operation, retry later"))
+
+    (when (some? expected-revn)
+      (when (:deleted-at row)
+        (ex/raise :type :not-found
+                  :code :object-not-found
+                  :hint "database object not found"))
+      (when (not= (:revn row) expected-revn)
+        (ex/raise :type :validation
+                  :code :file-modified
+                  :hint "the file was modified during the restore process, please retry")))
 
     (let [file (d/update-when row :metadata fdata/decode-metadata)
           vern (rand-int Integer/MAX_VALUE)
@@ -368,7 +520,7 @@
           (sto/resolve cfg ::db/reuse-conn true)
 
           snapshot
-          (get-snapshot cfg file-id snapshot-id)]
+          (load-snapshot cfg file-id snapshot-id (ct/now) operator)]
 
       (when-not snapshot
         (ex/raise :type :not-found
@@ -391,8 +543,7 @@
             ;; account so we need to make this backward compatible in
             ;; some way.
             migrations
-            (or (:migrations snapshot)
-                (fmg/generate-migrations-from-version 67))
+            (snapshot-migrations snapshot)
 
             ;; 2.20 only: old snapshots can contain pointers even after
             ;; the team has stopped using the feature.
@@ -424,7 +575,12 @@
             (if pointer-enabled?
               file
               (-> (fdata/realize-pointers cfg file)
-                  (update :features disj "fdata/pointer-map" "storage/pointer-map")))]
+                  (update :features disj "fdata/pointer-map" "storage/pointer-map")))
+
+            file
+            (bfc/with-catch-up-boundary file {:kind "restore"
+                                              :vern vern
+                                              :revn (:revn file)})]
 
         (l/dbg :hint "restoring snapshot"
                :file-id (str file-id)
@@ -467,12 +623,6 @@
   (assert (uuid? file-id) "missing file-id")
   (assert (ct/inst? deleted-at) "missing deleted-at")
 
-  (jobs/submit cfg
-               {::jobs/name :delete-object
-                ::jobs/params {:object :snapshot
-                               :deleted-at deleted-at
-                               :file-id file-id
-                               :id id}})
   (db/update! cfg :file-change
               {:deleted-at deleted-at
                :updated-at (ct/now)}

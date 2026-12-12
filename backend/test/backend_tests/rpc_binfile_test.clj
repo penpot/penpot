@@ -192,6 +192,26 @@
        (map second)
        (filter #(= "import-binfile" (:name %)))))
 
+(t/deftest import-binfile-rechecks-edit-permission-when-the-stream-runs
+  (let [owner      (th/create-profile* 1)
+        editor     (th/create-profile* 2)
+        team-id    (:default-team-id owner)
+        project-id (:default-project-id owner)
+        path       (th/tempfile "backend_tests/test_files/svg-attrs-camel-case.penpot")]
+    (th/create-team-role* {:team-id team-id :profile-id (:id editor) :role :editor})
+    (let [out (th/multipart-command! {::th/type :import-binfile
+                                      ::rpc/profile-id (:id editor)
+                                      :project-id project-id
+                                      :name "imported"
+                                      :file {:filename "package.penpot"
+                                             :size (fs/size path)
+                                             :path path
+                                             :mtype "application/zip"}})]
+      (t/is (nil? (:error out)))
+      (th/db-update! :team-profile-rel {:can-edit false} {:team-id team-id :profile-id (:id editor)})
+      (t/is (= :error (-> (th/consume-sse (:result out)) last first)))
+      (t/is (empty? (th/db-query :file {:project-id project-id}))))))
+
 (t/deftest import-binfile-audit-event-records-file-ids
   (with-mocks [mock {:target 'app.loggers.audit/submit :return nil}]
     (let [profile  (th/create-profile* 1 {:is-active true})

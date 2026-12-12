@@ -259,7 +259,10 @@
             (st/emit!
              (modal/show {:type :confirm
                           :title (tr "dashboard.delete-forever-confirmation.title")
-                          :message (tr "dashboard.delete-file-forever-confirmation.description" (:name file))
+                          :message (if multi?
+                                     (tr "dashboard.delete-files-forever-confirmation.description" (i18n/c file-count))
+                                     (tr "dashboard.delete-file-forever-confirmation.description" (:name file)))
+                          :hint (tr "dashboard.delete-forever-confirmation.library-warning")
                           :accept-label (tr "dashboard.delete-forever-confirmation.title")
                           :on-accept accept-fn}))))]
 

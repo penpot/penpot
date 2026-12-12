@@ -684,6 +684,20 @@
                 (assoc :name event-name)
                 (assoc :props (d/without-nils props))))))
 
+(defn submit-hard-delete-event
+  "Record the IDs removed by the caller's hard-delete transaction.
+  Optional extra :reason is a structured map included in full audit props,
+  not telemetry. The caller must not include secrets."
+  ([cfg trigger ids-key ids]
+   (submit-hard-delete-event cfg trigger ids-key ids nil))
+  ([cfg trigger ids-key ids {:keys [reason]}]
+   (when cf/audit-persist?
+     (submit cfg {:name "hard-delete-objects"
+                  :type "command"
+                  :props (cond-> {:objects {ids-key (vec ids)}}
+                           (some? reason) (assoc :reason reason))
+                  :context {:triggered-by trigger}}))))
+
 (def ^:private sql:get-file-event-columns
   "SELECT id, name, project_id, created_at, modified_at, revn
      FROM file WHERE id = ?;")

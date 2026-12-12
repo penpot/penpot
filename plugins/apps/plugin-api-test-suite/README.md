@@ -133,6 +133,7 @@ describe.skipIfMocked('Backend-dependent', () => {
 Skipped tests are listed in the runner output. The wiring (fixtures, RPC mocks,
 WebSocket mock) lives in `ci/run-ci.ts`; mocked-mode fidelity is its main
 limitation, so prefer the live `test:ci` for anything backend-sensitive.
+The `update-file-v2` mock confirms each request with a new revision ID and advances its revision from the request; it does not persist file data.
 
 ## Anatomy of a test
 

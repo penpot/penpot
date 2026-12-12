@@ -15,6 +15,7 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-snapshots :as fsnap]
    [app.features.logical-deletion :as ldel]
    [app.main :as-alias main]
@@ -113,6 +114,12 @@
    [:file-id ::sm/uuid]
    [:label {:optional true} :string]])
 
+(defn- lock-editable-file-path
+  [cfg profile-id file-id]
+  (let [path (lifecycle/lock-live-file-path cfg file-id)]
+    (files/check-edition-permissions! cfg profile-id file-id)
+    path))
+
 (sv/defmethod ::create-file-snapshot
   {::doc/added "1.20"
    ::sm/params schema:create-file-snapshot
@@ -135,21 +142,21 @@
   ;; exclusive, not shared, because the migration-on-read path may
   ;; re-read the same row with FOR UPDATE; holding a shared lock while
   ;; asking for the exclusive one deadlocks two concurrent readers.
-  (let [file    (bfc/get-file cfg file-id :lock-for-update? true)
-        project (db/get-by-id cfg :project (:project-id file))]
-
-    (-> cfg
-        (assoc ::quotes/profile-id profile-id)
-        (assoc ::quotes/project-id (:project-id file))
-        (assoc ::quotes/team-id (:team-id project))
-        (assoc ::quotes/file-id (:id file))
-        (quotes/check! {::quotes/id ::quotes/snapshots-per-file}
-                       {::quotes/id ::quotes/snapshots-per-team}))
-
-    (db/tx-run! cfg fsnap/create! file
-                {:label label
-                 :profile-id profile-id
-                 :created-by "user"})))
+  (let [file        (bfc/get-file cfg file-id :lock-for-update? true)
+        {:keys [team-id project-id]} (lock-editable-file-path cfg profile-id file-id)
+        check-quota (fn []
+                      (-> cfg
+                          (assoc ::quotes/profile-id profile-id)
+                          (assoc ::quotes/project-id project-id)
+                          (assoc ::quotes/team-id team-id)
+                          (assoc ::quotes/file-id (:id file))
+                          (quotes/check! {::quotes/id ::quotes/snapshots-per-file}
+                                         {::quotes/id ::quotes/snapshots-per-team})))]
+    (fsnap/create! cfg file
+                   {:label label
+                    :profile-id profile-id
+                    :created-by "user"
+                    :check-quota check-quota})))
 
 (def ^:private schema:restore-file-snapshot
   [:map {:title "restore-file-snapshot"}
@@ -161,62 +168,34 @@
    ::sm/params schema:restore-file-snapshot
    ::climit/id [[:restore-file-snapshot/by-profile ::rpc/profile-id]
                 [:restore-file-snapshot/global]]}
-  [{:keys [::db/pool ::mbus/msgbus] :as cfg} {:keys [::rpc/profile-id ::rpc/session-id file-id id] :as params}]
-
-  ;; Check permissions
+  [{:keys [::db/pool ::mbus/msgbus] :as cfg} {:keys [::rpc/profile-id ::rpc/session-id file-id id]}]
   (files/check-edition-permissions! pool profile-id file-id)
-  (let [team  (teams/get-team pool
-                              :profile-id profile-id
-                              :file-id file-id)
-        delay (ldel/get-deletion-delay team)
-
-        ;; Create backup snapshot of the current state (committed immediately
-        ;; independent of the restore outcome). The read takes FOR UPDATE so a
-        ;; concurrent :file-gc pass (which holds FOR UPDATE + SKIP LOCKED on the
-        ;; file row) either finishes first -- and we snapshot the new fragments --
-        ;; or skips the file and retries later. Without the lock, the backup
-        ;; could reference fragments the pass is about to mark as deleted,
-        ;; breaking the backup permanently. The lock is exclusive because the
-        ;; migration-on-read path may re-read the row with FOR UPDATE: a shared
-        ;; lock that upgrades deadlocks two concurrent readers.
-        ;;
-        ;; The backup read also provides the revn the guard below compares
-        ;; against. An edit committed before this read is captured in the
-        ;; backup and no longer aborts the restore; only edits committed
-        ;; after the backup conflict.
-        backup-revn
-        (db/tx-run! cfg
-                    (fn [cfg]
-                      (let [file (bfc/get-file cfg file-id :lock-for-update? true)]
-                        (fsnap/create! cfg file
-                                       {:profile-id profile-id
-                                        :deleted-at (ct/in-future delay)
-                                        :created-by "system"})
-                        (:revn file))))]
-
-    ;; Restore snapshot inside its own transaction; the revn check
-    ;; ensures no data is lost if the file was edited concurrently
+  ;; Do not overwrite an edit that landed after this restore observed the head.
+  (let [expected-revn (:revn (bfc/get-minimal-file pool file-id))]
     (db/tx-run! cfg
-                (fn [{:keys [::db/conn] :as cfg}]
-                  (let [current (bfc/get-minimal-file conn file-id {::db/for-update true})]
-                    (when (not= (:revn current) backup-revn)
-                      (ex/raise :type :conflict
-                                :code :file-modified
-                                :hint "the file was modified during the restore process, please retry")))
+                (fn [cfg]
+                  ;; Keep the restore's nonblocking file lock before locking
+                  ;; the parents and rechecking permissions.
+                  (when-not (db/exec-one! cfg ["SELECT id FROM file WHERE id = ? FOR UPDATE SKIP LOCKED" file-id])
+                    (ex/raise :type :conflict
+                              :code :file-locked
+                              :hint "the file is currently locked by another operation, retry later"))
+                  (lock-editable-file-path cfg profile-id file-id)
                   (let [snapshot (fsnap/get-minimal-snapshot cfg file-id id)
-                        vern     (fsnap/restore! cfg file-id id)]
+                        vern     (fsnap/restore! cfg file-id id :expected-revn expected-revn)]
                     ;; Peers name the restored version by its label when a
                     ;; user named it, else by its date
-                    (mbus/pub! msgbus
-                               :topic file-id
-                               :message (cond-> {:type :file-restored
-                                                 :session-id session-id
-                                                 :profile-id profile-id
-                                                 :file-id file-id
-                                                 :vern vern
-                                                 :created-at (:created-at snapshot)}
-                                          (= "user" (:created-by snapshot))
-                                          (assoc :label (:label snapshot))))
+                    (db/after-commit
+                     #(mbus/pub! msgbus
+                                 :topic file-id
+                                 :message (cond-> {:type :file-restored
+                                                   :session-id session-id
+                                                   :profile-id profile-id
+                                                   :file-id file-id
+                                                   :vern vern
+                                                   :created-at (:created-at snapshot)}
+                                            (= "user" (:created-by snapshot))
+                                            (assoc :label (:label snapshot)))))
                     nil)))))
 
 (def ^:private schema:update-file-snapshot

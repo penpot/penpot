@@ -64,6 +64,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.profile-purge :as profile-purge]
    [app.jobs.metrics :as metrics]
    [app.metrics :as mtx]
    [app.msgbus :as mbus]
@@ -516,6 +517,7 @@
     ;; answers with its id, so the row it names is always a real one.
     (db/tx-run! cfg
                 (fn [{:keys [::db/conn]}]
+                  (profile-purge/check-job-admission conn profile-id)
                   (if-let [result
                            (db/exec-one! conn [sql id job-name tenant payload
                                                queue label priority max-retries
@@ -1189,6 +1191,24 @@
 
 ;; --- COMPLETE
 
+(def ^:private sql:cancel-job
+  "UPDATE job
+      SET status='cancelled', modified_at=?
+    WHERE id=?
+      AND status IN ('new','scheduled','retry','running')
+    RETURNING *")
+
+(defn- cancel-job
+  [{:keys [::db/conn] :as cfg} job-id]
+  (if-let [job (some-> (db/exec-one! conn [sql:cancel-job (ct/now) job-id])
+                       decode-row)]
+    (do
+      (run-on-terminal cfg job {:status "cancelled"})
+      (insert-event cfg job-id "end" {:outcome "cancelled"})
+      (db/after-commit #(record-terminal cfg job :cancelled))
+      1)
+    0))
+
 (def ^:private sql:complete-job
   "UPDATE job
       SET status='completed', completed_at=?, modified_at=?, result=?,
@@ -1211,6 +1231,54 @@
                 :code :invalid-resource-id
                 :hint "resource-id must be a uuid"
                 :resource-id resource-id))))
+
+(defn- complete-job
+  [{:keys [::db/conn] :as cfg} job-id result resource-id cancel-detached]
+  (let [job (some-> (db/exec-one! conn [sql:lock-job job-id]) decode-row)]
+    (cond
+      (not (contains? #{"running" "retry"} (:status job)))
+      0
+
+      (and (:is-user-job job) (nil? (:profile-id job)))
+      (do
+        (when cancel-detached
+          (cancel-job cfg job-id))
+        0)
+
+      :else
+      (do
+        (when (and (some? resource-id) (:resource-id job))
+          (ex/raise :type :validation
+                    :code :resource-already-associated
+                    :hint "the job already has a resource, it cannot be replaced"
+                    :job-id job-id
+                    :resource-id (:resource-id job)))
+        (check-result (get (get-defs cfg) (keyword (:name job))) result)
+        (let [encoded (when (some? result) (encode-result (:name job) result))]
+          (if (db/exec-one! conn [sql:complete-job (ct/now) (ct/now)
+                                  encoded resource-id job-id])
+            (do
+              (run-on-terminal cfg job (cond-> {:status "completed" :result result}
+                                         resource-id (assoc :resource-id resource-id)))
+              (insert-event cfg job-id "end" {:outcome "completed"})
+              (db/after-commit #(record-terminal cfg job :completed))
+              1)
+            0))))))
+
+(defn complete-with-write
+  "Complete a job in the caller's write transaction and return its result.
+   The caller must let an interruption roll back its writes if the job has
+   already reached a terminal state or its user owner has been detached."
+  [{:keys [::db/conn] :as cfg} job-id result]
+  (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
+  (assert (db/connection? conn) "expected a connection in the caller's transaction")
+  (when (zero? (complete-job cfg job-id result nil false))
+    (ex/raise :type :interrupt
+              :code :job-not-active
+              :hint "job is no longer active"
+              :job-id job-id))
+  (db/after-commit #(cleanup-throttle job-id))
+  result)
 
 (defn complete
   "Mark a running job as completed and record the `end` event.
@@ -1241,41 +1309,13 @@
   completable can be refused for its resource, and the result is checked
   against the schema its job-def declares before it is stored (a def
   without one has nothing to check). A concurrent completion waits for
-  the lock and then sees the outcome."
+   the lock and then sees the outcome. A user job whose profile has been
+   detached is cancelled under the same lock, before storing a result or
+   associating a resource. It returns 0 because completion was rejected."
   [cfg & {:keys [job-id result resource-id]}]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
   (check-resource-id resource-id)
-  (let [n (db/tx-run! (db/own-transaction cfg)
-                      (fn [{:keys [::db/conn] :as tx-cfg}]
-                        (let [job    (some-> (db/exec-one! conn [sql:lock-job job-id])
-                                             decode-row)
-                              encoded (when (some? result)
-                                        (encode-result (:name job) result))]
-                          (if-not (contains? #{"running" "retry"} (:status job))
-                            0
-                            (do
-                              (when (and (some? resource-id)
-                                         (:resource-id job))
-                                (ex/raise :type :validation
-                                          :code :resource-already-associated
-                                          :hint "the job already has a resource, it cannot be replaced"
-                                          :job-id job-id
-                                          :resource-id (:resource-id job)))
-                              (check-result (get (get-defs tx-cfg)
-                                                 (keyword (:name job)))
-                                            result)
-                              (if (db/exec-one! conn [sql:complete-job (ct/now) (ct/now)
-                                                      encoded resource-id job-id])
-                                (do
-                                  (run-on-terminal tx-cfg job (cond-> {:status "completed"
-                                                                       :result result}
-                                                                resource-id (assoc :resource-id resource-id)))
-                                  (insert-event tx-cfg
-                                                job-id "end" {:outcome "completed"})
-                                  (db/after-commit
-                                   #(record-terminal tx-cfg job :completed))
-                                  1)
-                                0))))))]
+  (let [n (db/tx-run! (db/own-transaction cfg) complete-job job-id result resource-id true)]
     (cleanup-throttle job-id)
     n))
 
@@ -1319,13 +1359,6 @@
 
 ;; --- CANCEL
 
-(def ^:private sql:cancel-job
-  "UPDATE job
-      SET status='cancelled', modified_at=?
-    WHERE id=?
-      AND status IN ('new','scheduled','retry','running')
-    RETURNING *")
-
 (defn cancel
   "Cancel a pending or running job (new/scheduled/retry/running) and
   record the `end` event.
@@ -1336,18 +1369,7 @@
   and writes no event. Returns the number of affected rows."
   [cfg job-id]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
-  (let [n       (db/tx-run! (db/own-transaction cfg)
-                            (fn [{:keys [::db/conn] :as tx-cfg}]
-                              (if-let [job (some-> (db/exec-one! conn [sql:cancel-job (ct/now) job-id])
-                                                   decode-row)]
-                                (do
-                                  (run-on-terminal tx-cfg job {:status "cancelled"})
-                                  (insert-event tx-cfg
-                                                job-id "end" {:outcome "cancelled"})
-                                  (db/after-commit
-                                   #(record-terminal tx-cfg job :cancelled))
-                                  1)
-                                0)))]
+  (let [n (db/tx-run! (db/own-transaction cfg) cancel-job job-id)]
     (when (pos? n)
       (cleanup-throttle job-id))
     n))

@@ -8,11 +8,35 @@ desc: Dive into self-hosting, configuration, developer insights (architecture, d
 This app is in charge of CRUD of data, integrity validation and persistence
 into a database and also into a file system for media attachments.
 
-To handle deletions it uses a garbage collector mechanism: no object in the
-database is deleted instantly. Instead, a field <code class="language-bash">deleted_at</code> is set with the
-date and time of the deletion, and every query ignores db rows that have this
-field set. Then, an async task that runs periodically, locates rows whose
-deletion date is older than a given threshold and permanently deletes them.
+When a user deletes a file, the backend first marks it with `deleted_at`. Ordinary file reads exclude marked files. `file-purge-scheduler` periodically submits `purge-file` jobs for eligible files. Some reads, such as restore and [linked library reads](#linked-library-reads), can still use marked rows under their own access rules.
+
+The trash hides a file as soon as its own or its project's deletion deadline arrives. A restore checks the deadlines of objects it will restore after locking the affected rows. If one has expired, the whole request fails, even if the garbage collector has not run. When restoring a root-only project, an independently marked file remains deleted even if selected, so its deadline does not block the project restore and it is not reported as restored. Administrative restores also check the affected team or account. The collector cannot bypass these deadlines; an immediate deletion moves the deadline forward to now.
+
+Legacy purge defers a marked personal default while an account still references it. Before removing a legacy account, `purge-profile` verifies the default and ownership, and records which teams it hands off for purge in the same transaction. Root-only profile purge instead keeps the profile and its relationships while its authorized teams are removed. An organization Personal Projects team that has no personal default reference follows the organization deletion rules instead.
+
+`preview-file-purge` checks a file's deadline and deletion order under lock without deleting anything. The `purge` runner uses one slot by default; `PENPOT_WORKER_PURGE_PARALLELISM` sets the number of slots per worker.
+
+New deletions mark only the requested profile, team, project or file and record a root-only marker in the same transaction. Descendants retain their own marks. Restoring a root-only project restores the project as a whole but leaves independently marked files deleted. Unregistered marks keep their legacy cascade and restore paths.
+
+The four purge schedulers enqueue jobs without an activation flag. They discover due root-only roots, eligible legacy orders and due legacy marks not reserved by either. A job for a legacy mark rechecks the deadline and locks the affected rows. It does not create a root-only marker or use the parent mark to authorize deletion of its children. `purge-file` deletes an eligible library and its owned rows in one transaction without waiting for linked consumers or copying assets into them. The delete removes its links; designs that depend on them can be affected. Preview and purge jobs share the tenant's `purge` queue capacity.
+
+New workers handle pending legacy `delete-object` jobs, so self-hosted operators do not need to drain the queue before upgrading. The SaaS blue/green rollout still needs a compatibility review: old workers cannot interpret root-only markers and older runners cannot read new job payloads. A traffic switch alone does not stop those workers. Check actual deployed versions and queued jobs rather than assuming an earlier version of this branch was deployed. The separate `deletion-generations` flag selects durable product restore and affects legacy deletion admission, permanent-delete locking and SREPL paths; it does not activate root-only deletion or purge. Earlier durable restore jobs created by this branch used a different payload; inspect for them only when upgrading from a version that could have queued them. Deploying a new frontend does not update open tabs: older tabs can omit marked libraries or show the previous unpublish warning until they reload.
+
+Soft delete keeps a published library's links until physical deletion, so authorized consumers can still read it through a valid path. Unpublishing removes incoming links and their sync rows immediately without copying assets or changing consumer files. Republishing does not restore removed links. A new link requires a published destination with a live path.
+
+The [historical private library links rollout](../private-library-links-rollout.md) describes the offline cleanup for self-hosted upgrades and records the separate SaaS requirement. Old clients may remain open after the backend switch. Neither upgrade restores links already removed or files already physically deleted.
+
+`project-purge-scheduler` discovers due root-only projects and eligible legacy orders, and `purge-project` enqueues a bounded number of `purge-file` jobs. Each child rechecks the current root, deadline and hierarchy under locks; a legacy job also checks the generation. The project's deadline can authorize deletion even if the file has no mark or a later one. `purge-project` deletes the project and logs the deletion in a separate transaction only after all its files are gone.
+
+`team-purge-scheduler` finds due root-only teams and eligible independent legacy orders. `purge-team` enqueues individual `purge-project` and `purge-team-font-variant` jobs. The root can authorize children within its current scope, even if they have no deletion mark. `purge-team` retains the photo until the last project and font variant are gone, then touches it and deletes the team in one transaction. Storage GC still decides when to remove shared blobs.
+
+`font-variant-purge-scheduler` discovers font variants with an expired individual deadline. It scans at most 128 candidates per daily run and shares the bounded purge queue. Only `purge-team-font-variant` rechecks and deletes an eligible variant. A project or team with only a legacy mark waits for its remaining files, projects or fonts to expire through their own paths; it does not enqueue children under the authority of that mark.
+
+Deleting a profile detaches its jobs rather than waiting for them to expire; detached user jobs retain their user-job retention policy and cannot publish a new result. `app.jobs/submit` rejects new jobs that would attach to a due root-only profile or verified profile deletion order. Replace old `jobs-gc` processes before detaching jobs. Legacy account deletion checks owned teams for participants, stores a verified ownership handoff and reclaims upload sessions and chunk mappings in the same transaction. Independently ordered or root-only teams retain their own deletion paths.
+
+Four daily jobs remove expired rows in batches. `file-history-gc` removes expired history and the matching snapshot payload in one transaction, using the deadline on `file_change`. Only unlabeled revisions can expire without the hierarchy checks. `file-data-gc` removes other expired payloads, including marked fragments and marked snapshot payloads whose history is already gone. `file-assets-gc` removes expired media, file thumbnails and object thumbnails. `upload-sessions-gc` reclaims expired consumed sessions and unconsumed sessions abandoned for an hour. These jobs release references; only storage GC removes bytes. `file-gc` still decides what unused file assets and fragments to mark.
+
+The hierarchy checks for legacy file purge and batch expiry do not lock the owner profile. An already expired file selected before a profile marker commits can still be deleted afterward. A legacy cascade can also leave expired revision marks whose origin is unknown. Measure backlog, throughput, migration locks and transaction cost on representative data before deployment; bounded child admission does not bound every final database cascade.
 
 For this, and other possibly slow tasks, there is an internal async tasks
 worker, that may be used to queue tasks to be scheduled and executed when the
@@ -115,21 +139,26 @@ to expose clojure functions as an HTTP endpoint. We take advantage of being
 using Clojure at both front and back ends, to avoid needing complex data
 conversions.
 
-  1. Frontend initiates a "query" or "mutation" call to <code class="language-text">:xxx</code> method, and
-     passes a Clojure object as params.
+  1. The frontend calls a command and passes its parameters.
   2. Params are string-encoded using
      [transit](https://github.com/cognitect/transit-clj), a format similar to
      JSON but more powerful.
-  3. The call is mapped to <code class="language-text"><backend-host>/api/rpc/query/xxx</code> or
-     <code class="language-text"><backend-host>/api/rpc/mutation/xxx</code>.
-  4. The <code class="language-text">rpc</code> module receives the call, decode the parameters and executes the
-     corresponding method inside <code class="language-text">src/app/rpc/queries/</code> or <code class="language-text">src/app/rpc/mutations/</code>.
-     We have created a <code class="language-text">defmethod</code> macro to declare an RPC method and its
-     parameter specs.
+  3. The call goes to `/api/main/methods/<name>`. `/api/rpc/command/<name>` remains available for older clients.
+  4. The RPC module decodes the parameters and calls the method declared with `sv/defmethod` under `backend/src/app/rpc/commands/`.
   5. The result value is also transit-encoded and returned to the frontend.
 
 This way, frontend can execute backend calls like it was calling an async function,
 with all the power of Clojure data structures.
+
+### Linked library reads
+
+An authenticated client can pass `include-deleted-libraries: true` to `get-file-libraries` to list the source file's dependencies, including files and projects marked for deletion. The server checks read access to the live source file and follows only links within its team. Without the option, the list keeps its previous behavior.
+
+Use `get-linked-library` with the source `file-id` and the `library-id`. If the response contains pointers, use `get-linked-library-fragment` with both IDs and the `fragment-id`. Each request checks the source permission and current links again. A fragment must belong to the library and appear in its current data. These scoped responses use `Cache-Control: no-store`. `get-file` and `get-file-fragment` do not grant this access by ID alone.
+
+The workspace uses the scoped reads only for marked entries. It still opens active libraries with `get-file` and skips thumbnail requests for marked libraries. After removing a direct link, it refreshes the inventory so dependencies with another path stay loaded.
+
+A share link uses `get-view-only-bundle` with the same opt-in. The bundle includes only library components needed by the allowed pages. It never exposes library pages or authorizes separate reads of library fragments. The opt-in does not change what soft delete retains or when the garbage collector runs.
 
 ### PubSub
 

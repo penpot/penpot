@@ -89,6 +89,13 @@
       (t/is (not (some #(= :audit-log-gc (:job %))
                        (main/worker-cron-entries)))))))
 
+(t/deftest cron-skips-paused-collectors-and-keeps-storage-gc
+  (let [jobs (into #{} (map :job) (main/worker-cron-entries))]
+    (t/is (not (contains? jobs :file-gc-scheduler)))
+    (t/is (not (contains? jobs :objects-gc)))
+    (t/is (contains? jobs :storage-gc-touched))
+    (t/is (contains? jobs :storage-gc-deleted))))
+
 (t/deftest the-binfile-runner-is-wired
   (let [cfg (get main/worker-config [:app.main/binfile ::wrk/runner])]
 
@@ -105,6 +112,13 @@
       (t/is (contains? cfg ::jobs/defs))
       (t/is (contains? cfg ::mtx/metrics))
       (t/is (contains? cfg ::db/pool)))))
+
+(t/deftest the-purge-runner-has-its-own-queue-and-no-cron-producer
+  (let [cfg (get main/worker-config [:app.main/purge ::wrk/runner])]
+    (t/is (= :purge (::wrk/queue cfg)))
+    (t/is (= (cf/get :worker-purge-parallelism 1) (::wrk/parallelism cfg)))
+    (t/is (contains? (::jobs/defs main/system-config) :preview-file-purge))
+    (t/is (not-any? #(= :preview-file-purge (:job %)) (main/worker-cron-entries)))))
 
 (t/deftest the-audit-consumers-are-wired
   ;; Each consumer is a loop in a thread: the test system drops the three

@@ -24,13 +24,16 @@
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.tasks.offload-file-data :as offload]
+   [app.util.blob :as blob]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [datoteka.io :as io]
    [integrant.core :as ig])
   (:import
    io.prometheus.client.Counter
-   io.prometheus.client.Counter$Child))
+   io.prometheus.client.Counter$Child
+   java.util.Arrays))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -326,7 +329,7 @@
   (t/is (not (contains? cf/flags :tiered-file-data-storage)))
   (let [profile (th/create-profile* 1)
         file    (create-file 1 profile)]
-    (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+    (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
     (th/run-pending-jobs)
     (t/testing "no offload job was enqueued"
       (t/is (empty? (th/db-query :job {:name "offload-file-data"}))))
@@ -414,6 +417,64 @@
 
       (t/testing "rpc read resolves cold storage transparently"
         (t/is (= before-rpc (get-file-data profile (:id file))))))))
+
+(t/deftest canonical-revision-survives-offload
+  (let [profile   (th/create-profile* 1 {:is-active true})
+        file-id   (:id (create-file 1 profile))
+        page-id   (uuid/next)
+        shape-id  (uuid/next)
+        commit-id (uuid/next)
+        group     (uuid/next)
+        redo      [{:type :mod-obj
+                    :id shape-id
+                    :page-id page-id
+                    :operations [{:type :set :attr :name :val "renamed before offload"}]}]
+        commit    {:commit-id commit-id
+                   :base-revn 1
+                   :undo-group group
+                   :tags []
+                   :changes redo}]
+    (add-page-with-rect profile {:id file-id} page-id shape-id)
+
+    (let [{:keys [error result]}
+          (with-redefs [cf/flags (conj cf/flags :file-catch-up)]
+            (th/command! {::th/type :update-file-v2
+                          ::rpc/profile-id (:id profile)
+                          :id file-id
+                          :session-id (uuid/next)
+                          :features cfeat/supported-features
+                          :revn 1
+                          :vern 0
+                          :commits [commit]}))]
+      (t/is (nil? error))
+      (t/is (= 2 (:saved-revn result)))
+      (let [key     {:file-id file-id :id (get-in result [:written 0 :id])}
+            before  (th/db-get :file-data key)
+            changes (:changes (th/db-get :file-change key))]
+        (t/is (= "db" (:backend before)))
+        (t/is (= "revision" (:type before)))
+        (t/is (nil? (:deleted-at before)))
+        (t/is (= 0 (:catch-up-vern (fdata/decode-metadata (:metadata before)))))
+        (t/is (= {:commits [{:id commit-id
+                             :base-revn 1
+                             :undo-group group
+                             :tags []
+                             :redo-changes redo}]}
+                 (blob/decode (:data before))))
+
+        (th/run-task! :offload-file-data {:file-id file-id})
+
+        (let [after (th/db-get :file-data key)
+              cold  (:data (db/tx-run! th/*system* fdata/resolve-file-data after))
+              cols  [:id :file-id :type :created-at :deleted-at :metadata]]
+          (t/is (= "storage" (:backend after)))
+          (t/is (nil? (:data after)))
+          (t/is (uuid? (:storage-object-id after)))
+          (t/is (= (select-keys before cols) (select-keys after cols)))
+          (t/is (Arrays/equals ^bytes (:data before) ^bytes cold))
+          (t/is (Arrays/equals ^bytes changes ^bytes (:changes (th/db-get :file-change key))))
+          (t/is (= "renamed before offload"
+                   (get-in (get-file-data profile file-id) [:pages-index page-id :objects shape-id :name]))))))))
 
 (t/deftest snapshot-survives-offload
   (let [profile  (th/create-profile* 1 {:is-active true})
@@ -557,9 +618,13 @@
     (add-page-with-rect profile file page-id (uuid/next))
 
     (let [result (th/run-task! :offload-file-data {:file-id (:id file)})]
-      (t/is (pos? (:offloaded result))))
+      (t/is (= 1 (get-in result [:by-type "revision" :rows]))))
 
-    (let [ref-ids (into #{} (keep :storage-object-id) (db-rows (:id file)))]
+    (let [rows     (db-rows (:id file))
+          revision (first (filter #(= "revision" (:type %)) rows))
+          ref-ids  (into #{} (keep :storage-object-id) rows)]
+      (t/is (uuid? (:storage-object-id revision)))
+      (t/is (nil? (:retained (fdata/decode-metadata (:metadata revision)))))
       (t/is (pos? (count ref-ids)))
       (t/is (every? some? (map #(sto/get-object storage %) ref-ids)))
 
@@ -569,15 +634,21 @@
         (t/is (nil? (:error out))))
       (th/run-pending-jobs)
 
-      (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-                  (th/run-task! :objects-gc {}))]
-        (t/is (pos? (:processed res))))
+      (t/testing "the retention deadline still protects the file and its blobs in trash"
+        (t/is (= {:admitted 0} (th/run-task! :file-purge-scheduler {})))
+        (t/is (every? some? (map #(sto/get-object storage %) ref-ids))))
+
+      (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
+      (t/is (= {:admitted 1} (th/run-task! :file-purge-scheduler {})))
+      (let [row (first (th/db-query :job {:name "purge-file" :status "new"}))]
+        (t/is (= {:deleted true} (:result (#'runner/execute-job th/*system* row)))))
 
       (t/testing "every file data row is gone"
-        (t/is (empty? (db-rows (:id file)))))
+        (t/is (empty? (db-rows (:id file))))
+        (t/is (empty? (th/db-query :file-change {:file-id (:id file)})))
+        (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
 
-      ;; The touches above landed 8 days in the future, so the touched
-      ;; collector needs a clock past them plus its deletion delay.
+      ;; Advance past the touched collector's deletion delay.
       (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 9}))]
                   (th/run-task! :storage-gc-touched {}))]
         (t/is (pos? (:delete res))))
@@ -591,7 +662,7 @@
         file    (create-file 1 profile)
         before  (db-rows (:id file))
         stale   (inc (or (:revn file) 0))]
-    (t/is (not (th/run-task! :file-gc {:file-id (:id file) :revn stale})))
+    (t/is (not (th/run-legacy-file-gc {:file-id (:id file) :revn stale})))
     (th/run-pending-jobs)
     (t/testing "no offload job was enqueued"
       (t/is (empty? (th/db-query :job {:name "offload-file-data"}))))

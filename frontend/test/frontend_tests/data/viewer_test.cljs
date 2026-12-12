@@ -6,12 +6,16 @@
 
 (ns frontend-tests.data.viewer-test
   (:require
+   [app.common.features :as cfeat]
+   [app.common.transit :as tr]
    [app.common.uuid :as uuid]
    [app.main.data.viewer :as dv]
+   [app.main.repo :as rp]
    [app.main.router :as rt]
    [beicon.v2.core :as rx]
    [cljs.test :as t]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 (def ^:private page-id
@@ -183,6 +187,125 @@
                                                     :share-id nil})
                                     {}))]
     (t/is (= [::dv/fetch-bundle] (map ptk/type (remove nil? events))))))
+
+(defn ^:async fetch-bundle-request
+  [params]
+  (let [calls  (atom [])
+        events (await (watch-events (dv/initialize params) {}))
+        fetch  (first (filter #(= ::dv/fetch-bundle (ptk/type %)) events))]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [command params]
+                             (swap! calls conj [command params])
+                             (rx/of (minimal-bundle []))))}
+       (await (watch-events fetch {}))))
+    @calls))
+
+(t/deftest ^:async member-viewer-requests-preserved-libraries
+  (let [file-id (uuid/custom 2 2)]
+    (t/is (= [[:get-view-only-bundle {:file-id file-id
+                                      :features cfeat/supported-features
+                                      :include-deleted-libraries true}]]
+             (await (fetch-bundle-request {:file-id file-id :page-id page-id}))))))
+
+(t/deftest ^:async share-link-viewer-requests-preserved-libraries
+  (let [file-id  (uuid/custom 2 2)
+        share-id (uuid/custom 4 4)]
+    (t/is (= [[:get-view-only-bundle {:file-id file-id
+                                      :share-id share-id
+                                      :features cfeat/supported-features
+                                      :include-deleted-libraries true}]]
+             (await (fetch-bundle-request {:file-id file-id
+                                           :page-id page-id
+                                           :share-id share-id}))))))
+
+(t/deftest ^:async member-viewer-resolves-linked-library-fragments-in-state
+  (let [file-id    (uuid/custom 2 2)
+        active-id  (uuid/custom 5 1)
+        marked-id  (uuid/custom 5 2)
+        fragment   (uuid/custom 6 1)
+        lib-page   (uuid/custom 7 1)
+        calls      (atom [])
+        bundle     (assoc (minimal-bundle [])
+                          :permissions {:type :membership}
+                          :libraries [{:id active-id
+                                       :data {:components (tr/->Pointer fragment {})
+                                              :pages-index {lib-page (tr/->Pointer fragment {})}}}
+                                      {:id marked-id
+                                       :deleted-at "marked"
+                                       :data {:components (tr/->Pointer fragment {})
+                                              :pages-index {lib-page (tr/->Pointer fragment {})}}}])
+        events     (await (watch-events (dv/initialize {:file-id file-id}) {}))
+        fetch      (first (filter #(= ::dv/fetch-bundle (ptk/type %)) events))
+        emitted    (await
+                    (mock/with-mocks*
+                      {rp/cmd! (mock/stub
+                                (fn [command params]
+                                  (swap! calls conj [command params])
+                                  (case command
+                                    :get-view-only-bundle (rx/of bundle)
+                                    :get-linked-library-fragment (rx/of {:data {:objects {}}})
+                                    (rx/throw (ex-info "unexpected command" {:command command})))))}
+                      (await (watch-events fetch {}))))
+        event      (first (filter #(= ::dv/bundle-fetched (ptk/type %)) emitted))
+        state      (ptk/update event {})]
+    (t/is (= #{active-id marked-id}
+             (set (map (comp :library-id second)
+                       (filter #(= :get-linked-library-fragment (first %)) @calls)))))
+    (t/is (every? #(= file-id (get-in % [1 :file-id]))
+                  (filter #(= :get-linked-library-fragment (first %)) @calls)))
+    (t/is (= {:objects {}} (get-in state [:files active-id :data :components])))
+    (t/is (= {:objects {}} (get-in state [:viewer :libraries marked-id :data :pages-index lib-page])))
+    (t/is (= {:objects {}} (get-in state [:viewer :libraries active-id :data :pages-index lib-page])))
+    (t/is (= {:objects {}} (get-in state [:files marked-id :data :components])))))
+
+(t/deftest ^:async member-viewer-rejects-when-a-library-fragment-fails
+  (let [file-id  (uuid/custom 2 2)
+        lib-id   (uuid/custom 5 1)
+        fragment (uuid/custom 6 1)
+        failure  (ex-info "fragment unavailable" {})
+        bundle   (assoc (minimal-bundle [])
+                        :permissions {:type :membership}
+                        :libraries [{:id lib-id :deleted-at "marked"
+                                     :data {:components (tr/->Pointer fragment {})
+                                            :pages-index {}}}])
+        events   (await (watch-events (dv/initialize {:file-id file-id}) {}))
+        fetch    (first (filter #(= ::dv/fetch-bundle (ptk/type %)) events))
+        emitted  (atom [])
+        caught   (atom nil)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [command _]
+                             (case command
+                               :get-view-only-bundle (rx/of bundle)
+                               :get-linked-library-fragment (rx/throw failure))))}
+       (await (async/observe (ptk/watch fetch {} nil)
+                             :on-next #(swap! emitted conj %)
+                             :on-error #(reset! caught %)))))
+    (t/is (= failure @caught))
+    (t/is (not-any? #(= ::dv/bundle-fetched (ptk/type %)) @emitted))))
+
+(t/deftest ^:async share-link-viewer-keeps-trimmed-libraries-without-fragment-requests
+  (let [file-id  (uuid/custom 2 2)
+        share-id (uuid/custom 4 4)
+        lib-id   (uuid/custom 5 1)
+        library  {:id lib-id :data {:components {:visible {}} :pages [] :pages-index {}}}
+        bundle   (assoc (minimal-bundle []) :permissions {:type :share-link} :libraries [library])
+        calls    (atom [])
+        events   (await (watch-events (dv/initialize {:file-id file-id :share-id share-id}) {}))
+        fetch    (first (filter #(= ::dv/fetch-bundle (ptk/type %)) events))
+        emitted  (await
+                  (mock/with-mocks*
+                    {rp/cmd! (mock/stub (fn [command params]
+                                          (swap! calls conj [command params])
+                                          (if (= :get-view-only-bundle command)
+                                            (rx/of bundle)
+                                            (rx/throw (ex-info "unexpected command" {:command command})))))}
+                    (await (watch-events fetch {}))))
+        event    (first (filter #(= ::dv/bundle-fetched (ptk/type %)) emitted))
+        state    (ptk/update event {})]
+    (t/is (= [:get-view-only-bundle] (mapv first @calls)))
+    (t/is (= library (get-in state [:viewer :libraries lib-id])))))
 
 (t/deftest ^:async bundle-fetched-without-page-id-names-the-first-page
   (t/testing "the route is replaced by one naming the first page"

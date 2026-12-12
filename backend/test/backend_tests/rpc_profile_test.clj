@@ -13,11 +13,13 @@
    [app.email :as eml]
    [app.email.blacklist :as email.blacklist]
    [app.email.whitelist :as email.whitelist]
+   [app.features.deletion-model :as model]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.profile :as profile]
    [app.rpc.commands.teams-invitations :as teams-invitations]
    [app.tokens :as tokens]
+   [app.worker.runner :as runner]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [clojure.string :as cstring]
@@ -31,6 +33,25 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(defn- start-profile-purge
+  [profile-id]
+  (th/db-update! :profile {:deleted-at (ct/in-past "1h")} {:id profile-id})
+  (t/is (= {:admitted 1} (th/run-task! :profile-purge-scheduler {})))
+  (let [job (first (th/db-query :job {:name "purge-profile" :status "new"}))]
+    (t/is (some? job))
+    (when job
+      (t/is (= {:deleted false :waiting true}
+               (:result (#'runner/execute-job th/*system* job)))))))
+
+(defn- check-legacy-purge-defers-profile-branch
+  [{:keys [id default-team-id default-project-id]} file-id]
+  (t/is (= {:deleted false :blocked "root-only-profile"} (th/run-legacy-purge :profile id)))
+  (t/is (= {:deleted false} (th/run-legacy-purge :team default-team-id)))
+  (t/is (= {:deleted false} (th/run-legacy-purge :project default-project-id)))
+  (t/is (= {:deleted false} (th/run-legacy-purge :file file-id)))
+  (t/is (= {:processed 0} (th/run-task! :file-data-gc)))
+  (t/is (= {:processed 0} (th/run-task! :file-history-gc))))
 
 
 (t/deftest clean-email
@@ -172,8 +193,7 @@
 
     ;; profile is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
-      (t/is (= 0 (:processed result))))
+    (t/is (= {:admitted 0} (th/run-task! :profile-purge-scheduler)))
 
     ;; Request profile to be deleted
     (let [params {::th/type :delete-profile
@@ -187,24 +207,29 @@
                   :project-id (:default-project-id prof)}
           out    (th/command! params)]
       ;; (th/print-result! out)
-      (t/is (nil? (:error out)))
-      (t/is (= 1 (count (:result out)))))
+      (t/is (= :object-not-found (:code (ex-data (:error out))))))
 
-    (th/run-pending-jobs)
-
-    (let [row (th/db-get :team
-                         {:id (:default-team-id prof)}
-                         {::db/remove-deleted false})]
-      (t/is (ct/inst? (:deleted-at row))))
-
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
-      (t/is (= 6 (:processed result))))
+    (t/is (model/registered? th/*system* :profile (:id prof)))
+    (start-profile-purge (:id prof))
+    (t/is (= 1 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
     (let [row (th/db-get :team
                          {:id (:default-team-id prof)}
                          {::db/remove-deleted false})]
-      (t/is (nil? row)))
+      (t/is (nil? (:deleted-at row))))
+
+    (t/is (seq (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
+
+    (check-legacy-purge-defers-profile-branch prof (:id file))
+
+    (t/is (some? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-change {:file-id (:id file)} {::db/remove-deleted false})))
+
+    (let [row (th/db-get :team
+                         {:id (:default-team-id prof)}
+                         {::db/remove-deleted false})]
+      (t/is (some? row)))
 
     ;; query profile after delete
     (let [params {::th/type :get-profile
@@ -354,19 +379,26 @@
                   :project-id (:default-project-id prof1)}
           out    (th/command! params)]
       ;; (th/print-result! out)
-      (t/is (nil? (:error out)))
-      (t/is (= 1 (count (:result out)))))
+      (t/is (= :object-not-found (:code (ex-data (:error out))))))
 
-    (th/run-pending-jobs)
+    (t/is (model/registered? th/*system* :profile (:id prof1)))
+    (start-profile-purge (:id prof1))
+    (t/is (= 1 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
-      (t/is (= 6 (:processed result))))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+
+    (check-legacy-purge-defers-profile-branch prof1 (:id file1))
+
+    (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-change {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team1)})))
+    (t/is (some? (th/db-get :profile {:id (:id prof3)})))
 
     (let [row (th/db-get :team
                          {:id (:default-team-id prof1)}
                          {::db/remove-deleted false})]
-      (t/is (nil? row)))
+      (t/is (some? row)))
 
     ;; query profile after delete
     (let [params {::th/type :get-profile
@@ -393,14 +425,23 @@
       (t/is (nil? (:result out)))
       (t/is (nil? (:error out))))
 
-    (th/run-pending-jobs)
+    (t/is (model/registered? th/*system* :profile (:id prof1)))
+    (start-profile-purge (:id prof1))
+    (t/is (= 3 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
     (let [rows (th/db-exec! ["select id,name,deleted_at from team where deleted_at is not null"])]
-      (t/is (= 3 (count rows))))
+      (t/is (empty? rows)))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
-      (t/is (= 10 (:processed result))))))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+
+    (check-legacy-purge-defers-profile-branch prof1 (:id file1))
+    (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
+    (t/is (seq (th/db-query :file-data {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (empty? (th/db-query :file-change {:file-id (:id file1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :profile {:id (:id prof1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:default-team-id prof1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team2)} {::db/remove-deleted false})))))
 
 (t/deftest profile-deletion-invalidates-all-sessions
   (let [prof (th/create-profile* 1)
@@ -427,7 +468,7 @@
     (let [count-after (:count (th/db-exec-one! ["SELECT count(*) FROM http_session_v2 WHERE profile_id = ?" (:id prof)]))]
       (t/is (= 0 count-after)))))
 
-(t/deftest profile-deletion-via-gc-cascades
+(t/deftest legacy-profile-purge-cascades
   (let [prof (th/create-profile* 1)
         file (th/create-file* 1 {:profile-id (:id prof)
                                  :project-id (:default-project-id prof)
@@ -442,23 +483,24 @@
                    {:deleted-at deleted-at}
                    {:id (:id prof)})
 
+    (t/is (not (model/registered? th/*system* :profile (:id prof))))
     (let [team-before (th/db-get :team {:id team-id} {::db/remove-deleted false})]
       (t/is (nil? (:deleted-at team-before))))
 
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
-      (t/is (pos? (:processed result))))
+    (t/is (= {:deleted true} (th/run-legacy-purge :profile (:id prof))))
 
     (let [profile-after (th/db-get :profile {:id (:id prof)} {::db/remove-deleted false})]
       (t/is (nil? profile-after)))
 
     (let [team-after (th/db-get :team {:id team-id} {::db/remove-deleted false})]
-      (t/is (nil? team-after)))
+      (t/is (ct/inst? (:deleted-at team-after))))
 
     (let [project-after (th/db-get :project {:id project-id} {::db/remove-deleted false})]
-      (t/is (nil? project-after)))
+      (t/is (ct/inst? (:deleted-at project-after))))
 
     (let [file-after (th/db-get :file {:id file-id} {::db/remove-deleted false})]
-      (t/is (nil? file-after)))))
+      (t/is (ct/inst? (:deleted-at file-after))))
+    (t/is (some? (th/db-get :profile-purge-target {:profile-id (:id prof) :team-id team-id})))))
 
 (t/deftest email-blacklist-1
   (t/is (false? (email.blacklist/enabled? th/*system*)))

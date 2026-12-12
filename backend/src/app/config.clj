@@ -46,7 +46,7 @@
    :rpc-rlimit-config "resources/rlimit.edn"
    :rpc-climit-config "resources/climit.edn"
 
-   :auto-file-snapshot-every 5
+   :auto-file-snapshot-every 20
    :auto-file-snapshot-timeout "3h"
 
    :public-uri "http://localhost:3449"
@@ -254,6 +254,7 @@
     [:worker-webhook-parallelism {:optional true} ::sm/int]
     [:worker-cron-parallelism {:optional true} ::sm/int]
     [:worker-binfile-parallelism {:optional true} ::sm/int]
+    [:worker-purge-parallelism {:optional true} ::sm/int]
 
     [:database-password {:optional true} [:maybe :string]]
     [:database-uri {:optional true} ::sm/uri]

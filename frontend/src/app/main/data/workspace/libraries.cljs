@@ -819,27 +819,18 @@
       (->> (rp/cmd! :get-file-object-thumbnails {:file-id library-id :tag "component"})
            (rx/map library-thumbnails-fetched)))))
 
-(defn ext-library-changed
-  [library-id modified-at revn changes]
-
-  (assert (uuid? library-id)
-          "expected valid uuid for library-id")
-
-  (assert (ch/check-changes changes)
-          "expected valid changes vector")
-
-  (ptk/reify ::ext-library-changed
-    ptk/UpdateEvent
-    (update [_ state]
-      (-> state
-          (update-in [:files library-id]
-                     assoc :modified-at modified-at :revn revn)
-          (d/update-in-when [:files library-id :data]
-                            ch/process-changes changes)))
-
+(defn library-change-effects
+  "Refreshes the effects of a library delta after the store has applied it."
+  [library-id changes notify-token-update?]
+  (ptk/reify ::library-change-effects
+    IDeref
+    (-deref [_] library-id)
     ptk/WatchEvent
     (watch [_ _ stream]
-      (let [stopper-s (rx/filter (ptk/type? ::ext-library-changed) stream)]
+      (let [stopper-s (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+                                      (and (ptk/type? ::library-change-effects %)
+                                           (= library-id @%)))
+                                 stream)]
         (->>
          (rx/merge
           (->> (rx/of library-id)
@@ -847,7 +838,7 @@
                (rx/map fetch-library-thumbnails))
           (when (ch/tokens-lib-changed? changes)
             (rx/of (dwtp/propagate-workspace-tokens)))
-          (when (ch/notifiable-token-change-occured? changes)
+          (when (and notify-token-update? (ch/notifiable-token-change-occured? changes))
             (rx/of (ntf/info (tr "workspace.tokens.notifications.source-sets-or-themes-updated")))))
 
          (rx/take-until stopper-s))))))
@@ -1017,6 +1008,8 @@
   "Launch a sync of the current file and of the library file of the given component."
   ([component-id file-id] (launch-component-sync component-id file-id nil))
   ([component-id file-id undo-group]
+   (launch-component-sync component-id file-id undo-group nil))
+  ([component-id file-id undo-group provenance]
    (ptk/reify ::launch-component-sync
      ptk/WatchEvent
      (watch [_ state _]
@@ -1026,9 +1019,9 @@
              undo-group      (or undo-group (uuid/next))]
          (rx/of
           (dwu/start-undo-transaction undo-id)
-          (sync-file current-file-id file-id :components component-id undo-group)
+          (sync-file current-file-id file-id :components component-id undo-group provenance)
           (when (not= current-file-id file-id)
-            (sync-file file-id file-id :components component-id undo-group))
+            (sync-file file-id file-id :components component-id undo-group provenance))
           (dwu/commit-undo-transaction undo-id)))))))
 
 (defn update-component-thumbnail
@@ -1304,7 +1297,8 @@
   content or size, the re-measure updates the size on the current page,
   and the page-open check on other pages."
   [file-id changes updated-frames undo-group current-page-id objects wasm?]
-  (let [remeasure-ids (when (and wasm? (some? current-page-id))
+  (let [undo-options  (assoc (select-keys changes [:revision-undo-group]) :undo-group undo-group)
+        remeasure-ids (when (and wasm? (some? current-page-id))
                         (sync-auto-grow-text-ids-on-page changes current-page-id objects))
         frames-by-page (group-by :page-id updated-frames)
         ;; Re-measure-only layout when the current page has texts to heal but
@@ -1320,8 +1314,7 @@
      ;; layout buffer ~100ms).
      (when (seq remeasure-ids)
        (rx/of (dwwt/resize-wasm-text-all remeasure-ids
-                                         {:skip-component-sync? true
-                                          :undo-group undo-group})))
+                                         (assoc undo-options :skip-component-sync? true))))
      (rx/merge
       ;; Per-page layout for synced frames; merge re-measure ids into the
       ;; current page so hug sees the post-re-measure box.
@@ -1332,15 +1325,11 @@
                                    (seq remeasure-ids))
                               (into remeasure-ids))]
                     (ptk/data-event :layout/update
-                                    {:page-id page-id
-                                     :ids ids
-                                     :undo-group undo-group}))))
+                                    (assoc undo-options :page-id page-id :ids ids)))))
            (rx/from))
       (when remeasure-only-layout?
         (rx/of (ptk/data-event :layout/update
-                               {:page-id current-page-id
-                                :ids remeasure-ids
-                                :undo-group undo-group})))
+                               (assoc undo-options :page-id current-page-id :ids remeasure-ids))))
       (->> (rx/from updated-frames)
            (rx/mapcat
             (fn [shape]
@@ -1366,12 +1355,54 @@
 
 (defn- restore-library-synced-at
   "Puts back the sync date of `library-id` a rejected sync moved forward,
-  so its update notice can show again."
+   so its update notice can show again."
   [library-id synced-at]
   (ptk/reify ::restore-library-synced-at
     ptk/UpdateEvent
     (update [_ state]
       (d/update-in-when state [:files library-id] assoc :synced-at synced-at))))
+
+(defn- sync-save-events
+  [stream frontend-s {:keys [file-id library-id file-vern undo-group synced-at]}]
+  (let [stopper-s     (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+                                      (ptk/type? ::dw/initialize-workspace %)
+                                      (and (ptk/type? ::dw/bundle-fetched %)
+                                           (= file-id (:file-id @%))
+                                           (not= file-vern (get-in @% [:file :vern]))))
+                                 stream)
+        same-file?    #(contains? (:file-ids @%) file-id)
+        same-group?   #(contains? (:undo-groups @%) undo-group)
+        rejected-s    (->> stream
+                           (rx/filter (ptk/type? ::dps/save-rejected))
+                           (rx/filter same-file?)
+                           (rx/filter same-group?))
+        rolled-back-s (->> stream
+                           (rx/filter (ptk/type? ::dps/rolled-back))
+                           (rx/filter same-file?))
+        restore       (if (= ::unchanged synced-at)
+                        (rx/empty)
+                        (rx/of (restore-library-synced-at library-id synced-at)))
+        saved-s       (->> (rx/concat (rx/ignore frontend-s) (rx/timer 3000))
+                           (rx/mapcat (fn [_] (dps/wait-persisted)))
+                           (rx/map (constantly ::saved))
+                           (rx/if-empty ::failed))]
+    (->> (rx/merge (rx/map (constantly ::rejected) rejected-s) saved-s)
+         (rx/take 1)
+         (rx/mapcat
+          (fn [outcome]
+            (if (= outcome ::saved)
+              (mark-library-synced file-id library-id)
+              ;; Restore the date now, but check for updates only when the
+              ;; rollback reaches the live file. Terminal releases keep the
+              ;; existing file-only match.
+              (rx/merge
+               (->> (cond->> rolled-back-s
+                      (= outcome ::rejected) (rx/filter same-group?))
+                    (rx/take 1)
+                    (rx/mapcat (fn [_] (dps/wait-persisted)))
+                    (rx/map (fn [_] (notify-sync-file))))
+               restore))))
+         (rx/take-until stopper-s))))
 
 (defn sync-file
   "Synchronize the given file from the given library. Walk through all
@@ -1387,6 +1418,8 @@
   ([file-id library-id asset-type asset-id]
    (sync-file file-id library-id asset-type asset-id nil))
   ([file-id library-id asset-type asset-id undo-group]
+   (sync-file file-id library-id asset-type asset-id undo-group nil))
+  ([file-id library-id asset-type asset-id undo-group provenance]
    (dm/assert! (uuid? file-id))
    (dm/assert! (uuid? library-id))
    (dm/assert! (or (nil? asset-type)
@@ -1451,10 +1484,15 @@
 
                  current-page-id (:current-page-id state)
 
+                 commit-changes  (cond-> changes
+                                   (::cll/component-sync (meta changes))
+                                   (merge (select-keys provenance [:revision-undo-group])
+                                          {:revision-tags #{:derived/component-sync}}))
+
                  frontend-sync
                  (sync-file-frontend-events
                   file-id
-                  changes
+                  commit-changes
                   updated-frames
                   undo-group
                   current-page-id
@@ -1464,49 +1502,20 @@
              (log/debug :msg "SYNC-FILE finished" :js/rchanges (log-changes
                                                                 (:redo-changes changes)
                                                                 ldata))
-             (rx/concat
-              ;; Keep the sync pending until its layout work starts.
-              (wrf/with-pending :sync-file pending-ids frontend-sync)
-
-              (when (not= file-id library-id)
-                (let [stopper-s     (rx/filter (ptk/type? ::dw/finalize-workspace) stream)
-                      rolled-back-s (->> stream
-                                         (rx/filter (ptk/type? ::dps/rolled-back))
-                                         (rx/filter #(contains? (:file-ids (deref %)) file-id)))
-                      restore       (if (= ::unchanged @synced-at)
-                                      (rx/empty)
-                                      (rx/of (restore-library-synced-at library-id @synced-at)))
-                      ;; Checked once the rollback has undone the sync locally
-                      notify        #(->> (dps/wait-persisted)
-                                          (rx/map (fn [_] (notify-sync-file))))]
-                  (->> (rx/merge
-                        ;; The server rejected the sync: its commits were undone
-                        (rx/map (constantly ::rolled-back) rolled-back-s)
-                        ;; The flush of the sync commits starts within 3 s; a save
-                        ;; that fails for good ends the wait with no value
-                        (->> (rx/timer 3000)
-                             (rx/mapcat (fn [_] (dps/wait-persisted)))
-                             (rx/map (constantly ::saved))
-                             (rx/if-empty ::failed)))
-                       (rx/take 1)
-                       (rx/take-until stopper-s)
-                       (rx/mapcat (fn [outcome]
-                                    (case outcome
-                                      ::saved
-                                      (mark-library-synced file-id library-id)
-
-                                      ;; Never saved: the update notice can show again
-                                      ;; once the release of the failed save undoes the sync
-                                      ::failed
-                                      (rx/concat
-                                       restore
-                                       (->> rolled-back-s
-                                            (rx/take 1)
-                                            (rx/take-until stopper-s)
-                                            (rx/mapcat (fn [_] (notify)))))
-
-                                      ::rolled-back
-                                      (rx/concat restore (notify))))))))))))))))
+             (cond->> (wrf/with-pending :sync-file pending-ids frontend-sync)
+               (not= file-id library-id)
+               ;; Subscribe to rejection before the sync emits any commits.
+               ;; Start the flush timer only after those events are emitted.
+               (rx/connect
+                (fn [frontend-s]
+                  (rx/merge
+                   (sync-save-events stream frontend-s
+                                     {:file-id file-id
+                                      :library-id library-id
+                                      :file-vern (:vern (dsh/lookup-file state file-id))
+                                      :undo-group undo-group
+                                      :synced-at @synced-at})
+                   frontend-s)))))))))))
 
 
 ;; FIXME: the data should be set on the backend for clock consistency
@@ -1614,40 +1623,47 @@
 
 (defn touch-component
   "Update the modified-at attribute of the component to now"
-  [id]
-  (dm/assert!
-   "expected valid uuid for `id`"
-   (uuid? id))
-  (ptk/reify ::touch-component
-    cljs.core/IDeref
-    (-deref [_] [id])
+  ([id] (touch-component id nil))
+  ([id revision-undo-group]
+   (dm/assert!
+    "expected valid uuid for `id`"
+    (uuid? id))
+   (ptk/reify ::touch-component
+     cljs.core/IDeref
+     (-deref [_] [id])
 
-    ptk/WatchEvent
-    (watch [it state _]
-      (let [data    (dsh/lookup-file-data state)
-            changes (-> (pcb/empty-changes it)
-                        (pcb/with-library-data data)
-                        (pcb/update-component id #(assoc % :modified-at (ct/now))))]
-        (rx/of (dch/commit-changes {:origin it
-                                    :redo-changes (:redo-changes changes)
-                                    :undo-changes []
-                                    :save-undo? false
-                                    ;; Follows a change already made, a rollback included
-                                    :ignore-save-lock true}))))))
+     ptk/WatchEvent
+     (watch [it state _]
+       (let [data    (dsh/lookup-file-data state)
+             changes (-> (pcb/empty-changes it)
+                         (pcb/with-library-data data)
+                         (pcb/update-component id #(assoc % :modified-at (ct/now))))]
+         (rx/of (dch/commit-changes (cond-> {:origin it
+                                             :redo-changes (:redo-changes changes)
+                                             :undo-changes []
+                                             :save-undo? false
+                                             ;; Follows a change already made, a rollback included
+                                             :ignore-save-lock true}
+                                      (seq (:redo-changes changes))
+                                      (assoc :revision-tags #{:derived/touch-component}
+                                             :revision-undo-group revision-undo-group)))))))))
 
 (defn component-changed
   "Notify that the component with the given id has changed, so it needs to be updated
    in the current file and in the copies. And also update its thumbnails."
-  [component-id file-id undo-group]
-  (ptk/reify ::component-changed
-    cljs.core/IDeref
-    (-deref [_] [component-id file-id])
+  ([component-id file-id undo-group]
+   (component-changed component-id file-id undo-group undo-group))
+  ([component-id file-id undo-group revision-undo-group]
+   (ptk/reify ::component-changed
+     cljs.core/IDeref
+     (-deref [_] [component-id file-id])
 
-    ptk/WatchEvent
-    (watch [_ _ _]
-      (rx/of
-       (touch-component component-id)
-       (launch-component-sync component-id file-id undo-group)))))
+     ptk/WatchEvent
+     (watch [_ _ _]
+       (rx/of
+        (touch-component component-id revision-undo-group)
+        (launch-component-sync component-id file-id undo-group
+                               {:revision-undo-group revision-undo-group}))))))
 
 (defn watch-component-changes
   "Watch the state for changes that affect to any main instance. If a change is detected will call
@@ -1722,13 +1738,14 @@
             (rx/buffer-until (rx/debounce 0 commits-s) commits-s)
 
             get-component-changes
-            (fn [old-data {:keys [file-id changes save-undo? undo-group]}]
+            (fn [old-data {:keys [file-id changes save-undo? undo-group] :as commit}]
               (let [changed-components
                     (when (and old-data
                                (or (nil? file-id) (= file-id (:id old-data))))
                       (into #{}
                             (mapcat (partial ch/components-changed old-data))
-                            changes))]
+                            changes))
+                    revision-undo-group (get commit :revision-undo-group undo-group)]
                 (cond
                   (empty? changed-components)
                   nil
@@ -1738,12 +1755,12 @@
                     (log/info :hint "detected component changes"
                               :ids (map str changed-components)
                               :undo-group undo-group)
-                    (map #(vector ::component-changed % (:id old-data) undo-group)
+                    (map #(vector [::component-changed % (:id old-data) undo-group] revision-undo-group)
                          changed-components))
 
                   :else
                   ;; Undos only bump :modified-at.
-                  (map #(vector ::touch-component %) changed-components))))
+                  (map #(vector [::touch-component %] revision-undo-group) changed-components))))
 
             ;; One event per distinct component change in the batch, each
             ;; commit checked against the file data right before it
@@ -1752,11 +1769,15 @@
               (->> batch
                    (mapcat (fn [[[event _] old-data]]
                              (get-component-changes old-data event)))
-                   (distinct)
-                   (map (fn [[type component-id file-id undo-group]]
+                   ;; Preserve first-seen order and the existing dedup keys.
+                   ;; Disagreement or a missing group leaves provenance unknown.
+                   (reduce (fn [groups [key group]]
+                             (assoc groups key (when (= group (get groups key group)) group)))
+                           (d/ordered-map))
+                   (map (fn [[[type component-id file-id undo-group] revision-undo-group]]
                           (if (= type ::component-changed)
-                            (component-changed component-id file-id undo-group)
-                            (touch-component component-id))))
+                            (component-changed component-id file-id undo-group revision-undo-group)
+                            (touch-component component-id revision-undo-group))))
                    (rx/from)))
 
             component-events-s
@@ -1914,15 +1935,53 @@
 
 ;; --- Link and unlink Files
 
+(defn get-library-dependencies
+  [file-id]
+  (rp/cmd! :get-file-libraries {:file-id file-id :include-deleted-libraries true}))
+
+(defn get-library-file
+  [file-id {:keys [id deleted-at synced-at]} features]
+  (->> (if (some? deleted-at)
+         (->> (rp/cmd! :get-linked-library {:file-id file-id :library-id id :features features})
+              (rx/mapcat (partial fpmap/resolve-linked-library file-id)))
+         (->> (rp/cmd! :get-file {:id id :features features})
+              (rx/mapcat fpmap/resolve-file)))
+       (rx/map #(assoc % :synced-at synced-at))))
+
+(defn get-library-thumbnails
+  [{:keys [id deleted-at]}]
+  (if (some? deleted-at)
+    (rx/empty)
+    (->> (rp/cmd! :get-file-object-thumbnails {:file-id id :tag "component"})
+         (rx/catch (fn [cause]
+                     ;; A mark may appear after the inventory was fetched.
+                     (if (= :not-found (:type (ex-data cause)))
+                       (rx/empty)
+                       (rx/throw cause)))))))
+
+(defn marked-library-unavailable?
+  "A missing or unreadable marked dependency must not trigger an unlink."
+  [{:keys [deleted-at]} cause]
+  (and (some? deleted-at)
+       (contains? #{:not-found :server-error} (:type (ex-data cause)))))
+
+(declare library-load-failed)
+
 (defn libraries-fetched
   [file-id libraries]
   (ptk/reify ::libraries-fetched
     ptk/UpdateEvent
     (update [_ state]
-      (update state :files merge
-              (->> libraries
-                   (map #(assoc % :library-of file-id))
-                   (d/index-by :id))))))
+      (let [fresh (->> libraries
+                       (map #(assoc % :library-of file-id))
+                       (d/index-by :id))]
+        (update state :files
+                (fn [files]
+                  (merge (into {} (remove (fn [[id file]]
+                                            (and (= file-id (:library-of file))
+                                                 (not (contains? fresh id)))))
+                               files)
+                         fresh)))))))
 
 
 (defn- library-loaded
@@ -1945,21 +2004,20 @@
                        :is-indirect (and indirect? (not known-direct?))))))))
 
 (defn- load-library-file
-  "Loads a library of `file-id`. `indirect?` tells whether it is there
-  only because another library uses it, like the flag the libraries
-  fetched when the workspace opens carry."
-  [file-id library-id indirect?]
+  "Load one dependency and any available thumbnails after linking."
+  [file-id library]
   (ptk/reify ::load-library-file
     ptk/WatchEvent
     (watch [_ state _]
       (let [features (get state :features)]
         (rx/merge
-         (->> (rp/cmd! :get-file {:id library-id :features features})
-              (rx/merge-map fpmap/resolve-file)
-              (rx/mapcat (fn [file]
-                           (rx/of
-                            (library-loaded file-id file indirect?)))))
-         (->> (rp/cmd! :get-file-object-thumbnails {:file-id library-id :tag "component"})
+         (->> (get-library-file file-id library features)
+              (rx/map #(library-loaded file-id % (:is-indirect library)))
+              (rx/catch (fn [cause]
+                          (if (marked-library-unavailable? library cause)
+                            (rx/of (library-load-failed file-id library cause))
+                            (rx/throw cause)))))
+         (->> (get-library-thumbnails library)
               (rx/map (fn [thumbnails]
                         (fn [state]
                           (update state :thumbnails merge
@@ -1989,11 +2047,14 @@
                                   set)]
         (rx/concat
          (->> (rp/cmd! :link-file-to-library {:file-id file-id :library-id library-id})
-              (rx/merge-map (fn [libraries-to-load]
-                              (as-> libraries-to-load $
-                                (remove loaded-libraries $)
-                                (conj $ library-id)
-                                (map #(load-library-file file-id % (not= % library-id)) $))))
+              (rx/mapcat (fn [dependencies]
+                           (let [ids (into #{library-id} (remove loaded-libraries) dependencies)]
+                             (->> (get-library-dependencies file-id)
+                                  (rx/mapcat (fn [libraries]
+                                               (->> libraries
+                                                    (filter #(contains? ids (:id %)))
+                                                    (map (partial load-library-file file-id))
+                                                    (rx/from))))))))
               (rx/catch (fn [cause]
                           (let [error (ex-data cause)]
                             (if (= (:code error) :circular-library-reference)
@@ -2021,21 +2082,23 @@
                                                    :library-used-in used-in}))))))))))))))
 
 (defn cleanup-unlinked-libraries
-  "Remove libraries from state that are no longer linked to the given file.
-  This is used after unlinking a library to clean up transitive dependencies."
+  "Remove unreachable libraries and update the links that survived an unlink."
   [file-id libraries]
   (ptk/reify ::cleanup-unlinked-libraries
     ptk/UpdateEvent
     (update [_ state]
-      (let [linked-ids (into #{} (map :id) libraries)]
+      (let [linked (d/index-by :id libraries)]
         (update state :files
                 (fn [files]
                   (reduce-kv
                    (fn [acc id file]
-                     (if (and (= (:library-of file) file-id)
-                              (not (contains? linked-ids id))
-                              (not= id file-id))
-                       (dissoc acc id)
+                     (if (and (= (:library-of file) file-id) (not= id file-id))
+                       (if-let [link (get linked id)]
+                         (assoc acc id (assoc file
+                                              :is-indirect (:is-indirect link)
+                                              :synced-at (:synced-at link)
+                                              :deleted-at (:deleted-at link)))
+                         (dissoc acc id))
                        acc))
                    files
                    files)))))))
@@ -2050,17 +2113,12 @@
        :file-id file-id
        :library-id library-id})
 
-    ptk/UpdateEvent
-    (update [_ state]
-      (update state :files dissoc library-id))
-
     ptk/WatchEvent
     (watch [_ _ _]
-      ;; Unlink the library, then fetch the current list of linked libraries
-      ;; and remove any that are no longer linked (e.g., transitive dependencies)
+      ;; Wait for the fresh inventory: a direct link may still survive as
+      ;; an indirect dependency, including when the library is marked.
       (->> (rp/cmd! :unlink-file-from-library {:file-id file-id :library-id library-id})
-           (rx/mapcat (fn [_]
-                        (rp/cmd! :get-file-libraries {:file-id file-id})))
+           (rx/mapcat (fn [_] (get-library-dependencies file-id)))
            (rx/map (partial cleanup-unlinked-libraries file-id))))))
 
 (defn broken-library-error?
@@ -2072,18 +2130,19 @@
 
 (defn library-load-failed
   "Handles a library of `file-id` that fails to load, so a single
-  broken library does not break the whole file: a directly connected
-  library is disconnected and the user is told; an indirect one is only
-  dropped from the state."
-  [file-id {:keys [id name is-indirect]} cause]
+  broken library does not break the whole file. Only an active direct
+  library is disconnected; marked and indirect libraries are dropped
+  locally without touching the link."
+  [file-id {:keys [id name is-indirect deleted-at]} cause]
   (ptk/reify ::library-load-failed
     ptk/WatchEvent
     (watch [_ _ _]
-      (log/error :hint "unable to load library"
-                 :file-id (str file-id)
-                 :library-id (str id)
-                 :cause cause)
-      (if is-indirect
+      (when-not (= :not-found (:type (ex-data cause)))
+        (log/error :hint "unable to load library"
+                   :file-id (str file-id)
+                   :library-id (str id)
+                   :cause cause))
+      (if (or is-indirect (some? deleted-at))
         (rx/of (ptk/reify ::drop-broken-library
                  ptk/UpdateEvent
                  (update [_ state]

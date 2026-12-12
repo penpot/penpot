@@ -14,6 +14,7 @@
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.rpc.commands.auth :as cmd.auth]
    [app.rpc.commands.profile :as cmd.profile]
    [app.setup :as-alias setup]
@@ -100,13 +101,22 @@
   (some-> (get-current-system)
           (db/tx-run!
            (fn [{:keys [::db/conn] :as system}]
-             (let [res (if soft
-                         (db/update! conn :profile
-                                     {:deleted-at (ct/now)}
-                                     {:email email :deleted-at nil})
-                         (db/delete! conn :profile
-                                     {:email email}))]
-               (pos? (db/get-update-count res)))))))
+             (if soft
+               (if-let [profile (db/get* conn :profile {:email email}
+                                         {::db/for-update true})]
+                 (do
+                   (db/update! conn :profile {:deleted-at (ct/now)} {:id (:id profile)})
+                   (deletion-model/record system :profile (:id profile))
+                   true)
+                 false)
+               (if-let [profile (db/get* conn :profile {:email email}
+                                         {::db/remove-deleted false ::db/for-update true})]
+                 (let [deleted? (pos? (db/get-update-count
+                                       (db/delete! conn :profile {:id (:id profile)})))]
+                   (when deleted?
+                     (deletion-model/forget system :profile (:id profile)))
+                   deleted?)
+                 false))))))
 
 (defmethod exec-command "search-profile"
   [{:keys [email]}]

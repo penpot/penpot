@@ -2,6 +2,13 @@
 
 - Start at `app.config` for backend service settings and `docker/images/` for deployment defaults. Object storage lifecycle and bucket rules: `mem:backend/storage`. Local service isolation: `mem:devenv/core`.
 
+## Deployment compatibility
+
+- Self-hosted upgrades normally stop Penpot, upgrade, and start the new version. Do not assume operators wait for running jobs to finish or drain the queue. The new version must handle scheduled work from the supported old version under the rules it was submitted with.
+- Penpot SaaS deploys to non-production environments first for internal testing. Production uses blue/green on a shared database: start the new instances alongside the old ones, smoke-test the new instances, switch traffic, then shut down the old instances. Design for that overlap without a service outage; a coordinated stop is an exception, not a release requirement to assume. Check what each color can read, write, enqueue and execute during coexistence. An ingress switch alone does not stop background workers.
+- Before `objects-gc` retirement, verify the last old submit and last old batch commit have passed across the database, and that old runners cannot claim new job names or payloads. Verify the first new claim and first write under the new rules separately; new snapshot producers no longer put the expiration on the payload. Do not use an old binary as rollback after incompatible work exists. See `mem:backend/jobs` for startup order and `docs/technical-guide/developer/private-library-links-rollout.md` for the upgrade checks.
+- For large live installations, use a documented online procedure in operations when ordinary migration DDL or backfill would block writes for too long. Review lock duration, compatibility during each phase and recovery separately from the normal stop–upgrade–start path.
+
 ## Worker topology and draining
 
 - PostgreSQL is authoritative for job state and claims. The dispatcher and runners must use the same tenant and Redis/Valkey destination to share a queue; sharing PostgreSQL alone is insufficient. Pub/Sub is separate from the queue: notifications go to the executing backend's configured bus and tenant. Keep heavy job queues separate from queues serving unrelated work.

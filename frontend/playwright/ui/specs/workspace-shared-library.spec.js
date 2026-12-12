@@ -125,9 +125,19 @@ test("BUG 14214 - Updates tab refreshes after syncing a freshly linked library",
     new RegExp(`get\\-file\\?id=${sharedFileId}`),
     "workspace/get-file-14214_shared.json",
   );
-  await workspace.mockRPC(
-    "get-file-libraries?file-id=*",
-    "workspace/get-file-libraries-14214.json",
+  // The workspace refreshes the linked-library inventory after linking, so
+  // the mock only reports the library once it is connected.
+  let linked = false;
+  await page.route("**/api/main/methods/get-file-libraries?*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/transit+json",
+      path: `playwright/data/workspace/${
+        linked
+          ? "get-file-libraries-14214.json"
+          : "get-file-libraries-empty.json"
+      }`,
+    }),
   );
   await workspace.mockRPC(
     "get-team-shared-files?team-id=*",
@@ -147,6 +157,7 @@ test("BUG 14214 - Updates tab refreshes after syncing a freshly linked library",
   // Switch to the Libraries tab
   await workspace.librariesModal.getByRole("tab", { name: "Libraries" }).click();
 
+  linked = true;
   await workspace.librariesModal
     .getByRole("button", { name: "Connect library" })
     .click();
