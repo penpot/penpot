@@ -17,6 +17,7 @@
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.time :as ct]
+   [app.common.types.file :as ctf]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -173,6 +174,114 @@
                     (thc/update-component :component :main-instance-id (uuid/next)))
         changes [(set-attr (thi/id :other) (thi/id :copy) :name "Edited")]]
     (check-validator (damage file changes) changes [:ref-shape-not-found] :repair true)))
+
+(defn- nested-copy
+  []
+  (-> (thf/sample-file :file :page-label :page)
+      (tho/add-nested-component-with-copy :inner :main :child :outer :container :nested :copy)))
+
+(defn- page-edit
+  []
+  [{:type :mod-page :id (thi/id :page) :name "Edited"}])
+
+(t/deftest nested-copy-uses-the-outer-main-before-the-inner-component
+  (check-validator (nested-copy) (page-edit) nil))
+
+(t/deftest swapped-copy-finds-the-new-main-in-the-second-head
+  (let [file (-> (nested-copy)
+                 (tho/add-simple-component :third :other :leaf)
+                 (tho/swap-component-in-first-child :copy :third))]
+    (check-validator file (page-edit) nil)))
+
+(t/deftest missing-swap-slot-uses-the-parent-reference-for-repair
+  (let [file    (-> (nested-copy)
+                    (tho/add-simple-component :third :other :leaf)
+                    (tho/swap-component-in-first-child :copy :third))
+        child   (first (get-in (thf/current-page file) [:objects (thi/id :copy) :shapes]))
+        changes [(set-attr (thi/id :page) child :touched nil)]]
+    (check-validator (damage file changes) changes [:missing-slot] :repair true)))
+
+(t/deftest reordered-subheads-are-not-swaps
+  (let [file    (-> (thf/sample-file :file :page-label :page)
+                    (tho/add-simple-component :inner :main :child)
+                    (tho/add-frame :container)
+                    (thc/instantiate-component :inner :left :parent-label :container)
+                    (thc/instantiate-component :inner :right :parent-label :container)
+                    (thc/make-component :outer :container)
+                    (thc/instantiate-component :outer :copy))
+        ids     (get-in (thf/current-page file) [:objects (thi/id :copy) :shapes])
+        changes [(set-attr (thi/id :page) (thi/id :copy) :shapes (vec (reverse ids)))]
+        edited  (damage file changes)]
+    (t/is (= (reverse ids) (get-in (thf/current-page edited) [:objects (thi/id :copy) :shapes])))
+    (check-validator edited changes nil)))
+
+(t/deftest detached-library-does-not-invent-a-component
+  (let [library (-> (thf/sample-file :library :page-label :source)
+                    (tho/add-simple-component :component :main :child))
+        file    (-> (thf/sample-file :file :page-label :page)
+                    (thc/instantiate-component :component :copy :library library))]
+    (check-validator file (page-edit) nil)))
+
+;; Observe the actual resolver inside the validator's descent. Synthetic deleted
+;; components can share a target ID but return distinguishable shapes.
+(defn- inspect-resolution
+  [opts]
+  (let [outer   (uuid/next)
+        inner   (uuid/next)
+        ref-id  (uuid/next)
+        file-id (uuid/next)
+        head    (fn [id parent]
+                  {:id id :parent-id parent :frame-id parent :type :frame
+                   :component-id id :component-file file-id :shape-ref ref-id})
+        top     (assoc (head outer uuid/zero) :component-root true :shapes [inner])
+        sub     (cond-> (head inner outer)
+                  (:main opts) (assoc :main-instance true :shape-ref nil)
+                  (:broken opts) (assoc :parent-id uuid/zero))
+        root    {:id uuid/zero :parent-id uuid/zero :type :frame
+                 :shapes (if (:orphan opts) [] [outer])}
+        page    {:id (uuid/next) :objects {uuid/zero root outer top inner sub}}
+        deleted (fn [id]
+                  {:id id :deleted true :objects {ref-id {:id ref-id :source id}}})
+        file    {:id file-id :features #{"components/v2"}
+                 :data {:id file-id :pages [(:id page)] :pages-index {(:id page) page}
+                        :components {outer (cond-> (deleted outer) (:miss opts) (assoc :objects {}))
+                                     inner (deleted inner)}}}
+        run     (fn [bindings]
+                  (let [seen  (volatile! [])
+                        probe (fn [shape f p]
+                                (when (= inner (:id shape))
+                                  (let [target (#'cfv/find-ref-shape* f p {} shape)
+                                        parent (#'cfv/find-ref-shape* f p {} top)
+                                        direct (ctf/find-ref-shape f p {} shape :include-deleted? true :with-context? true)]
+                                    (vswap! seen conj [(:source target) (:source parent)
+                                                       (:source direct) (get-in (meta direct) [:file :id])]))))]
+                    (with-redefs-fn (assoc bindings #'cfv/check-geometry probe)
+                      #(if (:single opts)
+                         (cfv/validate-shape outer file page {})
+                         (cfv/validate-file file {})))
+                    {:seen @seen}))
+        source  (cond (:main opts) nil (or (:miss opts) (:broken opts)) inner :else outer)
+        result  [source (when-not (:miss opts) outer) source (when source file-id)]]
+    ;; A child listed under the wrong parent is also checked as an orphan.
+    (compare-variants run #(t/is (= (if (:broken opts) [result result] [result]) (:seen %))))))
+
+(t/deftest deleted-outer-component-wins-over-a-nested-match
+  (inspect-resolution {}))
+
+(t/deftest nested-head-includes-itself-after-an-outer-miss
+  (inspect-resolution {:miss true}))
+
+(t/deftest nested-main-without-shape-ref-resolves-to-nil
+  (inspect-resolution {:main true}))
+
+(t/deftest wrong-declared-parent-invalidates-the-descent
+  (inspect-resolution {:broken true}))
+
+(t/deftest orphan-subtrees-use-declared-parents
+  (inspect-resolution {:orphan true}))
+
+(t/deftest individual-shape-validation-keeps-the-original-resolution
+  (inspect-resolution {:single true}))
 
 (t/deftest comparator-detects-altered-repair-arguments
   (let [file     (broken-page)

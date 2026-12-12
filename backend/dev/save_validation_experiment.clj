@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns save-validation-experiment
-  "Single-writer calibration for update-file-v2. Run only under scripts/run-isolated."
+  "Single-writer comparisons for update-file-v2. Run only under scripts/run-isolated."
   (:require
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as v3]
@@ -14,6 +14,7 @@
    [app.common.files.validate :as val]
    [app.common.transit :as transit]
    [app.common.types.container :as ctn]
+   [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
@@ -23,7 +24,8 @@
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
-   [clojure.test :as t])
+   [clojure.test :as t]
+   [save-validation-b :as b])
   (:import
    java.io.OutputStream
    java.lang.management.ManagementFactory
@@ -33,6 +35,11 @@
 
 (def ^:private fixture-sha
   "492a1a847cad85ab068c73a1d81c456625c24d227aa6a2811db9656c73f41927")
+
+(def ^:private margins
+  ;; Full-precision A/A margins, frozen before the first comparison.
+  {:s1 1.4957062382555089 :s2 2.060630457510185 :s3 2.2763042196784444
+   :s4-one 1.3460433158994578 :s4-four 1.3449198663143906 :s5 2.805912225915805})
 
 (defn- digest
   [source]
@@ -60,12 +67,14 @@
 
 (defn parse-options
   [[path candidate previous phase seed out :as args]]
-  (when-not (and (= 6 (count args)) (= "aa" candidate) (= "original" previous)
+  (when-not (and (= 6 (count args)) (#{"aa" "b"} candidate) (= "original" previous)
                  (#{"verify" "diagnose" "measure"} phase)
                  (re-matches #"120[1-6]" seed)
                  (not (.exists (io/file out))))
-    (throw (ex-info "Expected fixture aa original verify|diagnose|measure seed new-directory" {})))
-  {:path path :phase (keyword phase) :seed (parse-long seed) :out out})
+    (throw (ex-info "Expected fixture aa|b original verify|diagnose|measure seed new-directory" {})))
+  (cond-> {:path path :phase (keyword phase) :seed (parse-long seed) :out out
+           :candidate (keyword candidate) :previous :original}
+    (= candidate "b") (assoc :margins margins :variant-id :propagated)))
 
 (defn- import-file
   [profile path]
@@ -134,13 +143,13 @@
                :s4-one (:batch dense) :s4-four (:batch dense) :s5 (:copy dense)}})))
 
 (defn schedule
-  [seed phase rounds]
+  [seed phase rounds candidate]
   (let [cases [:s1 :s2 :s3 :s4-one :s4-four :s5]]
     (for [round    (range rounds)
           scenario (take 6 (drop (mod (+ seed round) 6) (cycle cases)))
           [position variant] (map-indexed vector (if (even? (+ seed round))
-                                                   [:original :aa]
-                                                   [:aa :original]))]
+                                                   [:original candidate]
+                                                   [candidate :original]))]
       {:scenario scenario :variant variant :position position :phase phase :round round})))
 
 (defn commits
@@ -192,10 +201,15 @@
          #'save/apply-commits :retry}))
 
 (defn- diagnostic-hooks
-  [stage work page-pointer]
+  [stage work page-pointer hooks ^MessageDigest trace]
   (let [decode    transit/decode-str
         pointer   fdata/load-pointer
-        heads     ctn/get-parent-heads
+        original  ctn/get-parent-heads
+        heads     (get hooks #'ctn/get-parent-heads original)
+        lookup    ctf/find-ref-shape
+        library   ctf/find-component-file
+        reference ctf/get-ref-shape
+        record    (fn [event] (.update trace (.getBytes (pr-str event) "UTF-8")))
         parents   cfh/get-parent-ids
         walking   (volatile! false)
         child     cfh/get-child
@@ -218,15 +232,38 @@
          data))
      #'ctn/get-parent-heads
      (fn [objects shape]
-       (increment :parent-walks 1)
        (vreset! walking true)
-       (try
-         (heads objects shape)
-         (finally (vreset! walking false))))
+       (let [result (try
+                      (heads objects shape)
+                      (finally (vreset! walking false)))]
+         ;; Exclude the control walk from both work counters and measurement.
+         (when-not (= result (original objects shape))
+           (throw (ex-info "Different component head path" {})))
+         (record [:heads (:id shape) (mapv :id result)])
+         result))
+     #'ctf/find-component-file
+     (fn [file libraries id]
+       (let [result (library file libraries id)]
+         (record [:library id (:id result)])
+         result))
+     #'ctf/get-ref-shape
+     (fn [data component shape & opts]
+       (let [result (apply reference data component shape opts)]
+         (increment :ref-attempts 1)
+         (record [:attempt (:id data) (:id component) (:id shape) (:id result)])
+         result))
+     #'ctf/find-ref-shape
+     (fn [file page libraries shape & opts]
+       (let [result (apply lookup file page libraries shape opts)]
+         (increment :resolutions 1)
+         (record [:target (:id page) (:id shape) (:shape-ref shape) (:id result)])
+         result))
      #'cfh/get-parent-ids
      (fn [objects id]
        (let [ids (parents objects id)]
-         (when @walking (increment :parent-visits (inc (count ids))))
+         (when @walking
+           (increment :parent-walks 1)
+           (increment :parent-visits (inc (count ids))))
          ids))
      #'cfh/get-child
      (fn [objects id target]
@@ -277,7 +314,8 @@
     (require n)
     (when-not (some (comp :test meta) (vals (ns-publics n)))
       (throw (ex-info "Empty test namespace" {:ns n}))))
-  (let [variants {:original {} :aa {#'val/validate-file-affected (forward-validation :verify nil)}}
+  (let [variants {:original {} :aa {#'val/validate-file-affected (forward-validation :verify nil)}
+                  :b (b/hooks nil)}
         bindings {(requiring-resolve 'save-validation-equivalence/*variants*) variants}
         summary  (with-bindings bindings (apply t/run-tests namespaces))]
     (when-not (and (pos? (:test summary)) (t/successful? summary))
@@ -287,10 +325,12 @@
   [params {:keys [variant phase]} pointer]
   (let [stage   (volatile! :other)
         stats   (volatile! {})
-        work    (volatile! {:pointers #{}})
+        trace   (when (= phase :diagnose) (MessageDigest/getInstance "SHA-256"))
+        work    (volatile! {:pointers #{} :parent-walks 0 :parent-visits 0 :propagated 0 :fallbacks {}})
         hooks   (cond-> (timers stage stats)
-                  (= phase :diagnose) (merge (diagnostic-hooks stage work pointer))
+                  (= variant :b) (merge (b/hooks (when trace work)))
                   (= variant :aa) (assoc #'val/validate-file-affected (forward-validation phase work)))
+        hooks   (if trace (merge hooks (diagnostic-hooks stage work pointer hooks trace)) hooks)
         heap    (heap-used)
         before  (resources)
         rpc-ms  (probe hooks
@@ -303,7 +343,9 @@
         delta   (merge-with - (resources) before)]
     (when (and (= phase :diagnose)
                (not (and (= (= :aa variant) (boolean (:pass-through @work)))
-                         (every? @work [:loads :parent-walks :parent-visits :child-visits :sets])
+                         (= (= :b variant) (pos? (:propagated @work)))
+                         (or (= :b variant) (pos? (:parent-visits @work)))
+                         (every? @work [:loads :resolutions :ref-attempts :child-visits :sets])
                          (pos? (get-in @work [:decodes (if (= 4 (count (:commits params))) :preload :referential)] 0)))))
       (throw (ex-info "Inactive diagnostic hooks" (dissoc @work :pointers))))
     (when-not (and (every? @stats [:apply :referential :schema :persist])
@@ -313,7 +355,9 @@
     {:rpc-ms rpc-ms :stages @stats :outcome :accepted :fallback-reason nil
      :work (cond-> (assoc delta :max-observed-heap (max heap (heap-used)))
              (= phase :diagnose)
-             (merge (dissoc @work :pointers) {:distinct-loads (count (:pointers @work))}))}))
+             (merge (dissoc @work :pointers)
+                    {:distinct-loads (count (:pointers @work))
+                     :resolution-trace (.formatHex (HexFormat/of) (.digest ^MessageDigest trace))}))}))
 
 (defn- state
   "Read fresh data outside the timer. Retain hashes and pointer identity, not shapes."
@@ -345,13 +389,21 @@
 (def ^:private baseline "Calibration 00")
 (def ^:private changed "Calibration 01")
 
+(defn check-trace
+  [expected work]
+  (let [actual (select-keys work [:resolution-trace :resolutions :ref-attempts :child-visits])]
+    (when (or (not (:resolution-trace actual)) (and expected (not= expected actual)))
+      (throw (ex-info "Reference resolution changed" {})))
+    actual))
+
 (defn- run-series
-  [writer head cases {:keys [seed phase run]}]
+  [writer head cases {:keys [seed phase run candidate]}]
   (let [initial [{:scenario :s3 :variant :original :phase :initial}
                  {:scenario :s2 :variant :original :phase :initial}]
+        traces  (volatile! {})
         series  (concat initial
-                        (when (= :measure phase) (schedule seed :warmup 3))
-                        (schedule seed phase (if (= :measure phase) 12 1)))]
+                        (when (= :measure phase) (schedule seed :warmup 3 candidate))
+                        (schedule seed phase (if (= :measure phase) 12 1) candidate))]
     (reduce
      (fn [head {:keys [phase scenario] :as row}]
        (let [target (get cases scenario)
@@ -367,6 +419,8 @@
                    after  (state saved target changed)]
                (when-not (= (:fingerprint before) (:fingerprint after))
                  (throw (ex-info "Rename changed additional attributes" {:scenario scenario})))
+               (when (= :diagnose phase)
+                 (vswap! traces update scenario check-trace (:work sample)))
                (write-row writer (cond-> (merge row sample)
                                    (= :diagnose phase)
                                    (assoc-in [:work :fragment-bytes] (fragment-size (:pointer after)))))
@@ -386,6 +440,7 @@
   (merge (dissoc options :path :out)
          {:fixture fixture-sha
           :runner (digest (io/resource "save_validation_experiment.clj"))
+          :heads (digest (io/resource "save_validation_b.clj"))
           :java (System/getProperty "java.version")
           :processors (.availableProcessors (Runtime/getRuntime))
           :heap-limit (.maxMemory (Runtime/getRuntime))

@@ -62,12 +62,12 @@
     (is (< lo 5.5 hi))))
 
 (defn- samples
-  [phase seed]
+  [phase seed candidate]
   (vec
    (for [scenario [:s1 :s2 :s3 :s4-one :s4-four :s5]
          round    (range (case phase :measure 12 :warmup 3 1))
          position [0 1]
-         :let     [arm (if (even? (+ seed round position)) :original :aa)]]
+         :let     [arm (if (even? (+ seed round position)) :original candidate)]]
      {:phase phase
       :seed seed
       :run (str (name phase) "-" seed)
@@ -80,21 +80,21 @@
       :rpc-ms (cond
                 (= phase :diagnose) 9999.0
                 (= arm :original) 100.0
-                (= scenario :s1) 90.0
-                (= scenario :s2) ({1201 80.0 1202 100.0 1203 110.0} seed)
-                (= scenario :s5) 110.0
+                (#{:s1 :s4-one} scenario) 90.0
+                (= scenario :s2) ({1201 80.0 1202 100.0 1203 110.0} seed 100.0)
+                (#{:s4-four :s5} scenario) 110.0
                 :else 100.0)
       :stages {:referential 40.0 :schema 20.0 :apply 10.0 :persist 15.0}
       :work (if (= phase :diagnose)
               {:decodes (if (= arm :original) 0 3)}
               {:allocated-bytes (if (= arm :original) 100 110)
                :gc-ms (if (zero? round) (if (= arm :original) 20 24) 0)
-               :gc-count (if (and (= arm :aa) (zero? round)) 1 0)})})))
+               :gc-count (if (and (= arm candidate) (zero? round)) 1 0)})})))
 
 (def ^:private series
   (into {} (for [[phase seed :as block] [[:measure 1201] [:measure 1202] [:measure 1203]
                                          [:verify 1201] [:diagnose 1201]]]
-             [block (samples phase seed)])))
+             [block (samples phase seed :aa)])))
 
 (defn- invalid-row
   [fields]
@@ -119,8 +119,8 @@
 (deftest invalid-position-is-not-an-arm
   (is (thrown? clojure.lang.ExceptionInfo (invalid-row {:position 2}))))
 
-(deftest unknown-arm-invalidates-series
-  (is (thrown? clojure.lang.ExceptionInfo (invalid-row {:variant :a}))))
+(deftest b-is-not-a-calibration-arm
+  (is (thrown? clojure.lang.ExceptionInfo (invalid-row {:variant :b}))))
 
 (deftest unexpected-round-invalidates-series
   (is (thrown? clojure.lang.ExceptionInfo (invalid-row {:round 12}))))
@@ -180,16 +180,18 @@
                         (report/validate-series (assoc-in series [[:measure 1202] 0 :stages :extra] 1.0)))))
 
 (defn- write-block
-  [dir [phase seed] rows]
-  (let [run      (:run (first rows))
-        file     (io/file dir run "samples.edn")
-        manifest {:run run :seed seed :phase phase :fixture (apply str (repeat 64 "a"))
-                  :runner (apply str (repeat 64 "b")) :java "25" :processors 4
-                  :heap-limit 8000000000 :blob 5 :flags '(:file-validation) :postgres "18"}
-        warmups  (when (= :measure phase)
-                   (map #(assoc % :run run) (samples :warmup seed)))]
+  [dir [phase seed] options]
+  (let [candidate (get options :candidate :aa)
+        rows      (samples phase seed candidate)
+        run       (:run (first rows))
+        file      (io/file dir run "samples.edn")
+        manifest  {:run run :seed seed :phase phase :fixture (apply str (repeat 64 "a"))
+                   :runner (apply str (repeat 64 "b")) :java "25" :processors 4
+                   :heap-limit 8000000000 :blob 5 :flags '(:file-validation) :postgres "18"}
+        warmups   (when (= :measure phase)
+                    (map #(assoc % :run run) (samples :warmup seed candidate)))]
     (io/make-parents file)
-    (spit (io/file dir run "manifest.edn") (pr-str manifest))
+    (spit (io/file dir run "manifest.edn") (pr-str (merge manifest options)))
     (with-open [writer (io/writer file)]
       (binding [*out* writer]
         (prn {:phase :initial :scenario :s3 :run run :seed seed :outcome :accepted})
@@ -199,19 +201,85 @@
           (prn (assoc row :phase :reset :rpc-ms 9999.0)))))))
 
 (defn- with-samples
-  [f]
-  (let [dir (.toFile (Files/createTempDirectory "save-validation-report-" (make-array FileAttribute 0)))]
-    (try
-      (doseq [[block rows] series]
-        (write-block dir block rows))
-      (f dir)
-      (finally
-        (run! io/delete-file (reverse (file-seq dir)))))))
+  ([f] (with-samples {} f))
+  ([options f]
+   (let [dir (.toFile (Files/createTempDirectory "save-validation-report-" (make-array FileAttribute 0)))]
+     (try
+       (doseq [block (keys series)]
+         (write-block dir block options))
+       (f dir)
+       (finally
+         (run! io/delete-file (reverse (file-seq dir))))))))
 
 (defn- change-manifest
   [dir block f]
   (let [file (io/file dir block "manifest.edn")]
     (spit file (pr-str (f (edn/read-string (slurp file)))))))
+
+(def ^:private b-options
+  {:candidate :b :previous :original :variant-id :propagated
+   :margins {:s1 1.5 :s2 2 :s3 1 :s4-one 10 :s4-four 10 :s5 2.5}})
+
+(deftest repetition-requires-three-new-processes
+  (with-samples b-options
+    (fn [dir]
+      (write-block dir [:measure 1204] b-options)
+      (is (thrown? java.io.FileNotFoundException (report/-main dir "combined"))))))
+
+(deftest repetition-reports-separate-and-pooled-pairs
+  (with-samples b-options
+    (fn [dir]
+      (doseq [seed [1204 1205 1206]]
+        (write-block dir [:measure seed] b-options))
+      (let [repeat-report (edn/read-string (with-out-str (report/-main dir "repeat")))
+            combined      (edn/read-string (with-out-str (report/-main dir "combined")))]
+        (is (= [1204 1205 1206] (keys (get-in repeat-report [:scenarios :s1 :rpc-ms :by-seed]))))
+        (is (= 36 (get-in repeat-report [:scenarios :s1 :rpc-ms :paired :n])))
+        (is (= 72 (get-in combined [:scenarios :s1 :rpc-ms :paired :n])))
+        (is (not (.exists (io/file dir "report.edn"))))))))
+
+(defn- invalid-options
+  [options]
+  (with-samples options
+    (fn [dir]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"manifest" (report/-main dir))))))
+
+(deftest unsupported-candidate-is-not-a-calibration
+  (invalid-options (assoc b-options :candidate :c)))
+
+(deftest b-requires-the-original-reference
+  (invalid-options (dissoc b-options :previous)))
+
+(deftest b-requires-a-variant-id
+  (invalid-options (dissoc b-options :variant-id)))
+
+(deftest b-requires-a-margin-for-every-scenario
+  (invalid-options (update b-options :margins dissoc :s5)))
+
+(deftest b-rejects-a-nonfinite-margin
+  (invalid-options (assoc-in b-options [:margins :s1] ##Inf)))
+
+(deftest b-rejects-a-margin-below-the-calibration-floor
+  (invalid-options (assoc-in b-options [:margins :s1] 0.5)))
+
+(deftest b-cannot-mix-variants-across-blocks
+  (with-samples b-options
+    (fn [dir]
+      (change-manifest dir "diagnose-1201" #(assoc % :variant-id :other))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"environment" (report/-main dir))))))
+
+(deftest b-cannot-change-margins-between-processes
+  (with-samples b-options
+    (fn [dir]
+      (change-manifest dir "measure-1203" #(assoc-in % [:margins :s2] 1.5))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"environment" (report/-main dir))))))
+
+(deftest b-rejects-calibration-rows
+  (with-samples b-options
+    (fn [dir]
+      (write-block dir [:measure 1201] {})
+      (change-manifest dir "measure-1201" #(merge % b-options))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"arm" (report/-main dir))))))
 
 (deftest differing-verification-environment-invalidates-calibration
   (with-samples
@@ -268,6 +336,8 @@
             rpc     (:rpc-ms s1)
             s2      (get-in cells [:s2 :rpc-ms])]
         (is (= result (edn/read-string printed)))
+        (is (= [:original :aa] (:comparison result)))
+        (is (not (contains? s1 :margin-result)))
         (is (= 10000 (get-in result [:bootstrap :resamples])))
         (is (= 1201 (get-in result [:bootstrap :seed])))
         (is (= 6 (count cells)))
@@ -293,3 +363,33 @@
         (is (= 3 (get-in s1 [:resources :gc-count :paired :losses])))
         (is (not (contains? (get-in s1 [:resources :gc-count :paired]) :median-gain-pct)))
         (is (= {:original {:decodes 0} :aa {:decodes 3}} (:work s1)))))))
+
+(deftest b-compares-paired-gains-against-frozen-calibration-margins
+  (with-samples b-options
+    (fn [dir]
+      (let [result (edn/read-string (with-out-str (report/-main dir)))
+            cells  (:scenarios result)
+            s1     (:s1 cells)
+            rpc    (:rpc-ms s1)
+            s2     (get-in cells [:s2 :rpc-ms])]
+        (is (= [:original :b] (:comparison result)))
+        (is (= :original (:previous result)))
+        (is (= :propagated (:variant-id result)))
+        (is (= (:margins b-options) (update-vals cells :epsilon)))
+        (is (= :gain (:margin-result s1)))
+        (is (= :loss (get-in cells [:s5 :margin-result])))
+        (is (= :inconclusive (get-in cells [:s2 :margin-result])))
+        (is (= :inconclusive (get-in cells [:s3 :margin-result])))
+        (is (= :inconclusive (get-in cells [:s4-one :margin-result])))
+        (is (= :inconclusive (get-in cells [:s4-four :margin-result])))
+        (is (= [10.0 10.0] (:ci95-pct rpc)))
+        (is (= 36 (get-in rpc [:paired :wins])))
+        (is (= 90.0 (get-in rpc [:b :p50])))
+        (is (not (contains? rpc :aa)))
+        (is (= [:positive :zero :negative] (mapv :sign (vals (:by-seed s2)))))
+        (is (= 110.0 (get-in s2 [:by-seed 1203 :b :p50])))
+        (is (= [1203] (:p95-regression-seeds s2)))
+        (is (= {:original 40.0 :b 40.0} (get-in s1 [:stages-ms :referential :p50-by-seed 1201])))
+        (is (= {:original 20 :b 24} (get-in s1 [:resources :gc-ms :total-by-seed 1202])))
+        (is (= [1201 1202 1203] (get-in s1 [:resources :allocated-bytes :regression-seeds])))
+        (is (= {:original {:decodes 0} :b {:decodes 3}} (:work s1)))))))
