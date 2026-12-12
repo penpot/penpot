@@ -6,19 +6,16 @@
 
 (ns save-validation-experiment-test
   (:require
-   [app.common.files.validate :as val]
-   [app.common.uuid :as uuid]
    [clojure.test :as t]
-   [save-validation-a :as a]
    [save-validation-experiment :as exp]))
 
 (t/deftest order-is-balanced
-  (let [rows (exp/schedule 1201 :measure 12 :aa)]
+  (let [rows (exp/schedule 1201 :measure 12)]
     (t/is (= 144 (count rows)))
     (t/is (= #{6} (set (vals (frequencies (map (juxt :variant :position :scenario) rows))))))
     (t/is (= [:aa :original] (mapv :variant (take 2 rows))))
-    (t/is (= rows (exp/schedule 1201 :measure 12 :aa)))
-    (t/is (not= rows (exp/schedule 1202 :measure 12 :aa)))))
+    (t/is (= rows (exp/schedule 1201 :measure 12)))
+    (t/is (not= rows (exp/schedule 1202 :measure 12)))))
 
 (t/deftest same-changes-with-different-commit-boundaries
   (let [target {:ids [1 2 3 4] :page-id 5}
@@ -32,42 +29,8 @@
 (t/deftest unexpected-save-does-not-count
   (t/is (thrown? Exception (exp/check-result {:result {:saved-revn 1 :rejected {}}} 0))))
 
-(t/deftest experiment-rejects-unimplemented-arms
-  (t/is (thrown? Exception (exp/parse-options ["fixture" "b" "original" "measure" "1201" "out"]))))
-
-(t/deftest candidate-order-is-balanced
-  (let [rows (exp/schedule 1201 :measure 12 :a)]
-    (t/is (= {:original 72 :a 72} (frequencies (map :variant rows))))
-    (t/is (= [:a :original] (mapv :variant (take 2 rows))))))
-
-(defn- inspect-tree
-  [variant width orphan]
-  (let [ids     (repeatedly width uuid/next)
-        root    {:id uuid/zero :parent-id uuid/zero :type :frame :shapes (vec ids)}
-        leaf    (fn [id] [id {:id id :parent-id uuid/zero :type :rect}])
-        objects (into {uuid/zero root} (map leaf) (cond-> ids orphan (conj orphan)))
-        page    {:objects objects}
-        work    (volatile! {})]
-    (exp/probe (a/hooks variant work)
-               (fn []
-                 (with-bindings {#'val/*children-sets* (#'val/build-children-sets objects)}
-                   (#'val/check-parent-children root nil page)
-                   (run! #(#'val/check-parent-children (objects %) nil page) ids)
-                   (let [orphans (#'val/get-orphan-shapes page)]
-                     (assoc @work :orphans orphans)))))))
-
-(t/deftest small-parents-skip-the-set
-  (t/is (zero? (:sets (inspect-tree :a2-8 8 nil))))
-  (t/is (= 1 (:sets (inspect-tree :a2-8 9 nil)))))
-
-(t/deftest full-reciprocal-tree-skips-orphan-scan
-  (t/is (= 1 (:skipped-scans (inspect-tree :a3 12 nil)))))
-
-(t/deftest unreachable-child-requires-orphan-scan
-  (let [id  (uuid/next)
-        row (inspect-tree :a3 12 id)]
-    (t/is (= [id] (:orphans row)))
-    (t/is (nil? (:skipped-scans row)))))
+(t/deftest calibration-rejects-unimplemented-arms
+  (t/is (thrown? Exception (exp/parse-options ["fixture" "a" "original" "measure" "1201" "out"]))))
 
 (t/deftest calibration-rejects-reused-output
   (t/is (thrown? Exception (exp/parse-options ["fixture" "aa" "original" "measure" "1201" "."]))))

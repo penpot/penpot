@@ -23,8 +23,7 @@
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
-   [clojure.test :as t]
-   [save-validation-a :as a])
+   [clojure.test :as t])
   (:import
    java.io.OutputStream
    java.lang.management.ManagementFactory
@@ -59,24 +58,14 @@
                                   :auto-file-snapshot :file-catch-up :redis-cache))]
        (run)))))
 
-(def ^:private margins
-  ;; Frozen A/A margins in percent, not targets for application tests.
-  {:s1 1.4957062382555089 :s2 2.060630457510185 :s3 2.2763042196784444
-   :s4-one 1.3460433158994578 :s4-four 1.3449198663143906 :s5 2.805912225915805})
-
-(def ^:private selected :a3)
-
 (defn parse-options
   [[path candidate previous phase seed out :as args]]
-  (when-not (and (= 6 (count args)) (#{"aa" "a"} candidate) (= "original" previous)
-                 (or (#{"verify" "diagnose" "measure"} phase)
-                     (and (= "a" candidate) (= "explore" phase)))
+  (when-not (and (= 6 (count args)) (= "aa" candidate) (= "original" previous)
+                 (#{"verify" "diagnose" "measure"} phase)
                  (re-matches #"120[1-6]" seed)
                  (not (.exists (io/file out))))
-    (throw (ex-info "Expected fixture aa|a original explore|verify|diagnose|measure seed new-directory" {})))
-  (cond-> {:path path :phase (keyword phase) :seed (parse-long seed) :out out
-           :candidate (keyword candidate) :previous :original}
-    (= "a" candidate) (assoc :variant-id selected :margins margins)))
+    (throw (ex-info "Expected fixture aa original verify|diagnose|measure seed new-directory" {})))
+  {:path path :phase (keyword phase) :seed (parse-long seed) :out out})
 
 (defn- import-file
   [profile path]
@@ -145,13 +134,13 @@
                :s4-one (:batch dense) :s4-four (:batch dense) :s5 (:copy dense)}})))
 
 (defn schedule
-  [seed phase rounds candidate]
+  [seed phase rounds]
   (let [cases [:s1 :s2 :s3 :s4-one :s4-four :s5]]
     (for [round    (range rounds)
           scenario (take 6 (drop (mod (+ seed round) 6) (cycle cases)))
           [position variant] (map-indexed vector (if (even? (+ seed round))
-                                                   [:original candidate]
-                                                   [candidate :original]))]
+                                                   [:original :aa]
+                                                   [:aa :original]))]
       {:scenario scenario :variant variant :position position :phase phase :round round})))
 
 (defn commits
@@ -203,15 +192,14 @@
          #'save/apply-commits :retry}))
 
 (defn- diagnostic-hooks
-  [stage work page-pointer hooks]
+  [stage work page-pointer]
   (let [decode    transit/decode-str
         pointer   fdata/load-pointer
         heads     ctn/get-parent-heads
         parents   cfh/get-parent-ids
         walking   (volatile! false)
         child     cfh/get-child
-        index     (get hooks #'val/build-children-sets @#'val/build-children-sets)
-        member    (get hooks #'val/listed-in-parent? @#'val/listed-in-parent?)
+        index     @#'val/build-children-sets
         increment (fn [key n] (vswap! work update key (fnil + 0) n))]
     {#'transit/decode-str
      (fn [data & [opts]]
@@ -244,22 +232,11 @@
      (fn [objects id target]
        (increment :child-visits 1)
        (child objects id target))
-     #'val/listed-in-parent?
-     (fn [parent id]
-       (let [kids (get @#'val/*children-sets* (:id parent))]
-         (increment :memberships 1)
-         (increment :membership-probes
-                    (if (vector? kids)
-                      (let [position (.indexOf ^java.util.List kids id)]
-                        (if (neg? position) (count kids) (inc position)))
-                      1)))
-       (member parent id))
      #'val/build-children-sets
      (fn [objects]
        (let [sets (index objects)]
-         (when-not (contains? hooks #'val/build-children-sets)
-           (increment :sets (count sets))
-           (increment :entries (reduce + (map count (vals sets)))))
+         (increment :sets (count sets))
+         (increment :entries (reduce + (map count (vals sets))))
          sets))}))
 
 (defn- resources
@@ -300,9 +277,7 @@
     (require n)
     (when-not (some (comp :test meta) (vals (ns-publics n)))
       (throw (ex-info "Empty test namespace" {:ns n}))))
-  (let [variants (into {:original {} :aa {#'val/validate-file-affected (forward-validation :verify nil)}}
-                       (map (fn [id] [id (a/hooks id nil)]))
-                       a/variants)
+  (let [variants {:original {} :aa {#'val/validate-file-affected (forward-validation :verify nil)}}
         bindings {(requiring-resolve 'save-validation-equivalence/*variants*) variants}
         summary  (with-bindings bindings (apply t/run-tests namespaces))]
     (when-not (and (pos? (:test summary)) (t/successful? summary))
@@ -312,13 +287,10 @@
   [params {:keys [variant phase]} pointer]
   (let [stage   (volatile! :other)
         stats   (volatile! {})
-        work    (volatile! {:pointers #{} :memberships 0 :membership-probes 0
-                            :skipped-scans 0 :fallbacks 0})
+        work    (volatile! {:pointers #{}})
         hooks   (cond-> (timers stage stats)
-                  (= variant :aa) (assoc #'val/validate-file-affected (forward-validation phase work))
-                  (= variant :a) (merge (a/hooks selected (when (= phase :diagnose) work))))
-        hooks   (cond-> hooks
-                  (= phase :diagnose) (merge (diagnostic-hooks stage work pointer hooks)))
+                  (= phase :diagnose) (merge (diagnostic-hooks stage work pointer))
+                  (= variant :aa) (assoc #'val/validate-file-affected (forward-validation phase work)))
         heap    (heap-used)
         before  (resources)
         rpc-ms  (probe hooks
@@ -331,7 +303,6 @@
         delta   (merge-with - (resources) before)]
     (when (and (= phase :diagnose)
                (not (and (= (= :aa variant) (boolean (:pass-through @work)))
-                         (= (= variant :a) (contains? @work :short-vectors))
                          (every? @work [:loads :parent-walks :parent-visits :child-visits :sets])
                          (pos? (get-in @work [:decodes (if (= 4 (count (:commits params))) :preload :referential)] 0)))))
       (throw (ex-info "Inactive diagnostic hooks" (dissoc @work :pointers))))
@@ -375,12 +346,12 @@
 (def ^:private changed "Calibration 01")
 
 (defn- run-series
-  [writer head cases {:keys [seed phase run candidate]}]
+  [writer head cases {:keys [seed phase run]}]
   (let [initial [{:scenario :s3 :variant :original :phase :initial}
                  {:scenario :s2 :variant :original :phase :initial}]
         series  (concat initial
-                        (when (= :measure phase) (schedule seed :warmup 3 candidate))
-                        (schedule seed phase (if (= :measure phase) 12 1) candidate))]
+                        (when (= :measure phase) (schedule seed :warmup 3))
+                        (schedule seed phase (if (= :measure phase) 12 1)))]
     (reduce
      (fn [head {:keys [phase scenario] :as row}]
        (let [target (get cases scenario)
@@ -415,38 +386,12 @@
   (merge (dissoc options :path :out)
          {:fixture fixture-sha
           :runner (digest (io/resource "save_validation_experiment.clj"))
-          :tree-checks (digest (io/resource "save_validation_a.clj"))
           :java (System/getProperty "java.version")
           :processors (.availableProcessors (Runtime/getRuntime))
           :heap-limit (.maxMemory (Runtime/getRuntime))
           :blob (cf/get :default-blob-version)
           :flags (sort cf/flags)
           :postgres (:server-version (th/db-exec-one! ["SHOW server_version"]))}))
-
-(defn- explore
-  "Screen variants on already decoded data within one read, not across RPCs."
-  [writer head cases]
-  (check-result (th/command! (request head (:s3 cases) :s3 baseline)) (:revn head))
-  (let [arms (into [:original] a/variants)
-        file (bfc/get-file th/*system* (:id head) :read-only? true)]
-    (when-not (contains? (:features file) "components/v2")
-      (throw (ex-info "No referential validation on this file" {})))
-    (fdata/with-pointers th/*system*
-      (doseq [scenario [:s1 :s2]
-              :let [changes (:changes (first (commits (cases scenario) scenario changed (:revn head))))
-                    libs    {(:id head) file}]
-              round (range -6 12)
-              arm (take (count arms) (drop (mod round (count arms)) (cycle arms)))]
-        (let [hooks  (if (= arm :original) {} (a/hooks arm nil))
-              before (resources)
-              ms     (probe hooks
-                            (fn []
-                              (let [start (System/nanoTime)]
-                                (val/validate-file-affected! file libs changes)
-                                (elapsed start))))]
-          (write-row writer {:phase (if (neg? round) :warmup :explore)
-                             :scenario scenario :variant arm :round round
-                             :validation-ms ms :work (merge-with - (resources) before)}))))))
 
 (defn -main
   [& args]
@@ -455,14 +400,11 @@
       (throw (ex-info "Fixture mismatch or output directory unavailable" {})))
     (with-system
       (fn []
-        (when (#{:verify :explore} phase)
+        (when (= :verify phase)
           (run-tests ['save-validation-equivalence]))
         (let [profile (th/create-profile* 1)
               file-id (import-file profile path)
-              {:keys [head cases]} (targets file-id)
-              head (assoc head :profile-id (:id profile))]
+              {:keys [head cases]} (targets file-id)]
           (spit (io/file out "manifest.edn") (pr-str (manifest options)))
           (with-open [writer (io/writer (io/file out "samples.edn"))]
-            (if (= phase :explore)
-              (explore writer head cases)
-              (run-series writer head cases options))))))))
+            (run-series writer (assoc head :profile-id (:id profile)) cases options)))))))
