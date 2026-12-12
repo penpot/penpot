@@ -19,6 +19,7 @@
    [app.features.fdata :as fdata]
    [app.features.file-changes :as fchanges]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files-update :as files-update]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.test :as t])
@@ -98,6 +99,15 @@
   [ctx since & {:as options}]
   (th/command! (catch-up-params ctx since options)))
 
+(defn- without-redo-transfer
+  [f]
+  (with-redefs-fn {#'files-update/get-catch-up-rows
+                   (fn [_ _ candidates]
+                     (if (empty? candidates)
+                       []
+                       (throw (ex-info "Unexpected redo transfer" {}))))}
+    f))
+
 (defn- save-rename
   [ctx revn name]
   (let [out (save ctx revn (rename-shape ctx name))]
@@ -160,8 +170,8 @@
       (th/db-update! :file-change {:created-at cutoff} where)
       (t/is (= [2 3] (mapv :revn (get-in (catch-up ctx 1) [:result :rows]))))
       (th/db-update! :file-change {:created-at (ct/minus cutoff 1)} where)
-      (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-        (t/is (= {:head 3 :vern 0 :reload true} (:result (catch-up ctx 1))))))))
+      (without-redo-transfer
+       #(t/is (= {:head 3 :vern 0 :reload true} (:result (catch-up ctx 1))))))))
 
 (t/deftest a-post-offer-can-expire-before-the-confirming-get
   (let [{:keys [file-id] :as ctx} (create-file)
@@ -180,8 +190,8 @@
                    (get-in (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)
                            [:result :confirmed-row])))
           (binding [ct/*clock* (ct/fixed-clock (ct/plus now 2))]
-            (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-              (t/is (= {:head 3 :vern 0 :reload true}
+            (without-redo-transfer
+             #(t/is (= {:head 3 :vern 0 :reload true}
                        (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))))))
 
 (t/deftest a-live-confirmation-is-proved-even-if-it-is-older-than-the-missing-deltas
@@ -205,8 +215,8 @@
         (t/is (= reload (:result (catch-up ctx 2 :until 2 :confirm-revn 3 :confirm-id (uuid/next)))))
 
         (th/db-update! :file-change {:deleted-at old} where)
-        (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-          (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))))
+        (without-redo-transfer
+         #(t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))))
 
 (t/deftest a-decode-failure-returns-reload-instead-of-a-partial-range
   (let [ctx (create-file)
@@ -242,8 +252,8 @@
   (let [{:keys [file-id] :as ctx} (create-file)
         old (ct/minus (ct/now) (ct/duration "48h"))]
     (th/db-update! :file {:created-at old :modified-at old} {:id file-id})
-    (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-      (t/is (= {:head 0 :vern 0 :through 0 :rows []} (:result (catch-up ctx 0)))))))
+    (without-redo-transfer
+     #(t/is (= {:head 0 :vern 0 :through 0 :rows []} (:result (catch-up ctx 0)))))))
 
 (t/deftest zero-vern-without-proof-cannot-answer-up-to-date
   (let [ctx (create-file)]
@@ -387,11 +397,12 @@
         second  (binding [cf/flags (disj cf/flags :file-catch-up)]
                   (save-rename ctx 2 "Second"))
         reload  {:head 3 :vern 0 :reload true}]
-    (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-      (t/is (= reload (:result (catch-up ctx 1))))
-      (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id second))))
-      (th/db-delete! :file-change {:file-id file-id :id first})
-      (t/is (= reload (:result (catch-up ctx 1)))))))
+    (without-redo-transfer
+     (fn []
+       (t/is (= reload (:result (catch-up ctx 1))))
+       (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id second))))
+       (th/db-delete! :file-change {:file-id file-id :id first})
+       (t/is (= reload (:result (catch-up ctx 1))))))))
 
 (t/deftest catch-up-uses-kind-to-exclude-even-unlabeled-snapshots
   (let [{:keys [file-id] :as ctx} (create-file)
@@ -407,8 +418,8 @@
     (t/is (= [[2 remote] [3 own-id]]
              (mapv (juxt :revn :id) (get-in (catch-up ctx 1) [:result :rows]))))
     (th/db-delete! :file-change {:file-id file-id :id remote})
-    (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-      (t/is (= {:head 3 :vern 0 :reload true} (:result (catch-up ctx 1)))))))
+    (without-redo-transfer
+     #(t/is (= {:head 3 :vern 0 :reload true} (:result (catch-up ctx 1)))))))
 
 (t/deftest row-expiry-and-payload-eligibility-are-checked-independently
   (let [{:keys [file-id] :as ctx} (create-file)
@@ -454,15 +465,15 @@
         _            (add-shape ctx)
         row-id       (save-rename ctx 1 "Renamed")
         where        {:file-id file-id :id row-id}
-        create-array db/create-array]
-    (with-redefs [db/create-array
-                  (fn [conn type values]
-                    ;; The reader already checked the candidates and is about
-                    ;; to read their redo. Delete the row from another connection.
-                    (th/db-delete! :file-change where)
-                    (th/db-delete! :file-data where)
-                    (create-array conn type values))]
-      (t/is (= [row-id] (mapv :id (get-in (catch-up ctx 1) [:result :rows])))))
+        get-rows     @#'files-update/get-catch-up-rows]
+    (with-redefs-fn {#'files-update/get-catch-up-rows
+                     (fn [conn file-id candidates]
+                       ;; The reader already checked the candidates and is about
+                       ;; to read their redo. Delete the row from another connection.
+                       (th/db-delete! :file-change where)
+                       (th/db-delete! :file-data where)
+                       (get-rows conn file-id candidates))}
+      #(t/is (= [row-id] (mapv :id (get-in (catch-up ctx 1) [:result :rows])))))
     (t/is (= {:head 2 :vern 0 :reload true} (:result (catch-up ctx 1))))))
 
 (t/deftest revision-budget-includes-the-confirmed-row
@@ -516,10 +527,11 @@
     (t/is (< (* 4 1024 1024) (get-compressed-redo-size file-id remote-id own-id)))
     (assert-single-rename ctx 2 remote-id remote-name)
     (assert-single-rename ctx 3 own-id own-name)
-    (with-redefs [db/create-array (fn [& _] (throw (ex-info "Unexpected redo transfer" {})))]
-      (t/is (= reload (:result (catch-up ctx 1))))
-      (t/testing "the confirmation counts even though its delta is not returned"
-        (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id))))))))
+    (without-redo-transfer
+     (fn []
+       (t/is (= reload (:result (catch-up ctx 1))))
+       (t/testing "the confirmation counts even though its delta is not returned"
+         (t/is (= reload (:result (catch-up ctx 1 :until 2 :confirm-revn 3 :confirm-id own-id)))))))))
 
 (t/deftest v5-uncompressed-budget-is-cumulative
   (let [{:keys [file-id] :as ctx} (create-file)

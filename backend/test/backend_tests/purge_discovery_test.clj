@@ -186,6 +186,10 @@
     (th/db-exec! ["INSERT INTO project (id, team_id, name, deleted_at)
                    SELECT gen_random_uuid(), ?, 'Due', ? FROM generate_series(1, 64)"
                   team-id (ct/in-past "1h")])
+    (th/db-exec! ["INSERT INTO object_deletion_order
+                   (object_type, object_id, generation, root_type, root_id)
+                   SELECT 'project', id, gen_random_uuid(), 'project', id
+                     FROM project WHERE team_id = ? AND deleted_at IS NOT NULL" team-id])
     (with-redefs [cf/flags (into cf/flags [:file-purge-jobs :project-purge-jobs
                                            :deletion-generations :preserve-deleted-libraries])]
       (let [run (fn [] @start (th/run-task! :project-purge-scheduler {}))
@@ -331,6 +335,10 @@
     (th/db-exec! ["INSERT INTO file (id, project_id, name, deleted_at)
                    SELECT gen_random_uuid(), ?, 'Deferred', ? FROM generate_series(1, 64)"
                   project (ct/in-past "1h")])
+    (th/db-exec! ["INSERT INTO object_deletion_order
+                   (object_type, object_id, generation, root_type, root_id)
+                   SELECT 'file', id, gen_random_uuid(), 'file', id
+                     FROM file WHERE project_id = ? AND deleted_at IS NOT NULL" project])
     (with-redefs [cf/flags (all-purge-flags)]
       (t/is (= {:admitted 0} (th/run-task! :file-purge-scheduler {})))
       (t/is (some? (:after-id (db/exec-one! th/*system* ["SELECT after_id FROM purge_discovery_cursor WHERE object_type = 'file'"]))))

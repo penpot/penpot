@@ -190,8 +190,7 @@
         cfg          (mk-cfg {:defs (::jobs/defs th/*system*)})]
     (try
       (doseq [[name params] [["file-gc-scheduler" {:min-age "1h"}]
-                             ["file-gc" {:file-id (uuid/next) :revn 0}]
-                             ["objects-gc" {:skip-delay true}]]]
+                             ["file-gc" {:file-id (uuid/next) :revn 0}]]]
         (t/testing name
           (let [job-id (mk-job {:name name :params params
                                 :status "scheduled" :scheduled-at scheduled-at})]

@@ -2526,9 +2526,10 @@
 
 (defn- with-confirmed-library-read
   [scenario]
-  (let [save (rx/subject)
-        reads (atom [])
-        linked-file (atom nil)]
+  (let [save        (rx/subject)
+        reads       (atom [])
+        linked-file (atom nil)
+        libraries   (atom [])]
     (mock/with-mocks*
       {cf/flags #{}}
       (await
@@ -2561,9 +2562,12 @@
                                 (swap! reads conj read)
                                 read)
                               (rx/of @linked-file))
-                  :unlink-file-from-library (rx/of nil)
-                  :get-file-libraries (rx/of [])
-                  :link-file-to-library (rx/of [])
+                  :unlink-file-from-library (do (reset! libraries [])
+                                                (rx/of nil))
+                  :get-file-libraries (rx/of @libraries)
+                  :link-file-to-library (do (reset! libraries [{:id (:library-id params)
+                                                                :is-indirect false}])
+                                            (rx/of []))
                   :get-file-object-thumbnails (rx/of {})
                   (rx/empty))
                 (rx/take 1)

@@ -771,10 +771,15 @@
                            (set/union (:features current))
                            (set/difference cfeat/no-team-inheritable-features)
                            (into-array))]
-          (db/update! conn :team
-                      {:features features}
-                      {:id (:id current)}
-                      {::db/return-keys false})))
+          (try
+            (db/update! conn :team
+                        {:features features}
+                        {:id (:id current)}
+                        {::db/return-keys false})
+            (catch Throwable cause
+              (when-let [timings (::validation-timings cfg)]
+                (swap! timings assoc ::failed-stage "pre-changes"))
+              (throw cause)))))
 
       (when snapshot
         (fsnap/create! cfg snapshot
