@@ -7,6 +7,7 @@
 (ns frontend-tests.data.viewer-test
   (:require
    [app.common.uuid :as uuid]
+   [app.main.data.notifications :as ntf]
    [app.main.data.viewer :as dv]
    [app.main.router :as rt]
    [beicon.v2.core :as rx]
@@ -78,6 +79,14 @@
     (await (async/observe (or (ptk/watch event state nil) (rx/empty))
                           :on-next #(swap! out conj %)))
     @out))
+
+(defn- watch-events-after-update
+  "Collect the events an event's watch emits, with the state the store
+   would hand it: the store runs `update` first, so `watch` sees the
+   result of the event's own update."
+  [event state]
+  (let [state (if (ptk/update? event) (ptk/update event state) state)]
+    (watch-events event state)))
 
 (defn- zoom-state
   "Build a viewer state with the given `:zoom` query param and zoom type."
@@ -283,3 +292,65 @@
       (t/is (= 1 (count events)))
       (t/is (= first-page (:page-id params)))
       (t/is (true? (::rt/replace options))))))
+
+(t/deftest toggle-chrome-hidden-hides-the-chrome-and-closes-thumbnails
+  (let [state {:viewer-local {:chrome-hidden? false
+                              :show-thumbnails true}}
+        result (ptk/update dv/toggle-chrome-hidden state)]
+    (t/is (true? (get-in result [:viewer-local :chrome-hidden?])))
+    (t/is (false? (get-in result [:viewer-local :show-thumbnails])))))
+
+(t/deftest toggle-chrome-hidden-toggles-back-and-defaults-to-visible
+  (t/testing "a hidden chrome is shown again"
+    (let [result (ptk/update dv/toggle-chrome-hidden
+                             {:viewer-local {:chrome-hidden? true}})]
+      (t/is (false? (get-in result [:viewer-local :chrome-hidden?])))))
+
+  (t/testing "a viewer-local state without the key starts visible"
+    (let [result (ptk/update dv/toggle-chrome-hidden {:viewer-local {}})]
+      (t/is (true? (get-in result [:viewer-local :chrome-hidden?]))))))
+
+(t/deftest ^:async toggle-chrome-hidden-hints-only-when-the-chrome-disappears
+  (t/testing "hiding emits the hint"
+    (let [events (await (watch-events-after-update dv/toggle-chrome-hidden
+                                                   {:viewer-local {:chrome-hidden? false}}))]
+      (t/is (= 1 (count events)))
+      (t/is (ptk/type? ::ntf/show (first events)))))
+
+  (t/testing "showing emits nothing"
+    (t/is (empty? (await (watch-events-after-update dv/toggle-chrome-hidden
+                                                    {:viewer-local {:chrome-hidden? true}}))))))
+
+(t/deftest toggle-chrome-hidden-does-nothing-in-the-inspect-section
+  (let [state {:route {:query-params {:section "inspect"}}
+               :viewer-local {:chrome-hidden? false}}]
+    (t/is (= state (ptk/update dv/toggle-chrome-hidden state)))))
+
+(t/deftest ^:async toggle-chrome-hidden-in-the-inspect-section-emits-no-hint
+  ;; A chrome hidden in another section stays hidden in the state when
+  ;; the route changes; the inspect section shows no chrome, so the
+  ;; shortcut must not hint there either.
+  (let [state {:route {:query-params {:section "inspect"}}
+               :viewer-local {:chrome-hidden? true}}]
+    (t/is (empty? (await (watch-events-after-update dv/toggle-chrome-hidden state))))))
+
+(t/deftest show-chrome-only-acts-when-the-chrome-is-hidden
+  (t/testing "visible chrome: escape leaves the state untouched"
+    (let [state {:viewer-local {:chrome-hidden? false}}]
+      (t/is (= state (ptk/update dv/show-chrome state)))))
+
+  (t/testing "hidden chrome: escape brings it back"
+    (let [result (ptk/update dv/show-chrome {:viewer-local {:chrome-hidden? true}})]
+      (t/is (false? (get-in result [:viewer-local :chrome-hidden?]))))))
+
+(t/deftest show-chrome-does-nothing-in-the-inspect-section
+  (let [state {:route {:query-params {:section "inspect"}}
+               :viewer-local {:chrome-hidden? true}}]
+    (t/is (= state (ptk/update dv/show-chrome state)))))
+
+(t/deftest initialize-resets-chrome-hidden
+  (t/testing "a new viewer visit starts with the chrome visible"
+    (let [state {:viewer-local {:chrome-hidden? true}}
+          event (dv/initialize {:file-id page-id})
+          result (ptk/update event state)]
+      (t/is (false? (get-in result [:viewer-local :chrome-hidden?]))))))
