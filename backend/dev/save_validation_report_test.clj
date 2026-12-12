@@ -66,8 +66,7 @@
   (vec
    (for [scenario [:s1 :s2 :s3 :s4-one :s4-four :s5]
          round    (range (case phase :measure 12 :warmup 3 1))
-         position [0 1]
-         :let     [arm (if (even? (+ seed round position)) :original candidate)]]
+         [position arm] (map-indexed vector (report/arm-order candidate seed round))]
      {:phase phase
       :seed seed
       :run (str (name phase) "-" seed)
@@ -80,6 +79,8 @@
       :rpc-ms (cond
                 (= phase :diagnose) 9999.0
                 (= arm :original) 100.0
+                (= arm :bc) 72.0
+                (= arm :c) 80.0
                 (#{:s1 :s4-one} scenario) 90.0
                 (= scenario :s2) ({1201 80.0 1202 100.0 1203 110.0} seed 100.0)
                 (#{:s4-four :s5} scenario) 110.0
@@ -219,6 +220,28 @@
 (def ^:private b-options
   {:candidate :b :previous :original :variant-id :propagated
    :margins {:s1 1.5 :s2 2 :s3 1 :s4-one 10 :s4-four 10 :s5 2.5}})
+
+(def ^:private c-options
+  (assoc b-options :candidate :c :previous :b :variant-id :guarded-ascent))
+
+(deftest four-arm-report-pairs-the-combination-with-b-and-the-original
+  (with-samples c-options
+    (fn [dir]
+      (let [r (edn/read-string (with-out-str (report/-main dir)))
+            s (get-in r [:comparisons [:b :bc] :s1 :rpc-ms])]
+        (is (= :b (:previous r)))
+        (is (= {[:original :b] 10.0 [:original :c] 20.0 [:original :bc] 28.0 [:b :bc] 20.0}
+               (update-vals (:comparisons r) #(get-in % [:s1 :rpc-ms :paired :median-gain-pct]))))
+        (is (= 36 (get-in s [:paired :n])))
+        (is (= 90.0 (get-in s [:b :p50])))
+        (is (= 72.0 (get-in s [:bc :p50])))
+        (is (= [20.0 20.0] (:ci95-pct s)))))))
+
+(deftest missing-combined-arm-invalidates-the-whole-series
+  (let [blocks (into {} (for [[phase seed :as block] (keys series)]
+                          [block (samples phase seed :c)]))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Incomplete"
+                          (report/validate-series :c (update blocks [:measure 1202] pop))))))
 
 (deftest repetition-requires-three-new-processes
   (with-samples b-options

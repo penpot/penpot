@@ -1,6 +1,6 @@
 # Measuring `update-file-v2` validation
 
-This development-only experiment compares the original validators against either a calibration control (`aa`) or propagated component heads (`b`). In A/A both arms run the original validators. `aa` adds a forwarding function around `validate-file-affected`. The paired difference estimates the noise floor, including the cost of redirecting that call. The experiment does not use the overlap, sparse validation or child-index prototypes.
+This development-only experiment compares the original validators against a calibration control (`aa`), propagated component heads (`b`) or guarded component membership (`c`, with and without `b`). In A/A both arms run the original validators. `aa` adds a forwarding function around `validate-file-affected`. The paired difference estimates the noise floor, including the cost of redirecting that call. The experiment does not use the overlap, sparse validation or child-index prototypes.
 
 ## Run
 
@@ -8,7 +8,8 @@ Use a quiet machine. Build the Java classes with `clojure -T:build compile` from
 
 ```sh
 set -eu
-candidate=b # or aa
+candidate=c
+previous=b # use original for candidate=b or candidate=aa
 out="$(mktemp -d "/tmp/opencode/p7-validation-$candidate-XXXXXX")"
 echo "$out"
 isolated() {
@@ -19,7 +20,7 @@ isolated() {
 isolated save-validation-experiment-test
 run_case() {
   isolated save-validation-experiment "$HOME/workdir/penpot/bigfile.penpot" \
-    "$candidate" original "$1" "$2" "$out/$1-$2" > "$out/$1-$2.log" 2>&1
+    "$candidate" "$previous" "$1" "$2" "$out/$1-$2" > "$out/$1-$2.log" 2>&1
 }
 run_case verify 1201
 run_case diagnose 1201
@@ -52,7 +53,7 @@ Measure the wrapped RPC, not HTTP transport. Record stage timings inside the RPC
 
 The small fixtures check the ordered errors and repair arguments, accepted prefix, rejection details, infrastructure failures, replayed data, media, fragment and revision rows. One baseline detail matters: the fixture combining preexisting frame damage and an image from another file writes two fresh page fragments but only one revision. The extra fragment contains the repaired page before the edit. The test checks it against the repair redo, separately from the live page. A rejected suffix must not leave extra fragments or copied images. This experiment does not change persistence.
 
-Pair samples by process, scenario and round. Compute the median of `original − candidate` in ms and the median of `100 × (original − candidate) / original` in percent. Do not subtract the arm medians to obtain the paired estimate. Resample processes and then complete pairs within each process 10,000 times with seed 1201. The 95% interval describes variation under these conditions; three processes provide little information on between-JVM variation.
+Pair samples by process, scenario and round. Compute the median of `reference − candidate` in ms and the median of `100 × (reference − candidate) / reference` in percent. Do not subtract the arm medians to obtain the paired estimate. Resample processes and then complete pairs within each process 10,000 times with seed 1201. The 95% interval describes variation under these conditions; three processes provide little information on between-JVM variation.
 
 For each case, `:epsilon` is the larger of 1% and the absolute endpoints of the A/A interval. Investigate a calibration margin above 3% in `s1` or `s2` before interpreting small differences. Subsequent comparisons use the frozen margins in the manifests. Inspect the per-process signs, p95 and resource flags separately. Do not make timing assertions in CI. No A/A difference counts as an optimization.
 
@@ -145,3 +146,86 @@ The lower bounds narrowly exceeded the margins in S1 (1.58% vs 1.50%) and S4 one
 The per-process p95 rose by more than 5% for S3 in seeds 1201 and 1202 and S4 one in 1203 and 1204. With twelve rounds that percentile is the maximum. In S3 round zero of seed 1202, B took 2961 ms vs 1355 ms, including 61 vs 24 ms of GC. Apply, validation, schema and persistence all took longer. GC time rose by more than 5% in at least two processes in every case, even where the pooled total fell. These signals warrant caution; the measurements do not isolate a cause.
 
 Keep B as a candidate for comparison rather than a production change. The small dense-page gain does not reduce fragment loads or decoding, and the sparse case shows no clear benefit. A separate comparison with the original can isolate the effect of changing component membership lookup.
+
+## C: guarded ascent to the component root
+
+`save-validation-c` changes only live component lookups inside `find-ref-shape*`. It uses the same component page, checks the target's key and internal ID and walks up at most 128 links. Each parent must list the child. Only reaching the requested main instance proves membership. A cycle, missing object, inconsistent edge or depth limit delegates to `get-child`. The original lookup still handles deleted components. The fixtures compare context metadata and two libraries and check that a broken `:parent-id` does not hide a match reachable by descent. The cycle fixture puts a cycle outside the searched component. This does not fix or establish equivalence for cycles that already prevent the original descent from terminating.
+
+An unguarded direct read can fail on an unrelated corrupt shape. Conversely, returning a reachable target can hide a decoding failure in an earlier sibling. The prototype inspects only the existing `ObjectsMap` cache via the JVM `Datafiable` implementation, without retaining it. It skips earlier siblings only when they are already materialized leaves. Otherwise the original descent performs the reads in its normal order. The corrupt Transit, malformed branch and missing fragment tests exercise these limits. No measurements below represent an unchecked direct lookup.
+
+### Work and fragment reads
+
+The four arms returned identical ordered resolution traces, including failed attempts. Counts below apply with and without B. Read counts include separate probes of parents and earlier siblings, not just successful ascents. The diagnostic trace no longer requires identical `get-child` visit counts because C changes that traversal.
+
+| Page | Descending visits without / with C | Ascent reads | Parent links | Sibling comparisons | Proven | Unavailable | Unverified prefix | Decodes in `get-ref-shape` | Total decodes | Fragment loads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dense | 612,617 / 601,558 | 174,399 | 53,845 | 172,321 | 3,627 | 2,123 | 15,282 | 1,737 | 24,616 | 19 |
+| Sparse | 9,888 / 9,011 | 2,270 | 1,077 | 2,248 | 359 | 155 | 222 | 134 | 16,089 | 6 |
+
+On the dense page C avoided 11,059 descending visits but made 174,399 additional reads. It delegated 17,405 of 21,032 live lookups. Sparse had 736 live lookups out of 768 component attempts. Neither B nor C changed decode counts or fragment loads. S4 four still preloaded 22,879 shapes.
+
+A separate synthetic probe used one JVM and a warm `ObjectsMap` with a root listing integer IDs 0–722. It alternated batches of 1,000 calls to `get-child` and `lookup-child` without counters, with six warm-up and twelve measured pairs. Median batch times in ms, original / C: first child 0.048 / 0.104, last child 19.78 / 17.93, absent ID 22.06 / 22.10. Giving the first child one descendant forced a fallback for the last target: 22.43 / 27.25 ms (−21.26% paired). These are traversal costs, not RPC estimates.
+
+### C RPC results (2026-12-12)
+
+B was the approved reference. Each round included O (original), B, C and BC (B+C). Over four rounds each arm occupied each position once and immediately preceded each other arm once. All comparisons use the same rounds, including O → B. The first series was inconclusive for the primary B → BC comparison, so we repeated once. Each series has 36 pairs per case. The table gives the paired percentages for each series, then the pooled estimate and interval for 72 pairs. Positive means faster. The last column gives the sign of the median paired gain in each JVM, seeds 1201–1206.
+
+| Case | Pair | 1201–1203 % | 1204–1206 % | Saving ms | Combined % [95% interval] | Wins | Signs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| S1 | O → B | +1.85 | +2.01 | +22.97 | +1.93 [+1.18, +2.43] | 58 | −+++++ |
+| S1 | O → C | −0.98 | −1.05 | −12.26 | −1.02 [−2.18, −0.66] | 22 | −−−−−− |
+| S1 | B → BC | −0.20 | −1.24 | −10.54 | −0.90 [−1.83, +0.22] | 27 | +−−−−− |
+| S1 | O → BC | +2.07 | +1.07 | +15.08 | +1.25 [+0.74, +2.18] | 51 | −+++++ |
+| S2 | O → B | −2.00 | −1.06 | −7.55 | −1.33 [−2.51, −0.68] | 19 | −−−−−− |
+| S2 | O → C | −0.89 | +0.06 | −1.01 | −0.18 [−1.04, +0.77] | 35 | −−−+−− |
+| S2 | B → BC | −0.05 | +0.82 | +3.75 | +0.65 [−0.86, +1.28] | 40 | −−++++ |
+| S2 | O → BC | −1.15 | −0.80 | −5.27 | −0.93 [−2.05, −0.10] | 23 | −−−−−− |
+| S3 | O → B | +2.30 | +1.55 | +20.88 | +1.73 [+0.83, +2.74] | 55 | ++−+++ |
+| S3 | O → C | −0.63 | −1.88 | −15.97 | −1.30 [−2.59, +0.16] | 27 | −++−−− |
+| S3 | B → BC | −1.14 | −0.65 | −9.99 | −0.84 [−2.13, +0.22] | 28 | −−+−−− |
+| S3 | O → BC | +0.71 | +1.28 | +12.91 | +1.03 [−0.95, +1.79] | 47 | −+−+++ |
+| S4 one | O → B | −0.30 | +2.35 | +23.18 | +1.94 [−0.48, +3.01] | 46 | ++−+++ |
+| S4 one | O → C | −1.85 | −1.31 | −16.02 | −1.33 [−2.59, −0.37] | 21 | −−−−−− |
+| S4 one | B → BC | −0.76 | −0.33 | −7.59 | −0.63 [−1.64, +0.62] | 28 | −−−+−− |
+| S4 one | O → BC | +0.25 | +1.21 | +10.07 | +0.85 [−0.64, +1.78] | 45 | ++−+++ |
+| S4 four | O → B | +2.96 | +2.13 | +27.95 | +2.32 [+1.54, +3.26] | 55 | ++++++ |
+| S4 four | O → C | +0.79 | −0.57 | +1.67 | +0.14 [−0.82, +1.04] | 37 | +++−+− |
+| S4 four | B → BC | −0.40 | −0.43 | −4.67 | −0.40 [−1.16, +0.08] | 25 | +−+−−− |
+| S4 four | O → BC | +2.46 | +1.44 | +20.23 | +1.68 [+1.11, +2.86] | 58 | ++++++ |
+| S5 | O → B | +3.44 | +2.89 | +36.10 | +3.01 [+2.10, +4.46] | 60 | ++++++ |
+| S5 | O → C | −1.35 | −0.76 | −10.40 | −0.86 [−1.41, −0.11] | 24 | −−−−−− |
+| S5 | B → BC | −3.75 | −1.37 | −20.47 | −1.76 [−4.13, −1.09] | 11 | −−−−−− |
+| S5 | O → BC | +1.37 | +1.48 | +18.52 | +1.38 [+0.50, +2.23] | 53 | ++++++ |
+
+Combined times in ms. Stage, thread CPU and decimal MB allocated are medians. GC is total process time across measured calls. `load-pointer` is a single diagnostic save per arm, not a latency estimate. The reports include per-process medians under `:rpc-ms :by-seed`.
+
+| Case | Arm | RPC p50 / p95 | Referential | Schema | Preload | Persist | CPU | MB | GC | `load-pointer` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| S1 | O | 1196 / 1445 | 755 | 186 | — | 174 | 1161 | 2819.1 | 843 | 348 |
+| S1 | B | 1167 / 1453 | 730 | 184 | — | 175 | 1134 | 2787.6 | 959 | 309 |
+| S1 | C | 1208 / 1543 | 767 | 181 | — | 175 | 1170 | 2825.8 | 970 | 316 |
+| S1 | BC | 1183 / 1382 | 740 | 184 | — | 175 | 1147 | 2794.4 | 957 | 402 |
+| S2 | O | 573 / 685 | 299 | 124 | — | 98 | 557 | 1328.6 | 349 | 77 |
+| S2 | B | 579 / 741 | 303 | 125 | — | 99 | 564 | 1331.1 | 221 | 100 |
+| S2 | C | 572 / 715 | 298 | 125 | — | 99 | 558 | 1328.7 | 308 | 79 |
+| S2 | BC | 576 / 726 | 303 | 124 | — | 99 | 562 | 1331.2 | 250 | 133 |
+| S3 | O | 1223 / 1539 | 721 | 185 | — | 190 | 1186 | 2874.5 | 982 | 468 |
+| S3 | B | 1207 / 1512 | 700 | 186 | — | 193 | 1168 | 2843.0 | 966 | 379 |
+| S3 | C | 1241 / 1651 | 735 | 187 | — | 190 | 1205 | 2881.3 | 890 | 471 |
+| S3 | BC | 1216 / 1502 | 707 | 186 | — | 194 | 1178 | 2849.8 | 975 | 379 |
+| S4 one | O | 1200 / 1485 | 753 | 186 | — | 176 | 1162 | 2819.9 | 974 | 364 |
+| S4 one | B | 1173 / 1438 | 734 | 186 | — | 175 | 1141 | 2788.5 | 889 | 476 |
+| S4 one | C | 1215 / 1446 | 767 | 185 | — | 177 | 1175 | 2826.7 | 823 | 385 |
+| S4 one | BC | 1183 / 1449 | 740 | 186 | — | 175 | 1148 | 2795.3 | 1061 | 362 |
+| S4 four | O | 1210 / 1606 | 401 | 186 | 447 | 175 | 1177 | 2822.7 | 932 | 378 |
+| S4 four | B | 1185 / 1470 | 375 | 185 | 446 | 175 | 1149 | 2791.3 | 850 | 361 |
+| S4 four | C | 1216 / 1465 | 410 | 180 | 449 | 174 | 1182 | 2829.5 | 991 | 339 |
+| S4 four | BC | 1189 / 1440 | 382 | 182 | 447 | 175 | 1155 | 2798.1 | 955 | 383 |
+| S5 | O | 1199 / 1460 | 755 | 184 | — | 175 | 1163 | 2819.3 | 868 | 316 |
+| S5 | B | 1164 / 1375 | 733 | 180 | — | 175 | 1130 | 2787.9 | 1013 | 343 |
+| S5 | C | 1207 / 1459 | 764 | 185 | — | 175 | 1172 | 2826.1 | 768 | 288 |
+| S5 | BC | 1187 / 1471 | 743 | 185 | — | 176 | 1147 | 2794.7 | 877 | 312 |
+
+Only O → B in S4 four cleared the calibrated gain margin in this series. The other comparisons were inconclusive against the margins. B's S1 interval no longer cleared 1.50%, even though its point estimate remained positive. On S2, C alone cost less relative to O than BC did; B alone also slowed S2. B still avoided 882 walks there with or without C, while C performed the same membership work with or without B. The results do not establish a benefit from combining them.
+
+For B → BC, p95 rose by more than 5% in two processes in S4 four and S5. GC time crossed that threshold in at least two processes in each case. The pooled S5 interval excludes zero but not the negative margin of −2.81%. Do not add C to B: it added work and allocations without reducing decoding or fragment loads, and the paired estimate was negative in all five dense cases.

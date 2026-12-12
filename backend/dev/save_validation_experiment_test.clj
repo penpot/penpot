@@ -28,6 +28,18 @@
     (t/is (= {:original 72 :b 72} (frequencies (map :variant rows))))
     (t/is (thrown? Exception (exp/parse-options (assoc args 2 "a"))))))
 
+(t/deftest membership-balances-all-four-arms-and-ordered-neighbors
+  (let [opts (exp/parse-options ["fixture" "c" "b" "measure" "1201" "unused-c-output"])
+        rows (exp/schedule 1201 :measure 12 (:candidate opts))
+        arms (map :variant (filter #(= :s1 (:scenario %)) rows))
+        adj  (frequencies (mapcat #(partition 2 1 %) (partition 4 arms)))]
+    (t/is (= :b (:previous opts)))
+    (t/is (= #{:original :b :c :bc} (set arms)))
+    (t/is (= 288 (count rows)))
+    (t/is (= #{3} (set (vals (frequencies (map (juxt :variant :position :scenario) rows))))))
+    (t/is (= 12 (count adj)))
+    (t/is (= #{3} (set (vals adj))))))
+
 (t/deftest same-changes-with-different-commit-boundaries
   (let [target {:ids [1 2 3 4] :page-id 5}
         single (exp/commits target :s4-one "new" 6)
@@ -92,7 +104,8 @@
   []
   (exp/with-system
     (fn []
-      (require 'save-validation-report-test)
+      (require 'save-validation-report-test 'save-validation-c-test)
       (exp/run-tests ['save-validation-experiment-test
+                      'save-validation-c-test
                       'save-validation-report-test
                       'save-validation-equivalence]))))
