@@ -5,12 +5,14 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns save-validation-report
-  "Rebuild the A/A calibration without invoking any RPC.
+  "Rebuild the A/A calibration or compare A with the original without invoking any RPC.
   From backend/: clojure -M:dev -m save-validation-report OUTPUT_DIRECTORY
 
   Only :measure contributes to the estimates. Stages may overlap. Positive
-  differences mean :aa used less than :original. Epsilon is in percent;
-  :recalibrate lists S1/S2 cells above 3%. Treat p95 as descriptive only."
+  differences mean the candidate used less than :original. A/A computes
+  :epsilon in percent; A uses the frozen :margins from its manifests.
+  :margin-result describes RPC gains, losses or uncertainty, not a decision
+  to adopt A. Inspect :rpc-ms :by-seed for signs and treat p95 as descriptive."
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io]
@@ -21,8 +23,12 @@
    java.util.Random))
 
 (def ^:private scenarios [:s1 :s2 :s3 :s4-one :s4-four :s5])
-(def ^:private seeds [1201 1202 1203])
-(def ^:private blocks (into [[:verify 1201] [:diagnose 1201]] (map #(vector :measure %) seeds)))
+(def ^:private ^:dynamic *seeds* [1201 1202 1203])
+
+(defn- blocks
+  []
+  (into [[:verify 1201] [:diagnose 1201]] (map #(vector :measure %) *seeds*)))
+
 (def ^:private round-count {:verify 1 :diagnose 1 :warmup 3 :measure 12})
 (def ^:private bootstrap-seed 1201)
 (def ^:private resamples 10000)
@@ -55,13 +61,13 @@
      :p95 (upper-rank xs 0.95) :max (peek xs)}))
 
 (defn- gain-pct
-  [[original aa]]
-  (/ (* 100.0 (- original aa)) original))
+  [[original candidate]]
+  (/ (* 100.0 (- original candidate)) original))
 
 (defn paired
-  "Each pair is [original aa]. Never discard a zero baseline to compute a percentage."
+  "Each pair is [original candidate]. Never discard a zero baseline to compute a percentage."
   [pairs]
-  (let [diffs (mapv (fn [[original aa]] (- original aa)) pairs)]
+  (let [diffs (mapv (fn [[original candidate]] (- original candidate)) pairs)]
     (cond-> {:n (count pairs)
              :median-difference (median diffs)
              :wins (count (filter pos? diffs))
@@ -94,7 +100,7 @@
   (and (number? x) (Double/isFinite (double x)) (not (neg? x))))
 
 (defn- validate-row
-  [phase seed rounds {:keys [scenario run round position variant rpc-ms stages signature] :as row}]
+  [candidate phase seed rounds {:keys [scenario run round position variant rpc-ms stages signature] :as row}]
   (let [context (select-keys row [:phase :seed :scenario :round :position :variant])]
     (when-not (and (= phase (:phase row)) (= seed (:seed row))
                    (label? run) (label? signature) (some #{scenario} scenarios)
@@ -105,22 +111,22 @@
                    (every? #(contains? stages %) [:referential :schema :apply :persist])
                    (every? measurement? (vals stages))
                    (or (not= :diagnose phase) (map? (:work row))))
-      (throw (ex-info "Invalid A/A sample" (assoc context :block [phase seed]))))
+      (throw (ex-info "Invalid sample" (assoc context :block [phase seed]))))
     (when-not (and (#{0 1} position)
-                   (= variant (if (even? (+ seed round position)) :original :aa)))
+                   (= variant (if (even? (+ seed round position)) :original candidate)))
       (throw (ex-info "Unexpected arm or position" context)))))
 
 (defn- validate-block
-  [[phase seed :as block] rows]
+  [candidate [phase seed :as block] rows]
   (let [rounds (round-count phase)
         index  (group-by (juxt :scenario :round :variant) rows)]
     (doseq [row rows]
-      (validate-row phase seed rounds row))
+      (validate-row candidate phase seed rounds row))
     (when-let [duplicate (some (fn [[k v]] (when (> (count v) 1) k)) index)]
       (throw (ex-info "Duplicate arm" {:block block :sample duplicate})))
     ;; Each key is in the fixed domain, so uniqueness and size prove completeness.
     (when-not (= (count index) (* rounds 2 (count scenarios)))
-      (throw (ex-info "Incomplete A/A block" {:block block :samples (count index)})))
+      (throw (ex-info "Incomplete block" {:block block :samples (count index)})))
     (when-not (apply = (map :run rows))
       (throw (ex-info "Mixed runs in one block" {:block block})))
     {:run (:run (first rows))
@@ -128,27 +134,31 @@
 
 (defn validate-series
   "Check every input block and scenario before computing any estimates."
-  [series]
-  (let [checked (into {} (for [block blocks] [block (validate-block block (get series block))]))
-        rows    (mapcat (comp vals :samples) (vals checked))]
-    (when-not (apply distinct? (map :run (vals checked)))
-      (throw (ex-info "Reused run across processes" {})))
-    (doseq [[scenario samples] (group-by :scenario rows)]
-      (when-not (apply = (map :signature samples))
-        (throw (ex-info "Inconsistent scenario signatures" {:scenario scenario})))
-      (when-not (apply = (map (comp set keys :stages) (filter #(= :measure (:phase %)) samples)))
-        (throw (ex-info "Inconsistent stage coverage" {:scenario scenario}))))
-    checked))
+  ([series] (validate-series :aa series))
+  ([candidate series]
+   (let [checked (into {} (for [block (blocks)] [block (validate-block candidate block (get series block))]))
+         rows    (mapcat (comp vals :samples) (vals checked))]
+     (when-not (apply distinct? (map :run (vals checked)))
+       (throw (ex-info "Reused run across processes" {})))
+     (doseq [[scenario samples] (group-by :scenario rows)]
+       (when-not (apply = (map :signature samples))
+         (throw (ex-info "Inconsistent scenario signatures" {:scenario scenario})))
+       (when-not (apply = (map (comp set keys :stages) (filter #(= :measure (:phase %)) samples)))
+         (throw (ex-info "Inconsistent stage coverage" {:scenario scenario}))))
+     checked)))
+
+(defn- by-arm
+  [candidate pairs aggregate]
+  {:original (aggregate (map first pairs))
+   candidate (aggregate (map second pairs))})
 
 (defn- summarize-pairs
-  [pairs]
-  {:original (summary (map first pairs))
-   :aa (summary (map second pairs))
-   :paired (paired pairs)})
+  [candidate pairs]
+  (assoc (by-arm candidate pairs summary) :paired (paired pairs)))
 
 (defn- process-report
-  [pairs]
-  (let [stats (summarize-pairs pairs)
+  [candidate pairs]
+  (let [stats (summarize-pairs candidate pairs)
         gain  (get-in stats [:paired :median-gain-pct])]
     (assoc stats :sign (cond (pos? gain) :positive (neg? gain) :negative :else :zero))))
 
@@ -158,84 +168,98 @@
 
 (defn- regression-seeds
   "Zero baselines have no relative change. Keep their absolute differences."
-  [by-seed metric]
-  (vec (for [[seed {:keys [original aa]}] by-seed
-             :let [baseline (metric original)]
-             :when (and (pos? baseline) (> (metric aa) (* 1.05 baseline)))]
+  [candidate by-seed metric]
+  (vec (for [[seed stats] by-seed
+             :let [baseline (metric (:original stats))]
+             :when (and (pos? baseline) (> (metric (candidate stats)) (* 1.05 baseline)))]
          seed)))
 
 (defn- rpc-report
-  [processes]
+  [candidate processes]
   (let [pairs   (metric-pairs processes :rpc-ms)
         gains   (mapv #(mapv gain-pct %) pairs)
-        by-seed (into (sorted-map) (map vector seeds (map process-report pairs)))
-        slower  (regression-seeds by-seed :p95)]
-    (assoc (summarize-pairs (mapcat identity pairs))
+        by-seed (into (sorted-map) (map vector *seeds* (map #(process-report candidate %) pairs)))
+        slower  (regression-seeds candidate by-seed :p95)]
+    (assoc (summarize-pairs candidate (mapcat identity pairs))
            :by-seed by-seed
            :ci95-pct (bootstrap-ci bootstrap-seed gains)
            :p95-regression-seeds slower
            :investigate-p95 (>= (count slower) 2))))
 
 (defn- by-seed
-  [pairs aggregate]
+  [candidate pairs aggregate]
   (into (sorted-map)
-        (map (fn [seed rows]
-               [seed {:original (aggregate (map first rows))
-                      :aa (aggregate (map second rows))}])
-             seeds pairs)))
+        (map (fn [seed rows] [seed (by-arm candidate rows aggregate)])
+             *seeds* pairs)))
 
 (defn- metric-report
-  [pairs]
-  (assoc (summarize-pairs (mapcat identity pairs))
-         :p50-by-seed (by-seed pairs median)))
+  [candidate pairs]
+  (assoc (summarize-pairs candidate (mapcat identity pairs))
+         :p50-by-seed (by-seed candidate pairs median)))
 
 (defn- resource-report
   "Compare process totals for sparse GC events, observed maxima for heap,
   and process medians for per-call CPU and allocations."
-  [processes resource]
+  [candidate processes resource]
   (let [pairs (metric-pairs processes (comp resource :work))]
     (if (every? measurement? (mapcat identity (mapcat identity pairs)))
-      (let [stats          (metric-report pairs)
+      (let [stats          (metric-report candidate pairs)
             [basis values] (case resource
-                             (:gc-count :gc-ms) [:total-by-seed (by-seed pairs #(reduce + %))]
-                             :max-observed-heap [:max-by-seed (by-seed pairs #(reduce max %))]
+                             (:gc-count :gc-ms) [:total-by-seed (by-seed candidate pairs #(reduce + %))]
+                             :max-observed-heap [:max-by-seed (by-seed candidate pairs #(reduce max %))]
                              [:p50-by-seed (:p50-by-seed stats)])
-            worse          (regression-seeds values identity)]
+            worse          (regression-seeds candidate values identity)]
         (assoc stats basis values :regression-seeds worse :investigate (>= (count worse) 2)))
       :N/D)))
 
+(defn- margin-report
+  "Only calibration derives epsilon from the current interval. A gain must
+  clear the frozen margin in the pooled interval and be positive in every JVM."
+  [epsilon {:keys [ci95-pct by-seed]}]
+  (if epsilon
+    (let [[lo hi] ci95-pct]
+      {:epsilon epsilon
+       :margin-result (cond
+                        (and (> lo epsilon) (every? #(= :positive (:sign %)) (vals by-seed))) :gain
+                        (< hi (- epsilon)) :loss
+                        :else :inconclusive)})
+    {:epsilon (reduce max 1.0 (map abs ci95-pct))}))
+
 (defn- scenario-report
-  [checked scenario]
+  [candidate checked scenario epsilon]
   (let [diagnosis (get-in checked [[:diagnose 1201] :samples])
         processes (mapv (fn [seed]
                           (let [rows (get-in checked [[:measure seed] :samples])]
                             (mapv (fn [round]
-                                    [(rows [scenario round :original]) (rows [scenario round :aa])])
+                                    [(rows [scenario round :original]) (rows [scenario round candidate])])
                                   (range (:measure round-count)))))
-                        seeds)
+                        *seeds*)
         stages    (keys (get-in processes [0 0 0 :stages]))
-        rpc       (rpc-report processes)]
-    {:epsilon (reduce max 1.0 (map abs (:ci95-pct rpc)))
-     :rpc-ms rpc
-     :stages-ms (into (sorted-map)
-                      (for [stage stages]
-                        [stage (metric-report (metric-pairs processes (comp stage :stages)))]))
-     :resources (into (sorted-map)
-                      (for [key [:cpu-ms :allocated-bytes :gc-count :gc-ms :max-observed-heap]]
-                        [key (resource-report processes key)]))
-     :work {:original (:work (diagnosis [scenario 0 :original]))
-            :aa (:work (diagnosis [scenario 0 :aa]))}}))
+        rpc       (rpc-report candidate processes)]
+    (assoc (margin-report epsilon rpc)
+           :rpc-ms rpc
+           :stages-ms (into (sorted-map)
+                            (for [stage stages]
+                              [stage (metric-report candidate (metric-pairs processes (comp stage :stages)))]))
+           :resources (into (sorted-map)
+                            (for [key [:cpu-ms :allocated-bytes :gc-count :gc-ms :max-observed-heap]]
+                              [key (resource-report candidate processes key)]))
+           :work {:original (:work (diagnosis [scenario 0 :original]))
+                  candidate (:work (diagnosis [scenario 0 candidate]))})))
 
 (defn- build-report
-  [series]
-  (let [checked (validate-series series)
-        cells   (into (sorted-map) (for [s scenarios] [s (scenario-report checked s)]))]
-    {:comparison [:original :aa]
-     :previous :original
-     :runs (into (sorted-map) (for [block blocks] [block (:run (checked block))]))
-     :bootstrap {:seed bootstrap-seed :resamples resamples :levels [:process :round]}
-     :recalibrate (filterv #(> (:epsilon (cells %)) 3.0) [:s1 :s2])
-     :scenarios cells}))
+  [{:keys [candidate variant-id margins series]}]
+  (let [checked (validate-series candidate series)
+        cells   (into (sorted-map)
+                      (for [s scenarios]
+                        [s (scenario-report candidate checked s (get margins s))]))]
+    (cond-> {:comparison [:original candidate]
+             :previous :original
+             :runs (into (sorted-map) (for [block (blocks)] [block (:run (checked block))]))
+             :bootstrap {:seed bootstrap-seed :resamples resamples :levels [:process :round]}
+             :recalibrate (filterv #(> (:epsilon (cells %)) 3.0) [:s1 :s2])
+             :scenarios cells}
+      (= :a candidate) (assoc :variant-id variant-id))))
 
 (defn- parse-map
   [file i text]
@@ -270,7 +294,7 @@
     manifest))
 
 (defn- get-samples
-  [out [phase seed :as block] manifest]
+  [out [phase seed :as block] manifest candidate]
   (let [file (io/file (get-directory out block) "samples.edn")]
     (with-open [reader (io/reader file)]
       (let [rows    (into [] (map-indexed (partial parse-map file)) (line-seq reader))
@@ -287,7 +311,7 @@
         (when-not (= {:s2 1 :s3 1} (frequencies (map :scenario (:initial groups))))
           (throw (ex-info "Incomplete initial saves" {:block block})))
         (if (= phase :measure)
-          (validate-block [:warmup seed] warmups)
+          (validate-block candidate [:warmup seed] warmups)
           (when (seq warmups)
             (throw (ex-info "Unexpected warmup" {:block block}))))
         ;; A truncated file can contain the last timed save but not its reset.
@@ -296,17 +320,41 @@
           (throw (ex-info "Missing or mismatched reset" {:block block})))
         samples))))
 
+(defn- get-comparison
+  [{:keys [candidate previous variant-id margins] :or {candidate :aa} :as manifest}]
+  ;; Archived calibration manifests predate the candidate and previous fields.
+  (case candidate
+    :aa (when (= :original (get manifest :previous :original))
+          {:candidate :aa})
+    :a (when (and (= :original previous) (keyword? variant-id)
+                  (map? margins) (= (set scenarios) (set (keys margins)))
+                  (every? #(and (measurement? %) (>= % 1)) (vals margins)))
+         {:candidate :a :variant-id variant-id :margins margins})
+    nil))
+
 (defn- get-series
   [out]
-  (let [manifests (into {} (for [block blocks] [block (get-manifest out block)]))
-        settings  #(dissoc % :run :phase :seed)]
+  (let [blocks     (blocks)
+        manifests  (into {} (for [block blocks] [block (get-manifest out block)]))
+        settings   #(dissoc % :run :phase :seed)
+        comparison (get-comparison (manifests (first blocks)))]
     (when-not (apply = (map settings (vals manifests)))
-      (throw (ex-info "Inconsistent A/A environment across manifests" {})))
-    (into {} (for [block blocks] [block (get-samples out block (manifests block))]))))
+      (throw (ex-info "Inconsistent environment across manifests" {})))
+    (when-not comparison
+      (throw (ex-info "Invalid comparison in process manifest" {})))
+    (assoc comparison :series
+           (into {} (for [block blocks]
+                      [block (get-samples out block (manifests block) (:candidate comparison))])))))
 
 (defn -main
-  [out]
-  (let [result (build-report (get-series out))
-        text   (with-out-str (pp/pprint result))]
-    (spit (io/file out "report.edn") text)
-    (print text)))
+  ([out] (-main out nil))
+  ([out mode]
+   (binding [*seeds* (case mode
+                       nil [1201 1202 1203]
+                       "repeat" [1204 1205 1206]
+                       "combined" [1201 1202 1203 1204 1205 1206])]
+     (let [result (build-report (get-series out))
+           text   (with-out-str (pp/pprint result))
+           file   (if mode (str "report-" mode ".edn") "report.edn")]
+       (spit (io/file out file) text)
+       (print text)))))
