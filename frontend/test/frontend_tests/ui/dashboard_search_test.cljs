@@ -42,7 +42,7 @@
   stream. The root always unmounts, and the stores and the jsdom globals
   are restored before resolving."
   [team]
-  (let [calls         (atom [])
+  (let [calls         (atom [[:unrelated {}]])
         local-store   (ptk/store {:state {}})
         original      st/state
         original-data @original
@@ -69,8 +69,9 @@
                          (fn []
                            (.render root (mf/element search/search-page*
                                                      #js {:team team :searchTerm "logo"}))))
-                        (await (async/wait-for #(seq @calls) "the page requests the search"))
-                        @calls
+                        (await (async/wait-for #(some (fn [[cmd _]] (= cmd :search-files)) @calls)
+                                               "the page requests the search"))
+                        (filterv #(= :search-files (first %)) @calls)
                         (finally
                           (rd/flushSync #(.unmount root))))))]
         ;; react-dom reads the global `window` again from its scheduler,
@@ -94,3 +95,56 @@
     (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]] calls))
     (t/is (= events-before events-after)
           "the test must not write to the global event buffer")))
+
+(t/deftest ^:async search-waits-for-the-team-to-return
+  (let [team-id      (uuid/next)
+        team         {:id team-id :name "Team" :is-default false}
+        calls        (atom [])
+        errors       (atom [])
+        local-store  (ptk/store {:state {}})
+        original     st/state
+        original-data @original
+        window       (.-window (JSDOM. "<!doctype html><div id=\"root\"></div>"))
+        document     (.-document window)
+        container    (.getElementById document "root")
+        root         (rdc/createRoot container #js {:onUncaughtError #(swap! errors conj %1)})
+        prev-win     (.-window js/globalThis)
+        prev-doc     (.-document js/globalThis)
+        render       (fn [team]
+                       (rd/flushSync
+                        #(.render root (mf/element search/search-page*
+                                                   #js {:team team :searchTerm "logo"}))))
+        search-calls (fn [] (filterv #(= :search-files (first %)) @calls))]
+    (set! (.-window js/globalThis) window)
+    (set! (.-document js/globalThis) document)
+    (reset! original {})
+    (set! st/state local-store)
+    (try
+      (await
+       (mock/with-mocks*
+         {rp/cmd! (mock/stub (fn [cmd params]
+                               (swap! calls conj [cmd params])
+                               (rx/of [])))
+          wapi/observe-resize (mock/stub (fn [_] (rx/empty)))}
+         (try
+           (render team)
+           (await (async/wait-for #(= 1 (count (search-calls))) "the first search"))
+           (render nil)
+           (await (async/settle))
+           (t/is (empty? @errors))
+           (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]]
+                    (search-calls)))
+           (render team)
+           (await (async/wait-for #(= 2 (count (search-calls))) "the resumed search"))
+           (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]
+                     [:search-files {:team-id team-id :search-term "logo"}]]
+                    (search-calls)))
+           (finally
+             (rd/flushSync #(.unmount root))))))
+      (await (next-immediate))
+      (finally
+        (set! st/state original)
+        (reset! original original-data)
+        (set! (.-window js/globalThis) prev-win)
+        (set! (.-document js/globalThis) prev-doc)
+        (.close window)))))

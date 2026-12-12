@@ -52,8 +52,9 @@
           (dom/set-html-title (tr "title.dashboard.search" tname)))))
 
     (mf/with-effect [search-term team-id]
-      (st/emit! (dd/search {:team-id team-id :search-term search-term})
-                (dd/clear-selected-files)))
+      (when team-id
+        (st/emit! (dd/search {:team-id team-id :search-term search-term})
+                  (dd/clear-selected-files))))
 
     [:*
      [:header {:class (stl/css :dashboard-header) :data-testid "dashboard-header"}

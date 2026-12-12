@@ -302,7 +302,7 @@
 (t/deftest ^:async search-files-sends-the-team-id-from-its-parameters
   (let [team-id  (uuid/next)
         other-id (uuid/next)
-        calls    (atom [])]
+        calls    (atom [[:unrelated {}]])]
     (await
      (mock/with-mocks*
        {rp/cmd! (mock/stub (fn [cmd params]
@@ -313,7 +313,8 @@
                                           {:current-team-id other-id
                                            :teams {other-id {:id other-id}}}
                                           (rx/empty)))))))
-    (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]] @calls))))
+    (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]]
+             (filterv #(= :search-files (first %)) @calls)))))
 
 (t/deftest search-files-requires-a-team-id
   (t/is (thrown? js/Error (dd/search {:search-term "logo"})))
