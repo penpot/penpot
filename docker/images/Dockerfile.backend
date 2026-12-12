@@ -1,4 +1,4 @@
-FROM dhi.io/debian-base:trixie-debian13-dev@sha256:c0157ccf600227f3f7dd2e58136f4b924f32292773284d13496913ca43fd3258 AS build
+FROM dhi.io/debian-base:trixie-debian13-dev@sha256:5fbec5f3752775a7026a08cabab0b484b5286d808adc207538a97422c92fcd5f AS build
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ENV LANG='C.UTF-8' \
@@ -53,7 +53,7 @@ RUN set -eux; \
        --output /opt/jre;
 
 
-FROM dhi.io/debian-base:trixie-debian13-dev@sha256:c0157ccf600227f3f7dd2e58136f4b924f32292773284d13496913ca43fd3258 AS image
+FROM dhi.io/debian-base:trixie-debian13-dev@sha256:5fbec5f3752775a7026a08cabab0b484b5286d808adc207538a97422c92fcd5f AS image
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ENV LANG='C.UTF-8' \
