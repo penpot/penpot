@@ -107,5 +107,6 @@
                       'save-validation-report-test
                       'save-validation-d-test
                       'save-validation-incremental-test
+                      'save-validation-relations-test
                       'save-validation-delta-test
                       'save-validation-equivalence]))))

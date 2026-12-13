@@ -367,16 +367,17 @@
 (defn- get-history
   [file-id]
   (let [opts     {::db/remove-deleted false}
-        rows     (th/db-query :file-change {:file-id file-id} opts)
-        payloads (th/db-query :file-data {:file-id file-id :type "revision"} opts)]
-    (t/is (= (mapv :id rows) (mapv :id payloads)))
-    (t/is (= (mapv :created-at rows) (mapv :created-at payloads)))
+        rows     (sort-by :revn (th/db-query :file-change {:file-id file-id} opts))
+        payloads (th/db-query :file-data {:file-id file-id :type "revision"} opts)
+        by-id    (into {} (map (juxt :id identity)) payloads)]
+    (t/is (= (frequencies (map :id rows)) (frequencies (map :id payloads))))
+    (t/is (= (mapv :created-at rows) (mapv (comp :created-at by-id :id) rows)))
     (t/is (every? (comp nil? :deleted-at) (concat rows payloads)))
-    (mapv (fn [row payload]
+    (mapv (fn [row]
             (-> (select-keys row [:id :kind :revn :session-id :profile-id :version :changes])
                 (update :changes blob/decode)
-                (assoc :payload (blob/decode (:data payload)))))
-          rows payloads)))
+                (assoc :payload (blob/decode (:data (by-id (:id row)))))))
+          rows)))
 
 (defn- normalize
   [{:keys [history media] :as observation} file-id]

@@ -8,17 +8,37 @@
   "Experimental first-attempt checks. No cross-request shape cache."
   (:require
    [app.common.files.changes :as cpc]
+   [app.common.files.helpers :as cfh]
    [app.common.files.validate :as val]
+   [app.common.types.objects-map :as omap]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.features.fdata :as fdata]
+   [clojure.core.protocols :as cp]
    [save-validation-d :as d]
    [save-validation-delta :as delta]))
 
 (defn- get-evidence
   [cfg file page-id]
   (when-let [stamp (d/get-evidence cfg file page-id false)]
-    (assoc stamp :rules :incremental-leaf-v2)))
+    (assoc stamp :rules :incremental-v3)))
+
+(defn- ordinary-page?
+  "Only at acquisition, inspect the cache populated by strict validation.
+  build-children-sets uses internal IDs, not map keys. An alias can hide a
+  second inbound edge even on a page that passed both checks."
+  [objects]
+  (when (omap/objects-map? objects)
+    (let [{:keys [data cache]} (cp/datafy objects)]
+      (reduce-kv (fn [_ id _]
+                   (let [shape (get cache id)]
+                     (if (and (uuid? id) (= id (:id shape))
+                              (not-any? #(some? (get shape %))
+                                        [:component-id :component-file :component-root :main-instance :shape-ref
+                                         :variant-id :variant-name :is-variant-container]))
+                       true
+                       (reduced false))))
+                 true data))))
 
 (defn- supported-change?
   [page-id multiple {:keys [id type operations] :as change}]
@@ -53,7 +73,7 @@
         objects))))
 
 (defn- get-modified
-  "Require a net effect on every requested ID and no other candidates."
+  "Require a net effect on every expected ID and no other candidates."
   [before after page-id ids]
   (let [{:keys [mode added removed modified candidates]}
         (delta/detect (:data before) (:data after) page-id)]
@@ -88,6 +108,87 @@
       :name (and (= #{:name} attrs) (= val (:name shape)))
       :opacity (opacity-effect? (get-in before [:data :pages-index page-id :objects id]) shape attrs val))))
 
+(defn- get-child-id
+  [ids i]
+  (nth ids i))
+
+(defn- bounded-children?
+  [ids]
+  (and (vector? ids) (<= (count ids) 4096)))
+
+(defn- insertion?
+  "The longer vector must contain exactly one extra ID, at the requested
+  index if supplied. All other IDs retain their order and prior uniqueness."
+  [shorter longer id index]
+  (and (bounded-children? shorter)
+       (bounded-children? longer)
+       (= (inc (count shorter)) (count longer))
+       (loop [i 0 found false]
+         (if (= i (count longer))
+           found
+           (let [child (get-child-id longer i)]
+             (if (= child id)
+               (and (not found) (or (nil? index) (= i index))
+                    (recur (inc i) true))
+               (let [j (if found (dec i) i)]
+                 (and (< j (count shorter))
+                      (= child (get-child-id shorter j))
+                      (recur (inc i) found)))))))))
+
+(defn- ordinary-path?
+  "The page certificate excludes component and variant context. Check the
+  group or frame chain, including reciprocal links and effective frames."
+  [objects start]
+  (loop [id start seen #{}]
+    (let [{:keys [parent-id frame-id type] :as node} (get objects id)]
+      (and (< (count seen) 64)
+           (not (contains? seen id))
+           (= id (:id node))
+           (#{:group :frame} type)
+           (empty? (cfh/collect-shape-media-refs node))
+           (if (= uuid/zero id)
+             (and (= :frame type) (= uuid/zero parent-id frame-id))
+             (let [parent (get objects parent-id)
+                   ids    (:shapes parent)]
+               (and (bounded-children? ids)
+                    (= 1 (count (filter #(= id (get-child-id ids %)) (range (count ids)))))
+                    (= frame-id (if (cfh/frame-shape? parent) parent-id (:frame-id parent)))
+                    (recur parent-id (conj seen id)))))))))
+
+(defn- get-move-ids
+  [before {:keys [page-id shapes parent-id index] :as change}]
+  (when (and (every? #{:type :page-id :shapes :parent-id :index} (keys change))
+             (uuid? page-id) (vector? shapes) (= 1 (count shapes)) (uuid? (first shapes))
+             (or (nil? index) (nat-int? index))
+             (empty? (:media-refs @cpc/*state*)))
+    (let [id     (first shapes)
+          source (get-in before [:data :pages-index page-id :objects id :parent-id])
+          ids    [id source parent-id]]
+      (when (and (uuid? source) (uuid? parent-id) (not-any? #{uuid/zero} ids) (distinct? id source parent-id))
+        (set ids)))))
+
+(defn- move-effect?
+  [before objects modified {:keys [page-id shapes parent-id index]}]
+  (let [old    (get-in before [:data :pages-index page-id :objects])
+        id     (first shapes)
+        source (:parent-id (get old id))
+        leaf   (get objects id)
+        from   (get objects source)
+        to     (get objects parent-id)
+        prior  (:shapes (get old parent-id))]
+    (and (= modified {id #{:parent-id} source #{:shapes} parent-id #{:shapes}})
+         (= parent-id (:parent-id leaf))
+         (= :rect (:type leaf)) (empty? (:shapes leaf))
+         (empty? (cfh/collect-shape-media-refs leaf))
+         (= :group (:type from) (:type to))
+         (= (:frame-id leaf) (:frame-id from) (:frame-id to))
+         (insertion? (:shapes from) (:shapes (get old source)) id nil)
+         (vector? prior) (insertion? prior (:shapes to) id (or index (count prior)))
+         ;; Only the leaf changed parent. Both groups' paths to the root
+         ;; are identical before and after the two list edits.
+         (ordinary-path? objects source)
+         (ordinary-path? objects parent-id))))
+
 (defn- valid-local-schema?
   "The unchanged file and page fields inherit their checks from the base.
   schema:objects is a UUID-to-schema:shape map. Use the same predicate as
@@ -98,19 +199,27 @@
 (defn- decide
   [proof mode cfg before after changes]
   (fdata/with-untracked
-    (let [page-id  (:page-id (first changes))
-          ids      (into #{} (map :id) changes)
-          objects  (get-objects after page-id ids changes)
+    (let [change   (first changes)
+          page-id  (:page-id change)
+          move     (and (= 1 (count changes)) (= :mov-objects (:type change)))
+          ids      (if move (get-move-ids before change) (into #{} (map :id) changes))
+          objects  (if move
+                     (when ids (get-in after [:data :pages-index page-id :objects]))
+                     (get-objects after page-id ids changes))
           modified (when objects (get-modified before after page-id ids))
-          stamp    (when modified (get-evidence cfg before page-id))]
+          stamp    (when modified (get-evidence cfg before page-id))
+          current  (= stamp (dissoc proof :ordinary-page))]
       (cond
         (not objects) :ineligible
         (not modified) :effect
         (nil? stamp) :unsupported
-        (and (= :both mode) (= proof stamp) (not (valid-local-schema? objects ids))) :schema
-        (not (every? (partial exact-effect? before objects modified) changes)) :effect
+        (and move current (not (true? (:ordinary-page proof)))) :ineligible
+        (and (= :both mode) current (not (valid-local-schema? objects ids))) :schema
+        (not (if move
+               (move-effect? before objects modified change)
+               (every? (partial exact-effect? before objects modified) changes))) :effect
         (nil? proof) :new
-        (not= proof stamp) :stale
+        (not current) :stale
         :else mode))))
 
 (defn hooks
@@ -127,4 +236,8 @@
                         (val/validate-file-schema-affected! file changes)))
                     (fn [cfg file page-id result]
                       (when (:written result)
-                        (get-evidence cfg file page-id))))))
+                        (when-let [stamp (get-evidence cfg file page-id)]
+                          (assoc stamp :ordinary-page
+                                 (if (#{:new :stale} @path)
+                                   (ordinary-page? (get-in file [:data :pages-index page-id :objects]))
+                                   (:ordinary-page proof)))))))))

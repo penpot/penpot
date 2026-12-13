@@ -182,3 +182,36 @@ Import the same private export independently for each mode in one isolated JVM w
 The local schema check reused the processor's final shapes without further decoding. Each hit loaded two fragments in `:ref` and one in `:both`. Both modes still paid the ordinary acquisition cost: 24,616 shape decodes and 19 fragment loads on S1, 16,089 and six on S2. The detector still scans both serialized maps. The results do not establish RPC speedups or durable evidence across concurrent writers.
 
 The small RPC tests double untouched siblings from 16 to 32 at fixed depth. The entire `:both` call stays at two decodes for one rename and four for two renames. `check-final-failure` compares the exception class, message, validation fields, schema error paths and values, and rejection against the unmodified validators on the same request. An invalid final opacity delegates to ordinary schema diagnostics; simultaneous geometry and schema damage keeps referential priority.
+
+## A bounded transfer between groups
+
+Rule version `:incremental-v3` supersedes `:incremental-leaf-v2`. The leaf policies still work on mixed pages. A transfer needs an extra fact about the **whole selected page**, not just the paths to the two groups. The additional evidence is a server-only boolean, `:ordinary-page`, not a child index.
+
+### Why a successful strict save alone is insufficient
+
+`a-second-parent-with-the-same-internal-id-can-hide-an-inbound-link` constructs two groups under one frame, at different keys but both with internal ID A. Both list the same rectangle, which points back to A. The frame lists both keys. The schema checks UUIDs but not key-to-ID agreement. `build-children-sets` keys its sets by internal ID, and `check-parent-children` compares the child's backlink with that ID. Both strict checks pass. Moving the rectangle from A to B changes exactly three entries, but the untouched alias still lists it. The ordinary check now reports `:invalid-parent`. A proof that looked only at A, B and the rectangle would miss the error.
+
+On `:new` or `:stale`, after successful ordinary validation and persistence, inspect the selected `ObjectsMap` cache by serialized key. Require every key to match the cached shape's ID and no component or variant attributes anywhere on the page. A missing cached value also disqualifies the page. This costs up to one extra linear pass over already decoded entries at acquisition; it does not open cold shapes. Keep only the boolean alongside the existing exact-base evidence. On hits, carry it forward without another pass: none of the admitted edits can change keys, IDs or these attributes. The same after-commit publication and retry rules apply. Without this fact a move keeps ordinary validation. Pages with copies, including the private S1 and S2 pages with shape references, cannot count as incremental movement hits.
+
+### Proof on a hit
+
+1. Admit only one page `:mov-objects` with one non-root rectangle ID in a vector, a different non-root destination group and an optional nonnegative index. The source is the leaf's actual prior parent. Reject flags, `:after-shape`, reorders, other change types in the commit and collected media.
+2. Require exactly three detector candidates and three net differences: only `:parent-id` on the leaf and only `:shapes` on each group. The new backlink must name the requested group. Check the entire old source vector against the final vector plus one occurrence of the leaf. Check the entire new destination vector against the prior vector with the leaf inserted once at the requested index or appended. The remaining IDs keep their order and inherit uniqueness and reciprocal links from the strict base. No other reachable parent could have listed the leaf without failing the original backlink check. No other object's declared parent or membership changes, including for `get-orphan-shapes`. This argument does not assume that orphan detection finds disconnected cycles.
+3. Walk from both groups to the root frame. Check IDs, reciprocal links, frame inheritance, media references and repeated IDs. Allow only groups and frames along these paths. The only changed upward edge is the leaf's, so the two walks plus the old and new list checks prove both states. Both groups and the leaf must share the effective frame. A leaf has no descendants to reclassify. There is no component, copy, slot or variant context to resolve on the certified page. As in the control, a single page move selects no component records or other pages.
+4. Limit each path to 64 nodes including the group and root, and each examined child vector to 4,096 IDs. These limits bound the relation check, not the processor, the serialized scan, or schema work. An oversized list, extra write (including clearing nonempty `:token-values`), subtree move, change of frame or unproven effect delegates. `:ref` retains ordinary schema validation; `:both` checks all three final shapes and keys. A selector failure never supplies the diagnostic.
+
+### Synthetic RPC checks (2026-12-13)
+
+`save-validation-relations-test` compares append and indexed insertion with `process-changes` and a separate ordinary save on a fresh file. It checks the reread objects, revision and stored redo. S6 now orders `file_change` rows by `revn` and pairs them with `file_data` revision payloads by ID within the file. PostgreSQL returned the two queries in opposite orders during the multi-save checks. `the-history-comparison-pairs-move-payloads-by-id-not-query-order` reproduces that case.
+
+The work tests count `get-child-id` calls **only in the relation check**, separately from the detector's two serialized passes and all `transit/decode-str` shape results across the `:both` RPC. The two groups each have *w* stationary children and sit below *d* common intermediate groups. The root has a second, untouched rectangle.
+
+| w | d | Serialized entries inspected | Child IDs inspected | Shape decodes | Stationary sibling decodes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 0 | 524 | 522 | 5 | 0 |
+| 256 | 0 | 1,036 | 1,034 | 5 | 0 |
+| 2 | 32 | 84 | 82 | 37 | 0 |
+
+The four endpoint vectors cost `4w + 2` ID reads. Each upward walk reads `d + 4` IDs. The decoded shapes are the rectangle, both groups, the intermediate groups, the frame and the root. Wider groups still cost more ID work. These counts do not establish a time saving. The closed-cycle test calls only the selector: the processor and ordinary traversal can recurse through child links without a cycle bound, so it makes no equivalence claim for that input.
+
+Deletion stays outside the proof. In the copy fixture, deleting the main head leaves an incoming copy reference and the control rejects it with `:ref-shape-not-found`. Deleting only its child leaves a non-head copy with a dangling `:shape-ref` but no `:component-file`. `check-component-ref` checks `library-exists?` on that shape; the control accepts this edit. The experiment preserves both outcomes rather than imposing a new rule.
