@@ -18,6 +18,7 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.time :as ct]
    [app.common.types.file :as ctf]
+   [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -25,6 +26,7 @@
    [app.rpc :as-alias rpc]
    [app.util.blob :as blob]
    [backend-tests.helpers :as th]
+   [clojure.core.protocols :as cp]
    [clojure.set :as set]
    [clojure.test :as t]
    [clojure.walk :as walk])
@@ -65,24 +67,36 @@
     (catch clojure.lang.ExceptionInfo cause
       {:message (ex-message cause) :error (ex-data cause)})))
 
+(defn- comparable-file
+  "TokensLib has identity equality. Compare all three fields across decodes."
+  [file]
+  (cond-> file
+    (ctob/tokens-lib? (get-in file [:data :tokens-lib]))
+    (update-in [:data :tokens-lib] #(vector (type %) (cp/datafy %)))))
+
 (defn- validate
-  [file changes {:keys [libraries repair] :or {libraries {}}}]
-  (cond-> {:errors (cfv/validate-file-affected file libraries changes)
-           :strict (capture #(cfv/validate-file-affected! file libraries changes))
-           :schema (capture #(cfv/validate-file-schema-affected! file changes))}
-    repair
-    (assoc :repair
-           (cfr/repair-file-until-valid
-            file libraries
-            (fn [current applied]
-              (cfv/validate-file-affected current libraries (into applied changes)))))))
+  [input repair]
+  ;; These are independent observations, not successive stages of one save.
+  ;; A page walk must not populate the ObjectsMap cache for another check.
+  (letfn [(observe [f]
+            (apply f (blob/decode input)))
+          (check-schema [file _ changes]
+            (comparable-file (cfv/validate-file-schema-affected! file changes)))
+          (run-repair [file libraries changes]
+            (cfr/repair-file-until-valid
+             file libraries
+             (fn [current applied]
+               (cfv/validate-file-affected current libraries (into applied changes)))))]
+    (cond-> {:errors (observe cfv/validate-file-affected)
+             :strict (capture #(observe cfv/validate-file-affected!))
+             :schema (capture #(observe check-schema))}
+      repair (assoc :repair (observe run-repair)))))
 
 (defn- check-validator
-  [file changes codes & {:keys [schema-error repair] :as opts}]
-  (let [input (blob/encode [file changes opts])
+  [file changes codes & {:keys [schema-error repair libraries] :or {libraries {}}}]
+  (let [input (blob/encode [file libraries changes])
         run   (fn [bindings]
-                (let [args (blob/decode input)]
-                  (with-redefs-fn bindings #(apply validate args))))]
+                (with-redefs-fn bindings #(validate input repair)))]
     (binding [ct/*clock* (ct/fixed-clock (ct/now))]
       (compare-variants
        run
@@ -95,7 +109,7 @@
            (t/is (= {:value nil} strict)))
          (if schema-error
            (t/is (= :data-validation (get-in schema [:error :code])))
-           (t/is (= {:value (first (blob/decode input))} schema)))
+           (t/is (= {:value (comparable-file (first (blob/decode input)))} schema)))
          (when repair
            (t/is (seq (get-in original [:repair :changes])))
            (t/is (nil? (get-in original [:repair :errors])))))))))
@@ -285,7 +299,7 @@
 
 (t/deftest comparator-detects-altered-repair-arguments
   (let [file     (broken-page)
-        original (validate file [{:type :mod-page :id (thi/id :page) :name "Page"}] {})
+        original (validate (blob/encode [file {} (page-edit)]) false)
         altered  (assoc-in original [:errors 0 :args :child-id] (uuid/next))]
     (t/is (= :child-not-found (get-in original [:errors 0 :code])))
     (t/is (= #{:errors} (differences original altered)))))

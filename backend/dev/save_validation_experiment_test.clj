@@ -106,4 +106,5 @@
       (exp/run-tests ['save-validation-experiment-test
                       'save-validation-report-test
                       'save-validation-d-test
+                      'save-validation-incremental-test
                       'save-validation-equivalence]))))
