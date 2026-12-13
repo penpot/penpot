@@ -36,6 +36,9 @@ else
   NC=''
 fi
 
+# Section separator for the run configuration, module headers and summary.
+SEPARATOR='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
+
 # Available modules
 ALL_MODULES=("render-wasm" "frontend" "backend" "common" "exporter" "mcp" "plugins" "library" "media-processor")
 
@@ -154,9 +157,9 @@ log_header() {
   local current=$2
   local total=$3
   echo ""
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
   echo -e "${CYAN} ${BOLD}[$current/$total] $module${NC}"
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
 }
 
 run_task() {
@@ -257,9 +260,9 @@ run_module() {
 
 print_summary() {
   echo ""
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
   echo -e "${CYAN} ${BOLD}SUMMARY${NC}"
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
 
   local total=0
   local passed=0
@@ -562,7 +565,7 @@ main() {
   # Print configuration
   echo ""
   echo -e "${CYAN}${BOLD}Penpot CI Orchestrator${NC}"
-  echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+  echo -e "${CYAN}${SEPARATOR}${NC}"
   echo -e "  ${BOLD}Modules:${NC}  ${MODULES[*]}"
   echo -e "  ${BOLD}Tasks:${NC}    ${TASKS[*]}"
   echo -e "  ${BOLD}Fix mode:${NC} $FIX_MODE"
