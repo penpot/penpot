@@ -98,13 +98,11 @@
   [file {:keys [page-id id]}]
   (cts/check-shape (get-in file [:data :pages-index page-id :objects id])))
 
-(defn hooks
+(defn attempt-hooks
   "Intercept only the first whole-batch validation. Retry, repair and base
   checks retain their normal validators. Publish no proof until commit."
-  [bindings variant proof issued path shadow]
-  (let [assumed  (assumed? variant)
-        both     (contains? #{:guarded-both :assumed-both :b-guarded-both :b-assumed-both} variant)
-        process  @#'save/process-changes-and-validate
+  [bindings issued path decide validate-hit stamp]
+  (let [process  @#'save/process-changes-and-validate
         recover  @#'save/repair-or-reject
         validate @#'save/validate-file
         persist  (get bindings #'save/persist-file! save/persist-file!)
@@ -141,25 +139,36 @@
                (if-not (and before (identical? batch changes) (strict-context? cfg skip))
                  (validate cfg file libs changes skip)
                  (let [change (first changes)
-                       reason (prove cfg before file change proof assumed shadow)]
-                   (if (= :hit reason)
-                     (do
-                       (vreset! path (if both :both :ref))
-                       (fdata/with-untracked
-                         (when both (check-leaf file change))
-                         (cond
-                           shadow (validate cfg file libs changes skip)
-                           (not both) (val/validate-file-schema-affected! file changes))))
-                     (do
-                       (vreset! path reason)
-                       (validate cfg file libs changes skip)))
-                   (when (#{:hit :new :stale} reason)
+                       reason (decide cfg before file change)]
+                   (vreset! path reason)
+                   (if (#{:ref :both} reason)
+                     (fdata/with-untracked
+                       (validate-hit cfg file libs changes skip))
+                     (validate cfg file libs changes skip))
+                   (when (#{:ref :both :new :stale} reason)
                      (vreset! publish (:page-id change)))))))
            #'save/persist-file!
            (fn [cfg file]
              (let [result (persist cfg file)]
                (when-let [page-id @publish]
                  (vreset! publish nil)
-                 (when-let [stamp (get-evidence cfg file page-id assumed)]
-                   (db/after-commit #(vreset! issued stamp))))
+                 (when-let [evidence (stamp cfg file page-id result)]
+                   (db/after-commit #(vreset! issued evidence))))
                result)))))
+
+(defn hooks
+  [bindings variant proof issued path shadow]
+  (let [assumed  (assumed? variant)
+        both     (contains? #{:guarded-both :assumed-both :b-guarded-both :b-assumed-both} variant)
+        validate @#'save/validate-file]
+    (attempt-hooks
+     bindings issued path
+     (fn [cfg before file change]
+       (let [reason (prove cfg before file change proof assumed shadow)]
+         (if (= :hit reason) (if both :both :ref) reason)))
+     (fn [cfg file libs changes skip]
+       (when both (check-leaf file (first changes)))
+       (cond
+         shadow (validate cfg file libs changes skip)
+         (not both) (val/validate-file-schema-affected! file changes)))
+     (fn [cfg file page-id _] (get-evidence cfg file page-id assumed)))))

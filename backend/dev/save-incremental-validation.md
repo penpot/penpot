@@ -122,3 +122,31 @@ One isolated JVM (Java 27.0.1.1, blob v4, PostgreSQL 18 and Valkey) used the [sa
 | S5, component copy | 45,758 | 1 | 0 / 0 / 1 | 0 | Not timed | Not measured |
 
 Every reported change was to `:name`. The processor had read the first old value on the base, but subsequent reads occurred on derived maps. The detector therefore decoded three old values in S4-one and 635 in S3. In S1 and S2, treating every cache difference as a candidate had cost three and six extra decodes respectively; preserving the original string identity distinguished these reads from writes. Zero extra decodes does **not** mean zero decodes for the save, nor does it prove a copy rename is safe. The timings exclude fragment loading, applying changes, checking evidence, validating and persisting. They support testing the detector in the local path, not a claim about RPC savings.
+
+## First local check: an ordinary rectangle rename
+
+`save-validation-incremental/hooks` runs only inside the isolated JVM. `save-validation-d/attempt-hooks` owns the shared attempt and transaction boundaries. D keeps its own policy, including its whole-file comparison. The incremental policy never calls `save-validation-d/prove`, uses assumed evidence or compares entire pages. Neither policy changes the application.
+
+For a single `update-file-v2` commit and a single change, use the actual output of `apply-redo-changes`, not a replay. Require both strict flags, no soft checks, no bypass, no migration and no catch-up. Use `get-expected-rename` on the result only to recognize the exact page operation, check reciprocal links and reject component ancestry and cycles. Discard its proposed value without tracking pointers. `ordinary-leaf?` further requires a leaf rectangle without images or variant ancestry. Any collected media reference rules out the shortcut.
+
+Independently require a single net modification to `:name` on the requested ID, a prior string and the requested final string, no additions or removals, no other file changes except the revision increment and all the detector's scope checks. A no-op is not a hit. Checking ancestry on the result reuses the objects read by `process-touched-change`. The delta must prove that those links and ancestors did not change. Checking ancestry on the base instead decoded the root twice in `a-proven-rename-never-decodes-the-same-ancestor-twice`.
+
+The previous strict check covered this page. The name checks in `check-variant` and `check-variant-container` cannot read this leaf as a variant, board or parent. No relationship, geometry, component data or dependency changed. Thus a valid prior page remains referentially valid for this change. This does not certify other pages or the full-file token check.
+
+Use the [D storage checks](save-validation-experiment.md#evidence-and-failure-behavior) with rule version `:incremental-rename-v1`. Compare the evidence with the server base, including effective features and all fragment row versions, not the client cursor. A match (`:ref`) replaces only `validate-file-affected!`. The unmodified `validate-file-schema-affected!` still checks the touched page and non-page data. A missing (`:new`) or mismatched (`:stale`) record requires successful ordinary referential and schema checks before acquisition. An unsupported base or effect uses the ordinary path without issuing evidence.
+
+Consume the opportunity before validation or on entry to `repair-or-reject`, whichever happens first. Never apply it to the base check or to a prefix. Publish only for a clean accepted result after `persist-file!` confirms `:written`, the new dependencies pass the storage checks and `db/after-commit` runs. No publication survives a rollback. SQL and fragment read failures propagate. A prior success cannot guarantee a future read would have succeeded: the experiment assumes immutable available local fragments, stable serialization and sequential writers. A PostgreSQL `xmin` change invalidates this short-lived evidence; it is not a durable identifier.
+
+### Where the decodes went (2026-12-13)
+
+One diagnostic sequence on the same private export, in an isolated PostgreSQL 18 and Valkey run: prepare with S3, acquire and renew evidence on S1, try S5 with the S1 proof, then acquire and renew on S2. Each row represents one `update-file-v2` call. Count `fdata/load-pointer` calls and `transit/decode-str` results of type `Shape` by stage. Check the saved revision and reread the target name and fragment ID outside the counters.
+
+| Case | Path | Fragment loads | Apply | Detector | Referential | Schema | Total shape decodes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| S1 | `:new` | 19 | 4 | 0 | 24,612 | 0 | 24,616 |
+| S1 | `:ref` | 2 | 4 | 0 | 0 | 22,875 | 22,879 |
+| S5 | `:ineligible` | 19 | 7 | 0 | 24,609 | 0 | 24,616 |
+| S2 | `:new` | 6 | 7 | 0 | 16,082 | 0 | 16,089 |
+| S2 | `:ref` | 2 | 7 | 0 | 0 | 15,948 | 15,955 |
+
+Both hits avoided `build-children-sets`, `get-orphan-shapes`, `find-ref-shape` and `resolve-component`. Reading ancestors on the result removed three redundant decodes in S1 and six in S2. The copy rename took the ordinary path and issued no proof. Schema ran in all five calls: zero in its column means the preceding traversal had already decoded the shapes. The ordinary schema still makes total decodes grow with the page population on hits. These observations do not measure RPC time savings.

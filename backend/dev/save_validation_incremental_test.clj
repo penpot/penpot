@@ -6,18 +6,32 @@
 
 (ns save-validation-incremental-test
   (:require
+   [app.binfile.common :as bfc]
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as cfv]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
+   [app.common.test-helpers.variants :as thv]
+   [app.common.transit :as transit]
+   [app.common.types.file :as ctf]
    [app.common.types.objects-map :as omap]
+   [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
+   [app.db :as db]
+   [app.features.fdata :as fdata]
+   [app.features.file-snapshots :as fsnap]
+   [app.rpc.commands.files-update :as save]
    [app.util.blob :as blob]
+   [backend-tests.helpers :as th]
    [clojure.core.protocols :as cp]
    [clojure.test :as t]
-   [save-validation-equivalence :as eq]))
+   [save-validation-d :as d]
+   [save-validation-d-test :as dt]
+   [save-validation-equivalence :as eq]
+   [save-validation-incremental :as incv]))
 
 (t/use-fixtures :each thi/test-fixture)
 
@@ -151,3 +165,323 @@
                              :probe {#'cfv/validate-file-affected (observe cfv/validate-file-affected)
                                      #'cfv/validate-file-schema-affected! (observe cfv/validate-file-schema-affected!)}}]
       (#'eq/check-validator edited changes nil))))
+
+;; The RPC cases share D's two-rectangle fixture, not its decision function.
+(def ^:private page @#'eq/page-id)
+(def ^:private leaf @#'eq/rect-b)
+(def ^:private sibling @#'eq/rect-a)
+
+(defn- observe
+  [events]
+  (let [wrap   (fn [event f]
+                 (fn [& args]
+                   (vswap! events conj event)
+                   (apply f args)))
+        schema cfv/validate-file-schema-affected!
+        decode transit/decode-str]
+    {#'cfv/validate-file-affected! (wrap :ref cfv/validate-file-affected!)
+     #'cfv/build-children-sets (wrap :index @#'cfv/build-children-sets)
+     #'cfv/get-orphan-shapes (wrap :orphans @#'cfv/get-orphan-shapes)
+     #'ctf/resolve-component (wrap :component ctf/resolve-component)
+     #'ctf/find-ref-shape (wrap :reference ctf/find-ref-shape)
+     #'save/decode-objects (wrap :preload @#'save/decode-objects)
+     #'save/apply-prefix (wrap :prefix @#'save/apply-prefix)
+     #'save/preexisting-damage? (wrap :base @#'save/preexisting-damage?)
+     #'save/repair-before-edit (wrap :repair @#'save/repair-before-edit)
+     #'save/same-data? (wrap :whole-file @#'save/same-data?)
+     #'cfv/validate-file-schema-affected!
+     (fn [file changes]
+       (vswap! events conj :schema)
+       (with-redefs [transit/decode-str (wrap :decode decode)]
+         (schema file changes)))}))
+
+(defn- attempt
+  [params proof & {:keys [bindings abort]}]
+  (let [issued  (volatile! nil)
+        path    (volatile! nil)
+        events  (volatile! [])
+        hooks   (incv/hooks (merge (observe events) bindings) proof issued path)
+        persist (get hooks #'save/persist-file!)
+        hooks   (cond-> hooks
+                  abort (assoc #'save/persist-file!
+                               (fn [cfg file]
+                                 (persist cfg file)
+                                 (throw (java.io.IOException. "Abort after persistence")))))
+        reply   (with-redefs-fn hooks #(th/command! params))]
+    (assoc reply :path @path :proof @issued :events @events)))
+
+(defn- checks
+  [attempt]
+  (filterv #{:ref :schema} (:events attempt)))
+
+(defn- setup
+  []
+  (let [profile (#'eq/create-profile)
+        id      (#'eq/seed-file profile {})
+        first   (attempt (#'dt/request profile id 0 "Strict") nil)]
+    (t/is (= :new (:path first)))
+    (t/is (= [:ref :schema] (checks first)))
+    (t/is (= 1 (get-in first [:result :saved-revn]) (:revn (:proof first))))
+    [(#'dt/request profile id 1 "Next") (:proof first)]))
+
+(t/deftest proven-rename-keeps-schema-and-persists-only-the-requested-redo
+  (let [[{:keys [id commits] :as params} proof] (setup)
+        before                                 (#'eq/get-state id)
+        {:keys [result path events] :as hit}   (attempt params proof)
+        after                                  (#'eq/get-state id)
+        row                                    (first (filter #(= 2 (:revn %)) (#'eq/get-history id)))]
+    (t/is (= :ref path))
+    (t/is (= [:schema] (checks hit)))
+    (t/is (pos? (count (filter #{:decode} events))))
+    (t/is (not-any? #{:index :orphans :component :reference :whole-file :preload} events))
+    (t/is (= 1 (:revn result)))
+    (t/is (= 2 (:saved-revn result) (get-in hit [:proof :revn])))
+    (t/is (= (:id row) (get-in result [:written 0 :id])))
+    (t/is (= (:changes (first commits)) (:changes row)))
+    (t/is (= {:commits (mapv #'eq/stored-commit commits)} (:payload row)))
+    (t/is (= (-> (:stored before)
+                 (assoc :revn 2)
+                 (assoc-in [:data :pages-index page :objects leaf :name] "Next"))
+             (:stored after)))
+    (t/is (= (inc (count (:fragments before))) (count (:fragments after))))
+    (t/is (not= (:fragment proof) (get-in hit [:proof :fragment])))
+    (t/is (= page (get-in hit [:proof :page])))
+    (let [third (attempt (#'dt/request {:id (:app.rpc/profile-id params)} id 2 "Third") (:proof hit))]
+      (t/is (= :ref (:path third)))
+      (t/is (= 3 (get-in third [:result :saved-revn]))))))
+
+(t/deftest a-proven-rename-never-decodes-the-same-ancestor-twice
+  (let [[params proof] (setup)
+        ids            (volatile! [])
+        decode         transit/decode-str
+        record         (fn [s & [opts]]
+                         (let [value (decode s opts)]
+                           (when (cts/shape? value)
+                             (vswap! ids conj (:id value)))
+                           value))
+        outcome        (with-redefs [transit/decode-str record]
+                         (attempt params proof))]
+    (t/is (= :ref (:path outcome)))
+    (t/is (= {uuid/zero 1 leaf 1 sibling 1} (frequencies @ids)))))
+
+(defn- check-full
+  [outcome]
+  (t/is (= [:ref :schema] (checks outcome)))
+  (t/is (some #{:index} (:events outcome)))
+  (t/is (some #{:orphans} (:events outcome)))
+  (t/is (nil? (:error outcome))))
+
+(defn- check-stale
+  [key value]
+  (let [[params proof] (setup)
+        outcome        (attempt params (assoc proof key value))]
+    (t/is (contains? proof key))
+    (t/is (= :stale (:path outcome)))
+    (check-full outcome)
+    (t/is (= 2 (get-in outcome [:proof :revn])))))
+
+(t/deftest d-rules-cannot-certify-an-incremental-save (check-stale :rules :leaf-v1))
+(t/deftest another-file-is-not-a-valid-base (check-stale :id (uuid/next)))
+(t/deftest proof-does-not-extend-to-another-page (check-stale :page (uuid/next)))
+(t/deftest another-fragment-is-not-a-valid-base (check-stale :fragment (uuid/next)))
+(t/deftest different-file-version-requires-both-checks (check-stale :version -1))
+(t/deftest different-effective-features-require-both-checks (check-stale :features #{}))
+(t/deftest different-restore-epoch-requires-both-checks (check-stale :vern -1))
+(t/deftest different-main-digest-requires-both-checks (check-stale :main "different"))
+(t/deftest assumed-proof-cannot-authorize-a-rename (check-stale :assumed true))
+
+(t/deftest another-save-invalidates-the-base-even-with-the-same-client-cursor
+  (let [[params proof] (setup)
+        other          (th/command! (assoc-in params [:commits 0 :changes 0 :operations 0 :val] "Other"))
+        outcome        (attempt params proof)]
+    (t/is (= 2 (get-in other [:result :saved-revn])))
+    (t/is (= :stale (:path outcome)))
+    (check-full outcome)
+    (t/is (= 3 (get-in outcome [:proof :revn])))))
+
+(t/deftest a-new-row-version-with-the-same-fragment-id-invalidates-the-base
+  (let [[params proof] (setup)]
+    (th/db-exec! ["UPDATE file_data SET modified_at=now() WHERE file_id=? AND id=?"
+                  (:id params) (:fragment proof)])
+    (let [outcome (attempt params proof)]
+      (t/is (= :stale (:path outcome)))
+      (check-full outcome))))
+
+(t/deftest a-marked-fragment-is-readable-but-cannot-authorize-a-rename
+  (let [[params proof] (setup)]
+    (th/db-exec! ["UPDATE file_data SET deleted_at=now() WHERE file_id=? AND id=?"
+                  (:id params) (:fragment proof)])
+    (let [outcome (attempt params proof)]
+      (check-full outcome)
+      (t/is (nil? (:proof outcome))))))
+
+(t/deftest a-new-library-link-invalidates-the-absence-check
+  (let [[params proof] (setup)
+        library        (#'eq/seed-file (#'eq/create-profile) {})]
+    (th/db-insert! :file-library-rel {:file-id (:id params) :library-file-id library})
+    (let [outcome (attempt params proof)]
+      (check-full outcome)
+      (t/is (nil? (:proof outcome))))))
+
+(defn- check-excluded-context
+  [build]
+  (let [profile (#'eq/create-profile)
+        id      (#'eq/seed-file profile {})
+        params  (#'dt/request profile id 1 "Edited")]
+    (#'dt/replace-data id
+                       (fn [data]
+                         (:data (build (with-meta {:id id :data data} {:current-page-id page})))))
+    (let [first   (attempt (#'dt/request profile id 0 "Strict") nil)
+          outcome (attempt (assoc-in params [:commits 0 :changes 0 :id] (thi/id :child)) (:proof first))]
+      (t/is (some? (:proof first)))
+      (check-full outcome)
+      (t/is (= :ineligible (:path outcome)))
+      (t/is (nil? (:proof outcome))))))
+
+(t/deftest a-leaf-under-a-main-is-not-ordinary
+  (check-excluded-context #(tho/add-simple-component % :component :main :child)))
+
+(t/deftest a-variant-child-cannot-use-the-ordinary-leaf-proof
+  (check-excluded-context #(thv/add-variant-with-child % :board :c1 :main :c2 :other :child :other-child
+                                                       :child1-params {:type :rect})))
+
+(t/deftest a-pending-migration-requires-ordinary-validation
+  (let [[params proof] (setup)]
+    (th/db-update! :file {:version (dec (:version proof))} {:id (:id params)})
+    (let [outcome (attempt params proof)]
+      (check-full outcome)
+      (t/is (= :unsupported (:path outcome)))
+      (t/is (nil? (:proof outcome))))))
+
+(t/deftest a-restored-snapshot-cannot-reuse-the-old-proof
+  (let [[{:keys [id] :as params} proof] (setup)
+        snapshot                        (db/tx-run! th/*system*
+                                                    (fn [cfg]
+                                                      (fsnap/create! cfg (bfc/get-file cfg id :lock-for-update? true))))
+        vern                            (db/tx-run! th/*system* fsnap/restore! id (:id snapshot))
+        outcome                         (attempt (assoc params :vern vern :revn 2) proof)]
+    (check-full outcome)
+    (t/is (= 3 (get-in outcome [:result :saved-revn])))))
+
+(t/deftest missing-strict-schema-never-bypasses-referential-validation
+  (let [[params proof] (setup)
+        outcome        (binding [cf/flags (disj cf/flags :file-schema-validation)]
+                         (attempt params proof))]
+    (t/is (= [:ref] (checks outcome)))
+    (t/is (= :unsupported (:path outcome)))
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest media-on-the-leaf-cannot-authorize-or-renew-evidence
+  (let [[params proof] (setup)
+        image          (#'eq/create-image (#'eq/create-profile))
+        write          (th/command! (assoc-in params [:commits 0 :changes 0] (#'eq/fill image)))
+        outcome        (attempt (assoc params :revn 2) proof)]
+    (t/is (= 2 (get-in write [:result :saved-revn])))
+    (check-full outcome)
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest same-revision-fragment-replacement-still-repairs-an-unrelated-shape
+  (let [[params proof] (setup)]
+    (#'dt/replace-data (:id params) #(assoc-in % [:pages-index page :objects sibling :frame-id] (uuid/next)))
+    (let [outcome (attempt params proof)]
+      (t/is (= :stale (:path outcome)))
+      (t/is (some #{:repair} (:events outcome)))
+      (t/is (= :before-edit (get-in outcome [:result :repair :position])))
+      (t/is (= 2 (get-in outcome [:result :saved-revn])))
+      (t/is (nil? (:proof outcome))))))
+
+(t/deftest same-revision-schema-damage-still-rejects-with-preexisting-damage
+  (let [[params proof] (setup)]
+    (#'dt/replace-data (:id params) #(assoc-in % [:pages-index page :name] 42))
+    (let [outcome (attempt params proof)]
+      (t/is (= [:ref :schema :ref :schema] (checks outcome)))
+      (t/is (true? (get-in outcome [:result :rejected :preexisting-damage])))
+      (t/is (empty? (get-in outcome [:result :written])))
+      (t/is (nil? (:proof outcome))))))
+
+(defn- with-effect
+  [transform]
+  (let [[params proof] (setup)
+        apply-redo     @#'save/apply-redo-changes
+        altered        (fn [cfg file changes] (transform (apply-redo cfg file changes)))
+        outcome        (attempt params proof :bindings {#'save/apply-redo-changes altered})]
+    (t/is (= :effect (:path outcome)))
+    (t/is (nil? (:proof outcome)))
+    outcome))
+
+(t/deftest another-name-is-not-the-requested-effect
+  (check-full (with-effect #(assoc-in % [:data :pages-index page :objects leaf :name] "Different"))))
+
+(t/deftest an-extra-attribute-on-the-same-shape-is-not-a-rename
+  (check-full (with-effect #(assoc-in % [:data :pages-index page :objects leaf :opacity] 0.4))))
+
+(t/deftest an-extra-non-page-write-must-run-both-checks
+  (check-full (with-effect #(assoc-in % [:data :extra] nil))))
+
+(t/deftest damage-introduced-by-a-derived-write-is-not-preexisting
+  (let [outcome (with-effect #(assoc-in % [:data :pages-index page :objects sibling :frame-id] (uuid/next)))]
+    (t/is (= [:ref :ref :schema] (checks outcome)))
+    (t/is (some? (get-in outcome [:result :rejected])))
+    (t/is (nil? (get-in outcome [:result :rejected :preexisting-damage])))))
+
+(t/deftest setting-the-current-name-is-not-a-proven-rename
+  (let [[params proof] (setup)
+        outcome        (attempt (assoc-in params [:commits 0 :changes 0 :operations 0 :val] "Strict") proof)]
+    (check-full outcome)
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest the-first-failed-application-leaves-the-base-check-untouched
+  (let [[params proof] (setup)
+        fail           (fn [& _] (throw (ex-info "Application failed" {:type :validation})))
+        outcome        (attempt params proof :bindings {#'save/apply-redo-changes fail})]
+    (t/is (= :retry (:path outcome)))
+    (t/is (= [:base :ref :index :orphans :schema] (remove #{:decode} (:events outcome))))
+    (t/is (some? (get-in outcome [:result :rejected])))
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest a-prefix-after-an-application-failure-still-runs-both-checks
+  (let [[params proof] (setup)
+        apply-redo     @#'save/apply-redo-changes
+        fail           (fn [cfg file changes]
+                         (if (next changes)
+                           (throw (ex-info "Application failed" {:type :validation}))
+                           (apply-redo cfg file changes)))
+        suffix         (th/editor-commit [(#'eq/set-attr page sibling :name "Suffix")] 1)
+        outcome        (attempt (update params :commits conj suffix) proof :bindings {#'save/apply-redo-changes fail})]
+    (t/is (= [:preload :prefix :base] (filter #{:preload :prefix :base} (:events outcome))))
+    (t/is (= [:ref :schema :ref :schema] (checks outcome)))
+    (t/is (= 2 (get-in outcome [:result :saved-revn])))
+    (t/is (some? (get-in outcome [:result :rejected])))
+    (t/is (nil? (:proof outcome)))))
+
+(defn- check-abort
+  [options]
+  (let [[params proof] (setup)
+        before         (#'eq/get-state (:id params))
+        outcome        (apply attempt params proof options)]
+    (t/is (some? (:error outcome)))
+    (t/is (nil? (:result outcome)))
+    (t/is (nil? (:proof outcome)))
+    (t/is (= before (#'eq/get-state (:id params))))
+    (t/is (= 1 (count (#'eq/get-history (:id params)))))
+    outcome))
+
+(t/deftest sql-failure-during-evidence-read-aborts-the-request
+  (let [fail (fn [& _] (throw (java.sql.SQLException. "Evidence unavailable")))]
+    (check-abort [:bindings {#'d/get-evidence fail}])))
+
+(t/deftest a-failed-page-read-is-not-a-rejected-edit
+  (let [fail (fn [& _] (throw (java.io.IOException. "Page unavailable")))]
+    (check-abort [:bindings {#'fdata/load-pointer fail}])))
+
+(t/deftest persistence-must-confirm-the-write-before-publication
+  (let [[params proof] (setup)
+        persist        save/persist-file!
+        unconfirmed    (fn [cfg file] (assoc (persist cfg file) :written false))
+        outcome        (attempt params proof :bindings {#'save/persist-file! unconfirmed})]
+    (t/is (= :ref (:path outcome)))
+    (t/is (= 2 (get-in outcome [:result :saved-revn])))
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest rollback-after-a-hit-publishes-no-evidence
+  (t/is (= :ref (:path (check-abort [:abort true])))))
