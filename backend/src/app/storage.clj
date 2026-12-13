@@ -198,10 +198,9 @@
              (row->storage-object)))))
 
 (defn- readable?
-  "An object is readable when it is not marked as deleted, or when the
-  caller explicitly asks for deleted objects. Objects marked for
-  deletion (`deleted_at` set) still have their content in the backend
-  until the gc task removes them."
+  "Allow content access when `:expired-at` is absent or in the future.
+  `:include-deleted?` bypasses this check. This predicate does not check
+  whether the backend still has the bytes."
   [object options]
   (or (:include-deleted? options)
       (nil? (:expired-at object))

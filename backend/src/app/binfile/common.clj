@@ -129,7 +129,6 @@
   []
   {:storage-objects #{}
    :storage-aliases {}
-   :storage-alias-index {}
    :storage-reference-index {}
    :input-cache {}
    :files #{}})
@@ -137,10 +136,6 @@
 (defn collect-storage-objects
   [state items]
   (update state :storage-objects into xf-map-media-id items))
-
-(defn collect-summary
-  [state key items]
-  (update state key into xf-map-media-id items))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; STORAGE REFERENCES
@@ -210,16 +205,8 @@
 
 (defn- register-storage-alias
   [alias-id source-id bucket]
-  (vswap! *state* (fn [state]
-                    (-> state
-                        (update :storage-aliases assoc alias-id {:source-id source-id
-                                                                 :bucket bucket})
-                        (assoc-in [:storage-alias-index [source-id bucket]] alias-id)))))
-
-(defn- lookup-storage-alias
-  "Return the alias already emitted for `[source-id bucket]`, if any."
-  [source-id bucket]
-  (get-in @*state* [:storage-alias-index [source-id bucket]]))
+  (vswap! *state* assoc-in [:storage-aliases alias-id]
+          {:source-id source-id :bucket bucket}))
 
 (defn resolve-storage-reference
   "Export side. Return the object id to use for a reference that requires
@@ -266,16 +253,15 @@
                     (vswap! *state* update :storage-objects conj (:id twin))
                     (:id twin))
 
-                  (or (lookup-storage-alias id bucket)
-                      (let [alias-id (uuid/next)]
-                        (l/warn :hint "storage object with unexpected bucket; emitting a copy with the required bucket"
-                                :storage-object-id (str id)
-                                :bucket bucket
-                                :copy-id (str alias-id)
-                                ::l/sync? true)
-                        (register-storage-alias alias-id id bucket)
-                        (vswap! *state* update :storage-objects conj alias-id)
-                        alias-id))))]
+                  (let [alias-id (uuid/next)]
+                    (l/warn :hint "storage object with unexpected bucket; emitting a copy with the required bucket"
+                            :storage-object-id (str id)
+                            :bucket bucket
+                            :copy-id (str alias-id)
+                            ::l/sync? true)
+                    (register-storage-alias alias-id id bucket)
+                    (vswap! *state* update :storage-objects conj alias-id)
+                    alias-id)))]
           (vswap! *state* assoc-in [:storage-reference-index [id bucket]] resolved)
           resolved))))
 
