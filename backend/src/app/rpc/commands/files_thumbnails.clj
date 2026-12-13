@@ -9,6 +9,7 @@
    [app.binfile.common :as bfc]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.helpers :as cfh]
    [app.common.files.tokens :as cfo]
@@ -343,6 +344,146 @@
   (db/run! cfg files/check-edition-permissions! profile-id file-id)
   (when-let [file (files/get-minimal-file cfg file-id {::db/check-deleted false})]
     (create-file-object-thumbnail! cfg file object-id media (or tag "frame"))))
+
+;; --- MUTATION COMMAND: create-file-object-thumbnails
+
+(def ^:private max-batch-size 25)
+
+(def ^:private validation-error-codes
+  #{:params-validation
+    :media-type-not-allowed
+    :media-type-mismatch
+    :media-max-file-size-reached
+    :font-max-file-size-reached
+    :invalid-svg-file})
+
+(def ^:private
+  schema:create-file-object-thumbnails
+  [:map {:title "create-file-object-thumbnails"}
+   [:file-id ::sm/uuid]
+   [:object-ids [:or [:string {:max 250}]
+                 [:vector {:max max-batch-size} [:string {:max 250}]]]]
+   [:tags {:optional true}
+    [:or [:string {:max 50}]
+     [:vector {:max max-batch-size} [:string {:max 50}]]]]
+   [:media [:or media.v/schema:upload
+            [:vector {:max max-batch-size} media.v/schema:upload]]]])
+
+(def sql:get-file-object-thumbnails
+  "SELECT object_id, tag, media_id
+     FROM file_tagged_object_thumbnail
+    WHERE file_id = ?
+      AND (tag, object_id) IN (SELECT u.tag, u.object_id
+                                 FROM unnest(?::text[], ?::text[]) AS u(tag, object_id))
+    ORDER BY tag, object_id
+      FOR UPDATE")
+
+(def sql:create-file-object-thumbnails
+  "INSERT INTO file_tagged_object_thumbnail (file_id, object_id, tag, media_id)
+   SELECT ?, u.object_id, u.tag, u.media_id
+     FROM unnest(?::text[], ?::text[], ?::uuid[]) AS u(object_id, tag, media_id)
+    ORDER BY u.tag, u.object_id
+   ON CONFLICT (file_id, tag, object_id)
+   DO UPDATE SET updated_at = ?, media_id = EXCLUDED.media_id, deleted_at = ?
+   RETURNING *")
+
+(defn- as-vector
+  [value]
+  (cond
+    (nil? value) []
+    (vector? value) value
+    :else [value]))
+
+(defn- validation-error?
+  [cause]
+  (and (instance? clojure.lang.ExceptionInfo cause)
+       (contains? validation-error-codes (:code (ex-data cause)))))
+
+(defn- normalize-batch
+  [{:keys [object-ids tags media] :as params}]
+  (let [medias     (as-vector media)
+        object-ids (as-vector object-ids)
+        tags       (if (seq tags)
+                     (as-vector tags)
+                     (vec (repeat (count medias) "frame")))
+        items      (mapv (fn [object-id tag media]
+                           {:object-id object-id :tag tag :media media})
+                         object-ids tags medias)
+        keys       (map (juxt :tag :object-id) items)]
+    (when (or (zero? (count medias))
+              (> (count medias) max-batch-size)
+              (not= (count object-ids) (count medias))
+              (not= (count tags) (count medias))
+              (not= (count items) (count medias))
+              (not= (count items) (count (distinct keys))))
+      (ex/raise :type :validation
+                :code :params-validation
+                :hint "invalid thumbnail batch"))
+    (assoc params :items items)))
+
+(defn- prepare-thumbnail
+  [storage timestamp {:keys [object-id tag media]}]
+  (try
+    (media.v/check-upload-path media)
+    (media.v/check-media-type media)
+    (media.v/check-media-size media)
+    (when-let [id (:id (persist-thumbnail! storage media timestamp))]
+      {:object-id object-id :tag tag :media-id id})
+    (catch clojure.lang.ExceptionInfo cause
+      (when-not (validation-error? cause)
+        (throw cause))
+      nil)))
+
+(defn- create-file-object-thumbnails!
+  [{:keys [::sto/storage] :as cfg} file items]
+  (let [timestamp (ct/now)
+        ;; Sort so both statements acquire row locks in the same
+        ;; `(tag, object_id)` order as the read above and each other.
+        prepared  (->> items
+                       (keep #(prepare-thumbnail storage timestamp %))
+                       (sort-by (juxt :tag :object-id))
+                       vec)]
+    (if (empty? prepared)
+      []
+      (let [[old-rows rows]
+            (db/tx-run! cfg
+                        (fn [{:keys [::db/conn]}]
+                          (let [tags      (db/create-array conn "text" (mapv :tag prepared))
+                                object-ids (db/create-array conn "text" (mapv :object-id prepared))
+                                media-ids  (db/create-array conn "uuid" (mapv :media-id prepared))]
+                            [(db/exec! conn [sql:get-file-object-thumbnails (:id file) tags object-ids])
+                             (db/exec! conn [sql:create-file-object-thumbnails
+                                             (:id file) object-ids tags media-ids
+                                             timestamp (:deleted-at file)])])))
+            old-media (into {} (map (juxt (juxt :tag :object-id) :media-id) old-rows))
+            new-media (into {} (map (juxt (juxt :tag :object-id) :media-id) rows))
+            replaced  (->> old-media
+                           (filter (fn [[key media-id]]
+                                     (and (contains? new-media key)
+                                          (not= media-id (get new-media key)))))
+                           (map second)
+                           (distinct)
+                           (sort))]
+        (doseq [media-id replaced]
+          (sto/touch-object! storage media-id))
+        rows))))
+
+(sv/defmethod ::create-file-object-thumbnails
+  {::doc/added "1.20"
+   ::doc/module :files
+   ::climit/id [[:file-thumbnail-ops/by-profile ::rpc/profile-id]
+                [:file-thumbnail-ops/global]]
+   ::rtry/enabled true
+   ::rtry/when rtry/conflict-exception?
+   ::audit/skip true
+   ::sm/params schema:create-file-object-thumbnails
+   ::rpc/multipart-only-params [:media]}
+
+  [cfg {:keys [::rpc/profile-id] :as params}]
+  (let [{:keys [file-id items]} (normalize-batch params)]
+    (db/run! cfg files/check-edition-permissions! profile-id file-id)
+    (when-let [file (files/get-minimal-file cfg file-id {::db/check-deleted false})]
+      (create-file-object-thumbnails! cfg file items))))
 
 ;; --- MUTATION COMMAND: delete-file-object-thumbnail
 

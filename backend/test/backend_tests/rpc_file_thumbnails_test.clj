@@ -16,6 +16,7 @@
    [app.media.svg :as svg]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.auth :as cauth]
+   [app.rpc.commands.files-thumbnails :as cft]
    [app.setup.clock :as clock]
    [app.storage :as sto]
    [app.tokens :as tokens]
@@ -1125,3 +1126,269 @@
                                                       (uuid/next) "frame")))]
         (t/is (nil? (:error out)))
         (t/is (map? (:result out)))))))
+
+;; --- create-file-object-thumbnails (batch)
+
+(defn- batch-media
+  [filename size]
+  {:filename filename
+   :size size
+   :path (th/tempfile (str "backend_tests/test_files/" filename))
+   :mtype "image/jpeg"})
+
+(defn- batch-data
+  [profile file object-ids tags medias]
+  {::th/type :create-file-object-thumbnails
+   ::rpc/profile-id (:id profile)
+   :file-id (:id file)
+   :object-ids object-ids
+   :tags tags
+   :media medias})
+
+(defn- batch-file
+  [profile]
+  (th/create-file* 1 {:profile-id (:id profile)
+                      :project-id (:default-project-id profile)
+                      :is-shared false}))
+
+(defn- run-with-media-validation-error
+  "Runs one thumbnail batch whose media validation raises `code`, and
+  returns the RPC output with its file so the caller can inspect rows."
+  [code]
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        out     (with-mocks [_mock {:target 'app.media.validation/check-media-type
+                                    :throw (ex-info "invalid media"
+                                                    {:type :validation
+                                                     :code code})}]
+                  (th/multipart-command!
+                   (batch-data profile file ["a"] ["frame"]
+                               [(batch-media "sample2.jpg" 7923)])))]
+    [out file]))
+
+(defn- assert-skipped-validation-error
+  [code]
+  (let [[out file] (run-with-media-validation-error code)]
+    (t/is (nil? (:error out)))
+    (t/is (= [] (:result out)))
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail
+                                   {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnails-creates-all-rows
+  (let [profile  (th/create-profile* 1)
+        file     (batch-file profile)
+        page-id  (first (get-in file [:data :pages]))
+        object-id (thc/fmt-object-id (:id file) page-id (uuid/random) "frame")
+        out      (th/multipart-command!
+                  (batch-data profile file
+                              [object-id object-id]
+                              ["frame" "component"]
+                              [(batch-media "sample.jpg" 312043)
+                               (batch-media "sample2.jpg" 7923)]))]
+    (t/is (nil? (:error out)))
+    (t/is (vector? (:result out)))
+    (t/is (= 2 (count (:result out))))
+    (let [rows (th/db-query :file-tagged-object-thumbnail
+                            {:file-id (:id file)}
+                            {:order-by [[:tag :asc]]})]
+      (t/is (= 2 (count rows)))
+      (t/is (= #{"frame" "component"} (set (map :tag rows))))
+      (t/is (every? #(= object-id (:object-id %)) rows))
+      (t/is (every? #(nil? (:updated-at %)) rows))
+      (t/is (every? #(nil? (:deleted-at %)) rows))
+      (t/is (every? #(some? (:created-at %)) rows)))))
+
+(t/deftest create-file-object-thumbnails-writes-in-lock-order
+  ;; Concurrent batches must acquire thumbnail row locks in the same
+  ;; (tag, object_id) order as the read, so the write orders the rows and
+  ;; the returned rows follow that order.
+  (t/is (str/includes? cft/sql:create-file-object-thumbnails
+                       "ORDER BY u.tag, u.object_id"))
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        page-id (first (get-in file [:data :pages]))
+        shape-a (uuid/random)
+        shape-b (uuid/random)
+        oid-a   (thc/fmt-object-id (:id file) page-id shape-a "frame")
+        oid-b   (thc/fmt-object-id (:id file) page-id shape-b "component")
+        out     (th/multipart-command!
+                 (batch-data profile file
+                             [oid-b oid-a]
+                             ["component" "frame"]
+                             [(batch-media "sample.jpg" 312043)
+                              (batch-media "sample2.jpg" 7923)]))]
+    (t/is (nil? (:error out)))
+    (t/is (= [["component" oid-b] ["frame" oid-a]]
+             (mapv (juxt :tag :object-id) (:result out))))))
+
+(t/deftest create-file-object-thumbnails-upserts-existing-rows
+  (let [profile   (th/create-profile* 1)
+        file      (batch-file profile)
+        page-id   (first (get-in file [:data :pages]))
+        object-id (thc/fmt-object-id (:id file) page-id (uuid/random) "frame")
+        other-id  (thc/fmt-object-id (:id file) page-id (uuid/random) "frame")
+        first-out (th/multipart-command!
+                   {::th/type :create-file-object-thumbnail
+                    ::rpc/profile-id (:id profile)
+                    :file-id (:id file)
+                    :object-id object-id
+                    :tag "frame"
+                    :media (batch-media "sample2.jpg" 7923)})
+        before    (first (th/db-query :file-tagged-object-thumbnail
+                                      {:file-id (:id file) :object-id object-id}))
+        out       (th/multipart-command!
+                   (batch-data profile file
+                               [object-id other-id]
+                               ["frame" "frame"]
+                               [(batch-media "sample.jpg" 312043)
+                                (batch-media "sample2.jpg" 7923)]))]
+    (t/is (nil? (:error first-out)))
+    (t/is (nil? (:error out)))
+    (t/is (= 2 (count (:result out))))
+    (let [rows      (th/db-query :file-tagged-object-thumbnail
+                                 {:file-id (:id file)}
+                                 {:order-by [[:object-id :asc]]})
+          row       (first (filter #(= object-id (:object-id %)) rows))
+          new-media (first (filter #(= other-id (:object-id %)) rows))]
+      (t/is (= 2 (count rows)))
+      (t/is (= (:created-at before) (:created-at row)))
+      (t/is (not= (:media-id before) (:media-id row)))
+      (t/is (some? (:updated-at row)))
+      (t/is (nil? (:deleted-at row)))
+      (let [result-media (into {} (map (juxt :object-id :media-id)) (:result out))]
+        (t/is (= (:media-id new-media) (get result-media other-id)))))))
+
+(t/deftest create-file-object-thumbnails-rejects-mismatched-lengths
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        out     (th/multipart-command!
+                 (batch-data profile file ["a" "b"] ["frame"]
+                             [(batch-media "sample2.jpg" 7923)
+                              (batch-media "sample.jpg" 312043)]))]
+    (t/is (nil? (:result out)))
+    (t/is (th/ex-of-type? (:error out) :validation))
+    (t/is (th/ex-of-code? (:error out) :params-validation))
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnails-rejects-duplicate-keys
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        out     (th/multipart-command!
+                 (batch-data profile file ["a" "a"] ["frame" "frame"]
+                             [(batch-media "sample2.jpg" 7923)
+                              (batch-media "sample.jpg" 312043)]))]
+    (t/is (nil? (:result out)))
+    (t/is (th/ex-of-code? (:error out) :params-validation))
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnails-requires-multipart
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        out     (th/command!
+                 (batch-data profile file ["a"] ["frame"]
+                             [(batch-media "sample2.jpg" 7923)]))]
+    (t/is (nil? (:result out)))
+    (t/is (th/ex-of-code? (:error out) :params-validation))
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnails-checks-edition-permission
+  (let [owner   (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        file    (batch-file owner)
+        out     (th/multipart-command!
+                 (batch-data other file ["a"] ["frame"]
+                             [(batch-media "sample2.jpg" 7923)]))]
+    (t/is (nil? (:result out)))
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnails-skips-invalid-media
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        invalid (assoc (batch-media "sample2.jpg" 7923) :mtype "image/png")
+        out     (th/multipart-command!
+                 (batch-data profile file ["a" "b"] ["frame" "frame"]
+                             [invalid (batch-media "sample.jpg" 312043)]))]
+    (t/is (nil? (:error out)))
+    (t/is (= 1 (count (:result out))))
+    (t/is (= 1 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnails-associates-media-with-key
+  ;; A batch with distinct media must store each blob under its own
+  ;; (tag, object-id) key, and a row sharing only the object id must survive.
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        page-id (first (get-in file [:data :pages]))
+        storage (::sto/storage th/*system*)
+        shape-a (uuid/random)
+        shape-b (uuid/random)
+        oid-a   (thc/fmt-object-id (:id file) page-id shape-a "frame")
+        oid-b   (thc/fmt-object-id (:id file) page-id shape-b "component")
+        _       (th/multipart-command!
+                 (batch-data profile file [oid-a] ["component"]
+                             [(batch-media "sample2.jpg" 7923)]))
+        out     (th/multipart-command!
+                 (batch-data profile file [oid-a oid-b]
+                             ["frame" "component"]
+                             [(batch-media "sample.jpg" 312043)
+                              (batch-media "sample2.jpg" 7923)]))]
+    (t/is (nil? (:error out)))
+    (let [sizes (->> (th/db-query :file-tagged-object-thumbnail
+                                  {:file-id (:id file)})
+                     (map (fn [row]
+                            [[(:tag row) (:object-id row)]
+                             (:size (sto/get-object storage (:media-id row)))]))
+                     (into {}))]
+      (t/is (= 312043 (get sizes ["frame" oid-a])))
+      (t/is (= 7923 (get sizes ["component" oid-b])))
+      (t/is (= 7923 (get sizes ["component" oid-a]))))))
+
+(t/deftest create-file-object-thumbnails-skips-params-validation
+  (assert-skipped-validation-error :params-validation))
+
+(t/deftest create-file-object-thumbnails-skips-disallowed-media-type
+  (assert-skipped-validation-error :media-type-not-allowed))
+
+(t/deftest create-file-object-thumbnails-skips-media-type-mismatch
+  (assert-skipped-validation-error :media-type-mismatch))
+
+(t/deftest create-file-object-thumbnails-skips-oversized-media
+  (assert-skipped-validation-error :media-max-file-size-reached))
+
+(t/deftest create-file-object-thumbnails-skips-oversized-font
+  (assert-skipped-validation-error :font-max-file-size-reached))
+
+(t/deftest create-file-object-thumbnails-skips-invalid-svg
+  (assert-skipped-validation-error :invalid-svg-file))
+
+(t/deftest create-file-object-thumbnails-propagates-unknown-validation-code
+  (let [[out _file] (run-with-media-validation-error :unknown-validation-code)]
+    (t/is (nil? (:result out)))
+    (t/is (some? (:error out)))))
+
+(t/deftest create-file-object-thumbnails-propagates-storage-failure
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        out     (with-mocks [_mock {:target 'app.storage/put-object!
+                                    :throw (ex-info "storage down" {:type :internal})}]
+                  (th/multipart-command!
+                   (batch-data profile file ["a"] ["frame"]
+                               [(batch-media "sample2.jpg" 7923)])))]
+    (t/is (nil? (:result out)))
+    (t/is (some? (:error out)))
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnails-touches-replaced-media
+  (let [profile (th/create-profile* 1)
+        file    (batch-file profile)
+        out     (th/multipart-command!
+                 (batch-data profile file ["a"] ["frame"]
+                             [(batch-media "sample2.jpg" 7923)]))
+        old-id  (:media-id (first (:result out)))
+        out2    (th/multipart-command!
+                 (batch-data profile file ["a"] ["frame"]
+                             [(batch-media "sample.jpg" 312043)]))
+        object  (sto/get-object (::sto/storage th/*system*) old-id)]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (:error out2)))
+    (t/is (some? (:touched-at object)))))

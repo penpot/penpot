@@ -198,11 +198,15 @@
 
 (defn form-data
   [data]
-  (letfn [(append [form k v]
+  (letfn [(append-one [form k v]
             (if (list? v)
               (.append form (name k) (first v) (second v))
               (.append form (name k) v))
-            form)]
+            form)
+          (append [form k v]
+            (if (vector? v)
+              (reduce #(append-one % k %2) form v)
+              (append-one form k v)))]
     (reduce-kv append (js/FormData.) data)))
 
 (defn transit-data
