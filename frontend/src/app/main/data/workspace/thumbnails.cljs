@@ -82,10 +82,30 @@
                          :elapsed (dm/str (tp) "ms"))))))
 
 (defn- request-thumbnail
-  "Enqueues a request to generate a thumbnail for the given ids."
+  "Enqueues a request to generate a thumbnail for the given ids.
+
+  The render runs inside `rx/defer` and catches its errors, so a failing
+  render completes its queue item instead of reaching the queue error
+  callback, which would leave the remaining items unprocessed."
   [state file-id page-id shape-id tag]
   (let [request (create-request file-id page-id shape-id tag)]
-    (q/enqueue-unique queue request (partial render-thumbnail state file-id page-id shape-id tag))))
+    (q/enqueue-unique
+     queue request
+     (fn []
+       (->> (rx/defer #(render-thumbnail state file-id page-id shape-id tag))
+            (rx/catch (fn [cause]
+                        (.error js/console cause)
+                        (rx/empty))))))))
+
+(defn- item-object-id
+  [file-id page-id [tag frame-id]]
+  (thc/fmt-object-id file-id page-id frame-id tag))
+
+(defn- render-batch-item
+  [state file-id page-id item]
+  (let [[tag frame-id] item]
+    (->> (request-thumbnail state file-id page-id frame-id tag)
+         (rx/map (fn [blob] {:item item :blob blob})))))
 
 (defn- clear-thumbnail-batch
   []
@@ -221,6 +241,62 @@
                 (->> stream
                      (rx/filter (ptk/type? ::clear-thumbnail))
                      (rx/filter #(= (deref %) object-id))))))))))
+
+(defn update-thumbnails
+  "Renders and persists a batch of thumbnails of the same file."
+  [file-id page-id items requester]
+  (ptk/reify ::update-thumbnails
+    cljs.core/IDeref
+    (-deref [_] (mapv #(item-object-id file-id page-id %) items))
+
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (let [tp         (ct/tpoint-ms)
+            object-ids (mapv #(item-object-id file-id page-id %) items)
+            cleared    (volatile! #{})
+            clear-sub  (rx/subscribe
+                        (->> stream
+                             (rx/filter (ptk/type? ::clear-thumbnail))
+                             (rx/tap (fn [event]
+                                       (let [object-id (deref event)]
+                                         (when (some #(= % object-id) object-ids)
+                                           (vswap! cleared conj object-id))))))
+                        (fn [_] nil))
+            rendered   (->> (apply rx/merge (map #(render-batch-item state file-id page-id %) items))
+                            (rx/share))
+            events     (->> (rx/merge
+                             (->> rendered
+                                  (rx/mapcat
+                                   (fn [{:keys [item blob]}]
+                                     (let [object-id (item-object-id file-id page-id item)]
+                                       (if (contains? @cleared object-id)
+                                         (rx/empty)
+                                         (let [uri (wapi/create-uri blob)]
+                                           (rx/from
+                                            [(assoc-thumbnail object-id uri)
+                                             (remove-from-deletion-queue object-id)])))))))
+                             (->> rendered
+                                  (rx/reduce conj [])
+                                  (rx/mapcat
+                                   (fn [results]
+                                     (let [valid  (remove (fn [{:keys [item]}]
+                                                            (contains? @cleared
+                                                                       (item-object-id file-id page-id item)))
+                                                          results)
+                                           params {:file-id file-id
+                                                   :object-ids (mapv #(item-object-id file-id page-id (:item %)) valid)
+                                                   :tags (mapv #(first (:item %)) valid)
+                                                   :media (mapv :blob valid)}]
+                                       (if (seq valid)
+                                         (->> (rp/cmd! :create-file-object-thumbnails params)
+                                              (rx/catch rx/empty)
+                                              (rx/ignore))
+                                         (rx/empty)))))))
+                            (rx/tap #(l/dbg :hint "thumbnails updated"
+                                            :requester requester
+                                            :elapsed (dm/str (tp) "ms")))
+                            (rx/finalize #(rx/dispose! clear-sub)))]
+        events))))
 
 (defn- extract-frame-changes
   "Process a changes set in a commit to extract the frames that are changing"
@@ -404,8 +480,10 @@
               ;; inactive for some instant.
               (->> all-commits-s
                    (rx/buffer-until notifier-s)
-                   (rx/mapcat #(into #{} %))
-                   (rx/map (fn [[tag frame-id]]
-                             (update-thumbnail file-id page-id frame-id tag "watch-state-changes")))))
+                   (rx/map #(into #{} %))
+                   (rx/mapcat #(partition-all 25 %))
+                   (rx/filter seq)
+                   (rx/map (fn [batch]
+                             (update-thumbnails file-id page-id (vec batch) "watch-state-changes")))))
 
              (rx/take-until stopper-s))))))

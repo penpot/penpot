@@ -222,6 +222,10 @@
    {:query-params [:file-id :object-id :tag]
     :form-data? true}
 
+   :create-file-object-thumbnails
+   {:query-params [:file-id]
+    :form-data? true}
+
    :create-file-thumbnail
    {:query-params [:file-id :revn]
     :form-data? true}

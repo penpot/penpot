@@ -11,7 +11,18 @@
    [app.loggers.mattermost]
    [app.redis :as rds]
    [app.rpc.rlimit :as rlimit]
+   [clojure.edn :as edn]
    [clojure.test :as t]))
+
+(t/deftest thumbnail-batch-rpc-shares-the-thumbnail-ops-bucket
+  (let [config  (edn/read-string (slurp "resources/rlimit.edn"))
+        buckets (filter #(and (vector? %) (set? (first %))
+                              (contains? (first %) :main/create-file-object-thumbnail)
+                              (contains? (first %) :main/create-file-object-thumbnails))
+                        config)]
+    (t/is (= 1 (count buckets)))
+    (t/is (= [:thumbnail-ops :bucket "5000/3000/1m"]
+             (first (second (first buckets)))))))
 
 (t/deftest bucket-reset-supports-fractional-milliseconds
   (let [now   (ct/inst 0)

@@ -52,6 +52,7 @@
  [[:image-upload :bucket "200/100/1m"]]
 
  #{:main/create-file-object-thumbnail
+   :main/create-file-object-thumbnails
    :main/delete-file-object-thumbnails
    :main/get-file-object-thumbnails}
  [[:thumbnail-ops :bucket "5000/3000/1m"]]

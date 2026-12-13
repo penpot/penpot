@@ -13,6 +13,22 @@
 
 (def ^:private uri "https://example.com/assets/file.json")
 
+(t/deftest form-data-appends-vector-values-as-repeated-fields
+  (let [form (http/form-data {:object-ids ["a" "b"] :media ["x"]})]
+    (t/is (= ["a" "b"] (js->clj (.getAll form "object-ids"))))
+    (t/is (= ["x"] (js->clj (.getAll form "media"))))))
+
+(t/deftest form-data-keeps-the-named-upload-convention
+  (let [blob (js/Blob. #js ["content"] #js {:type "text/plain"})
+        form (http/form-data {:media (list blob "name.png")})
+        file (.get form "media")]
+    (t/is (= 1 (count (js->clj (.getAll form "media")))))
+    (t/is (= "name.png" (.-name file)))))
+
+(t/deftest form-data-keeps-scalar-values
+  (let [form (http/form-data {:file-id "some-id"})]
+    (t/is (= "some-id" (.get form "file-id")))))
+
 (defn- failing-response
   "A response map whose native body read rejects with `cause`."
   [cause]
