@@ -123,7 +123,7 @@ One isolated JVM (Java 27.0.1.1, blob v4, PostgreSQL 18 and Valkey) used the [sa
 
 Every reported change was to `:name`. The processor had read the first old value on the base, but subsequent reads occurred on derived maps. The detector therefore decoded three old values in S4-one and 635 in S3. In S1 and S2, treating every cache difference as a candidate had cost three and six extra decodes respectively; preserving the original string identity distinguished these reads from writes. Zero extra decodes does **not** mean zero decodes for the save, nor does it prove a copy rename is safe. The timings exclude fragment loading, applying changes, checking evidence, validating and persisting. They support testing the detector in the local path, not a claim about RPC savings.
 
-## First local check: an ordinary rectangle rename
+## First local check: an ordinary rectangle rename (initial policy)
 
 `save-validation-incremental/hooks` runs only inside the isolated JVM. `save-validation-d/attempt-hooks` owns the shared attempt and transaction boundaries. D keeps its own policy, including its whole-file comparison. The incremental policy never calls `save-validation-d/prove`, uses assumed evidence or compares entire pages. Neither policy changes the application.
 
@@ -150,3 +150,35 @@ One diagnostic sequence on the same private export, in an isolated PostgreSQL 18
 | S2 | `:ref` | 2 | 7 | 0 | 0 | 15,948 | 15,955 |
 
 Both hits avoided `build-children-sets`, `get-orphan-shapes`, `find-ref-shape` and `resolve-component`. Reading ancestors on the result removed three redundant decodes in S1 and six in S2. The copy rename took the ordinary path and issued no proof. Schema ran in all five calls: zero in its column means the preceding traversal had already decoded the shapes. The ordinary schema still makes total decodes grow with the page population on hits. These observations do not measure RPC time savings.
+
+## Local schema and independent edits
+
+Rule version `:incremental-leaf-v2` supersedes `:incremental-rename-v1`. `save-validation-incremental/hooks` defaults to `:ref` (ordinary schema) and also accepts `:both` (local schema). Both modes require the same evidence for the same page and the same effects. The shared attempt wrapper now passes the entire change vector of **one** commit to the selector. D still accepts only one change. The incremental policy caps the vector at 1,024 changes and keeps the detector's entry and candidate limits.
+
+### Why the schema check can be local
+
+1. For the supported page `:mod-obj` operations, `touched-page-ids` selects exactly one page. The prior strict `validate-file-schema-affected!` covered that page **and all non-page data**. `schema:data` checks those fields and `schema:pages-index` maps UUIDs to `schema:page`. Require the same page key, the same other entries, and shared data outside `:pages-index`, including the page order, components, token library and statuses.
+2. `schema:page` checks the other page fields independently of `:objects`. Require the same page ID and unchanged keys and values outside the object map. `schema:objects` checks a map of UUIDs to `schema:shape`; `:gen/max` is a generator setting, not a runtime size limit. The detector requires `ObjectsMap` on both sides, UUID keys, no additions or removals for a hit, and matching internal IDs on candidates. Require every candidate to be a net change and the modified ID set to equal the distinct requested IDs.
+3. On a matching base, `:both` checks each resulting key and each **whole final shape** using `cts/valid-shape?`, the boolean validator for the same `schema:shape` as `cts/check-shape`. This includes optional attributes and the type-specific schema. Do not build a partial page. The processor's own checks still run. A false local result delegates the entire batch to the ordinary validators, referential first, on the very same result. Only the ordinary path may produce an exception, rejection or repair.
+
+### Admitted effects
+
+- One or more distinct ordinary rectangle leaves on one page may each receive one `:set :name` with a string. Check the final name against the operation and require `#{:name}` for each ID. `supported-change?` checks the operation directly rather than building proposed pages with `get-expected-rename`. `ordinary-leaf?` still checks the path to the root on the result. No shape may gain or lose an ancestor or change any other attribute.
+- One ordinary leaf may receive one `:set :opacity`. A numeric value must match the result and pass the shape schema (`::sm/safe-number`); a nil setter must remove the optional key. Require a real opacity change. `mark-token-values-stale` must leave `:token-values` absent if absent, or replace the existing map with `{}`. Only a previously nonempty map contributes `:token-values` to the changed keys. Neither attribute participates in the affected referential rules for this leaf. A rename cannot clear resolved values.
+- A mixed batch, repeated ID, missing target, unsupported operation, component or variant context, media, extra write (including `:touched` or `:remote-synced`), unproven container or geometry edit keeps the ordinary path. No additional intermediate state is validated. Evidence is not issued for a partially proven batch.
+
+### Diagnostic comparison (2026-12-13)
+
+Import the same private export independently for each mode in one isolated JVM with PostgreSQL 18 and Valkey. Check the structural target signatures. For each import, prepare S3, acquire evidence with a strict S1 rename, then rename one and four leaves and change one opacity. Acquire evidence on S2 and repeat the single rename and opacity change there. Use the previous committed proof for each hit. Verify revision, target names and fragment identity on fresh reads; compare the full opacity target against the expected value including any token reset. Each cell is a single observed save, not a timing sample.
+
+| Edit | Entries inspected | Apply decodes | Detector decodes | Ordinary schema decodes in `:ref` | Shapes checked locally in `:both` | Total decodes `:ref` → `:both` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| S1 rename | 45,758 | 4 | 0 | 22,875 | 1 | 22,879 → 4 |
+| S1 opacity | 45,758 | 4 | 0 | 22,875 | 1 | 22,879 → 4 |
+| S2 rename | 31,910 | 7 | 0 | 15,948 | 1 | 15,955 → 7 |
+| S2 opacity | 31,910 | 7 | 0 | 15,948 | 1 | 15,955 → 7 |
+| S4-one, four renames | 45,758 | 20 | 3 | 22,859 | 4 | 22,882 → 23 |
+
+The local schema check reused the processor's final shapes without further decoding. Each hit loaded two fragments in `:ref` and one in `:both`. Both modes still paid the ordinary acquisition cost: 24,616 shape decodes and 19 fragment loads on S1, 16,089 and six on S2. The detector still scans both serialized maps. The results do not establish RPC speedups or durable evidence across concurrent writers.
+
+The small RPC tests double untouched siblings from 16 to 32 at fixed depth. The entire `:both` call stays at two decodes for one rename and four for two renames. `check-final-failure` compares the exception class, message, validation fields, schema error paths and values, and rejection against the unmodified validators on the same request. An invalid final opacity delegates to ordinary schema diagnostics; simultaneous geometry and schema damage keeps referential priority.

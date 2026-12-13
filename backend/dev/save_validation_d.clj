@@ -101,7 +101,7 @@
 (defn attempt-hooks
   "Intercept only the first whole-batch validation. Retry, repair and base
   checks retain their normal validators. Publish no proof until commit."
-  [bindings issued path decide validate-hit stamp]
+  [bindings issued path max-changes decide validate-hit stamp]
   (let [process  @#'save/process-changes-and-validate
         recover  @#'save/repair-or-reject
         validate @#'save/validate-file
@@ -115,7 +115,8 @@
              (vreset! publish nil)
              (vreset! path (cond
                              (not (strict-context? cfg skip)) :unsupported
-                             (not= 1 (count commits) (count changes)) :batch
+                             (not (and (= 1 (count commits))
+                                       (<= 1 (count changes) max-changes))) :batch
                              :else nil))
              (when-not @path (vreset! base [file changes]))
              (try
@@ -138,15 +139,14 @@
                (vreset! base nil)
                (if-not (and before (identical? batch changes) (strict-context? cfg skip))
                  (validate cfg file libs changes skip)
-                 (let [change (first changes)
-                       reason (decide cfg before file change)]
+                 (let [reason (decide cfg before file changes)]
                    (vreset! path reason)
                    (if (#{:ref :both} reason)
                      (fdata/with-untracked
                        (validate-hit cfg file libs changes skip))
                      (validate cfg file libs changes skip))
                    (when (#{:ref :both :new :stale} reason)
-                     (vreset! publish (:page-id change)))))))
+                     (vreset! publish (:page-id (first changes))))))))
            #'save/persist-file!
            (fn [cfg file]
              (let [result (persist cfg file)]
@@ -162,9 +162,9 @@
         both     (contains? #{:guarded-both :assumed-both :b-guarded-both :b-assumed-both} variant)
         validate @#'save/validate-file]
     (attempt-hooks
-     bindings issued path
-     (fn [cfg before file change]
-       (let [reason (prove cfg before file change proof assumed shadow)]
+     bindings issued path 1
+     (fn [cfg before file changes]
+       (let [reason (prove cfg before file (first changes) proof assumed shadow)]
          (if (= :hit reason) (if both :both :ref) reason)))
      (fn [cfg file libs changes skip]
        (when both (check-leaf file (first changes)))

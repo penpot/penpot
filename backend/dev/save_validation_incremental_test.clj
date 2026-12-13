@@ -9,6 +9,7 @@
    [app.binfile.common :as bfc]
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as cfv]
+   [app.common.schema :as sm]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
@@ -189,6 +190,7 @@
      #'save/preexisting-damage? (wrap :base @#'save/preexisting-damage?)
      #'save/repair-before-edit (wrap :repair @#'save/repair-before-edit)
      #'save/same-data? (wrap :whole-file @#'save/same-data?)
+     #'cts/valid-shape? (wrap :shape cts/valid-shape?)
      #'cfv/validate-file-schema-affected!
      (fn [file changes]
        (vswap! events conj :schema)
@@ -196,11 +198,11 @@
          (schema file changes)))}))
 
 (defn- attempt
-  [params proof & {:keys [bindings abort]}]
+  [params proof & {:keys [bindings abort mode] :or {mode :ref}}]
   (let [issued  (volatile! nil)
         path    (volatile! nil)
         events  (volatile! [])
-        hooks   (incv/hooks (merge (observe events) bindings) proof issued path)
+        hooks   (incv/hooks (merge (observe events) bindings) proof issued path mode)
         persist (get hooks #'save/persist-file!)
         hooks   (cond-> hooks
                   abort (assoc #'save/persist-file!
@@ -215,9 +217,10 @@
   (filterv #{:ref :schema} (:events attempt)))
 
 (defn- setup
-  []
+  [& [prepare]]
   (let [profile (#'eq/create-profile)
         id      (#'eq/seed-file profile {})
+        _       (when prepare (#'dt/replace-data id prepare))
         first   (attempt (#'dt/request profile id 0 "Strict") nil)]
     (t/is (= :new (:path first)))
     (t/is (= [:ref :schema] (checks first)))
@@ -281,6 +284,7 @@
     (t/is (= 2 (get-in outcome [:proof :revn])))))
 
 (t/deftest d-rules-cannot-certify-an-incremental-save (check-stale :rules :leaf-v1))
+(t/deftest rename-only-rules-cannot-certify-the-new-policy (check-stale :rules :incremental-rename-v1))
 (t/deftest another-file-is-not-a-valid-base (check-stale :id (uuid/next)))
 (t/deftest proof-does-not-extend-to-another-page (check-stale :page (uuid/next)))
 (t/deftest another-fragment-is-not-a-valid-base (check-stale :fragment (uuid/next)))
@@ -332,7 +336,7 @@
                        (fn [data]
                          (:data (build (with-meta {:id id :data data} {:current-page-id page})))))
     (let [first   (attempt (#'dt/request profile id 0 "Strict") nil)
-          outcome (attempt (assoc-in params [:commits 0 :changes 0 :id] (thi/id :child)) (:proof first))]
+          outcome (attempt (assoc-in params [:commits 0 :changes 0 :id] (thi/id :child)) (:proof first) :mode :both)]
       (t/is (some? (:proof first)))
       (check-full outcome)
       (t/is (= :ineligible (:path outcome)))
@@ -485,3 +489,202 @@
 
 (t/deftest rollback-after-a-hit-publishes-no-evidence
   (t/is (= :ref (:path (check-abort [:abort true])))))
+
+(defn- set-leaf
+  [attr value]
+  (#'eq/set-attr page leaf attr value))
+
+(defn- with-changes
+  [params changes]
+  (assoc-in params [:commits 0 :changes] changes))
+
+(defn- check-local
+  [mode changes & [prepare]]
+  (let [[params proof] (setup prepare)
+        id             (:id params)
+        before         (:stored (#'eq/get-state id))
+        outcome        (attempt (with-changes params changes) proof :mode mode)
+        after          (:stored (#'eq/get-state id))]
+    (t/is (= mode (:path outcome)))
+    (t/is (= (if (= :ref mode) [:schema] []) (checks outcome)))
+    (t/is (= 2 (get-in outcome [:result :saved-revn]) (get-in outcome [:proof :revn])))
+    (t/is (= (-> before (update :revn inc) (update :data cpc/process-changes changes)) after))
+    (t/is (not-any? #{:index :orphans :component :reference :whole-file :preload} (:events outcome)))
+    (when (= :both mode)
+      ;; The processor and the local check must each see every edited shape.
+      (t/is (= (* 2 (count changes)) (count (filter #{:shape} (:events outcome))))))
+    (get-in after [:data :pages-index page :objects])))
+
+(t/deftest local-schema-checks-a-renamed-rectangle
+  (t/is (= "New" (get-in (check-local :both [(set-leaf :name "New")]) [leaf :name]))))
+
+(t/deftest unknown-modes-cannot-select-a-validation-path
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (incv/hooks {} nil (volatile! nil) (volatile! nil) :unknown))))
+
+(t/deftest opacity-can-add-an-optional-attribute-without-creating-token-values
+  (let [shape (get (check-local :both [(set-leaf :opacity 0.25)]) leaf)]
+    (t/is (= 0.25 (:opacity shape)))
+    (t/is (not (contains? shape :token-values)))))
+
+(t/deftest opacity-can-remove-an-optional-attribute
+  (let [objects (check-local :both [(set-leaf :opacity nil)]
+                             #(cpc/process-changes % [(set-leaf :opacity 0.3)]))]
+    (t/is (not (contains? (get objects leaf) :opacity)))))
+
+(defn- with-tokens
+  [data]
+  (cpc/process-changes data [{:type :mod-obj :page-id page :id leaf
+                              :operations [{:type :set-token-values :values {:opacity 0.8 :fill "#ffffff"}}]}]))
+
+(t/deftest both-modes-account-for-clearing-all-resolved-token-values
+  (let [changes [(set-leaf :opacity 0.5)]
+        ref     (check-local :ref changes with-tokens)
+        both    (check-local :both changes with-tokens)]
+    (t/is (= ref both))
+    (t/is (= {} (get-in both [leaf :token-values])))))
+
+(t/deftest opacity-keeps-an-already-empty-token-map
+  (let [objects (check-local :both [(set-leaf :opacity 0.5)]
+                             #(cpc/process-changes (with-tokens %) [(set-leaf :opacity 0.2)]))]
+    (t/is (= {} (get-in objects [leaf :token-values])))))
+
+(t/deftest a-rename-must-preserve-resolved-token-values
+  (let [objects (check-local :both [(set-leaf :name "New")] with-tokens)]
+    (t/is (= {:opacity 0.8 :fill "#ffffff"} (get-in objects [leaf :token-values])))))
+
+(defn- two-renames
+  []
+  [(set-leaf :name "New") (#'eq/set-attr page sibling :name "Second")])
+
+(t/deftest both-modes-validate-independent-renames-in-one-commit
+  (let [ref  (check-local :ref (two-renames))
+        both (check-local :both (two-renames))]
+    (t/is (= ref both))
+    (t/is (= ["New" "Second"] (mapv #(get-in both [% :name]) [leaf sibling])))))
+
+(defn- check-delegation
+  [changes]
+  (let [[params proof] (setup)
+        outcome        (attempt (with-changes params changes) proof :mode :both)]
+    (check-full outcome)
+    (t/is (= 2 (get-in outcome [:result :saved-revn])))
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest mixed-changes-delegate-as-one-batch
+  (check-delegation [(set-leaf :opacity 0.3) (#'eq/set-attr page sibling :name "Other")]))
+
+(t/deftest repeated-rename-targets-delegate-together
+  (check-delegation [(set-leaf :name "Intermediate") (set-leaf :name "Final")]))
+
+(t/deftest a-later-change-can-fix-a-temporarily-broken-frame
+  (check-delegation [(set-leaf :frame-id (uuid/next)) (set-leaf :frame-id uuid/zero)]))
+
+(t/deftest geometry-is-not-a-local-style-change
+  (check-delegation [(set-leaf :width 20)]))
+
+(t/deftest an-ignored-rename-invalidates-the-entire-batch
+  (check-delegation [(set-leaf :name "New") (#'eq/set-attr page (uuid/next) :name "Absent")]))
+
+(defn- check-extra-write
+  [attr value]
+  (let [[params proof] (setup)
+        apply-redo     @#'save/apply-redo-changes
+        altered        (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes) [:data :pages-index page :objects leaf attr] value))
+        outcome        (attempt (with-changes params [(set-leaf :opacity 0.25)]) proof
+                                :mode :both :bindings {#'save/apply-redo-changes altered})]
+    (check-full outcome)
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest a-touched-write-is-not-an-opacity-effect
+  (check-extra-write :touched #{:fill-group}))
+
+(t/deftest a-remote-synced-write-is-not-an-opacity-effect
+  (check-extra-write :remote-synced true))
+
+(t/deftest clearing-tokens-cannot-introduce-a-token-map
+  (check-extra-write :token-values {}))
+
+(t/deftest clearing-tokens-cannot-install-new-values
+  (check-extra-write :token-values {:opacity 0.9}))
+
+(t/deftest a-mismatched-internal-id-cannot-select-another-leafs-ancestry
+  (let [[params proof] (setup)
+        apply-redo     @#'save/apply-redo-changes
+        altered        (fn [cfg file changes]
+                         (assoc-in (apply-redo cfg file changes) [:data :pages-index page :objects leaf :id] sibling))
+        outcome        (attempt params proof :mode :both :bindings {#'save/apply-redo-changes altered})]
+    (t/is (= :ineligible (:path outcome)))
+    (t/is (= :ref (first (checks outcome))))
+    (t/is (nil? (:proof outcome)))))
+
+(t/deftest an-invalid-opacity-is-still-rejected-by-the-processor
+  (let [[params proof] (setup)
+        params         (with-changes params [(set-leaf :opacity "invalid")])
+        control        (th/command! params)
+        outcome        (attempt params proof :mode :both)]
+    (t/is (= :data-validation (get-in outcome [:result :rejected :error :code])))
+    (t/is (= (get-in control [:result :rejected]) (get-in outcome [:result :rejected])))
+    (t/is (= :retry (:path outcome)))
+    (t/is (nil? (:proof outcome)))))
+
+(defn- check-final-failure
+  [damage code]
+  (let [[params proof] (setup)
+        params         (with-changes params [(set-leaf :opacity 0.5)])
+        apply-redo     @#'save/apply-redo-changes
+        altered        (fn [cfg file changes]
+                         (update-in (apply-redo cfg file changes) [:data :pages-index page :objects leaf] damage))
+        failures       (volatile! [])
+        recover        @#'save/repair-or-reject
+        observe        (fn [& args]
+                         (let [cause (last args)
+                               data  (ex-data cause)]
+                           (vswap! failures conj [(class cause) (ex-message cause)
+                                                  (select-keys data [:type :code :hint :details])
+                                                  (mapv #(select-keys % [:path :in :type :value])
+                                                        (get-in data [::sm/explain :errors]))]))
+                         (apply recover args))
+        bindings       {#'save/apply-redo-changes altered #'save/repair-or-reject observe}
+        control        (with-redefs-fn bindings #(th/command! params))
+        outcome        (with-redefs-fn bindings #(attempt params proof :mode :both))]
+    (t/is (= 2 (count @failures)))
+    (t/is (= (first @failures) (second @failures)))
+    (t/is (= code (get-in outcome [:result :rejected :error :code])))
+    (t/is (= (get-in control [:result :rejected]) (get-in outcome [:result :rejected])))
+    (t/is (empty? (get-in outcome [:result :written])))
+    (t/is (nil? (:proof outcome)))
+    outcome))
+
+(t/deftest an-invalid-final-shape-uses-ordinary-schema-diagnostics
+  (let [outcome (check-final-failure #(assoc % :opacity "invalid") :data-validation)]
+    (t/is (= :schema (:path outcome)))
+    (t/is (= [:ref :schema :ref :schema] (checks outcome)))))
+
+(t/deftest simultaneous-failures-keep-referential-priority
+  (let [outcome (check-final-failure #(assoc % :opacity "invalid" :width nil) :referential-integrity)]
+    (t/is (= [:ref :ref :schema] (checks outcome)))))
+
+(defn- count-shape-decodes
+  [n changes]
+  (let [prepare        #(cpc/process-changes % (mapv (fn [i] (th/add-rect-change page (uuid/custom 42 i))) (range n)))
+        [params proof] (setup prepare)
+        decode         transit/decode-str
+        calls          (volatile! 0)
+        record         (fn [s & [opts]]
+                         (let [value (decode s opts)]
+                           (when (cts/shape? value) (vswap! calls inc))
+                           value))
+        outcome        (with-redefs [transit/decode-str record]
+                         (attempt (with-changes params changes) proof :mode :both))]
+    (t/is (= :both (:path outcome)))
+    (t/is (= 2 (get-in outcome [:result :saved-revn])))
+    @calls))
+
+(t/deftest twice-as-many-untouched-siblings-do-not-increase-single-edit-decodes
+  (let [changes [(set-leaf :name "New")]]
+    (t/is (= 2 (count-shape-decodes 15 changes) (count-shape-decodes 31 changes)))))
+
+(t/deftest twice-as-many-untouched-siblings-do-not-increase-multiple-edit-decodes
+  (t/is (= 4 (count-shape-decodes 16 (two-renames)) (count-shape-decodes 32 (two-renames)))))
