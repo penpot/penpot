@@ -384,6 +384,20 @@ class ModuleCommandTests(unittest.TestCase):
         self.assertIn("pnpm run build:bundle && pnpm run test", out)
 
 
+class SeparatorTests(unittest.TestCase):
+    def test_section_separators_are_short_and_uniform(self):
+        code, out = run_ci("--dry-run", "frontend")
+
+        self.assertEqual(code, 0, out)
+        separators = [
+            line for line in out.splitlines()
+            if line and set(line) == {"━"}
+        ]
+        # Top configuration, module header and summary separators.
+        self.assertEqual(len(separators), 5, out)
+        self.assertEqual({len(line) for line in separators}, {30}, out)
+
+
 class ColorOutputTests(unittest.TestCase):
     def test_no_ansi_escapes_when_stdout_is_not_a_terminal(self):
         proc = subprocess.run(
