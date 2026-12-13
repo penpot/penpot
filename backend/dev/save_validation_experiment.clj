@@ -25,9 +25,7 @@
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [clojure.test :as t]
-   [save-validation-b :as b]
-   [save-validation-c :as c]
-   [save-validation-report :as report])
+   [save-validation-b :as b])
   (:import
    java.io.OutputStream
    java.lang.management.ManagementFactory
@@ -69,14 +67,14 @@
 
 (defn parse-options
   [[path candidate previous phase seed out :as args]]
-  (when-not (and (= 6 (count args)) (#{["aa" "original"] ["b" "original"] ["c" "b"]} [candidate previous])
+  (when-not (and (= 6 (count args)) (#{"aa" "b"} candidate) (= "original" previous)
                  (#{"verify" "diagnose" "measure"} phase)
                  (re-matches #"120[1-6]" seed)
                  (not (.exists (io/file out))))
-    (throw (ex-info "Expected fixture (aa original|b original|c b) verify|diagnose|measure seed new-directory" {})))
+    (throw (ex-info "Expected fixture aa|b original verify|diagnose|measure seed new-directory" {})))
   (cond-> {:path path :phase (keyword phase) :seed (parse-long seed) :out out
-           :candidate (keyword candidate) :previous (keyword previous)}
-    (not= candidate "aa") (assoc :margins margins :variant-id (if (= candidate "b") :propagated :guarded-ascent))))
+           :candidate (keyword candidate) :previous :original}
+    (= candidate "b") (assoc :margins margins :variant-id :propagated)))
 
 (defn- import-file
   [profile path]
@@ -149,7 +147,9 @@
   (let [cases [:s1 :s2 :s3 :s4-one :s4-four :s5]]
     (for [round    (range rounds)
           scenario (take 6 (drop (mod (+ seed round) 6) (cycle cases)))
-          [position variant] (map-indexed vector (report/arm-order candidate seed round))]
+          [position variant] (map-indexed vector (if (even? (+ seed round))
+                                                   [:original candidate]
+                                                   [candidate :original]))]
       {:scenario scenario :variant variant :position position :phase phase :round round})))
 
 (defn commits
@@ -209,7 +209,6 @@
         lookup    ctf/find-ref-shape
         library   ctf/find-component-file
         reference ctf/get-ref-shape
-        in-ref    (volatile! false)
         record    (fn [event] (.update trace (.getBytes (pr-str event) "UTF-8")))
         parents   cfh/get-parent-ids
         walking   (volatile! false)
@@ -220,7 +219,6 @@
      (fn [data & [opts]]
        (let [v (decode data opts)]
          (when (cts/shape? v)
-           (when @in-ref (increment :ref-decodes 1))
            (vswap! work update-in [:decodes @stage] (fnil inc 0)))
          v))
      #'fdata/load-pointer
@@ -250,10 +248,7 @@
          result))
      #'ctf/get-ref-shape
      (fn [data component shape & opts]
-       (vreset! in-ref true)
-       (let [result (try
-                      (apply reference data component shape opts)
-                      (finally (vreset! in-ref false)))]
+       (let [result (apply reference data component shape opts)]
          (increment :ref-attempts 1)
          (record [:attempt (:id data) (:id component) (:id shape) (:id result)])
          result))
@@ -313,23 +308,14 @@
       (fn [file libs changes]
         (original file libs changes)))))
 
-(defn- variant-hooks
-  [variant phase work]
-  (let [counts (when (= phase :diagnose) work)]
-    (case variant
-      :original {}
-      :aa {#'val/validate-file-affected (forward-validation phase work)}
-      :b (b/hooks counts)
-      :c (c/hooks {} counts)
-      :bc (c/hooks (b/hooks counts) counts))))
-
 (defn run-tests
   [namespaces]
   (doseq [n namespaces]
     (require n)
     (when-not (some (comp :test meta) (vals (ns-publics n)))
       (throw (ex-info "Empty test namespace" {:ns n}))))
-  (let [variants (into {} (for [arm [:original :aa :b :c :bc]] [arm (variant-hooks arm :verify nil)]))
+  (let [variants {:original {} :aa {#'val/validate-file-affected (forward-validation :verify nil)}
+                  :b (b/hooks nil)}
         bindings {(requiring-resolve 'save-validation-equivalence/*variants*) variants}
         summary  (with-bindings bindings (apply t/run-tests namespaces))]
     (when-not (and (pos? (:test summary)) (t/successful? summary))
@@ -340,10 +326,10 @@
   (let [stage   (volatile! :other)
         stats   (volatile! {})
         trace   (when (= phase :diagnose) (MessageDigest/getInstance "SHA-256"))
-        work    (volatile! {:pointers #{} :parent-walks 0 :parent-visits 0 :propagated 0 :fallbacks {}
-                            :ascents 0 :ascent-reads 0 :parent-links 0 :sibling-comparisons 0
-                            :child-visits 0 :ref-decodes 0 :ascent-fallbacks {}})
-        hooks   (merge (timers stage stats) (variant-hooks variant phase work))
+        work    (volatile! {:pointers #{} :parent-walks 0 :parent-visits 0 :propagated 0 :fallbacks {}})
+        hooks   (cond-> (timers stage stats)
+                  (= variant :b) (merge (b/hooks (when trace work)))
+                  (= variant :aa) (assoc #'val/validate-file-affected (forward-validation phase work)))
         hooks   (if trace (merge hooks (diagnostic-hooks stage work pointer hooks trace)) hooks)
         heap    (heap-used)
         before  (resources)
@@ -357,11 +343,9 @@
         delta   (merge-with - (resources) before)]
     (when (and (= phase :diagnose)
                (not (and (= (= :aa variant) (boolean (:pass-through @work)))
-                         (= (contains? #{:b :bc} variant) (pos? (:propagated @work)))
-                         (= (contains? #{:c :bc} variant) (pos? (:ascent-reads @work)))
-                         (or (#{:b :bc} variant) (pos? (:parent-visits @work)))
-                         (or (#{:c :bc} variant) (pos? (:child-visits @work)))
-                         (every? @work [:loads :resolutions :ref-attempts :sets])
+                         (= (= :b variant) (pos? (:propagated @work)))
+                         (or (= :b variant) (pos? (:parent-visits @work)))
+                         (every? @work [:loads :resolutions :ref-attempts :child-visits :sets])
                          (pos? (get-in @work [:decodes (if (= 4 (count (:commits params))) :preload :referential)] 0)))))
       (throw (ex-info "Inactive diagnostic hooks" (dissoc @work :pointers))))
     (when-not (and (every? @stats [:apply :referential :schema :persist])
@@ -407,7 +391,7 @@
 
 (defn check-trace
   [expected work]
-  (let [actual (select-keys work [:resolution-trace :resolutions :ref-attempts])]
+  (let [actual (select-keys work [:resolution-trace :resolutions :ref-attempts :child-visits])]
     (when (or (not (:resolution-trace actual)) (and expected (not= expected actual)))
       (throw (ex-info "Reference resolution changed" {})))
     actual))
@@ -457,8 +441,6 @@
          {:fixture fixture-sha
           :runner (digest (io/resource "save_validation_experiment.clj"))
           :heads (digest (io/resource "save_validation_b.clj"))
-          :membership (digest (io/resource "save_validation_c.clj"))
-          :schedule (digest (io/resource "save_validation_report.clj"))
           :java (System/getProperty "java.version")
           :processors (.availableProcessors (Runtime/getRuntime))
           :heap-limit (.maxMemory (Runtime/getRuntime))
@@ -474,7 +456,7 @@
     (with-system
       (fn []
         (when (= :verify phase)
-          (run-tests ['save-validation-equivalence 'save-validation-c-test]))
+          (run-tests ['save-validation-equivalence]))
         (let [profile (th/create-profile* 1)
               file-id (import-file profile path)
               {:keys [head cases]} (targets file-id)]
