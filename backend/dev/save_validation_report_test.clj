@@ -64,10 +64,9 @@
 (defn- samples
   [phase seed candidate]
   (vec
-   (for [scenario [:s1 :s2 :s3 :s4-one :s4-four :s5]
+   (for [scenario (report/cases candidate)
          round    (range (case phase :measure 12 :warmup 3 1))
-         position [0 1]
-         :let     [arm (if (even? (+ seed round position)) :original candidate)]]
+         [position arm] (map-indexed vector (report/arm-order candidate seed round))]
      {:phase phase
       :seed seed
       :run (str (name phase) "-" seed)
@@ -76,10 +75,13 @@
       :scenario scenario
       :signature (name scenario)
       :variant arm
+      :path (report/expected-path arm scenario)
       :outcome :accepted
       :rpc-ms (cond
                 (= phase :diagnose) 9999.0
                 (= arm :original) 100.0
+                (= arm :b-guarded-ref) 72.0
+                (= arm :guarded-ref) 80.0
                 (#{:s1 :s4-one} scenario) 90.0
                 (= scenario :s2) ({1201 80.0 1202 100.0 1203 110.0} seed 100.0)
                 (#{:s4-four :s5} scenario) 110.0
@@ -219,6 +221,48 @@
 (def ^:private b-options
   {:candidate :b :previous :original :variant-id :propagated
    :margins {:s1 1.5 :s2 2 :s3 1 :s4-one 10 :s4-four 10 :s5 2.5}})
+
+(def ^:private d-options
+  (assoc b-options :candidate :d :previous :b :variant-id :leaf-rename))
+
+(deftest leaf-report-pairs-each-mode-with-b-and-the-original
+  (with-samples d-options
+    (fn [dir]
+      (let [r    (edn/read-string (with-out-str (report/-main dir)))
+            s    (get-in r [:comparisons [:b :b-guarded-ref] :s1 :rpc-ms])
+            arms [[:original :b] [:original :guarded-ref] [:original :b-guarded-ref] [:b :b-guarded-ref]]]
+        (is (= :b (:previous r)))
+        (is (= 13 (count (:comparisons r))))
+        (is (= [10.0 20.0 28.0 20.0]
+               (mapv #(get-in r [:comparisons % :s1 :rpc-ms :paired :median-gain-pct]) arms)))
+        (is (= 1.5 (get-in r [:comparisons [:b :b-guarded-ref] :s1-new :epsilon])))
+        (is (= 36 (get-in s [:paired :n])))
+        (is (= 90.0 (get-in s [:b :p50])))
+        (is (= 72.0 (get-in s [:b-guarded-ref :p50])))
+        (is (= 18.0 (:mean-saving-ms s)))
+        (is (= [20.0 20.0] (:ci95-pct s)))))))
+
+(deftest missing-combined-arm-invalidates-the-whole-series
+  (let [blocks (into {} (for [[phase seed :as block] (keys series)]
+                          [block (samples phase seed :d)]))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Incomplete"
+                          (report/validate-series :d (update blocks [:measure 1202] pop))))))
+
+(deftest wrong-evidence-path-invalidates-a-sample
+  (let [blocks (into {} (for [[phase seed :as block] (keys series)]
+                          [block (samples phase seed :d)]))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid sample"
+                          (report/validate-series :d (assoc-in blocks [[:measure 1202] 0 :path] :new))))))
+
+(deftest break-even-uses-the-mean-cost-of-a-miss
+  (is (= {:hit-rate 0.2 :hits-to-recover 2}
+         (report/break-even 80.0 -20.0 -90.0))))
+
+(deftest a-costly-hit-cannot-amortize-acquisition
+  (is (nil? (report/break-even -1.0 -10.0 -50.0))))
+
+(deftest a-faster-miss-requires-no-minimum-hit-rate
+  (is (= {:hit-rate 0.0 :hits-to-recover 0} (report/break-even 80.0 3.0 5.0))))
 
 (deftest repetition-requires-three-new-processes
   (with-samples b-options

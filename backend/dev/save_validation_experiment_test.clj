@@ -28,6 +28,16 @@
     (t/is (= {:original 72 :b 72} (frequencies (map :variant rows))))
     (t/is (thrown? Exception (exp/parse-options (assoc args 2 "a"))))))
 
+(t/deftest leaf-schedule-keeps-every-control-and-evidence-state
+  (let [opts (exp/parse-options ["fixture" "d" "b" "measure" "1201" "unused-d-output"])
+        rows (exp/schedule 1201 :measure 12 (:candidate opts))
+        arms (set (map :variant rows))]
+    (t/is (= :b (:previous opts)))
+    (t/is (= 10 (count arms)))
+    (t/is (= 1200 (count rows)))
+    (t/is (= #{12} (set (vals (frequencies (map (juxt :variant :scenario) rows))))))
+    (t/is (= #{1 2} (set (vals (frequencies (map (juxt :variant :position :scenario) rows))))))))
+
 (t/deftest same-changes-with-different-commit-boundaries
   (let [target {:ids [1 2 3 4] :page-id 5}
         single (exp/commits target :s4-one "new" 6)
@@ -95,4 +105,5 @@
       (require 'save-validation-report-test)
       (exp/run-tests ['save-validation-experiment-test
                       'save-validation-report-test
+                      'save-validation-d-test
                       'save-validation-equivalence]))))

@@ -25,7 +25,9 @@
    [backend-tests.helpers :as th]
    [clojure.java.io :as io]
    [clojure.test :as t]
-   [save-validation-b :as b])
+   [save-validation-b :as b]
+   [save-validation-d :as d]
+   [save-validation-report :as report])
   (:import
    java.io.OutputStream
    java.lang.management.ManagementFactory
@@ -67,13 +69,15 @@
 
 (defn parse-options
   [[path candidate previous phase seed out :as args]]
-  (when-not (and (= 6 (count args)) (#{"aa" "b"} candidate) (= "original" previous)
+  (when-not (and (= 6 (count args))
+                 (contains? #{["aa" "original"] ["b" "original"] ["d" "b"]} [candidate previous])
                  (#{"verify" "diagnose" "measure"} phase)
                  (re-matches #"120[1-6]" seed)
                  (not (.exists (io/file out))))
-    (throw (ex-info "Expected fixture aa|b original verify|diagnose|measure seed new-directory" {})))
+    (throw (ex-info "Expected fixture (aa original|b original|d b) verify|diagnose|measure seed new-directory" {})))
   (cond-> {:path path :phase (keyword phase) :seed (parse-long seed) :out out
-           :candidate (keyword candidate) :previous :original}
+           :candidate (keyword candidate) :previous (keyword previous)}
+    (= candidate "d") (assoc :margins margins :variant-id :leaf-rename)
     (= candidate "b") (assoc :margins margins :variant-id :propagated)))
 
 (defn- import-file
@@ -90,24 +94,13 @@
       (throw (ex-info "Expected one file without linked libraries" {})))
     (first ids)))
 
-(defn- ordinary-leaf?
-  [objects shape]
-  (and (empty? (:shapes shape))
-       (string? (:name shape))
-       (not (cts/has-images? shape))
-       (#'save/ordinary-shape? objects (:id shape))
-       (loop [node shape]
-         (and (not-any? #(some? (get node %)) [:variant-id :variant-name :is-variant-container])
-              (or (= uuid/zero (:id node))
-                  (recur (get objects (:parent-id node))))))))
-
 (defn- page-targets
   [page expected-refs expected-rects]
   (let [objects  (:objects page)
         ids      (cfh/get-children-ids-with-self objects uuid/zero)
         shapes   (mapv #(get objects %) ids)
         rects    (filterv #(= :rect (:type %)) shapes)
-        leaves   (take 4 (filter #(ordinary-leaf? objects %) rects))
+        leaves   (take 4 (filter #(d/ordinary-leaf? objects %) rects))
         copies   (filter #(and (:shape-ref %) (empty? (:shapes %))) rects)
         refs     (count (filter :shape-ref shapes))
         position (zipmap ids (range))
@@ -144,12 +137,11 @@
 
 (defn schedule
   [seed phase rounds candidate]
-  (let [cases [:s1 :s2 :s3 :s4-one :s4-four :s5]]
+  (let [cases (report/cases candidate)
+        n     (count cases)]
     (for [round    (range rounds)
-          scenario (take 6 (drop (mod (+ seed round) 6) (cycle cases)))
-          [position variant] (map-indexed vector (if (even? (+ seed round))
-                                                   [:original candidate]
-                                                   [candidate :original]))]
+          scenario (take n (drop (mod (+ seed round) n) (cycle cases)))
+          [position variant] (map-indexed vector (report/arm-order candidate seed round))]
       {:scenario scenario :variant variant :position position :phase phase :round round})))
 
 (defn commits
@@ -196,6 +188,9 @@
          #'save/apply-redo-changes :apply
          #'val/validate-file-affected! :referential
          #'val/validate-file-schema-affected! :schema
+         #'d/prove :proof
+         #'d/get-evidence :evidence
+         #'d/check-leaf :schema
          #'save/persist-file! :persist
          #'save/repair-before-edit :repair
          #'save/apply-commits :retry}))
@@ -308,27 +303,39 @@
       (fn [file libs changes]
         (original file libs changes)))))
 
+(defn- heads?
+  [variant]
+  (or (= :b variant) (some #(= variant (second %)) report/modes)))
+
 (defn run-tests
   [namespaces]
   (doseq [n namespaces]
     (require n)
     (when-not (some (comp :test meta) (vals (ns-publics n)))
       (throw (ex-info "Empty test namespace" {:ns n}))))
-  (let [variants {:original {} :aa {#'val/validate-file-affected (forward-validation :verify nil)}
-                  :b (b/hooks nil)}
+  (let [variants (into {:original {} :aa {#'val/validate-file-affected (forward-validation :verify nil)}
+                        :b (b/hooks nil)}
+                       (for [variant (mapcat identity report/modes)]
+                         [variant (d/hooks (if (heads? variant) (b/hooks nil) {})
+                                           variant nil (volatile! nil) (volatile! nil) false)]))
         bindings {(requiring-resolve 'save-validation-equivalence/*variants*) variants}
         summary  (with-bindings bindings (apply t/run-tests namespaces))]
     (when-not (and (pos? (:test summary)) (t/successful? summary))
       (throw (ex-info "Experiment checks failed" summary)))))
 
 (defn- timed-save
-  [params {:keys [variant phase]} pointer]
+  [params {:keys [variant phase scenario]} pointer proof]
   (let [stage   (volatile! :other)
         stats   (volatile! {})
+        issued  (volatile! nil)
+        path    (volatile! nil)
+        expect  (report/expected-path variant scenario)
+        hit     (and (not= phase :verify) (#{:both :ref} expect))
         trace   (when (= phase :diagnose) (MessageDigest/getInstance "SHA-256"))
         work    (volatile! {:pointers #{} :parent-walks 0 :parent-visits 0 :propagated 0 :fallbacks {}})
         hooks   (cond-> (timers stage stats)
-                  (= variant :b) (merge (b/hooks (when trace work)))
+                  (heads? variant) (merge (b/hooks (when trace work)))
+                  expect (d/hooks variant proof issued path (= phase :verify))
                   (= variant :aa) (assoc #'val/validate-file-affected (forward-validation phase work)))
         hooks   (if trace (merge hooks (diagnostic-hooks stage work pointer hooks trace)) hooks)
         heap    (heap-used)
@@ -341,18 +348,32 @@
                            (check-result reply (:revn params))
                            ms)))
         delta   (merge-with - (resources) before)]
-    (when (and (= phase :diagnose)
+    (when-not (and (= expect @path)
+                   (= (boolean (#{:new :stale :ref :both} expect)) (some? @issued))
+                   (or (nil? @issued)
+                       (and (= (inc (:revn params)) (:revn @issued))
+                            (not= (second pointer) (:fragment @issued)))))
+      (throw (ex-info "Unexpected evidence path" {:expected expect :actual @path :issued (some? @issued)})))
+    (when (and trace hit
+               (or (:sets @work) (:resolutions @work) (:child-visits @work)
+                   (not (pos? (:loads @work 0))) (not (seq (:decodes @work)))))
+      (throw (ex-info "Unexpected selective work" (dissoc @work :pointers))))
+    (when (and trace (not hit)
                (not (and (= (= :aa variant) (boolean (:pass-through @work)))
-                         (= (= :b variant) (pos? (:propagated @work)))
-                         (or (= :b variant) (pos? (:parent-visits @work)))
+                         (= (boolean (heads? variant)) (pos? (:propagated @work)))
+                         (or (heads? variant) (pos? (:parent-visits @work)))
                          (every? @work [:loads :resolutions :ref-attempts :child-visits :sets])
                          (pos? (get-in @work [:decodes (if (= 4 (count (:commits params))) :preload :referential)] 0)))))
       (throw (ex-info "Inactive diagnostic hooks" (dissoc @work :pointers))))
-    (when-not (and (every? @stats [:apply :referential :schema :persist])
+    (when-not (and (every? @stats [:apply :schema :persist])
+                   (= (not hit) (contains? @stats :referential))
+                   (= (boolean (and expect (not= :batch expect))) (contains? @stats :proof))
+                   (= (some? @issued) (contains? @stats :evidence))
                    (= (contains? @stats :preload) (> (count (:commits params)) 1))
                    (not-any? @stats [:repair :retry]))
       (throw (ex-info "Unexpected save path" {:stages @stats})))
-    {:rpc-ms rpc-ms :stages @stats :outcome :accepted :fallback-reason nil
+    {:rpc-ms rpc-ms :stages (merge {:referential 0.0 :proof 0.0 :evidence 0.0} @stats)
+     :outcome :accepted :path @path :fallback-reason (when-not (#{:ref :both} @path) @path)
      :work (cond-> (assoc delta :max-observed-heap (max heap (heap-used)))
              (= phase :diagnose)
              (merge (dissoc @work :pointers)
@@ -396,6 +417,32 @@
       (throw (ex-info "Reference resolution changed" {})))
     actual))
 
+(defn- prepare
+  "A strict untimed save gives the next arm a real committed base. Never
+  carry evidence from a measured arm into the next arm."
+  [writer head target row value acquire]
+  (let [issued (volatile! nil)
+        path   (volatile! nil)
+        hooks  (if acquire (d/hooks {} :guarded-ref nil issued path false) {})
+        params (request head target (:scenario row) value)
+        start  (System/nanoTime)
+        reply  (probe hooks #(th/command! params))]
+    (check-result reply (:revn head))
+    (when (and acquire (not (and (= :new @path) @issued)))
+      (throw (ex-info "No strict baseline evidence" {:path @path})))
+    (write-row writer (assoc row :outcome :accepted :rpc-ms (elapsed start)))
+    (assoc (update head :revn inc) :current @issued :previous (:current head))))
+
+(defn- get-proof
+  [head {:keys [scenario variant]}]
+  (let [stamp (case scenario
+                (:s1 :s2) (:current head)
+                (:s1-stale :s2-stale) (:previous head)
+                nil)]
+    (if (and stamp (d/assumed? variant))
+      (assoc (dissoc stamp :main :dependencies) :assumed true)
+      stamp)))
+
 (defn- run-series
   [writer head cases {:keys [seed phase run candidate]}]
   (let [initial [{:scenario :s3 :variant :original :phase :initial}
@@ -406,30 +453,33 @@
                         (schedule seed phase (if (= :measure phase) 12 1) candidate))]
     (reduce
      (fn [head {:keys [phase scenario] :as row}]
-       (let [target (get cases scenario)
-             row    (assoc row :seed seed :run run :signature (:signature target))]
+       (let [target  (get cases (report/base-case scenario))
+             row     (assoc row :seed seed :run run :signature (:signature target))
+             acquire (and (= :d candidate) (#{:s1 :s2 :s1-stale :s2-stale} scenario))]
          (try
            (if (= phase :initial)
              (do
-               (write-row writer (merge row (timed-save (request head target scenario baseline) row nil)))
+               (write-row writer (merge row (timed-save (request head target scenario baseline) row nil nil)))
                (update head :revn inc))
-             (let [before (state head target baseline)
-                   sample (timed-save (request head target scenario changed) row (:pointer before))
+             (let [setup  (assoc row :phase :setup)
+                   head   (if (and acquire (zero? (:position row)))
+                            (let [first-save (prepare writer head target setup "Calibration 02" true)]
+                              (prepare writer first-save target setup baseline true))
+                            head)
+                   before (state head target baseline)
+                   sample (timed-save (request head target scenario changed) row (:pointer before)
+                                      (get-proof head row))
                    saved  (update head :revn inc)
                    after  (state saved target changed)]
                (when-not (= (:fingerprint before) (:fingerprint after))
                  (throw (ex-info "Rename changed additional attributes" {:scenario scenario})))
-               (when (= :diagnose phase)
+               (when (and (= :diagnose phase) (not (#{:ref :both} (:path sample))))
                  (vswap! traces update scenario check-trace (:work sample)))
                (write-row writer (cond-> (merge row sample)
                                    (= :diagnose phase)
                                    (assoc-in [:work :fragment-bytes] (fragment-size (:pointer after)))))
                ;; Every timed save sees the same names, even when S3 overlaps S1/S4/S5.
-               (let [start (System/nanoTime)
-                     reply (th/command! (request saved target scenario baseline))]
-                 (check-result reply (:revn saved))
-                 (write-row writer (assoc row :phase :reset :outcome :accepted :rpc-ms (elapsed start))))
-               (update saved :revn inc)))
+               (prepare writer saved target (assoc row :phase :reset) baseline acquire)))
            (catch Throwable cause
              (write-row writer (assoc row :outcome :failed))
              (throw cause)))))
@@ -441,6 +491,8 @@
          {:fixture fixture-sha
           :runner (digest (io/resource "save_validation_experiment.clj"))
           :heads (digest (io/resource "save_validation_b.clj"))
+          :leaf (digest (io/resource "save_validation_d.clj"))
+          :report (digest (io/resource "save_validation_report.clj"))
           :java (System/getProperty "java.version")
           :processors (.availableProcessors (Runtime/getRuntime))
           :heap-limit (.maxMemory (Runtime/getRuntime))
@@ -456,7 +508,7 @@
     (with-system
       (fn []
         (when (= :verify phase)
-          (run-tests ['save-validation-equivalence]))
+          (run-tests ['save-validation-equivalence 'save-validation-d-test]))
         (let [profile (th/create-profile* 1)
               file-id (import-file profile path)
               {:keys [head cases]} (targets file-id)]
