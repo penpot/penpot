@@ -14,6 +14,7 @@
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
@@ -35,6 +36,12 @@
         flip      (boolean (get-in shape [:text-path :flip]))
         shown     (contains? (mf/deref visible-text-paths-ref) id)
         envelope? (ctxp/envelope? shape)
+        open*     (mf/use-state true)
+        open?     (deref open*)
+
+        toggle-open
+        (mf/use-fn
+         #(swap! open* not))
 
         on-put
         (mf/use-fn
@@ -77,55 +84,57 @@
 
     [:section {:class (stl/css :element-set)
                :aria-label (tr "workspace.options.text-path.title")}
-     [:> title-bar* {:collapsable false
+     [:> title-bar* {:collapsable true
+                     :collapsed (not open?)
+                     :on-collapsed toggle-open
                      :title (tr "workspace.options.text-path.title")
                      :class (stl/css :title)}]
-     (if (some? (:text-path shape))
-       [:div {:class (stl/css :content)}
-        [:div {:class (stl/css :actions)}
-         [:> button* {:variant "secondary"
-                      :class (stl/css :action)
-                      :on-click on-edit}
-          (tr "workspace.options.text-path.edit")]
-         [:> button* {:variant "secondary"
-                      :class (stl/css :action)
-                      :on-click on-detach}
-          (tr "workspace.options.text-path.detach")]]
-        [:div {:class (stl/css :options)}
-         (when-not envelope?
-           [:*
-            [:> numeric-input* {:class (stl/css :offset-input)
-                                :property (tr "workspace.options.text-path.start-offset")
-                                :text-icon "%"
-                                :placeholder "--"
-                                :min 0
-                                :max 100
-                                :step 0.1
-                                :value (offset->percent shape)
-                                :on-change on-offset-change}]
-            [:> radio-buttons* {:name (str "text-path-flip-" id)
-                                :selected (when flip "flip")
-                                :allow-empty true
-                                :on-change on-flip-change
-                                :options [{:id (str "text-path-flip-" id)
-                                           :value "flip"
-                                           :label (tr "workspace.options.text-path.flip")
-                                           :icon i/flip-vertical}]}]])
-         [:> radio-buttons* {:name (str "text-path-show-" id)
-                             :selected (when shown "show")
-                             :allow-empty true
-                             :on-change on-show-change
-                             :options [{:id (str "text-path-show-" id)
-                                        :value "show"
-                                        :label (tr "workspace.options.text-path.show")
-                                        :icon i/path}]}]]]
-       [:div {:class (stl/css :content)}
-        [:div {:class (stl/css :actions)}
-         [:> button* {:variant "secondary"
-                      :class (stl/css :action)
-                      :on-click on-put}
-          (tr "workspace.options.text-path.put")]
-         [:> button* {:variant "secondary"
-                      :class (stl/css :action)
-                      :on-click on-distort}
-          (tr "workspace.options.text-path.distort")]]])]))
+     (when open?
+       (if (some? (:text-path shape))
+         [:div {:class (stl/css :content)}
+          [:div {:class (stl/css :options)}
+           (when-not envelope?
+             [:*
+              [:> numeric-input* {:class (stl/css :offset-input)
+                                  :property (tr "workspace.options.text-path.start-offset")
+                                  :text-icon "%"
+                                  :placeholder "--"
+                                  :min 0
+                                  :max 100
+                                  :step 0.1
+                                  :value (offset->percent shape)
+                                  :on-change on-offset-change}]
+              [:> radio-buttons* {:name (str "text-path-flip-" id)
+                                  :selected (when flip "flip")
+                                  :allow-empty true
+                                  :on-change on-flip-change
+                                  :options [{:id (str "text-path-flip-" id)
+                                             :value "flip"
+                                             :label (tr "workspace.options.text-path.flip")
+                                             :icon i/flip-vertical}]}]])
+           [:> radio-buttons* {:name (str "text-path-show-" id)
+                               :selected (when shown "show")
+                               :allow-empty true
+                               :on-change on-show-change
+                               :options [{:id (str "text-path-show-" id)
+                                          :value "show"
+                                          :label (tr "workspace.options.text-path.show")
+                                          :icon i/shown}]}]
+           [:> icon-button* {:variant "secondary"
+                             :aria-label (tr "workspace.options.text-path.edit")
+                             :icon i/path
+                             :on-click on-edit}]
+           [:> icon-button* {:variant "secondary"
+                             :aria-label (tr "workspace.options.text-path.detach")
+                             :icon i/detach
+                             :on-click on-detach}]]]
+         [:div {:class (stl/css :content)}
+          [:div {:class (stl/css :actions)}
+           [:> button* {:variant "secondary"
+                        :class (stl/css :action)
+                        :on-click on-put}
+            (tr "workspace.options.text-path.put")]
+           [:> button* {:variant "secondary"
+                        :class (stl/css :action)
+                        :on-click on-distort}
+            (tr "workspace.options.text-path.distort")]]]))]))
