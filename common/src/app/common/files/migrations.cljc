@@ -2522,6 +2522,78 @@
                 (cond-> page
                   (seq ids) (assoc :objects objects)))))))
 
+;; A transform that blew up could save a shape far outside the range the
+;; file schema accepts (e.g. :x 1.0E13), and then the whole file fails to
+;; load. Rebuild the box of such a shape: keep every valid value, move an
+;; invalid x or y to its board origin (0 when the board is missing or
+;; invalid too) and give an invalid width or height 100. Reset the
+;; rotation and transform and drop the text layout, which the workspace
+;; recalculates. Paths and bools take their box from their content, so
+;; this reset cannot repair them: a path or bool with out-of-range
+;; geometry still blocks the file.
+(def ^:private default-repaired-size 100)
+
+(defn- out-of-range?
+  [v]
+  (and (number? v) (not (sm/valid-safe-number? v))))
+
+(defn- out-of-range-geometry?
+  [{:keys [selrect points] :as shape}]
+  (or (out-of-range? (:x shape))
+      (out-of-range? (:y shape))
+      (out-of-range? (:width shape))
+      (out-of-range? (:height shape))
+      (out-of-range? (:rotation shape))
+      (some out-of-range? (vals selrect))
+      (some (fn [{:keys [x y]}] (or (out-of-range? x) (out-of-range? y))) points)
+      (some #(some out-of-range? ((juxt :a :b :c :d :e :f) %))
+            [(:transform shape) (:transform-inverse shape)])
+      (some #(some out-of-range? ((juxt :x :y :width :height) %))
+            (:position-data shape))))
+
+(defn- reset-geometry
+  [objects {:keys [x y width height] :as shape}]
+  (let [frame   (get objects (:frame-id shape))
+        valid   (fn [v default] (if (sm/valid-safe-number? v) v default))
+        x       (valid x (valid (:x frame) 0))
+        y       (valid y (valid (:y frame) 0))
+        width   (valid width default-repaired-size)
+        height  (valid height default-repaired-size)
+        selrect (grc/make-rect x y width height)]
+    (-> shape
+        (assoc :x x :y y :width width :height height)
+        (assoc :selrect selrect)
+        (assoc :points (grc/rect->points selrect))
+        (assoc :rotation 0)
+        (assoc :transform (gmt/matrix))
+        (assoc :transform-inverse (gmt/matrix))
+        (assoc :flip-x nil)
+        (assoc :flip-y nil)
+        (dissoc :position-data))))
+
+(defmethod migrate-data "0041-reset-out-of-range-geometry"
+  [data _]
+  (letfn [(fix-objects [container-id objects]
+            (reduce-kv (fn [result id shape]
+                         (if (and (not (cfh/path-shape? shape))
+                                  (not (cfh/bool-shape? shape))
+                                  (out-of-range-geometry? shape))
+                           (do
+                             (l/trc :hint "reset out-of-range geometry"
+                                    :container (str container-id)
+                                    :shape-id (str id))
+                             (assoc result id (reset-geometry objects shape)))
+                           result))
+                       objects
+                       objects))
+
+          (update-container [container]
+            (d/update-when container :objects #(fix-objects (:id container) %)))]
+
+    (-> data
+        (update :pages-index d/update-vals update-container)
+        (d/update-when :components d/update-vals update-container))))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2617,4 +2689,5 @@
          "0037-fix-shape-svg-attrs-and-defs-v2"
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
-         "0040-repair-collapsed-layout-children"]))
+         "0040-repair-collapsed-layout-children"
+         "0041-reset-out-of-range-geometry"]))
