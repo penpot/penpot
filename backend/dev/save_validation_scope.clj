@@ -7,7 +7,12 @@
 (ns save-validation-scope
   "Development-only dependency selection for strict saves."
   (:require
-   [app.common.files.validate :as val]))
+   [app.common.files.changes :as cpc]
+   [app.common.files.validate :as val]
+   [app.features.fdata :as fdata]
+   [save-validation-delta :as delta]
+   [save-validation-extended :as ext]
+   [save-validation-incremental :as incv]))
 
 ;; An inventory, not a substitute for the checks. A new code or branch
 ;; requires reviewing the readers in save-incremental-validation.md.
@@ -79,3 +84,71 @@
        (every? #(or (not= :mod-obj (:type %))
                     (<= 1 (count (:operations %)) 32))
                changes)))
+
+(defn- ordinary-name?
+  [shape]
+  (not-any? #(some? (get shape %))
+            [:component-id :main-instance :variant-id :variant-name :is-variant-container]))
+
+(defn- valid-page?
+  [file page-id {:keys [modified added removed fields]}]
+  (let [page    (get-in file [:data :pages-index page-id])
+        objects (:objects page)
+        work    (obligations modified)
+        errors  (volatile! [])]
+    (and (empty? fields) (empty? added) (empty? removed)
+         (every? #{:schema :geometry :name} (keys work))
+         (every? #(ordinary-name? (get objects %)) (:name work))
+         (with-bindings {#'val/*errors* errors}
+           (doseq [id (:geometry work)]
+             (#'val/check-geometry (get objects id) file page))
+           (empty? @errors))
+         (#'incv/valid-local-schema? objects (:schema work)))))
+
+(defn- covered?
+  [before after page-id]
+  (let [effect (delta/detect-batch (:data before) (:data after))]
+    (and (= :delta (:mode effect))
+         (= (inc (:revn before)) (:revn after))
+         (= (dissoc before :data :revn) (dissoc after :data :revn))
+         (empty? (:file effect)) (empty? (:components effect))
+         (every? #{page-id} (keys (:pages effect)))
+         (valid-page? after page-id (get-in effect [:pages page-id])))))
+
+(defn- get-stamp
+  [read-stamp cfg file page-id]
+  (when-let [stamp (read-stamp cfg file page-id)]
+    (assoc stamp :rules :incremental-scope-v1)))
+
+(defn- decide
+  [proof initial cfg before after libs]
+  (fdata/with-untracked
+    (let [page-id (:page initial)]
+      (cond
+        (not (and initial (= 1 (count libs)) (identical? before (get libs (:id before)))
+                  (empty? (:media-refs @cpc/*state*))
+                  (= initial (get-stamp #'ext/get-base-stamp cfg before page-id)))) :ineligible
+        (nil? proof) :new
+        (not= initial (dissoc proof :tree)) :stale
+        (not (true? (:tree proof))) :ineligible
+        (covered? before after page-id) :both
+        :else :effect))))
+
+(defn hooks
+  [bindings proof issued path]
+  (let [initial (volatile! nil)
+        admit   (fn [cfg file changes _]
+                  (let [id (:page-id (first changes))]
+                    (when (and (bounded? changes) (uuid? id)
+                               (= {:pages #{id} :schema #{id} :components #{}} (selection changes))
+                               (every? #(= id (:page-id %)) changes))
+                      (vreset! initial (get-stamp #'ext/get-initial-stamp cfg file id)))))
+        defer?  #(and (true? (:tree proof)) (= @initial (dissoc proof :tree)))
+        select  (fn [cfg before after libs _] (decide proof @initial cfg before after libs))
+        renew   (fn [cfg file id result]
+                  (when (:written result)
+                    (when-let [stamp (get-stamp #'ext/get-stamp cfg file id)]
+                      (when (and (#'ext/consistent-dependencies? @initial stamp file)
+                                 (or (= :both @path) (#'ext/certified-tree? file id)))
+                        (assoc stamp :tree true)))))]
+    (ext/guarded-hooks bindings issued path admit defer? select renew)))

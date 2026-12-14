@@ -439,7 +439,14 @@
                   :session-id (th/mk-uuid "s6-session")
                   :features cfeat/supported-features
                   :commits (blob/decode commits)}
+        notices  (volatile! [])
+        notify   @#'fu/send-notifications
         bindings (cond-> bindings
+                   (:observe-publication opts)
+                   (assoc #'fu/send-notifications
+                          (fn [cfg params file event]
+                            (vswap! notices conj event)
+                            (notify cfg params file event)))
                    fail-read (assoc #'fdata/load-pointer
                                     (fn [_ _ _] (throw (IOException. "S6 read failure")))))
         out      (with-redefs-fn bindings #(th/command! params))
@@ -469,6 +476,7 @@
             "Replaying the stored redo must recover exactly the persisted data")
       (t/is (= before after)))
     (normalize {:response (:result out)
+                :notifications @notices
                 :error (when error [(class error) (ex-message error) (ex-data error)])
                 :stored (:stored after)
                 :new-live-fragments (count live-ids)

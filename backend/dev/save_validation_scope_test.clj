@@ -6,17 +6,33 @@
 
 (ns save-validation-scope-test
   (:require
+   [app.common.files.changes :as cpc]
    [app.common.files.validate :as val]
+   [app.common.test-helpers.ids-map :as thi]
+   [app.common.transit :as transit]
    [app.common.types.file :as ctf]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
+   [app.rpc.commands.files-update :as save]
+   [app.util.blob :as blob]
+   [backend-tests.helpers :as th]
    [clojure.test :as t]
+   [save-validation-d-test :as dt]
+   [save-validation-delta :as delta]
+   [save-validation-equivalence :as eq]
+   [save-validation-extended :as ext]
+   [save-validation-extended-test :as et]
+   [save-validation-incremental-test :as it]
+   [save-validation-relations-test :as rt]
    [save-validation-scope :as scope]))
 
-(def ^:private page (uuid/next))
+(t/use-fixtures :each thi/test-fixture
+  (fn [run] (with-redefs [ext/hooks scope/hooks] (run))))
+
+(def ^:private page @#'eq/page-id)
 (def ^:private other (uuid/next))
-(def ^:private leaf (uuid/next))
+(def ^:private leaf @#'eq/rect-b)
 
 (t/deftest every-reported-family-has-a-policy
   (t/is (= val/error-codes (into #{} cat (vals scope/findings))))
@@ -69,3 +85,106 @@
     (t/is (scope/bounded? (vec (repeat 1024 change))))
     (t/is (not (scope/bounded? (vec (repeat 1025 change)))))
     (t/is (not (scope/bounded? [(update change :operations conj {:type :set})])))))
+
+(defn- opacity
+  [id]
+  (#'eq/set-attr page id :opacity 0.25))
+
+(t/deftest mixed-shape-types-and-assign-share-the-local-path
+  (let [ids     (mapv #(uuid/custom 15 %) (range 5))
+        changes (-> (mapv #(#'rt/add %1 %2 uuid/zero) [:circle :path :bool :group :text] ids)
+                    (assoc-in [2 :obj :bool-type] :union))
+        state   (#'et/setup #(cpc/process-changes % changes))
+        path    (second ids)]
+    (#'et/check-hit state [(mapv opacity (conj ids leaf))
+                           [{:type :mod-obj :page-id page :id path
+                             :operations [{:type :assign :value {:name "Curve"}}]}]])))
+
+(defn- frame-decodes
+  [n]
+  (let [state   (#'et/setup #(#'rt/prepare % n 0))
+        decode  transit/decode-str
+        counter (volatile! 0)
+        outcome (with-redefs [transit/decode-str (fn [s & [opts]]
+                                                   (let [v (decode s opts)]
+                                                     (when (cts/shape? v) (vswap! counter inc))
+                                                     v))]
+                  (#'et/attempt (first state) (second state) [[(opacity @#'rt/frame)]]))]
+    (t/is (= :both (:path outcome)))
+    (t/is (not-any? #{:index :orphans :ref :schema :preload} (:events outcome)))
+    @counter))
+
+(t/deftest frame-style-does-not-visit-the-subtree
+  (t/is (= (frame-decodes 8) (frame-decodes 64))))
+
+(t/deftest incompatible-rules-keep-the-preload-and-reacquire
+  (let [[params proof] (#'et/setup)
+        result         (#'et/attempt params (assoc proof :rules :incremental-v10)
+                                     [[(opacity leaf)] [(opacity @#'eq/rect-a)]])]
+    (t/is (= [:preload :ref :schema] (filter #{:preload :ref :schema} (:events result))))
+    (t/is (= :incremental-scope-v1 (get-in result [:proof :rules])))))
+
+(t/deftest changed-input (et/the-main-digest-must-match-the-bytes-the-save-actually-read))
+(t/deftest early-read (et/a-fragment-loaded-before-the-first-stamp-cannot-supply-evidence))
+(t/deftest retained-write (et/renewal-cannot-certify-a-retained-fragment-changed-after-validation))
+(t/deftest invalid-final-schema (et/an-unexplained-final-write-restores-the-deferred-preload))
+(t/deftest failed-application (et/invalid-suffix-retains-the-valid-prefix))
+
+(defn- check-abort
+  [bindings]
+  (let [[params proof] (#'et/setup)
+        issued         (volatile! nil)
+        events         (volatile! [])
+        hooks          (scope/hooks (#'it/observe events) proof issued (volatile! nil))
+        calls          (volatile! 0)
+        result         (with-redefs-fn (assoc (bindings hooks) #'save/send-notifications
+                                              (fn [& _] (vswap! calls inc)))
+                         #(th/command! params))]
+    (t/is (some? (:error result)))
+    (t/is (not-any? #{:prefix} @events))
+    (t/is (zero? @calls))
+    (t/is (nil? @issued))
+    (t/is (= 1 (get-in (#'eq/get-state (:id params)) [:stored :revn])))))
+
+(t/deftest selector-bugs-are-not-edit-errors
+  (check-abort #(assoc % #'delta/detect-batch (fn [& _] (throw (IllegalStateException. "Selector"))))))
+
+(t/deftest rollback-discards-the-certificate
+  (check-abort (fn [hooks]
+                 (assoc hooks #'save/persist-file!
+                        (fn [cfg file]
+                          ((get hooks #'save/persist-file!) cfg file)
+                          (throw (java.io.IOException. "Rollback")))))))
+
+(defn- check-media
+  [broken]
+  (let [profile (#'eq/create-profile)
+        image   (#'eq/create-image profile)
+        id      (#'eq/seed-file profile {:broken-frame broken})
+        result  (#'et/attempt (#'dt/request profile id 0 "Save") nil [[(#'eq/fill image)]])]
+    (t/is (= 1 (get-in result [:result :saved-revn])))
+    (t/is (= broken (some? (get-in result [:result :repair]))))
+    (t/is (nil? (:proof result)))
+    (t/is (= 1 (count (th/db-query :file-media-object {:file-id id}))))))
+
+(t/deftest relinking-without-repair (check-media false))
+(t/deftest relinking-after-repair (check-media true))
+
+(t/deftest a-proven-local-save-matches-a-fresh-ordinary-rpc
+  (let [profile (#'eq/create-profile)
+        acquire (blob/encode [(th/editor-commit [(opacity leaf)] 0)])
+        edit    (blob/encode [(th/editor-commit [(opacity @#'eq/rect-a)] 1)])
+        path    (volatile! nil)
+        run     (fn [candidate]
+                  (let [id     (#'eq/seed-file profile {})
+                        proof  (volatile! nil)
+                        hooks  (fn [base] (if candidate (scope/hooks {} base proof path) {}))
+                        save   (fn [payload] (#'eq/observe-save profile id payload {:observe-publication true}
+                                                                (hooks @proof)))]
+                    (save acquire)
+                    (save edit)))
+        control (run false)
+        hit     (run true)]
+    (t/is (= :both @path))
+    (t/is (= [2] (mapv :revn (:notifications hit))))
+    (t/is (= control hit))))

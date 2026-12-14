@@ -339,38 +339,26 @@
               (tree-effect? after page old (first changes) result)) :both
             :else :effect))))))
 
-(defn hooks
-  [bindings proof issued path]
+(defn guarded-hooks
+  "Separate admission from optional preloading. Selector failures are
+  experiment failures, never evidence of a bad client commit."
+  [bindings issued path admit defer? decide renew]
   (let [process (get bindings #'save/update-file-data! @#'save/update-file-data!)
         preload (get bindings #'save/decode-objects @#'save/decode-objects)
         pending (volatile! nil)
-        initial (volatile! nil)
-        admit   (fn [cfg file changes commits]
-                  (let [page-id (:page-id (first changes))]
-                    (vreset! initial (when (same-page? page-id changes)
-                                       (get-initial-stamp cfg file page-id)))
-                    (or (= 1 (count commits))
-                        (and (true? (:tree proof))
-                             (= (dissoc proof :tree) @initial)
-                             (or (setters-only? changes)
-                                 (and (= 2 (count commits))
-                                      (= 1 (count (:redo-changes (first commits))))
-                                      (registration? (peek changes))
-                                      (setters-only? (pop changes))
-                                      (main-sync? (pop changes))))))))
+        failure (volatile! nil)
         resume  (fn []
                   (when-let [args @pending]
                     (vreset! pending nil)
                     (apply preload args)))
         select  (fn [cfg before after libs changes]
-                  (let [reason (decide proof @initial cfg before after libs changes)]
-                    (if (= :both reason) (vreset! pending nil) (resume))
-                    reason))
-        renew   (fn [cfg file page-id result]
-                  (when (:written result)
-                    (when-let [stamp (get-stamp cfg file page-id)]
-                      (when (consistent-dependencies? @initial stamp file)
-                        (assoc stamp :tree (or (= :both @path) (certified-tree? file page-id)))))))
+                  (try
+                    (let [reason (decide cfg before after libs changes)]
+                      (if (= :both reason) (vreset! pending nil) (resume))
+                      reason)
+                    (catch Throwable cause
+                      (vreset! failure cause)
+                      (throw cause))))
         hooks   (d/attempt-hooks bindings issued path 1024 select (constantly nil) renew admit)
         recover (get hooks #'save/repair-or-reject)]
     (assoc hooks
@@ -385,10 +373,36 @@
            ;; ordinary validation or bisection, even if application itself fails.
            #'save/decode-objects
            (fn [file changes]
-             (if (nil? @path)
+             (if (and (nil? @path) (defer?))
                (vreset! pending [file changes])
                (preload file changes)))
            #'save/repair-or-reject
            (fn [& args]
+             (when-let [cause @failure] (throw cause))
              (resume)
              (apply recover args)))))
+
+(defn hooks
+  [bindings proof issued path]
+  (let [initial (volatile! nil)
+        admit   (fn [cfg file changes commits]
+                  (let [page-id (:page-id (first changes))]
+                    (vreset! initial (when (same-page? page-id changes)
+                                       (get-initial-stamp cfg file page-id)))
+                    (or (= 1 (count commits))
+                        (and (true? (:tree proof))
+                             (= (dissoc proof :tree) @initial)
+                             (or (setters-only? changes)
+                                 (and (= 2 (count commits))
+                                      (= 1 (count (:redo-changes (first commits))))
+                                      (registration? (peek changes))
+                                      (setters-only? (pop changes))
+                                      (main-sync? (pop changes))))))))
+        select  (fn [cfg before after libs changes]
+                  (decide proof @initial cfg before after libs changes))
+        renew   (fn [cfg file page-id result]
+                  (when (:written result)
+                    (when-let [stamp (get-stamp cfg file page-id)]
+                      (when (consistent-dependencies? @initial stamp file)
+                        (assoc stamp :tree (or (= :both @path) (certified-tree? file page-id)))))))]
+    (guarded-hooks bindings issued path admit (constantly true) select renew)))
