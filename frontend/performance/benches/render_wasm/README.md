@@ -642,6 +642,12 @@ snapped tile drag. `groups/resize-inner` measures an unsnapped resize of the
 inner group. `groups/drag-resize-pan-zoom` measures the four gestures
 separately and resets the reused scene after each successful attempt.
 
+In `mosaics/drag-coarse` and `mosaics/drag-fine`, both boards show the same
+four quadrants. One board has four squares and the other has 2,304. Each
+case moves one board by (48, 32) in eight steps, commits, then draws through
+`Full`. Compare the sum of the eight `:modifier/apply-preview-elapsed`
+values in each drag with the elapsed time of the whole main phase.
+
 The flex cases resize a row or column with one fill item between two fixed
 items. `flex/resize-row` and `flex/resize-column` measure one 12-pose resize.
 Their round-trip cases expand, contract and expand again in 12, 12 and 24

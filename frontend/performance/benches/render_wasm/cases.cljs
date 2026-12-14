@@ -39,6 +39,7 @@
    benches.render-wasm.scenes.groups
    benches.render-wasm.scenes.large-board
    benches.render-wasm.scenes.masks
+   benches.render-wasm.scenes.mosaics
    benches.render-wasm.scenes.paths
    benches.render-wasm.scenes.plus
    benches.render-wasm.scenes.rects

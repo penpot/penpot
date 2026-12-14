@@ -6,10 +6,12 @@
 
 (ns performance-tests.render-wasm.geometry-scenes-test
   (:require
+   [app.common.data :as d]
    [app.common.types.path :as path]
    [app.common.uuid :as uuid]
    [benches.render-wasm.cases :as cases]
    [benches.render-wasm.declarations :as decl]
+   [benches.render-wasm.runtime.scene :as scene]
    ;; These 3 register the scenes, do not remove
    [benches.render-wasm.scenes.masks]
    [benches.render-wasm.scenes.paths]
@@ -102,6 +104,42 @@
                           (= \8 (nth (str %) 14)))
                     ids))
       (t/is (= ids (mapv :id (get-swatches (build {:seed 43}))))))))
+
+(defn- build-case
+  [id]
+  (let [descriptor (d/seek #(= id (:id %)) (cases/collect-cases {:master-seed 42}))
+        recipe     (decl/registered-scene (:scene descriptor))]
+    {:view (:view descriptor)
+     :scene (scene/build recipe descriptor)}))
+
+(defn- check-mosaic
+  [instance label left side]
+  (let [id       (snapshot/ref-id instance label)
+        board    (get-in instance [:objects id])
+        squares  (helpers/children-of instance id)
+        colors   (group-by #(get-in % [:fills 0 :fill-color]) squares)
+        covered? (fn [color x y]
+                   (let [tiles (set (map helpers/selrect (get colors color)))]
+                     (every? tiles (for [dx (range 0 192 side)
+                                         dy (range 0 192 side)]
+                                     [(+ x dx) (+ y dy) side side]))))]
+    (t/is (= :frame (:type board)))
+    (t/is (= uuid/zero (:parent-id board)))
+    (t/is (false? (:show-content board)))
+    (t/is (= [left 32 384 384] (helpers/selrect board)))
+    (t/is (covered? "#496acc" left 32))
+    (t/is (covered? "#368780" (+ left 192) 32))
+    (t/is (covered? "#b14d65" left 224))
+    (t/is (covered? "#a16624" (+ left 192) 224))))
+
+(t/deftest mosaic-drags-start-with-the-same-four-quadrants
+  (let [coarse   (build-case :mosaics/drag-coarse)
+        fine     (build-case :mosaics/drag-fine)
+        instance (:scene coarse)]
+    (t/is (= coarse fine))
+    (t/is (= 2311 (count (:objects instance))))
+    (check-mosaic instance :coarse 32 192)
+    (check-mosaic instance :fine 544 8)))
 
 (t/deftest camera-cases-share-each-scene-seed
   (doseq [scene-id [:paths :plus :masks]]
