@@ -735,6 +735,91 @@ test.describe("Guides", () => {
   });
 });
 
+test.describe("Frame grid selects", () => {
+  test("Shows the grid type and orientation selects closed, open and changed", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.goToWorkspace();
+
+    await workspace.boardButton.click();
+    await workspace.clickWithDragViewportAt(128, 128, 200, 200);
+    await workspace.rightSidebar
+      .getByRole("button", { name: "Add guide" })
+      .click();
+
+    const gridOption = workspace.rightSidebar
+      .locator("[class*='frame_grid__grid-option']")
+      .first();
+    await expect(gridOption).toBeVisible();
+    const sidebarBox = await workspace.rightSidebar.boundingBox();
+    const gridBox = await gridOption.boundingBox();
+    // The guide row, with room above and below it for the open lists.
+    const clip = {
+      x: Math.floor(sidebarBox.x),
+      y: Math.floor(gridBox.y) - 160,
+      width: Math.ceil(sidebarBox.width),
+      height: 480,
+    };
+
+    const typeSelect = gridOption.locator("[class*='grid-type-select']");
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await typeSelect.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await typeSelect.click();
+    // The open lists render in a portal, outside the guide row.
+    const column = page.getByText("Columns", { exact: true });
+    await expect(column).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await column.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await column.click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    // The advanced options toggle has no accessible name yet.
+    await gridOption
+      .locator("button[class*='frame_grid__show-options']")
+      .click();
+    const orientationSelect = gridOption.locator(
+      "[class*='frame_grid__orientation-select']:not([class*='wrapper'])",
+    );
+    await expect(orientationSelect).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await orientationSelect.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await orientationSelect.click();
+    const center = page.getByText("Center", { exact: true });
+    await expect(center).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await center.hover();
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    await center.click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+
+    // A hidden guide shows its type select dimmed.
+    await gridOption.getByRole("button", { name: "Toggle guide" }).click();
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot({ clip, ...shot });
+  });
+});
+
 test.describe("Path actions", () => {
   test("Shows the path editing bar and its menus", async ({ page }) => {
     const workspace = new WorkspacePage(page);
