@@ -15,13 +15,14 @@
   (t/is (not (contains? (flags/parse flags/default [:disable-audit-log-gc])
                         :audit-log-gc))))
 
-(t/deftest page-encoding-is-opt-in-and-does-not-enable-file-features
+(t/deftest page-encoding-default-can-be-disabled-without-changing-file-features
   (let [defaults (flags/parse flags/default)
-        enabled  (flags/parse flags/default [:enable-file-page-encoding-v4])]
+        disabled (flags/parse flags/default [:disable-file-page-encoding-v4])]
     (t/is (contains? flags/varia :file-page-encoding-v4))
-    (t/is (not (contains? defaults :file-page-encoding-v4)))
-    (t/is (contains? enabled :file-page-encoding-v4))
-    (t/is (= defaults (flags/parse flags/default [:enable-file-page-encoding-v4
-                                                  :disable-file-page-encoding-v4])))
+    (t/is (contains? defaults :file-page-encoding-v4))
+    (t/is (not (contains? defaults :incremental-file-validation)))
+    (t/is (not (contains? disabled :file-page-encoding-v4)))
+    (t/is (= defaults (flags/parse flags/default [:disable-file-page-encoding-v4
+                                                  :enable-file-page-encoding-v4])))
     (t/is (= (features/get-enabled-features defaults)
-             (features/get-enabled-features enabled)))))
+             (features/get-enabled-features disabled)))))

@@ -553,7 +553,8 @@
   []
   (t/is (every? cf/flags [:file-validation :file-schema-validation]))
   (t/is (not-any? cf/flags [:soft-file-validation :soft-file-schema-validation
-                            :auto-file-snapshot :file-catch-up :redis-cache])))
+                            :auto-file-snapshot :file-catch-up :redis-cache
+                            :file-page-encoding-v4 :incremental-file-validation])))
 
 (defn- check-save
   [profile commits accepted opts]

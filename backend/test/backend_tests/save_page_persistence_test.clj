@@ -108,6 +108,17 @@
                        (into-array String ["step"]) (into-array String [step]))
       0.0))
 
+(t/deftest default-writer-can-be-disabled-between-strict-saves
+  (let [flags  (conj th/default-flags :enable-feature-fdata-pointer-map :disable-auto-file-snapshot
+                     :enable-file-validation :enable-file-schema-validation)
+        before (get-encoding-count)
+        saved  (binding [cf/flags (#'cf/parse-flags {:flags flags})]
+                 (save (create-file) [edit]))]
+    (t/is (= (inc before) (get-encoding-count)))
+    (binding [cf/flags (#'cf/parse-flags {:flags (conj flags :disable-file-page-encoding-v4)})]
+      (save saved [{:type :mod-page :id page :name "Changed"}]))
+    (t/is (= (inc before) (get-encoding-count)))))
+
 (t/deftest strict-save-counts-only-page-encoding-not-the-automatic-snapshot
   (let [params  (create-file)
         counts  #(mapv get-validation-count ["validate-affected" "validate-schema"])

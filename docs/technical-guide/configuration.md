@@ -1028,9 +1028,9 @@ Once enabled, the offload job moves one file per run inside a single transaction
 
 ### Page encoding
 
-The backend flag `enable-file-page-encoding-v4` in `PENPOT_FLAGS` is off by default. It lets `update-file-v2` compress modified page fragments in blocks instead of buffering the whole uncompressed page. It applies only to v4 fragments with an `ObjectsMap`. It does not enable fragmentation, change validation or select a storage backend.
+By default, `update-file-v2` compresses modified v4 page fragments with an `ObjectsMap` in blocks instead of buffering the whole uncompressed page. This does not enable fragmentation, change validation or select a storage backend.
 
-The histogram `penpot_rpc_update_file_page_encoding_v4_milliseconds` measures encoding time only. Its `_count` includes failed attempts and saves that roll back. To return to the ordinary writer, set `disable-file-page-encoding-v4` and restart the backend. Both writers use the same format, so existing pages need no migration.
+The histogram `penpot_rpc_update_file_page_encoding_v4_milliseconds` measures encoding time only. Its `_count` includes failed attempts and saves that roll back. To return to the ordinary writer, add `disable-file-page-encoding-v4` to `PENPOT_FLAGS` and restart the backend. Remove that flag and restart to restore the default. Both writers use the same format, so existing pages need no migration.
 
 ### Autosave
 

@@ -236,6 +236,7 @@
    :enable-token-typography-row
    :enable-inspect-styles
    :enable-feature-fdata-objects-map
+   :enable-file-page-encoding-v4
    :enable-feature-render-wasm
    :enable-feature-text-editor-wasm-html-paste
    :enable-token-import-from-library

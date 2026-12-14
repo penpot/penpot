@@ -28,6 +28,7 @@
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
+   [backend-tests.save-equivalence :as control]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.test :as t]
@@ -71,10 +72,7 @@
   (check-isolation (System/getenv "PENPOT_TEST_TENANT") (System/getenv "PENPOT_TEST_TMP_DIR"))
   (th/state-init
    (fn []
-     (binding [cf/flags (-> cf/flags
-                            (conj :file-validation :file-schema-validation)
-                            (disj :soft-file-validation :soft-file-schema-validation
-                                  :auto-file-snapshot :file-catch-up :redis-cache))]
+     (binding [cf/flags (control/strict-flags cf/flags)]
        (run)))))
 
 (defn parse-options
