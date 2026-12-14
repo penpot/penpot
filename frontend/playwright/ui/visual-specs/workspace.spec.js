@@ -462,6 +462,66 @@ test.describe("Component options", () => {
     });
   });
 
+  test("Shows the library select of the swap panel", async ({ page }) => {
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+    const mainFileId = "3622460c-3408-81e2-8005-2fd0e55888b7";
+    const sharedFileId = "3622460c-3408-81e2-8005-2fc938010233";
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.mockRPC(
+      new RegExp(`get\\-file\\?id=${mainFileId}`),
+      "workspace/get-file-9056_main.json",
+    );
+    await workspace.mockRPC(
+      new RegExp(`get\\-file\\?id=${sharedFileId}`),
+      "workspace/get-file-9056_shared.json",
+    );
+    await workspace.mockRPC(
+      "get-file-libraries?file-id=*",
+      "workspace/get-file-libraries-9056.json",
+    );
+    for (const [fileId, fragmentId, fixture] of [
+      [mainFileId, "6777aca0-5737-8169-8005-33b1ab0bcf8a", "main-1"],
+      [mainFileId, "6777aca0-5737-8169-8005-33b3eb8de897", "main-2"],
+      [sharedFileId, "3622460c-3408-81e2-8005-31859c15ff91", "shared-1"],
+      [sharedFileId, "3622460c-3408-81e2-8005-31859c15ff90", "shared-2"],
+    ]) {
+      await workspace.mockRPC(
+        `get-file-fragment?file-id=${fileId}&fragment-id=${fragmentId}`,
+        `workspace/get-file-fragment-9056_${fixture}.json`,
+      );
+    }
+    await workspace.goToWorkspace({
+      fileId: mainFileId,
+      pageId: "3622460c-3408-81e2-8005-2fd0e55888b8",
+    });
+
+    await workspace.layers.getByText("Rectangle", { exact: true }).click();
+    await workspace.rightSidebar.getByTestId("component-pill-button").click();
+    const select = workspace.rightSidebar.locator(
+      "[class*='component__swap-filters'] [role='combobox']",
+    );
+    await expect(select.first()).toBeVisible();
+    // The search box takes the focus: its blinking caret changes pixels.
+    await page.evaluate(() => document.activeElement.blur());
+    await page.mouse.move(0, 0);
+    await expect(workspace.rightSidebar).toHaveScreenshot(shot);
+
+    await select.first().click();
+    const option = page.getByRole("option", { name: "import component" });
+    await expect(option).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(workspace.rightSidebar).toHaveScreenshot(shot);
+
+    await option.hover();
+    await expect(workspace.rightSidebar).toHaveScreenshot(shot);
+
+    await option.click();
+    await expect(option).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await expect(workspace.rightSidebar).toHaveScreenshot(shot);
+  });
+
   test("Shows the annotation actions of a main component", async ({ page }) => {
     const workspace = new WorkspacePage(page);
     await workspace.setupEmptyFile();
