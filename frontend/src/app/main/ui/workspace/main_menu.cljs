@@ -12,6 +12,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.kitchen.installed :as kitchen]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
    [app.main.data.exports.assets :as de]
@@ -240,7 +241,11 @@
 
         show-nudge-options
         (mf/use-fn
-         #(modal/show! {:type :nudge-option}))]
+         #(modal/show! {:type :nudge-option}))
+
+        open-experiments
+        (mf/use-fn
+         #(dom/open-new-window "/#/settings/experiments"))]
 
     [:> dropdown-menu* {:show true
                         :class (stl/css :base-menu :sub-menu :pos-4)
@@ -342,7 +347,17 @@
         [:span {:class (stl/css :item-name)}
          (if (= renderer :wasm)
            (tr "workspace.header.menu.disable-webgl")
-           (tr "workspace.header.menu.enable-webgl"))]])]))
+           (tr "workspace.header.menu.enable-webgl"))]])
+
+     (when (seq kitchen/experiments)
+       [:> dropdown-menu-item* {:on-click    open-experiments
+                                :class       (stl/css :base-menu-item :submenu-item)
+                                :on-key-down (fn [event]
+                                               (when (kbd/enter? event)
+                                                 (open-experiments event)))
+                                :data-testid "experiments"
+                                :id          "file-menu-experiments"}
+        [:span {:class (stl/css :item-name)} (tr "labels.experiments")]])]))
 
 (mf/defc view-menu*
   {::mf/private true

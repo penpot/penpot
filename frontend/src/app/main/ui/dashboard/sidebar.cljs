@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.config :as cf]
+   [app.kitchen.installed :as kitchen]
    [app.main.data.auth :as da]
    [app.main.data.common :as dcm]
    [app.main.data.dashboard :as dd]
@@ -626,6 +627,10 @@
         (mf/use-fn
          #(on-click :settings-profile %))
 
+        handle-set-experiments
+        (mf/use-fn
+         #(on-click :settings-experiments %))
+
         on-menu-click
         (mf/use-fn
          (fn [event]
@@ -699,6 +704,12 @@
                                 :on-click handle-set-profile
                                 :data-testid "profile-profile-opt"}
         (tr "labels.your-account")]
+
+       (when (seq kitchen/experiments)
+         [:> dropdown-menu-item* {:class (stl/css :profile-dropdown-item)
+                                  :on-click handle-set-experiments
+                                  :data-testid "profile-experiments-opt"}
+          (tr "labels.experiments")])
 
        [:li {:class (stl/css :profile-separator)}]
 

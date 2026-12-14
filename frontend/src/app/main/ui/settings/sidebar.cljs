@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.config :as cf]
+   [app.kitchen.installed :as kitchen]
    [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
@@ -46,6 +47,9 @@
 (def ^:private go-settings-shortcuts
   #(st/emit! (rt/nav :settings-shortcuts)))
 
+(def ^:private go-settings-experiments
+  #(st/emit! (rt/nav :settings-experiments)))
+
 (defn- show-release-notes
   [event]
   (let [version (:main cf/version)]
@@ -65,6 +69,7 @@
         integrations?  (= section :settings-integrations)
         notifications? (= section :settings-notifications)
         shortcuts?     (= section :settings-shortcuts)
+        experiments?   (= section :settings-experiments)
         team-id        (or (dtm/get-last-team-id)
                            (:default-team-id profile))
 
@@ -128,6 +133,13 @@
                :on-click go-settings-integrations
                :data-testid "settings-integrations"}
           [:span {:class (stl/css :element-title)} (tr "labels.integrations")]])
+
+       (when (seq kitchen/experiments)
+         [:li {:class (stl/css-case :current experiments?
+                                    :settings-item true)
+               :on-click go-settings-experiments
+               :data-testid "settings-experiments"}
+          [:span {:class (stl/css :element-title)} (tr "labels.experiments")]])
 
        [:hr {:class (stl/css :sidebar-separator)}]
 

@@ -17,6 +17,7 @@
    [app.main.ui.modal :refer [modal-container*]]
    [app.main.ui.settings.change-email]
    [app.main.ui.settings.delete-account]
+   [app.main.ui.settings.experiments :refer [experiments-page*]]
    [app.main.ui.settings.feedback :refer [feedback-page*]]
    [app.main.ui.settings.integrations :refer [integrations-page*]]
    [app.main.ui.settings.notifications :refer [notifications-page*]]
@@ -88,7 +89,10 @@
           [:> notifications-page* {:profile profile}]
 
           :settings-shortcuts
-          [:> shortcuts-page* {:profile profile}])]]]]))
+          [:> shortcuts-page* {:profile profile}]
+
+          :settings-experiments
+          [:> experiments-page*])]]]]))
 
 (mf/defc settings-page*
   {::mf/lazy-load true}

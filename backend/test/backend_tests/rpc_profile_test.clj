@@ -1813,6 +1813,53 @@
     (t/is (th/ex-of-code? (:error out) :params-validation))))
 
 
+(t/deftest update-profile-props-accepts-experiments
+  ;; Kitchen stores the experiments a user turned on, with their variant
+  (let [profile (th/create-profile* 1)
+        data    {::th/type :update-profile-props
+                 ::rpc/profile-id (:id profile)
+                 :props {:experiments {:viewer-board-link {}
+                                       :double-click-last-shape {:variant :last-size}}}}
+        out     (th/command! data)]
+
+    (t/is (nil? (:error out)))
+
+    (let [saved (th/db-get :profile {:id (:id profile)})
+          props (profile/decode-row saved)]
+      (t/is (= {:viewer-board-link {}
+                :double-click-last-shape {:variant :last-size}}
+               (get-in props [:props :experiments]))))))
+
+
+(t/deftest update-profile-props-replaces-experiments
+  ;; Turning an experiment off sends the map without it
+  (let [profile (th/create-profile* 1)
+        params  {::th/type :update-profile-props
+                 ::rpc/profile-id (:id profile)}]
+
+    (th/command! (assoc params :props {:experiments {:viewer-board-link {}
+                                                     :font-change {}}}))
+    (th/command! (assoc params :props {:experiments {:font-change {}}}))
+
+    (let [saved (th/db-get :profile {:id (:id profile)})
+          props (profile/decode-row saved)]
+      (t/is (= {:font-change {}}
+               (get-in props [:props :experiments]))))))
+
+
+(t/deftest update-profile-props-rejects-invalid-experiments
+  ;; Each experiment entry is a closed map with an optional keyword variant
+  (let [profile (th/create-profile* 1)
+        data    {::th/type :update-profile-props
+                 ::rpc/profile-id (:id profile)
+                 :props {:experiments {:viewer-board-link {:variant 42}}}}
+        out     (th/command! data)]
+
+    (t/is (th/ex-info? (:error out)))
+    (t/is (th/ex-of-type? (:error out) :validation))
+    (t/is (th/ex-of-code? (:error out) :params-validation))))
+
+
 (t/deftest update-profile-props-rejects-oversized-props
   ;; The merged props must not exceed :profile-props-max-size
   (let [profile (th/create-profile* 1)]

@@ -54,6 +54,13 @@
    [:big {:optional true} ::sm/number]
    [:small {:optional true} ::sm/number]])
 
+(def schema:experiments
+  "Kitchen experiments the user turned on, by experiment id, with the
+  variant they chose. An entry without variant uses the default one."
+  [:map-of {:gen/max 10} :keyword
+   [:map {:closed true}
+    [:variant {:optional true} :keyword]]])
+
 (def system-managed-props
   "Props keys managed by the system (not user-writable via RPC)."
   #{:subscription :plugins})
@@ -78,7 +85,8 @@
    [:workspace-visited {:optional true} ::sm/boolean]
    [:custom-shortcuts {:optional true}
     [:map-of {:gen/max 10} :keyword [:map-of :keyword :string]]]
-   [:nudge {:optional true} schema:nudge]])
+   [:nudge {:optional true} schema:nudge]
+   [:experiments {:optional true} schema:experiments]])
 
 (def schema:props-writeable
   "Props schema for user-writable fields (excludes system-managed keys)."

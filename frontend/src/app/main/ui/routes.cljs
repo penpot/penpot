@@ -49,6 +49,7 @@
           :settings-integrations
           :settings-notifications
           :settings-shortcuts
+          :settings-experiments
           :frame-preview
           :viewer
           :render-sprite
@@ -97,7 +98,8 @@
     ["/subscriptions" :settings-subscription]
     ["/integrations"  :settings-integrations]
     ["/notifications" :settings-notifications]
-    ["/shortcuts"     :settings-shortcuts]]
+    ["/shortcuts"     :settings-shortcuts]
+    ["/experiments"   :settings-experiments]]
 
    ["/frame-preview" :frame-preview]
 

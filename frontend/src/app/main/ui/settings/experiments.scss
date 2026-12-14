@@ -1,0 +1,50 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) KALEIDOS SUBSIDIARY SL
+
+@use "./profile" as *;
+@use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
+
+.page-description,
+.experiment-description {
+  color: var(--color-foreground-secondary);
+}
+
+.experiment-list {
+  display: flex;
+  flex-direction: column;
+  margin-block-start: var(--sp-xl);
+}
+
+.experiment {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-l);
+  padding-block: var(--sp-l);
+  border-block-start: $b-1 solid var(--color-background-quaternary);
+}
+
+.experiment-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+}
+
+.experiment-name {
+  color: var(--color-foreground-primary);
+}
+
+.experiment-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-m);
+  flex-shrink: 0;
+}
+
+.variant-select {
+  inline-size: $sz-160;
+}
