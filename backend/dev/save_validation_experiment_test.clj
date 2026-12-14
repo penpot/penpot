@@ -207,4 +207,5 @@
                       'save-validation-extended-test
                       'save-validation-scope-test
                       'save-validation-delta-test
+                      'save-validation-product-test
                       'save-validation-equivalence]))))

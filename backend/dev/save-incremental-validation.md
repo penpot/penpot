@@ -1,6 +1,6 @@
 # Incremental validation of `update-file-v2`: control and dependency matrix
 
-This is a development experiment, not a new save path. The control is the current strict save in `app.rpc.commands.files-update`, **not** full-file validation. The question is which checks could change their answer after applying the whole batch to a previously checked server state. An unchanged result is not proof of a healthy base.
+The validation experiments use the current strict save in `app.rpc.commands.files-update` as the control, **not** full-file validation. The question is which checks could change their answer after applying the whole batch to a previously checked server state. An unchanged result is not proof of a healthy base. The [integrated writer comparison](#integrated-writer-series-a) tests the product encoding flag without replacing either validator.
 
 **[Initial short screen](#results-2026-12-14):** with current evidence, ordinary leaf edits on the two large imported pages saved 72–78% of the complete RPC. No fallback cleared 10%. The [mixed-page extension](#mixed-page-extension) tests more edits on the same two pages, not the frequency of those edits in production.
 
@@ -734,3 +734,48 @@ A separate diagnostic captured the combined page bytes in memory during `objects
 | Stock | 165.9 → 99.3 ms | 40.1% | 555.2 → 391.1 ms | 928.5 → 412.1 MB |
 
 Allocation fell 55.6% for encoding alone. The JVM reported one collection taking 24 ms during the second stock batch and none in the other three batches. The first pair also improved without a collection. These are short batches on independent copies of the same page. They do not measure sustained collection pressure, peak memory, database writes, row locks or concurrent RPC throughput.
+
+## Integrated writer: series A
+
+On 2026-12-14, `save-validation-product` compared the registered `update-file-v2` method with and without `:file-page-encoding-v4`. Both arms ran `:file-validation` and `:file-schema-validation` with no soft checks, incremental validation, automatic snapshots, `file-catch-up` or `redis-cache`. Unlike the linked `objects-stream` experiment, neither arm used experimental encoding hooks or reused validation results. Do not add the gains from these two comparisons.
+
+The command below defines one series, not a CI check. Use a dedicated JVM on a quiet machine. The sequential persistence timer temporarily rebinds `persist-file!`. Keep the log, source signatures, runtime manifest and samples private. Never repeat a case to improve a result or fill a gap. A wrong route, failed reset or missing observation invalidates the series.
+
+```sh
+set -eu
+umask 077
+mkdir -p .ci-logs
+out=$(mktemp -d "$PWD/.ci-logs/product-save-XXXXXX")
+./scripts/run-isolated run --version 18 -- clojure -M:dev -m save-validation-product \
+  - - "$out/run" writer >"$out/log" 2>&1
+```
+
+The generator uses seed 1201, one root and blocks of one frame and up to 127 rectangles. Every fourth generated name includes Unicode; the others use ASCII. The editor helper produces one `:mod-obj` setting one leaf's `:opacity` from 1 to 0.65. Each save starts from a fresh file with the same logical data, `fdata/pointer-map`, `fdata/objects-map`, local `db` storage and v4 pages. The harness restores the real feature resolver, checks the stored base without migration and verifies both arms and their ordinary undo saves before timing. It checks independent reads of the data, revision, flat and grouped redo and restored base for every observation.
+
+One JVM ran the three sizes in ascending order with no warm-up: Java 27.0.1.1+4, Clojure 1.12.7, 16 processors, 15.16 GiB maximum heap, G1, Fressian 0.6.8, zstd-jni 1.5.7-28 and isolated PostgreSQL 18.7. No RPC concurrency limiter was installed in this system. All 12 observations passed. Outside the timer, registry deltas showed one library resolution, change application and pass of each strict validator per save. The streamed page count rose by one for each writer save and zero for controls and resets.
+
+Each pair shows **control → writer** regardless of which ran first. RPC time includes commit and callbacks, not HTTP. Persistence includes the page encoder. Only the writer has a separate encoder metric; ordinary page time and time holding the lock apart from waiting were unavailable. Single commits did not call `decode-objects`. No detector or evidence check ran. CPU and allocations cover the calling thread only. Gains use unrounded values.
+
+| Objects | First RPC | RPC (ms) | RPC gain | Persistence (ms) | Writer page (ms) | CPU (ms) | Allocation (MB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | Writer | 12.87 → 15.14 | −17.66% | 3.63 → 4.95 | 1.07 | 9.02 → 10.90 | 2.70 → 2.92 |
+| 32 | Control | 12.51 → 12.71 | −1.59% | 2.49 → 2.37 | 0.66 | 8.37 → 10.43 | 2.61 → 2.91 |
+| 1,024 | Writer | 36.33 → 33.90 | 6.69% | 7.38 → 5.60 | 2.77 | 32.28 → 31.25 | 59.70 → 56.60 |
+| 1,024 | Control | 35.01 → 33.59 | 4.03% | 7.99 → 5.20 | 2.49 | 31.05 → 30.42 | 59.86 → 56.60 |
+| 16,384 | Writer | 386.52 → 376.16 | 2.68% | 60.37 → 49.53 | 36.83 | 373.23 → 363.55 | 947.26 → 887.89 |
+| 16,384 | Control | 390.40 → 375.78 | 3.75% | 60.46 → 47.23 | 33.36 | 375.76 → 350.58 | 947.26 → 887.89 |
+
+Validation stage counters have whole-millisecond resolution. Library resolution recorded zero milliseconds throughout. The only JVM collection took 11 ms during the last writer RPC. Raw bytes exclude the six-byte header; compressed page bytes include it. Total bytes count the main blob, edited page, revision payload and flat changes, not PostgreSQL overhead.
+
+| Objects | First RPC | Apply (ms) | Referential (ms) | Schema (ms) | Raw bytes | Page bytes | Total bytes |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | Writer | 0 → 1 | 1 → 1 | 0 → 0 | 32,720 | 2,540 → 2,542 | 3,288 → 3,290 |
+| 32 | Control | 1 → 0 | 0 → 3 | 0 → 0 | 32,720 | 2,540 → 2,542 | 3,288 → 3,290 |
+| 1,024 | Writer | 2 → 2 | 15 → 16 | 5 → 5 | 1,042,345 | 60,024 → 60,012 | 60,770 → 60,760 |
+| 1,024 | Control | 2 → 2 | 14 → 15 | 4 → 5 | 1,042,345 | 60,024 → 60,012 | 60,771 → 60,760 |
+| 16,384 | Writer | 25 → 25 | 211 → 210 | 85 → 86 | 16,675,934 | 921,040 → 929,883 | 921,787 → 930,631 |
+| 16,384 | Control | 27 → 24 | 212 → 228 | 85 → 71 | 16,675,934 | 921,040 → 929,883 | 921,788 → 930,630 |
+
+**Decision:** keep the writer as an independent opt-in without waiting for validation evidence. No size met the 10% RPC threshold. On the largest page, persistence fell by 18.0% and 21.9%, allocation fell by 6.3% in both orders and page size grew by 0.96%. Both writers already took less than 100 ms to persist this synthetic page. The two strict checks took much longer than persistence.
+
+**Do not enable it generally.** On 32 objects both RPCs slowed down. CPU rose by 20.9% and 24.7%, and allocation by 8.0% and 11.5%. Both costs exceed the 5% review threshold in both orders. Resolve or justify that cost before wider use. Two pairs do not establish production latency, sustained GC pressure, peak memory, throughput or database durability.
