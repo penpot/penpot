@@ -72,13 +72,10 @@
   grid-template-columns: subgrid;
 }
 
-.format-select {
-  grid-column: span 3;
-  padding: 0;
-}
-
+// The scale select is as wide as the format one, so "0.75x" fits.
+.format-select,
 .size-select {
-  grid-column: span 2;
+  grid-column: span 3;
   padding: 0;
 }
 
@@ -86,7 +83,7 @@
   @extend %input-element;
   @include use-typography("body-small");
 
-  grid-column: span 3;
+  grid-column: span 2;
 }
 
 .export-btn {
