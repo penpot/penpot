@@ -4,9 +4,12 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+// Only for %input-element: the suffix input moves to the DS with the text
+// inputs group.
 @use "refactor/common-refactor.scss" as deprecated;
+@use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
 @use "ds/typography.scss" as *;
-@use "ds/_utils.scss" as *;
 
 .element-set {
   padding-block-end: var(--sp-l);
@@ -39,7 +42,16 @@
 }
 
 .label {
-  @extend %mixed-bar;
+  @include use-typography("body-small");
+
+  display: flex;
+  align-items: center;
+  flex-grow: 1;
+  border-radius: $br-8;
+  block-size: $sz-32;
+  padding: var(--sp-s);
+  background-color: var(--color-background-tertiary);
+  color: var(--color-foreground-primary);
 }
 
 .actions {
@@ -63,19 +75,11 @@
 .format-select {
   grid-column: span 3;
   padding: 0;
-
-  .dropdown {
-    inline-size: px2rem(80);
-  }
 }
 
 .size-select {
   grid-column: span 2;
   padding: 0;
-
-  .dropdown {
-    inline-size: px2rem(80);
-  }
 }
 
 .suffix-input {

@@ -75,12 +75,6 @@
 .size-select {
   grid-column: span 2;
   padding: 0;
-
-  .dropdown-upwards {
-    inset-block-start: unset;
-    inset-block-end: px2rem(36);
-    inline-size: px2rem(80);
-  }
 }
 
 .suffix-input {
