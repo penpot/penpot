@@ -62,6 +62,22 @@
                    (t/is (instance? js/FormData (.-body options)))
                    (t/is (not (.has headers "content-type"))))))))))
 
+(t/deftest ^:async batch-thumbnail-request-uses-multipart-with-repeated-fields
+  (let [file-id #uuid "c4ed5d5a-37d6-4ddf-8ef3-afc1ce315715"
+        [url ^js options] (await (capture-request :create-file-object-thumbnails
+                                                  {:file-id file-id
+                                                   :object-ids ["a" "b"]
+                                                   :tags ["frame" "frame"]
+                                                   :media ["x" "y"]}))
+        form              (.-body options)]
+    (t/is (str/includes? (str url) "/api/main/methods/create-file-object-thumbnails"))
+    (t/is (str/includes? (str url) (str file-id)))
+    (t/is (instance? js/FormData form))
+    (t/is (= ["a" "b"] (js->clj (.getAll form "object-ids"))))
+    (t/is (= ["frame" "frame"] (js->clj (.getAll form "tags"))))
+    (t/is (= 2 (count (js->clj (.getAll form "media")))))
+    (t/is (= (str file-id) (.get form "file-id")))))
+
 (t/deftest ^:async streaming-requests-use-transit-and-preserve-headers
   (let [command ::sse/export-binfile
         payload {:type :progress :id #uuid "c4ed5d5a-37d6-4ddf-8ef3-afc1ce315715"}
