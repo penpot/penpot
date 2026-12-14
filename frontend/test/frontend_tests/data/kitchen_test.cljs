@@ -13,6 +13,7 @@
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.kitchen :as kitchen]
    [potok.v2.core :as ptk]))
 
 (defn- state-with-experiments
@@ -51,7 +52,13 @@
     (t/is (= {:double-click-last-shape {:variant :last-size}} (get-experiments state)))))
 
 (t/deftest active-experiments-come-from-the-profile
-  (t/is (= {:double-click-last-shape :last-size}
-           (dk/get-active-experiments
-            (state-with-experiments {:double-click-last-shape {:variant :last-size}
-                                     :not-installed {}})))))
+  (kitchen/with-installed
+    (fn []
+      (t/is (= {:double-click-last-shape :last-size}
+               (dk/get-active-experiments
+                (state-with-experiments {:double-click-last-shape {:variant :last-size}
+                                         :not-installed {}})))))))
+
+(t/deftest no-experiment-is-active-when-none-is-installed
+  (t/is (= {} (dk/get-active-experiments
+               (state-with-experiments {:double-click-last-shape {:variant :last-size}})))))

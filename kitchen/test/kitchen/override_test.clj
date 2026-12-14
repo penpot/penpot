@@ -88,17 +88,34 @@
                             "(def header*\n"
                             "  (app.kitchen.runtime/override-component \"header*\" header--overrides header--core*))"))))
 
-(t/deftest apply-overrides-requires-the-runtime-and-the-replacements
+(t/deftest apply-overrides-requires-the-runtime-and-the-replacements-in-order
   (t/is (str/starts-with? (override/apply-overrides h/viewer-header [title-target header-target])
                           (str "(ns app.main.ui.viewer.header\n"
                                "  (:require\n"
-                               "   [rumext.v2 :as mf]\n"
                                "   [app.kitchen.runtime]\n"
                                "   [exp.board-link.viewer]\n"
-                               "   [exp.other.viewer]))\n"))))
+                               "   [exp.other.viewer]\n"
+                               "   [rumext.v2 :as mf]))\n"))))
 
 (t/deftest apply-overrides-adds-a-require-clause-when-missing
   (t/is (str/starts-with? (override/apply-overrides "(ns a)\n\n(defn f\n  [])\n"
                                                     [{:name "f" :kind :function
                                                       :overrides [["x" "exp.x.a/f"]]}])
                           "(ns a\n  (:require\n   [app.kitchen.runtime]\n   [exp.x.a]))")))
+
+(t/deftest apply-overrides-keeps-js-requires-first
+  (t/is (str/starts-with? (override/apply-overrides (str "(ns a\n"
+                                                         "  (:require\n"
+                                                         "   [\"react\" :as react]\n"
+                                                         "   [app.common.data :as d]\n"
+                                                         "   [potok.v2.core :as ptk]))\n\n"
+                                                         "(defn f\n  [])\n")
+                                                    [{:name "f" :kind :function
+                                                      :overrides [["x" "exp.x.a/f"]]}])
+                          (str "(ns a\n"
+                               "  (:require\n"
+                               "   [\"react\" :as react]\n"
+                               "   [app.common.data :as d]\n"
+                               "   [app.kitchen.runtime]\n"
+                               "   [exp.x.a]\n"
+                               "   [potok.v2.core :as ptk]))\n"))))

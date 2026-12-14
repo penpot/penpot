@@ -37,17 +37,20 @@
   (dm/get-in state [:profile :props :experiments]))
 
 (defonce ^:private last-active
-  ;; The user's experiments and the active set computed from them, so
-  ;; dispatchers recompute it only when the profile changes.
-  (volatile! [nil {}]))
+  ;; The installed list, the user's experiments and the active set
+  ;; computed from them, so dispatchers recompute it only when one of
+  ;; them changes.
+  (volatile! [nil nil {}]))
 
 (defn- resolve-active-experiments
   [user-experiments]
-  (let [[input output] @last-active]
-    (if (identical? input user-experiments)
+  (let [installed                 installed/experiments
+        [installed* input output] @last-active]
+    (if (and (identical? installed* installed)
+             (identical? input user-experiments))
       output
-      (let [output (kitchen/get-active-experiments installed/experiments user-experiments)]
-        (vreset! last-active [user-experiments output])
+      (let [output (kitchen/get-active-experiments installed user-experiments)]
+        (vreset! last-active [installed user-experiments output])
         output))))
 
 (defn get-active-experiments

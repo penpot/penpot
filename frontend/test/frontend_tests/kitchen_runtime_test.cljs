@@ -16,10 +16,11 @@
    [app.kitchen.runtime :as runtime]
    [app.main.store :as st]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.kitchen :as kitchen]
    [rumext.v2 :as mf]))
 
-;; Experiment ids come from the hand-written installed list, so they
-;; can be active.
+;; Experiment ids come from the test helper's installed list, which
+;; `with-user-experiments` installs.
 
 (def ^:private store-state
   ;; The store atom the runtime's refs derive from, captured when this
@@ -28,14 +29,15 @@
   st/state)
 
 (defn- with-user-experiments
-  "Calls `f` with `user-experiments` as the profile's experiments."
+  "Calls `f` with the test experiments installed and
+  `user-experiments` as the profile's experiments."
   [user-experiments f]
   (let [current st/state
         state   @store-state]
     (set! st/state store-state)
     (reset! store-state {:profile {:props {:experiments user-experiments}}})
     (try
-      (f)
+      (kitchen/with-installed f)
       (finally
         (reset! store-state state)
         (set! st/state current)))))

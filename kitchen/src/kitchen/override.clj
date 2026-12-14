@@ -159,6 +159,39 @@
                      (= :require (some-> % z/down z/sexpr))))
        (first)))
 
+(defn- get-required-name
+  "Returns the namespace a `:require` entry names, or nil for a string
+  entry (a JS module), which sorts before every namespace."
+  [loc]
+  (let [entry (z/sexpr loc)
+        name  (if (vector? entry) (first entry) entry)]
+    (when (symbol? name)
+      (str name))))
+
+(defn- insert-require
+  "Adds `[ns-name]` to the `:require` list at `req-loc`, before the first
+  entry that sorts after it, as core's linter and formatter expect."
+  [req-loc ns-name]
+  (let [entry (n/vector-node [(n/token-node (symbol ns-name))])]
+    (loop [loc (z/right (z/down req-loc))]
+      (cond
+        (nil? loc)
+        (-> req-loc
+            (z/append-child* (n/newlines 1))
+            (z/append-child* (n/spaces 3))
+            (z/append-child* entry))
+
+        (when-let [name (get-required-name loc)]
+          (pos? (compare name ns-name)))
+        (-> loc
+            (z/insert-left* entry)
+            (z/insert-left* (n/newlines 1))
+            (z/insert-left* (n/spaces 3))
+            (z/up))
+
+        :else
+        (recur (z/right loc))))))
+
 (defn- add-requires
   [text namespaces]
   (let [ns-loc  (find-ns-form (z/of-string text))
@@ -169,14 +202,7 @@
                         (z/append-child* (n/list-node [(n/keyword-node :require)]))
                         (z/down)
                         (z/rightmost)))]
-    (z/root-string
-     (reduce (fn [loc ns-name]
-               (-> loc
-                   (z/append-child* (n/newlines 1))
-                   (z/append-child* (n/spaces 3))
-                   (z/append-child* (n/vector-node [(n/token-node (symbol ns-name))]))))
-             req-loc
-             namespaces))))
+    (z/root-string (reduce insert-require req-loc namespaces))))
 
 (defn apply-overrides
   "Rewrites the source `text` of a core namespace so each of `targets`
