@@ -85,7 +85,7 @@
     (str "frontend/src/" (first (manifest/get-namespace-paths ns-name)))))
 
 (defn- get-override-problem
-  [files core-files {:keys [target with hash]}]
+  [files core-files hashes {:keys [target with hash]}]
   (let [path      (get-target-path target)
         core-text (some-> (get core-files path) to-text)
         found     (some-> core-text (override/inspect (:name (manifest/parse-qualified-name target))))
@@ -100,15 +100,24 @@
       (nil? (:kind found))
       (str "override target " target " is not a defn, defn- or mf/defc")
 
-      (not= hash (:hash found))
+      (and (= hashes :strict) (not= hash (:hash found)))
       (str "override target " target " changed in core; its hash is now " (:hash found))
 
       (not-any? #(contains? files (str "frontend/src/" %)) (manifest/get-namespace-paths with-ns))
       (str "override of " target ": namespace " with-ns " has no source file"))))
 
 (defn- get-override-problems
-  [{:keys [overrides]} files core-files]
-  (keep #(get-override-problem files core-files %) overrides))
+  [{:keys [overrides]} files core-files hashes]
+  (keep #(get-override-problem files core-files hashes %) overrides))
+
+(defn- get-stale-hash-warnings
+  [{:keys [overrides]} core-files]
+  (for [{:keys [target hash]} overrides
+        :let [found (some-> (get core-files (get-target-path target))
+                            (to-text)
+                            (override/inspect (:name (manifest/parse-qualified-name target))))]
+        :when (not= hash (:hash found))]
+    (str "override target " target " changed in core; its hash is now " (:hash found))))
 
 (defn- parse-manifest
   [files]
@@ -119,33 +128,36 @@
         {::error (ex-message cause)}))))
 
 (defn- check-experiment
-  "Adds `:manifest` and `:problems` to the experiment; any problem
-  keeps it out of the build."
-  [{:keys [id files problems] :as experiment} core-files included-ids]
-  (let [parsed (parse-manifest files)]
-    (assoc experiment
-           :manifest parsed
-           :problems
-           (cond
-             (seq problems)                problems
-             (not (manifest/valid-id? id)) [(str "registry id " (pr-str id) " must be lowercase words separated by hyphens")]
-             (contains? included-ids id)   [(str "registry id " id " is listed twice")]
-             (nil? parsed)                 [(str manifest-path " is missing")]
-             (::error parsed)              [(str manifest-path " can't be read: " (::error parsed))]
-             :else
-             (let [manifest-problems (manifest/get-problems parsed id)]
-               (if (seq manifest-problems)
-                 manifest-problems
-                 (vec (concat (get-file-problems id files core-files)
-                              (get-translation-problems id files)
-                              (get-entry-problems parsed files)
-                              (get-override-problems parsed files core-files)))))))))
+  "Adds `:manifest`, `:problems` and `:warnings` to the experiment; any
+  problem keeps it out of the build."
+  [{:keys [id files problems] :as experiment} core-files included-ids hashes]
+  (let [parsed  (parse-manifest files)
+        checked (assoc experiment
+                       :manifest parsed
+                       :problems
+                       (cond
+                         (seq problems)                problems
+                         (not (manifest/valid-id? id)) [(str "registry id " (pr-str id) " must be lowercase words separated by hyphens")]
+                         (contains? included-ids id)   [(str "registry id " id " is listed twice")]
+                         (nil? parsed)                 [(str manifest-path " is missing")]
+                         (::error parsed)              [(str manifest-path " can't be read: " (::error parsed))]
+                         :else
+                         (let [manifest-problems (manifest/get-problems parsed id)]
+                           (if (seq manifest-problems)
+                             manifest-problems
+                             (vec (concat (get-file-problems id files core-files)
+                                          (get-translation-problems id files)
+                                          (get-entry-problems parsed files)
+                                          (get-override-problems parsed files core-files hashes)))))))]
+    (cond-> checked
+      (and (= hashes :warn) (empty? (:problems checked)))
+      (assoc :warnings (vec (get-stale-hash-warnings parsed core-files))))))
 
 (defn- check-experiments
-  [experiments core-files]
+  [experiments core-files hashes]
   (reduce (fn [checked experiment]
             (let [included-ids (into #{} (comp (filter (comp empty? :problems)) (map :id)) checked)]
-              (conj checked (check-experiment experiment core-files included-ids))))
+              (conj checked (check-experiment experiment core-files included-ids hashes))))
           []
           experiments))
 
@@ -198,17 +210,9 @@
                 (to-bytes (codegen/generate-registry area manifests))]))
         manifest/areas))
 
-(defn weave
-  "Returns the woven tree as `{:files :included :excluded}`.
-
-  `core-files` maps core's paths under `core-paths` to their content;
-  `experiments` are `{:id :files}` maps in registry order, with paths
-  relative to each experiment's repository, and may carry `:problems`
-  found while reading them. `:files` is a sorted map of the woven
-  files, `:included` the ids woven in, and `:excluded` the
-  `{:id :problems}` of those left out."
-  [core-files experiments]
-  (let [checked   (check-experiments experiments core-files)
+(defn- weave*
+  [core-files experiments hashes]
+  (let [checked   (check-experiments experiments core-files hashes)
         included  (filterv (comp empty? :problems) checked)
         excluded  (filterv (comp seq :problems) checked)
         sources   (for [{:keys [files]} included
@@ -221,4 +225,29 @@
                           (get-translations core-files included)
                           (get-generated (mapv :manifest included))))
      :included (mapv :id included)
-     :excluded (mapv #(select-keys % [:id :problems]) excluded)}))
+     :excluded (mapv #(select-keys % [:id :problems]) excluded)
+     :warnings (into []
+                     (keep (fn [{:keys [id warnings]}]
+                             (when (seq warnings)
+                               {:id id :warnings warnings})))
+                     included)}))
+
+(defn weave
+  "Returns the woven tree as `{:files :included :excluded :warnings}`.
+
+  `core-files` maps core's paths under `core-paths` to their content;
+  `experiments` are `{:id :files}` maps in registry order, with paths
+  relative to each experiment's repository, and may carry `:problems`
+  found while reading them. `:files` is a sorted map of the woven
+  files, `:included` the ids woven in, and `:excluded` the
+  `{:id :problems}` of those left out.
+
+  With `:hashes :warn` in `options`, an override whose core form
+  changed is still woven and reported in `:warnings` as
+  `{:id :warnings}`: the developer tool uses it so editing core doesn't
+  drop the experiments being developed. Builds keep `:strict`, the
+  default."
+  ([core-files experiments]
+   (weave core-files experiments {}))
+  ([core-files experiments {:keys [hashes] :or {hashes :strict}}]
+   (weave* core-files experiments hashes)))

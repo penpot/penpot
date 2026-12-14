@@ -76,3 +76,38 @@
     (tree/sync-tree out {"node_modules" {:link "../elsewhere/node_modules"}})
     (t/is (= "../elsewhere/node_modules"
              (str (java.nio.file.Files/readSymbolicLink (.toPath (io/file out "node_modules"))))))))
+
+(t/deftest get-stamps-change-when-a-file-changes
+  (let [repo (io/file *dir* "repo")]
+    (h/init-repo repo {"a.txt" "a"})
+    (let [before (source/get-stamps repo [])]
+      (spit (io/file repo "a.txt") "longer")
+      (spit (io/file repo "new.txt") "new")
+      (let [after (source/get-stamps repo [])]
+        (t/is (= ["a.txt"] (keys before)))
+        (t/is (= #{"a.txt" "new.txt"} (set (keys after))))
+        (t/is (not= (get before "a.txt") (get after "a.txt")))))))
+
+(t/deftest sync-tree-replaces-a-folder-with-a-link
+  (let [out (io/file *dir* "out")]
+    (tree/sync-tree out (h/text-files {"public/js/main.js" "built"}))
+    (tree/sync-tree out {"public" {:link "../core-public"}})
+    (t/is (java.nio.file.Files/isSymbolicLink (.toPath (io/file out "public"))))))
+
+(t/deftest sync-tree-never-deletes-through-a-link
+  (let [out  (io/file *dir* "out")
+        core (io/file *dir* "core-public")]
+    (tree/sync-tree out (h/text-files {"public/js/main.js" "woven"}))
+    (h/write-files core {"js/main.js" "core"})
+    (t/is (= 0 (:deleted (tree/sync-tree out {"public" {:link "../core-public"}}))))
+    (t/is (= "core" (slurp (io/file core "js/main.js"))))))
+
+(t/deftest sync-tree-refuses-to-write-through-a-link
+  (let [out  (io/file *dir* "out")
+        core (io/file *dir* "core-public")]
+    (h/write-files core {"js/main.js" "core"})
+    (t/is (thrown? clojure.lang.ExceptionInfo
+                   (tree/sync-tree out (into (sorted-map)
+                                             (merge {"public" {:link "../core-public"}}
+                                                    (h/text-files {"public/js/main.js" "woven"}))))))
+    (t/is (= "core" (slurp (io/file core "js/main.js"))))))

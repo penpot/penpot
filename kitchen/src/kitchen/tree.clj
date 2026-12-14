@@ -10,7 +10,12 @@
   Only files that differ are written, so build caches and file watchers
   in the woven tree see real changes only. Files the tree no longer
   holds are deleted when an earlier sync wrote them; anything else in
-  the folder, such as build output, is left alone."
+  the folder, such as build output, is left alone.
+
+  The tree can hold links to folders outside it (core's
+  `node_modules` and `resources/public`). Nothing is ever written or
+  deleted through one: a path whose folder resolves outside the tree
+  is refused when writing and skipped when deleting."
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io])
@@ -29,6 +34,32 @@
 (def ^:private no-options
   (make-array LinkOption 0))
 
+(def ^:private no-follow
+  (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+
+(defn- get-real-folder
+  "Returns the real path of the nearest existing folder that holds
+  `path`, following links."
+  [^Path path]
+  (loop [folder (.getParent path)]
+    (if (Files/exists folder no-options)
+      (.toRealPath folder no-options)
+      (recur (.getParent folder)))))
+
+(defn- inside-root?
+  [^Path root ^Path path]
+  (.startsWith ^Path (get-real-folder path) (.toRealPath root no-options)))
+
+(defn- delete-tree
+  "Deletes `path`; a folder with everything in it. Links are deleted,
+  never followed."
+  [^Path path]
+  (when (Files/isDirectory path no-follow)
+    (with-open [children (Files/list path)]
+      (doseq [child (iterator-seq (.iterator children))]
+        (delete-tree child))))
+  (Files/deleteIfExists path))
+
 (defn- same-entry?
   [^Path path entry]
   (if (map? entry)
@@ -39,9 +70,12 @@
          (Arrays/equals ^bytes entry (Files/readAllBytes path)))))
 
 (defn- write-entry
-  [^Path path entry]
+  [^Path root ^Path path entry]
+  (when-not (inside-root? root path)
+    (throw (ex-info (str "refusing to write " path " through a link out of the woven tree")
+                    {:path (str path)})))
   (Files/createDirectories (.getParent path) (make-array FileAttribute 0))
-  (Files/deleteIfExists path)
+  (delete-tree path)
   (if (map? entry)
     (Files/createSymbolicLink path (Path/of ^String (:link entry) (make-array String 0)) (make-array FileAttribute 0))
     (Files/write path ^bytes entry ^"[Ljava.nio.file.OpenOption;" (make-array OpenOption 0))))
@@ -58,6 +92,7 @@
   `{:link target}`. Returns the counts of written, deleted and
   unchanged files."
   [out-dir files]
+  (.mkdirs (io/file out-dir))
   (let [root     (.toPath (io/file out-dir))
         previous (get-previous-paths out-dir)
         stale    (remove #(contains? files %) previous)
@@ -65,13 +100,18 @@
                               (let [path (.resolve root ^String relative)]
                                 (if (same-entry? path entry)
                                   written
-                                  (do (write-entry path entry)
+                                  (do (write-entry root path entry)
                                       (inc written)))))
                             0
-                            files)]
-    (doseq [relative stale]
-      (Files/deleteIfExists (.resolve root ^String relative)))
+                            files)
+        ;; Runs after the writes, so a folder that became a link is
+        ;; already one and its old files are left alone.
+        deleted  (->> stale
+                      (map #(.resolve root ^String %))
+                      (filter #(inside-root? root %))
+                      (filter #(Files/deleteIfExists %))
+                      (count))]
     (spit (io/file out-dir state-file) (pr-str (vec (sort (keys files)))))
     {:written   written
-     :deleted   (count stale)
+     :deleted   deleted
      :unchanged (- (count files) written)}))

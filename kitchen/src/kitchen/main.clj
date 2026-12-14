@@ -8,7 +8,13 @@
   "Command line of the Kitchen weaver.
 
       clojure -M -m kitchen.main weave [options]
+      clojure -M -m kitchen.main watch [options]
       clojure -M -m kitchen.main hash [options] TARGET...
+
+  `watch` weaves, then weaves again each time core's working tree, the
+  registry or an experiment read from its working tree changes. It
+  keeps experiments whose override hashes are stale, with a warning,
+  so editing core doesn't drop them while developing.
 
   `hash` prints, for each core form named as a target (such as
   app.main.ui.viewer.header/header-options), the override entry an
@@ -44,26 +50,32 @@
     (catch Exception cause
       {:id id :files {} :problems [(str "can't read " dir " at " commit ": " (ex-message cause))]})))
 
+(def ^:private linked-folders
+  "Folders of the woven tree that link to core's: the packages, so the
+  woven tree builds without installing them again, and the frontend's
+  public folder, so the woven build writes where the devenv's nginx
+  serves from."
+  ["frontend/node_modules"
+   "common/node_modules"
+   "frontend/resources/public"])
+
 (defn- get-links
-  "Returns the woven `node_modules` folders, linked to core's so the
-  woven tree builds without installing packages again."
   [core out]
   (let [core-root (.toPath (.getCanonicalFile (io/file core)))
         out-root  (.toPath (.getCanonicalFile (io/file out)))]
     (into {}
-          (map (fn [module]
-                 (let [target (.resolve core-root (str module "/node_modules"))
-                       from   (.resolve out-root module)]
-                   [(str module "/node_modules") {:link (str (.relativize from target))}])))
-          weaver/core-paths)))
+          (map (fn [folder]
+                 (let [target (.resolve core-root ^String folder)
+                       from   (.getParent (.resolve out-root ^String folder))]
+                   [folder {:link (str (.relativize from target))}])))
+          linked-folders)))
 
 (def ^:private render-wasm-outputs
-  "Files `render-wasm/build frontend` writes into core's frontend. Git
+  "Files `render-wasm/build frontend` writes into core's sources. Git
   ignores them, so the woven tree takes them from core's last build:
-  v0 weaves no Rust code."
-  ["frontend/src/app/render_wasm/api/shared.js"
-   "frontend/resources/public/js/render-wasm.js"
-   "frontend/resources/public/js/render-wasm.wasm"])
+  v0 weaves no Rust code. Its other outputs live in
+  `resources/public`, which the woven tree links."
+  ["frontend/src/app/render_wasm/api/shared.js"])
 
 (defn- get-render-wasm-outputs
   [core]
@@ -76,25 +88,86 @@
         render-wasm-outputs))
 
 (defn- print-report
-  [{:keys [included excluded]} counts]
+  [{:keys [included excluded warnings]} counts]
   (println "Woven:" (if (seq included) (str/join ", " included) "no experiments"))
   (doseq [{:keys [id problems]} excluded]
     (println "Left out:" id)
     (doseq [problem problems]
       (println "  -" problem)))
+  (doseq [{:keys [id warnings]} warnings]
+    (println "Warning:" id)
+    (doseq [warning warnings]
+      (println "  -" warning)))
   (println (format "Files: %d written, %d deleted, %d unchanged"
                    (:written counts) (:deleted counts) (:unchanged counts))))
 
-(defn- run-weave
-  [{:keys [core core-commit registry out]}]
+(defn- weave-tree
+  [core core-commit registry out hashes]
   (let [entries     (registry/get-entries registry)
         core-files  (source/get-files core core-commit weaver/core-paths)
         experiments (mapv read-experiment entries)
-        result      (weaver/weave core-files experiments)
+        result      (weaver/weave core-files experiments {:hashes hashes})
         counts      (tree/sync-tree out (merge (:files result)
                                                (get-render-wasm-outputs core)
                                                (get-links core out)))]
     (print-report result counts)))
+
+(defn- run-weave
+  ([options]
+   (run-weave options :strict))
+  ([{:keys [core core-commit registry out]} hashes]
+   (weave-tree core core-commit registry out hashes)))
+
+(defn- get-stamps
+  "Returns what the watch compares to notice a change: modification
+  times and sizes of core's working tree, of the registry, and of each
+  experiment read from its working tree."
+  [{:keys [core registry]}]
+  (let [entries (registry/get-entries registry)]
+    {:registry    (.lastModified (io/file registry))
+     :core        (source/get-stamps core weaver/core-paths)
+     :experiments (into {}
+                        (keep (fn [{:keys [id dir commit]}]
+                                (when (= commit source/working-tree)
+                                  [id (source/get-stamps dir [])])))
+                        entries)}))
+
+(defn- get-settled-stamps
+  "Returns the stamps once they stop changing, so an editor or a git
+  command that writes several files triggers one weave."
+  [options]
+  (loop [stamps (get-stamps options)]
+    (Thread/sleep 200)
+    (let [next-stamps (get-stamps options)]
+      (if (= stamps next-stamps)
+        stamps
+        (recur next-stamps)))))
+
+(defn- weave-and-report
+  [options]
+  (println (str "\n[" (.format (java.time.LocalTime/now)
+                               (java.time.format.DateTimeFormatter/ofPattern "HH:mm:ss"))
+                "] weaving"))
+  (try
+    (run-weave options :warn)
+    (catch Exception cause
+      (println "Weave failed:" (ex-message cause))))
+  (flush))
+
+(defn- run-watch
+  [options]
+  (loop [previous nil]
+    (let [stamps (try
+                   (get-stamps options)
+                   (catch Exception cause
+                     (println "Can't read the sources:" (ex-message cause))
+                     previous))]
+      (if (= stamps previous)
+        (do (Thread/sleep 500)
+            (recur previous))
+        (let [settled (get-settled-stamps options)]
+          (weave-and-report options)
+          (recur settled))))))
 
 (defn- get-target-hash
   [core target]
@@ -131,11 +204,15 @@
       (= command "weave")
       (run-weave options)
 
+      (= command "watch")
+      (run-watch options)
+
       (and (= command "hash") (seq (rest arguments)))
       (run-hash options (rest arguments))
 
       :else
       (do (println "Usage: kitchen weave [options]")
+          (println "       kitchen watch [options]")
           (println "       kitchen hash [options] TARGET...")
           (println summary)))
     (shutdown-agents)))

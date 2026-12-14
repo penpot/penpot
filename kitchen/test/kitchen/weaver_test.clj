@@ -182,3 +182,14 @@
   (let [experiment (update (board-link "board-link") :files dissoc "frontend/src/exp/board_link/viewer.cljs")
         result     (weaver/weave h/core-files [experiment])]
     (t/is (some #(str/includes? % "has no source file") (problems-of result "board-link")))))
+
+(t/deftest a-stale-override-only-warns-in-development
+  (let [result (weaver/weave h/core-files
+                             [(board-link "board-link" (apply str (repeat 64 "0")))]
+                             {:hashes :warn})]
+    (t/is (= ["board-link"] (:included result)))
+    (t/is (= ["board-link"] (map :id (:warnings result))))
+    (t/is (str/includes? (text-of result header-path) "(mf/defc header--core*"))))
+
+(t/deftest a-current-override-has-no-warnings-in-development
+  (t/is (= [] (:warnings (weaver/weave h/core-files [(board-link "board-link")] {:hashes :warn})))))

@@ -48,16 +48,31 @@
   (or (Files/isSymbolicLink path)
       (Files/isRegularFile path (make-array LinkOption 0))))
 
-(defn- get-working-tree-files
+(defn- list-working-tree
+  "Returns the repository-relative paths of the working tree under
+  `paths` that exist on disk: tracked files deleted from disk are
+  listed by git too."
   [dir paths]
   (let [listed (apply run-git dir "ls-files" "-z" "--cached" "--others" "--exclude-standard" "--" paths)]
-    (into (sorted-map)
-          (keep (fn [relative]
-                  (let [path (.toPath (io/file dir relative))]
-                    ;; tracked files deleted from disk are listed too
-                    (when (regular-or-link? path)
-                      [relative (read-entry path)]))))
-          (remove str/blank? (str/split listed #"\u0000")))))
+    (filterv #(regular-or-link? (.toPath (io/file dir %)))
+             (remove str/blank? (str/split listed #"\u0000")))))
+
+(defn- get-working-tree-files
+  [dir paths]
+  (into (sorted-map)
+        (map (fn [relative]
+               [relative (read-entry (.toPath (io/file dir relative)))]))
+        (list-working-tree dir paths)))
+
+(defn get-stamps
+  "Returns a map from path to `[modified-time size]` with the working
+  tree files under `paths`, to notice changes without reading them."
+  [dir paths]
+  (into {}
+        (map (fn [relative]
+               (let [file (io/file dir relative)]
+                 [relative [(.lastModified file) (.length file)]])))
+        (list-working-tree dir paths)))
 
 (defn- delete-tree
   [^File dir]
