@@ -611,6 +611,18 @@ Measured variants record time for propagation, preview application, and renderin
 plus the active interval spanning those stages. The command interval includes
 frame waits and ends at the last renderer return.
 
+`modifiers/translate` takes the same arguments as `modifiers/drag`. Use a
+top-level frame without layout. Start with snapping off and all previous
+previews committed. Supply a positive integer step count and a nonzero
+displacement that fits in two finite 32-bit floats. Keep the translated
+frame and its contents within the signed 32-bit coordinate range.
+
+Each preview sends one translation for the frame. The renderer moves its
+descendants. `translate*` records preview application and renderer calls
+for each step. The command clock ends at the final renderer return. The
+main phase also includes expanding the last translation to the frame and
+its descendants before `commit` starts.
+
 `modifiers/set-snap` takes a boolean and sets pixel snapping for subsequent
 modifier poses. It preserves the ignored axis and leaves the current preview
 untouched.
