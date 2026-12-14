@@ -81,6 +81,7 @@ No `--delete` on the working-tree pass: gitignored caches in the workspace survi
 - `stop-devenv [--ws N] [--all]`: stop instances. Flags mutually exclusive. `--ws N` for N>=1 stops just that workspace and leaves infra running. `--ws 0` or no flag stops ws0; shared infra stops only if no ws1+ instances remain. `--all` stops every ws highest-first then ws0, then infra.
 - `attach-devenv [--ws N]`: pure attach. Fails fast if instance/session missing.
 - `log-devenv [--ws N]`: tail a workspace's Compose logs. `drop-devenv` follows the stop CLI and never removes volumes.
+- `select-worktree NAME` (inside the container): switch the checkout that supplies Nginx static files without switching the backend. Git metadata and path checks gate selection, not frontend build artifacts; compile after selection if needed.
 
 `exporter/scripts/run` and `wait-and-start.sh` source `backend/scripts/_env` then `_env.local` if present.
 
