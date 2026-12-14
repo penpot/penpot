@@ -1376,16 +1376,7 @@
 (defmethod migrate-data "0005-deprecate-image-type"
   [data _]
   (letfn [(update-object [object]
-            (if (cfh/image-shape? object)
-              (let [metadata (:metadata object)
-                    fills (into [{:fill-image (assoc metadata :keep-aspect-ratio false)
-                                  :opacity    1}]
-                                (:fills object))]
-                (-> object
-                    (assoc :fills fills)
-                    (dissoc :metadata)
-                    (assoc :type :rect)))
-              object))
+            (cts/convert-image-shape object))
 
           (update-container [container]
             (d/update-when container :objects d/update-vals update-object))]
@@ -1393,6 +1384,10 @@
     (-> data
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
+
+(defmethod migrate-data "0042-deprecate-image-type"
+  [data _]
+  (migrate-data data "0005-deprecate-image-type"))
 
 (defmethod migrate-data "0006-fix-old-texts-fills"
   [data _]
@@ -2617,4 +2612,5 @@
          "0037-fix-shape-svg-attrs-and-defs-v2"
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
-         "0040-repair-collapsed-layout-children"]))
+         "0040-repair-collapsed-layout-children"
+         "0042-deprecate-image-type"]))
