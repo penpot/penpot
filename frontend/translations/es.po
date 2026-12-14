@@ -8337,6 +8337,14 @@ msgstr "No hay tamaños predefinidos coincidentes"
 msgid "workspace.options.opacity"
 msgstr "Opacidad"
 
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101
+msgid "workspace.options.orientation.horizontal"
+msgstr "Horizontal"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97
+msgid "workspace.options.orientation.vertical"
+msgstr "Vertical"
+
 #: src/app/main/ui/workspace/sidebar/options/page.cljs:99, src/app/main/ui/workspace/sidebar/options/page.cljs:106
 msgid "workspace.options.pixel-grid-color"
 msgstr "Color de la rejilla de pixeles"

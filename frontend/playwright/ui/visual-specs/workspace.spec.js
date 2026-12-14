@@ -412,6 +412,51 @@ test.describe("Measures controls", () => {
   });
 });
 
+test.describe("Board tool orientation", () => {
+  test("Shows the orientation buttons of the board tool", async ({ page }) => {
+    const workspace = new WorkspacePage(page);
+    await workspace.setupEmptyFile();
+    await workspace.goToWorkspace();
+    await workspace.boardButton.click();
+
+    // The class also matches the presets select inside: keep the row.
+    const presets = workspace.rightSidebar
+      .locator("[class*='drawing_frame__presets']")
+      .filter({ has: page.getByTestId("size-vertical") });
+    // The data-testid sits on the label that wraps each button, before and
+    // after.
+    const vertical = presets.getByTestId("size-vertical");
+    const horizontal = presets.getByTestId("size-horizontal");
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+
+    await expect(vertical).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(presets).toHaveScreenshot("board-orientation-rest.png", shot);
+
+    await vertical.hover();
+    await expect(presets).toHaveScreenshot("board-orientation-hover.png", shot);
+
+    // With no preset there is no orientation: pick one to select it.
+    await presets.locator("[class*='drawing_frame__presets-wrapper']").click();
+    await presets
+      .locator("[class*='drawing_frame__dropdown-element'][data-width]")
+      .first()
+      .click();
+    await page.mouse.move(0, 0);
+    await expect(presets).toHaveScreenshot(
+      "board-orientation-preset.png",
+      shot,
+    );
+
+    await horizontal.click();
+    await page.mouse.move(0, 0);
+    await expect(presets).toHaveScreenshot(
+      "board-orientation-changed.png",
+      shot,
+    );
+  });
+});
+
 test.describe("Component options", () => {
   test("Shows the component pill of a copy", async ({ page }) => {
     const workspace = new WorkspacePage(page);
