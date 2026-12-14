@@ -251,7 +251,7 @@
                           rx/timeout (mock/stub (fn [_ fallback source]
                                                   (if (= failure :timeout) fallback source)))
                           dwpg/initialize-page (mock/stub
-                                                (fn [_ _]
+                                                (fn [_ _ & _]
                                                   (fn [state]
                                                     (swap! initialized conj (get-in state [:files file-id]))
                                                     state)))]
