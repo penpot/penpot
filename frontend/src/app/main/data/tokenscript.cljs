@@ -26,12 +26,50 @@
    [app.common.types.token :as cto]
    [app.main.data.workspace.tokens.errors :as wte]
    [cuerdas.core :as str]
+   [tokenscript.config :as tscfg]
    [tokenscript.core :as tsc]
    [tokenscript.errors :as tse]
    [tokenscript.processor :as tsp]
    [tokenscript.symbols :as sym]))
 
+;; Units ----------------------------------------------------------------------
+
+(def ^:private length-units
+  "Lengths take pixels and rems, and a rem is 16 pixels. A plain number
+  is in pixels."
+  {"px" "px" "rem" "px"})
+
+(def ^:private token-units
+  "The units each token type takes, and the unit each one converts to.
+  Any other unit (`em`, `vw`, `pt`, `deg`) is an error. A percentage
+  stays a percentage. Letter spacing takes none, since it would depend
+  on the font size. Types left out, like rotation and opacity, take what
+  the interpreter's own checks allow."
+  (let [with-percent (assoc length-units "%" "%")]
+    {"dimension"     with-percent
+     "sizing"        with-percent
+     "spacing"       with-percent
+     "borderRadius"  with-percent
+     "fontSizes"     with-percent
+     "lineHeights"   with-percent
+     "borderWidth"   length-units
+     "letterSpacing" length-units}))
+
+(def ^:private config
+  (delay (tscfg/accept-units (tsc/default-config) token-units)))
+
 ;; Value conversion -----------------------------------------------------------
+
+(defn- length->number
+  "The number of a value with a unit, after converting it to the unit
+  its type takes it as: `2rem` is 32. Every length type converts the same
+  way, so the value's type doesn't matter here."
+  [v]
+  (let [unit   (:unit v)
+        target (get length-units unit)]
+    (sym/value (if (and target (not= target unit))
+                 (tsc/convert-number @config v target)
+                 v))))
 
 (defn- color->hex-string
   "Hex string of a color symbol (`#rrggbbaa` when it has alpha)."
@@ -43,7 +81,7 @@
   attributes and the token forms:
 
     - colors: hex strings (alpha as `#rrggbbaa`)
-    - `rem` values: pixels (16px root font size)
+    - `rem` values: pixels (see `token-units`)
     - other numbers with unit: the number (`120%` is 120; the types that
       take a fraction convert it with `fraction->value`)
     - structured tokens (typography, shadows): maps with keyword keys and
@@ -62,8 +100,7 @@
       (sym/list? v) (mapv symbol->value (sym/value v))
       (sym/dictionary? v) (entries->map (sym/value v))
       (sym/color? v) (color->hex-string v)
-      (sym/number-with-unit? v) (let [n (sym/value v)]
-                                  (if (= "rem" (:unit v)) (* n 16) n))
+      (sym/number-with-unit? v) (length->number v)
       (sym/symbol? v) (sym/value v)
       :else v)))
 
@@ -116,44 +153,35 @@
     (/ (sym/value s) 100)
     (symbol->value s)))
 
-(defn- letter-spacing->value
-  "Letter spacing has no percentages: `10%` is an error, as with Style
-  Dictionary."
-  [s]
-  (if (percent? s)
-    {:error (wte/error-with-value :error.style-dictionary/value-with-percent (sym/to-string s))}
-    {:value (symbol->value s)}))
-
 (defn- line-height->ratio
-  "Line heights in pixels are stored relative to the font size. Returns
-  the ratio or an error when the font size is not available."
+  "Line heights in pixels or rems are stored relative to the font size.
+  Returns the ratio or an error when the font size is not available."
   [line-height font-size]
-  (if (and (sym/number-with-unit? line-height) (= "px" (:unit line-height)))
+  (if (and (sym/number-with-unit? line-height) (contains? length-units (:unit line-height)))
     (if (number? font-size)
-      {:value (/ (sym/value line-height) font-size)}
+      {:value (/ (length->number line-height) font-size)}
       {:error (wte/error-with-value :error.style-dictionary/composite-line-height-needs-font-size font-size)})
     {:value (fraction->value line-height)}))
 
 (defn- typography->value
   "Converts a resolved typography composite, adjusting the fields the
   text attributes expect. With `line-height-ratio` a line height in
-  pixels is converted relative to the font size."
+  pixels or rems is converted relative to the font size."
   [s line-height-ratio]
   (let [value (symbol->value s)]
     (if-not (map? value)
       {:value value}
-      (let [value         (cond-> value
-                            (contains? value :font-family) (update :font-family font-family->vector)
-                            (contains? value :font-weight) (update :font-weight words->string)
-                            (contains? value :text-case) (update :text-case text-case->value)
-                            (contains? value :text-decoration) (update :text-decoration text-decoration->value))
-            fields        (when (sym/token? s) (sym/value s))
-            spacing-error (some-> (get fields "letter-spacing") letter-spacing->value :error)
-            line-height   (when-let [line-height (get fields "line-height")]
-                            (if line-height-ratio
-                              (line-height->ratio line-height (:font-size value))
-                              {:value (fraction->value line-height)}))]
-        (if-let [error (or spacing-error (:error line-height))]
+      (let [value       (cond-> value
+                          (contains? value :font-family) (update :font-family font-family->vector)
+                          (contains? value :font-weight) (update :font-weight words->string)
+                          (contains? value :text-case) (update :text-case text-case->value)
+                          (contains? value :text-decoration) (update :text-decoration text-decoration->value))
+            fields      (when (sym/token? s) (sym/value s))
+            line-height (when-let [line-height (get fields "line-height")]
+                          (if line-height-ratio
+                            (line-height->ratio line-height (:font-size value))
+                            {:value (fraction->value line-height)}))]
+        (if-let [error (:error line-height)]
           {:error error}
           {:value (cond-> value
                     (some? line-height) (assoc :line-height (:value line-height)))})))))
@@ -173,7 +201,6 @@
      :text-case       {:value (text-case->value (symbol->value s))}
      :text-decoration {:value (text-decoration->value (symbol->value s))}
      :opacity         {:value (fraction->value s)}
-     :letter-spacing  (letter-spacing->value s)
      {:value (symbol->value s)})))
 
 (defn- convert-token-value
@@ -271,23 +298,38 @@
 
       (wte/error-with-value :error.style-dictionary/invalid-token-value value))))
 
+(defn- unit-error
+  "A unit the token's type doesn't take (see `token-units`). Typography
+  and shadow tokens keep the message of their type, except for a
+  percentage, which is not allowed anywhere it fails."
+  [{:keys [code data]} {:keys [type value]}]
+  (when (= "INVALID_UNIT" code)
+    (cond
+      (= "%" (:unit data))
+      (wte/error-with-value :error.style-dictionary/value-with-percent value)
+
+      (not (contains? #{:typography :shadow} type))
+      (wte/error-with-value :error.style-dictionary/invalid-token-value value))))
+
 (defn- validation-error
   "Maps a failed token type validation of the interpreter (an issue with
   an `INVALID_<TYPE>_<REASON>` code) to the Penpot error of the token's
   type."
-  [{:keys [code]} {:keys [type value]}]
-  (case type
-    :opacity (wte/error-with-value :error.style-dictionary/invalid-token-value-opacity value)
-    :stroke-width (wte/error-with-value :error.style-dictionary/invalid-token-value-stroke-width value)
-    :text-case (wte/error-with-value :error.style-dictionary/invalid-token-value-text-case value)
-    :text-decoration (wte/error-with-value :error.style-dictionary/invalid-token-value-text-decoration value)
-    :font-weight (wte/error-with-value :error.style-dictionary/invalid-token-value-font-weight value)
-    :font-family (wte/error-with-value :error.style-dictionary/invalid-token-value-font-family value)
-    :typography (wte/error-with-value :error.style-dictionary/invalid-token-value-typography value)
-    :shadow (wte/error-with-value :error.style-dictionary/invalid-token-value-shadow value)
-    (if (= "INVALID_NUMBER_UNIT" code)
-      (wte/error-with-value :error.style-dictionary/value-with-units value)
-      (wte/error-with-value :error.style-dictionary/invalid-token-value value))))
+  [{:keys [code] :as issue} {:keys [type value] :as token}]
+  (or
+   (unit-error issue token)
+   (case type
+     :opacity (wte/error-with-value :error.style-dictionary/invalid-token-value-opacity value)
+     :stroke-width (wte/error-with-value :error.style-dictionary/invalid-token-value-stroke-width value)
+     :text-case (wte/error-with-value :error.style-dictionary/invalid-token-value-text-case value)
+     :text-decoration (wte/error-with-value :error.style-dictionary/invalid-token-value-text-decoration value)
+     :font-weight (wte/error-with-value :error.style-dictionary/invalid-token-value-font-weight value)
+     :font-family (wte/error-with-value :error.style-dictionary/invalid-token-value-font-family value)
+     :typography (wte/error-with-value :error.style-dictionary/invalid-token-value-typography value)
+     :shadow (wte/error-with-value :error.style-dictionary/invalid-token-value-shadow value)
+     (if (= "INVALID_NUMBER_UNIT" code)
+       (wte/error-with-value :error.style-dictionary/value-with-units value)
+       (wte/error-with-value :error.style-dictionary/invalid-token-value value)))))
 
 (defn- token-errors
   [issues token]
@@ -378,7 +420,7 @@
   (let [tpoint (ct/tpoint-ms)
         result (if prev
                  (tsp/set-sets (:state prev) sets)
-                 (tsc/build sets {:token-reader read-token :token-writer write-token}))]
+                 (tsc/build sets {:config @config :token-reader read-token :token-writer write-token}))]
     (l/dbg :hint "tokenscript/resolve-sets" :elapsed (tpoint) :changed (count (:changed result)))
     {:sets sets
      :state (:state result)
