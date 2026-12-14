@@ -563,9 +563,38 @@ test.describe("Assets tab", () => {
 
     await expect(workspace.page).toHaveScreenshot();
 
-    await workspace.sidebar.getByTitle("List view").click();
+    // The data-testid sits on the label that wraps each button, before and
+    // after.
+    await workspace.sidebar.getByTestId("opt-list").click();
 
     await expect(workspace.page).toHaveScreenshot();
+  });
+
+  test("Shows the list and grid view buttons of the components", async ({
+    page,
+  }) => {
+    const workspace = new WorkspacePage(page);
+    const { fileId, pageId } = await setupFileWithAssets(workspace);
+
+    await workspace.goToWorkspace({ fileId, pageId });
+    await workspace.clickAssets();
+    await workspace.sidebar.getByRole("button", { name: "Components" }).click();
+
+    const list = workspace.sidebar.getByTestId("opt-list");
+    // The components title bar: toggle, view buttons and add button.
+    const titleBar = list.locator("../../..");
+    const shot = { maxDiffPixelRatio: 0, threshold: 0 };
+
+    await expect(list).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(titleBar).toHaveScreenshot("assets-view-grid.png", shot);
+
+    await list.hover();
+    await expect(titleBar).toHaveScreenshot("assets-view-hover.png", shot);
+
+    await list.click();
+    await page.mouse.move(0, 0);
+    await expect(titleBar).toHaveScreenshot("assets-view-list.png", shot);
   });
 });
 
